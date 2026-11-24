@@ -81,7 +81,7 @@ export const retroPixelSkin: SkinDefinition = {
     magenta: '#C084FC',
     cyan: '#22D3EE',
     white: '#E2E8F0',
-    brightBlack: '#5B678D',
+    brightBlack: '#8090BA',
     brightRed: '#FDA4AF',
     brightGreen: '#86EFAC',
     brightYellow: '#FDE047',

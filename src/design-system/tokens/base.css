@@ -16,9 +16,11 @@
   --dim-icon-md: 16px;
 
   /* Crisp non-bouncy motion tokens */
-  --ease-snappy: cubic-bezier(0.16, 1, 0.3, 1);
-  --duration-fast: 110ms;
-  --duration-panel: 140ms;
+  --ease-snappy: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-tactile: cubic-bezier(0.2, 0.9, 0.25, 1);
+  --duration-fast: 130ms;
+  --duration-panel: 190ms;
+  --duration-exit: 150ms;
 
   /* Typography scale */
   --text-xs: 11px;

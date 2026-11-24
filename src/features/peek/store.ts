@@ -1,14 +1,24 @@
 import { create } from 'zustand';
 
-import type { FileReadResult, GitDiffResult, PeekViewMode } from '@/core/contracts/generated';
+import type {
+  FileReadResult,
+  GitDiffResult,
+  PeekDetachedClosedEvent,
+  PeekViewMode,
+} from '@/core/contracts/generated';
 import { formatAppError, translate } from '@/core/i18n';
 import { fsWriteFile, gitDiscardFile, normalizeIpcError, windowDetachPeek } from '@/core/ipc';
 import { useTreeStore } from '@/features/sidebar';
 import { useTerminalStore } from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
+import {
+  type DetachedPeekSnapshot,
+  type PeekPresentation,
+  resolveReattachPlan,
+} from './detachHelpers';
 import { loadPeekPayload } from './peekLoader';
 
-export type PeekPresentation = 'overlay' | 'pinned';
+export type { PeekPresentation };
 export type PeekDiffLayout = 'unified' | 'split';
 
 export interface PeekSelection {
@@ -31,6 +41,8 @@ let loadSeq = 0;
 interface PeekState {
   projectRoot: string | null;
   isOpen: boolean;
+  detachedWindowLabel: string | null;
+  detachedSnapshot: DetachedPeekSnapshot | null;
   presentation: PeekPresentation;
   pinnedWidth: number;
   relPath: string | null;
@@ -61,7 +73,8 @@ interface PeekState {
   handleFsChanged: (modified: readonly string[], removed: readonly string[]) => Promise<void>;
   handleFileDiscarded: (relPath: string) => Promise<void>;
   setActiveSelection: (selection: PeekSelection | null) => void;
-  detachToWindow: () => Promise<void>;
+  detachToWindow: (force?: boolean) => Promise<void>;
+  handleDetachedClosed: (event: PeekDetachedClosedEvent) => Promise<void>;
   close: (force?: boolean) => void;
   reset: () => void;
 }
@@ -69,6 +82,8 @@ interface PeekState {
 export const usePeekStore = create<PeekState>((set, get) => ({
   projectRoot: null,
   isOpen: false,
+  detachedWindowLabel: null,
+  detachedSnapshot: null,
   presentation: 'overlay',
   pinnedWidth: 520,
   relPath: null,
@@ -93,8 +108,36 @@ export const usePeekStore = create<PeekState>((set, get) => ({
     if (!root) return;
 
     const requestedMode =
-      opts?.mode ?? (state.isOpen && state.relPath === relPath ? state.viewMode : 'code');
+      opts?.mode ??
+      (state.isOpen && state.relPath === relPath
+        ? state.viewMode
+        : state.detachedWindowLabel && state.detachedSnapshot?.relPath === relPath
+          ? state.detachedSnapshot.viewMode
+          : 'code');
     const requestedLine = opts?.line ?? null;
+
+    if (state.detachedWindowLabel && !opts?.force) {
+      const sourceWindowLabel = useWorkspaceStore.getState().windowLabel;
+      const nextLabel = await windowDetachPeek(
+        root,
+        relPath,
+        requestedMode,
+        requestedLine,
+        sourceWindowLabel,
+      );
+      set((s) => ({
+        isOpen: false,
+        detachedWindowLabel: nextLabel,
+        detachedSnapshot: {
+          projectRoot: root,
+          relPath,
+          viewMode: requestedMode,
+          targetLine: requestedLine,
+          presentation: s.detachedSnapshot?.presentation ?? s.presentation,
+        },
+      }));
+      return;
+    }
 
     if (state.isOpen && state.relPath === relPath && state.projectRoot === root) {
       if (requestedLine !== null) {
@@ -307,18 +350,66 @@ export const usePeekStore = create<PeekState>((set, get) => ({
 
   setActiveSelection: (activeSelection) => set({ activeSelection }),
 
-  detachToWindow: async () => {
+  detachToWindow: async (force = false) => {
     const state = get();
     const root = state.projectRoot ?? useWorkspaceStore.getState().projectRoot;
     if (!root || !state.relPath) return;
+    if (state.isDirty && !force) {
+      const t = translate();
+      useWorkspaceStore.getState().requestConfirm({
+        title: t('peek.unsavedTitle'),
+        body: t('peek.unsavedCloseBody', { path: state.relPath }),
+        onConfirm: () => {
+          void get().detachToWindow(true);
+        },
+      });
+      return;
+    }
     const sourceWindowLabel = useWorkspaceStore.getState().windowLabel;
-    await windowDetachPeek(
+    const snapshot: DetachedPeekSnapshot = {
+      projectRoot: root,
+      relPath: state.relPath,
+      viewMode: state.viewMode,
+      targetLine: state.targetLine,
+      presentation: state.presentation,
+    };
+    const label = await windowDetachPeek(
       root,
       state.relPath,
       state.viewMode,
       state.targetLine,
       sourceWindowLabel,
     );
+    set({
+      detachedWindowLabel: label,
+      detachedSnapshot: snapshot,
+      isOpen: false,
+      loading: false,
+      error: null,
+      isDirty: false,
+      diskChangedWhileDirty: false,
+      activeSelection: null,
+    });
+  },
+
+  handleDetachedClosed: async (event) => {
+    const state = get();
+    if (state.detachedWindowLabel !== event.windowLabel) return;
+    const plan = resolveReattachPlan(
+      state.detachedWindowLabel,
+      state.detachedSnapshot,
+      event,
+      useWorkspaceStore.getState().projectRoot,
+    );
+    set({ detachedWindowLabel: null, detachedSnapshot: null });
+    if (!plan) return;
+    set({ presentation: plan.presentation });
+    await get().openFile(plan.relPath, {
+      projectRoot: plan.projectRoot,
+      mode: plan.viewMode,
+      line: plan.targetLine,
+      force: true,
+    });
   },
 
   close: (force = false) => {
@@ -347,6 +438,8 @@ export const usePeekStore = create<PeekState>((set, get) => ({
     set({
       projectRoot: null,
       isOpen: false,
+      detachedWindowLabel: null,
+      detachedSnapshot: null,
       presentation: 'overlay',
       relPath: null,
       viewMode: 'code',

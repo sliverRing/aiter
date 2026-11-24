@@ -1,5 +1,9 @@
 export { CliBrandEmblem } from './CliBrandEmblem';
 export type { CliBrandEmblemProps } from './CliBrandEmblem';
+export { FileTypeIcon } from './FileTypeIcon';
+export type { FileTypeIconProps } from './FileTypeIcon';
+export { FILE_ICON_KINDS, FILE_ICON_META, resolveFileIconKind } from './fileTypeResolver';
+export type { FileIconKind, FileIconTone } from './fileTypeResolver';
 export { SkinBrandEmblem } from './SkinBrandEmblem';
 export type { SkinBrandEmblemProps } from './SkinBrandEmblem';
 export { ICON_PACKS, REGISTERED_ICON_PACK_IDS, SkinIcon } from './SkinIcon';

@@ -39,3 +39,12 @@ pub struct PeekInjectEvent {
     pub end_line: u32,
     pub code: Option<String>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct PeekDetachedClosedEvent {
+    pub window_label: String,
+    pub rel_path: Option<String>,
+    pub mode: Option<PeekViewMode>,
+}

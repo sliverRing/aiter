@@ -113,4 +113,41 @@ describe('skin engine & store', () => {
       );
     }
   });
+
+  it('meets WCAG AA (>= 4.5:1) contrast across terminal foreground and ANSI 16 foreground colors for all skins', () => {
+    const fgAnsiKeys = [
+      'red',
+      'green',
+      'yellow',
+      'blue',
+      'magenta',
+      'cyan',
+      'white',
+      'brightBlack',
+      'brightRed',
+      'brightGreen',
+      'brightYellow',
+      'brightBlue',
+      'brightMagenta',
+      'brightCyan',
+      'brightWhite',
+    ] as const;
+
+    for (const skin of BUILTIN_SKINS) {
+      expect(
+        contrastRatio(skin.terminal.foreground, skin.terminal.background),
+      ).toBeGreaterThanOrEqual(7);
+      if (skin.meta.mode === 'light') {
+        expect(contrastRatio(skin.terminal.black, skin.terminal.background)).toBeGreaterThanOrEqual(
+          10,
+        );
+      }
+      for (const key of fgAnsiKeys) {
+        expect(
+          contrastRatio(skin.terminal[key], skin.terminal.background),
+          `${skin.meta.id}.terminal.${key}`,
+        ).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
 });

@@ -25,6 +25,7 @@ export type * from './LayoutCommandKind';
 export type * from './LayoutDirection';
 export type * from './LocalePreference';
 export type * from './PaneStatus';
+export type * from './PeekDetachedClosedEvent';
 export type * from './PeekInjectEvent';
 export type * from './PeekInjectKind';
 export type * from './PeekOpenFileEvent';

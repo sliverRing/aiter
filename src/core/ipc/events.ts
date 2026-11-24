@@ -5,6 +5,7 @@ import type {
   FsChangedEvent,
   GitStatusChangedEvent,
   LayoutCommandEvent,
+  PeekDetachedClosedEvent,
   PeekInjectEvent,
   PeekOpenFileEvent,
   PtyExitEvent,
@@ -56,4 +57,12 @@ export async function onPeekOpenFile(
 
 export async function onPeekInject(handler: (event: PeekInjectEvent) => void): Promise<UnlistenFn> {
   return getCurrentWindow().listen<PeekInjectEvent>('peek-inject', (e) => handler(e.payload));
+}
+
+export async function onPeekDetachedClosed(
+  handler: (event: PeekDetachedClosedEvent) => void,
+): Promise<UnlistenFn> {
+  return getCurrentWindow().listen<PeekDetachedClosedEvent>('peek-detached-closed', (e) =>
+    handler(e.payload),
+  );
 }

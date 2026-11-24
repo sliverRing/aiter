@@ -1,8 +1,9 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 
 import type { DirEntryNode } from '@/core/contracts/generated';
 import { useI18n } from '@/core/i18n';
 import { type SemanticIconId, SkinIcon } from '@/design-system/icons';
+import { usePresence } from '@/design-system/primitives';
 import { useSkinStore } from '@/skins';
 
 export interface ContextMenuState {
@@ -34,6 +35,10 @@ export interface TreeContextMenuProps {
 export function TreeContextMenu({ menu, hasGitChange, onClose, onAction }: TreeContextMenuProps) {
   const { t } = useI18n();
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
+  const lastMenuRef = useRef<ContextMenuState | null>(null);
+  if (menu) lastMenuRef.current = menu;
+  const activeMenu = menu ?? lastMenuRef.current;
+  const { mounted, phase } = usePresence(Boolean(menu), 140);
 
   useEffect(() => {
     if (!menu) return;
@@ -49,7 +54,7 @@ export function TreeContextMenu({ menu, hasGitChange, onClose, onAction }: TreeC
     };
   }, [menu, onClose]);
 
-  if (!menu) return null;
+  if (!mounted || !activeMenu) return null;
 
   const items: Array<{
     id: ContextMenuAction;
@@ -57,7 +62,7 @@ export function TreeContextMenu({ menu, hasGitChange, onClose, onAction }: TreeC
     icon: SemanticIconId;
     danger?: boolean;
   }> = [
-    ...(!menu.node.isDir
+    ...(!activeMenu.node.isDir
       ? [
           {
             id: 'open-peek' as const,
@@ -82,7 +87,7 @@ export function TreeContextMenu({ menu, hasGitChange, onClose, onAction }: TreeC
     { id: 'new-folder', label: t('sidebar.menu.newFolder'), icon: 'folder-new' },
     { id: 'rename', label: t('sidebar.menu.rename'), icon: 'file-config' },
     { id: 'reveal', label: t('sidebar.menu.revealOs'), icon: 'reveal-os' },
-    ...(hasGitChange && !menu.node.isDir
+    ...(hasGitChange && !activeMenu.node.isDir
       ? [
           {
             id: 'discard' as const,
@@ -97,15 +102,16 @@ export function TreeContextMenu({ menu, hasGitChange, onClose, onAction }: TreeC
 
   return (
     <div
-      style={{ top: menu.y, left: menu.x }}
-      className="glass-surface fixed z-50 min-w-[188px] rounded-skin-md p-1 text-[12px]"
+      data-phase={phase}
+      style={{ top: activeMenu.y, left: activeMenu.x }}
+      className="context-menu-pop glass-surface fixed z-50 min-w-[188px] rounded-skin-md p-1 text-[12px]"
     >
       {items.map((item) => (
         <button
           key={item.id}
           type="button"
           onClick={() => {
-            onAction(item.id, menu.node);
+            onAction(item.id, activeMenu.node);
             onClose();
           }}
           className={[

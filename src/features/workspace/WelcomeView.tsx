@@ -1,3 +1,5 @@
+import type { CSSProperties } from 'react';
+
 import { useI18n } from '@/core/i18n';
 import { getShortcutKeycaps } from '@/core/shortcuts/registry';
 import { abbreviatePath } from '@/core/utils';
@@ -14,6 +16,7 @@ export function WelcomeView() {
   const { t } = useI18n();
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
   const chromeStyle = useSkinStore((s) => s.activeSkin.meta.chromeStyle);
+  const activeSkinName = useSkinStore((s) => s.activeSkin.meta.name);
   const fxEnabled = useSkinStore((s) => s.fxEnabled);
   const openSettings = useWorkspaceStore((s) => s.openSettings);
   const settingsOpen = useWorkspaceStore((s) => s.settingsOpen);
@@ -34,6 +37,7 @@ export function WelcomeView() {
         <div data-tauri-drag-region="false" className="flex shrink-0 items-center gap-1.5">
           <IconButton
             label={t('titlebar.skinSwitcherAria')}
+            shortcut={getShortcutKeycaps('shell.skinSwitcher')}
             active={skinSwitcherOpen}
             onClick={() => setSkinSwitcherOpen(true)}
           >
@@ -41,6 +45,7 @@ export function WelcomeView() {
           </IconButton>
           <IconButton
             label={t('titlebar.settingsAria')}
+            shortcut={getShortcutKeycaps('workspace.settings')}
             active={settingsOpen}
             onClick={() => openSettings('appearance')}
           >
@@ -79,15 +84,16 @@ export function WelcomeView() {
           </div>
 
           {recentProjects.length > 0 ? (
-            <section className="welcome-tonal-card modal-enter mt-5 w-full rounded-skin-lg p-2">
+            <section className="welcome-tonal-card panel-content-enter mt-5 w-full rounded-skin-lg p-2">
               <h2 className="px-2.5 pt-1 pb-1.5 font-display text-[11px] font-medium text-muted">
                 {t('welcome.recentTitle')}
               </h2>
               <div className="max-h-[220px] space-y-0.5 overflow-y-auto">
-                {recentProjects.map((item) => (
+                {recentProjects.map((item, idx) => (
                   <div
                     key={item.path}
-                    className="group flex items-center justify-between gap-2 rounded-skin-sm transition-colors hover:bg-hover"
+                    style={{ '--stagger-idx': idx } as CSSProperties}
+                    className="stagger-item group flex items-center justify-between gap-2 rounded-skin-sm transition-colors hover:bg-hover"
                   >
                     <button
                       type="button"
@@ -142,6 +148,16 @@ export function WelcomeView() {
               </div>
             </section>
           ) : null}
+
+          <button
+            type="button"
+            onClick={() => setSkinSwitcherOpen(true)}
+            className="glass-pill mt-5 inline-flex items-center gap-2 rounded-full border border-subtle px-3 py-1 text-[11px] text-secondary hover:border-strong hover:text-primary"
+          >
+            <SkinIcon name="skin-switcher" size={14} packId={packId} className="text-accent-alt" />
+            <span>{activeSkinName}</span>
+            <Keycap keys={getShortcutKeycaps('shell.skinSwitcher')} />
+          </button>
         </div>
       </main>
     </div>

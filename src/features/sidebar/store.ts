@@ -129,7 +129,7 @@ export const useTreeStore = create<TreeState>((set, get) => ({
   activeView: 'tree',
   childrenByDir: {},
   expandedDirs: {},
-  showIgnored: false,
+  showIgnored: true,
   filterQuery: '',
   selectedPath: null,
   inlineAction: null,

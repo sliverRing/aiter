@@ -48,6 +48,8 @@ export const enUS = {
   'sidebar.explorerTitle': 'Explorer',
   'sidebar.filterPlaceholder': 'Filter files…',
   'sidebar.toggleIgnoredAria': 'Toggle .gitignore hidden files',
+  'sidebar.hideIgnoredTooltip': 'Hide .gitignore files and folders',
+  'sidebar.showIgnoredTooltip': 'Show .gitignore files and folders',
   'sidebar.newFileAria': 'New File',
   'sidebar.newFolderAria': 'New Folder',
   'sidebar.refreshAria': 'Refresh Explorer',

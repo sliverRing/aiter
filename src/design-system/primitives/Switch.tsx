@@ -21,7 +21,7 @@ export function Switch({
       role="switch"
       aria-checked={checked}
       aria-label={label}
-      title={title ?? label}
+      data-tooltip={title ?? label}
       disabled={disabled}
       data-state={checked ? 'checked' : 'unchecked'}
       onClick={() => onCheckedChange(!checked)}

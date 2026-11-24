@@ -7,7 +7,8 @@ use std::path::PathBuf;
 use tauri::{AppHandle, Emitter, Manager, Theme, TitleBarStyle, WebviewUrl, WebviewWindowBuilder};
 
 use crate::contracts::{
-    PeekInjectEvent, PeekOpenFileEvent, PeekViewMode, SkinMode, VibrancyMaterial,
+    PeekDetachedClosedEvent, PeekInjectEvent, PeekOpenFileEvent, PeekViewMode, SkinMode,
+    VibrancyMaterial,
 };
 use crate::error::{AppError, ErrorCode};
 use crate::services::{
@@ -104,6 +105,23 @@ pub async fn window_detach_peek(
         .build()
         .map_err(|err| AppError::new(ErrorCode::InternalError, err.to_string()))?;
 
+    let app_handle = app.clone();
+    let source_label = source_window_label.clone();
+    let peek_label = label.clone();
+    win.on_window_event(move |event| {
+        if let tauri::WindowEvent::Destroyed = event {
+            let _ = app_handle.emit_to(
+                &source_label,
+                "peek-detached-closed",
+                PeekDetachedClosedEvent {
+                    window_label: peek_label.clone(),
+                    rel_path: None,
+                    mode: None,
+                },
+            );
+        }
+    });
+
     let win_chrome = win.clone();
     let _ = app.run_on_main_thread(move || configure_window_chrome(&win_chrome));
     Ok(label)
@@ -117,6 +135,16 @@ pub fn window_emit_peek_inject(
 ) -> Result<(), AppError> {
     app.emit_to(&target_window_label, "peek-inject", payload)
         .map_err(|err| AppError::new(ErrorCode::WindowNotFound, err.to_string()))
+}
+
+#[tauri::command]
+pub fn window_emit_peek_closed(
+    app: AppHandle,
+    target_window_label: String,
+    payload: PeekDetachedClosedEvent,
+) -> Result<(), AppError> {
+    let _ = app.emit_to(&target_window_label, "peek-detached-closed", payload);
+    Ok(())
 }
 
 fn encode_query_val(raw: &str) -> String {

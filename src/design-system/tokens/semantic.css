@@ -108,3 +108,20 @@
   --scrollbar-thumb-idle: rgb(var(--rgb-scrollbar-thumb) / 0.18);
   --scrollbar-thumb-hover: rgb(var(--rgb-scrollbar-thumb) / 0.36);
 }
+
+:root[data-skin-switching="true"] .app-shell,
+:root[data-skin-switching="true"] .welcome-stage,
+:root[data-skin-switching="true"] .panel-island,
+:root[data-skin-switching="true"] .glass-surface,
+:root[data-skin-switching="true"] .glass-peek-panel,
+:root[data-skin-switching="true"] .glass-pill,
+:root[data-skin-switching="true"] .skin-tab,
+:root[data-skin-switching="true"] .skin-pane-header,
+:root[data-skin-switching="true"] .skin-tree-row,
+:root[data-skin-switching="true"] .launcher-card,
+:root[data-skin-switching="true"] .terminal-canvas {
+  transition:
+    background-color 220ms var(--ease-snappy), color 220ms var(--ease-snappy),
+    border-color 220ms var(--ease-snappy), box-shadow 220ms var(--ease-snappy),
+    border-radius 220ms var(--ease-snappy);
+}

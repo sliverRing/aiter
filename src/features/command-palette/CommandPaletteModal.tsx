@@ -5,7 +5,7 @@ import { gitStatus } from '@/core/ipc';
 import { getShortcutKeycaps } from '@/core/shortcuts/registry';
 import { expandSnippetBody } from '@/core/utils';
 import { type SemanticIconId, SkinIcon } from '@/design-system/icons';
-import { Keycap } from '@/design-system/primitives';
+import { Keycap, usePresence } from '@/design-system/primitives';
 import { usePeekStore } from '@/features/peek';
 import { usePresetStore } from '@/features/presets';
 import { useTreeStore } from '@/features/sidebar';
@@ -61,7 +61,9 @@ export function CommandPaletteModal() {
     else setActiveIdx(0);
   }, [visible]);
 
-  if (!visible || !projectRoot) return null;
+  const { mounted, phase } = usePresence(visible && Boolean(projectRoot), 150);
+
+  if (!mounted || !projectRoot) return null;
 
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? null;
   const focusedPane = activeTab ? panes[activeTab.focusedPaneId] : undefined;
@@ -314,12 +316,16 @@ export function CommandPaletteModal() {
 
   return (
     <div
-      className="fixed inset-0 z-40 flex items-start justify-center bg-app/55 pt-[76px] backdrop-blur-xs"
+      data-phase={phase}
+      className="overlay-backdrop fixed inset-0 z-40 flex items-start justify-center bg-app/55 pt-[76px] backdrop-blur-xs"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) close();
       }}
     >
-      <div className="glass-surface skin-modal modal-enter w-full max-w-[560px] overflow-hidden rounded-skin-md">
+      <div
+        data-phase={phase}
+        className="overlay-sheet glass-surface skin-modal w-full max-w-[560px] overflow-hidden rounded-skin-md"
+      >
         <div className="flex items-center gap-2 border-b border-subtle px-3 py-2.5">
           <SkinIcon
             name="command-palette"

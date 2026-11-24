@@ -81,7 +81,7 @@ export const cyberNeonSkin: SkinDefinition = {
     magenta: '#FF2A85',
     cyan: '#00E5FF',
     white: '#CBD5E1',
-    brightBlack: '#475569',
+    brightBlack: '#7C8CA8',
     brightRed: '#FDA4AF',
     brightGreen: '#6EE7B7',
     brightYellow: '#FDE68A',

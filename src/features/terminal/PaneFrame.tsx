@@ -2,6 +2,7 @@ import { type DragEvent, useState } from 'react';
 
 import { useI18n } from '@/core/i18n';
 import { openExternalUrl } from '@/core/ipc';
+import { getShortcutKeycaps } from '@/core/shortcuts/registry';
 import { SkinIcon } from '@/design-system/icons';
 import { StatusDot } from '@/design-system/primitives';
 import { usePresetStore } from '@/features/presets';
@@ -82,6 +83,7 @@ export function PaneFrame({ paneId, paneIndex, isFocused, isTabVisible }: PaneFr
     <div
       role="region"
       aria-label={t('pane.badgeAria', { index: paneIndex })}
+      data-focused={isFocused ? 'true' : 'false'}
       onMouseDown={() => focusPane(paneId)}
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes('application/x-aicli-path')) {
@@ -113,7 +115,7 @@ export function PaneFrame({ paneId, paneIndex, isFocused, isTabVisible }: PaneFr
             {paneIndex}
           </span>
           <SkinIcon name={presetIcon ?? 'cli-shell'} size={14} packId={packId} />
-          <StatusDot status={pane.status} />
+          <StatusDot status={pane.status} label={t(`terminal.status.${pane.status}`)} />
           <span className="truncate font-display font-medium">
             {pane.mode === 'launcher' ? t('launcher.newSessionTab') : pane.title}
           </span>
@@ -121,6 +123,8 @@ export function PaneFrame({ paneId, paneIndex, isFocused, isTabVisible }: PaneFr
             <button
               key={port}
               type="button"
+              aria-label={t('titlebar.port.aria', { port })}
+              data-tooltip={`http://localhost:${port}`}
               onClick={(e) => {
                 e.stopPropagation();
                 void openExternalUrl(`http://localhost:${port}`);
@@ -137,7 +141,8 @@ export function PaneFrame({ paneId, paneIndex, isFocused, isTabVisible }: PaneFr
           <button
             type="button"
             aria-label={t('pane.splitRightAria')}
-            title={t('pane.splitRightAria')}
+            data-tooltip={t('pane.splitRightAria')}
+            data-tooltip-keys={getShortcutKeycaps('terminal.splitRight').join(',')}
             onClick={(e) => {
               e.stopPropagation();
               splitPane(paneId, 'horizontal');
@@ -149,7 +154,8 @@ export function PaneFrame({ paneId, paneIndex, isFocused, isTabVisible }: PaneFr
           <button
             type="button"
             aria-label={t('pane.splitDownAria')}
-            title={t('pane.splitDownAria')}
+            data-tooltip={t('pane.splitDownAria')}
+            data-tooltip-keys={getShortcutKeycaps('terminal.splitDown').join(',')}
             onClick={(e) => {
               e.stopPropagation();
               splitPane(paneId, 'vertical');
@@ -162,7 +168,8 @@ export function PaneFrame({ paneId, paneIndex, isFocused, isTabVisible }: PaneFr
             <button
               type="button"
               aria-label={t('pane.closeAria')}
-              title={t('pane.closeAria')}
+              data-tooltip={t('pane.closeAria')}
+              data-tooltip-keys={getShortcutKeycaps('terminal.closePane').join(',')}
               onClick={(e) => {
                 e.stopPropagation();
                 handleClose();

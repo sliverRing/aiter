@@ -13,6 +13,30 @@ export interface SkinPreviewCardProps {
   onSelectSkin: (skinId: string) => void;
 }
 
+function getSpecimenMeta(
+  chromeStyle: SkinDefinition['meta']['chromeStyle'],
+  mode: 'dark' | 'light',
+) {
+  switch (chromeStyle) {
+    case 'arcade':
+      return { cmd: 'aicli --cart', badge: '1P', dotClass: 'h-1.5 w-2 rounded-[2px]' };
+    case 'pixel':
+      return { cmd: 'aicli --8bit', badge: '1P', dotClass: 'h-1.5 w-1.5 rounded-none' };
+    case 'neon':
+      return { cmd: 'aicli --hud', badge: 'HUD', dotClass: 'h-[2px] w-2.5 rounded-none' };
+    case 'crt':
+      return { cmd: 'aicli --tty', badge: 'P31', dotClass: 'h-2 w-1 rounded-none' };
+    case 'paper':
+      return { cmd: 'aicli --ink', badge: 'INK', dotClass: 'h-2 w-2 rounded-[2px]' };
+    default:
+      return {
+        cmd: 'aicli --flat',
+        badge: mode === 'dark' ? 'PRO' : 'DAY',
+        dotClass: 'h-1.5 w-1.5 rounded-full',
+      };
+  }
+}
+
 export function SkinPreviewCard({
   family,
   activeSkinId,
@@ -35,6 +59,7 @@ export function SkinPreviewCard({
 
   const packId = previewSkin.icons.packId;
   const chromeStyle = previewSkin.meta.chromeStyle;
+  const specimen = getSpecimenMeta(chromeStyle, previewSkin.meta.mode);
   const isDual = family.variants.length > 1;
   const modeLabel =
     previewSkin.meta.mode === 'light'
@@ -44,10 +69,10 @@ export function SkinPreviewCard({
   return (
     <div
       className={[
-        'flex flex-col rounded-skin-md border p-2 transition-colors',
+        'skin-preview-card flex flex-col rounded-skin-md border p-2 transition-colors duration-150',
         isSelected
-          ? 'border-accent ring-1 ring-inset ring-accent'
-          : 'border-subtle hover:border-strong',
+          ? 'border-accent bg-surface/65 ring-1 ring-inset ring-accent'
+          : 'border-subtle hover:border-strong hover:bg-hover/30',
       ].join(' ')}
     >
       <button
@@ -56,13 +81,15 @@ export function SkinPreviewCard({
         data-skin-preview={chromeStyle}
         data-mode={previewSkin.meta.mode}
         style={scopedStyle}
-        className="skin-preview-window relative flex h-[86px] w-full cursor-pointer flex-col overflow-hidden bg-app text-left text-primary"
+        className="skin-preview-window relative flex h-[88px] w-full cursor-pointer flex-col overflow-hidden bg-app text-left text-primary"
       >
         <div className="skin-preview-trim" aria-hidden="true" />
         <div className="flex h-[24px] shrink-0 items-center justify-between gap-2 bg-app px-2">
           <div className="flex min-w-0 items-center gap-1.5">
-            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent/60" />
-            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent-alt/60" />
+            <span className={`${specimen.dotClass} shrink-0 bg-accent`} />
+            {chromeStyle !== 'paper' && chromeStyle !== 'crt' ? (
+              <span className={`${specimen.dotClass} shrink-0 bg-accent-alt/80`} />
+            ) : null}
             <span className="skin-preview-tab truncate border border-subtle px-1.5 py-0.5 font-display text-[9.5px] font-semibold">
               {previewSkin.meta.name}
             </span>
@@ -74,24 +101,30 @@ export function SkinPreviewCard({
         </div>
 
         <div className="flex min-h-0 flex-1 gap-1.5 bg-app px-1.5 pb-1.5">
-          <div className="flex w-[30%] flex-col justify-center gap-1.5 rounded-skin-sm border border-subtle bg-sidebar px-1.5 py-1">
+          <div className="flex w-[28%] flex-col justify-center gap-1.5 rounded-skin-sm border border-subtle bg-sidebar px-1.5 py-1">
             <span className="h-[3px] w-3/4 rounded-full bg-muted/40" />
             <span className="h-[4px] w-full border-l-2 border-accent bg-accent/20" />
             <span className="h-[3px] w-2/3 rounded-full bg-muted/40" />
           </div>
 
-          <div className="flex min-w-0 flex-1 items-center gap-2 rounded-skin-sm border border-subtle bg-terminal px-2">
+          <div className="relative flex min-w-0 flex-1 items-center gap-2 overflow-hidden rounded-skin-sm border border-subtle bg-terminal px-2">
+            {chromeStyle === 'crt' && fxEnabled ? (
+              <span aria-hidden className="crt-scanlines pointer-events-none absolute inset-0" />
+            ) : null}
             <SkinBrandEmblem size={22} chromeStyle={chromeStyle} />
-            <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-              <div className="flex items-center gap-1.5">
-                <span className="h-[4px] w-6 rounded-full bg-accent" />
-                <span className="h-[4px] w-1/2 rounded-full bg-primary/35" />
+            <div className="relative z-10 flex min-w-0 flex-1 flex-col gap-1">
+              <div className="flex items-center gap-1 truncate font-mono text-[9.5px] leading-none">
+                <span className="shrink-0 font-semibold text-accent">&gt;_</span>
+                <span className="truncate text-primary/85">{specimen.cmd}</span>
               </div>
               <div className="flex items-center gap-1.5">
-                <span className="h-[4px] w-1/3 rounded-full bg-accent-alt/80" />
-                <span className="h-[4px] w-1/4 rounded-full bg-muted/45" />
+                <span className="h-[3px] w-2/5 rounded-full bg-accent-alt/75" />
+                <span className="h-[3px] w-1/4 rounded-full bg-muted/40" />
               </div>
             </div>
+            <span className="skin-preview-keycap relative z-10 shrink-0 px-1 py-0.5 font-mono text-[8.5px] font-semibold tracking-wider text-secondary">
+              {specimen.badge}
+            </span>
           </div>
         </div>
       </button>

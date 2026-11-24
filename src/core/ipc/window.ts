@@ -4,6 +4,7 @@ import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import { openUrl } from '@tauri-apps/plugin-opener';
 
 import type {
+  PeekDetachedClosedEvent,
   PeekInjectEvent,
   PeekViewMode,
   SkinMode,
@@ -92,6 +93,16 @@ export async function windowEmitPeekInject(
   payload: PeekInjectEvent,
 ): Promise<void> {
   await invokeCommand<void>('window_emit_peek_inject', {
+    targetWindowLabel,
+    payload,
+  });
+}
+
+export async function windowEmitPeekClosed(
+  targetWindowLabel: string,
+  payload: PeekDetachedClosedEvent,
+): Promise<void> {
+  await invokeCommand<void>('window_emit_peek_closed', {
     targetWindowLabel,
     payload,
   });

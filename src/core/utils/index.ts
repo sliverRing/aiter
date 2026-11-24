@@ -1,5 +1,6 @@
 export { Dec2026FrameGate, registerDec2026Handler } from './dec2026';
 export { parseOsc52ClipboardPayload } from './osc52';
+export { formatOscColorReply, resolveColorFgBg } from './oscColor';
 export {
   abbreviatePath,
   decodeEscapeSequence,

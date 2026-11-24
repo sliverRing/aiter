@@ -10,6 +10,7 @@ import {
   onPeekOpenFile,
   onWindowCloseRequested,
   settingsGet,
+  windowEmitPeekClosed,
   windowEmitPeekInject,
 } from '@/core/ipc';
 import { SkinAmbientStage } from '@/design-system/primitives';
@@ -98,12 +99,26 @@ export function DetachedPeekView() {
         void usePeekStore.getState().handleFsChanged(evt.modified, evt.removed);
       }),
       onWindowCloseRequested(async () => {
+        const notifyClosed = () => {
+          const cur = usePeekStore.getState();
+          const originWindow = search.get('sourceWindow') || 'main';
+          return windowEmitPeekClosed(originWindow, {
+            windowLabel: getCurrentWindowLabel(),
+            relPath: cur.relPath,
+            mode: cur.viewMode,
+          }).catch(() => {});
+        };
         const peek = usePeekStore.getState();
-        if (!peek.isDirty) return true;
+        if (!peek.isDirty) {
+          await notifyClosed();
+          return true;
+        }
         useWorkspaceStore.getState().requestConfirm({
           title: translate()('peek.unsavedTitle'),
           body: translate()('peek.unsavedCloseBody', { path: peek.relPath ?? '' }),
-          onConfirm: () => void destroyCurrentWindow(),
+          onConfirm: () => {
+            void notifyClosed().then(() => destroyCurrentWindow());
+          },
         });
         return false;
       }),

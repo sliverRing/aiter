@@ -1,6 +1,7 @@
 import type { PeekViewMode } from '@/core/contracts/generated';
 import { useI18n } from '@/core/i18n';
-import { SkinIcon } from '@/design-system/icons';
+import { getShortcutKeycaps } from '@/core/shortcuts/registry';
+import { FileTypeIcon, SkinIcon } from '@/design-system/icons';
 import { useSkinStore } from '@/skins';
 import type { PeekDiffLayout, PeekPresentation } from './store';
 
@@ -47,19 +48,23 @@ export function GlassPeekHeader({
 
   return (
     <div className="flex h-[36px] shrink-0 items-center justify-between gap-2 border-b border-subtle bg-sidebar/55 px-2.5 select-none">
-      <div title={relPath} className="flex min-w-0 flex-1 items-center gap-1.5">
-        <SkinIcon
-          name={viewMode === 'diff' ? 'view-diff' : 'view-code'}
-          size={14}
-          packId={packId}
-          className="shrink-0 text-accent-alt"
-        />
+      <div data-tooltip={relPath} className="flex min-w-0 flex-1 items-center gap-1.5">
+        {viewMode === 'diff' ? (
+          <SkinIcon
+            name="view-diff"
+            size={14}
+            packId={packId}
+            className="shrink-0 text-accent-alt"
+          />
+        ) : (
+          <FileTypeIcon fileName={fileName} size={14} />
+        )}
         <span className="truncate font-display text-[12px] font-semibold text-primary">
           {fileName}
         </span>
         {isDirty ? (
           <span
-            title={t('peek.unsavedDotTitle')}
+            data-tooltip={t('peek.unsavedDotTitle')}
             className="h-2 w-2 shrink-0 rounded-full bg-status-modified"
           />
         ) : null}
@@ -98,7 +103,7 @@ export function GlassPeekHeader({
           <button
             type="button"
             onClick={() => onSetDiffLayout(diffLayout === 'unified' ? 'split' : 'unified')}
-            title={t('peek.toggleDiffLayoutAria')}
+            data-tooltip={t('peek.toggleDiffLayoutAria')}
             className="h-[22px] cursor-pointer rounded-skin-sm border border-subtle bg-surface/65 px-2 text-[10.5px] font-medium text-secondary hover:border-strong hover:text-primary"
           >
             {diffLayout === 'unified' ? t('peek.diffUnified') : t('peek.diffSplit')}
@@ -110,7 +115,8 @@ export function GlassPeekHeader({
             type="button"
             disabled={saving}
             onClick={onSave}
-            title={t('peek.saveAria')}
+            data-tooltip={t('peek.saveAria')}
+            data-tooltip-keys={getShortcutKeycaps('peek.save').join(',')}
             className="inline-flex h-[22px] cursor-pointer items-center gap-1 rounded-skin-sm bg-active px-2 text-[11px] font-medium text-primary hover:opacity-90 disabled:opacity-50"
           >
             <SkinIcon name="save" size={14} packId={packId} />
@@ -123,7 +129,7 @@ export function GlassPeekHeader({
             type="button"
             onClick={onDiscard}
             aria-label={t('peek.discardAria')}
-            title={t('peek.discardAria')}
+            data-tooltip={t('peek.discardAria')}
             className="inline-flex h-[22px] cursor-pointer items-center gap-1 rounded-skin-sm px-1.5 text-[11px] text-muted hover:bg-hover hover:text-status-deleted"
           >
             <SkinIcon name="discard" size={14} packId={packId} />
@@ -135,7 +141,8 @@ export function GlassPeekHeader({
             type="button"
             onClick={onTogglePin}
             aria-label={t('peek.pinToggleAria')}
-            title={t('peek.pinToggleAria')}
+            data-tooltip={t('peek.pinToggleAria')}
+            data-tooltip-keys={getShortcutKeycaps('peek.togglePin').join(',')}
             className={[
               'cursor-pointer rounded-[4px] p-1 transition-colors hover:bg-hover',
               presentation === 'pinned'
@@ -152,7 +159,7 @@ export function GlassPeekHeader({
             type="button"
             onClick={onDetach}
             aria-label={t('peek.detachAria')}
-            title={t('peek.detachAria')}
+            data-tooltip={t('peek.detachAria')}
             className="cursor-pointer rounded-[4px] p-1 text-muted hover:bg-hover hover:text-primary"
           >
             <SkinIcon name="detach-window" size={14} packId={packId} />
@@ -164,7 +171,7 @@ export function GlassPeekHeader({
             type="button"
             onClick={onClose}
             aria-label={t('peek.closeAria')}
-            title={t('peek.closeAria')}
+            data-tooltip={t('peek.closeAria')}
             className="cursor-pointer rounded-[4px] p-1 text-muted hover:bg-hover hover:text-primary"
           >
             <SkinIcon name="close" size={14} packId={packId} />

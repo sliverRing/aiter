@@ -106,7 +106,10 @@ export function SplitTreeView() {
         const isVisible = tab.id === activeTabId;
         const leafOrder = collectLeafPaneIds(tab.root);
         return (
-          <div key={tab.id} className={isVisible ? 'flex h-full w-full' : 'hidden h-full w-full'}>
+          <div
+            key={tab.id}
+            className={isVisible ? 'tab-stage-enter flex h-full w-full' : 'hidden h-full w-full'}
+          >
             <SplitNodeView
               tabId={tab.id}
               node={tab.root}

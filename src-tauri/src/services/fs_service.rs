@@ -104,17 +104,22 @@ pub fn read_dir(
         ));
     }
 
-    let visible_names = collect_direct_names(&target_dir, true);
+    let parent_ignored = is_path_ignored_by_ancestors(&canon_root, &target_dir);
+    let visible_names = if parent_ignored {
+        HashSet::new()
+    } else {
+        collect_direct_names(&target_dir, true)
+    };
     let mut results = Vec::new();
     let entries = fs::read_dir(&target_dir)
         .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?;
 
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
-        if !show_ignored && name == ".git" {
+        if name == ".git" || name == ".DS_Store" || name == "Thumbs.db" {
             continue;
         }
-        let is_ignored = !visible_names.contains(&name);
+        let is_ignored = parent_ignored || !visible_names.contains(&name);
         if !show_ignored && is_ignored {
             continue;
         }
@@ -139,6 +144,21 @@ pub fn read_dir(
         _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
     });
     Ok(results)
+}
+
+fn is_path_ignored_by_ancestors(canon_root: &Path, target_dir: &Path) -> bool {
+    let Ok(rel) = target_dir.strip_prefix(canon_root) else {
+        return false;
+    };
+    let mut current = canon_root.to_path_buf();
+    for component in rel.components() {
+        let name = component.as_os_str().to_string_lossy();
+        if !collect_direct_names(&current, true).contains(name.as_ref()) {
+            return true;
+        }
+        current.push(component);
+    }
+    false
 }
 
 fn collect_direct_names(dir: &Path, respect_ignore: bool) -> HashSet<String> {

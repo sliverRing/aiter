@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { type CSSProperties, useEffect, useMemo, useState } from 'react';
 
 import { useI18n } from '@/core/i18n';
 import { CliBrandEmblem, SkinIcon } from '@/design-system/icons';
@@ -132,7 +132,8 @@ export function QuickLauncher({ paneId, isFocused }: QuickLauncherProps) {
               <div
                 key={preset.id}
                 data-cli-brand={preset.icon}
-                className="launcher-card group relative flex items-center rounded-skin-lg"
+                style={{ '--stagger-idx': idx } as CSSProperties}
+                className="launcher-card stagger-item group relative flex items-center rounded-skin-lg"
               >
                 <button
                   type="button"
@@ -162,7 +163,7 @@ export function QuickLauncher({ paneId, isFocused }: QuickLauncherProps) {
                       type="button"
                       onClick={() => void toggleAutoLaunchPreset(preset.id)}
                       aria-label={t('launcher.pinDefaultAria')}
-                      title={t('launcher.pinDefaultAria')}
+                      data-tooltip={t('launcher.pinDefaultAria')}
                       className={[
                         'rounded-skin-sm p-1 transition-opacity',
                         isPinned
@@ -188,34 +189,46 @@ export function QuickLauncher({ paneId, isFocused }: QuickLauncherProps) {
               className="flex items-center gap-1.5 self-start rounded-skin-sm py-0.5 text-[11px] text-muted transition-colors hover:text-secondary"
             >
               <SkinIcon
-                name={showUnavailable ? 'chevron-down' : 'chevron-right'}
+                name="chevron-right"
                 size={14}
                 packId={packId}
+                className={[
+                  'transition-transform duration-150',
+                  showUnavailable ? 'rotate-90' : 'rotate-0',
+                ].join(' ')}
               />
               <span>
                 {t('launcher.sectionUnavailable')} ({unavailablePresets.length})
               </span>
             </button>
-            {showUnavailable ? (
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                {unavailablePresets.map((preset) => (
-                  <div
-                    key={preset.id}
-                    className="flex items-center gap-2.5 rounded-skin-md bg-surface/60 px-3 py-2 opacity-60"
-                  >
-                    <CliBrandEmblem icon={preset.icon} size="sm" muted />
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-[12px] font-medium text-secondary">
-                        {preset.name}
-                      </p>
-                      <p className="truncate text-[10px] text-muted">
-                        {t('launcher.notInstalled')}
-                      </p>
+            <div
+              className={['accordion-grid', !showUnavailable ? 'pointer-events-none' : ''].join(
+                ' ',
+              )}
+              data-open={showUnavailable ? 'true' : 'false'}
+              aria-hidden={!showUnavailable}
+            >
+              <div>
+                <div className="grid grid-cols-1 gap-2 pt-0.5 sm:grid-cols-2">
+                  {unavailablePresets.map((preset) => (
+                    <div
+                      key={preset.id}
+                      className="flex items-center gap-2.5 rounded-skin-md bg-surface/60 px-3 py-2 opacity-60"
+                    >
+                      <CliBrandEmblem icon={preset.icon} size="sm" muted />
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-[12px] font-medium text-secondary">
+                          {preset.name}
+                        </p>
+                        <p className="truncate text-[10px] text-muted">
+                          {t('launcher.notInstalled')}
+                        </p>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  ))}
+                </div>
               </div>
-            ) : null}
+            </div>
           </div>
         ) : null}
       </div>

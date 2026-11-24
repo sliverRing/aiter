@@ -3,8 +3,8 @@ import { useEffect, useState } from 'react';
 import type { FuzzyFileMatch } from '@/core/contracts/generated';
 import { useI18n } from '@/core/i18n';
 import { fsFuzzySearch } from '@/core/ipc';
-import { SkinIcon } from '@/design-system/icons';
-import { Keycap } from '@/design-system/primitives';
+import { FileTypeIcon, SkinIcon } from '@/design-system/icons';
+import { Keycap, usePresence } from '@/design-system/primitives';
 import { usePeekStore } from '@/features/peek';
 import { useTerminalStore } from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
@@ -42,7 +42,9 @@ export function QuickOpenModal() {
     if (!visible) setQuery('');
   }, [visible]);
 
-  if (!visible || !projectRoot) return null;
+  const { mounted, phase } = usePresence(visible && Boolean(projectRoot), 150);
+
+  if (!mounted || !projectRoot) return null;
 
   const blindInject = (match: FuzzyFileMatch | undefined) => {
     if (!match) return;
@@ -80,12 +82,16 @@ export function QuickOpenModal() {
 
   return (
     <div
-      className="fixed inset-0 z-40 flex items-start justify-center bg-app/55 pt-[76px] backdrop-blur-xs"
+      data-phase={phase}
+      className="overlay-backdrop fixed inset-0 z-40 flex items-start justify-center bg-app/55 pt-[76px] backdrop-blur-xs"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) setQuickOpenVisible(false);
       }}
     >
-      <div className="glass-surface skin-modal modal-enter w-full max-w-[540px] overflow-hidden rounded-skin-md">
+      <div
+        data-phase={phase}
+        className="overlay-sheet glass-surface skin-modal w-full max-w-[540px] overflow-hidden rounded-skin-md"
+      >
         <div className="flex items-center gap-2 border-b border-subtle px-3 py-2.5">
           <SkinIcon name="search" size={16} packId={packId} className="shrink-0 text-accent-alt" />
           <input
@@ -119,7 +125,7 @@ export function QuickOpenModal() {
                 ].join(' ')}
               >
                 <div className="flex min-w-0 items-center gap-2">
-                  <SkinIcon name="file-code" size={14} packId={packId} className="shrink-0" />
+                  <FileTypeIcon fileName={match.fileName} size={14} />
                   <span className="truncate font-medium text-primary">{match.fileName}</span>
                   {match.dirPath ? (
                     <span className="truncate font-mono text-[11px] text-muted">

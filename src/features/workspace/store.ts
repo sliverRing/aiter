@@ -29,6 +29,7 @@ interface WorkspaceState {
   recentProjects: ProjectSummary[];
   sidebarWidth: number;
   sidebarCollapsed: boolean;
+  sidebarResizing: boolean;
   quickOpenVisible: boolean;
   commandPaletteVisible: boolean;
   settingsOpen: boolean;
@@ -42,6 +43,7 @@ interface WorkspaceState {
   removeRecent: (path: string) => Promise<void>;
   toggleSidebar: () => void;
   setSidebarWidth: (width: number, persist?: boolean) => void;
+  setSidebarResizing: (resizing: boolean) => void;
   toggleAutoLaunchPreset: (presetId: string) => Promise<void>;
   persistLastLayout: (layout: ProjectLastLayout) => Promise<void>;
   setQuickOpenVisible: (visible: boolean) => void;
@@ -61,6 +63,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   recentProjects: [],
   sidebarWidth: 240,
   sidebarCollapsed: false,
+  sidebarResizing: false,
   quickOpenVisible: false,
   commandPaletteVisible: false,
   settingsOpen: false,
@@ -149,6 +152,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       });
     }
   },
+  setSidebarResizing: (sidebarResizing) => set({ sidebarResizing }),
   toggleAutoLaunchPreset: async (presetId) => {
     const { projectRoot, projectConfig } = get();
     if (!projectRoot || !projectConfig) return;

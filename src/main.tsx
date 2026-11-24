@@ -4,6 +4,7 @@ import './design-system/tokens/fonts.css';
 import './design-system/tokens/tailwind.css';
 import '@xterm/xterm/css/xterm.css';
 import './design-system/tokens/components.css';
+import './design-system/tokens/file-icons.css';
 import './design-system/tokens/animations.css';
 import './design-system/tokens/skins/arcade.css';
 import './design-system/tokens/skins/pixel.css';

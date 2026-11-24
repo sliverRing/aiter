@@ -137,7 +137,7 @@ export function CliSettingsTab() {
                 <button
                   type="button"
                   aria-label={t('settings.cli.deleteSnippetAria')}
-                  title={t('settings.cli.deleteSnippetAria')}
+                  data-tooltip={t('settings.cli.deleteSnippetAria')}
                   onClick={() => void saveSnippets(snippets.filter((s) => s.id !== snippet.id))}
                   className="rounded-[4px] p-1 text-muted hover:bg-hover hover:text-status-deleted"
                 >

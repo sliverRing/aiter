@@ -108,7 +108,7 @@ export function PaneSearchBar({ term, onClose }: PaneSearchBarProps) {
       <button
         type="button"
         aria-label={t('terminal.searchPrevAria')}
-        title={t('terminal.searchPrevAria')}
+        data-tooltip={t('terminal.searchPrevAria')}
         onClick={() => stepMatch(-1)}
         className="cursor-pointer rounded-[4px] p-0.5 text-secondary hover:bg-hover hover:text-primary"
       >
@@ -117,7 +117,7 @@ export function PaneSearchBar({ term, onClose }: PaneSearchBarProps) {
       <button
         type="button"
         aria-label={t('terminal.searchNextAria')}
-        title={t('terminal.searchNextAria')}
+        data-tooltip={t('terminal.searchNextAria')}
         onClick={() => stepMatch(1)}
         className="cursor-pointer rounded-[4px] p-0.5 text-secondary hover:bg-hover hover:text-primary"
       >
@@ -126,7 +126,7 @@ export function PaneSearchBar({ term, onClose }: PaneSearchBarProps) {
       <button
         type="button"
         aria-label={t('terminal.searchCloseAria')}
-        title={t('terminal.searchCloseAria')}
+        data-tooltip={t('terminal.searchCloseAria')}
         onClick={handleClose}
         className="cursor-pointer rounded-[4px] p-0.5 text-muted hover:bg-hover hover:text-primary"
       >

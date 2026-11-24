@@ -81,7 +81,7 @@ export const crtHackerSkin: SkinDefinition = {
     magenta: '#C084FC',
     cyan: '#2DD4BF',
     white: '#D7FCE2',
-    brightBlack: '#3F6E50',
+    brightBlack: '#5EA378',
     brightRed: '#FCA5A5',
     brightGreen: '#9EFFBE',
     brightYellow: '#FDE68A',

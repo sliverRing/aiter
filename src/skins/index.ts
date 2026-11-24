@@ -13,4 +13,8 @@ export {
   findSkinFamilyBySkinId,
 } from './presets/registry';
 export type { SkinDescKey, SkinFamily } from './presets/registry';
+export {
+  TERMINAL_MIN_CONTRAST_RATIO,
+  buildXtermTheme,
+} from './terminalTheme';
 export { useSkinStore } from './store';

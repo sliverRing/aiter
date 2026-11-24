@@ -4,9 +4,9 @@ import type { CliIconId } from '@/core/contracts/generated';
 import { CLI_BRAND_LABELS, renderCliBrandPaths } from './cliBrands';
 
 const SIZE_MAP = {
-  sm: { tile: 26, glyph: 15, radius: 'rounded-[8px]' },
-  md: { tile: 36, glyph: 20, radius: 'rounded-[10px]' },
-  lg: { tile: 48, glyph: 26, radius: 'rounded-[14px]' },
+  sm: { tile: 26, glyph: 15 },
+  md: { tile: 36, glyph: 20 },
+  lg: { tile: 48, glyph: 26 },
 } as const;
 
 export interface CliBrandEmblemProps {
@@ -18,8 +18,8 @@ export interface CliBrandEmblemProps {
 }
 
 /**
- * Skin-harmonized frosted-glass CLI brand tile rendering authentic brand vector geometry
- * with subtle skin tinting, hover glass sheen, and optional ready status indicator.
+ * Skin-harmonized CLI brand tile adapting silhouette, radius, and chamfer geometry
+ * per active skin without hard-coded rounded corners or synthetic glare strips.
  */
 export function CliBrandEmblem({
   icon,
@@ -28,7 +28,7 @@ export function CliBrandEmblem({
   showReadyDot = false,
   className,
 }: CliBrandEmblemProps) {
-  const { tile, glyph, radius } = SIZE_MAP[size];
+  const { tile, glyph } = SIZE_MAP[size];
   const gradId = `cli-grad-${useId().replaceAll(':', '')}`;
 
   return (
@@ -38,11 +38,9 @@ export function CliBrandEmblem({
       style={{ width: `${tile}px`, height: `${tile}px` }}
       className={[
         'cli-emblem-tile relative inline-flex shrink-0 items-center justify-center overflow-hidden select-none',
-        radius,
         className ?? '',
       ].join(' ')}
     >
-      <div className="cli-emblem-sheen pointer-events-none absolute inset-y-0 -left-1/2 w-1/2" />
       <svg
         width={glyph}
         height={glyph}

@@ -116,6 +116,8 @@ export function projectScopedSkinVars(
   };
 }
 
+let skinSwitchTimer: ReturnType<typeof setTimeout> | null = null;
+
 export function applySkinToDom(
   skin: SkinDefinition,
   glassEnabled: boolean,
@@ -124,6 +126,15 @@ export function applySkinToDom(
 ): void {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
+  const prevSkin = root.getAttribute('data-skin');
+  if (prevSkin && prevSkin !== skin.meta.id) {
+    root.setAttribute('data-skin-switching', 'true');
+    if (skinSwitchTimer !== null) clearTimeout(skinSwitchTimer);
+    skinSwitchTimer = setTimeout(() => {
+      skinSwitchTimer = null;
+      root.removeAttribute('data-skin-switching');
+    }, 260);
+  }
   root.setAttribute('data-skin', skin.meta.id);
   root.setAttribute('data-mode', skin.meta.mode);
   root.setAttribute('data-chrome-style', skin.meta.chromeStyle);

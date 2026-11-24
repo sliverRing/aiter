@@ -10,6 +10,7 @@ import {
   onGitStatusChanged,
   onLayoutCommand,
   onMenuOpenProject,
+  onPeekDetachedClosed,
   onPeekInject,
   onPtyExit,
   onPtyStatus,
@@ -18,7 +19,7 @@ import {
   settingsGet,
   windowCloseCleanup,
 } from '@/core/ipc';
-import { SkinAmbientStage } from '@/design-system/primitives';
+import { SkinAmbientStage, TooltipLayer } from '@/design-system/primitives';
 import { CommandPaletteModal, QuickOpenModal } from '@/features/command-palette';
 import { DetachedPeekView, GlassPeekPanel, usePeekStore } from '@/features/peek';
 import { usePresetStore } from '@/features/presets';
@@ -90,6 +91,9 @@ function WorkspaceApp() {
         void usePeekStore.getState().handleFsChanged(evt.modified, evt.removed);
       }),
       onGitStatusChanged((evt) => useTreeStore.getState().applyGitStatusSnapshot(evt.snapshot)),
+      onPeekDetachedClosed((evt) => {
+        void usePeekStore.getState().handleDetachedClosed(evt);
+      }),
       onPeekInject((evt) => {
         const term = useTerminalStore.getState();
         const target = evt.target === 'all' ? 'all' : 'active';
@@ -226,7 +230,7 @@ function WorkspaceApp() {
     <div className="app-shell relative flex h-screen w-screen flex-col overflow-hidden">
       <SkinAmbientStage variant="workspace" chromeStyle={chromeStyle} fxEnabled={fxEnabled} />
       <Titlebar />
-      <div className="flex min-h-0 flex-1 gap-2 overflow-hidden px-2 pb-2">
+      <div className="flex min-h-0 flex-1 overflow-hidden px-2 pb-2">
         <FileSidebar />
         <main className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
           <SplitTreeView />
@@ -248,5 +252,10 @@ export function App() {
   const isDetachedPeek =
     typeof window !== 'undefined' &&
     new URLSearchParams(window.location.search).get('peek') === '1';
-  return isDetachedPeek ? <DetachedPeekView /> : <WorkspaceApp />;
+  return (
+    <>
+      {isDetachedPeek ? <DetachedPeekView /> : <WorkspaceApp />}
+      <TooltipLayer />
+    </>
+  );
 }

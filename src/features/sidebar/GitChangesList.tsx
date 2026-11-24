@@ -2,7 +2,7 @@ import type { DragEvent } from 'react';
 
 import type { GitFileStatus } from '@/core/contracts/generated';
 import { useI18n } from '@/core/i18n';
-import { SkinIcon } from '@/design-system/icons';
+import { FileTypeIcon, SkinIcon } from '@/design-system/icons';
 import { useSkinStore } from '@/skins';
 import {
   GIT_STATUS_BADGE,
@@ -75,14 +75,9 @@ export function GitChangesList({
               type="button"
               onClick={() => onSelectChange(item.relPath)}
               className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left"
-              title={item.relPath}
+              data-tooltip={item.relPath}
             >
-              <SkinIcon
-                name="view-diff"
-                size={14}
-                packId={packId}
-                className="shrink-0 text-muted"
-              />
+              <FileTypeIcon fileName={item.fileName} size={14} />
               <span className="truncate font-medium text-primary">{item.fileName}</span>
               {item.dirPath ? (
                 <span className="min-w-0 flex-1 truncate font-mono text-[10px] text-muted">
@@ -95,7 +90,7 @@ export function GitChangesList({
               <button
                 type="button"
                 aria-label={t('sidebar.menu.sendToTerminal')}
-                title={t('sidebar.menu.sendToTerminal')}
+                data-tooltip={t('sidebar.menu.sendToTerminal')}
                 onClick={() => onSendToTerminal(item.relPath)}
                 className="cursor-pointer rounded-[4px] p-0.5 text-muted hover:bg-hover hover:text-primary"
               >
@@ -104,7 +99,7 @@ export function GitChangesList({
               <button
                 type="button"
                 aria-label={t('peek.viewCodeAria')}
-                title={t('peek.viewCodeAria')}
+                data-tooltip={t('peek.viewCodeAria')}
                 onClick={() => onOpenCode(item.relPath)}
                 className="cursor-pointer rounded-[4px] p-0.5 text-muted hover:bg-hover hover:text-primary"
               >
@@ -113,7 +108,7 @@ export function GitChangesList({
               <button
                 type="button"
                 aria-label={t('peek.discardAria')}
-                title={t('peek.discardAria')}
+                data-tooltip={t('peek.discardAria')}
                 onClick={() => onDiscard(item.relPath, item.status)}
                 className="cursor-pointer rounded-[4px] p-0.5 text-muted hover:bg-hover hover:text-status-deleted"
               >
@@ -126,7 +121,7 @@ export function GitChangesList({
             ) : null}
 
             <span
-              title={t(GIT_STATUS_LABEL_KEY[item.status])}
+              data-tooltip={t(GIT_STATUS_LABEL_KEY[item.status])}
               className={[
                 'w-[14px] shrink-0 text-right font-mono text-[10px] font-semibold',
                 gitStatusToneClass(item.status),

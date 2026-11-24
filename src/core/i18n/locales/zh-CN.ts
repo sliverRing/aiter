@@ -48,6 +48,8 @@ export const zhCN = {
   'sidebar.explorerTitle': '目录树',
   'sidebar.filterPlaceholder': '过滤文件名…',
   'sidebar.toggleIgnoredAria': '显示或隐藏被 .gitignore 忽略的文件',
+  'sidebar.hideIgnoredTooltip': '隐藏 .gitignore 忽略的文件与目录',
+  'sidebar.showIgnoredTooltip': '显示 .gitignore 忽略的文件与目录',
   'sidebar.newFileAria': '新建文件',
   'sidebar.newFolderAria': '新建文件夹',
   'sidebar.refreshAria': '刷新目录树',

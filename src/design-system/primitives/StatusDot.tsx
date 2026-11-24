@@ -18,7 +18,7 @@ export function StatusDot({ status, label }: StatusDotProps) {
     <span
       role="status"
       aria-label={label ?? status}
-      title={label ?? status}
+      data-tooltip={label}
       className={['skin-status-dot inline-block h-1.5 w-1.5 shrink-0', STATUS_CLASS[status]].join(
         ' ',
       )}

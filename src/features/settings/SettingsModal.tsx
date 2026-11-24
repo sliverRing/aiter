@@ -2,7 +2,7 @@ import { useEffect } from 'react';
 
 import { useI18n } from '@/core/i18n';
 import { type SemanticIconId, SkinIcon } from '@/design-system/icons';
-import { Keycap } from '@/design-system/primitives';
+import { Keycap, usePresence } from '@/design-system/primitives';
 import { type SettingsTabId, useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
 import { AppearanceSettingsTab } from './AppearanceSettingsTab';
@@ -30,7 +30,9 @@ export function SettingsModal() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, closeSettings]);
 
-  if (!open) return null;
+  const { mounted, phase } = usePresence(open, 160);
+
+  if (!mounted) return null;
 
   const navItems: Array<{
     id: SettingsTabId;
@@ -68,12 +70,16 @@ export function SettingsModal() {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-app/55 px-4 backdrop-blur-xs"
+      data-phase={phase}
+      className="overlay-backdrop fixed inset-0 z-50 flex items-center justify-center bg-app/55 px-4 backdrop-blur-xs"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) closeSettings();
       }}
     >
-      <div className="glass-surface skin-modal modal-enter flex h-[560px] max-h-[84vh] w-[780px] max-w-[92vw] overflow-hidden rounded-skin-md">
+      <div
+        data-phase={phase}
+        className="overlay-sheet glass-surface skin-modal flex h-[560px] max-h-[84vh] w-[780px] max-w-[92vw] overflow-hidden rounded-skin-md"
+      >
         <aside className="flex w-[200px] shrink-0 flex-col gap-1 bg-sidebar p-3 select-none">
           <div className="mb-2 flex items-center gap-2 px-2 py-1 font-display text-[13px] font-semibold text-primary">
             <SkinIcon name="settings" size={16} packId={packId} className="text-accent-alt" />
@@ -87,7 +93,7 @@ export function SettingsModal() {
                 type="button"
                 onClick={() => setSettingsTab(item.id)}
                 className={[
-                  'flex h-[32px] w-full items-center gap-2.5 rounded-skin-sm px-2.5 text-left text-[12px] transition-colors',
+                  'flex h-[32px] w-full items-center gap-2.5 rounded-skin-sm px-2.5 text-left text-[12px] transition-colors duration-150',
                   selected
                     ? 'bg-active font-medium text-primary'
                     : 'text-secondary hover:bg-hover hover:text-primary',
@@ -116,6 +122,7 @@ export function SettingsModal() {
             <button
               type="button"
               aria-label={t('confirm.cancel')}
+              data-tooltip={t('quickOpen.hintClose')}
               onClick={closeSettings}
               className="inline-flex shrink-0 items-center gap-1.5 rounded-skin-sm p-1 text-muted hover:bg-hover hover:text-primary"
             >
@@ -125,10 +132,12 @@ export function SettingsModal() {
           </div>
 
           <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-5">
-            {activeTab === 'general' ? <GeneralSettingsTab /> : null}
-            {activeTab === 'appearance' ? <AppearanceSettingsTab /> : null}
-            {activeTab === 'cli' ? <CliSettingsTab /> : null}
-            {activeTab === 'shortcuts' ? <ShortcutsSettingsTab /> : null}
+            <div key={activeTab} className="panel-content-enter">
+              {activeTab === 'general' ? <GeneralSettingsTab /> : null}
+              {activeTab === 'appearance' ? <AppearanceSettingsTab /> : null}
+              {activeTab === 'cli' ? <CliSettingsTab /> : null}
+              {activeTab === 'shortcuts' ? <ShortcutsSettingsTab /> : null}
+            </div>
           </div>
         </section>
       </div>

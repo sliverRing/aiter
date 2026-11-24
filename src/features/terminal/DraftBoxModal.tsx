@@ -6,7 +6,7 @@ import { formatAppError } from '@/core/i18n';
 import { clipboardSaveImage, gitStatus, normalizeIpcError } from '@/core/ipc';
 import { expandSnippetBody, formatImagePasteRef } from '@/core/utils';
 import { SkinIcon } from '@/design-system/icons';
-import { Keycap } from '@/design-system/primitives';
+import { Keycap, usePresence } from '@/design-system/primitives';
 import { useTreeStore } from '@/features/sidebar';
 import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
@@ -108,7 +108,9 @@ export function DraftBoxModal() {
     consumePendingInsert();
   }, [open, pendingInsert, insertAtCursor, consumePendingInsert]);
 
-  if (!open || !projectRoot) return null;
+  const { mounted, phase } = usePresence(open && Boolean(projectRoot), 150);
+
+  if (!mounted || !projectRoot) return null;
 
   const q = slashMatch?.query.toLowerCase() ?? '';
   const filteredSnippets = slashMatch
@@ -167,12 +169,16 @@ export function DraftBoxModal() {
 
   return (
     <div
-      className="fixed inset-0 z-40 flex items-center justify-center bg-app/55 px-4 backdrop-blur-xs"
+      data-phase={phase}
+      className="overlay-backdrop fixed inset-0 z-40 flex items-center justify-center bg-app/55 px-4 backdrop-blur-xs"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) closeDraft();
       }}
     >
-      <div className="glass-surface skin-modal modal-enter w-full max-w-[660px] rounded-skin-md p-3.5">
+      <div
+        data-phase={phase}
+        className="overlay-sheet glass-surface skin-modal w-full max-w-[660px] rounded-skin-md p-3.5"
+      >
         <div className="mb-2.5 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 font-display text-[12px] font-semibold text-primary">
             <SkinIcon name="draft-box" size={16} packId={packId} className="text-accent-alt" />

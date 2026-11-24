@@ -92,6 +92,7 @@ pub fn run() {
             commands::window::window_notify,
             commands::window::window_detach_peek,
             commands::window::window_emit_peek_inject,
+            commands::window::window_emit_peek_closed,
             commands::fs::fs_read_dir,
             commands::fs::fs_fuzzy_search,
             commands::fs::fs_create_entry,

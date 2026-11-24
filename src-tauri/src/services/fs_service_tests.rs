@@ -41,6 +41,9 @@ fn creates_renames_lists_and_respects_gitignore() -> Result<(), AppError> {
     let root = temp_test_dir("ops");
     let root_str = root.to_string_lossy();
     let _ = fs::write(root.join(".gitignore"), "ignored_dir/\n*.tmp\n");
+    let _ = fs::create_dir_all(root.join(".git"));
+    let _ = fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n");
+    let _ = fs::write(root.join(".DS_Store"), "finder");
     let _ = fs::create_dir_all(root.join("ignored_dir"));
     let _ = fs::write(root.join("ignored_dir/secret.txt"), "x");
     let _ = fs::write(root.join("scratch.tmp"), "y");
@@ -58,6 +61,13 @@ fn creates_renames_lists_and_respects_gitignore() -> Result<(), AppError> {
     assert!(hidden_entries
         .iter()
         .any(|e| e.name == "ignored_dir" && e.is_ignored));
+    assert!(!hidden_entries.iter().any(|e| e.name == ".git"));
+    assert!(!hidden_entries.iter().any(|e| e.name == ".DS_Store"));
+
+    let ignored_children = read_dir(&root_str, "ignored_dir", true)?;
+    assert!(ignored_children
+        .iter()
+        .any(|e| e.name == "secret.txt" && e.is_ignored));
 
     let fuzzy = fuzzy_search(&root_str, "app", 20)?;
     assert_eq!(

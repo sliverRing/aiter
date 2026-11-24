@@ -1,8 +1,8 @@
-import { type MouseEvent as ReactMouseEvent, useMemo } from 'react';
+import { type MouseEvent as ReactMouseEvent, useMemo, useRef } from 'react';
 
 import { formatAppError, useI18n } from '@/core/i18n';
 import { normalizeIpcError } from '@/core/ipc';
-import { useResizeDrag } from '@/design-system/primitives';
+import { usePresence, useResizeDrag } from '@/design-system/primitives';
 import { useTreeStore } from '@/features/sidebar';
 import { collectLeafPaneIds, useTerminalStore } from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
@@ -75,20 +75,30 @@ export function GlassPeekPanel() {
       .filter((item): item is FeedTargetPane => item !== null);
   }, [activeTab, panes]);
 
-  if (!isOpen || !relPath || !projectRoot) return null;
+  const visible = isOpen && Boolean(relPath) && Boolean(projectRoot);
+  const { mounted, phase } = usePresence(visible, 170);
+  const lastDockRef = useRef<'left' | 'right'>(dodge.dockSide);
+  const lastPathRef = useRef<string | null>(relPath);
+  if (visible && relPath) {
+    lastDockRef.current = dodge.dockSide;
+    lastPathRef.current = relPath;
+  }
+  const activeRelPath = relPath ?? lastPathRef.current;
+
+  if (!mounted || !activeRelPath || !projectRoot) return null;
 
   const isBinary = viewMode === 'diff' ? Boolean(diffData?.isBinary) : Boolean(fileData?.isBinary);
   const canSave = !isBinary && !fileData?.truncated;
-  const hasGitChange = Boolean(gitEntries[relPath]);
+  const hasGitChange = Boolean(gitEntries[activeRelPath]);
 
   const handleDiscard = () => {
-    const status = gitEntries[relPath] ?? 'modified';
+    const status = gitEntries[activeRelPath] ?? 'modified';
     const isUntracked = status === 'untracked' || status === 'added';
     requestConfirm({
       title: t('peek.discardConfirmTitle'),
       body: isUntracked
-        ? t('peek.discardUntrackedBody', { path: relPath })
-        : t('peek.discardTrackedBody', { path: relPath }),
+        ? t('peek.discardUntrackedBody', { path: activeRelPath })
+        : t('peek.discardTrackedBody', { path: activeRelPath }),
       onConfirm: () => {
         void discardCurrentFile().catch((err: unknown) =>
           showToast(formatAppError(normalizeIpcError(err), t), 'error'),
@@ -114,10 +124,10 @@ export function GlassPeekPanel() {
 
   const handleSendLineRef = (target: 'active' | 'all' | string) => {
     if (!activeSelection) return;
-    const absPath = `${projectRoot}/${relPath}`;
+    const absPath = `${projectRoot}/${activeRelPath}`;
     const count = injectLineRefToTarget(
       target,
-      relPath,
+      activeRelPath,
       absPath,
       activeSelection.startLine,
       activeSelection.endLine,
@@ -129,7 +139,7 @@ export function GlassPeekPanel() {
     if (!activeSelection) return;
     const count = injectSnippetToTarget(
       target,
-      relPath,
+      activeRelPath,
       activeSelection.startLine,
       activeSelection.endLine,
       activeSelection.text,
@@ -148,7 +158,7 @@ export function GlassPeekPanel() {
   const panelInner = (
     <div className="glass-peek-panel flex h-full w-full flex-col overflow-hidden rounded-skin-md">
       <GlassPeekHeader
-        relPath={relPath}
+        relPath={activeRelPath}
         isDirty={isDirty}
         canSave={canSave}
         saving={saving}
@@ -165,7 +175,7 @@ export function GlassPeekPanel() {
         onClose={() => close()}
       />
       <GlassPeekBody
-        relPath={relPath}
+        relPath={activeRelPath}
         viewMode={viewMode}
         diffLayout={diffLayout}
         loading={loading}
@@ -191,7 +201,12 @@ export function GlassPeekPanel() {
 
   if (presentation === 'pinned') {
     return (
-      <div style={{ width: `${pinnedWidth}px` }} className="relative ml-2 flex h-full shrink-0">
+      <div
+        data-side="right"
+        data-phase={phase}
+        style={{ width: `${pinnedWidth}px` }}
+        className="peek-slide relative ml-2 flex h-full shrink-0"
+      >
         <hr
           aria-orientation="vertical"
           tabIndex={0}
@@ -205,14 +220,16 @@ export function GlassPeekPanel() {
 
   return (
     <div
+      data-side={lastDockRef.current}
+      data-phase={phase}
       style={{
         width: `${dodge.widthPercent}%`,
         maxWidth: `${dodge.maxWidthPx}px`,
         minWidth: `${dodge.minWidthPx}px`,
       }}
       className={[
-        'modal-enter absolute top-0 bottom-0 z-30 flex',
-        dodge.dockSide === 'left' ? 'left-0' : 'right-0',
+        'peek-slide absolute top-0 bottom-0 z-30 flex',
+        lastDockRef.current === 'left' ? 'left-0' : 'right-0',
       ].join(' ')}
     >
       {panelInner}

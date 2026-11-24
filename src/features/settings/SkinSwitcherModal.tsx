@@ -2,7 +2,7 @@ import { type CSSProperties, useCallback, useEffect, useState } from 'react';
 
 import { useI18n } from '@/core/i18n';
 import { SkinBrandEmblem, SkinIcon } from '@/design-system/icons';
-import { Keycap, Switch } from '@/design-system/primitives';
+import { Keycap, Switch, usePresence } from '@/design-system/primitives';
 import { useWorkspaceStore } from '@/features/workspace';
 import { BUILTIN_SKINS, projectScopedSkinVars, useSkinStore } from '@/skins';
 
@@ -74,16 +74,22 @@ export function SkinSwitcherModal() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, activeIdx, handleCancel, handleCommitIdx, previewSkinById]);
 
-  if (!open) return null;
+  const { mounted, phase } = usePresence(open, 150);
+
+  if (!mounted) return null;
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-app/55 px-4 pt-[76px] backdrop-blur-xs"
+      data-phase={phase}
+      className="overlay-backdrop fixed inset-0 z-50 flex items-start justify-center bg-app/55 px-4 pt-[76px] backdrop-blur-xs"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) handleCancel();
       }}
     >
-      <div className="glass-surface skin-modal modal-enter w-full max-w-[480px] overflow-hidden rounded-skin-md">
+      <div
+        data-phase={phase}
+        className="overlay-sheet glass-surface skin-modal w-full max-w-[480px] overflow-hidden rounded-skin-md"
+      >
         <div className="flex items-center justify-between gap-3 border-b border-subtle px-4 py-3">
           <div className="flex min-w-0 items-center gap-2.5">
             <SkinIcon

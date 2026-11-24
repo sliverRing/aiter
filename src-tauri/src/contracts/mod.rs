@@ -32,10 +32,11 @@ mod bindings {
         AppSettings, CliIconId, CliPreset, DetectResult, DirEntryNode, EnvProbeSource, EnvSummary,
         FileReadResult, FsChangedEvent, FsEntryKind, FuzzyFileMatch, GitDiffResult, GitFileStatus,
         GitStatusChangedEvent, GitStatusSnapshot, LayoutCommandEvent, LocalePreference, PaneStatus,
-        PeekInjectEvent, PeekInjectKind, PeekOpenFileEvent, PeekViewMode, ProjectConfig,
-        ProjectConfigPatch, ProjectLastLayout, ProjectSummary, PromptSnippet, PtyExitEvent,
-        PtySpawnRequest, PtySpawnResponse, PtyStatusEvent, PtyTailResponse, SavedClipboardImage,
-        SkinDefinition, SplitLayoutNode, VibrancyMaterial, WindowOpenProjectResult,
+        PeekDetachedClosedEvent, PeekInjectEvent, PeekInjectKind, PeekOpenFileEvent, PeekViewMode,
+        ProjectConfig, ProjectConfigPatch, ProjectLastLayout, ProjectSummary, PromptSnippet,
+        PtyExitEvent, PtySpawnRequest, PtySpawnResponse, PtyStatusEvent, PtyTailResponse,
+        SavedClipboardImage, SkinDefinition, SplitLayoutNode, VibrancyMaterial,
+        WindowOpenProjectResult,
     };
 
     #[test]
@@ -80,6 +81,7 @@ mod bindings {
         PeekOpenFileEvent::export_all(&cfg)?;
         PeekInjectKind::export_all(&cfg)?;
         PeekInjectEvent::export_all(&cfg)?;
+        PeekDetachedClosedEvent::export_all(&cfg)?;
         Ok(())
     }
 }

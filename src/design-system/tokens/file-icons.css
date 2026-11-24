@@ -1,0 +1,85 @@
+@layer components {
+  .file-type-icon {
+    color: var(--file-icon-fg, var(--text-secondary));
+  }
+
+  :root[data-chrome-style="pixel"] .file-type-icon {
+    shape-rendering: crispEdges;
+  }
+
+  .file-type-icon[data-file-tone="blue"] {
+    --file-icon-fg: #60a5fa;
+  }
+
+  .file-type-icon[data-file-tone="cyan"] {
+    --file-icon-fg: #38bdf8;
+  }
+
+  .file-type-icon[data-file-tone="amber"] {
+    --file-icon-fg: #fbbf24;
+  }
+
+  .file-type-icon[data-file-tone="orange"] {
+    --file-icon-fg: #fb923c;
+  }
+
+  .file-type-icon[data-file-tone="green"] {
+    --file-icon-fg: #4ade80;
+  }
+
+  .file-type-icon[data-file-tone="purple"] {
+    --file-icon-fg: #a78bfa;
+  }
+
+  .file-type-icon[data-file-tone="pink"] {
+    --file-icon-fg: #f472b6;
+  }
+
+  .file-type-icon[data-file-tone="red"] {
+    --file-icon-fg: #f87171;
+  }
+
+  .file-type-icon[data-file-tone="slate"] {
+    --file-icon-fg: #94a3b8;
+  }
+
+  .file-type-icon[data-file-tone="muted"] {
+    --file-icon-fg: var(--text-muted);
+  }
+
+  :root[data-mode="light"] .file-type-icon[data-file-tone="blue"] {
+    --file-icon-fg: #2563eb;
+  }
+
+  :root[data-mode="light"] .file-type-icon[data-file-tone="cyan"] {
+    --file-icon-fg: #0284c7;
+  }
+
+  :root[data-mode="light"] .file-type-icon[data-file-tone="amber"] {
+    --file-icon-fg: #b45309;
+  }
+
+  :root[data-mode="light"] .file-type-icon[data-file-tone="orange"] {
+    --file-icon-fg: #c2410c;
+  }
+
+  :root[data-mode="light"] .file-type-icon[data-file-tone="green"] {
+    --file-icon-fg: #15803d;
+  }
+
+  :root[data-mode="light"] .file-type-icon[data-file-tone="purple"] {
+    --file-icon-fg: #6d28d9;
+  }
+
+  :root[data-mode="light"] .file-type-icon[data-file-tone="pink"] {
+    --file-icon-fg: #be185d;
+  }
+
+  :root[data-mode="light"] .file-type-icon[data-file-tone="red"] {
+    --file-icon-fg: #b91c1c;
+  }
+
+  :root[data-mode="light"] .file-type-icon[data-file-tone="slate"] {
+    --file-icon-fg: #475569;
+  }
+}

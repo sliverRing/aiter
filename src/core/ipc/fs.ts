@@ -9,7 +9,7 @@ import { invokeCommand } from './client';
 export async function fsReadDir(
   projectRoot: string,
   relDir: string,
-  showIgnored = false,
+  showIgnored = true,
 ): Promise<DirEntryNode[]> {
   return invokeCommand<DirEntryNode[]>('fs_read_dir', {
     projectRoot,

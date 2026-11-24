@@ -16,14 +16,16 @@ import {
 import {
   Dec2026FrameGate,
   decodeEscapeSequence,
+  formatOscColorReply,
   parseOsc52ClipboardPayload,
   registerDec2026Handler,
+  resolveColorFgBg,
   trimSelectionTrailingSpaces,
 } from '@/core/utils';
 import { SkinIcon } from '@/design-system/icons';
 import { IconButton } from '@/design-system/primitives';
 import { usePeekStore } from '@/features/peek';
-import { useSkinStore } from '@/skins';
+import { TERMINAL_MIN_CONTRAST_RATIO, buildXtermTheme, useSkinStore } from '@/skins';
 import { PaneSearchBar } from './PaneSearchBar';
 import { useTerminalStore } from './store';
 import type { PaneLaunchSpec } from './storeHelpers';
@@ -106,8 +108,9 @@ export function XtermPane({
       allowTransparency: false,
       fontSize: 13,
       lineHeight: 1.25,
+      minimumContrastRatio: TERMINAL_MIN_CONTRAST_RATIO,
       fontFamily: initialState.monoFont?.trim() || initialSkin.typography.monoFontFallback,
-      theme: initialSkin.terminal,
+      theme: buildXtermTheme(initialSkin),
     });
     const fitAddon = new FitAddon();
     term.loadAddon(fitAddon);
@@ -131,6 +134,18 @@ export function XtermPane({
       );
       return true;
     });
+
+    const respondOscColor = (code: 10 | 11, payload: string) => {
+      if (payload.trim() !== '?') return false;
+      if (!activePtyId) return true;
+      const palette = useSkinStore.getState().activeSkin.terminal;
+      const hex = code === 10 ? palette.foreground : palette.background;
+      const reply = formatOscColorReply(code, hex);
+      if (reply) void ptyWrite(activePtyId, encoder.encode(reply));
+      return true;
+    };
+    const osc10Disp = term.parser.registerOscHandler(10, (payload) => respondOscColor(10, payload));
+    const osc11Disp = term.parser.registerOscHandler(11, (payload) => respondOscColor(11, payload));
 
     term.attachCustomKeyEventHandler((event) => {
       if (event.type !== 'keydown') return true;
@@ -225,6 +240,10 @@ export function XtermPane({
 
     let lastCols = Math.max(10, term.cols || 80);
     let lastRows = Math.max(4, term.rows || 24);
+    const spawnEnv: Record<string, string> = {
+      COLORFGBG: resolveColorFgBg(initialSkin.meta.mode),
+      ...(launchSpec.env ?? {}),
+    };
 
     void ptySpawn(
       {
@@ -233,7 +252,7 @@ export function XtermPane({
         presetId: launchSpec.presetId,
         command: launchSpec.command,
         args: launchSpec.args.length > 0 ? launchSpec.args : null,
-        env: launchSpec.env,
+        env: spawnEnv,
         cols: lastCols,
         rows: lastRows,
       },
@@ -280,6 +299,8 @@ export function XtermPane({
       linkDisp.dispose();
       dataDisp.dispose();
       osc52Disp.dispose();
+      osc10Disp.dispose();
+      osc11Disp.dispose();
       decDisp.dispose();
       frameGate.dispose();
       if (activePtyId) {
@@ -329,7 +350,8 @@ export function XtermPane({
   useEffect(() => {
     const term = termRef.current;
     if (!term) return;
-    term.options.theme = activeSkin.terminal;
+    term.options.theme = buildXtermTheme(activeSkin);
+    term.options.minimumContrastRatio = TERMINAL_MIN_CONTRAST_RATIO;
     term.options.fontFamily = monoFont?.trim() || activeSkin.typography.monoFontFallback;
     webglRef.current?.clearTextureAtlas();
     fitRef.current?.fit();
