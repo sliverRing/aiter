@@ -1,7 +1,10 @@
 use std::fs;
 use std::path::PathBuf;
 
-use crate::contracts::{AppSettings, LocalePreference, ProjectConfigPatch, PromptSnippet};
+use crate::contracts::{
+    AppSettings, LocalePreference, ProjectConfigPatch, PromptSnippet, StartupBehavior,
+    TerminalCursorStyle,
+};
 use crate::error::AppError;
 use crate::services::env_probe::EnvService;
 
@@ -21,49 +24,10 @@ fn lists_builtin_presets_and_detects_shell() -> Result<(), AppError> {
     let presets = svc.list_presets()?;
     assert!(presets.iter().any(|p| p.id == "claude"));
     assert!(presets.iter().any(|p| p.id == "antigravity"));
-    assert!(!presets.iter().any(|p| p.id == "gemini"));
     assert!(presets.iter().any(|p| p.id == "shell"));
 
     let detected = svc.detect_presets(&EnvService::new(), true)?;
     assert_eq!(detected.get("shell").map(|d| d.installed), Some(true));
-    let _ = fs::remove_dir_all(&cfg_dir);
-    Ok(())
-}
-
-#[test]
-fn migrates_retired_builtin_gemini_preset_to_antigravity() -> Result<(), AppError> {
-    let cfg_dir = temp_dir("migrate_gemini");
-    let legacy_json = r#"[
-      {
-        "id": "gemini",
-        "name": "Gemini CLI",
-        "shortLabel": "Gemini",
-        "icon": "cli-gemini",
-        "command": "gemini",
-        "args": [],
-        "resumeArgs": ["--resume", "latest"],
-        "env": null,
-        "detectBin": "gemini",
-        "fileRefTemplate": "@{{relPath}} ",
-        "lineRefTemplate": "@{{relPath}}:{{startLine}}-{{endLine}} ",
-        "newlineSequence": "\u001b[13;2u",
-        "imagePasteMode": "template",
-        "builtin": true,
-        "enabled": true,
-        "order": 3
-      }
-    ]"#;
-    fs::write(cfg_dir.join("presets.json"), legacy_json)
-        .map_err(|err| AppError::new(crate::error::ErrorCode::ConfigIoError, err.to_string()))?;
-
-    let svc = ConfigService::new(cfg_dir.clone());
-    let presets = svc.list_presets()?;
-    assert!(!presets.iter().any(|p| p.id == "gemini"));
-    let agy = presets
-        .iter()
-        .find(|p| p.id == "antigravity")
-        .ok_or_else(|| AppError::new(crate::error::ErrorCode::PresetInvalid, "missing agy"))?;
-    assert_eq!(agy.command, "agy");
     let _ = fs::remove_dir_all(&cfg_dir);
     Ok(())
 }
@@ -96,6 +60,13 @@ fn stores_project_config_outside_repo_and_caps_recent_at_12() -> Result<(), AppE
     )?;
     assert_eq!(updated.auto_launch_preset_id.as_deref(), Some("codex"));
     assert_eq!(updated.sidebar_width, 300);
+
+    let latest = svc.latest_existing_project_path()?;
+    assert_eq!(latest.as_deref(), Some(updated.path.as_str()));
+    let _ = fs::remove_dir_all(&first_proj);
+    let fallback_latest = svc.latest_existing_project_path()?;
+    assert_ne!(fallback_latest.as_deref(), Some(updated.path.as_str()));
+    assert!(fallback_latest.is_some());
 
     let _ = fs::remove_dir_all(&cfg_dir);
     let _ = fs::remove_dir_all(&projects_root);
@@ -141,6 +112,20 @@ fn reads_default_settings_and_persists_updates() -> Result<(), AppError> {
         glass_enabled: false,
         fx_enabled: true,
         mono_font: Some("JetBrains Mono".to_string()),
+        terminal_font_size: 16,
+        terminal_line_height: 1.4,
+        terminal_scrollback: 25_000,
+        terminal_cursor_style: TerminalCursorStyle::Bar,
+        terminal_cursor_blink: false,
+        copy_on_select: true,
+        inherit_pane_cwd: false,
+        startup_behavior: StartupBehavior::RestoreLast,
+        tray_enabled: false,
+        quick_terminal_enabled: true,
+        quick_terminal_hotkey: "Ctrl+`".to_string(),
+        quick_terminal_hide_on_blur: false,
+        quick_terminal_width: 960,
+        quick_terminal_height: 520,
     };
     svc.save_settings(&updated)?;
 
@@ -149,7 +134,102 @@ fn reads_default_settings_and_persists_updates() -> Result<(), AppError> {
     assert_eq!(reloaded.locale, LocalePreference::EnUs);
     assert!(!reloaded.glass_enabled);
     assert_eq!(reloaded.mono_font.as_deref(), Some("JetBrains Mono"));
+    assert_eq!(reloaded.terminal_font_size, 16);
+    assert!((reloaded.terminal_line_height - 1.4).abs() < 0.001);
+    assert_eq!(reloaded.terminal_scrollback, 25_000);
+    assert_eq!(reloaded.terminal_cursor_style, TerminalCursorStyle::Bar);
+    assert!(!reloaded.terminal_cursor_blink);
+    assert!(reloaded.copy_on_select);
+    assert!(!reloaded.inherit_pane_cwd);
+    assert_eq!(reloaded.startup_behavior, StartupBehavior::RestoreLast);
+    assert!(!reloaded.tray_enabled);
+    assert_eq!(reloaded.quick_terminal_hotkey, "Ctrl+`");
+    assert!(!reloaded.quick_terminal_hide_on_blur);
+    assert_eq!(reloaded.quick_terminal_width, 960);
+    assert_eq!(reloaded.quick_terminal_height, 520);
+
+    // Out-of-range values should be clamped on save, and partial JSON fills defaults via #[serde(default)].
+    let clamped = AppSettings {
+        terminal_font_size: 99,
+        terminal_line_height: 5.0,
+        terminal_scrollback: 100,
+        quick_terminal_width: 200,
+        quick_terminal_height: 9999,
+        quick_terminal_hotkey: "   ".to_string(),
+        ..updated
+    };
+    svc.save_settings(&clamped)?;
+    let after_clamp = svc.get_settings()?;
+    assert_eq!(after_clamp.terminal_font_size, 28);
+    assert!((after_clamp.terminal_line_height - 2.0).abs() < 0.001);
+    assert_eq!(after_clamp.terminal_scrollback, 1_000);
+    assert_eq!(after_clamp.quick_terminal_width, 520);
+    assert_eq!(after_clamp.quick_terminal_height, 1000);
+    assert_eq!(after_clamp.quick_terminal_hotkey, "Alt+Space");
+
+    let partial_json = r#"{"skinId":"crt-hacker"}"#;
+    fs::write(cfg_dir.join("settings.json"), partial_json)
+        .map_err(|err| AppError::new(crate::error::ErrorCode::ConfigIoError, err.to_string()))?;
+    let from_partial = svc.get_settings()?;
+    assert_eq!(from_partial.skin_id, "crt-hacker");
+    assert_eq!(from_partial.terminal_font_size, 13);
+    assert!((from_partial.terminal_line_height - 1.25).abs() < 0.001);
+    assert_eq!(from_partial.terminal_scrollback, 10_000);
+    assert_eq!(
+        from_partial.terminal_cursor_style,
+        TerminalCursorStyle::Block
+    );
+    assert!(from_partial.terminal_cursor_blink);
+    assert!(!from_partial.copy_on_select);
+    assert!(from_partial.inherit_pane_cwd);
 
     let _ = fs::remove_dir_all(&cfg_dir);
+    Ok(())
+}
+
+#[test]
+fn save_presets_invalidates_detect_cache_and_remove_recent_matches_variants() -> Result<(), AppError>
+{
+    let cfg_dir = temp_dir("cache_remove");
+    let projects_root = temp_dir("cache_remove_proj");
+    let proj = projects_root.join("my-repo");
+    let _ = fs::create_dir_all(&proj);
+    let svc = ConfigService::new(cfg_dir.clone());
+    let env_svc = EnvService::new();
+
+    let first = svc.detect_presets(&env_svc, false)?;
+    assert!(!first.contains_key("custom-echo"));
+
+    let mut presets = svc.list_presets()?;
+    presets.push(crate::contracts::CliPreset {
+        id: "custom-echo".to_string(),
+        name: "Echo Tool".to_string(),
+        short_label: "echo".to_string(),
+        icon: crate::contracts::CliIconId::CliShell,
+        command: String::new(),
+        args: Vec::new(),
+        resume_args: None,
+        detect_bin: None,
+        env: None,
+        file_ref_template: "{{relPath}} ".to_string(),
+        line_ref_template: "{{relPath}}:{{startLine}}-{{endLine}} ".to_string(),
+        newline_sequence: "\\n".to_string(),
+        image_paste_mode: crate::contracts::ImagePasteMode::Path,
+        triggers: Vec::new(),
+        builtin: false,
+        enabled: true,
+        order: 99,
+    });
+    svc.save_presets(&presets)?;
+    let refreshed = svc.detect_presets(&env_svc, false)?;
+    assert!(refreshed.contains_key("custom-echo"));
+
+    let opened = svc.open_project(&proj.to_string_lossy())?;
+    assert_eq!(svc.list_recent_projects()?.len(), 1);
+    svc.remove_recent_project(&format!("{}/", opened.path))?;
+    assert!(svc.list_recent_projects()?.is_empty());
+
+    let _ = fs::remove_dir_all(&cfg_dir);
+    let _ = fs::remove_dir_all(&projects_root);
     Ok(())
 }

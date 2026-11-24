@@ -55,6 +55,7 @@
   :root[data-chrome-style="pixel"] .dialog-btn-secondary,
   :root[data-chrome-style="pixel"] .dialog-btn-danger,
   :root[data-chrome-style="pixel"] .welcome-cta-flat,
+  :root[data-chrome-style="pixel"] .welcome-cta-secondary,
   [data-skin-preview="pixel"].skin-preview-window,
   [data-skin-preview="pixel"] .skin-preview-tab,
   [data-skin-preview="pixel"] .skin-preview-keycap {
@@ -229,6 +230,25 @@
   :root[data-chrome-style="pixel"] .glass-pill:active:not(:disabled),
   :root[data-chrome-style="pixel"] .skin-btn-primary:active:not(:disabled),
   :root[data-chrome-style="pixel"] .skin-btn-secondary:active:not(:disabled) {
+    transform: translate(2px, 2px);
+    box-shadow: none;
+  }
+
+  :root[data-chrome-style="pixel"] .welcome-cta-secondary {
+    font-family: var(--font-display);
+    border: 2px solid rgba(56, 189, 248, 0.24);
+    background: #1b213d;
+    box-shadow: 3px 3px 0 #070913;
+  }
+
+  :root[data-chrome-style="pixel"] .welcome-cta-secondary:hover {
+    transform: translate(-1px, -1px);
+    border-color: #f59e0b;
+    background: #252f56;
+    box-shadow: 4px 4px 0 #070913;
+  }
+
+  :root[data-chrome-style="pixel"] .welcome-cta-secondary:active {
     transform: translate(2px, 2px);
     box-shadow: none;
   }

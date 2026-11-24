@@ -84,4 +84,16 @@ export const workspaceActionIcons = {
       <path d="M2.5 2.5 13.5 13.5" stroke="var(--accent-alt)" />
     </NeonFrame>
   ),
+  'pane-zoom': (p) => (
+    <NeonFrame {...p}>
+      <path d="M9.6 2.8h3.6v3.6M6.4 13.2H2.8V9.6" stroke="var(--accent)" />
+      <path d="M13.2 2.8 9 7M2.8 13.2 7 9" stroke="var(--accent-alt)" />
+    </NeonFrame>
+  ),
+  'pane-unzoom': (p) => (
+    <NeonFrame {...p}>
+      <path d="M6.8 3.2v3.6H3.2M9.2 12.8V9.2h3.6" stroke="var(--accent-alt)" />
+      <path d="M2.6 2.6 6.8 6.8M13.4 13.4 9.2 9.2" stroke="var(--accent)" />
+    </NeonFrame>
+  ),
 } satisfies Record<string, SvgIconComponent>;

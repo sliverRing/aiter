@@ -22,6 +22,11 @@ export function collectLeafPaneIds(node: SplitNode): string[] {
   return [...collectLeafPaneIds(node.first), ...collectLeafPaneIds(node.second)];
 }
 
+export function containsPane(node: SplitNode, targetPaneId: string): boolean {
+  if (node.type === 'leaf') return node.paneId === targetPaneId;
+  return containsPane(node.first, targetPaneId) || containsPane(node.second, targetPaneId);
+}
+
 export function splitLeaf(
   node: SplitNode,
   targetPaneId: string,

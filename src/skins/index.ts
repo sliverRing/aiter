@@ -12,9 +12,16 @@ export {
   findSkinById,
   findSkinFamilyBySkinId,
 } from './presets/registry';
-export type { SkinDescKey, SkinFamily } from './presets/registry';
+export type { SkinFamily } from './presets/registry';
 export {
   TERMINAL_MIN_CONTRAST_RATIO,
+  buildXtermSearchDecorations,
   buildXtermTheme,
 } from './terminalTheme';
-export { useSkinStore } from './store';
+export {
+  DEFAULT_QUICK_TERMINAL_HEIGHT,
+  DEFAULT_QUICK_TERMINAL_HOTKEY,
+  DEFAULT_QUICK_TERMINAL_WIDTH,
+  DEFAULT_TERMINAL_FONT_SIZE,
+  useSkinStore,
+} from './store';

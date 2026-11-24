@@ -3,8 +3,9 @@ import { type DragEvent, useState } from 'react';
 import { useI18n } from '@/core/i18n';
 import { openExternalUrl } from '@/core/ipc';
 import { getShortcutKeycaps } from '@/core/shortcuts/registry';
+import { formatRelativeCwd } from '@/core/utils';
 import { SkinIcon } from '@/design-system/icons';
-import { StatusDot } from '@/design-system/primitives';
+import { StatusDot, encodeTooltipKeys } from '@/design-system/primitives';
 import { usePresetStore } from '@/features/presets';
 import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
@@ -16,11 +17,20 @@ import { canClosePaneInWorkspace } from './storeHelpers';
 export interface PaneFrameProps {
   paneId: string;
   paneIndex: number;
+  paneCount: number;
+  isZoomed: boolean;
   isFocused: boolean;
   isTabVisible: boolean;
 }
 
-export function PaneFrame({ paneId, paneIndex, isFocused, isTabVisible }: PaneFrameProps) {
+export function PaneFrame({
+  paneId,
+  paneIndex,
+  paneCount,
+  isZoomed,
+  isFocused,
+  isTabVisible,
+}: PaneFrameProps) {
   const { t } = useI18n();
   const [dragOver, setDragOver] = useState(false);
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
@@ -29,6 +39,7 @@ export function PaneFrame({ paneId, paneIndex, isFocused, isTabVisible }: PaneFr
   const panes = useTerminalStore((s) => s.panes);
   const focusPane = useTerminalStore((s) => s.focusPane);
   const splitPane = useTerminalStore((s) => s.splitPane);
+  const toggleZoomPane = useTerminalStore((s) => s.toggleZoomPane);
   const countBusyInPane = useTerminalStore((s) => s.countBusyInPane);
   const closePaneForce = useTerminalStore((s) => s.closePaneForce);
   const injectPathToPane = useTerminalStore((s) => s.injectPathToPane);
@@ -36,6 +47,8 @@ export function PaneFrame({ paneId, paneIndex, isFocused, isTabVisible }: PaneFr
 
   const windowLabel = useWorkspaceStore((s) => s.windowLabel);
   const projectRoot = useWorkspaceStore((s) => s.projectRoot) ?? '';
+  const homeDir = useWorkspaceStore((s) => s.homeDir) || '/';
+  const workspaceRoot = projectRoot || homeDir;
   const customPresets = useWorkspaceStore((s) => s.projectConfig?.customPresets ?? []);
   const requestConfirm = useWorkspaceStore((s) => s.requestConfirm);
   const getPresetById = usePresetStore((s) => s.getPresetById);
@@ -43,7 +56,8 @@ export function PaneFrame({ paneId, paneIndex, isFocused, isTabVisible }: PaneFr
   if (!pane) return null;
 
   const presetIcon = getPresetById(pane.presetId ?? pane.resumePresetId, customPresets)?.icon;
-
+  const relCwd = formatRelativeCwd(pane.liveCwd, workspaceRoot);
+  const canZoom = paneCount > 1;
   const canClose = canClosePaneInWorkspace(tabs, panes, paneId);
 
   const handleClose = () => {
@@ -129,6 +143,14 @@ export function PaneFrame({ paneId, paneIndex, isFocused, isTabVisible }: PaneFr
           <span className="truncate font-display font-medium">
             {pane.mode === 'launcher' ? t('launcher.newSessionTab') : pane.title}
           </span>
+          {relCwd ? (
+            <span
+              data-tooltip={pane.liveCwd ?? undefined}
+              className="hidden max-w-[160px] truncate rounded-[4px] bg-surface/65 px-1.5 py-0.5 font-mono text-[10px] text-muted sm:inline"
+            >
+              {relCwd}
+            </span>
+          ) : null}
           {pane.activePorts.slice(0, 2).map((port) => (
             <button
               key={port}
@@ -159,7 +181,7 @@ export function PaneFrame({ paneId, paneIndex, isFocused, isTabVisible }: PaneFr
             type="button"
             aria-label={t('pane.splitRightAria')}
             data-tooltip={t('pane.splitRightAria')}
-            data-tooltip-keys={getShortcutKeycaps('terminal.splitRight').join(',')}
+            data-tooltip-keys={encodeTooltipKeys(getShortcutKeycaps('terminal.splitRight'))}
             onClick={(e) => {
               e.stopPropagation();
               splitPane(paneId, 'horizontal');
@@ -172,7 +194,7 @@ export function PaneFrame({ paneId, paneIndex, isFocused, isTabVisible }: PaneFr
             type="button"
             aria-label={t('pane.splitDownAria')}
             data-tooltip={t('pane.splitDownAria')}
-            data-tooltip-keys={getShortcutKeycaps('terminal.splitDown').join(',')}
+            data-tooltip-keys={encodeTooltipKeys(getShortcutKeycaps('terminal.splitDown'))}
             onClick={(e) => {
               e.stopPropagation();
               splitPane(paneId, 'vertical');
@@ -181,12 +203,32 @@ export function PaneFrame({ paneId, paneIndex, isFocused, isTabVisible }: PaneFr
           >
             <SkinIcon name="split-vertical" size={14} packId={packId} />
           </button>
+          {canZoom ? (
+            <button
+              type="button"
+              aria-label={t(isZoomed ? 'pane.unzoomAria' : 'pane.zoomAria')}
+              data-tooltip={t(isZoomed ? 'pane.unzoomAria' : 'pane.zoomAria')}
+              data-tooltip-keys={encodeTooltipKeys(getShortcutKeycaps('terminal.toggleZoom'))}
+              onClick={(e) => {
+                e.stopPropagation();
+                toggleZoomPane(paneId);
+              }}
+              className={[
+                'cursor-pointer rounded-[4px] p-0.5 transition-colors',
+                isZoomed
+                  ? 'bg-active text-accent-alt'
+                  : 'text-muted hover:bg-hover hover:text-primary',
+              ].join(' ')}
+            >
+              <SkinIcon name={isZoomed ? 'pane-unzoom' : 'pane-zoom'} size={14} packId={packId} />
+            </button>
+          ) : null}
           {canClose ? (
             <button
               type="button"
               aria-label={t('pane.closeAria')}
               data-tooltip={t('pane.closeAria')}
-              data-tooltip-keys={getShortcutKeycaps('terminal.closePane').join(',')}
+              data-tooltip-keys={encodeTooltipKeys(getShortcutKeycaps('terminal.closePane'))}
               onClick={(e) => {
                 e.stopPropagation();
                 handleClose();
@@ -203,9 +245,12 @@ export function PaneFrame({ paneId, paneIndex, isFocused, isTabVisible }: PaneFr
         {pane.mode === 'terminal' && pane.launchSpec ? (
           <XtermPane
             paneId={paneId}
-            projectRoot={projectRoot}
+            projectRoot={workspaceRoot}
             windowLabel={windowLabel}
             launchSpec={pane.launchSpec}
+            initialCwd={pane.initialCwd}
+            canZoom={canZoom}
+            isZoomed={isZoomed}
             isTabVisible={isTabVisible}
             isFocused={isFocused}
           />

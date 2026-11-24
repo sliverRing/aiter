@@ -1,0 +1,186 @@
+use std::fs;
+use std::path::PathBuf;
+
+use super::{
+    cli_installer::{
+        detect_cli_status_in, install_cli_at, render_cli_script, render_finder_document_wflow,
+        render_finder_info_plist, uninstall_cli_in, CLI_MARKER,
+    },
+    encode_query_component, parse_cli_args, parse_open_url, percent_decode_utf8, OpenTarget,
+};
+use crate::error::AppError;
+
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("aiter_plat_test_{name}_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::create_dir_all(&dir);
+    dir
+}
+
+#[test]
+fn decodes_utf8_and_parses_open_urls() {
+    let base = temp_dir("urls");
+    let cjk_dir = base.join("项目测试");
+    let _ = fs::create_dir_all(&cjk_dir);
+
+    assert_eq!(parse_open_url("aiter://scratch"), Some(OpenTarget::Scratch));
+    assert_eq!(
+        parse_open_url("aiter://scratch?from=cli"),
+        Some(OpenTarget::Scratch)
+    );
+
+    let encoded_path = encode_query_component(&cjk_dir.to_string_lossy());
+    assert_eq!(
+        percent_decode_utf8(&encoded_path),
+        cjk_dir.to_string_lossy()
+    );
+    assert_eq!(
+        parse_open_url(&format!("aiter://open?path={encoded_path}")),
+        Some(OpenTarget::Project(cjk_dir.clone()))
+    );
+    assert_eq!(
+        parse_open_url(&format!("file://{encoded_path}")),
+        Some(OpenTarget::Project(cjk_dir.clone()))
+    );
+    assert_eq!(
+        parse_open_url(&format!("file://localhost{encoded_path}")),
+        Some(OpenTarget::Project(cjk_dir.clone()))
+    );
+    assert_eq!(
+        parse_open_url(&format!("file://localhost{}", cjk_dir.to_string_lossy())),
+        Some(OpenTarget::Project(cjk_dir.clone()))
+    );
+    assert_eq!(
+        parse_open_url(&format!("file://remote-host{encoded_path}")),
+        None
+    );
+    assert_eq!(parse_open_url("file:///nonexistent_aiter_xyz_999"), None);
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn queues_multiple_cold_boot_targets_and_rejects_after_boot_consumed() {
+    let d1 = temp_dir("boot_q1");
+    let d2 = temp_dir("boot_q2");
+    let state = super::PlatformState::default();
+    assert!(state.enqueue_pending_if_unbooted(vec![
+        OpenTarget::Project(d1.clone()),
+        OpenTarget::Project(d2.clone()),
+        OpenTarget::Project(d1.clone()),
+    ]));
+    let taken = state.take_pending_and_mark_booted();
+    assert_eq!(
+        taken,
+        vec![
+            OpenTarget::Project(d1.clone()),
+            OpenTarget::Project(d2.clone())
+        ]
+    );
+    assert!(!state.enqueue_pending_if_unbooted(vec![OpenTarget::Scratch]));
+    assert!(state.take_pending_and_mark_booted().is_empty());
+    let _ = fs::remove_dir_all(&d1);
+    let _ = fs::remove_dir_all(&d2);
+}
+
+#[test]
+fn parses_cli_args_skipping_macos_psn() {
+    let dir = temp_dir("cli_args");
+    let args = vec![
+        "/Applications/Aiter.app/Contents/MacOS/aiter".to_string(),
+        "-psn_0_12345".to_string(),
+        "--scratch".to_string(),
+        dir.to_string_lossy().to_string(),
+    ];
+    let parsed = parse_cli_args(&args);
+    assert_eq!(
+        parsed,
+        vec![OpenTarget::Scratch, OpenTarget::Project(dir.clone())]
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn renders_cli_script_and_finder_workflow_safely() {
+    let bundle = PathBuf::from("/Applications/Aiter & Co's.app");
+    let script = render_cli_script(&bundle);
+    assert!(script.contains("#!/bin/sh"));
+    assert!(script.contains(CLI_MARKER));
+    assert!(script.contains("open -a \"$APP_TARGET\" \"aiter://scratch\""));
+    assert!(script.contains("Aiter & Co'\\''s.app"));
+
+    let dev_bin = PathBuf::from("/tmp/target/debug/aiter");
+    let dev_script = render_cli_script(&dev_bin);
+    assert!(!dev_script.contains("open -a"));
+    assert!(dev_script.contains("\"$APP_TARGET\" --scratch"));
+
+    let info = render_finder_info_plist();
+    assert!(info.contains("<string>public.folder</string>"));
+    let wflow = render_finder_document_wflow(&bundle);
+    assert!(wflow.contains("com.apple.Automator.fileSystemObject.folder"));
+    assert!(wflow.contains("&amp;"));
+}
+
+#[test]
+fn installs_detects_and_uninstalls_cli_in_temp_dir() -> Result<(), AppError> {
+    let root = temp_dir("cli_install");
+    let bin_dir = root.join("bin");
+    let _ = fs::create_dir_all(&bin_dir);
+    let candidate = bin_dir.join("aiter");
+    let app_path = PathBuf::from("/Applications/Aiter.app");
+
+    let initial = detect_cli_status_in(std::slice::from_ref(&candidate), Some("/usr/bin"));
+    assert!(!initial.installed);
+
+    let installed = install_cli_at(
+        std::slice::from_ref(&candidate),
+        &candidate,
+        &app_path,
+        Some("/usr/bin"),
+    )?;
+    assert!(installed.installed);
+    assert!(!installed.in_path);
+    assert!(installed.path_hint.is_some());
+
+    let in_path_status = install_cli_at(
+        std::slice::from_ref(&candidate),
+        &candidate,
+        &app_path,
+        Some(&bin_dir.to_string_lossy()),
+    )?;
+    assert!(in_path_status.in_path);
+    assert!(in_path_status.path_hint.is_none());
+
+    let resolved_from_login_path = detect_cli_status_in(
+        std::slice::from_ref(&candidate),
+        Some(&format!("/opt/homebrew/bin:{}:/usr/bin", bin_dir.display())),
+    );
+    assert!(resolved_from_login_path.installed);
+    assert!(resolved_from_login_path.in_path);
+    assert!(resolved_from_login_path.path_hint.is_none());
+
+    let after_rm = uninstall_cli_in(std::slice::from_ref(&candidate), Some("/usr/bin"))?;
+    assert!(!after_rm.installed);
+    assert!(!candidate.exists());
+
+    // Never overwrite foreign executable not created by Aiter
+    fs::write(&candidate, "#!/bin/sh\necho custom\n")
+        .map_err(|err| AppError::new(crate::error::ErrorCode::FsError, err.to_string()))?;
+    match install_cli_at(
+        std::slice::from_ref(&candidate),
+        &candidate,
+        &app_path,
+        Some("/usr/bin"),
+    ) {
+        Err(err) => assert_eq!(err.code, crate::error::ErrorCode::FsError),
+        Ok(_) => {
+            return Err(AppError::new(
+                crate::error::ErrorCode::InternalError,
+                "Expected error when overwriting foreign executable",
+            ))
+        }
+    }
+
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}

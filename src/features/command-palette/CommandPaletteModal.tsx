@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 
 import { useI18n } from '@/core/i18n';
-import { gitStatus } from '@/core/ipc';
+import { gitStatus, platformQuickTerminalToggle, windowOpenScratch } from '@/core/ipc';
 import { getShortcutKeycaps } from '@/core/shortcuts/registry';
 import { expandSnippetBody } from '@/core/utils';
 import { type SemanticIconId, SkinIcon } from '@/design-system/icons';
@@ -25,10 +25,14 @@ interface PaletteItem {
 
 export function CommandPaletteModal() {
   const { t, toggleLocale } = useI18n();
-  const packId = useSkinStore((s) => s.activeSkin.icons.packId);
+  const activeSkin = useSkinStore((s) => s.activeSkin);
+  const packId = activeSkin.icons.packId;
   const toggleGlass = useSkinStore((s) => s.toggleGlass);
   const toggleFx = useSkinStore((s) => s.toggleFx);
+  const stepTerminalFontSize = useSkinStore((s) => s.stepTerminalFontSize);
+  const resetTerminalFontSize = useSkinStore((s) => s.resetTerminalFontSize);
 
+  const workspaceKind = useWorkspaceStore((s) => s.workspaceKind);
   const projectRoot = useWorkspaceStore((s) => s.projectRoot);
   const projectConfig = useWorkspaceStore((s) => s.projectConfig);
   const visible = useWorkspaceStore((s) => s.commandPaletteVisible);
@@ -44,6 +48,8 @@ export function CommandPaletteModal() {
   const panes = useTerminalStore((s) => s.panes);
   const createTab = useTerminalStore((s) => s.createTab);
   const splitPane = useTerminalStore((s) => s.splitPane);
+  const toggleZoomPane = useTerminalStore((s) => s.toggleZoomPane);
+  const showToast = useTerminalStore((s) => s.showToast);
   const launchPanePreset = useTerminalStore((s) => s.launchPanePreset);
   const clearActivePane = useTerminalStore((s) => s.clearActivePane);
   const setPaneSearchOpen = useTerminalStore((s) => s.setPaneSearchOpen);
@@ -70,9 +76,11 @@ export function CommandPaletteModal() {
       ?.scrollIntoView({ block: 'nearest' });
   }, [visible, activeIdx]);
 
-  const { mounted, phase } = usePresence(visible && Boolean(projectRoot), 150);
+  const hasProject = Boolean(projectRoot);
+  const hasWorkspace = hasProject || workspaceKind === 'scratch-home';
+  const { mounted, phase } = usePresence(visible && hasWorkspace, 150);
 
-  if (!mounted || !projectRoot) return null;
+  if (!mounted || !hasWorkspace) return null;
 
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? null;
   const focusedPane = activeTab ? panes[activeTab.focusedPaneId] : undefined;
@@ -95,15 +103,19 @@ export function CommandPaletteModal() {
       keycaps: getShortcutKeycaps('terminal.draftBox'),
       run: wrap(() => openDraft()),
     },
-    {
-      id: 'quick-open',
-      category: t('palette.catWorkspace'),
-      label: t('palette.cmdQuickOpen'),
-      search: 'quick open file search inject',
-      icon: 'search',
-      keycaps: getShortcutKeycaps('workspace.quickOpen'),
-      run: wrap(() => setQuickOpenVisible(true)),
-    },
+    ...(hasProject
+      ? [
+          {
+            id: 'quick-open',
+            category: t('palette.catWorkspace'),
+            label: t('palette.cmdQuickOpen'),
+            search: 'quick open file search inject',
+            icon: 'search' as SemanticIconId,
+            keycaps: getShortcutKeycaps('workspace.quickOpen'),
+            run: wrap(() => setQuickOpenVisible(true)),
+          },
+        ]
+      : []),
     {
       id: 'new-tab',
       category: t('palette.catTerminal'),
@@ -132,6 +144,78 @@ export function CommandPaletteModal() {
       run: wrap(() => activeTab && splitPane(activeTab.focusedPaneId, 'vertical')),
     },
     {
+      id: 'toggle-zoom-pane',
+      category: t('palette.catTerminal'),
+      label: t('palette.cmdToggleZoom'),
+      search: 'zoom maximize restore pane split',
+      icon: 'pane-zoom',
+      keycaps: getShortcutKeycaps('terminal.toggleZoom'),
+      run: wrap(() => activeTab && toggleZoomPane(activeTab.focusedPaneId)),
+    },
+    {
+      id: 'zoom-in',
+      category: t('palette.catTerminal'),
+      label: t('palette.cmdZoomIn'),
+      search: 'font size zoom in larger terminal',
+      icon: 'plus',
+      keycaps: getShortcutKeycaps('terminal.zoomIn'),
+      run: wrap(() => {
+        const size = stepTerminalFontSize(1);
+        showToast(t('toast.fontZoomed', { size }), 'info');
+      }),
+    },
+    {
+      id: 'zoom-out',
+      category: t('palette.catTerminal'),
+      label: t('palette.cmdZoomOut'),
+      search: 'font size zoom out smaller terminal',
+      icon: 'chevron-down',
+      keycaps: getShortcutKeycaps('terminal.zoomOut'),
+      run: wrap(() => {
+        const size = stepTerminalFontSize(-1);
+        showToast(t('toast.fontZoomed', { size }), 'info');
+      }),
+    },
+    {
+      id: 'zoom-reset',
+      category: t('palette.catTerminal'),
+      label: t('palette.cmdZoomReset'),
+      search: 'font size reset zoom default terminal',
+      icon: 'resume-session',
+      keycaps: getShortcutKeycaps('terminal.zoomReset'),
+      run: wrap(() => {
+        const size = resetTerminalFontSize();
+        showToast(t('toast.fontZoomed', { size }), 'info');
+      }),
+    },
+    {
+      id: 'prev-command',
+      category: t('palette.catTerminal'),
+      label: t('palette.cmdPrevCommand'),
+      search: 'previous command block osc 133 jump',
+      icon: 'chevron-right',
+      keycaps: getShortcutKeycaps('terminal.prevCommand'),
+      run: wrap(() => window.dispatchEvent(new Event('aiter:terminal-prev-command'))),
+    },
+    {
+      id: 'next-command',
+      category: t('palette.catTerminal'),
+      label: t('palette.cmdNextCommand'),
+      search: 'next command block osc 133 jump',
+      icon: 'chevron-right',
+      keycaps: getShortcutKeycaps('terminal.nextCommand'),
+      run: wrap(() => window.dispatchEvent(new Event('aiter:terminal-next-command'))),
+    },
+    {
+      id: 'copy-last-output',
+      category: t('palette.catTerminal'),
+      label: t('palette.cmdCopyLastOutput'),
+      search: 'copy last command output clipboard osc 133',
+      icon: 'copy-path',
+      keycaps: getShortcutKeycaps('terminal.copyLastOutput'),
+      run: wrap(() => window.dispatchEvent(new Event('aiter:terminal-copy-last-output'))),
+    },
+    {
       id: 'find-pane',
       category: t('palette.catTerminal'),
       label: t('palette.cmdSearchPane'),
@@ -149,28 +233,32 @@ export function CommandPaletteModal() {
       keycaps: getShortcutKeycaps('terminal.clearScreen'),
       run: wrap(() => clearActivePane()),
     },
-    {
-      id: 'toggle-sidebar',
-      category: t('palette.catWorkspace'),
-      label: t('palette.cmdToggleSidebar'),
-      search: 'sidebar toggle explorer tree',
-      icon: 'sidebar-toggle',
-      keycaps: getShortcutKeycaps('workspace.toggleSidebar'),
-      run: wrap(() => toggleSidebar()),
-    },
-    {
-      id: 'toggle-git-changes',
-      category: t('palette.catWorkspace'),
-      label: t('palette.cmdToggleChanges'),
-      search: 'git changes diff sidebar explorer view',
-      icon: 'git-changes',
-      run: wrap(() => {
-        if (useWorkspaceStore.getState().sidebarCollapsed) toggleSidebar();
-        const tree = useTreeStore.getState();
-        tree.setActiveView(tree.activeView === 'changes' ? 'tree' : 'changes');
-      }),
-    },
-    ...(peekOpen
+    ...(hasProject
+      ? [
+          {
+            id: 'toggle-sidebar',
+            category: t('palette.catWorkspace'),
+            label: t('palette.cmdToggleSidebar'),
+            search: 'sidebar toggle explorer tree',
+            icon: 'sidebar-toggle' as SemanticIconId,
+            keycaps: getShortcutKeycaps('workspace.toggleSidebar'),
+            run: wrap(() => toggleSidebar()),
+          },
+          {
+            id: 'toggle-git-changes',
+            category: t('palette.catWorkspace'),
+            label: t('palette.cmdToggleChanges'),
+            search: 'git changes diff sidebar explorer view',
+            icon: 'git-changes' as SemanticIconId,
+            run: wrap(() => {
+              if (useWorkspaceStore.getState().sidebarCollapsed) toggleSidebar();
+              const tree = useTreeStore.getState();
+              tree.setActiveView(tree.activeView === 'changes' ? 'tree' : 'changes');
+            }),
+          },
+        ]
+      : []),
+    ...(hasProject && peekOpen
       ? [
           {
             id: 'peek-toggle-pin',
@@ -215,7 +303,31 @@ export function CommandPaletteModal() {
       search: 'open project folder window',
       icon: 'project-folder',
       keycaps: getShortcutKeycaps('workspace.openProjectNewWindow'),
-      run: wrap(() => void browseAndOpenProject('new-window')),
+      run: wrap(
+        () =>
+          void browseAndOpenProject(
+            !hasProject && useTerminalStore.getState().countBusyTotal() === 0
+              ? 'replace'
+              : 'new-window',
+          ),
+      ),
+    },
+    {
+      id: 'new-scratch-window',
+      category: t('palette.catWorkspace'),
+      label: t('palette.cmdNewScratch'),
+      search: 'new scratch general home terminal window',
+      icon: 'cli-shell',
+      keycaps: getShortcutKeycaps('workspace.newScratch'),
+      run: wrap(() => void windowOpenScratch()),
+    },
+    {
+      id: 'toggle-quick-terminal',
+      category: t('palette.catWorkspace'),
+      label: t('palette.cmdToggleQuickTerminal'),
+      search: 'quick terminal floating hud global hotkey',
+      icon: 'cli-shell',
+      run: wrap(() => void platformQuickTerminalToggle()),
     },
     {
       id: 'open-skin-switcher',
@@ -250,7 +362,10 @@ export function CommandPaletteModal() {
       search: 'language locale chinese english',
       icon: 'settings',
       keycaps: getShortcutKeycaps('shell.toggleLocale'),
-      run: wrap(() => toggleLocale()),
+      run: wrap(() => {
+        toggleLocale();
+        useSkinStore.getState().saveCurrentSettings();
+      }),
     },
     {
       id: 'rescan-env',
@@ -290,6 +405,16 @@ export function CommandPaletteModal() {
       search: `snippet /${snippet.trigger} ${snippet.title}`,
       icon: 'snippet' as SemanticIconId,
       run: wrap(() => {
+        if (!projectRoot) {
+          openDraft(
+            expandSnippetBody(snippet.body, {
+              branch: 'HEAD',
+              changedFiles: [],
+              relPath: '',
+            }),
+          );
+          return;
+        }
         void gitStatus(projectRoot).then(
           (snap) =>
             openDraft(

@@ -283,7 +283,8 @@ export const usePeekStore = create<PeekState>((set, get) => ({
     const root = state.projectRoot ?? useWorkspaceStore.getState().projectRoot;
     if (!root || !state.relPath) return;
     const seq = ++loadSeq;
-    set({ loading: true, error: null });
+    const silent = state.fileData !== null || state.diffData !== null;
+    set(silent ? { error: null } : { loading: true, error: null });
     try {
       const loaded = await loadPeekPayload(root, state.relPath, state.viewMode);
       if (seq !== loadSeq) return;

@@ -1,0 +1,56 @@
+import type {
+  CliInstallStatus,
+  FinderActionStatus,
+  PlatformStatus,
+  WindowBootContext,
+  WindowOpenScratchResult,
+} from '@/core/contracts/generated';
+import { invokeCommand } from './client';
+
+export async function windowGetBootContext(windowLabel: string): Promise<WindowBootContext> {
+  return invokeCommand<WindowBootContext>('window_get_boot_context', { windowLabel });
+}
+
+export async function windowOpenScratch(cwd?: string | null): Promise<WindowOpenScratchResult> {
+  return invokeCommand<WindowOpenScratchResult>('window_open_scratch', { cwd: cwd ?? null });
+}
+
+export async function windowSetTitle(windowLabel: string, title: string): Promise<void> {
+  return invokeCommand<void>('window_set_title', { windowLabel, title });
+}
+
+export async function platformGetStatus(): Promise<PlatformStatus> {
+  return invokeCommand<PlatformStatus>('platform_get_status');
+}
+
+export async function platformQuickTerminalToggle(): Promise<boolean> {
+  return invokeCommand<boolean>('platform_quick_terminal_toggle');
+}
+
+export async function platformQuickTerminalHide(): Promise<void> {
+  return invokeCommand<void>('platform_quick_terminal_hide');
+}
+
+export async function platformQuickTerminalPromote(
+  cwd?: string | null,
+): Promise<WindowOpenScratchResult> {
+  return invokeCommand<WindowOpenScratchResult>('platform_quick_terminal_promote', {
+    cwd: cwd ?? null,
+  });
+}
+
+export async function platformInstallCli(): Promise<CliInstallStatus> {
+  return invokeCommand<CliInstallStatus>('platform_install_cli');
+}
+
+export async function platformUninstallCli(): Promise<CliInstallStatus> {
+  return invokeCommand<CliInstallStatus>('platform_uninstall_cli');
+}
+
+export async function platformInstallFinderAction(): Promise<FinderActionStatus> {
+  return invokeCommand<FinderActionStatus>('platform_install_finder_action');
+}
+
+export async function platformUninstallFinderAction(): Promise<FinderActionStatus> {
+  return invokeCommand<FinderActionStatus>('platform_uninstall_finder_action');
+}

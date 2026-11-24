@@ -1,10 +1,21 @@
+import { createElement } from 'react';
+import { renderToString } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
   type PresenceSnapshot,
   createPresenceController,
   resolvePresenceSnapshot,
+  usePresence,
 } from './usePresence';
+
+function PresenceProbe({ visible }: { visible: boolean }) {
+  const snap = usePresence(visible, 150);
+  return createElement('span', {
+    'data-mounted': String(snap.mounted),
+    'data-phase': snap.phase,
+  });
+}
 
 describe('usePresence lifecycle', () => {
   it('transitions entering -> entered across frames and delays unmount until exitMs', () => {
@@ -101,5 +112,15 @@ describe('usePresence lifecycle', () => {
     ctrl.dispose();
     reducedCtrl.dispose();
     vi.useRealTimers();
+  });
+
+  it('renders entering snapshot when visible and unmounted exiting snapshot when hidden', () => {
+    const shown = renderToString(createElement(PresenceProbe, { visible: true }));
+    expect(shown).toContain('data-mounted="true"');
+    expect(shown).toContain('data-phase="entering"');
+
+    const hidden = renderToString(createElement(PresenceProbe, { visible: false }));
+    expect(hidden).toContain('data-mounted="false"');
+    expect(hidden).toContain('data-phase="exiting"');
   });
 });

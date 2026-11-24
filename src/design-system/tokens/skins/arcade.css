@@ -230,6 +230,26 @@
     box-shadow: none;
   }
 
+  :root[data-chrome-style="arcade"] .welcome-cta-secondary {
+    background: #fffdf8;
+    border: 1px solid rgba(120, 28, 38, 0.2);
+    border-bottom-width: 2px;
+    box-shadow: 0 2px 0 rgba(142, 27, 42, 0.14);
+    font-family: var(--font-display);
+  }
+
+  :root[data-chrome-style="arcade"] .welcome-cta-secondary:hover {
+    transform: translate(-1px, -1px);
+    background: #fff8e6;
+    border-color: #8e1b2a;
+    box-shadow: 2px 3px 0 rgba(142, 27, 42, 0.26);
+  }
+
+  :root[data-chrome-style="arcade"] .welcome-cta-secondary:active {
+    transform: translate(1px, 1px);
+    box-shadow: none;
+  }
+
   :root[data-chrome-style="arcade"] .glass-pill {
     border-bottom-width: 2px;
     border-color: rgba(142, 27, 42, 0.22);

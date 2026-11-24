@@ -1,14 +1,14 @@
 use std::collections::HashMap;
-use std::fs;
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::{Emitter, Manager, RunEvent, WindowEvent};
 
+use crate::contracts::WorkspaceKind;
 use crate::services::config_service::ConfigService;
 use crate::services::env_probe::EnvService;
 use crate::services::fs_watcher::FsWatcherManager;
+use crate::services::platform::{self, OpenTarget, PlatformState};
 use crate::services::pty_service::{PortablePtyManager, PtyManager};
 use crate::services::window_chrome::configure_window_chrome;
 
@@ -39,63 +39,23 @@ fn install_app_menu(app: &tauri::App) -> tauri::Result<()> {
             true,
             Some("CmdOrCtrl+Shift+O"),
         )?;
+        let new_scratch_item = MenuItem::with_id(
+            app,
+            "file.new-scratch-terminal",
+            "New General Terminal (~)",
+            true,
+            Some("CmdOrCtrl+Shift+N"),
+        )?;
         let separator = PredefinedMenuItem::separator(app)?;
-        file_submenu.prepend_items(&[&open_item, &open_new_win_item, &separator])?;
+        file_submenu.prepend_items(&[
+            &open_item,
+            &open_new_win_item,
+            &new_scratch_item,
+            &separator,
+        ])?;
     }
     app.set_menu(menu)?;
     Ok(())
-}
-
-pub const LEGACY_APP_DATA_DIR_NAME: &str = "com.aicli.desktop";
-
-fn copy_dir_non_destructive(src: &Path, dst: &Path) {
-    let Ok(entries) = fs::read_dir(src) else {
-        return;
-    };
-    if fs::create_dir_all(dst).is_err() {
-        return;
-    }
-    for entry in entries.flatten() {
-        let src_path = entry.path();
-        let dst_path = dst.join(entry.file_name());
-        if src_path.is_dir() {
-            copy_dir_non_destructive(&src_path, &dst_path);
-        } else if src_path.is_file() && !dst_path.exists() {
-            let _ = fs::copy(&src_path, &dst_path);
-        }
-    }
-}
-
-pub fn migrate_legacy_app_data(target_dir: &Path) {
-    if target_dir.join("settings.json").exists() || target_dir.join("projects.json").exists() {
-        return;
-    }
-    let Some(parent) = target_dir.parent() else {
-        return;
-    };
-    let legacy_dir = parent.join(LEGACY_APP_DATA_DIR_NAME);
-    if !legacy_dir.is_dir() || legacy_dir == target_dir {
-        return;
-    }
-    if fs::create_dir_all(target_dir).is_err() {
-        return;
-    }
-    for file_name in [
-        "settings.json",
-        "projects.json",
-        "presets.json",
-        "snippets.json",
-    ] {
-        let src = legacy_dir.join(file_name);
-        let dst = target_dir.join(file_name);
-        if src.is_file() && !dst.exists() {
-            let _ = fs::copy(&src, &dst);
-        }
-    }
-    let src_themes = legacy_dir.join("themes");
-    if src_themes.is_dir() {
-        copy_dir_non_destructive(&src_themes, &target_dir.join("themes"));
-    }
 }
 
 pub fn handle_menu_event_id(id: &str) -> Option<&'static str> {
@@ -107,18 +67,34 @@ pub fn handle_menu_event_id(id: &str) -> Option<&'static str> {
 }
 
 fn handle_menu_event(app: &tauri::AppHandle, event: &tauri::menu::MenuEvent) {
-    let Some(mode) = handle_menu_event_id(event.id().as_ref()) else {
+    let id = event.id().as_ref();
+    if id == "file.new-scratch-terminal" {
+        let _ = platform::quick_terminal::open_scratch_window(app, None);
+        return;
+    }
+    let Some(mode) = handle_menu_event_id(id) else {
         return;
     };
     let windows = app.webview_windows();
     let target = windows
         .values()
-        .find(|w| w.is_focused().unwrap_or(false))
+        .find(|w| {
+            w.is_focused().unwrap_or(false)
+                && w.label() != platform::quick_terminal::QUICK_TERMINAL_LABEL
+                && !w.label().starts_with("peek-")
+        })
         .cloned()
         .or_else(|| app.get_webview_window("main"))
-        .or_else(|| windows.into_values().next());
+        .or_else(|| {
+            windows.into_values().find(|w| {
+                w.label() != platform::quick_terminal::QUICK_TERMINAL_LABEL
+                    && !w.label().starts_with("peek-")
+            })
+        });
     if let Some(window) = target {
         let _ = app.emit_to(window.label(), "menu-open-project", mode);
+    } else {
+        let _ = platform::quick_terminal::ensure_or_show_main_window_for_open(app, mode);
     }
 }
 
@@ -128,6 +104,118 @@ pub struct AppState {
     pub config_service: ConfigService,
     pub fs_watcher: FsWatcherManager,
     pub window_projects: Mutex<HashMap<String, String>>,
+    pub window_kinds: Mutex<HashMap<String, WorkspaceKind>>,
+    pub peek_sources: Mutex<HashMap<String, String>>,
+    pub platform: PlatformState,
+}
+
+fn cleanup_window_resources(window: &tauri::Window) {
+    let label = window.label().to_string();
+    commands::project::close_orphan_peek_windows(window.app_handle(), &label);
+    let state = window.state::<AppState>();
+    state.fs_watcher.unwatch_window(&label);
+    if let Ok(mut map) = state.window_projects.lock() {
+        map.remove(&label);
+    }
+    if let Ok(mut kinds) = state.window_kinds.lock() {
+        kinds.remove(&label);
+    }
+    let pty_mgr = Arc::clone(&state.pty_manager);
+    tauri::async_runtime::spawn_blocking(move || pty_mgr.kill_by_window(&label));
+}
+
+fn handle_app_run_event(app_handle: &tauri::AppHandle, event: &RunEvent) {
+    match event {
+        RunEvent::Exit => {
+            app_handle.state::<AppState>().pty_manager.kill_all();
+        }
+        #[cfg(target_os = "macos")]
+        RunEvent::Opened { urls } => {
+            let targets: Vec<OpenTarget> = urls
+                .iter()
+                .filter_map(|url| platform::parse_open_url(url.as_str()))
+                .collect();
+            if targets.is_empty() {
+                return;
+            }
+            if app_handle
+                .state::<AppState>()
+                .platform
+                .enqueue_pending_if_unbooted(targets.clone())
+            {
+                return;
+            }
+            let handle = app_handle.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                for target in targets {
+                    match target {
+                        OpenTarget::Scratch => {
+                            let _ = platform::quick_terminal::open_scratch_window(&handle, None);
+                        }
+                        OpenTarget::Project(path) => {
+                            let path_str = path.to_string_lossy().to_string();
+                            let _ =
+                                commands::project::open_project_from_external(&handle, &path_str);
+                        }
+                    }
+                }
+            });
+        }
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen {
+            has_visible_windows: false,
+            ..
+        } => {
+            let _ = platform::quick_terminal::ensure_or_show_main_window(app_handle);
+        }
+        _ => {}
+    }
+}
+
+fn setup_app(
+    app: &mut tauri::App,
+    env_service: EnvService,
+    pty_manager: Arc<dyn PtyManager>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    install_app_menu(app)?;
+    let data_dir = app.path().app_data_dir()?;
+    let config_service = ConfigService::new(data_dir);
+    let saved_settings = config_service.get_settings().unwrap_or_default();
+    let platform_state = PlatformState::from_settings(&saved_settings);
+    let raw_args: Vec<String> = std::env::args().collect();
+    let cli_targets = platform::parse_cli_args(&raw_args);
+    if !cli_targets.is_empty() {
+        platform_state.enqueue_pending_if_unbooted(cli_targets);
+    }
+    std::thread::spawn(|| {
+        let _ = crate::services::clipboard_service::cleanup_stale_clips(
+            &std::env::temp_dir(),
+            std::time::Duration::from_secs(24 * 3600),
+        );
+    });
+    app.manage(AppState {
+        env_service,
+        pty_manager,
+        config_service,
+        fs_watcher: FsWatcherManager::default(),
+        window_projects: Mutex::new(HashMap::new()),
+        window_kinds: Mutex::new(HashMap::from([(
+            "main".to_string(),
+            WorkspaceKind::Welcome,
+        )])),
+        peek_sources: Mutex::new(HashMap::new()),
+        platform: platform_state,
+    });
+    let _ = platform::tray::sync_tray(app.handle(), saved_settings.tray_enabled);
+    let _ = platform::hotkey::sync_quick_terminal_hotkey(
+        app.handle(),
+        saved_settings.quick_terminal_enabled,
+        &saved_settings.quick_terminal_hotkey,
+    );
+    if let Some(window) = app.get_webview_window("main") {
+        configure_window_chrome(&window);
+    }
+    Ok(())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -139,6 +227,15 @@ pub fn run() {
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state() == tauri_plugin_global_shortcut::ShortcutState::Pressed {
+                        let _ = platform::quick_terminal::toggle_quick_terminal(app);
+                    }
+                })
+                .build(),
+        )
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             commands::pty::pty_spawn,
@@ -147,6 +244,7 @@ pub fn run() {
             commands::pty::pty_resize,
             commands::pty::pty_kill,
             commands::pty::pty_read_tail,
+            commands::pty::pty_export_text,
             commands::env::env_get_summary,
             commands::window::window_set_vibrancy,
             commands::window::window_notify,
@@ -179,43 +277,25 @@ pub fn run() {
             commands::project::window_register_project,
             commands::project::window_open_project,
             commands::project::window_close_cleanup,
+            commands::platform::window_get_boot_context,
+            commands::platform::window_open_scratch,
+            commands::platform::window_set_title,
+            commands::platform::platform_get_status,
+            commands::platform::platform_quick_terminal_toggle,
+            commands::platform::platform_quick_terminal_hide,
+            commands::platform::platform_quick_terminal_promote,
+            commands::platform::platform_install_cli,
+            commands::platform::platform_uninstall_cli,
+            commands::platform::platform_install_finder_action,
+            commands::platform::platform_uninstall_finder_action,
         ])
         .on_menu_event(|app, event| handle_menu_event(app, &event))
         .on_window_event(|window, event| {
             if matches!(event, WindowEvent::Destroyed) {
-                let label = window.label().to_string();
-                let state = window.state::<AppState>();
-                state.fs_watcher.unwatch_window(&label);
-                if let Ok(mut map) = state.window_projects.lock() {
-                    map.remove(&label);
-                }
-                let pty_mgr = Arc::clone(&state.pty_manager);
-                tauri::async_runtime::spawn_blocking(move || pty_mgr.kill_by_window(&label));
+                cleanup_window_resources(window);
             }
         })
-        .setup(move |app| {
-            install_app_menu(app)?;
-            let data_dir = app.path().app_data_dir()?;
-            migrate_legacy_app_data(&data_dir);
-            let config_service = ConfigService::new(data_dir);
-            std::thread::spawn(|| {
-                let _ = crate::services::clipboard_service::cleanup_stale_clips(
-                    &std::env::temp_dir(),
-                    std::time::Duration::from_secs(24 * 3600),
-                );
-            });
-            app.manage(AppState {
-                env_service,
-                pty_manager,
-                config_service,
-                fs_watcher: FsWatcherManager::default(),
-                window_projects: Mutex::new(HashMap::new()),
-            });
-            if let Some(window) = app.get_webview_window("main") {
-                configure_window_chrome(&window);
-            }
-            Ok(())
-        });
+        .setup(move |app| setup_app(app, env_service, pty_manager));
 
     let app = match builder.build(tauri::generate_context!()) {
         Ok(app) => app,
@@ -225,56 +305,5 @@ pub fn run() {
         }
     };
 
-    app.run(|app_handle, event| {
-        if matches!(event, RunEvent::Exit) {
-            app_handle.state::<AppState>().pty_manager.kill_all();
-        }
-    });
-}
-
-#[cfg(test)]
-mod tests {
-    use std::fs;
-    use std::path::PathBuf;
-
-    use super::{migrate_legacy_app_data, LEGACY_APP_DATA_DIR_NAME};
-
-    fn temp_base(name: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("aiter_lib_test_{name}_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        let _ = fs::create_dir_all(&dir);
-        dir
-    }
-
-    #[test]
-    fn migrates_legacy_data_non_destructively() -> Result<(), Box<dyn std::error::Error>> {
-        let root = temp_base("migrate");
-        let legacy = root.join(LEGACY_APP_DATA_DIR_NAME);
-        let target = root.join("com.sliver.aiter.desktop");
-        fs::create_dir_all(legacy.join("themes"))?;
-        fs::write(legacy.join("settings.json"), r#"{"skinId":"crt-hacker"}"#)?;
-        fs::write(legacy.join("projects.json"), r#"{"recentOrder":[]}"#)?;
-        fs::write(legacy.join("themes").join("custom.json"), "{}")?;
-
-        migrate_legacy_app_data(&target);
-
-        assert_eq!(
-            fs::read_to_string(target.join("settings.json"))?,
-            r#"{"skinId":"crt-hacker"}"#
-        );
-        assert!(target.join("projects.json").is_file());
-        assert!(target.join("themes").join("custom.json").is_file());
-
-        // Second run must not overwrite newer target files.
-        fs::write(target.join("settings.json"), r#"{"skinId":"obsidian-pro"}"#)?;
-        migrate_legacy_app_data(&target);
-        assert_eq!(
-            fs::read_to_string(target.join("settings.json"))?,
-            r#"{"skinId":"obsidian-pro"}"#
-        );
-
-        let _ = fs::remove_dir_all(&root);
-        Ok(())
-    }
+    app.run(|app_handle, event| handle_app_run_event(app_handle, &event));
 }

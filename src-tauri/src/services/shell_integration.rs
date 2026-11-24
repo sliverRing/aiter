@@ -1,0 +1,521 @@
+use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static SI_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreparedShellLaunch {
+    pub argv: Vec<String>,
+    pub extra_env: HashMap<String, String>,
+}
+
+const ZSH_ENV_SCRIPT: &str = r#"# Aiter shell integration bootstrap (.zshenv)
+__aiter_si_zdotdir="$ZDOTDIR"
+__aiter_user_zdotdir="${AITER_ORIG_ZDOTDIR:-$HOME}"
+if [[ "$__aiter_user_zdotdir" != "$__aiter_si_zdotdir" && -r "$__aiter_user_zdotdir/.zshenv" ]]; then
+  source "$__aiter_user_zdotdir/.zshenv"
+fi
+if [[ "${ZDOTDIR:-}" != "$__aiter_si_zdotdir" ]]; then
+  if [[ -n "${ZDOTDIR:-}" ]]; then
+    export AITER_ORIG_ZDOTDIR="$ZDOTDIR"
+  fi
+  export ZDOTDIR="$__aiter_si_zdotdir"
+fi
+unset __aiter_si_zdotdir __aiter_user_zdotdir
+"#;
+
+const ZSH_PROFILE_SCRIPT: &str = r#"# Aiter shell integration bootstrap (.zprofile)
+__aiter_user_zdotdir="${AITER_ORIG_ZDOTDIR:-$HOME}"
+if [[ -r "$__aiter_user_zdotdir/.zprofile" ]]; then
+  source "$__aiter_user_zdotdir/.zprofile"
+fi
+unset __aiter_user_zdotdir
+"#;
+
+const ZSH_RC_SCRIPT: &str = r#"# Aiter shell integration (.zshrc)
+if [[ -n "${AITER_ORIG_ZDOTDIR+x}" ]]; then
+  export ZDOTDIR="$AITER_ORIG_ZDOTDIR"
+  unset AITER_ORIG_ZDOTDIR
+else
+  unset ZDOTDIR
+fi
+__aiter_user_zdotdir="${ZDOTDIR:-$HOME}"
+if [[ -r "$__aiter_user_zdotdir/.zshrc" ]]; then
+  source "$__aiter_user_zdotdir/.zshrc"
+fi
+unset __aiter_user_zdotdir
+
+if [[ -z "${AITER_SHELL_INTEGRATION_LOADED:-}" && -o interactive ]]; then
+  export AITER_SHELL_INTEGRATION_LOADED=1
+  typeset -g __aiter_in_cmd=0
+
+  __aiter_urlencode() {
+    emulate -L zsh
+    local str="$1"
+    local LC_ALL=C
+    local out="" byte="" hex=""
+    local -i i=1 len=${#str}
+    while (( i <= len )); do
+      byte="${str[i]}"
+      case "$byte" in
+        [a-zA-Z0-9._~/-]) out+="$byte" ;;
+        *)
+          printf -v hex '%02X' "'$byte" 2>/dev/null || hex="3F"
+          out+="%${hex}"
+          ;;
+      esac
+      (( i++ ))
+    done
+    REPLY="$out"
+  }
+
+  __aiter_precmd() {
+    local exit_code=$?
+    if (( __aiter_in_cmd )); then
+      __aiter_in_cmd=0
+      printf '\e]133;D;%d\a' "$exit_code"
+    fi
+    __aiter_urlencode "$PWD"
+    printf '\e]7;file://%s%s\a' "${HOST:-localhost}" "$REPLY"
+    printf '\e]133;A\a'
+  }
+
+  __aiter_preexec() {
+    __aiter_in_cmd=1
+    local raw="${1[1,512]}"
+    __aiter_urlencode "$raw"
+    printf '\e]133;C;cmdline_url=%s\a' "$REPLY"
+  }
+
+  autoload -Uz add-zsh-hook
+  add-zsh-hook precmd __aiter_precmd
+  add-zsh-hook preexec __aiter_preexec
+fi
+"#;
+
+const ZSH_LOGIN_SCRIPT: &str = r#"# Aiter shell integration bootstrap (.zlogin)
+__aiter_user_zdotdir="${AITER_ORIG_ZDOTDIR:-${ZDOTDIR:-$HOME}}"
+if [[ -r "$__aiter_user_zdotdir/.zlogin" ]]; then
+  source "$__aiter_user_zdotdir/.zlogin"
+fi
+unset __aiter_user_zdotdir
+"#;
+
+const BASH_INIT_SCRIPT: &str = r#"# Aiter shell integration (bash)
+[ -r /etc/profile ] && source /etc/profile
+if [ -r "$HOME/.bash_profile" ]; then
+  source "$HOME/.bash_profile"
+elif [ -r "$HOME/.bash_login" ]; then
+  source "$HOME/.bash_login"
+elif [ -r "$HOME/.profile" ]; then
+  source "$HOME/.profile"
+elif [ -r "$HOME/.bashrc" ]; then
+  source "$HOME/.bashrc"
+fi
+
+if [ -z "${AITER_SHELL_INTEGRATION_LOADED:-}" ]; then
+  export AITER_SHELL_INTEGRATION_LOADED=1
+  __aiter_in_cmd=0
+  __aiter_in_prompt=0
+
+  __aiter_urlencode() {
+    local old_lc="${LC_ALL-}"
+    LC_ALL=C
+    local str="$1"
+    local out=""
+    local i=0
+    local len=${#str}
+    local ch ord hex
+    while [ "$i" -lt "$len" ]; do
+      ch="${str:$i:1}"
+      case "$ch" in
+        [a-zA-Z0-9._~/-]) out="${out}${ch}" ;;
+        *)
+          printf -v ord '%d' "'$ch" 2>/dev/null || ord=63
+          printf -v hex '%02X' "$((ord & 255))"
+          out="${out}%${hex}"
+          ;;
+      esac
+      i=$((i + 1))
+    done
+    if [ -n "$old_lc" ]; then LC_ALL="$old_lc"; else unset LC_ALL; fi
+    __AITER_ENC="$out"
+  }
+
+  __aiter_precmd_start() {
+    local __aiter_rc=$?
+    __aiter_in_prompt=1
+    if [ "${__aiter_in_cmd:-0}" -eq 1 ]; then
+      __aiter_in_cmd=0
+      printf '\e]133;D;%s\a' "$__aiter_rc"
+    fi
+    return "$__aiter_rc"
+  }
+
+  __aiter_precmd_end() {
+    local __aiter_rc=$?
+    __aiter_urlencode "$PWD"
+    printf '\e]7;file://%s%s\a' "${HOSTNAME:-localhost}" "$__AITER_ENC"
+    printf '\e]133;A\a'
+    __aiter_in_prompt=0
+    return "$__aiter_rc"
+  }
+
+  __aiter_preexec() {
+    local __aiter_rc=$?
+    if [ "${__aiter_in_prompt:-0}" -eq 1 ] || [ -n "${COMP_LINE:-}" ] || [ "${__aiter_in_cmd:-0}" -eq 1 ]; then
+      return "$__aiter_rc"
+    fi
+    case "${BASH_COMMAND:-}" in
+      __aiter_precmd_start*|__aiter_precmd_end*) return "$__aiter_rc" ;;
+    esac
+    __aiter_in_cmd=1
+    local src="${1:-${BASH_COMMAND:-}}"
+    local raw="${src:0:512}"
+    __aiter_urlencode "$raw"
+    printf '\e]133;C;cmdline_url=%s\a' "$__AITER_ENC"
+    return "$__aiter_rc"
+  }
+
+  if declare -p PROMPT_COMMAND 2>/dev/null | grep -q 'declare -a'; then
+    PROMPT_COMMAND=(__aiter_precmd_start "${PROMPT_COMMAND[@]}" __aiter_precmd_end)
+  elif [ -n "${PROMPT_COMMAND:-}" ]; then
+    PROMPT_COMMAND=$'__aiter_precmd_start\n'"${PROMPT_COMMAND}"$'\n__aiter_precmd_end'
+  else
+    PROMPT_COMMAND=$'__aiter_precmd_start\n__aiter_precmd_end'
+  fi
+  if declare -F __bp_preexec_invoke_exec >/dev/null 2>&1; then
+    preexec_functions+=(__aiter_preexec)
+  elif [ -z "$(trap -p DEBUG)" ]; then
+    trap '__aiter_preexec' DEBUG
+  fi
+fi
+"#;
+
+const FISH_INIT_SCRIPT: &str = r#"# Aiter shell integration (fish)
+if not set -q AITER_SHELL_INTEGRATION_LOADED
+  set -gx AITER_SHELL_INTEGRATION_LOADED 1
+  set -g __aiter_in_cmd 0
+
+  function __aiter_preexec --on-event fish_preexec
+    set -g __aiter_in_cmd 1
+    set -l raw (string sub -l 512 -- "$argv[1]")
+    set -l enc (string escape --style=url -- "$raw")
+    printf '\e]133;C;cmdline_url=%s\a' "$enc"
+  end
+
+  function __aiter_postexec --on-event fish_postexec
+    set -l exit_code $status
+    if test "$__aiter_in_cmd" = 1
+      set -g __aiter_in_cmd 0
+      printf '\e]133;D;%s\a' "$exit_code"
+    end
+  end
+
+  function __aiter_prompt --on-event fish_prompt
+    set -l enc_pwd (string replace -ai '%2f' '/' -- (string escape --style=url -- "$PWD"))
+    printf '\e]7;file://%s%s\a' (hostname) "$enc_pwd"
+    printf '\e]133;A\a'
+  end
+end
+"#;
+
+pub fn shell_quote(raw: &str) -> String {
+    if raw.is_empty() {
+        return "''".to_string();
+    }
+    if raw
+        .bytes()
+        .all(|b| matches!(b, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_' | b'-' | b'.' | b'/'))
+    {
+        return raw.to_string();
+    }
+    format!("'{}'", raw.replace('\'', "'\"'\"'"))
+}
+
+fn write_if_changed(path: &Path, content: &str) -> std::io::Result<()> {
+    if let Ok(existing) = fs::read_to_string(path) {
+        if existing == content {
+            return Ok(());
+        }
+    }
+    let seq = SI_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("si");
+    let tmp_path = path.with_file_name(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
+    if let Err(err) = fs::write(&tmp_path, content) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    if let Err(err) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    Ok(())
+}
+
+pub fn prepare_shell_integration_with_command<S: ::std::hash::BuildHasher>(
+    base_dir: &Path,
+    shell: &str,
+    env_map: &HashMap<String, String, S>,
+    command: Option<&str>,
+    args: &[String],
+) -> Option<PreparedShellLaunch> {
+    let clean_cmd = command.map(str::trim).filter(|c| !c.is_empty());
+    let mut launch = prepare_shell_integration(base_dir, shell, env_map)?;
+    let Some(bin) = clean_cmd else {
+        return Some(launch);
+    };
+
+    let mut cmd_parts = Vec::with_capacity(1 + args.len());
+    cmd_parts.push(shell_quote(bin));
+    for arg in args {
+        cmd_parts.push(shell_quote(arg));
+    }
+    let full_cmd = cmd_parts.join(" ");
+
+    let base = Path::new(shell).file_name().and_then(|s| s.to_str())?;
+    match base {
+        "zsh" => {
+            let zsh_dir = base_dir.join("zsh");
+            let zsh_dir_str = zsh_dir.to_string_lossy().to_string();
+            let orig_clause = launch.extra_env.get("AITER_ORIG_ZDOTDIR").map_or_else(
+                || "unset AITER_ORIG_ZDOTDIR".to_string(),
+                |orig| format!("export AITER_ORIG_ZDOTDIR={}", shell_quote(orig)),
+            );
+            launch.argv = vec![
+                "-l".to_string(),
+                "-i".to_string(),
+                "-c".to_string(),
+                format!(
+                    "{full_cmd}; unset AITER_SHELL_INTEGRATION_LOADED; export ZDOTDIR={}; {orig_clause}; exec \"$0\" -l -i",
+                    shell_quote(&zsh_dir_str)
+                ),
+            ];
+            Some(launch)
+        }
+        "bash" => {
+            let bash_init = base_dir.join("init.bash");
+            let bash_init_str = bash_init.to_string_lossy().to_string();
+            launch.argv = vec![
+                "-l".to_string(),
+                "-i".to_string(),
+                "-c".to_string(),
+                format!(
+                    "{full_cmd}; unset AITER_SHELL_INTEGRATION_LOADED; exec \"$0\" --rcfile {} -i",
+                    shell_quote(&bash_init_str)
+                ),
+            ];
+            Some(launch)
+        }
+        "fish" => {
+            let fish_init = base_dir.join("init.fish");
+            let escaped = fish_init.to_string_lossy().replace('\'', "\\'");
+            launch.argv = vec![
+                "-l".to_string(),
+                "-i".to_string(),
+                "-C".to_string(),
+                full_cmd,
+                "-C".to_string(),
+                format!("source '{escaped}'"),
+            ];
+            Some(launch)
+        }
+        _ => None,
+    }
+}
+
+pub fn prepare_shell_integration<S: ::std::hash::BuildHasher>(
+    base_dir: &Path,
+    shell: &str,
+    env_map: &HashMap<String, String, S>,
+) -> Option<PreparedShellLaunch> {
+    let base = Path::new(shell).file_name().and_then(|s| s.to_str())?;
+    let mut extra_env = HashMap::new();
+
+    match base {
+        "zsh" => {
+            let zsh_dir = base_dir.join("zsh");
+            fs::create_dir_all(&zsh_dir).ok()?;
+            write_if_changed(&zsh_dir.join(".zshenv"), ZSH_ENV_SCRIPT).ok()?;
+            write_if_changed(&zsh_dir.join(".zprofile"), ZSH_PROFILE_SCRIPT).ok()?;
+            write_if_changed(&zsh_dir.join(".zshrc"), ZSH_RC_SCRIPT).ok()?;
+            write_if_changed(&zsh_dir.join(".zlogin"), ZSH_LOGIN_SCRIPT).ok()?;
+
+            let zsh_dir_str = zsh_dir.to_string_lossy().to_string();
+            if let Some(orig) = env_map.get("ZDOTDIR") {
+                if !orig.trim().is_empty() && orig != &zsh_dir_str {
+                    extra_env.insert("AITER_ORIG_ZDOTDIR".to_string(), orig.clone());
+                }
+            }
+            extra_env.insert("ZDOTDIR".to_string(), zsh_dir_str);
+            Some(PreparedShellLaunch {
+                argv: vec!["-l".to_string(), "-i".to_string()],
+                extra_env,
+            })
+        }
+        "bash" => {
+            fs::create_dir_all(base_dir).ok()?;
+            let bash_init = base_dir.join("init.bash");
+            write_if_changed(&bash_init, BASH_INIT_SCRIPT).ok()?;
+            Some(PreparedShellLaunch {
+                argv: vec![
+                    "--rcfile".to_string(),
+                    bash_init.to_string_lossy().to_string(),
+                    "-i".to_string(),
+                ],
+                extra_env,
+            })
+        }
+        "fish" => {
+            fs::create_dir_all(base_dir).ok()?;
+            let fish_init = base_dir.join("init.fish");
+            write_if_changed(&fish_init, FISH_INIT_SCRIPT).ok()?;
+            let escaped = fish_init.to_string_lossy().replace('\'', "\\'");
+            Some(PreparedShellLaunch {
+                argv: vec![
+                    "-l".to_string(),
+                    "-i".to_string(),
+                    "-C".to_string(),
+                    format!("source '{escaped}'"),
+                ],
+                extra_env,
+            })
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::fs;
+    use std::path::PathBuf;
+
+    use super::prepare_shell_integration;
+
+    fn temp_base(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("aiter_si_test_{name}_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn prepares_zsh_bash_fish_and_returns_none_for_unknown_shells() {
+        let si_root = temp_base("all");
+        let mut env_map = HashMap::new();
+        env_map.insert(
+            "ZDOTDIR".to_string(),
+            "/Users/tester/.config/zsh".to_string(),
+        );
+
+        let zsh = prepare_shell_integration(&si_root, "/bin/zsh", &env_map);
+        assert!(zsh.is_some());
+        if let Some(launch) = zsh {
+            assert_eq!(launch.argv, vec!["-l", "-i"]);
+            assert_eq!(
+                launch
+                    .extra_env
+                    .get("AITER_ORIG_ZDOTDIR")
+                    .map(String::as_str),
+                Some("/Users/tester/.config/zsh")
+            );
+            let zsh_dir = si_root.join("zsh");
+            assert!(zsh_dir.join(".zshenv").is_file());
+            assert!(zsh_dir.join(".zprofile").is_file());
+            let zshrc = fs::read_to_string(zsh_dir.join(".zshrc")).unwrap_or_default();
+            assert!(zshrc.contains("133;D"));
+            assert!(zshrc.contains("7;file://"));
+            assert!(zshrc.contains("133;C;cmdline_url="));
+        }
+
+        let bash_res = prepare_shell_integration(&si_root, "/bin/bash", &HashMap::new());
+        assert!(bash_res.is_some());
+        if let Some(launch) = bash_res {
+            assert_eq!(launch.argv[0], "--rcfile");
+            let init = fs::read_to_string(&launch.argv[1]).unwrap_or_default();
+            assert!(init.contains("PROMPT_COMMAND"));
+            assert!(init.contains("133;D"));
+        }
+
+        let fish_res =
+            prepare_shell_integration(&si_root, "/opt/homebrew/bin/fish", &HashMap::new());
+        assert!(fish_res.is_some());
+        if let Some(launch) = fish_res {
+            assert_eq!(launch.argv[2], "-C");
+            assert!(si_root.join("init.fish").is_file());
+            let fish_init = fs::read_to_string(si_root.join("init.fish")).unwrap_or_default();
+            assert!(fish_init.contains("string replace -ai '%2f' '/'"));
+        }
+
+        assert!(
+            prepare_shell_integration(&si_root, "/opt/homebrew/bin/nu", &HashMap::new()).is_none()
+        );
+        let _ = fs::remove_dir_all(&si_root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn validates_shell_syntax_and_bash_exit_code_preservation() {
+        use std::process::Command;
+
+        let si_root = temp_base("exec");
+        let empty_home = si_root.join("home");
+        let work_dir = si_root.join("work dir");
+        let _ = fs::create_dir_all(&empty_home);
+        let _ = fs::create_dir_all(&work_dir);
+
+        if let Some(zsh_launch) = prepare_shell_integration(&si_root, "/bin/zsh", &HashMap::new()) {
+            let zdot = zsh_launch
+                .extra_env
+                .get("ZDOTDIR")
+                .map_or_else(String::new, Clone::clone);
+            if let Ok(out) = Command::new("/bin/zsh")
+                .args(["-n", &format!("{zdot}/.zshrc")])
+                .output()
+            {
+                assert!(out.status.success(), "zsh syntax check failed");
+            }
+        }
+
+        if let Some(bash_launch) = prepare_shell_integration(&si_root, "/bin/bash", &HashMap::new())
+        {
+            let rc_path = &bash_launch.argv[1];
+            let syntax = Command::new("/bin/bash").args(["-n", rc_path]).output();
+            assert!(syntax.is_ok_and(|o| o.status.success()));
+
+            let script = format!(
+                "export PROMPT_COMMAND='user_rc=$?; printf \"USER_RC=%s\\n\" \"$user_rc\";'\n\
+                 source '{rc_path}'\n\
+                 cd '{}'\n\
+                 __aiter_in_cmd=1\n\
+                 (exit 42)\n\
+                 eval \"$PROMPT_COMMAND\"",
+                work_dir.display()
+            );
+            if let Ok(out) = Command::new("/bin/bash")
+                .env("HOME", &empty_home)
+                .env("HOSTNAME", "localhost")
+                .args(["--noprofile", "--norc", "-c", &script])
+                .output()
+            {
+                assert!(out.status.success());
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                assert!(stdout.contains("\x1b]133;D;42\x07"), "stdout: {stdout:?}");
+                assert!(stdout.contains("USER_RC=42"), "stdout: {stdout:?}");
+                assert!(stdout.contains("\x1b]133;A\x07"), "stdout: {stdout:?}");
+                let osc7_cwd = stdout.split('\x07').find_map(|part| {
+                    part.split_once("\x1b]")
+                        .and_then(|(_, payload)| crate::services::ansi::parse_osc7_cwd(payload))
+                });
+                assert_eq!(
+                    osc7_cwd.as_deref().and_then(|p| fs::canonicalize(p).ok()),
+                    fs::canonicalize(&work_dir).ok()
+                );
+            }
+        }
+
+        let _ = fs::remove_dir_all(&si_root);
+    }
+}

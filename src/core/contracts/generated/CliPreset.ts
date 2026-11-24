@@ -2,4 +2,4 @@
 import type { CliIconId } from "./CliIconId";
 import type { ImagePasteMode } from "./ImagePasteMode";
 
-export type CliPreset = { id: string, name: string, shortLabel: string, icon: CliIconId, command: string, args: Array<string>, resumeArgs: Array<string> | null, env: { [key in string]: string } | null, detectBin: string | null, fileRefTemplate: string, lineRefTemplate: string, newlineSequence: string, imagePasteMode: ImagePasteMode, builtin: boolean, enabled: boolean, order: number, };
+export type CliPreset = { id: string, name: string, shortLabel: string, icon: CliIconId, command: string, args: Array<string>, resumeArgs: Array<string> | null, env: { [key in string]: string } | null, detectBin: string | null, fileRefTemplate: string, lineRefTemplate: string, newlineSequence: string, imagePasteMode: ImagePasteMode, triggers: Array<string>, builtin: boolean, enabled: boolean, order: number, };

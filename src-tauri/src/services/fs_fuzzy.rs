@@ -72,3 +72,35 @@ pub fn make_fuzzy_match(rel_path: String, score: u32) -> FuzzyFileMatch {
         },
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn score_fuzzy_path_prefers_shorter_empty_and_filename_matches() {
+        let short = score_fuzzy_path("src/a.rs", "");
+        let long = score_fuzzy_path("src/very/deep/nested/module/file.rs", "");
+        assert!(short > long);
+
+        let file_hit = score_fuzzy_path("src/features/terminal/store.ts", "store");
+        let dir_only_hit = score_fuzzy_path("src/store/features/terminal/index.ts", "store");
+        assert!(file_hit.is_some());
+        assert!(dir_only_hit.is_some());
+        assert!(file_hit > dir_only_hit);
+
+        assert_eq!(score_fuzzy_path("src/App.tsx", "zzzz"), None);
+    }
+
+    #[test]
+    fn make_fuzzy_match_splits_nested_and_root_paths() {
+        let nested = make_fuzzy_match("src/core/utils.ts".to_string(), 90);
+        assert_eq!(nested.dir_path, "src/core");
+        assert_eq!(nested.file_name, "utils.ts");
+        assert_eq!(nested.score, 90);
+
+        let root = make_fuzzy_match("Cargo.toml".to_string(), 50);
+        assert!(root.dir_path.is_empty());
+        assert_eq!(root.file_name, "Cargo.toml");
+    }
+}

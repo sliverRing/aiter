@@ -2,11 +2,11 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::contracts::{PtyExitEvent, PtySpawnRequest, PtyStatusEvent};
+use crate::contracts::{PtyExitEvent, PtyOscCwdEvent, PtySpawnRequest, PtyStatusEvent};
 use crate::error::AppError;
 use crate::services::env_probe::EnvService;
 use crate::services::pty_runner::{PtyEventSink, PtyOutputSink};
-use crate::services::pty_service::{PortablePtyManager, PtyManager};
+use crate::services::pty_service::{export_terminal_text, PortablePtyManager, PtyManager};
 
 struct TestOutputSink {
     chunks: Arc<Mutex<Vec<u8>>>,
@@ -25,7 +25,23 @@ impl PtyOutputSink for TestOutputSink {
 struct TestEventSink;
 impl PtyEventSink for TestEventSink {
     fn on_status(&self, _event: PtyStatusEvent) {}
+    fn on_osc_cwd(&self, _event: PtyOscCwdEvent) {}
     fn on_exit(&self, _event: PtyExitEvent) {}
+}
+
+#[test]
+fn exports_terminal_text_and_rejects_empty_path() -> Result<(), AppError> {
+    assert!(export_terminal_text("   ", "hello").is_err());
+    let dir = std::env::temp_dir().join(format!("aiter_export_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let file = dir.join("out.log");
+    export_terminal_text(&file.to_string_lossy(), "line1\nline2\n")?;
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap_or_default(),
+        "line1\nline2\n"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
 }
 
 #[test]
@@ -40,6 +56,7 @@ fn spawns_pty_captures_output_and_cleans_up() -> Result<(), AppError> {
             command: None,
             args: None,
             env: None,
+            triggers: None,
             cols: 80,
             rows: 24,
         },
@@ -71,4 +88,150 @@ fn spawns_pty_captures_output_and_cleans_up() -> Result<(), AppError> {
     assert!(found);
     manager.kill(&resp.pty_id)?;
     Ok(())
+}
+
+#[test]
+fn spawn_command_sets_terminal_defaults_before_request_overrides() {
+    use std::collections::HashMap;
+    use std::ffi::OsStr;
+    use std::path::Path;
+
+    let env_map = HashMap::from([("PATH".to_string(), "/usr/bin".to_string())]);
+    let base_req = PtySpawnRequest {
+        window_label: "main".to_string(),
+        cwd: None,
+        preset_id: Some("codex".to_string()),
+        command: Some("codex".to_string()),
+        args: None,
+        env: Some(HashMap::from([(
+            "COLORFGBG".to_string(),
+            "15;0".to_string(),
+        )])),
+        triggers: None,
+        cols: 80,
+        rows: 24,
+    };
+    let default_cmd =
+        super::build_spawn_command("/bin/zsh", &env_map, &base_req, Path::new("/tmp"));
+    assert_eq!(
+        default_cmd.get_env("TERM"),
+        Some(OsStr::new("xterm-256color"))
+    );
+    assert_eq!(
+        default_cmd.get_env("COLORTERM"),
+        Some(OsStr::new("truecolor"))
+    );
+    assert_eq!(
+        default_cmd.get_env("TERM_PROGRAM"),
+        Some(OsStr::new("Aiter"))
+    );
+    assert_eq!(
+        default_cmd.get_env("FORCE_HYPERLINK"),
+        Some(OsStr::new("1"))
+    );
+    assert_eq!(default_cmd.get_env("COLORFGBG"), Some(OsStr::new("15;0")));
+
+    let override_req = PtySpawnRequest {
+        env: Some(HashMap::from([
+            ("TERM".to_string(), "screen-256color".to_string()),
+            ("FORCE_HYPERLINK".to_string(), "0".to_string()),
+        ])),
+        ..base_req
+    };
+    let override_cmd =
+        super::build_spawn_command("/bin/zsh", &env_map, &override_req, Path::new("/tmp"));
+    assert_eq!(
+        override_cmd.get_env("TERM"),
+        Some(OsStr::new("screen-256color"))
+    );
+    assert_eq!(
+        override_cmd.get_env("FORCE_HYPERLINK"),
+        Some(OsStr::new("0"))
+    );
+}
+
+#[test]
+fn reaps_natural_exit_reports_exit_code_and_skips_dead_write_batch_targets() -> Result<(), AppError>
+{
+    struct CapturingEventSink {
+        exits: Arc<Mutex<Vec<PtyExitEvent>>>,
+    }
+    impl PtyEventSink for CapturingEventSink {
+        fn on_status(&self, _event: PtyStatusEvent) {}
+        fn on_osc_cwd(&self, _event: PtyOscCwdEvent) {}
+        fn on_exit(&self, event: PtyExitEvent) {
+            if let Ok(mut guard) = self.exits.lock() {
+                guard.push(event);
+            }
+        }
+    }
+
+    let manager = PortablePtyManager::new(EnvService::new());
+    let output = Arc::new(Mutex::new(Vec::new()));
+    let exits = Arc::new(Mutex::new(Vec::new()));
+    let resp = manager.spawn(
+        &PtySpawnRequest {
+            window_label: "main".to_string(),
+            cwd: None,
+            preset_id: None,
+            command: None,
+            args: None,
+            env: None,
+            triggers: None,
+            cols: 80,
+            rows: 24,
+        },
+        Arc::new(TestOutputSink {
+            chunks: Arc::clone(&output),
+        }),
+        Arc::new(CapturingEventSink {
+            exits: Arc::clone(&exits),
+        }),
+    )?;
+
+    manager.write_batch(
+        &["missing-pty".to_string(), resp.pty_id.clone()],
+        b"exit 42\r",
+    )?;
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut exit_evt = None;
+    while Instant::now() < deadline {
+        if let Ok(guard) = exits.lock() {
+            if let Some(found) = guard.iter().find(|e| e.pty_id == resp.pty_id) {
+                exit_evt = Some(found.clone());
+                break;
+            }
+        }
+        thread::sleep(Duration::from_millis(40));
+    }
+
+    let exit_evt = exit_evt.ok_or_else(|| {
+        AppError::new(
+            crate::error::ErrorCode::InternalError,
+            "Timed out waiting for natural PTY exit",
+        )
+    })?;
+    assert_eq!(exit_evt.exit_code, Some(42));
+    assert_eq!(exit_evt.signal, None);
+    assert!(manager.read_tail(&resp.pty_id, 10).is_err());
+    Ok(())
+}
+
+#[test]
+fn pty_stream_state_caps_partial_line_overwrites_cr_and_includes_tail() {
+    use crate::services::pty_runner::{PtyStreamState, MAX_PARTIAL_LINE_BYTES};
+
+    let state = PtyStreamState::new();
+    state.append_clean_text("line1\n50%");
+    state.append_clean_text("\r100%");
+    let (lines, total) = state.tail(10);
+    assert_eq!(lines, vec!["line1", "100%"]);
+    assert_eq!(total, 2);
+
+    let huge = format!("\r{}", "a".repeat(MAX_PARTIAL_LINE_BYTES + 500));
+    state.append_clean_text(&huge);
+    let (tail_after, _) = state.tail(1);
+    assert_eq!(tail_after.len(), 1);
+    assert_eq!(tail_after[0].len(), MAX_PARTIAL_LINE_BYTES);
 }

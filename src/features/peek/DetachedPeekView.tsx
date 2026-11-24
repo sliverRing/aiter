@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 
 import type { PeekViewMode } from '@/core/contracts/generated';
 import { formatAppError, translate, useI18n, useI18nStore } from '@/core/i18n';
@@ -8,6 +8,7 @@ import {
   normalizeIpcError,
   onFsChanged,
   onPeekOpenFile,
+  onSettingsChanged,
   onWindowCloseRequested,
   settingsGet,
   windowEmitPeekClosed,
@@ -55,7 +56,7 @@ export function DetachedPeekView() {
   const setActiveSelection = usePeekStore((s) => s.setActiveSelection);
 
   const params = new URLSearchParams(window.location.search);
-  const sourceWindow = params.get('sourceWindow') || 'main';
+  const sourceWindowRef = useRef(params.get('sourceWindow') || 'main');
 
   useEffect(() => {
     const windowLabel = getCurrentWindowLabel();
@@ -88,7 +89,14 @@ export function DetachedPeekView() {
     let cancelled = false;
     const unlisteners: Array<() => void> = [];
     void Promise.all([
+      onSettingsChanged((next) => {
+        useI18nStore.getState().setPreference(next.locale);
+        void useSkinStore.getState().hydrateFromSettings(next);
+      }),
       onPeekOpenFile((evt) => {
+        if (evt.sourceWindowLabel) {
+          sourceWindowRef.current = evt.sourceWindowLabel;
+        }
         void usePeekStore.getState().openFile(evt.relPath, {
           projectRoot: evt.projectRoot,
           mode: evt.mode,
@@ -101,8 +109,7 @@ export function DetachedPeekView() {
       onWindowCloseRequested(async () => {
         const notifyClosed = () => {
           const cur = usePeekStore.getState();
-          const originWindow = search.get('sourceWindow') || 'main';
-          return windowEmitPeekClosed(originWindow, {
+          return windowEmitPeekClosed(sourceWindowRef.current, {
             windowLabel: getCurrentWindowLabel(),
             relPath: cur.relPath,
             mode: cur.viewMode,
@@ -144,7 +151,7 @@ export function DetachedPeekView() {
 
   const emitInject = (kind: 'lineRef' | 'snippet', target: 'active' | 'all' | string) => {
     if (!activeSelection) return;
-    void windowEmitPeekInject(sourceWindow, {
+    void windowEmitPeekInject(sourceWindowRef.current, {
       kind,
       target: target === 'all' ? 'all' : 'active',
       relPath,

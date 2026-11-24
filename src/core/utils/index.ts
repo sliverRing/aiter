@@ -1,6 +1,29 @@
 export { Dec2026FrameGate, registerDec2026Handler } from './dec2026';
 export { parseOsc52ClipboardPayload } from './osc52';
-export { formatOscColorReply, resolveColorFgBg } from './oscColor';
+export { formatOscColorReplies, formatOscColorReply, resolveColorFgBg } from './oscColor';
+export type { OscDynamicColorCode, OscDynamicColors } from './oscColor';
+export {
+  formatColorSchemeReport,
+  formatDecrpmReply,
+  formatXtVersionReply,
+  isTerminalProtocolReply,
+  registerTerminalProtocolHandlers,
+} from './terminalProtocol';
+export type {
+  DecrpmState,
+  TerminalProtocolController,
+  TerminalProtocolOptions,
+  TerminalProtocolThemeColors,
+} from './terminalProtocol';
+export {
+  formatFailedCommandDiagnostic,
+  formatRelativeCwd,
+  isLocalOsc7Host,
+  normalizePosixPath,
+  parseOsc7Payload,
+  parseOsc133Payload,
+} from './oscShell';
+export type { Osc133Signal } from './oscShell';
 export {
   abbreviatePath,
   decodeEscapeSequence,

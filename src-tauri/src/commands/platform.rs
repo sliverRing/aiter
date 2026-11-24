@@ -1,0 +1,165 @@
+#![allow(clippy::needless_pass_by_value)]
+
+use tauri::{AppHandle, State};
+
+use crate::contracts::{
+    CliInstallStatus, FinderActionStatus, PlatformStatus, WindowBootContext,
+    WindowOpenScratchResult,
+};
+use crate::error::{AppError, ErrorCode};
+use crate::services::platform::{cli_installer, quick_terminal, resolve_home_dir, OpenTarget};
+use crate::AppState;
+
+#[tauri::command]
+pub async fn window_get_boot_context(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    window_label: String,
+) -> Result<WindowBootContext, AppError> {
+    let home_dir = resolve_home_dir();
+    let cfg = state.config_service.clone();
+    let last_project_path =
+        tauri::async_runtime::spawn_blocking(move || cfg.latest_existing_project_path())
+            .await
+            .map_err(|err| AppError::new(ErrorCode::ConfigIoError, err.to_string()))??;
+
+    let (pending_project_path, pending_scratch) = if window_label == "main" {
+        let mut pending = state.platform.take_pending_and_mark_booted().into_iter();
+        let first = pending.next();
+        let rest: Vec<OpenTarget> = pending.collect();
+        if !rest.is_empty() {
+            let app_clone = app.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                for target in rest {
+                    match target {
+                        OpenTarget::Scratch => {
+                            let _ = quick_terminal::open_scratch_window(&app_clone, None);
+                        }
+                        OpenTarget::Project(path) => {
+                            let path_str = path.to_string_lossy().to_string();
+                            let _ = crate::commands::project::open_or_focus_project_window(
+                                &app_clone, &path_str, None,
+                            );
+                        }
+                    }
+                }
+            });
+        }
+        match first {
+            Some(OpenTarget::Project(path)) => (Some(path.to_string_lossy().to_string()), false),
+            Some(OpenTarget::Scratch) => (None, true),
+            None => (None, false),
+        }
+    } else {
+        (None, false)
+    };
+
+    Ok(WindowBootContext {
+        home_dir,
+        last_project_path,
+        pending_project_path,
+        pending_scratch,
+    })
+}
+
+#[tauri::command]
+pub fn window_open_scratch(
+    app: AppHandle,
+    cwd: Option<String>,
+) -> Result<WindowOpenScratchResult, AppError> {
+    quick_terminal::open_scratch_window(&app, cwd.as_deref())
+}
+
+#[tauri::command]
+pub fn window_set_title(
+    app: AppHandle,
+    window_label: String,
+    title: String,
+) -> Result<(), AppError> {
+    use tauri::Manager;
+    let win = app.get_webview_window(&window_label).ok_or_else(|| {
+        AppError::with_param(
+            ErrorCode::WindowNotFound,
+            "Target window not found",
+            "windowLabel",
+            &window_label,
+        )
+    })?;
+    let _ = win.set_title(&title);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn platform_get_status(state: State<'_, AppState>) -> Result<PlatformStatus, AppError> {
+    let (active, error) = state.platform.hotkey_status();
+    let env_service = state.env_service.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let path_env = env_service.get_or_probe().env_map.get("PATH").cloned();
+        PlatformStatus {
+            cli: cli_installer::detect_cli_status(path_env.as_deref()),
+            finder_action: cli_installer::detect_finder_action_status(),
+            quick_terminal_hotkey_active: active,
+            quick_terminal_hotkey_error: error,
+        }
+    })
+    .await
+    .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))
+}
+
+#[tauri::command]
+pub fn platform_quick_terminal_toggle(app: AppHandle) -> Result<bool, AppError> {
+    quick_terminal::toggle_quick_terminal(&app)
+}
+
+#[tauri::command]
+pub fn platform_quick_terminal_hide(app: AppHandle) {
+    quick_terminal::hide_quick_terminal(&app);
+}
+
+#[tauri::command]
+pub fn platform_quick_terminal_promote(
+    app: AppHandle,
+    cwd: Option<String>,
+) -> Result<WindowOpenScratchResult, AppError> {
+    quick_terminal::promote_quick_terminal(&app, cwd.as_deref())
+}
+
+#[tauri::command]
+pub async fn platform_install_cli(
+    state: State<'_, AppState>,
+) -> Result<CliInstallStatus, AppError> {
+    let env_service = state.env_service.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let path_env = env_service.get_or_probe().env_map.get("PATH").cloned();
+        cli_installer::install_cli(path_env.as_deref())
+    })
+    .await
+    .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?
+}
+
+#[tauri::command]
+pub async fn platform_uninstall_cli(
+    state: State<'_, AppState>,
+) -> Result<CliInstallStatus, AppError> {
+    let env_service = state.env_service.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let path_env = env_service.get_or_probe().env_map.get("PATH").cloned();
+        cli_installer::uninstall_cli(path_env.as_deref())
+    })
+    .await
+    .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?
+}
+
+#[tauri::command]
+pub async fn platform_install_finder_action() -> Result<FinderActionStatus, AppError> {
+    tauri::async_runtime::spawn_blocking(cli_installer::install_finder_action)
+        .await
+        .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?
+}
+
+#[tauri::command]
+pub async fn platform_uninstall_finder_action() -> Result<FinderActionStatus, AppError> {
+    tauri::async_runtime::spawn_blocking(cli_installer::uninstall_finder_action)
+        .await
+        .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?
+}

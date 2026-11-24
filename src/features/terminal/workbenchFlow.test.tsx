@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const ipcMocks = vi.hoisted(() => ({
   ptyKill: vi.fn(() => Promise.resolve()),
+  windowOpenProject: vi.fn(),
 }));
 
 vi.mock('@/core/ipc', () => ({
@@ -26,13 +27,65 @@ vi.mock('@/core/ipc', () => ({
   presetsDetect: vi.fn(() => Promise.resolve({})),
   presetsSave: vi.fn(() => Promise.resolve()),
   pickProjectFolder: vi.fn(() => Promise.resolve(null)),
-  projectGetConfig: vi.fn(),
+  projectGetConfig: vi.fn(() => Promise.resolve(SAVED_CONFIG)),
   projectListRecent: vi.fn(() => Promise.resolve([])),
   projectRemoveRecent: vi.fn(() => Promise.resolve()),
   projectSaveConfig: vi.fn(() => Promise.resolve()),
-  windowOpenProject: vi.fn(),
+  windowOpenProject: ipcMocks.windowOpenProject,
   windowRegisterProject: vi.fn(() => Promise.resolve(null)),
+  windowGetBootContext: vi.fn(() =>
+    Promise.resolve({
+      homeDir: '/Users/tester',
+      lastProjectPath: null,
+      pendingProjectPath: null,
+      pendingScratch: false,
+    }),
+  ),
+  windowOpenScratch: vi.fn(() =>
+    Promise.resolve({ windowLabel: 'scratch-1', homeDir: '/Users/tester' }),
+  ),
+  windowSetTitle: vi.fn(() => Promise.resolve()),
+  platformGetStatus: vi.fn(() =>
+    Promise.resolve({
+      cli: {
+        installed: false,
+        installedPath: null,
+        inPath: false,
+        pathHint: null,
+        appBundlePath: '/Applications/Aiter.app',
+      },
+      finderAction: { supported: true, installed: false, workflowPath: null },
+      quickTerminalHotkeyActive: true,
+      quickTerminalHotkeyError: null,
+    }),
+  ),
+  platformQuickTerminalToggle: vi.fn(() => Promise.resolve(true)),
+  platformQuickTerminalHide: vi.fn(() => Promise.resolve()),
+  platformQuickTerminalPromote: vi.fn(() =>
+    Promise.resolve({ windowLabel: 'scratch-2', homeDir: '/Users/tester' }),
+  ),
+  onPtyOscCwd: vi.fn(() => Promise.resolve(() => {})),
+  onPtyStatus: vi.fn(() => Promise.resolve(() => {})),
+  onPtyExit: vi.fn(() => Promise.resolve(() => {})),
+  onSettingsChanged: vi.fn(() => Promise.resolve(() => {})),
+  onOpenProjectPath: vi.fn(() => Promise.resolve(() => {})),
+  onQuickTerminalShown: vi.fn(() => Promise.resolve(() => {})),
   clipboardWriteText: vi.fn(() => Promise.resolve()),
+  clipboardReadText: vi.fn(() => Promise.resolve('')),
+  pickExportTextPath: vi.fn(() => Promise.resolve(null)),
+  ptyExportText: vi.fn(() => Promise.resolve()),
+  envGetSummary: vi.fn(() => Promise.resolve(null)),
+  settingsGet: vi.fn(() => Promise.resolve(null)),
+  settingsSave: vi.fn(() => Promise.resolve()),
+  clipboardSaveImage: vi.fn(() => Promise.resolve(null)),
+  gitStatus: vi.fn(() => Promise.resolve({ isRepo: false, branch: null, entries: {} })),
+  normalizeIpcError: vi.fn((err: unknown) => ({
+    code: 'INTERNAL_ERROR',
+    message: String(err),
+    params: [],
+  })),
+  snippetsList: vi.fn(() => Promise.resolve([])),
+  snippetsSave: vi.fn(() => Promise.resolve()),
 }));
 
 vi.mock('zustand', async () => {
@@ -59,14 +112,22 @@ vi.mock('zustand', async () => {
 
 vi.mock('@xterm/xterm', () => ({ Terminal: class {} }));
 vi.mock('@xterm/addon-fit', () => ({ FitAddon: class {} }));
+vi.mock('@xterm/addon-search', () => ({ SearchAddon: class {} }));
 vi.mock('@xterm/addon-webgl', () => ({ WebglAddon: class {} }));
 
 import type { CliPreset, ProjectConfig } from '@/core/contracts/generated';
 import { createTranslator, formatAppError, useI18nStore } from '@/core/i18n';
 import { usePresetStore } from '@/features/presets';
 import { Titlebar, ToastOverlay } from '@/features/shell';
-import { SplitTreeView, useTerminalStore } from '@/features/terminal';
+import {
+  DraftBoxModal,
+  QuickTerminalView,
+  SplitTreeView,
+  useDraftStore,
+  useTerminalStore,
+} from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
+import { TerminalContextMenu } from './TerminalContextMenu';
 
 const CODEX_PRESET: CliPreset = {
   id: 'codex',
@@ -82,6 +143,7 @@ const CODEX_PRESET: CliPreset = {
   lineRefTemplate: '@{{relPath}}:{{startLine}}-{{endLine}} ',
   newlineSequence: '\n',
   imagePasteMode: 'path',
+  triggers: [],
   builtin: true,
   enabled: true,
   order: 1,
@@ -109,6 +171,7 @@ describe('workbench tab switching and toast render flows', () => {
     vi.clearAllMocks();
     useI18nStore.getState().setPreference('zh-CN');
     useTerminalStore.setState({ tabs: [], activeTabId: null, panes: {}, toast: null });
+    useDraftStore.setState({ open: false, text: '', pendingInsert: null });
     useWorkspaceStore.setState({ projectRoot: '/repo/aiter', projectConfig: SAVED_CONFIG });
     usePresetStore.setState({
       presets: [CODEX_PRESET],
@@ -182,5 +245,109 @@ describe('workbench tab switching and toast render flows', () => {
     expect(html).toContain('aria-label="关闭提示"');
     expect(html).toContain('终端会话已关闭或不可用');
     expect(html).not.toContain('uuid-1234');
+  });
+
+  it('keeps zoomed sibling pane mounted via CSS hidden and renders custom renamed tab label', () => {
+    useTerminalStore.getState().initForProject(SAVED_CONFIG, [CODEX_PRESET]);
+    const tab = useTerminalStore.getState().tabs[0];
+    expect(tab).toBeDefined();
+    if (!tab) return;
+
+    useTerminalStore.getState().renameTab(tab.id, 'My Custom Tab');
+    useTerminalStore.getState().splitPane(tab.focusedPaneId, 'horizontal');
+    const zoomedPaneId = useTerminalStore.getState().tabs[0]?.focusedPaneId ?? '';
+    useTerminalStore.getState().toggleZoomPane(zoomedPaneId);
+
+    const titlebarHtml = renderToString(<Titlebar />);
+    const treeHtml = renderToString(<SplitTreeView />);
+
+    expect(titlebarHtml).toContain('My Custom Tab');
+    expect(treeHtml).toContain('分屏 1');
+    expect(treeHtml).toContain('分屏 2');
+    expect(treeHtml).toContain('class="hidden"');
+    expect(treeHtml).toContain('还原分屏布局');
+  });
+
+  it('supports ScratchHome mode without projectRoot and upgrades to LocalProject', async () => {
+    useWorkspaceStore.getState().enterScratchHome('/Users/tester');
+    useTerminalStore.getState().initForScratch([], '/Users/tester');
+
+    const titlebarHtml = renderToString(<Titlebar />);
+    const treeHtml = renderToString(<SplitTreeView />);
+    expect(useWorkspaceStore.getState().workspaceKind).toBe('scratch-home');
+    expect(useWorkspaceStore.getState().projectRoot).toBeNull();
+    expect(titlebarHtml).toContain('打开项目文件夹');
+    expect(titlebarHtml).not.toContain('切换文件侧栏');
+    expect(treeHtml).toContain('~');
+
+    ipcMocks.windowOpenProject.mockResolvedValueOnce({
+      windowLabel: 'main',
+      created: false,
+      projectRoot: '/repo/aiter',
+    });
+    const upgraded = await useWorkspaceStore.getState().openProjectPath('/repo/aiter', 'replace');
+    expect(upgraded?.path).toBe('/repo/aiter');
+    expect(useWorkspaceStore.getState().workspaceKind).toBe('local-project');
+    expect(useWorkspaceStore.getState().projectRoot).toBe('/repo/aiter');
+  });
+
+  it('renders QuickTerminalView HUD with promote and hide actions', () => {
+    const html = renderToString(<QuickTerminalView />);
+    expect(html).toContain('快速终端');
+    expect(html).toContain('aria-label="转为独立窗口"');
+    expect(html).toContain('aria-label="收起快速终端"');
+  });
+
+  it('renders DraftBoxModal inside ScratchHome even when projectRoot is null', () => {
+    useWorkspaceStore.getState().enterScratchHome('/Users/tester');
+    useTerminalStore.getState().initForScratch([], '/Users/tester');
+    useDraftStore.getState().openDraft('check pwd');
+
+    const html = renderToString(<DraftBoxModal />);
+    expect(html).toContain('check pwd');
+    expect(html).toContain('当前分屏 #1 (~)');
+    expect(html).toContain('<span>发送</span>');
+  });
+
+  it('omits split and close actions from TerminalContextMenu in QuickTerminal mode', () => {
+    const html = renderToString(
+      <TerminalContextMenu
+        menu={{ x: 10, y: 10 }}
+        hasSelection={false}
+        hasLastOutput={false}
+        canZoom={false}
+        isZoomed={false}
+        canSplit={false}
+        canClose={false}
+        onClose={() => {}}
+        onAction={() => {}}
+      />,
+    );
+    expect(html).toContain('复制');
+    expect(html).toContain('查找…');
+    expect(html).toContain('重启会话');
+    expect(html).not.toContain('向右拆屏');
+    expect(html).not.toContain('向下拆屏');
+    expect(html).not.toContain('关闭分屏');
+    expect(html).not.toContain('恢复最近会话');
+  });
+
+  it('shows Resume Session action in TerminalContextMenu only when preset supports resume', () => {
+    const html = renderToString(
+      <TerminalContextMenu
+        menu={{ x: 10, y: 10 }}
+        hasSelection={false}
+        hasLastOutput={false}
+        canZoom={true}
+        isZoomed={false}
+        canSplit={true}
+        canResume={true}
+        canClose={true}
+        onClose={() => {}}
+        onAction={() => {}}
+      />,
+    );
+    expect(html).toContain('恢复最近会话');
+    expect(html).toContain('重启会话');
   });
 });

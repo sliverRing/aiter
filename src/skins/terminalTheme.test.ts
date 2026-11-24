@@ -48,4 +48,10 @@ describe('buildXtermTheme', () => {
     expect(obsidian[225]).not.toBe(crt[225]);
     expect(paper[225]).not.toBe(crt[225]);
   });
+
+  it('provides an explicit inactive selection background across all built-in skins', () => {
+    for (const skin of BUILTIN_SKINS) {
+      expect(buildXtermTheme(skin).selectionInactiveBackground).toMatch(/^#[0-9a-f]{6}24$/);
+    }
+  });
 });

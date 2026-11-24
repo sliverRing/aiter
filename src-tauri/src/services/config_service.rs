@@ -72,11 +72,26 @@ impl ConfigService {
                 "Settings skinId cannot be empty",
             ));
         }
+        let mut normalized = settings.clone();
+        normalized.terminal_font_size = normalized.terminal_font_size.clamp(10, 28);
+        normalized.terminal_line_height = if normalized.terminal_line_height.is_finite() {
+            (normalized.terminal_line_height.clamp(1.0, 2.0) * 100.0).round() / 100.0
+        } else {
+            1.25
+        };
+        normalized.terminal_scrollback = normalized.terminal_scrollback.clamp(1_000, 50_000);
+        normalized.quick_terminal_width = normalized.quick_terminal_width.clamp(520, 1600);
+        normalized.quick_terminal_height = normalized.quick_terminal_height.clamp(260, 1000);
+        if normalized.quick_terminal_hotkey.trim().is_empty() {
+            normalized.quick_terminal_hotkey = "Alt+Space".to_string();
+        } else {
+            normalized.quick_terminal_hotkey = normalized.quick_terminal_hotkey.trim().to_string();
+        }
         let _guard = self
             .io_lock
             .lock()
             .map_err(|_| AppError::new(ErrorCode::InternalError, "Config lock poisoned"))?;
-        write_json_atomic(&self.settings_path(), settings)
+        write_json_atomic(&self.settings_path(), &normalized)
     }
 
     pub fn list_snippets(&self) -> Result<Vec<PromptSnippet>, AppError> {
@@ -112,16 +127,11 @@ impl ConfigService {
             .io_lock
             .lock()
             .map_err(|_| AppError::new(ErrorCode::InternalError, "Config lock poisoned"))?;
-        let saved: Vec<CliPreset> = if self.presets_path().exists() {
+        let mut merged: Vec<CliPreset> = if self.presets_path().exists() {
             read_json_or_default(&self.presets_path())?
         } else {
             Vec::new()
         };
-
-        let mut merged: Vec<CliPreset> = saved
-            .into_iter()
-            .filter(|p| !(p.builtin && p.id == "gemini"))
-            .collect();
         let seen: HashSet<String> = merged.iter().map(|p| p.id.clone()).collect();
         for builtin in builtin_presets() {
             if !seen.contains(&builtin.id) {
@@ -146,7 +156,11 @@ impl ConfigService {
             .io_lock
             .lock()
             .map_err(|_| AppError::new(ErrorCode::InternalError, "Config lock poisoned"))?;
-        write_json_atomic(&self.presets_path(), &presets)
+        write_json_atomic(&self.presets_path(), &presets)?;
+        if let Ok(mut cache) = self.detect_cache.write() {
+            *cache = None;
+        }
+        Ok(())
     }
 
     pub fn detect_presets(
@@ -229,6 +243,20 @@ impl ConfigService {
             }
         }
         Ok(summaries)
+    }
+
+    pub fn latest_existing_project_path(&self) -> Result<Option<String>, AppError> {
+        let store: ProjectsFile = {
+            let _guard = self
+                .io_lock
+                .lock()
+                .map_err(|_| AppError::new(ErrorCode::InternalError, "Config lock poisoned"))?;
+            read_json_or_default(&self.projects_path())?
+        };
+        Ok(store
+            .recent_order
+            .into_iter()
+            .find(|path| Path::new(path).is_dir()))
     }
 
     pub fn open_project(&self, project_root: &str) -> Result<ProjectConfig, AppError> {
@@ -340,13 +368,28 @@ impl ConfigService {
     }
 
     pub fn remove_recent_project(&self, project_root: &str) -> Result<(), AppError> {
+        let trimmed = project_root.trim();
+        let norm_raw = if trimmed.len() > 1 {
+            trimmed.trim_end_matches('/').to_string()
+        } else {
+            trimmed.to_string()
+        };
+        let canon = fs::canonicalize(trimmed)
+            .ok()
+            .map(|p| p.to_string_lossy().to_string());
+        let matches_target = |candidate: &str| -> bool {
+            candidate == project_root
+                || candidate == norm_raw
+                || canon.as_deref().is_some_and(|c| c == candidate)
+        };
+
         let _guard = self
             .io_lock
             .lock()
             .map_err(|_| AppError::new(ErrorCode::InternalError, "Config lock poisoned"))?;
         let mut store: ProjectsFile = read_json_or_default(&self.projects_path())?;
-        store.recent_order.retain(|p| p != project_root);
-        store.projects.remove(project_root);
+        store.recent_order.retain(|p| !matches_target(p));
+        store.projects.retain(|k, _| !matches_target(k));
         write_json_atomic(&self.projects_path(), &store)
     }
 }

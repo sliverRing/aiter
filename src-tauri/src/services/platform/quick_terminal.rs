@@ -1,0 +1,262 @@
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use tauri::{
+    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Theme, TitleBarStyle, WebviewUrl,
+    WebviewWindow, WebviewWindowBuilder, WindowEvent,
+};
+use uuid::Uuid;
+
+use crate::contracts::{WindowOpenScratchResult, WorkspaceKind};
+use crate::error::{AppError, ErrorCode};
+use crate::services::platform::{encode_query_component, resolve_home_dir};
+use crate::services::window_chrome::configure_window_chrome;
+use crate::AppState;
+
+pub const QUICK_TERMINAL_LABEL: &str = "quick-terminal";
+
+pub fn build_workspace_window(
+    app: &AppHandle,
+    label: &str,
+    title: &str,
+    relative_url: &str,
+) -> Result<WebviewWindow, AppError> {
+    let url = WebviewUrl::App(PathBuf::from(relative_url));
+    let builder = WebviewWindowBuilder::new(app, label, url)
+        .title(title)
+        .inner_size(1240.0, 820.0)
+        .min_inner_size(820.0, 540.0)
+        .transparent(true)
+        .hidden_title(true)
+        .title_bar_style(TitleBarStyle::Overlay)
+        .theme(Some(Theme::Dark));
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .accept_first_mouse(true)
+        .traffic_light_position(LogicalPosition::new(14.0, 22.0));
+    let win = builder
+        .build()
+        .map_err(|err| AppError::new(ErrorCode::InternalError, err.to_string()))?;
+
+    let win_chrome = win.clone();
+    let _ = app.run_on_main_thread(move || configure_window_chrome(&win_chrome));
+    Ok(win)
+}
+
+fn position_quick_terminal(
+    app: &AppHandle,
+    win: &WebviewWindow,
+    apply_settings_size: Option<(u32, u32)>,
+    fallback_size: (u32, u32),
+) {
+    let monitor = app
+        .cursor_position()
+        .ok()
+        .and_then(|pt| app.monitor_from_point(pt.x, pt.y).ok().flatten())
+        .or_else(|| win.current_monitor().ok().flatten())
+        .or_else(|| app.primary_monitor().ok().flatten());
+    let scale = monitor.as_ref().map_or(1.0, tauri::Monitor::scale_factor);
+
+    let (cur_w, cur_h) = if let Some((w, h)) = apply_settings_size {
+        let _ = win.set_size(LogicalSize::new(f64::from(w), f64::from(h)));
+        (f64::from(w), f64::from(h))
+    } else if let Ok(phys) = win.inner_size() {
+        (
+            f64::from(phys.width) / scale,
+            f64::from(phys.height) / scale,
+        )
+    } else {
+        (f64::from(fallback_size.0), f64::from(fallback_size.1))
+    };
+
+    if let Some(mon) = monitor {
+        let pos = mon.position();
+        let size = mon.size();
+        let origin_x = f64::from(pos.x) / scale;
+        let origin_y = f64::from(pos.y) / scale;
+        let screen_w = f64::from(size.width) / scale;
+        let screen_h = f64::from(size.height) / scale;
+        let max_x = (origin_x + screen_w - cur_w - 16.0).max(origin_x + 16.0);
+        let target_x = (origin_x + (screen_w - cur_w) / 2.0).clamp(origin_x + 16.0, max_x);
+        let max_y = (origin_y + screen_h - cur_h - 16.0).max(origin_y + 48.0);
+        let target_y = (origin_y + 72.0).min(max_y);
+        let _ = win.set_position(LogicalPosition::new(target_x, target_y));
+    }
+}
+
+pub fn toggle_quick_terminal(app: &AppHandle) -> Result<bool, AppError> {
+    toggle_quick_terminal_inner(app, false)
+}
+
+pub fn toggle_quick_terminal_from_tray(app: &AppHandle) -> Result<bool, AppError> {
+    toggle_quick_terminal_inner(app, true)
+}
+
+fn toggle_quick_terminal_inner(app: &AppHandle, from_tray: bool) -> Result<bool, AppError> {
+    let platform = &app.state::<AppState>().platform;
+    let tray_saw_visible = platform.take_tray_opened_while_qt_visible();
+    let fallback_size = platform.quick_terminal_size();
+
+    if let Some(existing) = app.get_webview_window(QUICK_TERMINAL_LABEL) {
+        let visible = existing.is_visible().unwrap_or(false);
+        let focused = existing.is_focused().unwrap_or(false);
+        if visible && focused {
+            let _ = existing.hide();
+            return Ok(false);
+        }
+        if from_tray
+            && !visible
+            && (tray_saw_visible || platform.was_blur_hidden_within(Duration::from_millis(450)))
+        {
+            platform.clear_quick_terminal_blur_hide();
+            return Ok(false);
+        }
+        if from_tray && visible {
+            let _ = existing.hide();
+            return Ok(false);
+        }
+        platform.clear_quick_terminal_blur_hide();
+        let apply_size = platform
+            .take_quick_terminal_size_dirty()
+            .then_some(fallback_size);
+        position_quick_terminal(app, &existing, apply_size, fallback_size);
+        let _ = existing.show();
+        let _ = existing.unminimize();
+        let _ = existing.set_focus();
+        let _ = app.emit_to(QUICK_TERMINAL_LABEL, "quick-terminal-shown", ());
+        return Ok(true);
+    }
+
+    platform.clear_quick_terminal_blur_hide();
+    let _ = platform.take_quick_terminal_size_dirty();
+
+    let url = WebviewUrl::App(PathBuf::from("index.html?quick=1"));
+    let builder = WebviewWindowBuilder::new(app, QUICK_TERMINAL_LABEL, url)
+        .title("Aiter Quick Terminal")
+        .inner_size(f64::from(fallback_size.0), f64::from(fallback_size.1))
+        .min_inner_size(520.0, 260.0)
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .visible_on_all_workspaces(true)
+        .skip_taskbar(true)
+        .resizable(true)
+        .theme(Some(Theme::Dark));
+    #[cfg(target_os = "macos")]
+    let builder = builder.accept_first_mouse(true);
+    let win = builder
+        .build()
+        .map_err(|err| AppError::new(ErrorCode::InternalError, err.to_string()))?;
+
+    let win_chrome = win.clone();
+    let _ = app.run_on_main_thread(move || configure_window_chrome(&win_chrome));
+    position_quick_terminal(app, &win, Some(fallback_size), fallback_size);
+    let _ = win.set_focus();
+
+    let app_handle = app.clone();
+    let win_clone = win.clone();
+    win.on_window_event(move |event| match event {
+        WindowEvent::Focused(false) => {
+            let plat = &app_handle.state::<AppState>().platform;
+            if plat.hide_on_blur() {
+                plat.mark_quick_terminal_blur_hidden();
+                let _ = win_clone.hide();
+            }
+        }
+        WindowEvent::CloseRequested { api, .. } => {
+            api.prevent_close();
+            let _ = win_clone.hide();
+        }
+        _ => {}
+    });
+
+    Ok(true)
+}
+
+pub fn hide_quick_terminal(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window(QUICK_TERMINAL_LABEL) {
+        let _ = win.hide();
+    }
+}
+
+pub fn destroy_quick_terminal(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window(QUICK_TERMINAL_LABEL) {
+        let _ = win.destroy();
+    }
+}
+
+pub fn open_scratch_window(
+    app: &AppHandle,
+    initial_cwd: Option<&str>,
+) -> Result<WindowOpenScratchResult, AppError> {
+    let home_dir = resolve_home_dir();
+    let valid_cwd = initial_cwd
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && Path::new(s).is_dir());
+    let label = format!("scratch-{}", Uuid::new_v4().simple());
+    let url = valid_cwd.map_or_else(
+        || "index.html?scratch=1".to_string(),
+        |cwd| format!("index.html?scratch=1&cwd={}", encode_query_component(cwd)),
+    );
+    let _win = build_workspace_window(app, &label, "Aiter — ~", &url)?;
+    if let Ok(mut kinds) = app.state::<AppState>().window_kinds.lock() {
+        kinds.insert(label.clone(), WorkspaceKind::ScratchHome);
+    }
+    Ok(WindowOpenScratchResult {
+        window_label: label,
+        home_dir,
+    })
+}
+
+pub fn promote_quick_terminal(
+    app: &AppHandle,
+    cwd: Option<&str>,
+) -> Result<WindowOpenScratchResult, AppError> {
+    hide_quick_terminal(app);
+    open_scratch_window(app, cwd)
+}
+
+pub fn ensure_or_show_main_window(app: &AppHandle) -> Result<String, AppError> {
+    let windows = app.webview_windows();
+    if let Some(win) = windows
+        .values()
+        .find(|w| w.label() != QUICK_TERMINAL_LABEL && !w.label().starts_with("peek-"))
+    {
+        let label = win.label().to_string();
+        let _ = win.show();
+        let _ = win.unminimize();
+        let _ = win.set_focus();
+        return Ok(label);
+    }
+    let label = "main".to_string();
+    let _win = build_workspace_window(app, &label, "Aiter", "index.html")?;
+    if let Ok(mut kinds) = app.state::<AppState>().window_kinds.lock() {
+        kinds.insert(label.clone(), WorkspaceKind::Welcome);
+    }
+    Ok(label)
+}
+
+pub fn ensure_or_show_main_window_for_open(
+    app: &AppHandle,
+    mode: &str,
+) -> Result<String, AppError> {
+    let windows = app.webview_windows();
+    if let Some(win) = windows
+        .values()
+        .find(|w| w.label() != QUICK_TERMINAL_LABEL && !w.label().starts_with("peek-"))
+    {
+        let label = win.label().to_string();
+        let _ = win.show();
+        let _ = win.unminimize();
+        let _ = win.set_focus();
+        let _ = app.emit_to(&label, "menu-open-project", mode);
+        return Ok(label);
+    }
+    let label = "main".to_string();
+    let url = format!("index.html?openProject={}", encode_query_component(mode));
+    let _win = build_workspace_window(app, &label, "Aiter", &url)?;
+    if let Ok(mut kinds) = app.state::<AppState>().window_kinds.lock() {
+        kinds.insert(label.clone(), WorkspaceKind::Welcome);
+    }
+    Ok(label)
+}

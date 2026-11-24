@@ -24,6 +24,8 @@ export const SEMANTIC_ICON_IDS = [
   'snippet',
   'eye',
   'eye-off',
+  'pane-zoom',
+  'pane-unzoom',
   // File System (11)
   'folder-closed',
   'folder-open',
@@ -64,7 +66,7 @@ export const SEMANTIC_ICON_IDS = [
 export type SemanticIconId = (typeof SEMANTIC_ICON_IDS)[number];
 
 export interface SvgIconProps {
-  size?: 14 | 16 | undefined;
+  size?: 14 | 16 | 18 | 20 | 24 | 28 | 32 | undefined;
   className?: string | undefined;
   strokeWidth?: number | undefined;
   shapeRendering?: 'geometricPrecision' | 'crispEdges' | undefined;

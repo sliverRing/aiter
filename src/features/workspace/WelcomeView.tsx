@@ -24,6 +24,8 @@ export function WelcomeView() {
   const setSkinSwitcherOpen = useWorkspaceStore((s) => s.setSkinSwitcherOpen);
 
   const recentProjects = useWorkspaceStore((s) => s.recentProjects);
+  const homeDir = useWorkspaceStore((s) => s.homeDir);
+  const enterScratchHome = useWorkspaceStore((s) => s.enterScratchHome);
   const browseAndOpenProject = useWorkspaceStore((s) => s.browseAndOpenProject);
   const openProjectPath = useWorkspaceStore((s) => s.openProjectPath);
   const removeRecent = useWorkspaceStore((s) => s.removeRecent);
@@ -55,7 +57,7 @@ export function WelcomeView() {
       </header>
 
       <main className="relative z-10 flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-6 py-8">
-        <div className="my-auto flex w-full max-w-[460px] flex-col items-center">
+        <div className="my-auto flex w-full max-w-[520px] flex-col items-center">
           <div className="flex flex-col items-center text-center">
             <SkinBrandEmblem size={52} chromeStyle={chromeStyle} />
             <h1 className="mt-3 font-display text-[22px] font-semibold tracking-tight text-primary">
@@ -64,28 +66,46 @@ export function WelcomeView() {
           </div>
 
           <div className="mt-7 w-full">
-            <button
-              type="button"
-              onClick={() => void browseAndOpenProject('replace')}
-              className="welcome-cta-flat flex h-[46px] w-full items-center justify-between rounded-skin-lg px-4 text-[13px] font-medium text-primary"
-            >
-              <span className="flex items-center gap-2.5">
-                <SkinIcon
-                  name="project-folder"
-                  size={16}
-                  packId={packId}
-                  className="text-accent-alt"
-                />
-                <span>{t('welcome.openFolder')}</span>
-              </span>
-              <Keycap keys={getShortcutKeycaps('workspace.openProject')} />
-            </button>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <button
+                type="button"
+                onClick={() => void browseAndOpenProject('replace')}
+                className="welcome-cta-flat flex min-h-[70px] w-full flex-col justify-between gap-2.5 rounded-skin-lg px-4 py-3 text-left text-[13px] font-medium text-primary"
+              >
+                <span className="flex w-full items-center justify-between gap-2">
+                  <SkinIcon
+                    name="project-folder"
+                    size={18}
+                    packId={packId}
+                    className="shrink-0 text-accent-alt"
+                  />
+                  <Keycap keys={getShortcutKeycaps('workspace.openProject')} />
+                </span>
+                <span className="truncate">{t('welcome.openFolder')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => enterScratchHome(homeDir)}
+                className="welcome-cta-secondary flex min-h-[70px] w-full flex-col justify-between gap-2.5 rounded-skin-lg px-4 py-3 text-left text-[13px] font-medium text-secondary hover:text-primary"
+              >
+                <span className="flex w-full items-center justify-between gap-2">
+                  <SkinIcon
+                    name="cli-shell"
+                    size={18}
+                    packId={packId}
+                    className="shrink-0 text-accent-alt"
+                  />
+                  <Keycap keys={getShortcutKeycaps('workspace.newScratch')} />
+                </span>
+                <span className="truncate">{t('welcome.openScratch')}</span>
+              </button>
+            </div>
             <p className="mt-2.5 text-center text-[11px] text-muted">{t('welcome.dropHint')}</p>
           </div>
 
           {recentProjects.length > 0 ? (
-            <section className="skin-card-section panel-content-enter mt-5 w-full rounded-skin-lg p-2">
-              <h2 className="px-2.5 pt-1 pb-1.5 font-display text-[11px] font-medium text-muted">
+            <section className="panel-content-enter mt-6 w-full">
+              <h2 className="px-2.5 pb-1.5 font-display text-[11px] font-medium text-muted">
                 {t('welcome.recentTitle')}
               </h2>
               <div className="max-h-[220px] space-y-0.5 overflow-y-auto">
@@ -93,17 +113,18 @@ export function WelcomeView() {
                   <div
                     key={item.path}
                     style={{ '--stagger-idx': idx } as CSSProperties}
-                    className="stagger-item skin-list-item group flex items-center justify-between gap-2 rounded-skin-sm"
+                    className="stagger-item skin-list-item group flex items-center justify-between gap-2 rounded-skin-md"
                   >
                     <button
                       type="button"
                       disabled={!item.exists}
                       onClick={() => void openProjectPath(item.path, 'replace')}
-                      className="flex min-w-0 flex-1 items-center gap-2.5 py-2 pl-2.5 pr-1 text-left disabled:opacity-50"
+                      className="flex min-w-0 flex-1 items-center gap-3 py-2 pl-2 pr-1 text-left disabled:opacity-50"
                     >
                       <SkinIcon
                         name="folder-closed"
-                        size={16}
+                        size={32}
+                        strokeWidth={0.95}
                         packId={packId}
                         className="shrink-0 text-accent-alt"
                       />
@@ -113,7 +134,7 @@ export function WelcomeView() {
                             {item.name}
                           </span>
                           {item.gitBranch ? (
-                            <span className="shrink-0 rounded-full bg-sidebar px-2 py-0.5 text-[10px] font-medium text-secondary">
+                            <span className="shrink-0 rounded-full border border-subtle bg-hover px-2 py-0.5 text-[10px] font-medium text-secondary">
                               {item.gitBranch}
                             </span>
                           ) : null}

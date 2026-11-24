@@ -169,6 +169,18 @@
     background: #a8311b;
   }
 
+  :root[data-chrome-style="paper"] .welcome-cta-secondary {
+    background: var(--surface-card);
+    border: 1px solid rgba(26, 24, 22, 0.1);
+    box-shadow: var(--shadow-card);
+  }
+
+  :root[data-chrome-style="paper"] .welcome-cta-secondary:hover {
+    border-color: rgba(194, 59, 34, 0.44);
+    background: var(--surface-card-hover);
+    box-shadow: var(--shadow-card-hover);
+  }
+
   :root[data-chrome-style="paper"] .glass-peek-panel {
     border-color: rgba(26, 24, 22, 0.16);
     box-shadow: var(--shadow-floating), inset 0 2px 0 #c23b22, inset 0 -1px 0 rgba(47, 99, 91, 0.3);

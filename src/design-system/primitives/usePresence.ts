@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 export type PresencePhase = 'entering' | 'entered' | 'exiting';
 
@@ -115,6 +115,9 @@ export function usePresence(visible: boolean, exitMs = 160): PresenceSnapshot {
     mounted: visible,
     phase: visible ? 'entering' : 'exiting',
   }));
+  const controllerRef = useRef<ReturnType<typeof createPresenceController> | null>(null);
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
 
   useEffect(() => {
     const controller = createPresenceController({
@@ -122,9 +125,19 @@ export function usePresence(visible: boolean, exitMs = 160): PresenceSnapshot {
       reducedMotion: prefersReducedMotion(),
       onChange: setInternal,
     });
-    controller.sync(visible);
-    return () => controller.dispose();
-  }, [visible, exitMs]);
+    controllerRef.current = controller;
+    controller.sync(visibleRef.current);
+    return () => {
+      controller.dispose();
+      if (controllerRef.current === controller) {
+        controllerRef.current = null;
+      }
+    };
+  }, [exitMs]);
+
+  useEffect(() => {
+    controllerRef.current?.sync(visible);
+  }, [visible]);
 
   return resolvePresenceSnapshot(visible, internal);
 }

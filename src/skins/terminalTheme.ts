@@ -38,6 +38,7 @@ export function buildXtermTheme(skin: SkinDefinition): ITheme {
   const sidebarRgb = parseHexTriplet(skin.tokens.bgSidebar);
   const accentRgb = parseHexTriplet(skin.tokens.accent);
   const tintAnchor = mixTriplet(sidebarRgb, accentRgb, 0.24);
+  const selectionInactiveBackground = `${formatHexTriplet(accentRgb)}24`;
 
   const extendedAnsi: string[] = [];
 
@@ -62,6 +63,32 @@ export function buildXtermTheme(skin: SkinDefinition): ITheme {
 
   return {
     ...skin.terminal,
+    selectionInactiveBackground,
     extendedAnsi,
+  };
+}
+
+export interface XtermSearchDecorations {
+  matchBackground: string;
+  matchBorder: string;
+  matchOverviewRuler: string;
+  activeMatchBackground: string;
+  activeMatchBorder: string;
+  activeMatchColorOverviewRuler: string;
+}
+
+export function buildXtermSearchDecorations(skin: SkinDefinition): XtermSearchDecorations {
+  const termBg = parseHexTriplet(skin.terminal.background);
+  const accent = parseHexTriplet(skin.tokens.accent);
+  const accentAlt = parseHexTriplet(skin.tokens.accentAlt);
+  const accentHex = formatHexTriplet(accent);
+  const accentAltHex = formatHexTriplet(accentAlt);
+  return {
+    matchBackground: formatHexTriplet(mixTriplet(termBg, accentAlt, 0.28)),
+    matchBorder: accentAltHex,
+    matchOverviewRuler: accentAltHex,
+    activeMatchBackground: formatHexTriplet(mixTriplet(termBg, accent, 0.52)),
+    activeMatchBorder: accentHex,
+    activeMatchColorOverviewRuler: accentHex,
   };
 }

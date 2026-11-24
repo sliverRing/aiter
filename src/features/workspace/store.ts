@@ -1,6 +1,11 @@
 import { create } from 'zustand';
 
-import type { ProjectConfig, ProjectLastLayout, ProjectSummary } from '@/core/contracts/generated';
+import type {
+  ProjectConfig,
+  ProjectLastLayout,
+  ProjectSummary,
+  WorkspaceKind,
+} from '@/core/contracts/generated';
 import {
   getCurrentWindowLabel,
   pickProjectFolder,
@@ -10,6 +15,7 @@ import {
   projectSaveConfig,
   windowOpenProject,
   windowRegisterProject,
+  windowSetTitle,
 } from '@/core/ipc';
 
 export type SettingsTabId = 'general' | 'appearance' | 'cli' | 'shortcuts';
@@ -26,6 +32,10 @@ export interface ConfirmRequest {
 
 interface WorkspaceState {
   windowLabel: string;
+  workspaceKind: WorkspaceKind;
+  homeDir: string;
+  scratchInitialCwd: string | null;
+  bootReady: boolean;
   projectRoot: string | null;
   projectConfig: ProjectConfig | null;
   recentProjects: ProjectSummary[];
@@ -38,6 +48,8 @@ interface WorkspaceState {
   settingsTab: SettingsTabId;
   skinSwitcherOpen: boolean;
   confirmRequest: ConfirmRequest | null;
+  setHomeDir: (homeDir: string) => void;
+  enterScratchHome: (homeDir: string, initialCwd?: string | null) => void;
   initWindow: (initialProjectRoot: string | null) => Promise<ProjectConfig | null>;
   loadRecentProjects: () => Promise<void>;
   openProjectPath: (path: string, mode: 'replace' | 'new-window') => Promise<ProjectConfig | null>;
@@ -60,6 +72,10 @@ interface WorkspaceState {
 
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   windowLabel: getCurrentWindowLabel(),
+  workspaceKind: 'welcome',
+  homeDir: '',
+  scratchInitialCwd: null,
+  bootReady: false,
   projectRoot: null,
   projectConfig: null,
   recentProjects: [],
@@ -72,12 +88,30 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   settingsTab: 'general',
   skinSwitcherOpen: false,
   confirmRequest: null,
+  setHomeDir: (homeDir) => set({ homeDir }),
+  enterScratchHome: (homeDir, initialCwd) => {
+    const label = get().windowLabel;
+    const resolvedHome = homeDir || get().homeDir || '/';
+    set({
+      workspaceKind: 'scratch-home',
+      homeDir: resolvedHome,
+      scratchInitialCwd: initialCwd?.trim() ? initialCwd.trim() : null,
+      bootReady: true,
+      projectRoot: null,
+      projectConfig: null,
+      sidebarCollapsed: true,
+    });
+    void windowSetTitle(label, 'Aiter — ~').catch(() => {});
+  },
   initWindow: async (initialProjectRoot) => {
     const label = getCurrentWindowLabel();
     set({ windowLabel: label });
     const cfg = await windowRegisterProject(label, initialProjectRoot);
     if (cfg) {
       set({
+        workspaceKind: 'local-project',
+        scratchInitialCwd: null,
+        bootReady: true,
         projectRoot: cfg.path,
         projectConfig: cfg,
         sidebarWidth: cfg.sidebarWidth,
@@ -85,7 +119,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       });
       return cfg;
     }
-    set({ projectRoot: null, projectConfig: null });
+    set({
+      workspaceKind: 'welcome',
+      scratchInitialCwd: null,
+      bootReady: true,
+      projectRoot: null,
+      projectConfig: null,
+    });
     await get().loadRecentProjects();
     return null;
   },
@@ -99,6 +139,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     if (!res.created && res.windowLabel === label) {
       const cfg = await projectGetConfig(res.projectRoot);
       set({
+        workspaceKind: 'local-project',
+        scratchInitialCwd: null,
+        bootReady: true,
         projectRoot: cfg.path,
         projectConfig: cfg,
         sidebarWidth: cfg.sidebarWidth,

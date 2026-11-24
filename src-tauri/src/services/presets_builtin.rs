@@ -12,6 +12,7 @@ struct BuiltinDef<'a> {
     line_ref: &'a str,
     newline_seq: &'a str,
     paste_mode: ImagePasteMode,
+    triggers: &'a [&'a str],
     order: u32,
 }
 
@@ -32,6 +33,7 @@ fn to_preset(def: &BuiltinDef<'_>) -> CliPreset {
         line_ref_template: def.line_ref.to_string(),
         newline_sequence: def.newline_seq.to_string(),
         image_paste_mode: def.paste_mode,
+        triggers: def.triggers.iter().map(|s| (*s).to_string()).collect(),
         builtin: true,
         enabled: true,
         order: def.order,
@@ -51,6 +53,7 @@ const DEFS: &[BuiltinDef<'_>] = &[
         line_ref: "@{{relPath}}:{{startLine}}-{{endLine}} ",
         newline_seq: "\x1b[13;2u",
         paste_mode: ImagePasteMode::Template,
+        triggers: &["Waiting for approval"],
         order: 1,
     },
     BuiltinDef {
@@ -65,6 +68,7 @@ const DEFS: &[BuiltinDef<'_>] = &[
         line_ref: "@{{relPath}}:{{startLine}}-{{endLine}} ",
         newline_seq: "\x1b\r",
         paste_mode: ImagePasteMode::Template,
+        triggers: &["Waiting for approval"],
         order: 2,
     },
     BuiltinDef {
@@ -79,6 +83,7 @@ const DEFS: &[BuiltinDef<'_>] = &[
         line_ref: "@{{relPath}}:{{startLine}}-{{endLine}} ",
         newline_seq: "\x1b[13;2u",
         paste_mode: ImagePasteMode::Template,
+        triggers: &["Waiting for approval"],
         order: 3,
     },
     BuiltinDef {
@@ -93,6 +98,7 @@ const DEFS: &[BuiltinDef<'_>] = &[
         line_ref: "{{relPath}}:{{startLine}}-{{endLine}} ",
         newline_seq: "\x1b\r",
         paste_mode: ImagePasteMode::Path,
+        triggers: &["Waiting for approval"],
         order: 4,
     },
     BuiltinDef {
@@ -107,6 +113,7 @@ const DEFS: &[BuiltinDef<'_>] = &[
         line_ref: "@{{relPath}}:{{startLine}}-{{endLine}} ",
         newline_seq: "\x1b[13;2u",
         paste_mode: ImagePasteMode::Template,
+        triggers: &["Waiting for approval"],
         order: 5,
     },
     BuiltinDef {
@@ -121,10 +128,41 @@ const DEFS: &[BuiltinDef<'_>] = &[
         line_ref: "{{relPath}}:{{startLine}}-{{endLine}} ",
         newline_seq: "\n",
         paste_mode: ImagePasteMode::Path,
+        triggers: &[],
         order: 6,
     },
 ];
 
 pub fn builtin_presets() -> Vec<CliPreset> {
     DEFS.iter().map(to_preset).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+
+    #[test]
+    fn builtin_presets_have_unique_ids_monotonic_order_and_valid_templates() {
+        let presets = builtin_presets();
+        assert_eq!(presets.len(), 6);
+        let mut seen_ids = HashSet::new();
+        let mut last_order = 0_u32;
+
+        for preset in &presets {
+            assert!(seen_ids.insert(preset.id.as_str()));
+            assert!(preset.order > last_order);
+            last_order = preset.order;
+            assert!(!preset.name.is_empty());
+            assert!(!preset.short_label.is_empty());
+            assert!(!preset.file_ref_template.is_empty());
+            assert!(!preset.line_ref_template.is_empty());
+            assert!(!preset.newline_sequence.is_empty());
+            assert!(preset.builtin);
+        }
+
+        let shell = presets.iter().find(|p| p.id == "shell");
+        assert!(shell.is_some_and(|p| p.command.is_empty() && p.detect_bin.is_none()));
+    }
 }

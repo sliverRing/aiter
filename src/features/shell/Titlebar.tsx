@@ -1,3 +1,5 @@
+import { useRef, useState } from 'react';
+
 import { useI18n } from '@/core/i18n';
 import { openExternalUrl } from '@/core/ipc';
 import { getShortcutKeycaps } from '@/core/shortcuts/registry';
@@ -17,6 +19,8 @@ export function Titlebar() {
   const { t } = useI18n();
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
 
+  const projectRoot = useWorkspaceStore((s) => s.projectRoot);
+  const browseAndOpenProject = useWorkspaceStore((s) => s.browseAndOpenProject);
   const sidebarCollapsed = useWorkspaceStore((s) => s.sidebarCollapsed);
   const sidebarWidth = useWorkspaceStore((s) => s.sidebarWidth);
   const sidebarResizing = useWorkspaceStore((s) => s.sidebarResizing);
@@ -37,9 +41,17 @@ export function Titlebar() {
   const panes = useTerminalStore((s) => s.panes);
   const createTab = useTerminalStore((s) => s.createTab);
   const selectTab = useTerminalStore((s) => s.selectTab);
+  const renameTab = useTerminalStore((s) => s.renameTab);
+  const reorderTab = useTerminalStore((s) => s.reorderTab);
   const splitPane = useTerminalStore((s) => s.splitPane);
   const countBusyInTab = useTerminalStore((s) => s.countBusyInTab);
   const closeTabForce = useTerminalStore((s) => s.closeTabForce);
+
+  const [editingTabId, setEditingTabId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+  const renameActionRef = useRef<'idle' | 'committed' | 'cancelled'>('idle');
+  const [draggingTabId, setDraggingTabId] = useState<string | null>(null);
+  const [dragOverTabId, setDragOverTabId] = useState<string | null>(null);
 
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? null;
   const livePorts = Array.from(
@@ -59,26 +71,43 @@ export function Titlebar() {
     });
   };
 
+  const hasProject = projectRoot !== null;
+  const compactLeftSpacer = !hasProject || sidebarCollapsed;
+
   return (
     <header className="glass-chrome relative z-20 flex h-titlebar w-full shrink-0 items-center gap-2 px-2 select-none">
       <div
         data-tauri-drag-region
         data-resizing={sidebarResizing ? 'true' : 'false'}
-        style={{ width: sidebarCollapsed ? '108px' : `${sidebarWidth}px` }}
+        style={{ width: compactLeftSpacer ? '108px' : `${sidebarWidth}px` }}
         className="titlebar-sidebar-spacer flex h-full shrink-0 items-center"
       >
         <div data-tauri-drag-region className="h-full w-[80px] shrink-0" />
         <div data-tauri-drag-region="false" className="flex shrink-0 items-center">
-          <IconButton
-            label={t('titlebar.sidebarToggleAria')}
-            shortcut={getShortcutKeycaps('workspace.toggleSidebar')}
-            active={!sidebarCollapsed}
-            onClick={toggleSidebar}
-          >
-            <SkinIcon name="sidebar-toggle" size={14} packId={packId} />
-          </IconButton>
+          {hasProject ? (
+            <IconButton
+              label={t('titlebar.sidebarToggleAria')}
+              shortcut={getShortcutKeycaps('workspace.toggleSidebar')}
+              active={!sidebarCollapsed}
+              onClick={toggleSidebar}
+            >
+              <SkinIcon name="sidebar-toggle" size={14} packId={packId} />
+            </IconButton>
+          ) : (
+            <IconButton
+              label={t('titlebar.openProjectAria')}
+              shortcut={getShortcutKeycaps('workspace.openProject')}
+              onClick={() => {
+                const mode =
+                  useTerminalStore.getState().countBusyTotal() === 0 ? 'replace' : 'new-window';
+                void browseAndOpenProject(mode);
+              }}
+            >
+              <SkinIcon name="project-folder" size={14} packId={packId} />
+            </IconButton>
+          )}
         </div>
-        {!sidebarCollapsed ? <div data-tauri-drag-region className="h-full flex-1" /> : null}
+        {!compactLeftSpacer ? <div data-tauri-drag-region className="h-full flex-1" /> : null}
       </div>
 
       <div
@@ -94,41 +123,127 @@ export function Titlebar() {
             leafIds.length === 1 &&
             leafIds[0] !== undefined &&
             panes[leafIds[0]]?.mode === 'launcher';
-          const tabLabel = isSingleLauncher ? t('launcher.newSessionTab') : tab.title;
+          const tabLabel =
+            isSingleLauncher && !tab.customTitle ? t('launcher.newSessionTab') : tab.title;
           const canClose = canCloseTabInWorkspace(tabs, panes, tab.id);
+          const isEditing = editingTabId === tab.id;
+          const isDropTarget = dragOverTabId === tab.id && draggingTabId !== tab.id;
+          const commitRename = () => {
+            if (editingTabId !== tab.id || renameActionRef.current !== 'idle') return;
+            renameActionRef.current = 'committed';
+            renameTab(tab.id, renameDraft);
+            setEditingTabId(null);
+            requestAnimationFrame(() => window.dispatchEvent(new Event('aiter:focus-terminal')));
+          };
+          const cancelRename = () => {
+            if (editingTabId !== tab.id || renameActionRef.current !== 'idle') return;
+            renameActionRef.current = 'cancelled';
+            setEditingTabId(null);
+            requestAnimationFrame(() => window.dispatchEvent(new Event('aiter:focus-terminal')));
+          };
           return (
             <div
               key={tab.id}
+              draggable={!isEditing}
               data-active={isActive ? 'true' : 'false'}
+              onDragStart={(e) => {
+                if (isEditing) return;
+                setDraggingTabId(tab.id);
+                e.dataTransfer.setData('application/x-aiter-tab', tab.id);
+                e.dataTransfer.effectAllowed = 'move';
+              }}
+              onDragOver={(e) => {
+                if (!e.dataTransfer.types.includes('application/x-aiter-tab')) return;
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'move';
+                if (dragOverTabId !== tab.id) setDragOverTabId(tab.id);
+              }}
+              onDragLeave={(e) => {
+                if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) {
+                  return;
+                }
+                if (dragOverTabId === tab.id) setDragOverTabId(null);
+              }}
+              onDrop={(e) => {
+                const fromId = e.dataTransfer.getData('application/x-aiter-tab');
+                setDragOverTabId(null);
+                setDraggingTabId(null);
+                if (!fromId || fromId === tab.id) return;
+                e.preventDefault();
+                reorderTab(fromId, tab.id);
+              }}
+              onDragEnd={() => {
+                setDraggingTabId(null);
+                setDragOverTabId(null);
+              }}
               className={[
                 'tab-enter group glass-pill skin-tab flex h-[26px] shrink-0 items-center gap-1 rounded-skin-sm text-[11px]',
-                canClose ? 'pr-1.5' : '',
+                canClose && !isEditing ? 'pr-1.5' : '',
                 isActive ? 'text-primary' : 'text-secondary opacity-80',
                 !isActive && hasUnread ? 'border-strong' : '',
+                isDropTarget ? 'border-strong ring-1 ring-inset ring-accent-alt' : '',
               ].join(' ')}
             >
-              <button
-                type="button"
-                onClick={() => selectTab(tab.id)}
-                onAuxClick={(e) => {
-                  if (e.button === 1 && canClose) {
+              {isEditing ? (
+                <div className="flex h-full items-center gap-1.5 px-2">
+                  <StatusDot
+                    status={hasUnread ? 'attention' : status}
+                    label={t(`terminal.status.${hasUnread ? 'attention' : status}`)}
+                  />
+                  <input
+                    type="text"
+                    // biome-ignore lint/a11y/noAutofocus: inline tab rename focuses immediately on double-click
+                    autoFocus
+                    value={renameDraft}
+                    onChange={(e) => setRenameDraft(e.target.value)}
+                    onBlur={commitRename}
+                    onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        commitRename();
+                      } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        cancelRename();
+                      }
+                    }}
+                    placeholder={t('titlebar.renameTabPlaceholder')}
+                    className="w-[100px] bg-transparent font-display text-[11px] text-primary outline-none"
+                  />
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => selectTab(tab.id)}
+                  onDoubleClick={(e) => {
                     e.preventDefault();
-                    handleCloseTab(tab.id);
-                  }
-                }}
-                data-tooltip={tabLabel}
-                className={[
-                  'flex h-full cursor-pointer items-center gap-1.5',
-                  canClose ? 'pl-2 pr-0.5' : 'px-2',
-                ].join(' ')}
-              >
-                <StatusDot
-                  status={hasUnread ? 'attention' : status}
-                  label={t(`terminal.status.${hasUnread ? 'attention' : status}`)}
-                />
-                <span className="max-w-[130px] truncate font-display">{tabLabel}</span>
-              </button>
-              {canClose ? (
+                    e.stopPropagation();
+                    selectTab(tab.id);
+                    renameActionRef.current = 'idle';
+                    setEditingTabId(tab.id);
+                    setRenameDraft(isSingleLauncher && !tab.customTitle ? '' : tab.title);
+                  }}
+                  onAuxClick={(e) => {
+                    if (e.button === 1 && canClose) {
+                      e.preventDefault();
+                      handleCloseTab(tab.id);
+                    }
+                  }}
+                  data-tooltip={tabLabel}
+                  className={[
+                    'flex h-full cursor-pointer items-center gap-1.5',
+                    canClose ? 'pl-2 pr-0.5' : 'px-2',
+                  ].join(' ')}
+                >
+                  <StatusDot
+                    status={hasUnread ? 'attention' : status}
+                    label={t(`terminal.status.${hasUnread ? 'attention' : status}`)}
+                  />
+                  <span className="max-w-[130px] truncate font-display">{tabLabel}</span>
+                </button>
+              )}
+              {canClose && !isEditing ? (
                 <button
                   type="button"
                   aria-label={t('titlebar.closeTabAria')}

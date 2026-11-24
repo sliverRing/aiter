@@ -19,7 +19,7 @@ pub enum CliIconId {
     CliClaude,
     #[serde(rename = "cli-codex")]
     CliCodex,
-    #[serde(rename = "cli-antigravity", alias = "cli-gemini")]
+    #[serde(rename = "cli-antigravity")]
     CliAntigravity,
     #[serde(rename = "cli-aider")]
     CliAider,
@@ -48,6 +48,8 @@ pub struct CliPreset {
     pub line_ref_template: String,
     pub newline_sequence: String,
     pub image_paste_mode: ImagePasteMode,
+    #[serde(default)]
+    pub triggers: Vec<String>,
     pub builtin: bool,
     pub enabled: bool,
     pub order: u32,

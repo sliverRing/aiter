@@ -101,19 +101,40 @@ function parseSide(raw: string | null): TooltipSide {
   return raw === 'top' || raw === 'left' || raw === 'right' ? raw : 'bottom';
 }
 
+export function encodeTooltipKeys(keys?: readonly string[] | undefined): string | undefined {
+  if (!keys || keys.length === 0) return undefined;
+  return JSON.stringify(keys);
+}
+
+export function parseTooltipKeys(raw: string | null | undefined): string[] {
+  const trimmed = raw?.trim() ?? '';
+  if (!trimmed) return [];
+  if (trimmed.startsWith('[')) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (Array.isArray(parsed)) {
+        return parsed
+          .filter((part): part is string => typeof part === 'string')
+          .map((part) => part.trim())
+          .filter(Boolean);
+      }
+    } catch {
+      // Fall back to comma-delimited parsing for non-JSON attribute values.
+    }
+  }
+  return trimmed
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
+
 function resolveEntry(target: EventTarget | null): TooltipEntry | null {
   if (!(target instanceof Element)) return null;
   const el = target.closest<HTMLElement>('[data-tooltip], [title]');
   if (!el) return null;
   const text = (el.getAttribute('data-tooltip') ?? el.getAttribute('title') ?? '').trim();
   if (!text) return null;
-  const rawKeys = el.getAttribute('data-tooltip-keys') ?? '';
-  const keys = rawKeys
-    ? rawKeys
-        .split(',')
-        .map((part) => part.trim())
-        .filter(Boolean)
-    : [];
+  const keys = parseTooltipKeys(el.getAttribute('data-tooltip-keys'));
   return { el, text, keys, side: parseSide(el.getAttribute('data-tooltip-side')) };
 }
 
@@ -257,9 +278,9 @@ export function TooltipLayer() {
       data-phase={phase}
       data-side={placement.side}
       style={{ top: placement.top, left: placement.left }}
-      className="skin-tooltip pointer-events-none fixed z-[80] flex max-w-[280px] items-center gap-2 px-2.5 py-1.5 text-[11px] font-medium leading-snug text-primary"
+      className="skin-tooltip pointer-events-none fixed z-[80] flex w-max max-w-[260px] flex-col items-center gap-1 px-2.5 py-1.5 text-center text-[11px] font-medium leading-snug text-primary"
     >
-      <span className="break-words">{snapshot.text}</span>
+      <span className="max-w-full break-words">{snapshot.text}</span>
       {snapshot.keys.length > 0 ? <Keycap keys={snapshot.keys} className="shrink-0" /> : null}
     </div>
   );

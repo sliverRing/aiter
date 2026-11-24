@@ -315,6 +315,7 @@ export function FileSidebar() {
                 value={filterQuery}
                 onChange={(e) => setFilterQuery(e.target.value)}
                 onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                   if (e.key === 'Escape') {
                     e.preventDefault();
                     e.stopPropagation();
@@ -353,7 +354,9 @@ export function FileSidebar() {
                 }
                 onChange={(e) => setCreateInput(e.target.value)}
                 onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                   if (e.key === 'Enter') {
+                    e.preventDefault();
                     if (!createInput.trim()) {
                       startInlineAction(null);
                       return;
@@ -366,6 +369,8 @@ export function FileSidebar() {
                       showToast(formatAppError(normalizeIpcError(err), t), 'error'),
                     );
                   } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    e.stopPropagation();
                     startInlineAction(null);
                   }
                 }}

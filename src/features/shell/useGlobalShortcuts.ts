@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 
 import { useI18n, useI18nStore } from '@/core/i18n';
+import { windowOpenScratch } from '@/core/ipc';
 import { isMacPlatform } from '@/core/shortcuts/registry';
 import { usePeekStore } from '@/features/peek';
 import { canClosePaneInWorkspace, useDraftStore, useTerminalStore } from '@/features/terminal';
@@ -15,8 +16,13 @@ export function useGlobalShortcuts() {
     const onKeyDown = (e: KeyboardEvent) => {
       const ws = useWorkspaceStore.getState();
       const peek = usePeekStore.getState();
+      const term = useTerminalStore.getState();
+      const activeTab = term.tabs.find((tab) => tab.id === term.activeTabId);
 
       if (e.key === 'Escape') {
+        const activePaneSearchOpen = Boolean(
+          activeTab && term.panes[activeTab.focusedPaneId]?.searchOpen,
+        );
         const hasModal =
           !ws.projectRoot ||
           ws.settingsOpen ||
@@ -26,7 +32,13 @@ export function useGlobalShortcuts() {
           ws.confirmRequest !== null ||
           useDraftStore.getState().open;
         if (!hasModal && peek.isOpen && peek.presentation === 'overlay') {
-          if (document.querySelector('.glass-peek-panel .cm-search')) return;
+          if (
+            activePaneSearchOpen ||
+            (document.activeElement as HTMLElement | null)?.closest('[data-pane-search="true"]') ||
+            document.querySelector('.glass-peek-panel .cm-search')
+          ) {
+            return;
+          }
           e.preventDefault();
           peek.close();
           window.dispatchEvent(new Event('aiter:focus-terminal'));
@@ -34,26 +46,30 @@ export function useGlobalShortcuts() {
         return;
       }
 
+      if (ws.confirmRequest !== null) return;
+
       const mod = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
       if (!mod) return;
 
       const key = e.key.toLowerCase();
-      const term = useTerminalStore.getState();
-      const activeTab = term.tabs.find((tab) => tab.id === term.activeTabId);
+      const draft = useDraftStore.getState();
+      const inWorkspace = ws.projectRoot !== null || ws.workspaceKind === 'scratch-home';
+      const hasProject = ws.projectRoot !== null;
+      const anyModalOpen =
+        ws.settingsOpen ||
+        ws.skinSwitcherOpen ||
+        ws.quickOpenVisible ||
+        ws.commandPaletteVisible ||
+        draft.open;
 
-      if (key === 'o') {
-        e.preventDefault();
-        const mode = ws.projectRoot === null && !e.shiftKey ? 'replace' : 'new-window';
-        void ws.browseAndOpenProject(mode);
-        return;
-      }
-
-      if (key === 't' && e.shiftKey && (!isMac ? e.altKey : true)) {
+      const isSkinSwitcherChord =
+        key === 't' && (isMac ? e.shiftKey && !e.altKey : !e.shiftKey && e.altKey);
+      if (isSkinSwitcherChord) {
         e.preventDefault();
         ws.closeSettings();
         ws.setQuickOpenVisible(false);
         ws.setCommandPaletteVisible(false);
-        useDraftStore.getState().closeDraft();
+        draft.closeDraft();
         ws.setSkinSwitcherOpen(!ws.skinSwitcherOpen);
         return;
       }
@@ -79,28 +95,87 @@ export function useGlobalShortcuts() {
         return;
       }
 
-      if (!ws.projectRoot) return;
-      const draft = useDraftStore.getState();
-
-      if (key === 'b' && !e.shiftKey) {
+      if (inWorkspace && key === 'k' && !e.shiftKey && !e.altKey) {
         e.preventDefault();
-        ws.toggleSidebar();
-      } else if (key === 'p' && e.shiftKey) {
-        if (peek.isOpen) {
-          e.preventDefault();
-          peek.togglePinned();
-        }
-      } else if (key === 'p' && !e.shiftKey) {
+        ws.closeSettings();
+        ws.setSkinSwitcherOpen(false);
+        ws.setQuickOpenVisible(false);
+        draft.closeDraft();
+        ws.setCommandPaletteVisible(!ws.commandPaletteVisible);
+        return;
+      }
+
+      if (inWorkspace && key === 'e' && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        ws.closeSettings();
+        ws.setSkinSwitcherOpen(false);
+        ws.setQuickOpenVisible(false);
+        ws.setCommandPaletteVisible(false);
+        draft.toggleDraft();
+        return;
+      }
+
+      if (hasProject && key === 'p' && !e.shiftKey && !e.altKey) {
         e.preventDefault();
         ws.closeSettings();
         ws.setSkinSwitcherOpen(false);
         ws.setCommandPaletteVisible(false);
         draft.closeDraft();
         ws.setQuickOpenVisible(!ws.quickOpenVisible);
-      } else if (key === 's' && !e.shiftKey && peek.isOpen && peek.viewMode === 'code') {
+        return;
+      }
+
+      if (anyModalOpen) return;
+
+      if (key === 'o' && !e.altKey) {
+        e.preventDefault();
+        const mode =
+          ws.projectRoot === null && !e.shiftKey && term.countBusyTotal() === 0
+            ? 'replace'
+            : 'new-window';
+        void ws.browseAndOpenProject(mode);
+        return;
+      }
+
+      if (key === 'n' && e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        if (ws.projectRoot === null && ws.workspaceKind === 'welcome') {
+          ws.enterScratchHome(ws.homeDir);
+        } else {
+          void windowOpenScratch();
+        }
+        return;
+      }
+
+      if (!inWorkspace) return;
+
+      if (key === 'b' && !e.shiftKey && !e.altKey) {
+        if (!hasProject) return;
+        e.preventDefault();
+        ws.toggleSidebar();
+      } else if (key === 'p' && e.shiftKey && !e.altKey) {
+        if (hasProject && peek.isOpen) {
+          e.preventDefault();
+          peek.togglePinned();
+        }
+      } else if (
+        key === 's' &&
+        !e.shiftKey &&
+        !e.altKey &&
+        hasProject &&
+        peek.isOpen &&
+        peek.viewMode === 'code'
+      ) {
         e.preventDefault();
         void peek.saveFile();
-      } else if (key === 'l' && peek.isOpen && peek.activeSelection && peek.relPath) {
+      } else if (
+        key === 'l' &&
+        !e.altKey &&
+        ws.projectRoot !== null &&
+        peek.isOpen &&
+        peek.activeSelection &&
+        peek.relPath
+      ) {
         e.preventDefault();
         const sel = peek.activeSelection;
         const absPath = `${ws.projectRoot}/${peek.relPath}`;
@@ -117,24 +192,10 @@ export function useGlobalShortcuts() {
         } else {
           term.showToast(t('draft.noRunningPane'), 'error');
         }
-      } else if (key === 'k' && e.shiftKey) {
+      } else if (key === 'k' && e.shiftKey && !e.altKey) {
         e.preventDefault();
         term.clearActivePane();
-      } else if (key === 'k' && !e.shiftKey) {
-        e.preventDefault();
-        ws.closeSettings();
-        ws.setSkinSwitcherOpen(false);
-        ws.setQuickOpenVisible(false);
-        draft.closeDraft();
-        ws.setCommandPaletteVisible(!ws.commandPaletteVisible);
-      } else if (key === 'e' && !e.shiftKey) {
-        e.preventDefault();
-        ws.closeSettings();
-        ws.setSkinSwitcherOpen(false);
-        ws.setQuickOpenVisible(false);
-        ws.setCommandPaletteVisible(false);
-        draft.toggleDraft();
-      } else if (key === 'f' && !e.shiftKey && activeTab) {
+      } else if (key === 'f' && (isMac ? !e.shiftKey : e.shiftKey) && !e.altKey && activeTab) {
         if (
           peek.isOpen &&
           (document.activeElement as HTMLElement | null)?.closest('.glass-peek-panel')
@@ -143,13 +204,70 @@ export function useGlobalShortcuts() {
         }
         e.preventDefault();
         term.setPaneSearchOpen(activeTab.focusedPaneId, true);
-      } else if (key === 't' && !e.shiftKey) {
+      } else if (key === 't' && (isMac ? !e.shiftKey : e.shiftKey) && !e.altKey) {
         e.preventDefault();
         term.createTab(null);
-      } else if (key === 'd' && activeTab) {
+      } else if (key === 'd' && activeTab && (isMac ? !e.altKey : e.shiftKey !== e.altKey)) {
         e.preventDefault();
-        term.splitPane(activeTab.focusedPaneId, e.shiftKey ? 'vertical' : 'horizontal');
-      } else if (key === 'w' && activeTab && !e.shiftKey) {
+        const dir = isMac
+          ? e.shiftKey
+            ? 'vertical'
+            : 'horizontal'
+          : e.altKey
+            ? 'vertical'
+            : 'horizontal';
+        term.splitPane(activeTab.focusedPaneId, dir);
+      } else if (
+        (e.key === 'Enter' || e.code === 'Enter') &&
+        e.shiftKey &&
+        !e.altKey &&
+        activeTab
+      ) {
+        e.preventDefault();
+        term.toggleZoomPane(activeTab.focusedPaneId);
+      } else if (
+        !e.altKey &&
+        (e.key === '=' || e.key === '+' || e.code === 'Equal' || e.code === 'NumpadAdd')
+      ) {
+        e.preventDefault();
+        const size = useSkinStore.getState().stepTerminalFontSize(1);
+        term.showToast(t('toast.fontZoomed', { size }), 'info');
+      } else if (
+        !e.altKey &&
+        (e.key === '-' || e.key === '_' || e.code === 'Minus' || e.code === 'NumpadSubtract')
+      ) {
+        e.preventDefault();
+        const size = useSkinStore.getState().stepTerminalFontSize(-1);
+        term.showToast(t('toast.fontZoomed', { size }), 'info');
+      } else if (
+        !e.shiftKey &&
+        !e.altKey &&
+        (e.key === '0' || e.code === 'Digit0' || e.code === 'Numpad0')
+      ) {
+        e.preventDefault();
+        const size = useSkinStore.getState().resetTerminalFontSize();
+        term.showToast(t('toast.fontZoomed', { size }), 'info');
+      } else if (
+        (e.key === 'ArrowUp' || e.code === 'ArrowUp') &&
+        !e.altKey &&
+        (isMac ? !e.shiftKey : e.shiftKey)
+      ) {
+        e.preventDefault();
+        window.dispatchEvent(new Event('aiter:terminal-prev-command'));
+      } else if (
+        (e.key === 'ArrowDown' || e.code === 'ArrowDown') &&
+        !e.altKey &&
+        (isMac ? !e.shiftKey : e.shiftKey)
+      ) {
+        e.preventDefault();
+        window.dispatchEvent(new Event('aiter:terminal-next-command'));
+      } else if (
+        (key === 'c' || e.code === 'KeyC') &&
+        (isMac ? e.shiftKey && !e.altKey : e.altKey && !e.shiftKey)
+      ) {
+        e.preventDefault();
+        window.dispatchEvent(new Event('aiter:terminal-copy-last-output'));
+      } else if (key === 'w' && activeTab && !e.shiftKey && !e.altKey) {
         e.preventDefault();
         if (!canClosePaneInWorkspace(term.tabs, term.panes, activeTab.focusedPaneId)) return;
         const busy = term.countBusyInPane(activeTab.focusedPaneId);
@@ -162,13 +280,29 @@ export function useGlobalShortcuts() {
             onConfirm: () => term.closePaneForce(activeTab.focusedPaneId),
           });
         }
-      } else if (e.key === '[' || (!e.altKey && e.code === 'BracketLeft')) {
+      } else if (
+        !e.shiftKey &&
+        !e.altKey &&
+        (isMac
+          ? e.key === '[' || e.code === 'BracketLeft'
+          : e.key === 'PageUp' || e.code === 'PageUp')
+      ) {
         e.preventDefault();
         term.cycleTab(-1);
-      } else if (e.key === ']' || (!e.altKey && e.code === 'BracketRight')) {
+      } else if (
+        !e.shiftKey &&
+        !e.altKey &&
+        (isMac
+          ? e.key === ']' || e.code === 'BracketRight'
+          : e.key === 'PageDown' || e.code === 'PageDown')
+      ) {
         e.preventDefault();
         term.cycleTab(1);
-      } else if (isMac && !e.shiftKey && !e.altKey && (key === 'r' || e.code === 'KeyR')) {
+      } else if (
+        (key === 'r' || e.code === 'KeyR') &&
+        !e.altKey &&
+        (isMac ? !e.shiftKey : e.shiftKey)
+      ) {
         e.preventDefault();
         const pane = activeTab ? term.panes[activeTab.focusedPaneId] : undefined;
         if (!pane || pane.mode !== 'terminal') return;

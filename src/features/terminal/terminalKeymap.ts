@@ -13,6 +13,10 @@ export const GLOBAL_META_KEYS = new Set([
   'd',
   'w',
   'r',
+  '=',
+  '+',
+  '-',
+  '0',
   ',',
   '[',
   ']',
@@ -40,6 +44,12 @@ export const GLOBAL_META_CODES = new Set([
   'KeyD',
   'KeyW',
   'KeyR',
+  'Equal',
+  'Minus',
+  'Digit0',
+  'NumpadAdd',
+  'NumpadSubtract',
+  'Numpad0',
   'Comma',
   'BracketLeft',
   'BracketRight',
@@ -108,6 +118,13 @@ export function resolveTerminalKeyEvent(
   }
 
   if (event.ctrlKey && !event.metaKey && !event.altKey) {
+    if (
+      !options.isMac &&
+      event.shiftKey &&
+      (event.key.toLowerCase() === 'c' || event.code === 'KeyC')
+    ) {
+      return { type: 'copy-selection' };
+    }
     if ((event.shiftKey && event.code === 'Digit6') || event.key === '^') {
       return { type: 'write', data: '\x1e' };
     }
@@ -140,7 +157,25 @@ export function resolveTerminalKeyEvent(
     return { type: 'passthrough' };
   }
 
+  if ((event.key === 'Enter' || event.code === 'Enter') && event.shiftKey) {
+    return { type: 'passthrough' };
+  }
+
+  if (
+    options.isMac &&
+    !event.shiftKey &&
+    (event.key === 'ArrowUp' ||
+      event.key === 'ArrowDown' ||
+      event.code === 'ArrowUp' ||
+      event.code === 'ArrowDown')
+  ) {
+    return { type: 'passthrough' };
+  }
+
   const key = event.key.toLowerCase();
+  if ((key === 'c' || event.code === 'KeyC') && event.shiftKey) {
+    return { type: 'passthrough' };
+  }
   if ((key === 'c' || event.code === 'KeyC') && !event.shiftKey) {
     return { type: 'copy-selection' };
   }

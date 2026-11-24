@@ -1,6 +1,7 @@
 export { DraftBoxModal } from './DraftBoxModal';
 export { PaneFrame } from './PaneFrame';
 export { QuickLauncher } from './QuickLauncher';
+export { QuickTerminalView } from './QuickTerminalView';
 export { SplitTreeView } from './SplitTreeView';
 export { useDraftStore } from './draftStore';
 export {
@@ -10,7 +11,7 @@ export {
   canCloseTabInWorkspace,
 } from './storeHelpers';
 export type { PaneLaunchSpec, PaneModel, TerminalTab } from './storeHelpers';
-export { collectLeafPaneIds } from './splitTree';
+export { collectLeafPaneIds, containsPane } from './splitTree';
 export type { SplitNode } from './splitTree';
 export { useTerminalStore } from './store';
 export { XtermPane } from './XtermPane';

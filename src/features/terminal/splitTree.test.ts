@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   collectLeafPaneIds,
+  containsPane,
   hydrateLayout,
   removeLeaf,
   serializeLayout,
@@ -24,6 +25,9 @@ describe('splitTree pure layout operations', () => {
     const root = { type: 'leaf', paneId: 'p1' } as const;
     const two = splitLeaf(root, 'p1', 'p2', 'horizontal', 's1');
     expect(collectLeafPaneIds(two)).toEqual(['p1', 'p2']);
+    expect(containsPane(two, 'p1')).toBe(true);
+    expect(containsPane(two, 'p2')).toBe(true);
+    expect(containsPane(two, 'p3')).toBe(false);
 
     const resized = updateSplitRatio(two, 's1', 0.99);
     expect(resized.type === 'split' ? resized.ratio : 0).toBe(0.85);
@@ -56,12 +60,15 @@ function makeMockPane(id: string, mode: PaneMode): PaneModel {
     resumePresetId: null,
     launchSpec: null,
     status: 'idle',
+    initialCwd: null,
+    liveCwd: null,
     activePorts: [],
     exitInfo: null,
     unreadAttention: false,
     lastNotice: null,
     clearNonce: 0,
     searchOpen: false,
+    searchFocusNonce: 0,
   };
 }
 
@@ -72,6 +79,8 @@ describe('workspace close-guard for sole empty launcher', () => {
       title: 'New Pane',
       root: { type: 'leaf', paneId: 'p1' },
       focusedPaneId: 'p1',
+      zoomedPaneId: null,
+      customTitle: false,
     };
     const panes = { p1: makeMockPane('p1', 'launcher') };
     expect(canClosePaneInWorkspace([tab], panes, 'p1')).toBe(false);
@@ -84,6 +93,8 @@ describe('workspace close-guard for sole empty launcher', () => {
       title: 'Claude',
       root: { type: 'leaf', paneId: 'p1' },
       focusedPaneId: 'p1',
+      zoomedPaneId: null,
+      customTitle: false,
     };
     expect(canClosePaneInWorkspace([tab], { p1: makeMockPane('p1', 'terminal') }, 'p1')).toBe(true);
     expect(canCloseTabInWorkspace([tab], { p1: makeMockPane('p1', 'terminal') }, 't1')).toBe(true);
@@ -108,6 +119,8 @@ describe('workspace close-guard for sole empty launcher', () => {
         second: { type: 'leaf', paneId: 'p2' },
       },
       focusedPaneId: 'p1',
+      zoomedPaneId: null,
+      customTitle: false,
     };
     const panes = {
       p1: makeMockPane('p1', 'launcher'),
@@ -123,12 +136,16 @@ describe('workspace close-guard for sole empty launcher', () => {
       title: 'New Pane',
       root: { type: 'leaf', paneId: 'p1' },
       focusedPaneId: 'p1',
+      zoomedPaneId: null,
+      customTitle: false,
     };
     const tab2: TerminalTab = {
       id: 't2',
       title: 'Claude',
       root: { type: 'leaf', paneId: 'p2' },
       focusedPaneId: 'p2',
+      zoomedPaneId: null,
+      customTitle: false,
     };
     const panes = {
       p1: makeMockPane('p1', 'launcher'),

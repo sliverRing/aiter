@@ -1,19 +1,58 @@
-export function formatOscColorReply(code: 10 | 11, hex: string): string | null {
+export type OscDynamicColorCode = 10 | 11 | 12;
+
+export interface OscDynamicColors {
+  foreground: string;
+  background: string;
+  cursor?: string | undefined;
+}
+
+export function formatOscColorReply(code: OscDynamicColorCode, hex: string): string | null {
   const clean = hex.trim().replace(/^#/, '');
-  let normalized = '';
-  if (clean.length === 3 && /^[0-9a-fA-F]{3}$/.test(clean)) {
-    const [r, g, b] = clean;
-    normalized = `${r}${r}${g}${g}${b}${b}`;
-  } else if (clean.length === 6 && /^[0-9a-fA-F]{6}$/.test(clean)) {
-    normalized = clean;
+  let r: string;
+  let g: string;
+  let b: string;
+  if (/^[0-9a-fA-F]{6}$/.test(clean)) {
+    r = clean.slice(0, 2).toLowerCase();
+    g = clean.slice(2, 4).toLowerCase();
+    b = clean.slice(4, 6).toLowerCase();
+  } else if (/^[0-9a-fA-F]{3}$/.test(clean)) {
+    r = `${clean.charAt(0)}${clean.charAt(0)}`.toLowerCase();
+    g = `${clean.charAt(1)}${clean.charAt(1)}`.toLowerCase();
+    b = `${clean.charAt(2)}${clean.charAt(2)}`.toLowerCase();
   } else {
     return null;
   }
-  const lower = normalized.toLowerCase();
-  const r = lower.slice(0, 2);
-  const g = lower.slice(2, 4);
-  const b = lower.slice(4, 6);
   return `\x1b]${code};rgb:${r}${r}/${g}${g}/${b}${b}\x1b\\`;
+}
+
+/**
+ * Formats one or more XParseColor replies for OSC 10/11/12 queries, including
+ * chained queries such as `OSC 10;?;?;?` (foreground, background, cursor).
+ */
+export function formatOscColorReplies(
+  startCode: OscDynamicColorCode,
+  payload: string,
+  colors: OscDynamicColors,
+): string[] {
+  const parts = payload.split(';');
+  if (parts.length === 0 || !parts.every((part) => part.trim() === '?')) {
+    return [];
+  }
+
+  const replies: string[] = [];
+  for (let offset = 0; offset < parts.length; offset += 1) {
+    const code = startCode + offset;
+    if (code !== 10 && code !== 11 && code !== 12) break;
+    const hex =
+      code === 10
+        ? colors.foreground
+        : code === 11
+          ? colors.background
+          : (colors.cursor ?? colors.foreground);
+    const reply = formatOscColorReply(code, hex);
+    if (reply) replies.push(reply);
+  }
+  return replies;
 }
 
 export function resolveColorFgBg(mode: 'dark' | 'light'): string {

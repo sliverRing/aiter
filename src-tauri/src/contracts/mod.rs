@@ -4,6 +4,7 @@ pub mod fs;
 pub mod git;
 pub mod layout;
 pub mod peek;
+pub mod platform;
 pub mod preset;
 pub mod project;
 pub mod pty;
@@ -16,6 +17,7 @@ pub use fs::*;
 pub use git::*;
 pub use layout::*;
 pub use peek::*;
+pub use platform::*;
 pub use preset::*;
 pub use project::*;
 pub use pty::*;
@@ -29,14 +31,16 @@ mod bindings {
     use crate::error::{AppErrorPayload, ErrorCode};
 
     use super::{
-        AppSettings, CliIconId, CliPreset, DetectResult, DirEntryNode, EnvProbeSource, EnvSummary,
-        FileReadResult, FsChangedEvent, FsEntryKind, FuzzyFileMatch, GitDiffResult, GitFileStatus,
-        GitStatusChangedEvent, GitStatusSnapshot, LayoutCommandEvent, LocalePreference, PaneStatus,
+        AppSettings, CliIconId, CliInstallStatus, CliPreset, DetectResult, DirEntryNode,
+        EnvProbeSource, EnvSummary, FileReadResult, FinderActionStatus, FsChangedEvent,
+        FsEntryKind, FuzzyFileMatch, GitDiffResult, GitFileStatus, GitStatusChangedEvent,
+        GitStatusSnapshot, LayoutCommandEvent, LocalePreference, PaneStatus,
         PeekDetachedClosedEvent, PeekInjectEvent, PeekInjectKind, PeekOpenFileEvent, PeekViewMode,
-        ProjectConfig, ProjectConfigPatch, ProjectLastLayout, ProjectSummary, PromptSnippet,
-        PtyExitEvent, PtySpawnRequest, PtySpawnResponse, PtyStatusEvent, PtyTailResponse,
-        SavedClipboardImage, SkinDefinition, SplitLayoutNode, VibrancyMaterial,
-        WindowOpenProjectResult,
+        PlatformStatus, ProjectConfig, ProjectConfigPatch, ProjectLastLayout, ProjectSummary,
+        PromptSnippet, PtyExitEvent, PtyOscCwdEvent, PtySpawnRequest, PtySpawnResponse,
+        PtyStatusEvent, PtyTailResponse, SavedClipboardImage, SkinDefinition, SplitLayoutNode,
+        StartupBehavior, TerminalCursorStyle, VibrancyMaterial, WindowBootContext,
+        WindowOpenProjectResult, WindowOpenScratchResult, WorkspaceKind,
     };
 
     #[test]
@@ -48,6 +52,7 @@ mod bindings {
         PtySpawnRequest::export_all(&cfg)?;
         PtySpawnResponse::export_all(&cfg)?;
         PtyStatusEvent::export_all(&cfg)?;
+        PtyOscCwdEvent::export_all(&cfg)?;
         PtyExitEvent::export_all(&cfg)?;
         PtyTailResponse::export_all(&cfg)?;
         EnvProbeSource::export_all(&cfg)?;
@@ -59,7 +64,15 @@ mod bindings {
         FsChangedEvent::export_all(&cfg)?;
         LayoutCommandEvent::export_all(&cfg)?;
         LocalePreference::export_all(&cfg)?;
+        TerminalCursorStyle::export_all(&cfg)?;
+        StartupBehavior::export_all(&cfg)?;
         AppSettings::export_all(&cfg)?;
+        WorkspaceKind::export_all(&cfg)?;
+        WindowBootContext::export_all(&cfg)?;
+        WindowOpenScratchResult::export_all(&cfg)?;
+        CliInstallStatus::export_all(&cfg)?;
+        FinderActionStatus::export_all(&cfg)?;
+        PlatformStatus::export_all(&cfg)?;
         CliIconId::export_all(&cfg)?;
         CliPreset::export_all(&cfg)?;
         DetectResult::export_all(&cfg)?;

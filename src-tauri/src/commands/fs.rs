@@ -65,9 +65,13 @@ pub async fn fs_trash_entry(project_root: String, rel_path: String) -> Result<()
 
 #[tauri::command]
 pub async fn fs_reveal_in_os(project_root: String, rel_path: String) -> Result<(), AppError> {
-    tauri::async_runtime::spawn_blocking(move || fs_service::reveal_in_os(&project_root, &rel_path))
-        .await
-        .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?
+    tauri::async_runtime::spawn_blocking(move || {
+        let (_, target) = fs_service::resolve_safe_path(&project_root, &rel_path, true)?;
+        tauri_plugin_opener::reveal_item_in_dir(&target)
+            .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))
+    })
+    .await
+    .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?
 }
 
 #[tauri::command]

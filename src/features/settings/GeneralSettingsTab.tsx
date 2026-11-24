@@ -1,11 +1,21 @@
 import { useEffect, useState } from 'react';
 
-import type { LocalePreference } from '@/core/contracts/generated';
+import type { LocalePreference, TerminalCursorStyle } from '@/core/contracts/generated';
 import { useI18n } from '@/core/i18n';
 import { SkinIcon } from '@/design-system/icons';
+import { Switch } from '@/design-system/primitives';
 import { usePresetStore } from '@/features/presets';
 import { useTerminalStore } from '@/features/terminal';
-import { useSkinStore } from '@/skins';
+import { DEFAULT_TERMINAL_FONT_SIZE, useSkinStore } from '@/skins';
+import { SystemEntrySettingsSection } from './SystemEntrySettingsSection';
+
+const LINE_HEIGHT_OPTIONS = [1.15, 1.25, 1.35, 1.5] as const;
+const SCROLLBACK_OPTIONS = [
+  { value: 5_000, label: '5k' },
+  { value: 10_000, label: '10k' },
+  { value: 25_000, label: '25k' },
+  { value: 50_000, label: '50k' },
+] as const;
 
 const FONT_OPTIONS = [
   { id: 'default', value: null },
@@ -20,6 +30,21 @@ export function GeneralSettingsTab() {
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
   const monoFont = useSkinStore((s) => s.monoFont);
   const setMonoFont = useSkinStore((s) => s.setMonoFont);
+  const terminalFontSize = useSkinStore((s) => s.terminalFontSize);
+  const terminalLineHeight = useSkinStore((s) => s.terminalLineHeight);
+  const terminalScrollback = useSkinStore((s) => s.terminalScrollback);
+  const terminalCursorStyle = useSkinStore((s) => s.terminalCursorStyle);
+  const terminalCursorBlink = useSkinStore((s) => s.terminalCursorBlink);
+  const copyOnSelect = useSkinStore((s) => s.copyOnSelect);
+  const inheritPaneCwd = useSkinStore((s) => s.inheritPaneCwd);
+  const stepTerminalFontSize = useSkinStore((s) => s.stepTerminalFontSize);
+  const resetTerminalFontSize = useSkinStore((s) => s.resetTerminalFontSize);
+  const setTerminalLineHeight = useSkinStore((s) => s.setTerminalLineHeight);
+  const setTerminalScrollback = useSkinStore((s) => s.setTerminalScrollback);
+  const setTerminalCursorStyle = useSkinStore((s) => s.setTerminalCursorStyle);
+  const setTerminalCursorBlink = useSkinStore((s) => s.setTerminalCursorBlink);
+  const setCopyOnSelect = useSkinStore((s) => s.setCopyOnSelect);
+  const setInheritPaneCwd = useSkinStore((s) => s.setInheritPaneCwd);
   const saveCurrentSettings = useSkinStore((s) => s.saveCurrentSettings);
 
   const envSummary = useTerminalStore((s) => s.envSummary);
@@ -111,6 +136,149 @@ export function GeneralSettingsTab() {
           className="skin-input w-full px-2.5 py-1.5 font-mono text-[11px] text-primary placeholder:text-muted outline-none"
         />
       </div>
+
+      <div className="skin-card-section divide-y divide-subtle/50 px-3.5 py-1">
+        <div className="py-2.5 font-medium text-primary">
+          {t('settings.general.terminalSectionTitle')}
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+          <span className="text-secondary">{t('settings.general.fontSizeLabel')}</span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => stepTerminalFontSize(-1)}
+              className="glass-pill h-[24px] w-[26px] cursor-pointer rounded-skin-sm font-mono text-primary"
+            >
+              -
+            </button>
+            <span className="min-w-[44px] text-center font-mono text-[11px] text-primary tabular-nums-strict">
+              {terminalFontSize}px
+            </span>
+            <button
+              type="button"
+              onClick={() => stepTerminalFontSize(1)}
+              className="glass-pill h-[24px] w-[26px] cursor-pointer rounded-skin-sm font-mono text-primary"
+            >
+              +
+            </button>
+            {terminalFontSize !== DEFAULT_TERMINAL_FONT_SIZE ? (
+              <button
+                type="button"
+                onClick={() => resetTerminalFontSize()}
+                className="glass-pill cursor-pointer rounded-skin-sm px-2 py-0.5 text-[11px] text-secondary hover:text-primary"
+              >
+                {t('settings.general.fontSizeReset')}
+              </button>
+            ) : null}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+          <span className="text-secondary">{t('settings.general.lineHeightLabel')}</span>
+          <div className="flex items-center gap-1">
+            {LINE_HEIGHT_OPTIONS.map((val) => {
+              const active = Math.abs(terminalLineHeight - val) < 0.01;
+              return (
+                <button
+                  key={val}
+                  type="button"
+                  onClick={() => setTerminalLineHeight(val)}
+                  className={[
+                    'glass-pill cursor-pointer rounded-skin-sm px-2 py-0.5 font-mono text-[11px] tabular-nums-strict',
+                    active ? 'border-strong bg-active font-medium text-primary' : 'text-secondary',
+                  ].join(' ')}
+                >
+                  {val.toFixed(2)}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+          <span className="text-secondary">{t('settings.general.scrollbackLabel')}</span>
+          <div className="flex items-center gap-1">
+            {SCROLLBACK_OPTIONS.map((opt) => {
+              const active = terminalScrollback === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => setTerminalScrollback(opt.value)}
+                  className={[
+                    'glass-pill cursor-pointer rounded-skin-sm px-2 py-0.5 font-mono text-[11px] tabular-nums-strict',
+                    active ? 'border-strong bg-active font-medium text-primary' : 'text-secondary',
+                  ].join(' ')}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+          <span className="text-secondary">{t('settings.general.cursorStyleLabel')}</span>
+          <div className="flex items-center gap-1">
+            {(['block', 'bar', 'underline'] as const satisfies readonly TerminalCursorStyle[]).map(
+              (style) => {
+                const active = terminalCursorStyle === style;
+                const labelKey =
+                  style === 'block'
+                    ? 'settings.general.cursorBlock'
+                    : style === 'bar'
+                      ? 'settings.general.cursorBar'
+                      : 'settings.general.cursorUnderline';
+                return (
+                  <button
+                    key={style}
+                    type="button"
+                    onClick={() => setTerminalCursorStyle(style)}
+                    className={[
+                      'glass-pill cursor-pointer rounded-skin-sm px-2.5 py-0.5 text-[11px]',
+                      active
+                        ? 'border-strong bg-active font-medium text-primary'
+                        : 'text-secondary',
+                    ].join(' ')}
+                  >
+                    {t(labelKey)}
+                  </button>
+                );
+              },
+            )}
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between gap-3 py-2.5">
+          <span className="text-secondary">{t('settings.general.cursorBlinkLabel')}</span>
+          <Switch
+            checked={terminalCursorBlink}
+            onCheckedChange={setTerminalCursorBlink}
+            label={t('settings.general.cursorBlinkLabel')}
+          />
+        </div>
+
+        <div className="flex items-center justify-between gap-3 py-2.5">
+          <span className="text-secondary">{t('settings.general.copyOnSelectLabel')}</span>
+          <Switch
+            checked={copyOnSelect}
+            onCheckedChange={setCopyOnSelect}
+            label={t('settings.general.copyOnSelectLabel')}
+          />
+        </div>
+
+        <div className="flex items-center justify-between gap-3 py-2.5">
+          <span className="text-secondary">{t('settings.general.inheritCwdLabel')}</span>
+          <Switch
+            checked={inheritPaneCwd}
+            onCheckedChange={setInheritPaneCwd}
+            label={t('settings.general.inheritCwdLabel')}
+          />
+        </div>
+      </div>
+
+      <SystemEntrySettingsSection />
 
       <div className="skin-card-section flex items-center justify-between gap-3 p-3.5">
         <div className="min-w-0">

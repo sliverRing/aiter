@@ -17,6 +17,8 @@ pub struct PeekOpenFileEvent {
     pub rel_path: String,
     pub mode: PeekViewMode,
     pub line: Option<u32>,
+    #[serde(default)]
+    pub source_window_label: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]

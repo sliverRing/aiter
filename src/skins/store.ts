@@ -1,11 +1,23 @@
 import { create } from 'zustand';
 
-import type { AppSettings, SkinDefinition } from '@/core/contracts/generated';
+import type {
+  AppSettings,
+  SkinDefinition,
+  StartupBehavior,
+  TerminalCursorStyle,
+} from '@/core/contracts/generated';
 import { useI18nStore } from '@/core/i18n';
 import { getCurrentWindowLabel, settingsSave } from '@/core/ipc';
 import { applySkin } from './engine';
 import { obsidianProSkin } from './presets/obsidian-pro';
 import { findSkinById } from './presets/registry';
+
+export const DEFAULT_TERMINAL_FONT_SIZE = 13;
+export const DEFAULT_TERMINAL_LINE_HEIGHT = 1.25;
+export const DEFAULT_TERMINAL_SCROLLBACK = 10_000;
+export const DEFAULT_QUICK_TERMINAL_HOTKEY = 'Alt+Space';
+export const DEFAULT_QUICK_TERMINAL_WIDTH = 860;
+export const DEFAULT_QUICK_TERMINAL_HEIGHT = 460;
 
 interface SkinState {
   activeSkin: SkinDefinition;
@@ -14,6 +26,20 @@ interface SkinState {
   glassEnabled: boolean;
   fxEnabled: boolean;
   monoFont: string | null;
+  terminalFontSize: number;
+  terminalLineHeight: number;
+  terminalScrollback: number;
+  terminalCursorStyle: TerminalCursorStyle;
+  terminalCursorBlink: boolean;
+  copyOnSelect: boolean;
+  inheritPaneCwd: boolean;
+  startupBehavior: StartupBehavior;
+  trayEnabled: boolean;
+  quickTerminalEnabled: boolean;
+  quickTerminalHotkey: string;
+  quickTerminalHideOnBlur: boolean;
+  quickTerminalWidth: number;
+  quickTerminalHeight: number;
   hydrateFromSettings: (settings: AppSettings) => Promise<void>;
   setSkin: (skin: SkinDefinition) => Promise<void>;
   setSkinById: (skinId: string) => Promise<void>;
@@ -23,7 +49,46 @@ interface SkinState {
   toggleGlass: () => Promise<void>;
   toggleFx: () => Promise<void>;
   setMonoFont: (font: string | null) => Promise<void>;
+  setTerminalFontSize: (size: number) => void;
+  stepTerminalFontSize: (delta: number) => number;
+  resetTerminalFontSize: () => number;
+  setTerminalLineHeight: (lineHeight: number) => void;
+  setTerminalScrollback: (scrollback: number) => void;
+  setTerminalCursorStyle: (style: TerminalCursorStyle) => void;
+  setTerminalCursorBlink: (blink: boolean) => void;
+  setCopyOnSelect: (enabled: boolean) => void;
+  setInheritPaneCwd: (enabled: boolean) => void;
+  setStartupBehavior: (behavior: StartupBehavior) => void;
+  setTrayEnabled: (enabled: boolean) => Promise<void>;
+  setQuickTerminalEnabled: (enabled: boolean) => Promise<void>;
+  setQuickTerminalHotkey: (hotkey: string) => Promise<void>;
+  setQuickTerminalHideOnBlur: (hide: boolean) => void;
+  setQuickTerminalSize: (width: number, height: number) => void;
   saveCurrentSettings: () => void;
+}
+
+function clampFontSize(size: number): number {
+  return Math.min(28, Math.max(10, Math.round(size)));
+}
+
+function clampLineHeight(lh: number): number {
+  if (!Number.isFinite(lh)) return DEFAULT_TERMINAL_LINE_HEIGHT;
+  return Math.round(Math.min(2, Math.max(1, lh)) * 100) / 100;
+}
+
+function clampScrollback(lines: number): number {
+  if (!Number.isFinite(lines)) return DEFAULT_TERMINAL_SCROLLBACK;
+  return Math.min(50_000, Math.max(1_000, Math.round(lines)));
+}
+
+function clampQuickWidth(width: number): number {
+  if (!Number.isFinite(width)) return DEFAULT_QUICK_TERMINAL_WIDTH;
+  return Math.min(1600, Math.max(520, Math.round(width)));
+}
+
+function clampQuickHeight(height: number): number {
+  if (!Number.isFinite(height)) return DEFAULT_QUICK_TERMINAL_HEIGHT;
+  return Math.min(1000, Math.max(260, Math.round(height)));
 }
 
 function buildSettingsSnapshot(state: SkinState): AppSettings {
@@ -34,11 +99,29 @@ function buildSettingsSnapshot(state: SkinState): AppSettings {
     glassEnabled: state.glassEnabled,
     fxEnabled: state.fxEnabled,
     monoFont: state.monoFont,
+    terminalFontSize: state.terminalFontSize,
+    terminalLineHeight: state.terminalLineHeight,
+    terminalScrollback: state.terminalScrollback,
+    terminalCursorStyle: state.terminalCursorStyle,
+    terminalCursorBlink: state.terminalCursorBlink,
+    copyOnSelect: state.copyOnSelect,
+    inheritPaneCwd: state.inheritPaneCwd,
+    startupBehavior: state.startupBehavior,
+    trayEnabled: state.trayEnabled,
+    quickTerminalEnabled: state.quickTerminalEnabled,
+    quickTerminalHotkey: state.quickTerminalHotkey,
+    quickTerminalHideOnBlur: state.quickTerminalHideOnBlur,
+    quickTerminalWidth: state.quickTerminalWidth,
+    quickTerminalHeight: state.quickTerminalHeight,
   };
 }
 
-function persistSnapshot(state: SkinState): void {
-  void settingsSave(buildSettingsSnapshot(state)).catch(() => {});
+function persistSnapshot(state: SkinState): Promise<void> {
+  return settingsSave(buildSettingsSnapshot(state)).catch(() => {});
+}
+
+function persistSnapshotStrict(state: SkinState): Promise<void> {
+  return settingsSave(buildSettingsSnapshot(state));
 }
 
 export const useSkinStore = create<SkinState>((set, get) => ({
@@ -48,20 +131,62 @@ export const useSkinStore = create<SkinState>((set, get) => ({
   glassEnabled: true,
   fxEnabled: true,
   monoFont: null,
+  terminalFontSize: DEFAULT_TERMINAL_FONT_SIZE,
+  terminalLineHeight: DEFAULT_TERMINAL_LINE_HEIGHT,
+  terminalScrollback: DEFAULT_TERMINAL_SCROLLBACK,
+  terminalCursorStyle: 'block',
+  terminalCursorBlink: true,
+  copyOnSelect: false,
+  inheritPaneCwd: true,
+  startupBehavior: 'welcome',
+  trayEnabled: true,
+  quickTerminalEnabled: true,
+  quickTerminalHotkey: DEFAULT_QUICK_TERMINAL_HOTKEY,
+  quickTerminalHideOnBlur: true,
+  quickTerminalWidth: DEFAULT_QUICK_TERMINAL_WIDTH,
+  quickTerminalHeight: DEFAULT_QUICK_TERMINAL_HEIGHT,
 
   hydrateFromSettings: async (settings) => {
     const skin = findSkinById(settings.skinId);
+    const prev = get();
+    const keepPreview = prev.isPreviewing && prev.committedSkin.meta.id === skin.meta.id;
+    const effectiveActiveSkin = keepPreview ? prev.activeSkin : skin;
     const monoFont = settings.monoFont?.trim() ? settings.monoFont.trim() : null;
+    const hotkey = settings.quickTerminalHotkey?.trim()
+      ? settings.quickTerminalHotkey.trim()
+      : DEFAULT_QUICK_TERMINAL_HOTKEY;
     set({
-      activeSkin: skin,
+      activeSkin: effectiveActiveSkin,
       committedSkin: skin,
-      isPreviewing: false,
+      isPreviewing: keepPreview,
       glassEnabled: settings.glassEnabled,
       fxEnabled: settings.fxEnabled,
       monoFont,
+      terminalFontSize: clampFontSize(settings.terminalFontSize ?? DEFAULT_TERMINAL_FONT_SIZE),
+      terminalLineHeight: clampLineHeight(
+        settings.terminalLineHeight ?? DEFAULT_TERMINAL_LINE_HEIGHT,
+      ),
+      terminalScrollback: clampScrollback(
+        settings.terminalScrollback ?? DEFAULT_TERMINAL_SCROLLBACK,
+      ),
+      terminalCursorStyle: settings.terminalCursorStyle ?? 'block',
+      terminalCursorBlink: settings.terminalCursorBlink ?? true,
+      copyOnSelect: settings.copyOnSelect ?? false,
+      inheritPaneCwd: settings.inheritPaneCwd ?? true,
+      startupBehavior: settings.startupBehavior ?? 'welcome',
+      trayEnabled: settings.trayEnabled ?? true,
+      quickTerminalEnabled: settings.quickTerminalEnabled ?? true,
+      quickTerminalHotkey: hotkey,
+      quickTerminalHideOnBlur: settings.quickTerminalHideOnBlur ?? true,
+      quickTerminalWidth: clampQuickWidth(
+        settings.quickTerminalWidth ?? DEFAULT_QUICK_TERMINAL_WIDTH,
+      ),
+      quickTerminalHeight: clampQuickHeight(
+        settings.quickTerminalHeight ?? DEFAULT_QUICK_TERMINAL_HEIGHT,
+      ),
     });
     await applySkin(
-      skin,
+      effectiveActiveSkin,
       settings.glassEnabled,
       settings.fxEnabled,
       getCurrentWindowLabel(),
@@ -126,7 +251,89 @@ export const useSkinStore = create<SkinState>((set, get) => ({
     await applySkin(activeSkin, glassEnabled, fxEnabled, getCurrentWindowLabel(), monoFont);
   },
 
-  saveCurrentSettings: () => {
+  setTerminalFontSize: (size) => {
+    set({ terminalFontSize: clampFontSize(size) });
     persistSnapshot(get());
+  },
+
+  stepTerminalFontSize: (delta) => {
+    const next = clampFontSize(get().terminalFontSize + delta);
+    set({ terminalFontSize: next });
+    persistSnapshot(get());
+    return next;
+  },
+
+  resetTerminalFontSize: () => {
+    set({ terminalFontSize: DEFAULT_TERMINAL_FONT_SIZE });
+    persistSnapshot(get());
+    return DEFAULT_TERMINAL_FONT_SIZE;
+  },
+
+  setTerminalLineHeight: (lineHeight) => {
+    set({ terminalLineHeight: clampLineHeight(lineHeight) });
+    persistSnapshot(get());
+  },
+
+  setTerminalScrollback: (scrollback) => {
+    set({ terminalScrollback: clampScrollback(scrollback) });
+    persistSnapshot(get());
+  },
+
+  setTerminalCursorStyle: (terminalCursorStyle) => {
+    set({ terminalCursorStyle });
+    persistSnapshot(get());
+  },
+
+  setTerminalCursorBlink: (terminalCursorBlink) => {
+    set({ terminalCursorBlink });
+    persistSnapshot(get());
+  },
+
+  setCopyOnSelect: (copyOnSelect) => {
+    set({ copyOnSelect });
+    persistSnapshot(get());
+  },
+
+  setInheritPaneCwd: (inheritPaneCwd) => {
+    set({ inheritPaneCwd });
+    void persistSnapshot(get());
+  },
+
+  setStartupBehavior: (startupBehavior) => {
+    set({ startupBehavior });
+    void persistSnapshot(get());
+  },
+
+  setTrayEnabled: (trayEnabled) => {
+    set({ trayEnabled });
+    return persistSnapshotStrict(get());
+  },
+
+  setQuickTerminalEnabled: async (quickTerminalEnabled) => {
+    set({ quickTerminalEnabled });
+    await persistSnapshotStrict(get());
+  },
+
+  setQuickTerminalHotkey: async (rawHotkey) => {
+    const normalized = rawHotkey.trim() || DEFAULT_QUICK_TERMINAL_HOTKEY;
+    set({ quickTerminalHotkey: normalized });
+    await persistSnapshotStrict(get());
+  },
+
+  setQuickTerminalHideOnBlur: (quickTerminalHideOnBlur) => {
+    set({ quickTerminalHideOnBlur });
+    void persistSnapshot(get());
+  },
+
+  setQuickTerminalSize: (width, height) => {
+    set({
+      quickTerminalWidth: clampQuickWidth(width),
+      quickTerminalHeight: clampQuickHeight(height),
+    });
+    void persistSnapshot(get());
+  },
+
+  saveCurrentSettings: () => {
+    void persistSnapshot(get());
   },
 }));

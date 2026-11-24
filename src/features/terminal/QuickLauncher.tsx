@@ -7,6 +7,7 @@ import { usePresetStore } from '@/features/presets';
 import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
 import { ResumeSkeletonCard } from './ResumeSkeletonCard';
+import { useDraftStore } from './draftStore';
 import { useTerminalStore } from './store';
 
 export interface QuickLauncherProps {
@@ -72,6 +73,17 @@ export function QuickLauncher({ paneId, isFocused }: QuickLauncherProps) {
     if (!isFocused || pane?.mode !== 'launcher') return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+      const ws = useWorkspaceStore.getState();
+      if (
+        ws.settingsOpen ||
+        ws.skinSwitcherOpen ||
+        ws.quickOpenVisible ||
+        ws.commandPaletteVisible ||
+        ws.confirmRequest !== null ||
+        useDraftStore.getState().open
+      ) {
+        return;
+      }
       const target = e.target as HTMLElement | null;
       if (
         target &&

@@ -156,6 +156,8 @@
 :root[data-skin-switching="true"] .skin-list-item,
 :root[data-skin-switching="true"] .skin-btn-primary,
 :root[data-skin-switching="true"] .skin-btn-secondary,
+:root[data-skin-switching="true"] .welcome-cta-flat,
+:root[data-skin-switching="true"] .welcome-cta-secondary,
 :root[data-skin-switching="true"] .skin-card-section,
 :root[data-skin-switching="true"] .skin-input,
 :root[data-skin-switching="true"] .launcher-card,

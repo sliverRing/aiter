@@ -13,10 +13,13 @@ vi.mock('@/core/ipc', () => ({
   ptyWrite: ipcMocks.ptyWrite,
   ptyWriteBatch: ipcMocks.ptyWriteBatch,
   windowNotify: ipcMocks.windowNotify,
+  settingsSave: vi.fn(() => Promise.resolve()),
   openExternalUrl: vi.fn(() => Promise.resolve()),
 }));
 
 import type { CliPreset, ProjectConfig } from '@/core/contracts/generated';
+import { useSkinStore } from '@/skins';
+import { useDraftStore } from './draftStore';
 import { useTerminalStore } from './store';
 import { canClosePaneInWorkspace, canCloseTabInWorkspace } from './storeHelpers';
 
@@ -34,6 +37,7 @@ const CODEX_PRESET: CliPreset = {
   lineRefTemplate: '@{{relPath}}:{{startLine}}-{{endLine}} ',
   newlineSequence: '\n',
   imagePasteMode: 'path',
+  triggers: [],
   builtin: true,
   enabled: true,
   order: 2,
@@ -192,5 +196,105 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
     expect(secondId).toBeGreaterThan(firstId);
     store.clearToast();
     expect(useTerminalStore.getState().toast).toBeNull();
+  });
+
+  it('supports tab rename, tab reorder, zoom pane auto-restore, liveCwd inheritance, and failure AI diagnostics', () => {
+    useSkinStore.setState({ inheritPaneCwd: true });
+    useDraftStore.setState({ open: false, text: '' });
+    const store = useTerminalStore.getState();
+    store.initForProject(makeConfig([], null), [CODEX_PRESET]);
+
+    const tab1 = useTerminalStore.getState().tabs[0];
+    expect(tab1).toBeDefined();
+    if (!tab1) return;
+    const p1 = tab1.focusedPaneId;
+
+    // Single-pane zoom stays null
+    store.toggleZoomPane(p1);
+    expect(useTerminalStore.getState().tabs[0]?.zoomedPaneId).toBeNull();
+
+    // Inherit liveCwd into new split and new tab
+    store.setPanePty(p1, 'pty-shell-1', 'zsh', '/repo/aiter');
+    store.setPaneLiveCwd(p1, '/repo/aiter/src-tauri');
+    store.splitPane(p1, 'horizontal');
+    const p2 = useTerminalStore.getState().tabs[0]?.focusedPaneId ?? '';
+    expect(p2).not.toBe(p1);
+    expect(useTerminalStore.getState().panes[p2]?.initialCwd).toBe('/repo/aiter/src-tauri');
+
+    // Zoom multi-pane tab, then focus sibling auto-clears zoom
+    store.toggleZoomPane(p2);
+    expect(useTerminalStore.getState().tabs[0]?.zoomedPaneId).toBe(p2);
+    store.focusPane(p1);
+    expect(useTerminalStore.getState().tabs[0]?.zoomedPaneId).toBeNull();
+
+    // Custom tab title persists across preset launch and clears when blank
+    store.renameTab(tab1.id, 'Backend Shell');
+    expect(useTerminalStore.getState().tabs[0]?.title).toBe('Backend Shell');
+    expect(useTerminalStore.getState().tabs[0]?.customTitle).toBe(true);
+    store.launchPanePreset(p1, CODEX_PRESET, false);
+    expect(useTerminalStore.getState().tabs[0]?.title).toBe('Backend Shell');
+    store.renameTab(tab1.id, '   ');
+    expect(useTerminalStore.getState().tabs[0]?.customTitle).toBe(false);
+
+    // Tab reordering preserves activeTabId
+    store.createTab(null);
+    const tabsBefore = useTerminalStore.getState().tabs;
+    expect(tabsBefore).toHaveLength(2);
+    const secondTab = tabsBefore[1];
+    if (!secondTab) return;
+    expect(useTerminalStore.getState().panes[secondTab.focusedPaneId]?.initialCwd).toBe(
+      '/repo/aiter/src-tauri',
+    );
+    store.reorderTab(secondTab.id, tab1.id);
+    expect(useTerminalStore.getState().tabs[0]?.id).toBe(secondTab.id);
+    expect(useTerminalStore.getState().activeTabId).toBe(secondTab.id);
+
+    // Failure diagnosis routes to draft when no live AI CLI, or injects to live AI CLI
+    expect(store.diagnoseFailedCommand(p2, 'cargo test', 101, 'err line', '/repo/aiter')).toBe(
+      'draft',
+    );
+    expect(useDraftStore.getState().open).toBe(true);
+    expect(useDraftStore.getState().text).toContain('cargo test');
+
+    store.setPanePty(p1, 'pty-codex-ai', 'Codex');
+    ipcMocks.ptyWrite.mockClear();
+    expect(store.diagnoseFailedCommand(p2, 'cargo check', 1, 'bad type', '/repo/aiter')).toBe(
+      'sent',
+    );
+    expect(ipcMocks.ptyWrite).toHaveBeenCalledTimes(1);
+    expect(useTerminalStore.getState().activeTabId).toBe(tab1.id);
+  });
+
+  it('resumePane kills active pty and switches launchSpec to preset.resumeArgs when supported', () => {
+    const store = useTerminalStore.getState();
+    const codex: CliPreset = {
+      ...CODEX_PRESET,
+      resumeArgs: ['resume', '--last'],
+    };
+    const shell: CliPreset = {
+      ...CODEX_PRESET,
+      id: 'shell',
+      name: 'Shell',
+      shortLabel: 'Shell',
+      command: '',
+      resumeArgs: null,
+    };
+
+    store.initForScratch([codex, shell], '/repo/aiter');
+    const paneId = useTerminalStore.getState().tabs[0]?.focusedPaneId ?? '';
+    store.launchPanePreset(paneId, codex, false);
+    store.setPanePty(paneId, 'pty-old-codex', 'Codex');
+    ipcMocks.ptyKill.mockClear();
+
+    // Non-resumable preset safely no-ops
+    store.resumePane(paneId, shell);
+    expect(useTerminalStore.getState().panes[paneId]?.ptyId).toBe('pty-old-codex');
+
+    // Resumable preset kills live PTY and rebuilds launchSpec with resumeArgs
+    store.resumePane(paneId, codex);
+    expect(ipcMocks.ptyKill).toHaveBeenCalledWith('pty-old-codex');
+    const updated = useTerminalStore.getState().panes[paneId];
+    expect(updated?.ptyId).toBeNull();
+    expect(updated?.launchSpec?.args).toEqual(['resume', '--last']);
   });
 });

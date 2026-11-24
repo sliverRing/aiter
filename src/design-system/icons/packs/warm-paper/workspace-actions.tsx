@@ -83,4 +83,16 @@ export const workspaceActionIcons = {
       <path d="M2.6 2.6 13.4 13.4" stroke="var(--accent)" />
     </PaperFrame>
   ),
+  'pane-zoom': (p) => (
+    <PaperFrame {...p}>
+      <path d="M9.6 3h3.4v3.4M6.4 13H3V9.6" stroke="var(--accent)" />
+      <path d="M13 3 9.2 6.8M3 13l3.8-3.8" />
+    </PaperFrame>
+  ),
+  'pane-unzoom': (p) => (
+    <PaperFrame {...p}>
+      <path d="M6.8 3.4v3.4H3.4M9.2 12.6V9.2h3.4" stroke="var(--accent)" />
+      <path d="M2.6 2.6 6.8 6.8M13.4 13.4 9.2 9.2" />
+    </PaperFrame>
+  ),
 } satisfies Record<string, SvgIconComponent>;

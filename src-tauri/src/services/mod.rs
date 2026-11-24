@@ -8,9 +8,11 @@ pub mod fs_service;
 pub mod fs_watcher;
 pub mod git_service;
 pub mod notify_service;
+pub mod platform;
 pub mod presets_builtin;
 pub mod pty_runner;
 pub mod pty_service;
+pub mod shell_integration;
 pub mod snippets_builtin;
 #[cfg(unix)]
 pub mod unix_pgid;

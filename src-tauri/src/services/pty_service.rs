@@ -8,10 +8,12 @@ use uuid::Uuid;
 
 use crate::contracts::{PtySpawnRequest, PtySpawnResponse, PtyTailResponse};
 use crate::error::{AppError, ErrorCode};
+use crate::services::ansi::compile_triggers;
 use crate::services::env_probe::EnvService;
 use crate::services::pty_runner::{
     build_shell_argv, spawn_output_pipeline, PtyEventSink, PtyOutputSink, PtyStreamState,
 };
+use crate::services::shell_integration::prepare_shell_integration_with_command;
 
 pub trait PtyManager: Send + Sync {
     fn spawn(
@@ -40,14 +42,14 @@ struct PtySession {
 
 pub struct PortablePtyManager {
     env_service: EnvService,
-    sessions: Mutex<HashMap<String, Arc<PtySession>>>,
+    sessions: Arc<Mutex<HashMap<String, Arc<PtySession>>>>,
 }
 
 impl PortablePtyManager {
     pub fn new(env_service: EnvService) -> Self {
         Self {
             env_service,
-            sessions: Mutex::new(HashMap::new()),
+            sessions: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -75,6 +77,67 @@ impl PortablePtyManager {
     }
 }
 
+fn build_spawn_command(
+    shell: &str,
+    env_map: &HashMap<String, String>,
+    req: &PtySpawnRequest,
+    resolved_cwd: &Path,
+) -> CommandBuilder {
+    let mut cmd = CommandBuilder::new(shell);
+    let args = req.args.as_deref().unwrap_or(&[]);
+    let clean_cmd = req
+        .command
+        .as_deref()
+        .map(str::trim)
+        .filter(|c| !c.is_empty());
+    let si_dir = std::env::temp_dir().join("aiter-shell-integration");
+    let shell_launch =
+        prepare_shell_integration_with_command(&si_dir, shell, env_map, clean_cmd, args);
+    if let Some(ref launch) = shell_launch {
+        cmd.args(&launch.argv);
+    } else {
+        cmd.args(build_shell_argv(shell, req.command.as_deref(), args));
+    }
+    cmd.cwd(resolved_cwd);
+    cmd.env_clear();
+    for (k, v) in env_map {
+        cmd.env(k, v);
+    }
+    // Baseline terminal capability env vars applied before preset/request overrides.
+    cmd.env("TERM", "xterm-256color");
+    cmd.env("COLORTERM", "truecolor");
+    cmd.env("TERM_PROGRAM", "Aiter");
+    cmd.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
+    cmd.env("FORCE_HYPERLINK", "1");
+    if let Some(extra_env) = &req.env {
+        for (k, v) in extra_env {
+            cmd.env(k, v);
+        }
+    }
+    if let Some(launch) = shell_launch {
+        for (k, v) in launch.extra_env {
+            cmd.env(k, v);
+        }
+    }
+    cmd
+}
+
+fn resolve_pane_title(shell: &str, command: Option<&str>) -> String {
+    command
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map_or_else(
+            || {
+                Path::new(shell)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("shell")
+                    .to_string()
+            },
+            str::to_string,
+        )
+}
+
 impl PtyManager for PortablePtyManager {
     fn spawn(
         &self,
@@ -91,8 +154,7 @@ impl PtyManager for PortablePtyManager {
 
         let resolved_env = self.env_service.get_or_probe();
         let resolved_cwd = Self::resolve_cwd(req.cwd.as_deref());
-        let pty_system = native_pty_system();
-        let pair = pty_system
+        let pair = native_pty_system()
             .openpty(PtySize {
                 rows: req.rows,
                 cols: req.cols,
@@ -101,28 +163,12 @@ impl PtyManager for PortablePtyManager {
             })
             .map_err(|err| AppError::new(ErrorCode::PtySpawnFailed, err.to_string()))?;
 
-        let mut cmd = CommandBuilder::new(&resolved_env.shell);
-        let args = req.args.as_deref().unwrap_or(&[]);
-        cmd.args(build_shell_argv(
+        let cmd = build_spawn_command(
             &resolved_env.shell,
-            req.command.as_deref(),
-            args,
-        ));
-        cmd.cwd(&resolved_cwd);
-        cmd.env_clear();
-        for (k, v) in &resolved_env.env_map {
-            cmd.env(k, v);
-        }
-        if let Some(extra_env) = &req.env {
-            for (k, v) in extra_env {
-                cmd.env(k, v);
-            }
-        }
-        cmd.env("TERM", "xterm-256color");
-        cmd.env("COLORTERM", "truecolor");
-        cmd.env("TERM_PROGRAM", "Aiter");
-        cmd.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
-
+            &resolved_env.env_map,
+            req,
+            &resolved_cwd,
+        );
         let child = pair
             .slave
             .spawn_command(cmd)
@@ -155,30 +201,46 @@ impl PtyManager for PortablePtyManager {
             .map_err(|_| AppError::new(ErrorCode::InternalError, "PTY registry lock poisoned"))?
             .insert(pty_id.clone(), session);
 
+        let triggers = compile_triggers(req.triggers.as_deref().unwrap_or(&[]));
+        let sessions_ref = Arc::clone(&self.sessions);
+        let eof_pty_id = pty_id.clone();
+        let on_eof = Box::new(move || -> (Option<i32>, Option<String>) {
+            let removed = sessions_ref
+                .lock()
+                .ok()
+                .and_then(|mut guard| guard.remove(&eof_pty_id));
+            let Some(sess) = removed else {
+                return (None, None);
+            };
+            let wait_res = sess
+                .child
+                .lock()
+                .ok()
+                .and_then(|mut child| child.wait().ok());
+            match wait_res {
+                Some(status) => {
+                    let signal = status.signal().map(str::to_string);
+                    let exit_code = if signal.is_some() {
+                        None
+                    } else {
+                        i32::try_from(status.exit_code()).ok()
+                    };
+                    (exit_code, signal)
+                }
+                None => (None, None),
+            }
+        });
         spawn_output_pipeline(
             pty_id.clone(),
             reader,
             stream_state,
+            triggers,
             output_sink,
             event_sink,
+            on_eof,
         );
 
-        let resolved_title = req
-            .command
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map_or_else(
-                || {
-                    Path::new(&resolved_env.shell)
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("shell")
-                        .to_string()
-                },
-                str::to_string,
-            );
-
+        let resolved_title = resolve_pane_title(&resolved_env.shell, req.command.as_deref());
         Ok(PtySpawnResponse {
             pty_id,
             pid: child_pid,
@@ -201,10 +263,28 @@ impl PtyManager for PortablePtyManager {
     }
 
     fn write_batch(&self, pty_ids: &[String], data: &[u8]) -> Result<(), AppError> {
-        for pty_id in pty_ids {
-            self.write(pty_id, data)?;
+        if pty_ids.is_empty() {
+            return Ok(());
         }
-        Ok(())
+        let mut succeeded = 0usize;
+        let mut first_err: Option<AppError> = None;
+        for pty_id in pty_ids {
+            match self.write(pty_id, data) {
+                Ok(()) => succeeded += 1,
+                Err(err) => {
+                    if first_err.is_none() {
+                        first_err = Some(err);
+                    }
+                }
+            }
+        }
+        if succeeded > 0 {
+            Ok(())
+        } else {
+            Err(first_err.unwrap_or_else(|| {
+                AppError::new(ErrorCode::PtyWriteFailed, "No valid target PTYs")
+            }))
+        }
     }
 
     fn resize(&self, pty_id: &str, cols: u16, rows: u16) -> Result<(), AppError> {
@@ -257,9 +337,8 @@ impl PtyManager for PortablePtyManager {
                 .filter_map(|id| guard.remove(&id).map(|s| (id, s)))
                 .collect()
         };
-        for (_, session) in targets {
-            cleanup_session(&session);
-        }
+        let list: Vec<Arc<PtySession>> = targets.into_iter().map(|(_, s)| s).collect();
+        cleanup_sessions_parallel(&list);
     }
 
     fn read_tail(&self, pty_id: &str, lines: usize) -> Result<PtyTailResponse, AppError> {
@@ -279,8 +358,24 @@ impl PtyManager for PortablePtyManager {
             };
             guard.drain().map(|(_, s)| s).collect()
         };
-        for session in drained {
-            cleanup_session(&session);
+        cleanup_sessions_parallel(&drained);
+    }
+}
+
+fn cleanup_sessions_parallel(sessions: &[Arc<PtySession>]) {
+    match sessions.len() {
+        0 => {}
+        1 => {
+            if let Some(first) = sessions.first() {
+                cleanup_session(first);
+            }
+        }
+        _ => {
+            std::thread::scope(|scope| {
+                for session in sessions {
+                    scope.spawn(move || cleanup_session(session));
+                }
+            });
         }
     }
 }
@@ -294,6 +389,31 @@ fn cleanup_session(session: &PtySession) {
         let _ = child.kill();
         let _ = child.wait();
     }
+}
+
+pub fn export_terminal_text(path: &str, content: &str) -> Result<(), AppError> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::new(
+            ErrorCode::InvalidInput,
+            "Export path cannot be empty",
+        ));
+    }
+    let target = Path::new(trimmed);
+    if target.is_dir() {
+        return Err(AppError::new(
+            ErrorCode::InvalidInput,
+            "Export path points to a directory",
+        ));
+    }
+    if let Some(parent) = target.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?;
+        }
+    }
+    std::fs::write(target, content.as_bytes())
+        .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))
 }
 
 #[cfg(test)]

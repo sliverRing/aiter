@@ -40,7 +40,6 @@ function checkBrandHygiene() {
       const lines = fs.readFileSync(file, 'utf8').split('\n');
       lines.forEach((line, idx) => {
         if (!/aicli/i.test(line)) return;
-        if (rel === 'src-tauri/src/lib.rs' && line.includes('LEGACY_APP_DATA_DIR_NAME')) return;
         violations.push(`${rel}:${idx + 1}: ${line.trim()}`);
       });
     }
@@ -50,7 +49,7 @@ function checkBrandHygiene() {
     for (const v of violations) console.error(`  - ${v}`);
     process.exit(1);
   }
-  console.log('[1/8] Brand hygiene verified (only legacy app_data migration key retained).');
+  console.log('[1/8] Brand hygiene verified (zero aicli leftovers).');
 }
 
 function runStep(label, cmd, args, extraEnv = {}) {

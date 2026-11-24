@@ -5,14 +5,17 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::contracts::{PaneStatus, PtyExitEvent, PtyStatusEvent};
-use crate::services::ansi::{scan_terminal_signals, strip_ansi};
+use crate::contracts::{PaneStatus, PtyExitEvent, PtyOscCwdEvent, PtyStatusEvent};
+use crate::services::ansi::{strip_ansi, CompiledTrigger, TerminalStreamParser};
+use crate::services::shell_integration::shell_quote;
 
 const COALESCE_WINDOW: Duration = Duration::from_millis(12);
 const COALESCE_MAX_BYTES: usize = 64 * 1024;
 const READ_BUF_BYTES: usize = 16 * 1024;
 const SILENCE_WAITING_THRESHOLD: Duration = Duration::from_millis(3000);
+const TRIGGER_COOLDOWN: Duration = Duration::from_secs(3);
 pub const MAX_RING_LINES: usize = 500;
+pub const MAX_PARTIAL_LINE_BYTES: usize = 4096;
 
 pub trait PtyOutputSink: Send + Sync + 'static {
     fn send(&self, chunk: Vec<u8>) -> bool;
@@ -20,12 +23,19 @@ pub trait PtyOutputSink: Send + Sync + 'static {
 
 pub trait PtyEventSink: Send + Sync + 'static {
     fn on_status(&self, event: PtyStatusEvent);
+    fn on_osc_cwd(&self, event: PtyOscCwdEvent);
     fn on_exit(&self, event: PtyExitEvent);
+}
+
+#[derive(Default)]
+pub struct PartialLineState {
+    pub text: String,
+    pub cr_pending: bool,
 }
 
 pub struct PtyStreamState {
     pub ring: Mutex<VecDeque<String>>,
-    pub partial_line: Mutex<String>,
+    pub partial: Mutex<PartialLineState>,
     pub detected_ports: Mutex<Vec<u16>>,
 }
 
@@ -39,38 +49,64 @@ impl PtyStreamState {
     pub fn new() -> Self {
         Self {
             ring: Mutex::new(VecDeque::with_capacity(MAX_RING_LINES)),
-            partial_line: Mutex::new(String::new()),
+            partial: Mutex::new(PartialLineState::default()),
             detected_ports: Mutex::new(Vec::new()),
         }
     }
 
     pub fn append_stripped(&self, raw_bytes: &[u8]) {
         let clean = strip_ansi(&String::from_utf8_lossy(raw_bytes));
-        let Ok(mut partial) = self.partial_line.lock() else {
+        self.append_clean_text(&clean);
+    }
+
+    pub fn append_clean_text(&self, clean: &str) {
+        // Lock order is always `partial` then `ring` across all methods.
+        let Ok(mut partial) = self.partial.lock() else {
             return;
         };
         let Ok(mut ring) = self.ring.lock() else {
             return;
         };
         for ch in clean.chars() {
-            if ch == '\n' {
+            if ch == '\r' {
+                partial.cr_pending = true;
+            } else if ch == '\n' {
+                partial.cr_pending = false;
                 if ring.len() >= MAX_RING_LINES {
                     ring.pop_front();
                 }
-                ring.push_back(std::mem::take(&mut *partial));
+                ring.push_back(std::mem::take(&mut partial.text));
             } else {
-                partial.push(ch);
+                if partial.cr_pending {
+                    partial.text.clear();
+                    partial.cr_pending = false;
+                }
+                if partial.text.len() + ch.len_utf8() <= MAX_PARTIAL_LINE_BYTES {
+                    partial.text.push(ch);
+                }
             }
         }
     }
 
     pub fn tail(&self, count: usize) -> (Vec<String>, usize) {
+        // Lock order is always `partial` then `ring`.
+        let Ok(partial) = self.partial.lock() else {
+            return (Vec::new(), 0);
+        };
         let Ok(ring) = self.ring.lock() else {
             return (Vec::new(), 0);
         };
-        let total = ring.len();
+        let has_partial = !partial.text.is_empty();
+        let total = ring.len() + usize::from(has_partial);
+        if count == 0 || total == 0 {
+            return (Vec::new(), total);
+        }
         let skip = total.saturating_sub(count);
-        (ring.iter().skip(skip).cloned().collect(), total)
+        let mut lines: Vec<String> = ring.iter().skip(skip).cloned().collect();
+        if has_partial && lines.len() < count {
+            lines.push(partial.text.clone());
+        }
+        (lines, total)
     }
 }
 
@@ -102,25 +138,98 @@ pub fn build_shell_argv(shell: &str, command: Option<&str>, args: &[String]) -> 
     }
 }
 
-fn shell_quote(raw: &str) -> String {
-    if raw.is_empty() {
-        return "''".to_string();
+struct OutputLoopState<'a> {
+    pty_id: &'a str,
+    stream_state: &'a Arc<PtyStreamState>,
+    parser: TerminalStreamParser,
+    triggers: &'a [CompiledTrigger],
+    output_sink: &'a Arc<dyn PtyOutputSink>,
+    event_sink: &'a Arc<dyn PtyEventSink>,
+    last_state: PaneStatus,
+    last_cwd: Option<String>,
+    last_trigger_at: Option<Instant>,
+}
+
+fn coalesce_chunk(rx: &mpsc::Receiver<Vec<u8>>, first: Vec<u8>) -> Vec<u8> {
+    let mut batch = first;
+    let deadline = Instant::now() + COALESCE_WINDOW;
+    while batch.len() < COALESCE_MAX_BYTES {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        match rx.recv_timeout(remaining) {
+            Ok(more) => batch.extend_from_slice(&more),
+            Err(_) => break,
+        }
     }
-    if raw
-        .bytes()
-        .all(|b| matches!(b, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_' | b'-' | b'.' | b'/'))
-    {
-        return raw.to_string();
+    batch
+}
+
+fn process_batch(state: &mut OutputLoopState<'_>, batch: Vec<u8>) -> bool {
+    let parsed = state.parser.feed(&batch, state.triggers);
+    state.stream_state.append_clean_text(&parsed.stripped);
+    let signals = parsed.signals;
+    let sink_alive = state.output_sink.send(batch);
+
+    if let Some(next_cwd) = signals.cwd {
+        if state.last_cwd.as_deref() != Some(next_cwd.as_str()) {
+            state.last_cwd = Some(next_cwd.clone());
+            state.event_sink.on_osc_cwd(PtyOscCwdEvent {
+                pty_id: state.pty_id.to_string(),
+                cwd: next_cwd,
+            });
+        }
     }
-    format!("'{}'", raw.replace('\'', "'\"'\"'"))
+
+    let throttled_trigger = signals.trigger_notice.filter(|_| {
+        let allow = state
+            .last_trigger_at
+            .is_none_or(|prev| prev.elapsed() >= TRIGGER_COOLDOWN);
+        if allow {
+            state.last_trigger_at = Some(Instant::now());
+        }
+        allow
+    });
+    let notice = signals.notice.or(throttled_trigger);
+
+    if signals.bell || notice.is_some() || !signals.detected_ports.is_empty() {
+        let ports = merge_ports(&state.stream_state.detected_ports, &signals.detected_ports);
+        let next_state = if notice.is_some() || signals.bell {
+            PaneStatus::Attention
+        } else {
+            PaneStatus::Running
+        };
+        state.last_state = next_state;
+        state.event_sink.on_status(PtyStatusEvent {
+            pty_id: state.pty_id.to_string(),
+            state: next_state,
+            bell: signals.bell,
+            notice,
+            detected_ports: ports,
+        });
+    } else if state.last_state != PaneStatus::Running {
+        state.last_state = PaneStatus::Running;
+        let ports = snapshot_ports(&state.stream_state.detected_ports);
+        state.event_sink.on_status(PtyStatusEvent {
+            pty_id: state.pty_id.to_string(),
+            state: PaneStatus::Running,
+            bell: false,
+            notice: None,
+            detected_ports: ports,
+        });
+    }
+    sink_alive
 }
 
 pub fn spawn_output_pipeline(
     pty_id: String,
     mut reader: Box<dyn Read + Send>,
     stream_state: Arc<PtyStreamState>,
+    triggers: Vec<CompiledTrigger>,
     output_sink: Arc<dyn PtyOutputSink>,
     event_sink: Arc<dyn PtyEventSink>,
+    on_eof: Box<dyn FnOnce() -> (Option<i32>, Option<String>) + Send>,
 ) {
     let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(64);
     thread::spawn(move || {
@@ -138,89 +247,65 @@ pub fn spawn_output_pipeline(
     thread::spawn(move || {
         let mut has_output = false;
         let mut waiting_emitted = false;
-        let mut last_state = PaneStatus::Idle;
         let mut last_output_at = Instant::now();
+        let mut sink_alive = true;
+        let mut state = OutputLoopState {
+            pty_id: &pty_id,
+            stream_state: &stream_state,
+            parser: TerminalStreamParser::default(),
+            triggers: &triggers,
+            output_sink: &output_sink,
+            event_sink: &event_sink,
+            last_state: PaneStatus::Idle,
+            last_cwd: None,
+            last_trigger_at: None,
+        };
 
         loop {
-            let first = if has_output && !waiting_emitted && last_state != PaneStatus::Attention {
-                let elapsed = last_output_at.elapsed();
-                if elapsed >= SILENCE_WAITING_THRESHOLD {
-                    waiting_emitted = true;
-                    last_state = PaneStatus::Waiting;
-                    let ports = snapshot_ports(&stream_state.detected_ports);
-                    event_sink.on_status(PtyStatusEvent {
-                        pty_id: pty_id.clone(),
-                        state: PaneStatus::Waiting,
-                        bell: false,
-                        notice: None,
-                        detected_ports: ports,
-                    });
-                    continue;
-                }
-                match rx.recv_timeout(SILENCE_WAITING_THRESHOLD.saturating_sub(elapsed)) {
-                    Ok(chunk) => chunk,
-                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                }
-            } else {
-                match rx.recv() {
-                    Ok(chunk) => chunk,
-                    Err(_) => break,
-                }
-            };
+            let first =
+                if has_output && !waiting_emitted && state.last_state != PaneStatus::Attention {
+                    let elapsed = last_output_at.elapsed();
+                    if elapsed >= SILENCE_WAITING_THRESHOLD {
+                        waiting_emitted = true;
+                        state.last_state = PaneStatus::Waiting;
+                        state.event_sink.on_status(PtyStatusEvent {
+                            pty_id: pty_id.clone(),
+                            state: PaneStatus::Waiting,
+                            bell: false,
+                            notice: None,
+                            detected_ports: snapshot_ports(&stream_state.detected_ports),
+                        });
+                        continue;
+                    }
+                    match rx.recv_timeout(SILENCE_WAITING_THRESHOLD.saturating_sub(elapsed)) {
+                        Ok(chunk) => chunk,
+                        Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
+                } else {
+                    match rx.recv() {
+                        Ok(chunk) => chunk,
+                        Err(_) => break,
+                    }
+                };
 
-            let mut batch = first;
-            let deadline = Instant::now() + COALESCE_WINDOW;
-            while batch.len() < COALESCE_MAX_BYTES {
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                if remaining.is_zero() {
-                    break;
-                }
-                match rx.recv_timeout(remaining) {
-                    Ok(more) => batch.extend_from_slice(&more),
-                    Err(_) => break,
-                }
-            }
-
+            let batch = coalesce_chunk(&rx, first);
             has_output = true;
             waiting_emitted = false;
             last_output_at = Instant::now();
-            stream_state.append_stripped(&batch);
-            let signals = scan_terminal_signals(&batch);
-            let _ = output_sink.send(batch);
-
-            if signals.bell || signals.notice.is_some() || !signals.detected_ports.is_empty() {
-                let ports = merge_ports(&stream_state.detected_ports, &signals.detected_ports);
-                let next_state = if signals.notice.is_some() || signals.bell {
-                    PaneStatus::Attention
-                } else {
-                    PaneStatus::Running
-                };
-                last_state = next_state;
-                event_sink.on_status(PtyStatusEvent {
-                    pty_id: pty_id.clone(),
-                    state: next_state,
-                    bell: signals.bell,
-                    notice: signals.notice,
-                    detected_ports: ports,
-                });
-            } else if last_state != PaneStatus::Running {
-                last_state = PaneStatus::Running;
-                let ports = snapshot_ports(&stream_state.detected_ports);
-                event_sink.on_status(PtyStatusEvent {
-                    pty_id: pty_id.clone(),
-                    state: PaneStatus::Running,
-                    bell: false,
-                    notice: None,
-                    detected_ports: ports,
-                });
+            if !process_batch(&mut state, batch) {
+                sink_alive = false;
+                break;
             }
         }
-        event_sink.on_exit(PtyExitEvent {
-            pty_id,
-            exit_code: None,
-            signal: None,
-        });
+        if sink_alive {
+            let (exit_code, signal) = on_eof();
+            event_sink.on_exit(PtyExitEvent {
+                pty_id,
+                exit_code,
+                signal,
+            });
+        }
     });
 }
 

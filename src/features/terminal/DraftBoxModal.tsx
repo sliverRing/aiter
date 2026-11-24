@@ -4,6 +4,7 @@ import type { GitStatusSnapshot, PromptSnippet } from '@/core/contracts/generate
 import { useI18n } from '@/core/i18n';
 import { formatAppError } from '@/core/i18n';
 import { clipboardSaveImage, gitStatus, normalizeIpcError } from '@/core/ipc';
+import { getShortcutKeycaps } from '@/core/shortcuts/registry';
 import { expandSnippetBody, formatImagePasteRef } from '@/core/utils';
 import { SkinIcon } from '@/design-system/icons';
 import { Keycap, usePresence } from '@/design-system/primitives';
@@ -33,7 +34,11 @@ export function DraftBoxModal() {
   const { t } = useI18n();
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
   const projectRoot = useWorkspaceStore((s) => s.projectRoot);
+  const workspaceKind = useWorkspaceStore((s) => s.workspaceKind);
+  const homeDir = useWorkspaceStore((s) => s.homeDir);
   const projectBranch = useWorkspaceStore((s) => s.projectConfig?.gitBranch ?? null);
+  const isWorkspaceActive = projectRoot !== null || workspaceKind === 'scratch-home';
+  const clipRoot = projectRoot ?? (homeDir || '/');
   const selectedPath = useTreeStore((s) => s.selectedPath ?? '');
 
   const open = useDraftStore((s) => s.open);
@@ -89,7 +94,10 @@ export function DraftBoxModal() {
   );
 
   useEffect(() => {
-    if (!open || !projectRoot) return;
+    if (!open || !projectRoot) {
+      setGitSnap(null);
+      return;
+    }
     let cancelled = false;
     void gitStatus(projectRoot).then(
       (snap) => {
@@ -108,9 +116,9 @@ export function DraftBoxModal() {
     consumePendingInsert();
   }, [open, pendingInsert, insertAtCursor, consumePendingInsert]);
 
-  const { mounted, phase } = usePresence(open && Boolean(projectRoot), 150);
+  const { mounted, phase } = usePresence(open && isWorkspaceActive, 150);
 
-  if (!mounted || !projectRoot) return null;
+  if (!mounted || !isWorkspaceActive) return null;
 
   const q = slashMatch?.query.toLowerCase() ?? '';
   const filteredSnippets = slashMatch
@@ -151,7 +159,7 @@ export function DraftBoxModal() {
     const plain = e.clipboardData?.getData('text/plain') ?? '';
     if (plain.length > 0) return;
     e.preventDefault();
-    void clipboardSaveImage(projectRoot).then(
+    void clipboardSaveImage(clipRoot).then(
       (saved) => {
         if (!saved) return;
         const spec = focusedPane?.launchSpec;
@@ -197,7 +205,7 @@ export function DraftBoxModal() {
             >
               {t('draft.targetActive', {
                 index: focusedIndex,
-                name: focusedPane?.title ?? 'Terminal',
+                name: focusedPane?.title ?? t('titlebar.defaultTabTitle'),
               })}
             </button>
             <button
@@ -300,7 +308,7 @@ export function DraftBoxModal() {
             <span>
               {targetMode === 'broadcast' ? t('draft.broadcastButton') : t('draft.sendButton')}
             </span>
-            <Keycap keys={['Cmd', 'Enter']} />
+            <Keycap keys={getShortcutKeycaps('terminal.draftSend')} />
           </button>
         </div>
       </div>

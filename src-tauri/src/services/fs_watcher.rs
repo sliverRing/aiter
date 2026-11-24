@@ -6,12 +6,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use notify_debouncer_mini::{new_debouncer, notify::RecommendedWatcher, notify::RecursiveMode};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::contracts::{FsChangedEvent, GitStatusChangedEvent};
 use crate::services::git_service;
+use crate::AppState;
 
 struct ActiveWatcher {
+    cancelled: Arc<AtomicBool>,
     _debouncer: notify_debouncer_mini::Debouncer<RecommendedWatcher>,
 }
 
@@ -39,15 +41,49 @@ pub fn is_ignored_watch_path(rel_path: &str) -> bool {
     })
 }
 
+fn should_start_worker(
+    inflight: &AtomicBool,
+    pending: &AtomicBool,
+    cancelled: &AtomicBool,
+) -> bool {
+    if cancelled.load(Ordering::Acquire) {
+        return false;
+    }
+    pending.store(true, Ordering::SeqCst);
+    !inflight.swap(true, Ordering::SeqCst)
+}
+
+fn should_continue_worker(
+    inflight: &AtomicBool,
+    pending: &AtomicBool,
+    cancelled: &AtomicBool,
+) -> bool {
+    if cancelled.load(Ordering::Acquire) {
+        inflight.store(false, Ordering::SeqCst);
+        return false;
+    }
+    if pending.swap(false, Ordering::SeqCst) {
+        return true;
+    }
+    inflight.store(false, Ordering::SeqCst);
+    if !cancelled.load(Ordering::Acquire)
+        && pending.load(Ordering::SeqCst)
+        && !inflight.swap(true, Ordering::SeqCst)
+    {
+        return pending.swap(false, Ordering::SeqCst);
+    }
+    false
+}
+
 fn spawn_git_refresh(
     app: &AppHandle,
     window_label: &str,
     project_root: &str,
     inflight: &Arc<AtomicBool>,
     pending: &Arc<AtomicBool>,
+    cancelled: &Arc<AtomicBool>,
 ) {
-    pending.store(true, Ordering::SeqCst);
-    if inflight.swap(true, Ordering::SeqCst) {
+    if !should_start_worker(inflight, pending, cancelled) {
         return;
     }
     let app_handle = app.clone();
@@ -55,10 +91,16 @@ fn spawn_git_refresh(
     let root = project_root.to_string();
     let busy = Arc::clone(inflight);
     let dirty = Arc::clone(pending);
+    let cancel = Arc::clone(cancelled);
+    let env_service = app.state::<AppState>().env_service.clone();
 
     tauri::async_runtime::spawn_blocking(move || {
-        while dirty.swap(false, Ordering::SeqCst) {
-            if let Ok(snapshot) = git_service::get_status(&root) {
+        let path_env = env_service.get_or_probe().env_map.get("PATH").cloned();
+        while should_continue_worker(&busy, &dirty, &cancel) {
+            if let Ok(snapshot) = git_service::get_status_with_path(&root, path_env.as_deref()) {
+                if cancel.load(Ordering::Acquire) {
+                    break;
+                }
                 let payload = GitStatusChangedEvent {
                     project_root: root.clone(),
                     snapshot,
@@ -66,7 +108,6 @@ fn spawn_git_refresh(
                 let _ = app_handle.emit_to(&label, "git-status-changed", payload);
             }
         }
-        busy.store(false, Ordering::SeqCst);
     });
 }
 
@@ -81,11 +122,16 @@ impl FsWatcherManager {
         let root_for_cb = root_str.clone();
         let git_inflight = Arc::new(AtomicBool::new(false));
         let git_pending = Arc::new(AtomicBool::new(false));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let cb_cancelled = Arc::clone(&cancelled);
         let app_cb = app.clone();
 
         let Ok(mut debouncer) = new_debouncer(
             Duration::from_millis(150),
             move |res: notify_debouncer_mini::DebounceEventResult| {
+                if cb_cancelled.load(Ordering::Acquire) {
+                    return;
+                }
                 let Ok(events) = res else {
                     return;
                 };
@@ -123,7 +169,14 @@ impl FsWatcherManager {
                     let _ = app_cb.emit_to(&label, "fs-changed", payload);
                 }
                 if trigger_git {
-                    spawn_git_refresh(&app_cb, &label, &root_for_cb, &git_inflight, &git_pending);
+                    spawn_git_refresh(
+                        &app_cb,
+                        &label,
+                        &root_for_cb,
+                        &git_inflight,
+                        &git_pending,
+                        &cb_cancelled,
+                    );
                 }
             },
         ) else {
@@ -141,6 +194,7 @@ impl FsWatcherManager {
             guard.insert(
                 window_label.to_string(),
                 ActiveWatcher {
+                    cancelled,
                     _debouncer: debouncer,
                 },
             );
@@ -149,14 +203,20 @@ impl FsWatcherManager {
 
     pub fn unwatch_window(&self, window_label: &str) {
         if let Ok(mut guard) = self.watchers.lock() {
-            guard.remove(window_label);
+            if let Some(prev) = guard.remove(window_label) {
+                prev.cancelled.store(true, Ordering::SeqCst);
+            }
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{is_git_meta_trigger, is_ignored_watch_path};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use super::{
+        is_git_meta_trigger, is_ignored_watch_path, should_continue_worker, should_start_worker,
+    };
 
     #[test]
     fn filters_build_and_vcs_noise_while_allowing_git_triggers() {
@@ -171,5 +231,27 @@ mod tests {
         assert!(is_git_meta_trigger(".git/HEAD"));
         assert!(is_git_meta_trigger(".git/refs/heads/main"));
         assert!(!is_git_meta_trigger("src/App.tsx"));
+    }
+
+    #[test]
+    fn prevents_lost_wakeup_and_stops_when_cancelled() {
+        let inflight = AtomicBool::new(false);
+        let pending = AtomicBool::new(false);
+        let cancelled = AtomicBool::new(false);
+
+        assert!(should_start_worker(&inflight, &pending, &cancelled));
+        assert!(should_continue_worker(&inflight, &pending, &cancelled));
+        // Second caller while running sets pending and does not spawn duplicate worker
+        assert!(!should_start_worker(&inflight, &pending, &cancelled));
+        assert!(should_continue_worker(&inflight, &pending, &cancelled));
+        // Clean drain clears inflight
+        assert!(!should_continue_worker(&inflight, &pending, &cancelled));
+        assert!(!inflight.load(Ordering::SeqCst));
+
+        // Cancellation blocks subsequent iterations & clears busy flag
+        assert!(should_start_worker(&inflight, &pending, &cancelled));
+        cancelled.store(true, Ordering::SeqCst);
+        assert!(!should_continue_worker(&inflight, &pending, &cancelled));
+        assert!(!inflight.load(Ordering::SeqCst));
     }
 }

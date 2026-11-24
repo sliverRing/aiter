@@ -137,11 +137,10 @@ export function SkinPreviewCard({
         >
           <span
             style={{ fontFamily: previewSkin.typography.displayFont }}
-            className="shrink-0 text-[12px] font-semibold text-primary"
+            className="truncate text-[12px] font-semibold text-primary"
           >
             {family.name}
           </span>
-          <span className="truncate text-[10.5px] text-muted">{t(family.descKey)}</span>
         </button>
 
         {isDual ? (

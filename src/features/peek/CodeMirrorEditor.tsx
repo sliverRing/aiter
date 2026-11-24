@@ -42,6 +42,19 @@ const flashLineField = StateField.define<DecorationSet>({
   provide: (f) => EditorView.decorations.from(f),
 });
 
+export function resolveLineJumpKey(
+  relPath: string,
+  targetLine: number | null,
+  jumpNonce: number,
+  hasContent: boolean,
+  lastJumpedKey: string | null,
+): string | null {
+  if (targetLine === null || targetLine < 1 || jumpNonce < 0) return null;
+  if (!hasContent && targetLine > 1) return null;
+  const nextKey = `${relPath}:${targetLine}:${jumpNonce}`;
+  return nextKey === lastJumpedKey ? null : nextKey;
+}
+
 export interface CodeMirrorEditorProps {
   relPath: string;
   content: string;
@@ -73,6 +86,8 @@ export function CodeMirrorEditor({
   const callbacksRef = useRef({ onChange, onSave, onSelectionChange });
   callbacksRef.current = { onChange, onSave, onSelectionChange };
   const applyingExternalRef = useRef(false);
+  const lastJumpedKeyRef = useRef<string | null>(null);
+  const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const activeSkin = useSkinStore((s) => s.activeSkin);
   const monoFont = useSkinStore((s) => s.monoFont);
@@ -126,6 +141,10 @@ export function CodeMirrorEditor({
     viewRef.current = view;
 
     return () => {
+      if (flashTimerRef.current !== null) {
+        clearTimeout(flashTimerRef.current);
+        flashTimerRef.current = null;
+      }
       view.destroy();
       viewRef.current = null;
     };
@@ -172,10 +191,20 @@ export function CodeMirrorEditor({
     };
   }, [relPath]);
 
+  const hasContent = content.length > 0;
   useEffect(() => {
     const view = viewRef.current;
-    if (!view || targetLine === null || targetLine < 1 || jumpNonce < 0) return;
-    if (content.length === 0 && targetLine > 1) return;
+    if (!view) return;
+    const nextKey = resolveLineJumpKey(
+      relPath,
+      targetLine,
+      jumpNonce,
+      hasContent,
+      lastJumpedKeyRef.current,
+    );
+    if (!nextKey || targetLine === null) return;
+    lastJumpedKeyRef.current = nextKey;
+
     const clamped = Math.min(targetLine, view.state.doc.lines);
     const lineInfo = view.state.doc.line(clamped);
     view.dispatch({
@@ -185,13 +214,16 @@ export function CodeMirrorEditor({
         setFlashLineEffect.of(clamped),
       ],
     });
-    const timer = setTimeout(() => {
+    if (flashTimerRef.current !== null) {
+      clearTimeout(flashTimerRef.current);
+    }
+    flashTimerRef.current = setTimeout(() => {
+      flashTimerRef.current = null;
       if (viewRef.current === view) {
         view.dispatch({ effects: setFlashLineEffect.of(null) });
       }
     }, 1600);
-    return () => clearTimeout(timer);
-  }, [targetLine, jumpNonce, content]);
+  }, [relPath, targetLine, jumpNonce, hasContent]);
 
   return <div ref={hostRef} className="peek-cm-host" />;
 }

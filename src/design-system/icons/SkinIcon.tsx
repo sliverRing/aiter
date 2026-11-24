@@ -4,7 +4,7 @@ import { famicomArcadeIcons } from './packs/famicom-arcade';
 import { obsidianProIcons } from './packs/obsidian-pro';
 import { retroPixelIcons } from './packs/retro-pixel';
 import { warmPaperIcons } from './packs/warm-paper';
-import type { IconPack, SemanticIconId } from './types';
+import type { IconPack, SemanticIconId, SvgIconProps } from './types';
 
 export const ICON_PACKS: Record<string, IconPack> = {
   'obsidian-pro': obsidianProIcons,
@@ -20,7 +20,7 @@ export const REGISTERED_ICON_PACK_IDS = Object.keys(ICON_PACKS);
 export interface SkinIconProps {
   name: SemanticIconId;
   packId?: string | undefined;
-  size?: 14 | 16 | undefined;
+  size?: SvgIconProps['size'];
   className?: string | undefined;
   strokeWidth?: number | undefined;
   shapeRendering?: 'geometricPrecision' | 'crispEdges' | undefined;

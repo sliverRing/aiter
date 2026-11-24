@@ -1,6 +1,6 @@
 import type { UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { writeText } from '@tauri-apps/plugin-clipboard-manager';
+import { readText, writeText } from '@tauri-apps/plugin-clipboard-manager';
 import { openUrl } from '@tauri-apps/plugin-opener';
 
 import type {
@@ -62,6 +62,10 @@ export async function onWindowFileDrop(
 
 export async function clipboardWriteText(text: string): Promise<void> {
   await writeText(text);
+}
+
+export async function clipboardReadText(): Promise<string> {
+  return readText();
 }
 
 export async function openExternalUrl(url: string): Promise<void> {

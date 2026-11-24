@@ -38,6 +38,7 @@
   :root[data-chrome-style="crt"] .skin-btn-primary,
   :root[data-chrome-style="crt"] .skin-btn-secondary,
   :root[data-chrome-style="crt"] .welcome-cta-flat,
+  :root[data-chrome-style="crt"] .welcome-cta-secondary,
   :root[data-chrome-style="crt"] .switch-track,
   :root[data-chrome-style="crt"] .switch-thumb,
   :root[data-chrome-style="crt"] .skin-status-dot,
@@ -184,6 +185,17 @@
     border-color: #7cffb2;
     background: var(--surface-card-hover);
     box-shadow: inset 3px 0 0 #34e878;
+  }
+
+  :root[data-chrome-style="crt"] .welcome-cta-secondary {
+    border: 1px solid rgba(124, 255, 178, 0.2);
+    background: var(--surface-card);
+    box-shadow: none;
+  }
+
+  :root[data-chrome-style="crt"] .welcome-cta-secondary:hover {
+    border-color: #7cffb2;
+    background: var(--surface-card-hover);
   }
 
   :root[data-chrome-style="crt"] .glass-peek-panel {

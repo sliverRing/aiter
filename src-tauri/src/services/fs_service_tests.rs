@@ -117,3 +117,37 @@ fn reads_writes_and_detects_binary_or_truncated_files() -> Result<(), AppError> 
     let _ = fs::remove_dir_all(&root);
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn rejects_dangling_symlink_escape_while_allowing_internal_symlink() -> Result<(), AppError> {
+    use std::os::unix::fs::symlink;
+
+    let root = temp_test_dir("dangling_symlink");
+    let outside = temp_test_dir("dangling_outside");
+    let outside_file = outside.join("secret.txt");
+    let outside_dir = outside.join("nested_dir");
+
+    let _ = fs::create_dir_all(root.join("sub"));
+    let _ = symlink(&outside_file, root.join("escape.txt"));
+    let _ = symlink(&outside_dir, root.join("escape_dir"));
+    let _ = symlink(root.join("sub"), root.join("inside_link"));
+
+    let root_str = root.to_string_lossy();
+    let err_direct = write_file(&root_str, "escape.txt", "blocked").err();
+    assert_eq!(err_direct.map(|e| e.code), Some(ErrorCode::PathOutOfBounds));
+    let err_child = write_file(&root_str, "escape_dir/child.txt", "blocked").err();
+    assert_eq!(err_child.map(|e| e.code), Some(ErrorCode::PathOutOfBounds));
+    assert!(!outside_file.exists());
+    assert!(!outside_dir.exists());
+
+    write_file(&root_str, "inside_link/ok.txt", "safe")?;
+    assert_eq!(
+        fs::read_to_string(root.join("sub/ok.txt")).unwrap_or_default(),
+        "safe"
+    );
+
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&outside);
+    Ok(())
+}

@@ -1,7 +1,8 @@
-import { type UnlistenFn, listen } from '@tauri-apps/api/event';
+import type { UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 
 import type {
+  AppSettings,
   FsChangedEvent,
   GitStatusChangedEvent,
   LayoutCommandEvent,
@@ -9,6 +10,7 @@ import type {
   PeekInjectEvent,
   PeekOpenFileEvent,
   PtyExitEvent,
+  PtyOscCwdEvent,
   PtyStatusEvent,
 } from '@/core/contracts/generated';
 
@@ -16,17 +18,27 @@ export type { UnlistenFn };
 export type MenuOpenProjectMode = 'auto' | 'new-window';
 
 export async function onPtyStatus(handler: (event: PtyStatusEvent) => void): Promise<UnlistenFn> {
-  return listen<PtyStatusEvent>('pty-status', (e) => handler(e.payload));
+  return getCurrentWindow().listen<PtyStatusEvent>('pty-status', (e) => handler(e.payload));
+}
+
+export async function onPtyOscCwd(handler: (event: PtyOscCwdEvent) => void): Promise<UnlistenFn> {
+  return getCurrentWindow().listen<PtyOscCwdEvent>('pty-osc-cwd', (e) => handler(e.payload));
 }
 
 export async function onPtyExit(handler: (event: PtyExitEvent) => void): Promise<UnlistenFn> {
-  return listen<PtyExitEvent>('pty-exit', (e) => handler(e.payload));
+  return getCurrentWindow().listen<PtyExitEvent>('pty-exit', (e) => handler(e.payload));
 }
 
 export async function onLayoutCommand(
   handler: (event: LayoutCommandEvent) => void,
 ): Promise<UnlistenFn> {
-  return listen<LayoutCommandEvent>('layout-command', (e) => handler(e.payload));
+  return getCurrentWindow().listen<LayoutCommandEvent>('layout-command', (e) => handler(e.payload));
+}
+
+export async function onOpenProjectPath(
+  handler: (projectPath: string) => void,
+): Promise<UnlistenFn> {
+  return getCurrentWindow().listen<string>('open-project-path', (e) => handler(e.payload));
 }
 
 export async function onMenuOpenProject(
@@ -65,4 +77,14 @@ export async function onPeekDetachedClosed(
   return getCurrentWindow().listen<PeekDetachedClosedEvent>('peek-detached-closed', (e) =>
     handler(e.payload),
   );
+}
+
+export async function onSettingsChanged(
+  handler: (settings: AppSettings) => void,
+): Promise<UnlistenFn> {
+  return getCurrentWindow().listen<AppSettings>('settings-changed', (e) => handler(e.payload));
+}
+
+export async function onQuickTerminalShown(handler: () => void): Promise<UnlistenFn> {
+  return getCurrentWindow().listen('quick-terminal-shown', () => handler());
 }

@@ -1,16 +1,55 @@
 use std::collections::HashMap;
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 use crate::contracts::{GitDiffResult, GitFileStatus, GitStatusSnapshot};
 use crate::error::{AppError, ErrorCode};
 use crate::services::{
-    config_io::detect_git_branch,
+    config_io::detect_git_branch_with_path,
+    env_probe::find_executable_in_path,
     fs_service::{
         decode_text_bytes, read_bounded_file, resolve_safe_path, trash_entry, MAX_PEEK_READ_BYTES,
     },
 };
 
+fn resolve_git_bin(path_env: Option<&str>) -> String {
+    path_env
+        .and_then(|env_path| find_executable_in_path("git", env_path))
+        .map_or_else(
+            || "git".to_string(),
+            |resolved| resolved.to_string_lossy().to_string(),
+        )
+}
+
+fn resolve_repo_prefix(git_bin: &str, canon_root: &Path) -> Option<String> {
+    let out = Command::new(git_bin)
+        .arg("-C")
+        .arg(canon_root)
+        .args(["rev-parse", "--is-inside-work-tree", "--show-prefix"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut lines = text.lines();
+    if lines.next()?.trim() != "true" {
+        return None;
+    }
+    let raw_prefix = lines.next().unwrap_or("").trim().replace('\\', "/");
+    Some(raw_prefix)
+}
+
 pub fn parse_porcelain_z(raw: &[u8]) -> HashMap<String, GitFileStatus> {
+    parse_porcelain_z_with_prefix(raw, "")
+}
+
+pub fn parse_porcelain_z_with_prefix(
+    raw: &[u8],
+    repo_prefix: &str,
+) -> HashMap<String, GitFileStatus> {
     let mut entries = HashMap::new();
     let parts: Vec<&[u8]> = raw.split(|&b| b == 0).collect();
     let mut idx = 0_usize;
@@ -23,10 +62,18 @@ pub fn parse_porcelain_z(raw: &[u8]) -> HashMap<String, GitFileStatus> {
         }
         let x = record[0];
         let y = record[1];
-        let path = String::from_utf8_lossy(&record[3..]).replace('\\', "/");
+        let raw_path = String::from_utf8_lossy(&record[3..]).replace('\\', "/");
         if matches!(x, b'R' | b'C') {
             idx += 1;
         }
+        let path = if repo_prefix.is_empty() {
+            raw_path
+        } else {
+            let Some(stripped) = raw_path.strip_prefix(repo_prefix) else {
+                continue;
+            };
+            stripped.to_string()
+        };
         if path.is_empty() {
             continue;
         }
@@ -56,28 +103,24 @@ fn classify_porcelain_pair(x: u8, y: u8) -> GitFileStatus {
 }
 
 pub fn get_status(project_root: &str) -> Result<GitStatusSnapshot, AppError> {
+    get_status_with_path(project_root, None)
+}
+
+pub fn get_status_with_path(
+    project_root: &str,
+    path_env: Option<&str>,
+) -> Result<GitStatusSnapshot, AppError> {
     let (canon_root, _) = resolve_safe_path(project_root, "", true)?;
-
-    let inside = Command::new("git")
-        .arg("-C")
-        .arg(&canon_root)
-        .args(["rev-parse", "--is-inside-work-tree"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output();
-
-    let is_repo = inside
-        .ok()
-        .is_some_and(|out| out.status.success() && out.stdout.starts_with(b"true"));
-    if !is_repo {
+    let git_bin = resolve_git_bin(path_env);
+    let Some(repo_prefix) = resolve_repo_prefix(&git_bin, &canon_root) else {
         return Ok(GitStatusSnapshot {
             is_repo: false,
             branch: None,
             entries: HashMap::new(),
         });
-    }
+    };
 
-    let output = Command::new("git")
+    let output = Command::new(&git_bin)
         .arg("-C")
         .arg(&canon_root)
         .args([
@@ -87,6 +130,8 @@ pub fn get_status(project_root: &str) -> Result<GitStatusSnapshot, AppError> {
             "--porcelain=v1",
             "-z",
             "-uall",
+            "--",
+            ".",
         ])
         .stdin(Stdio::null())
         .output()
@@ -106,12 +151,34 @@ pub fn get_status(project_root: &str) -> Result<GitStatusSnapshot, AppError> {
 
     Ok(GitStatusSnapshot {
         is_repo: true,
-        branch: detect_git_branch(&canon_root),
-        entries: parse_porcelain_z(&output.stdout),
+        branch: detect_git_branch_with_path(&canon_root, path_env),
+        entries: parse_porcelain_z_with_prefix(&output.stdout, &repo_prefix),
     })
 }
 
+fn read_head_blob(git_bin: &str, canon_root: &Path, head_spec: &str) -> Vec<u8> {
+    Command::new(git_bin)
+        .arg("-C")
+        .arg(canon_root)
+        .args(["show", head_spec])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| out.stdout)
+        .unwrap_or_default()
+}
+
 pub fn diff_file(project_root: &str, rel_path: &str) -> Result<GitDiffResult, AppError> {
+    diff_file_with_path(project_root, rel_path, None)
+}
+
+pub fn diff_file_with_path(
+    project_root: &str,
+    rel_path: &str,
+    path_env: Option<&str>,
+) -> Result<GitDiffResult, AppError> {
     if rel_path.trim().is_empty() {
         return Err(AppError::new(
             ErrorCode::InvalidInput,
@@ -125,33 +192,18 @@ pub fn diff_file(project_root: &str, rel_path: &str) -> Result<GitDiffResult, Ap
         .to_string_lossy()
         .replace('\\', "/");
 
-    let snap = get_status(project_root)?;
-    if !snap.is_repo {
-        return Err(AppError::new(
-            ErrorCode::GitError,
-            "Project is not a git repository",
-        ));
-    }
+    let git_bin = resolve_git_bin(path_env);
+    let prefix = resolve_repo_prefix(&git_bin, &canon_root)
+        .ok_or_else(|| AppError::new(ErrorCode::GitError, "Project is not a git repository"))?;
+    let snap = get_status_with_path(project_root, path_env)?;
     let status = snap
         .entries
         .get(&norm_rel)
         .copied()
         .unwrap_or(GitFileStatus::Modified);
 
-    let head_spec = format!("HEAD:{norm_rel}");
-    let head_out = Command::new("git")
-        .arg("-C")
-        .arg(&canon_root)
-        .args(["show", &head_spec])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output();
-
-    let raw_orig = head_out
-        .ok()
-        .filter(|out| out.status.success())
-        .map(|out| out.stdout)
-        .unwrap_or_default();
+    let head_spec = format!("HEAD:{prefix}{norm_rel}");
+    let raw_orig = read_head_blob(&git_bin, &canon_root, &head_spec);
     let max_bytes = usize::try_from(MAX_PEEK_READ_BYTES).unwrap_or(2_097_152);
     let orig_truncated = raw_orig.len() > max_bytes;
     let orig_slice = if orig_truncated {
@@ -173,7 +225,7 @@ pub fn diff_file(project_root: &str, rel_path: &str) -> Result<GitDiffResult, Ap
     let unified_patch = if is_binary {
         String::new()
     } else {
-        let patch_out = Command::new("git")
+        Command::new(&git_bin)
             .arg("-C")
             .arg(&canon_root)
             .args([
@@ -186,8 +238,7 @@ pub fn diff_file(project_root: &str, rel_path: &str) -> Result<GitDiffResult, Ap
             ])
             .stdin(Stdio::null())
             .stderr(Stdio::null())
-            .output();
-        patch_out
+            .output()
             .ok()
             .filter(|out| out.status.success())
             .map(|out| String::from_utf8_lossy(&out.stdout).to_string())
@@ -213,6 +264,14 @@ pub fn diff_file(project_root: &str, rel_path: &str) -> Result<GitDiffResult, Ap
 }
 
 pub fn discard_file(project_root: &str, rel_path: &str) -> Result<(), AppError> {
+    discard_file_with_path(project_root, rel_path, None)
+}
+
+pub fn discard_file_with_path(
+    project_root: &str,
+    rel_path: &str,
+    path_env: Option<&str>,
+) -> Result<(), AppError> {
     if rel_path.trim().is_empty() {
         return Err(AppError::new(
             ErrorCode::InvalidInput,
@@ -226,8 +285,11 @@ pub fn discard_file(project_root: &str, rel_path: &str) -> Result<(), AppError> 
         .to_string_lossy()
         .replace('\\', "/");
 
-    let head_spec = format!("HEAD:{norm_rel}");
-    let in_head = Command::new("git")
+    let git_bin = resolve_git_bin(path_env);
+    let prefix = resolve_repo_prefix(&git_bin, &canon_root)
+        .ok_or_else(|| AppError::new(ErrorCode::GitError, "Project is not a git repository"))?;
+    let head_spec = format!("HEAD:{prefix}{norm_rel}");
+    let in_head = Command::new(&git_bin)
         .arg("-C")
         .arg(&canon_root)
         .args(["cat-file", "-e", &head_spec])
@@ -237,7 +299,7 @@ pub fn discard_file(project_root: &str, rel_path: &str) -> Result<(), AppError> 
         .is_ok_and(|s| s.success());
 
     if in_head {
-        let out = Command::new("git")
+        let out = Command::new(&git_bin)
             .arg("-C")
             .arg(&canon_root)
             .args(["checkout", "HEAD", "--", &norm_rel])
@@ -258,10 +320,24 @@ pub fn discard_file(project_root: &str, rel_path: &str) -> Result<(), AppError> 
         return Ok(());
     }
 
-    let _ = Command::new("git")
+    let has_head = Command::new(&git_bin)
         .arg("-C")
         .arg(&canon_root)
-        .args(["reset", "HEAD", "--", &norm_rel])
+        .args(["rev-parse", "--verify", "HEAD"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    let unstage_args: &[&str] = if has_head {
+        &["reset", "HEAD", "--", &norm_rel]
+    } else {
+        &["rm", "--cached", "-f", "--", &norm_rel]
+    };
+    let _ = Command::new(&git_bin)
+        .arg("-C")
+        .arg(&canon_root)
+        .args(unstage_args)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output();
@@ -281,7 +357,9 @@ mod tests {
     use crate::contracts::GitFileStatus;
     use crate::error::AppError;
 
-    use super::{diff_file, discard_file, parse_porcelain_z};
+    use super::{
+        diff_file, discard_file, get_status, parse_porcelain_z, parse_porcelain_z_with_prefix,
+    };
 
     fn git_test_dir(name: &str) -> PathBuf {
         let dir =
@@ -348,6 +426,77 @@ mod tests {
         discard_file(&root_str, "main.ts")?;
         let restored = fs::read_to_string(dir.join("main.ts")).unwrap_or_default();
         assert_eq!(restored, "const v = 1;\n");
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn handles_monorepo_subdirectory_status_diff_and_discard() -> Result<(), AppError> {
+        let dir = git_test_dir("monorepo_subdir");
+        let sub_dir = dir.join("packages/web");
+        let other_dir = dir.join("packages/other");
+        let _ = fs::create_dir_all(sub_dir.join("src"));
+        let _ = fs::create_dir_all(&other_dir);
+        run_git(&dir, &["init"]);
+        run_git(&dir, &["config", "user.email", "test@aiter.local"]);
+        run_git(&dir, &["config", "user.name", "Aiter Test"]);
+
+        let _ = fs::write(sub_dir.join("src/app.ts"), "export const x = 1;\n");
+        let _ = fs::write(other_dir.join("side.ts"), "export const y = 1;\n");
+        run_git(&dir, &["add", "."]);
+        run_git(&dir, &["commit", "-m", "init"]);
+
+        let _ = fs::write(sub_dir.join("src/app.ts"), "export const x = 2;\n");
+        let _ = fs::write(sub_dir.join("notes.md"), "# local note\n");
+        let _ = fs::write(other_dir.join("side.ts"), "export const y = 2;\n");
+
+        let sub_str = sub_dir.to_string_lossy().to_string();
+        let snap = get_status(&sub_str)?;
+        assert!(snap.is_repo);
+        assert_eq!(
+            snap.entries.get("src/app.ts"),
+            Some(&GitFileStatus::Modified)
+        );
+        assert_eq!(
+            snap.entries.get("notes.md"),
+            Some(&GitFileStatus::Untracked)
+        );
+        assert!(!snap.entries.contains_key("packages/web/src/app.ts"));
+        assert!(!snap.entries.contains_key("packages/other/side.ts"));
+
+        let diff = diff_file(&sub_str, "src/app.ts")?;
+        assert_eq!(diff.original_content, "export const x = 1;\n");
+        assert_eq!(diff.modified_content, "export const x = 2;\n");
+
+        discard_file(&sub_str, "src/app.ts")?;
+        assert!(sub_dir.join("src/app.ts").is_file());
+        let restored = fs::read_to_string(sub_dir.join("src/app.ts")).unwrap_or_default();
+        assert_eq!(restored, "export const x = 1;\n");
+
+        // Ensure rename NUL pairs in sibling prefixes stay synchronized before filtering.
+        let rename_raw =
+            b"R  packages/other/new.ts\0packages/other/old.ts\0 M packages/web/src/app.ts\0";
+        let prefixed = parse_porcelain_z_with_prefix(rename_raw, "packages/web/");
+        assert_eq!(prefixed.len(), 1);
+        assert_eq!(prefixed.get("src/app.ts"), Some(&GitFileStatus::Modified));
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn unstages_deleted_entry_in_unborn_repo_without_error() -> Result<(), AppError> {
+        let dir = git_test_dir("unborn_discard");
+        let root_str = dir.to_string_lossy().to_string();
+        run_git(&dir, &["init"]);
+        let _ = fs::write(dir.join("staged.txt"), "hello\n");
+        run_git(&dir, &["add", "staged.txt"]);
+        let _ = fs::remove_file(dir.join("staged.txt"));
+
+        discard_file(&root_str, "staged.txt")?;
+        let snap = get_status(&root_str)?;
+        assert!(snap.entries.is_empty());
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())

@@ -1,8 +1,9 @@
 import { type MouseEvent as ReactMouseEvent, useRef } from 'react';
 
+import { useI18n } from '@/core/i18n';
 import { useResizeDrag } from '@/design-system/primitives';
 import { PaneFrame } from './PaneFrame';
-import { type SplitNode, collectLeafPaneIds } from './splitTree';
+import { type SplitNode, collectLeafPaneIds, containsPane } from './splitTree';
 import { useTerminalStore } from './store';
 
 interface NodeViewProps {
@@ -10,10 +11,19 @@ interface NodeViewProps {
   node: SplitNode;
   leafOrder: string[];
   focusedPaneId: string;
+  zoomedPaneId: string | null;
   isTabVisible: boolean;
 }
 
-function SplitNodeView({ tabId, node, leafOrder, focusedPaneId, isTabVisible }: NodeViewProps) {
+function SplitNodeView({
+  tabId,
+  node,
+  leafOrder,
+  focusedPaneId,
+  zoomedPaneId,
+  isTabVisible,
+}: NodeViewProps) {
+  const { t } = useI18n();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const trackResize = useResizeDrag();
   const updateRatio = useTerminalStore((s) => s.updateRatio);
@@ -24,6 +34,8 @@ function SplitNodeView({ tabId, node, leafOrder, focusedPaneId, isTabVisible }: 
       <PaneFrame
         paneId={node.paneId}
         paneIndex={paneIndex}
+        paneCount={leafOrder.length}
+        isZoomed={zoomedPaneId === node.paneId}
         isFocused={isTabVisible && focusedPaneId === node.paneId}
         isTabVisible={isTabVisible}
       />
@@ -31,8 +43,12 @@ function SplitNodeView({ tabId, node, leafOrder, focusedPaneId, isTabVisible }: 
   }
 
   const isHorizontal = node.direction === 'horizontal';
+  const hideFirst = Boolean(zoomedPaneId && !containsPane(node.first, zoomedPaneId));
+  const hideSecond = Boolean(zoomedPaneId && !containsPane(node.second, zoomedPaneId));
+  const isZoomBranchActive = hideFirst || hideSecond;
+
   const startResize = (e: ReactMouseEvent<HTMLElement>) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || isZoomBranchActive) return;
     e.preventDefault();
     const container = containerRef.current;
     if (!container) return;
@@ -54,42 +70,60 @@ function SplitNodeView({ tabId, node, leafOrder, focusedPaneId, isTabVisible }: 
       ].join(' ')}
     >
       <div
-        className="flex min-h-0 min-w-0 overflow-hidden"
-        style={{ flexGrow: node.ratio, flexShrink: 1, flexBasis: 0 }}
+        className={hideFirst ? 'hidden' : 'flex min-h-0 min-w-0 overflow-hidden'}
+        style={
+          hideFirst
+            ? undefined
+            : hideSecond
+              ? { flex: '1 1 0%' }
+              : { flexGrow: node.ratio, flexShrink: 1, flexBasis: 0 }
+        }
       >
         <SplitNodeView
           tabId={tabId}
           node={node.first}
           leafOrder={leafOrder}
           focusedPaneId={focusedPaneId}
-          isTabVisible={isTabVisible}
+          zoomedPaneId={zoomedPaneId}
+          isTabVisible={isTabVisible && !hideFirst}
         />
       </div>
 
       {/* Tonal gutter split resizer */}
-      <hr
-        aria-orientation={isHorizontal ? 'vertical' : 'horizontal'}
-        aria-valuenow={Math.round(node.ratio * 100)}
-        tabIndex={0}
-        onMouseDown={startResize}
-        className={[
-          'm-0 flex shrink-0 items-center justify-center border-0 bg-transparent after:rounded-full after:bg-accent-alt after:opacity-0 after:transition-opacity after:content-[""] hover:after:opacity-80',
-          isHorizontal
-            ? 'h-full w-[8px] cursor-col-resize after:h-10 after:w-[2px]'
-            : 'h-[8px] w-full cursor-row-resize after:h-[2px] after:w-10',
-        ].join(' ')}
-      />
+      {!isZoomBranchActive ? (
+        <hr
+          aria-orientation={isHorizontal ? 'vertical' : 'horizontal'}
+          aria-valuenow={Math.round(node.ratio * 100)}
+          tabIndex={0}
+          data-tooltip={t('pane.resetSplitTooltip')}
+          onMouseDown={startResize}
+          onDoubleClick={() => updateRatio(tabId, node.id, 0.5)}
+          className={[
+            'm-0 flex shrink-0 items-center justify-center border-0 bg-transparent after:rounded-full after:bg-accent-alt after:opacity-0 after:transition-opacity after:content-[""] hover:after:opacity-80',
+            isHorizontal
+              ? 'h-full w-[8px] cursor-col-resize after:h-10 after:w-[2px]'
+              : 'h-[8px] w-full cursor-row-resize after:h-[2px] after:w-10',
+          ].join(' ')}
+        />
+      ) : null}
 
       <div
-        className="flex min-h-0 min-w-0 overflow-hidden"
-        style={{ flexGrow: 1 - node.ratio, flexShrink: 1, flexBasis: 0 }}
+        className={hideSecond ? 'hidden' : 'flex min-h-0 min-w-0 overflow-hidden'}
+        style={
+          hideSecond
+            ? undefined
+            : hideFirst
+              ? { flex: '1 1 0%' }
+              : { flexGrow: 1 - node.ratio, flexShrink: 1, flexBasis: 0 }
+        }
       >
         <SplitNodeView
           tabId={tabId}
           node={node.second}
           leafOrder={leafOrder}
           focusedPaneId={focusedPaneId}
-          isTabVisible={isTabVisible}
+          zoomedPaneId={zoomedPaneId}
+          isTabVisible={isTabVisible && !hideSecond}
         />
       </div>
     </div>
@@ -115,6 +149,7 @@ export function SplitTreeView() {
               node={tab.root}
               leafOrder={leafOrder}
               focusedPaneId={tab.focusedPaneId}
+              zoomedPaneId={tab.zoomedPaneId}
               isTabVisible={isVisible}
             />
           </div>

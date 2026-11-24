@@ -18,6 +18,7 @@ export interface PaneLaunchSpec {
   lineRefTemplate: string;
   newlineSequence: string;
   imagePasteMode: ImagePasteMode;
+  triggers: string[];
 }
 
 export interface PaneModel {
@@ -29,12 +30,15 @@ export interface PaneModel {
   resumePresetId: string | null;
   launchSpec: PaneLaunchSpec | null;
   status: PaneStatus;
+  initialCwd: string | null;
+  liveCwd: string | null;
   activePorts: number[];
   exitInfo: { exitCode: number | null; signal: string | null } | null;
   unreadAttention: boolean;
   lastNotice: string | null;
   clearNonce: number;
   searchOpen: boolean;
+  searchFocusNonce: number;
 }
 
 export interface TerminalTab {
@@ -42,6 +46,8 @@ export interface TerminalTab {
   title: string;
   root: SplitNode;
   focusedPaneId: string;
+  zoomedPaneId: string | null;
+  customTitle: boolean;
 }
 
 let uidSeq = 0;
@@ -66,6 +72,7 @@ export function createLaunchSpec(preset: CliPreset, resume: boolean): PaneLaunch
     lineRefTemplate: preset.lineRefTemplate,
     newlineSequence: preset.newlineSequence,
     imagePasteMode: preset.imagePasteMode,
+    triggers: [...(preset.triggers ?? [])],
   };
 }
 

@@ -50,3 +50,25 @@ pub fn builtin_snippets() -> Vec<PromptSnippet> {
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+
+    #[test]
+    fn builtin_snippets_have_unique_ids_triggers_and_nonempty_fields() {
+        let snippets = builtin_snippets();
+        assert_eq!(snippets.len(), 5);
+        let mut ids = HashSet::new();
+        let mut triggers = HashSet::new();
+
+        for item in &snippets {
+            assert!(ids.insert(item.id.as_str()));
+            assert!(triggers.insert(item.trigger.as_str()));
+            assert!(!item.title.trim().is_empty());
+            assert!(!item.body.trim().is_empty());
+        }
+    }
+}

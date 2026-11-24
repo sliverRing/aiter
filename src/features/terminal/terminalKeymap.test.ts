@@ -137,5 +137,59 @@ describe('resolveTerminalKeyEvent', () => {
     expect(
       resolveTerminalKeyEvent(makeEvent({ key: 'c', code: 'KeyC', metaKey: true }), MAC_OPTS),
     ).toEqual({ type: 'copy-selection' });
+    expect(
+      resolveTerminalKeyEvent(
+        makeEvent({ key: 'C', code: 'KeyC', ctrlKey: true, shiftKey: true }),
+        LINUX_OPTS,
+      ),
+    ).toEqual({ type: 'copy-selection' });
+    expect(
+      resolveTerminalKeyEvent(
+        makeEvent({ key: 'C', code: 'KeyC', ctrlKey: true, shiftKey: true }),
+        MAC_OPTS,
+      ),
+    ).toEqual({ type: 'xterm' });
+  });
+
+  it('passes through M5-A zoom, command jump, and copy-last-output shortcuts', () => {
+    expect(
+      resolveTerminalKeyEvent(makeEvent({ key: '=', code: 'Equal', metaKey: true }), MAC_OPTS),
+    ).toEqual({ type: 'passthrough' });
+    expect(
+      resolveTerminalKeyEvent(
+        makeEvent({ key: '+', code: 'Equal', metaKey: true, shiftKey: true }),
+        MAC_OPTS,
+      ),
+    ).toEqual({ type: 'passthrough' });
+    expect(
+      resolveTerminalKeyEvent(makeEvent({ key: '-', code: 'Minus', metaKey: true }), MAC_OPTS),
+    ).toEqual({ type: 'passthrough' });
+    expect(
+      resolveTerminalKeyEvent(makeEvent({ key: '0', code: 'Digit0', metaKey: true }), MAC_OPTS),
+    ).toEqual({ type: 'passthrough' });
+    expect(
+      resolveTerminalKeyEvent(
+        makeEvent({ key: 'Enter', code: 'Enter', metaKey: true, shiftKey: true }),
+        MAC_OPTS,
+      ),
+    ).toEqual({ type: 'passthrough' });
+    expect(
+      resolveTerminalKeyEvent(
+        makeEvent({ key: 'ArrowUp', code: 'ArrowUp', metaKey: true }),
+        MAC_OPTS,
+      ),
+    ).toEqual({ type: 'passthrough' });
+    expect(
+      resolveTerminalKeyEvent(
+        makeEvent({ key: 'ArrowDown', code: 'ArrowDown', metaKey: true }),
+        MAC_OPTS,
+      ),
+    ).toEqual({ type: 'passthrough' });
+    expect(
+      resolveTerminalKeyEvent(
+        makeEvent({ key: 'c', code: 'KeyC', metaKey: true, shiftKey: true }),
+        MAC_OPTS,
+      ),
+    ).toEqual({ type: 'passthrough' });
   });
 });

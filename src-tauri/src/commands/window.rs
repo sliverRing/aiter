@@ -4,7 +4,9 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 
-use tauri::{AppHandle, Emitter, Manager, Theme, TitleBarStyle, WebviewUrl, WebviewWindowBuilder};
+use tauri::{
+    AppHandle, Emitter, Manager, State, Theme, TitleBarStyle, WebviewUrl, WebviewWindowBuilder,
+};
 
 use crate::contracts::{
     PeekDetachedClosedEvent, PeekInjectEvent, PeekOpenFileEvent, PeekViewMode, SkinMode,
@@ -15,6 +17,7 @@ use crate::services::{
     fs_service::resolve_safe_path, notify_service, vibrancy::set_window_vibrancy,
     window_chrome::configure_window_chrome,
 };
+use crate::AppState;
 
 #[tauri::command]
 pub fn window_set_vibrancy(
@@ -36,13 +39,18 @@ pub fn window_set_vibrancy(
 }
 
 #[tauri::command]
-pub fn window_notify(title: String, body: String) -> Result<(), AppError> {
-    notify_service::send_native_notification(&title, &body)
+pub async fn window_notify(title: String, body: String) -> Result<(), AppError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        notify_service::send_native_notification(&title, &body)
+    })
+    .await
+    .map_err(|err| AppError::new(ErrorCode::InternalError, err.to_string()))?
 }
 
 #[tauri::command]
 pub async fn window_detach_peek(
     app: AppHandle,
+    state: State<'_, AppState>,
     project_root: String,
     rel_path: String,
     mode: PeekViewMode,
@@ -61,6 +69,10 @@ pub async fn window_detach_peek(
     norm_root.hash(&mut hasher);
     let label = format!("peek-{:x}", hasher.finish());
 
+    if let Ok(mut sources) = state.peek_sources.lock() {
+        sources.insert(label.clone(), source_window_label.clone());
+    }
+
     if let Some(existing) = app.get_webview_window(&label) {
         let _ = app.emit_to(
             &label,
@@ -70,6 +82,7 @@ pub async fn window_detach_peek(
                 rel_path: norm_rel,
                 mode,
                 line,
+                source_window_label: Some(source_window_label),
             },
         );
         let _ = existing.show();
@@ -106,10 +119,16 @@ pub async fn window_detach_peek(
         .map_err(|err| AppError::new(ErrorCode::InternalError, err.to_string()))?;
 
     let app_handle = app.clone();
-    let source_label = source_window_label.clone();
     let peek_label = label.clone();
     win.on_window_event(move |event| {
         if let tauri::WindowEvent::Destroyed = event {
+            let source_label = app_handle
+                .state::<AppState>()
+                .peek_sources
+                .lock()
+                .ok()
+                .and_then(|mut map| map.remove(&peek_label))
+                .unwrap_or_else(|| source_window_label.clone());
             let _ = app_handle.emit_to(
                 &source_label,
                 "peek-detached-closed",

@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 
 import { formatAppError, translate, useI18nStore } from '@/core/i18n';
 import {
@@ -10,14 +10,18 @@ import {
   onGitStatusChanged,
   onLayoutCommand,
   onMenuOpenProject,
+  onOpenProjectPath,
   onPeekDetachedClosed,
   onPeekInject,
   onPtyExit,
+  onPtyOscCwd,
   onPtyStatus,
+  onSettingsChanged,
   onWindowCloseRequested,
   onWindowFileDrop,
   settingsGet,
   windowCloseCleanup,
+  windowGetBootContext,
 } from '@/core/ipc';
 import { SkinAmbientStage, TooltipLayer } from '@/design-system/primitives';
 import { CommandPaletteModal, QuickOpenModal } from '@/features/command-palette';
@@ -28,6 +32,7 @@ import { Titlebar, ToastOverlay, useGlobalShortcuts } from '@/features/shell';
 import { FileSidebar, useTreeStore } from '@/features/sidebar';
 import {
   DraftBoxModal,
+  QuickTerminalView,
   SplitTreeView,
   buildLastLayout,
   useDraftStore,
@@ -39,35 +44,78 @@ import { applySkin, useSkinStore } from '@/skins';
 function WorkspaceApp() {
   useGlobalShortcuts();
 
+  const workspaceKind = useWorkspaceStore((s) => s.workspaceKind);
+  const bootReady = useWorkspaceStore((s) => s.bootReady);
   const projectRoot = useWorkspaceStore((s) => s.projectRoot);
   const presetsLoaded = usePresetStore((s) => s.loaded);
   const chromeStyle = useSkinStore((s) => s.activeSkin.meta.chromeStyle);
   const fxEnabled = useSkinStore((s) => s.fxEnabled);
+  const scratchInitializedRef = useRef(false);
 
   useEffect(() => {
     const windowLabel = getCurrentWindowLabel();
-    const { activeSkin, glassEnabled, fxEnabled, monoFont } = useSkinStore.getState();
-    void applySkin(activeSkin, glassEnabled, fxEnabled, windowLabel, monoFont);
+    const { activeSkin, glassEnabled, fxEnabled: fx, monoFont } = useSkinStore.getState();
+    void applySkin(activeSkin, glassEnabled, fx, windowLabel, monoFont);
 
-    void settingsGet().then(
-      async (saved) => {
-        useI18nStore.getState().setPreference(saved.locale);
-        await useSkinStore.getState().hydrateFromSettings(saved);
-      },
-      () => {},
-    );
-
-    const initialProject = new URLSearchParams(window.location.search).get('project');
     void usePresetStore.getState().loadPresets();
     void useDraftStore.getState().loadSnippets();
-    void useWorkspaceStore
-      .getState()
-      .initWindow(initialProject)
-      .catch((err: unknown) => {
+
+    void Promise.all([
+      settingsGet().catch(() => null),
+      windowGetBootContext(windowLabel).catch(() => null),
+    ]).then(async ([saved, bootCtx]) => {
+      const ws = useWorkspaceStore.getState();
+      if (bootCtx?.homeDir) ws.setHomeDir(bootCtx.homeDir);
+      if (saved) {
+        useI18nStore.getState().setPreference(saved.locale);
+        await useSkinStore.getState().hydrateFromSettings(saved);
+      }
+
+      const params = new URLSearchParams(window.location.search);
+      const initialProject = params.get('project');
+      const isScratch = params.get('scratch') === '1';
+      const scratchCwd = params.get('cwd');
+
+      try {
+        if (initialProject) {
+          await ws.initWindow(initialProject);
+        } else if (isScratch) {
+          ws.enterScratchHome(bootCtx?.homeDir || '/', scratchCwd);
+        } else if (bootCtx?.pendingProjectPath) {
+          await ws.initWindow(bootCtx.pendingProjectPath);
+        } else if (bootCtx?.pendingScratch) {
+          ws.enterScratchHome(bootCtx.homeDir || '/');
+        } else if (saved?.startupBehavior === 'scratch-home') {
+          ws.enterScratchHome(bootCtx?.homeDir || '/');
+        } else if (saved?.startupBehavior === 'restore-last' && bootCtx?.lastProjectPath) {
+          await ws.initWindow(bootCtx.lastProjectPath).catch(() => ws.initWindow(null));
+        } else {
+          await ws.initWindow(null);
+        }
+
+        const openProjectParam = params.get('openProject');
+        if (openProjectParam === 'auto' || openProjectParam === 'new-window') {
+          const cleanedUrl = new URL(window.location.href);
+          cleanedUrl.searchParams.delete('openProject');
+          window.history.replaceState({}, '', cleanedUrl.toString());
+          const busy = useTerminalStore.getState().countBusyTotal();
+          const openMode =
+            openProjectParam === 'new-window' || ws.projectRoot !== null || busy > 0
+              ? 'new-window'
+              : 'replace';
+          void ws.browseAndOpenProject(openMode).catch((err: unknown) => {
+            useTerminalStore
+              .getState()
+              .showToast(formatAppError(normalizeIpcError(err), translate()), 'error');
+          });
+        }
+      } catch (err: unknown) {
+        await ws.initWindow(null).catch(() => {});
         useTerminalStore
           .getState()
           .showToast(formatAppError(normalizeIpcError(err), translate()), 'error');
-      });
+      }
+    });
 
     void envGetSummary().then(
       (summary) => useTerminalStore.getState().setEnvSummary(summary),
@@ -84,7 +132,12 @@ function WorkspaceApp() {
 
     void Promise.all([
       onPtyStatus((evt) => useTerminalStore.getState().applyStatusEvent(evt)),
+      onPtyOscCwd((evt) => useTerminalStore.getState().applyOscCwdEvent(evt)),
       onPtyExit((evt) => useTerminalStore.getState().applyExitEvent(evt)),
+      onSettingsChanged((next) => {
+        useI18nStore.getState().setPreference(next.locale);
+        void useSkinStore.getState().hydrateFromSettings(next);
+      }),
       onLayoutCommand((evt) => useTerminalStore.getState().handleLayoutCommand(evt)),
       onFsChanged((evt) => {
         useTreeStore.getState().applyFsChanged(evt);
@@ -125,9 +178,25 @@ function WorkspaceApp() {
       }),
       onMenuOpenProject((requestedMode) => {
         const ws = useWorkspaceStore.getState();
+        const busy = useTerminalStore.getState().countBusyTotal();
         const mode =
-          requestedMode === 'new-window' || ws.projectRoot !== null ? 'new-window' : 'replace';
+          requestedMode === 'new-window' || ws.projectRoot !== null || busy > 0
+            ? 'new-window'
+            : 'replace';
         void ws.browseAndOpenProject(mode).catch((err: unknown) => {
+          useTerminalStore
+            .getState()
+            .showToast(formatAppError(normalizeIpcError(err), translate()), 'error');
+        });
+      }),
+      onOpenProjectPath((targetPath) => {
+        const ws = useWorkspaceStore.getState();
+        const busy = useTerminalStore.getState().countBusyTotal();
+        const mode =
+          ws.workspaceKind === 'welcome' && ws.projectRoot === null && busy === 0
+            ? 'replace'
+            : 'new-window';
+        void ws.openProjectPath(targetPath, mode).catch((err: unknown) => {
           useTerminalStore
             .getState()
             .showToast(formatAppError(normalizeIpcError(err), translate()), 'error');
@@ -137,7 +206,8 @@ function WorkspaceApp() {
         const firstPath = paths[0];
         if (!firstPath) return;
         const ws = useWorkspaceStore.getState();
-        const mode = ws.projectRoot === null ? 'replace' : 'new-window';
+        const busy = useTerminalStore.getState().countBusyTotal();
+        const mode = ws.projectRoot === null && busy === 0 ? 'replace' : 'new-window';
         void ws.openProjectPath(firstPath, mode).catch((err: unknown) => {
           useTerminalStore
             .getState()
@@ -192,6 +262,20 @@ function WorkspaceApp() {
   }, [projectRoot, presetsLoaded]);
 
   useEffect(() => {
+    if (workspaceKind !== 'scratch-home' || projectRoot || !presetsLoaded || !bootReady) {
+      scratchInitializedRef.current = false;
+      return;
+    }
+    if (scratchInitializedRef.current) return;
+    scratchInitializedRef.current = true;
+    usePeekStore.getState().reset();
+    const ws = useWorkspaceStore.getState();
+    useTerminalStore
+      .getState()
+      .initForScratch(usePresetStore.getState().presets, ws.scratchInitialCwd || ws.homeDir || '/');
+  }, [workspaceKind, projectRoot, presetsLoaded, bootReady]);
+
+  useEffect(() => {
     if (!projectRoot) return;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const initTerm = useTerminalStore.getState();
@@ -215,7 +299,11 @@ function WorkspaceApp() {
     };
   }, [projectRoot]);
 
-  if (!projectRoot) {
+  if (!bootReady && !projectRoot && workspaceKind === 'welcome') {
+    return <div className="app-shell h-screen w-screen" />;
+  }
+
+  if (!projectRoot && workspaceKind === 'welcome') {
     return (
       <>
         <WelcomeView />
@@ -231,13 +319,13 @@ function WorkspaceApp() {
       <SkinAmbientStage variant="workspace" chromeStyle={chromeStyle} fxEnabled={fxEnabled} />
       <Titlebar />
       <div className="flex min-h-0 flex-1 overflow-hidden px-2 pb-2">
-        <FileSidebar />
+        {projectRoot ? <FileSidebar /> : null}
         <main className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
           <SplitTreeView />
-          <GlassPeekPanel />
+          {projectRoot ? <GlassPeekPanel /> : null}
         </main>
       </div>
-      <QuickOpenModal />
+      {projectRoot ? <QuickOpenModal /> : null}
       <CommandPaletteModal />
       <DraftBoxModal />
       <SettingsModal />
@@ -249,12 +337,21 @@ function WorkspaceApp() {
 }
 
 export function App() {
-  const isDetachedPeek =
-    typeof window !== 'undefined' &&
-    new URLSearchParams(window.location.search).get('peek') === '1';
+  const params = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+  const isQuick = params?.get('quick') === '1';
+  const isDetachedPeek = params?.get('peek') === '1';
   return (
     <>
-      {isDetachedPeek ? <DetachedPeekView /> : <WorkspaceApp />}
+      {isQuick ? (
+        <>
+          <QuickTerminalView />
+          <ToastOverlay />
+        </>
+      ) : isDetachedPeek ? (
+        <DetachedPeekView />
+      ) : (
+        <WorkspaceApp />
+      )}
       <TooltipLayer />
     </>
   );

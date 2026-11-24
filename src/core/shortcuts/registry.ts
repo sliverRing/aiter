@@ -3,6 +3,7 @@ import type { NoParamMessageKey } from '@/core/i18n';
 export type ActionId =
   | 'workspace.openProject'
   | 'workspace.openProjectNewWindow'
+  | 'workspace.newScratch'
   | 'workspace.toggleSidebar'
   | 'workspace.quickOpen'
   | 'workspace.commandPalette'
@@ -16,9 +17,17 @@ export type ActionId =
   | 'terminal.copySelection'
   | 'terminal.restartSession'
   | 'terminal.draftBox'
+  | 'terminal.draftSend'
   | 'terminal.clearScreen'
   | 'terminal.find'
   | 'terminal.newline'
+  | 'terminal.zoomIn'
+  | 'terminal.zoomOut'
+  | 'terminal.zoomReset'
+  | 'terminal.toggleZoom'
+  | 'terminal.prevCommand'
+  | 'terminal.nextCommand'
+  | 'terminal.copyLastOutput'
   | 'peek.togglePin'
   | 'peek.save'
   | 'peek.sendLineRef'
@@ -46,6 +55,12 @@ export const ACTION_SHORTCUTS: Record<ActionId, ShortcutBinding> = {
     macKeycap: ['Cmd', 'Shift', 'O'],
     winKeycap: ['Ctrl', 'Shift', 'O'],
     descriptionKey: 'titlebar.newWindowAria',
+  },
+  'workspace.newScratch': {
+    id: 'workspace.newScratch',
+    macKeycap: ['Cmd', 'Shift', 'N'],
+    winKeycap: ['Ctrl', 'Shift', 'N'],
+    descriptionKey: 'shortcuts.newScratch',
   },
   'workspace.toggleSidebar': {
     id: 'workspace.toggleSidebar',
@@ -80,13 +95,13 @@ export const ACTION_SHORTCUTS: Record<ActionId, ShortcutBinding> = {
   'terminal.splitRight': {
     id: 'terminal.splitRight',
     macKeycap: ['Cmd', 'D'],
-    winKeycap: ['Ctrl', 'Shift', 'E'],
+    winKeycap: ['Ctrl', 'Shift', 'D'],
     descriptionKey: 'titlebar.splitRightAria',
   },
   'terminal.splitDown': {
     id: 'terminal.splitDown',
     macKeycap: ['Cmd', 'Shift', 'D'],
-    winKeycap: ['Ctrl', 'Shift', 'O'],
+    winKeycap: ['Ctrl', 'Alt', 'D'],
     descriptionKey: 'titlebar.splitDownAria',
   },
   'terminal.closePane': {
@@ -116,7 +131,7 @@ export const ACTION_SHORTCUTS: Record<ActionId, ShortcutBinding> = {
   'terminal.restartSession': {
     id: 'terminal.restartSession',
     macKeycap: ['Cmd', 'R'],
-    winKeycap: ['Ctrl', 'R'],
+    winKeycap: ['Ctrl', 'Shift', 'R'],
     descriptionKey: 'terminal.restartButton',
   },
   'terminal.draftBox': {
@@ -125,10 +140,16 @@ export const ACTION_SHORTCUTS: Record<ActionId, ShortcutBinding> = {
     winKeycap: ['Ctrl', 'E'],
     descriptionKey: 'titlebar.draftBoxAria',
   },
+  'terminal.draftSend': {
+    id: 'terminal.draftSend',
+    macKeycap: ['Cmd', 'Enter'],
+    winKeycap: ['Ctrl', 'Enter'],
+    descriptionKey: 'shortcuts.draftSend',
+  },
   'terminal.clearScreen': {
     id: 'terminal.clearScreen',
     macKeycap: ['Cmd', 'Shift', 'K'],
-    winKeycap: ['Ctrl', 'L'],
+    winKeycap: ['Ctrl', 'Shift', 'K'],
     descriptionKey: 'palette.cmdClearScreen',
   },
   'terminal.find': {
@@ -142,6 +163,48 @@ export const ACTION_SHORTCUTS: Record<ActionId, ShortcutBinding> = {
     macKeycap: ['Shift', 'Enter'],
     winKeycap: ['Shift', 'Enter'],
     descriptionKey: 'shortcuts.newline',
+  },
+  'terminal.zoomIn': {
+    id: 'terminal.zoomIn',
+    macKeycap: ['Cmd', '+'],
+    winKeycap: ['Ctrl', '+'],
+    descriptionKey: 'shortcuts.zoomIn',
+  },
+  'terminal.zoomOut': {
+    id: 'terminal.zoomOut',
+    macKeycap: ['Cmd', '-'],
+    winKeycap: ['Ctrl', '-'],
+    descriptionKey: 'shortcuts.zoomOut',
+  },
+  'terminal.zoomReset': {
+    id: 'terminal.zoomReset',
+    macKeycap: ['Cmd', '0'],
+    winKeycap: ['Ctrl', '0'],
+    descriptionKey: 'shortcuts.zoomReset',
+  },
+  'terminal.toggleZoom': {
+    id: 'terminal.toggleZoom',
+    macKeycap: ['Cmd', 'Shift', 'Enter'],
+    winKeycap: ['Ctrl', 'Shift', 'Enter'],
+    descriptionKey: 'shortcuts.toggleZoom',
+  },
+  'terminal.prevCommand': {
+    id: 'terminal.prevCommand',
+    macKeycap: ['Cmd', '↑'],
+    winKeycap: ['Ctrl', 'Shift', '↑'],
+    descriptionKey: 'shortcuts.prevCommand',
+  },
+  'terminal.nextCommand': {
+    id: 'terminal.nextCommand',
+    macKeycap: ['Cmd', '↓'],
+    winKeycap: ['Ctrl', 'Shift', '↓'],
+    descriptionKey: 'shortcuts.nextCommand',
+  },
+  'terminal.copyLastOutput': {
+    id: 'terminal.copyLastOutput',
+    macKeycap: ['Cmd', 'Shift', 'C'],
+    winKeycap: ['Ctrl', 'Alt', 'C'],
+    descriptionKey: 'shortcuts.copyLastOutput',
   },
   'peek.togglePin': {
     id: 'peek.togglePin',

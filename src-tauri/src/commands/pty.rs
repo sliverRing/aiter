@@ -6,10 +6,12 @@ use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Emitter, State};
 
 use crate::contracts::{
-    PtyExitEvent, PtySpawnRequest, PtySpawnResponse, PtyStatusEvent, PtyTailResponse,
+    PtyExitEvent, PtyOscCwdEvent, PtySpawnRequest, PtySpawnResponse, PtyStatusEvent,
+    PtyTailResponse,
 };
 use crate::error::AppError;
 use crate::services::pty_runner::{PtyEventSink, PtyOutputSink};
+use crate::services::pty_service::export_terminal_text;
 use crate::AppState;
 
 struct TauriOutputSink {
@@ -30,6 +32,10 @@ struct TauriEventSink {
 impl PtyEventSink for TauriEventSink {
     fn on_status(&self, event: PtyStatusEvent) {
         let _ = self.app.emit_to(&self.window_label, "pty-status", event);
+    }
+
+    fn on_osc_cwd(&self, event: PtyOscCwdEvent) {
+        let _ = self.app.emit_to(&self.window_label, "pty-osc-cwd", event);
     }
 
     fn on_exit(&self, event: PtyExitEvent) {
@@ -85,8 +91,11 @@ pub fn pty_resize(
 }
 
 #[tauri::command]
-pub fn pty_kill(state: State<'_, AppState>, pty_id: String) -> Result<(), AppError> {
-    state.pty_manager.kill(&pty_id)
+pub async fn pty_kill(state: State<'_, AppState>, pty_id: String) -> Result<(), AppError> {
+    let pty_manager = Arc::clone(&state.pty_manager);
+    tauri::async_runtime::spawn_blocking(move || pty_manager.kill(&pty_id))
+        .await
+        .map_err(|err| AppError::new(crate::error::ErrorCode::PtyKillFailed, err.to_string()))?
 }
 
 #[tauri::command]
@@ -96,4 +105,11 @@ pub fn pty_read_tail(
     lines: usize,
 ) -> Result<PtyTailResponse, AppError> {
     state.pty_manager.read_tail(&pty_id, lines)
+}
+
+#[tauri::command]
+pub async fn pty_export_text(path: String, content: String) -> Result<(), AppError> {
+    tauri::async_runtime::spawn_blocking(move || export_terminal_text(&path, &content))
+        .await
+        .map_err(|err| AppError::new(crate::error::ErrorCode::FsError, err.to_string()))?
 }

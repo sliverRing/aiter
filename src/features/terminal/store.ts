@@ -7,14 +7,23 @@ import type {
   LayoutDirection,
   ProjectConfig,
   PtyExitEvent,
+  PtyOscCwdEvent,
   PtyStatusEvent,
 } from '@/core/contracts/generated';
-import { translate } from '@/core/i18n';
+import { translate, useI18nStore } from '@/core/i18n';
 import { ptyKill, ptyWrite, ptyWriteBatch, windowNotify } from '@/core/ipc';
-import { formatCodeSnippet, formatFileRef, formatLineRef, wrapBracketedPaste } from '@/core/utils';
+import {
+  formatCodeSnippet,
+  formatFailedCommandDiagnostic,
+  formatFileRef,
+  formatLineRef,
+  wrapBracketedPaste,
+} from '@/core/utils';
+import { useSkinStore } from '@/skins';
 import { useDraftStore } from './draftStore';
 import {
   collectLeafPaneIds,
+  containsPane,
   hydrateLayout,
   removeLeaf,
   splitLeaf,
@@ -49,18 +58,25 @@ interface TerminalState {
   envSummary: EnvSummary | null;
   setEnvSummary: (summary: EnvSummary) => void;
   initForProject: (config: ProjectConfig, presets: CliPreset[]) => void;
+  initForScratch: (presets: CliPreset[], initialCwd: string) => void;
   createTab: (preset?: CliPreset | null) => void;
   selectTab: (tabId: string) => void;
   selectTabByIndex: (oneBased: number) => void;
   cycleTab: (delta: -1 | 1) => void;
+  renameTab: (tabId: string, title: string) => void;
+  reorderTab: (fromTabId: string, toTabId: string) => void;
+  toggleZoomPane: (paneId?: string) => void;
   focusPane: (paneId: string) => void;
   focusPaneByIndex: (oneBased: number) => void;
   splitPane: (paneId: string, direction: LayoutDirection) => void;
   updateRatio: (tabId: string, splitId: string, ratio: number) => void;
   launchPanePreset: (paneId: string, preset: CliPreset, resume?: boolean) => void;
+  resumePane: (paneId: string, preset: CliPreset) => void;
   showPaneLauncher: (paneId: string) => void;
   restartPane: (paneId: string) => void;
-  setPanePty: (paneId: string, ptyId: string, title: string) => void;
+  setPanePty: (paneId: string, ptyId: string, title: string, resolvedCwd?: string) => void;
+  setPaneLiveCwd: (paneId: string, cwd: string) => void;
+  applyOscCwdEvent: (event: PtyOscCwdEvent) => void;
   clearPanePty: (paneId: string, ptyId: string) => void;
   applyStatusEvent: (event: PtyStatusEvent) => void;
   applyExitEvent: (event: PtyExitEvent) => void;
@@ -70,6 +86,13 @@ interface TerminalState {
   handleLayoutCommand: (event: LayoutCommandEvent) => void;
   closePaneForce: (paneId: string) => void;
   closeTabForce: (tabId: string) => void;
+  diagnoseFailedCommand: (
+    sourcePaneId: string,
+    command: string,
+    exitCode: number,
+    output: string,
+    cwd: string,
+  ) => 'sent' | 'draft';
   countBusyInPane: (paneId: string) => number;
   countBusyInTab: (tabId: string) => number;
   countBusyTotal: () => number;
@@ -95,7 +118,10 @@ interface TerminalState {
   clearToast: () => void;
 }
 
-function makeEmptyPane(title = 'New Pane'): PaneModel {
+function makeEmptyPane(
+  title = translate()('terminal.newPaneTitle'),
+  initialCwd: string | null = null,
+): PaneModel {
   return {
     id: nextUid('pane'),
     mode: 'launcher',
@@ -105,12 +131,60 @@ function makeEmptyPane(title = 'New Pane'): PaneModel {
     resumePresetId: null,
     launchSpec: null,
     status: 'idle',
+    initialCwd,
+    liveCwd: initialCwd,
     activePorts: [],
     exitInfo: null,
     unreadAttention: false,
     lastNotice: null,
     clearNonce: 0,
     searchOpen: false,
+    searchFocusNonce: 0,
+  };
+}
+
+function resolveInheritedCwd(
+  panes: Record<string, PaneModel>,
+  sourcePaneId: string | undefined,
+): string | null {
+  if (!useSkinStore.getState().inheritPaneCwd || !sourcePaneId) return null;
+  return panes[sourcePaneId]?.liveCwd ?? null;
+}
+
+function applyPresetLaunchToState(
+  state: TerminalState,
+  paneId: string,
+  preset: CliPreset,
+  resume: boolean,
+): TerminalState | Pick<TerminalState, 'panes' | 'tabs'> {
+  const existing = state.panes[paneId];
+  if (!existing) return state;
+  if (existing.ptyId) void ptyKill(existing.ptyId);
+  const spec = createLaunchSpec(preset, resume);
+  return {
+    panes: {
+      ...state.panes,
+      [paneId]: {
+        ...existing,
+        mode: 'terminal',
+        ptyId: null,
+        presetId: preset.id,
+        title: spec.title,
+        launchSpec: spec,
+        status: spec.command ? 'running' : 'idle',
+        activePorts: [],
+        exitInfo: null,
+        unreadAttention: false,
+        lastNotice: null,
+      },
+    },
+    tabs: state.tabs.map((tab) => {
+      const ids = collectLeafPaneIds(tab.root);
+      if (ids.length === 1 && ids[0] === paneId && !tab.customTitle) {
+        return { ...tab, title: spec.title };
+      }
+      return tab;
+    }),
   };
 }
 
@@ -148,12 +222,15 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
             resumePresetId: leaf.presetId,
             launchSpec: null,
             status: 'idle',
+            initialCwd: null,
+            liveCwd: null,
             activePorts: [],
             exitInfo: null,
             unreadAttention: false,
             lastNotice: null,
             clearNonce: 0,
             searchOpen: false,
+            searchFocusNonce: 0,
           };
         }
         return {
@@ -161,6 +238,8 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
           title: st.title,
           root: hydrated.root,
           focusedPaneId: hydrated.leaves[0]?.paneId ?? nextUid('pane'),
+          zoomedPaneId: null,
+          customTitle: false,
         };
       });
       const activeId = matchedActiveId ?? tabs[0]?.id ?? null;
@@ -185,12 +264,55 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
       title: pane.title,
       root: { type: 'leaf', paneId: pane.id },
       focusedPaneId: pane.id,
+      zoomedPaneId: null,
+      customTitle: false,
     };
     set({ tabs: [tab], activeTabId: tab.id, panes });
   },
 
+  initForScratch: (presets, initialCwd) => {
+    const oldPanes = Object.values(get().panes);
+    for (const p of oldPanes) {
+      if (p.ptyId) void ptyKill(p.ptyId);
+    }
+    const shellPreset = presets.find((p) => p.id === 'shell') ?? null;
+    const launchSpec = shellPreset
+      ? createLaunchSpec(shellPreset, false)
+      : {
+          presetId: 'shell',
+          command: null,
+          args: [],
+          env: null,
+          title: '~',
+          fileRefTemplate: '{{relPath}} ',
+          lineRefTemplate: '{{relPath}}:{{startLine}}-{{endLine}} ',
+          newlineSequence: '\n',
+          imagePasteMode: 'path' as const,
+          triggers: [],
+        };
+    const pane = makeEmptyPane('~', initialCwd);
+    pane.mode = 'terminal';
+    pane.presetId = launchSpec.presetId;
+    pane.launchSpec = launchSpec;
+    const tab: TerminalTab = {
+      id: nextUid('tab'),
+      title: '~',
+      root: { type: 'leaf', paneId: pane.id },
+      focusedPaneId: pane.id,
+      zoomedPaneId: null,
+      customTitle: false,
+    };
+    set({ tabs: [tab], activeTabId: tab.id, panes: { [pane.id]: pane } });
+  },
+
   createTab: (preset) => {
-    const pane = makeEmptyPane(preset?.shortLabel ?? 'Terminal');
+    const prev = get();
+    const activeTab = prev.tabs.find((t) => t.id === prev.activeTabId);
+    const inheritedCwd = resolveInheritedCwd(prev.panes, activeTab?.focusedPaneId);
+    const pane = makeEmptyPane(
+      preset?.shortLabel ?? translate()('titlebar.defaultTabTitle'),
+      inheritedCwd,
+    );
     if (preset) {
       pane.mode = 'terminal';
       pane.presetId = preset.id;
@@ -202,6 +324,8 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
       title: pane.title,
       root: { type: 'leaf', paneId: pane.id },
       focusedPaneId: pane.id,
+      zoomedPaneId: null,
+      customTitle: false,
     };
     set((state) => ({
       tabs: [...state.tabs, tab],
@@ -240,6 +364,51 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     if (nextTab) get().selectTab(nextTab.id);
   },
 
+  renameTab: (tabId, rawTitle) =>
+    set((state) => ({
+      tabs: state.tabs.map((tab) => {
+        if (tab.id !== tabId) return tab;
+        const trimmed = rawTitle.trim();
+        if (trimmed.length > 0) {
+          return { ...tab, title: trimmed, customTitle: true };
+        }
+        const fallback = state.panes[tab.focusedPaneId]?.title ?? tab.title;
+        return { ...tab, title: fallback, customTitle: false };
+      }),
+    })),
+
+  reorderTab: (fromTabId, toTabId) =>
+    set((state) => {
+      if (fromTabId === toTabId) return state;
+      const fromIdx = state.tabs.findIndex((t) => t.id === fromTabId);
+      const toIdx = state.tabs.findIndex((t) => t.id === toTabId);
+      if (fromIdx === -1 || toIdx === -1) return state;
+      const nextTabs = [...state.tabs];
+      const [moved] = nextTabs.splice(fromIdx, 1);
+      if (!moved) return state;
+      nextTabs.splice(toIdx, 0, moved);
+      return { tabs: nextTabs };
+    }),
+
+  toggleZoomPane: (paneId) =>
+    set((state) => {
+      const targetTab = paneId
+        ? state.tabs.find((t) => containsPane(t.root, paneId))
+        : state.tabs.find((t) => t.id === state.activeTabId);
+      if (!targetTab) return state;
+      const leafIds = collectLeafPaneIds(targetTab.root);
+      const targetPaneId = paneId && leafIds.includes(paneId) ? paneId : targetTab.focusedPaneId;
+      const nextZoom =
+        leafIds.length <= 1 ? null : targetTab.zoomedPaneId === targetPaneId ? null : targetPaneId;
+      return {
+        tabs: state.tabs.map((tab) =>
+          tab.id === targetTab.id
+            ? { ...tab, focusedPaneId: targetPaneId, zoomedPaneId: nextZoom }
+            : tab,
+        ),
+      };
+    }),
+
   focusPane: (paneId) =>
     set((state) => {
       const p = state.panes[paneId];
@@ -256,9 +425,14 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
         : state.panes;
       return {
         panes: nextPanes,
-        tabs: state.tabs.map((tab) =>
-          collectLeafPaneIds(tab.root).includes(paneId) ? { ...tab, focusedPaneId: paneId } : tab,
-        ),
+        tabs: state.tabs.map((tab) => {
+          if (!collectLeafPaneIds(tab.root).includes(paneId)) return tab;
+          return {
+            ...tab,
+            focusedPaneId: paneId,
+            zoomedPaneId: tab.zoomedPaneId && tab.zoomedPaneId !== paneId ? null : tab.zoomedPaneId,
+          };
+        }),
       };
     }),
 
@@ -271,7 +445,8 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
   },
 
   splitPane: (paneId, direction) => {
-    const newPane = makeEmptyPane();
+    const inheritedCwd = resolveInheritedCwd(get().panes, paneId);
+    const newPane = makeEmptyPane(undefined, inheritedCwd);
     set((state) => ({
       panes: { ...state.panes, [newPane.id]: newPane },
       tabs: state.tabs.map((tab) => {
@@ -280,6 +455,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
           ...tab,
           root: splitLeaf(tab.root, paneId, newPane.id, direction, nextUid('split')),
           focusedPaneId: newPane.id,
+          zoomedPaneId: null,
         };
       }),
     }));
@@ -293,36 +469,12 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     })),
 
   launchPanePreset: (paneId, preset, resume = false) =>
+    set((state) => applyPresetLaunchToState(state, paneId, preset, resume)),
+
+  resumePane: (paneId, preset) =>
     set((state) => {
-      const existing = state.panes[paneId];
-      if (!existing) return state;
-      if (existing.ptyId) void ptyKill(existing.ptyId);
-      const spec = createLaunchSpec(preset, resume);
-      return {
-        panes: {
-          ...state.panes,
-          [paneId]: {
-            ...existing,
-            mode: 'terminal',
-            ptyId: null,
-            presetId: preset.id,
-            title: spec.title,
-            launchSpec: spec,
-            status: spec.command ? 'running' : 'idle',
-            activePorts: [],
-            exitInfo: null,
-            unreadAttention: false,
-            lastNotice: null,
-          },
-        },
-        tabs: state.tabs.map((tab) => {
-          const ids = collectLeafPaneIds(tab.root);
-          if (ids.length === 1 && ids[0] === paneId) {
-            return { ...tab, title: spec.title };
-          }
-          return tab;
-        }),
-      };
+      if (!preset.resumeArgs || preset.resumeArgs.length === 0) return state;
+      return applyPresetLaunchToState(state, paneId, preset, true);
     }),
 
   showPaneLauncher: (paneId) =>
@@ -359,7 +511,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
       };
     }),
 
-  setPanePty: (paneId, ptyId, title) =>
+  setPanePty: (paneId, ptyId, title, resolvedCwd) =>
     set((state) => {
       const pane = state.panes[paneId];
       if (!pane) return state;
@@ -371,10 +523,28 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
             ptyId,
             title: pane.launchSpec?.title || title,
             status: pane.launchSpec?.command ? 'running' : 'idle',
+            liveCwd: pane.liveCwd ?? resolvedCwd ?? pane.initialCwd,
           },
         },
       };
     }),
+
+  setPaneLiveCwd: (paneId, cwd) =>
+    set((state) => {
+      const pane = state.panes[paneId];
+      if (!pane || pane.liveCwd === cwd) return state;
+      return {
+        panes: {
+          ...state.panes,
+          [paneId]: { ...pane, liveCwd: cwd },
+        },
+      };
+    }),
+
+  applyOscCwdEvent: (event) => {
+    const entry = Object.values(get().panes).find((p) => p.ptyId === event.ptyId);
+    if (entry) get().setPaneLiveCwd(entry.id, event.cwd);
+  },
 
   clearPanePty: (paneId, ptyId) =>
     set((state) => {
@@ -467,11 +637,16 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
   setPaneSearchOpen: (paneId, searchOpen) =>
     set((state) => {
       const pane = state.panes[paneId];
-      if (!pane || pane.searchOpen === searchOpen) return state;
+      if (!pane) return state;
+      if (!searchOpen && !pane.searchOpen) return state;
       return {
         panes: {
           ...state.panes,
-          [paneId]: { ...pane, searchOpen },
+          [paneId]: {
+            ...pane,
+            searchOpen,
+            searchFocusNonce: searchOpen ? pane.searchFocusNonce + 1 : pane.searchFocusNonce,
+          },
         },
       };
     }),
@@ -527,12 +702,15 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
       const nextRoot = removeLeaf(tab.root, paneId);
       if (nextRoot) {
         const remaining = collectLeafPaneIds(nextRoot);
+        const nextZoom =
+          remaining.length <= 1 || tab.zoomedPaneId === paneId ? null : tab.zoomedPaneId;
         updatedTabs.push({
           ...tab,
           root: nextRoot,
           focusedPaneId: remaining.includes(tab.focusedPaneId)
             ? tab.focusedPaneId
             : (remaining[0] ?? tab.focusedPaneId),
+          zoomedPaneId: nextZoom,
         });
       }
     }
@@ -545,6 +723,8 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
         title: fallback.title,
         root: { type: 'leaf', paneId: fallback.id },
         focusedPaneId: fallback.id,
+        zoomedPaneId: null,
+        customTitle: false,
       };
       set({ tabs: [freshTab], activeTabId: freshTab.id, panes: nextPanes });
       return;
@@ -577,6 +757,8 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
         title: fallback.title,
         root: { type: 'leaf', paneId: fallback.id },
         focusedPaneId: fallback.id,
+        zoomedPaneId: null,
+        customTitle: false,
       };
       set({ tabs: [freshTab], activeTabId: freshTab.id, panes: nextPanes });
       return;
@@ -727,4 +909,47 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     set({ toast: { id: toastSeq, text, tone } });
   },
   clearToast: () => set({ toast: null }),
+
+  diagnoseFailedCommand: (sourcePaneId, command, exitCode, output, cwd) => {
+    const { tabs, activeTabId, panes } = get();
+    const prompt = formatFailedCommandDiagnostic({
+      command,
+      exitCode,
+      cwd,
+      output,
+      locale: useI18nStore.getState().resolvedLocale,
+    });
+    const isLiveAiAgent = (pane: PaneModel | undefined): pane is PaneModel =>
+      Boolean(
+        pane &&
+          pane.id !== sourcePaneId &&
+          pane.mode === 'terminal' &&
+          pane.ptyId &&
+          pane.status !== 'exited' &&
+          pane.launchSpec?.command,
+      );
+
+    const activeTab = tabs.find((t) => t.id === activeTabId);
+    const orderedTabs = activeTab
+      ? [activeTab, ...tabs.filter((t) => t.id !== activeTab.id)]
+      : tabs;
+
+    for (const tab of orderedTabs) {
+      for (const id of collectLeafPaneIds(tab.root)) {
+        const candidate = panes[id];
+        if (isLiveAiAgent(candidate) && candidate.ptyId) {
+          void ptyWrite(candidate.ptyId, encoder.encode(wrapBracketedPaste(prompt)));
+          get().markPaneUserInput(candidate.id);
+          if (tab.id !== activeTabId) get().selectTab(tab.id);
+          get().focusPane(candidate.id);
+          get().showToast(translate()('toast.diagnosticFed', { target: candidate.title }), 'info');
+          return 'sent';
+        }
+      }
+    }
+
+    useDraftStore.getState().openDraft(prompt);
+    get().showToast(translate()('toast.diagnosticToDraft'), 'info');
+    return 'draft';
+  },
 }));

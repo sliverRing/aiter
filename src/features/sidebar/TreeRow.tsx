@@ -37,10 +37,12 @@ export function TreeRow({
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
   const [draftName, setDraftName] = useState(node.name);
   const renameRef = useRef<HTMLInputElement | null>(null);
+  const renameSettledRef = useRef(false);
   const indentPx = 8 + depth * 12;
 
   useEffect(() => {
     if (!isRenaming) return;
+    renameSettledRef.current = false;
     setDraftName(node.name);
     requestAnimationFrame(() => {
       const el = renameRef.current;
@@ -52,6 +54,16 @@ export function TreeRow({
   }, [isRenaming, node.name, node.isDir]);
 
   if (isRenaming) {
+    const submitRenameOnce = () => {
+      if (renameSettledRef.current) return;
+      renameSettledRef.current = true;
+      onSubmitRename(draftName);
+    };
+    const cancelRenameOnce = () => {
+      if (renameSettledRef.current) return;
+      renameSettledRef.current = true;
+      onCancelRename();
+    };
     return (
       <div
         className="flex h-tree-row w-full items-center gap-1.5 pr-2"
@@ -72,10 +84,17 @@ export function TreeRow({
           type="text"
           value={draftName}
           onChange={(e) => setDraftName(e.target.value)}
-          onBlur={() => onSubmitRename(draftName)}
+          onBlur={submitRenameOnce}
           onKeyDown={(e) => {
-            if (e.key === 'Enter') onSubmitRename(draftName);
-            if (e.key === 'Escape') onCancelRename();
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              submitRenameOnce();
+            } else if (e.key === 'Escape') {
+              e.preventDefault();
+              e.stopPropagation();
+              cancelRenameOnce();
+            }
           }}
           className="skin-input h-[22px] min-w-0 flex-1 border-strong px-1.5 text-[12px] text-primary outline-none"
         />

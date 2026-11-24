@@ -73,20 +73,35 @@ pub fn resolve_safe_path(
         return Ok((canon_root, canon_target));
     }
 
-    // Verify nearest existing ancestor does not escape project root via symlink.
-    let mut probe = joined.as_path();
-    while !probe.exists() {
-        probe = probe
-            .parent()
-            .ok_or_else(|| AppError::new(ErrorCode::PathOutOfBounds, "Invalid target ancestor"))?;
-    }
-    let canon_ancestor = fs::canonicalize(probe)
-        .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?;
-    if !canon_ancestor.starts_with(&canon_root) {
-        return Err(AppError::new(
-            ErrorCode::PathOutOfBounds,
-            "Target ancestor escapes project root",
-        ));
+    // Walk components with symlink_metadata so dangling symlinks cannot escape project root.
+    let mut cur = canon_root.clone();
+    for comp in rel.components() {
+        let Component::Normal(seg) = comp else {
+            continue;
+        };
+        cur.push(seg);
+        match fs::symlink_metadata(&cur) {
+            Ok(meta) => {
+                let resolved = fs::canonicalize(&cur).map_err(|_| {
+                    AppError::new(
+                        ErrorCode::PathOutOfBounds,
+                        if meta.file_type().is_symlink() {
+                            "Dangling symlink cannot be resolved safely inside project root"
+                        } else {
+                            "Target path cannot be resolved safely inside project root"
+                        },
+                    )
+                })?;
+                if !resolved.starts_with(&canon_root) {
+                    return Err(AppError::new(
+                        ErrorCode::PathOutOfBounds,
+                        "Resolved path escapes project root",
+                    ));
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => break,
+            Err(err) => return Err(AppError::new(ErrorCode::FsError, err.to_string())),
+        }
     }
     Ok((canon_root, joined))
 }
@@ -288,23 +303,6 @@ pub fn trash_entry(project_root: &str, rel_path: &str) -> Result<(), AppError> {
         ));
     }
     trash::delete(&target).map_err(|err| AppError::new(ErrorCode::TrashFailed, err.to_string()))
-}
-
-pub fn reveal_in_os(project_root: &str, rel_path: &str) -> Result<(), AppError> {
-    let (_, target) = resolve_safe_path(project_root, rel_path, true)?;
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("open")
-            .arg("-R")
-            .arg(&target)
-            .spawn()
-            .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?;
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = target;
-    }
-    Ok(())
 }
 
 pub fn decode_text_bytes(raw: &[u8], truncated: bool) -> (String, bool) {

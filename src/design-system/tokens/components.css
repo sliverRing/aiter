@@ -204,10 +204,25 @@
     background: rgb(var(--rgb-accent) / 0.2);
   }
 
-  .welcome-tonal-card {
-    background: var(--bg-surface);
-    border: none;
-    box-shadow: none;
+  .welcome-cta-secondary {
+    background: var(--surface-card);
+    border: var(--border-width) solid var(--border-subtle);
+    box-shadow: var(--shadow-card);
+    transition:
+      background var(--duration-fast) var(--ease-snappy), border-color
+      var(--duration-fast) var(--ease-snappy), color var(--duration-fast) var(--ease-snappy),
+      box-shadow var(--duration-fast) var(--ease-snappy), transform var(--duration-fast)
+      var(--ease-tactile);
+  }
+
+  .welcome-cta-secondary:hover {
+    background: var(--surface-card-hover);
+    border-color: var(--border-strong);
+    box-shadow: var(--shadow-card-hover);
+  }
+
+  .welcome-cta-secondary:active {
+    transform: scale(0.995);
   }
 
   .keycap-flat {
@@ -267,7 +282,7 @@
 
   .skin-tooltip {
     background: rgb(var(--rgb-bg-drawer) / 0.94);
-    border: 1px solid rgb(var(--rgb-border-strong) / 0.92);
+    border: var(--border-width) solid var(--border-strong);
     border-radius: var(--radius-sm);
     backdrop-filter: blur(12px) saturate(135%);
     -webkit-backdrop-filter: blur(12px) saturate(135%);

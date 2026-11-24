@@ -2,14 +2,41 @@ use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::contracts::{EnvProbeSource, EnvSummary};
 
 const PROBE_TIMEOUT: Duration = Duration::from_millis(2000);
+const MAX_PROBE_STDOUT_BYTES: u64 = 1024 * 1024;
+const PROBE_START_SENTINEL: &str = "__AITER_ENV_BEGIN__";
+const PROBE_END_SENTINEL: &str = "__AITER_ENV_END__";
 const WELL_KNOWN_CLIS: [&str; 7] = ["claude", "codex", "agy", "aider", "opencode", "git", "node"];
+static LOCAL_HOSTNAME: OnceLock<Option<String>> = OnceLock::new();
+
+pub fn local_hostname() -> Option<String> {
+    LOCAL_HOSTNAME
+        .get_or_init(|| {
+            let from_cmd = Command::new("hostname")
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output()
+                .ok()
+                .filter(|out| out.status.success())
+                .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+                .filter(|s| !s.is_empty());
+            from_cmd.or_else(|| {
+                std::env::var("HOSTNAME")
+                    .or_else(|_| std::env::var("HOST"))
+                    .or_else(|_| std::env::var("COMPUTERNAME"))
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            })
+        })
+        .clone()
+}
 
 #[derive(Debug, Clone)]
 pub struct ResolvedEnv {
@@ -19,9 +46,32 @@ pub struct ResolvedEnv {
     pub duration_ms: u32,
 }
 
+#[derive(Debug, Default)]
+struct ProbeSlot {
+    cached: Option<ResolvedEnv>,
+    in_flight: bool,
+}
+
+struct InFlightGuard<'a> {
+    state: &'a (Mutex<ProbeSlot>, Condvar),
+    armed: bool,
+}
+
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        if let Ok(mut guard) = self.state.0.lock() {
+            guard.in_flight = false;
+        }
+        self.state.1.notify_all();
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct EnvService {
-    cached: Arc<RwLock<Option<ResolvedEnv>>>,
+    state: Arc<(Mutex<ProbeSlot>, Condvar)>,
 }
 
 impl Default for EnvService {
@@ -33,30 +83,43 @@ impl Default for EnvService {
 impl EnvService {
     pub fn new() -> Self {
         Self {
-            cached: Arc::new(RwLock::new(None)),
+            state: Arc::new((Mutex::new(ProbeSlot::default()), Condvar::new())),
         }
     }
 
     pub fn warm_up(&self) {
         let cloned = self.clone();
         thread::spawn(move || {
-            let resolved = probe_blocking(None);
-            if let Ok(mut guard) = cloned.cached.write() {
-                *guard = Some(resolved);
-            }
+            let _ = cloned.get_or_probe();
         });
     }
 
     pub fn get_or_probe(&self) -> ResolvedEnv {
-        if let Ok(guard) = self.cached.read() {
-            if let Some(env) = guard.as_ref() {
+        let (lock, cvar) = &*self.state;
+        if let Ok(mut guard) = lock.lock() {
+            while guard.in_flight && guard.cached.is_none() {
+                let Ok(next) = cvar.wait(guard) else {
+                    return probe_blocking(None);
+                };
+                guard = next;
+            }
+            if let Some(env) = guard.cached.as_ref() {
                 return env.clone();
             }
+            guard.in_flight = true;
         }
+
+        let mut in_flight_guard = InFlightGuard {
+            state: &self.state,
+            armed: true,
+        };
         let resolved = probe_blocking(None);
-        if let Ok(mut guard) = self.cached.write() {
-            *guard = Some(resolved.clone());
+        if let Ok(mut guard) = lock.lock() {
+            guard.cached = Some(resolved.clone());
+            guard.in_flight = false;
+            in_flight_guard.armed = false;
         }
+        cvar.notify_all();
         resolved
     }
 
@@ -76,6 +139,7 @@ impl EnvService {
             duration_ms: env.duration_ms,
             has_node: detected_bins.iter().any(|b| b == "node"),
             detected_bins,
+            hostname: local_hostname(),
         }
     }
 }
@@ -125,8 +189,18 @@ fn login_env_args(shell: &str) -> [&'static str; 4] {
         .and_then(|s| s.to_str())
         .unwrap_or("zsh");
     match base {
-        "fish" => ["-l", "-i", "-c", "env -0"],
-        _ => ["-l", "-i", "-c", "command env -0"],
+        "fish" => [
+            "-l",
+            "-i",
+            "-c",
+            "printf '__AITER_ENV_BEGIN__\\0'; env -0; printf '\\0__AITER_ENV_END__'",
+        ],
+        _ => [
+            "-l",
+            "-i",
+            "-c",
+            "printf '__AITER_ENV_BEGIN__\\0'; command env -0; printf '\\0__AITER_ENV_END__'",
+        ],
     }
 }
 
@@ -136,12 +210,17 @@ fn run_probe_command(shell: &str, args: &[&str], timeout: Duration) -> Option<Ve
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     let mut child = cmd.spawn().ok()?;
-    let mut stdout = child.stdout.take()?;
+    let stdout = child.stdout.take()?;
 
     let reader = thread::spawn(move || {
         let mut buf = Vec::new();
-        let _ = stdout.read_to_end(&mut buf);
+        let _ = stdout.take(MAX_PROBE_STDOUT_BYTES).read_to_end(&mut buf);
         buf
     });
 
@@ -149,10 +228,19 @@ fn run_probe_command(shell: &str, args: &[&str], timeout: Duration) -> Option<Ve
     loop {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => return reader.join().ok(),
-            Ok(Some(_)) | Err(_) => return None,
+            Ok(Some(_)) | Err(_) => {
+                let _ = reader.join();
+                return None;
+            }
             Ok(None) if Instant::now() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
+                let pid = child.id();
+                thread::spawn(move || {
+                    #[cfg(unix)]
+                    crate::services::unix_pgid::terminate_process_group(pid);
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = reader.join();
+                });
                 return None;
             }
             Ok(None) => thread::sleep(Duration::from_millis(20)),
@@ -161,8 +249,24 @@ fn run_probe_command(shell: &str, args: &[&str], timeout: Duration) -> Option<Ve
 }
 
 pub fn parse_null_env(raw: &[u8]) -> HashMap<String, String> {
+    let start_marker = PROBE_START_SENTINEL.as_bytes();
+    let end_marker = PROBE_END_SENTINEL.as_bytes();
+    let sliced = if let Some(start_idx) = raw
+        .windows(start_marker.len())
+        .position(|w| w == start_marker)
+    {
+        let after_start = &raw[start_idx + start_marker.len()..];
+        let end_idx = after_start
+            .windows(end_marker.len())
+            .position(|w| w == end_marker)
+            .unwrap_or(after_start.len());
+        &after_start[..end_idx]
+    } else {
+        raw
+    };
+
     let mut map = HashMap::new();
-    for entry in raw.split(|b| *b == 0) {
+    for entry in sliced.split(|b| *b == 0) {
         if entry.is_empty() {
             continue;
         }
@@ -210,17 +314,30 @@ fn supplemental_paths() -> Vec<PathBuf> {
         paths.push(home.join(".volta/bin"));
         paths.push(home.join(".pyenv/shims"));
         if let Ok(entries) = std::fs::read_dir(home.join(".nvm/versions/node")) {
-            let mut versions: Vec<PathBuf> = entries
+            let mut versions: Vec<((u64, u64, u64), PathBuf)> = entries
                 .flatten()
-                .map(|e| e.path().join("bin"))
-                .filter(|p| p.is_dir())
+                .filter_map(|e| {
+                    let bin = e.path().join("bin");
+                    bin.is_dir().then(|| {
+                        let name = e.file_name();
+                        (parse_nvm_semver(&name.to_string_lossy()), bin)
+                    })
+                })
                 .collect();
-            versions.sort();
-            versions.reverse();
-            paths.extend(versions);
+            versions.sort_by(|a, b| b.0.cmp(&a.0));
+            paths.extend(versions.into_iter().map(|(_, p)| p));
         }
     }
     paths
+}
+
+pub fn parse_nvm_semver(dir_name: &str) -> (u64, u64, u64) {
+    let trimmed = dir_name.trim_start_matches(['v', 'V']);
+    let mut parts = trimmed.split('.').map(|p| p.parse::<u64>().unwrap_or(0));
+    let major = parts.next().unwrap_or(0);
+    let minor = parts.next().unwrap_or(0);
+    let patch = parts.next().unwrap_or(0);
+    (major, minor, patch)
 }
 
 pub fn find_executable_in_path(bin: &str, path_env: &str) -> Option<PathBuf> {

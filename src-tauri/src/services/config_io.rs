@@ -1,11 +1,15 @@
-use std::fs;
+use std::fs::{self, File};
+use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
 use crate::error::{AppError, ErrorCode};
+
+static CFG_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 pub fn read_json_or_default<T: DeserializeOwned + Default>(path: &Path) -> Result<T, AppError> {
     if !path.exists() {
@@ -25,25 +29,48 @@ pub fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), App
         fs::create_dir_all(parent)
             .map_err(|err| AppError::new(ErrorCode::ConfigIoError, err.to_string()))?;
     }
+    let seq = CFG_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp_name = format!(
-        ".{}.tmp.{}",
+        ".{}.tmp.{}.{seq}",
         path.file_name().and_then(|s| s.to_str()).unwrap_or("cfg"),
         std::process::id()
     );
     let tmp_path = path.with_file_name(tmp_name);
     let json = serde_json::to_string_pretty(value)
         .map_err(|err| AppError::new(ErrorCode::ConfigIoError, err.to_string()))?;
-    fs::write(&tmp_path, json)
+    let mut file = File::create(&tmp_path)
         .map_err(|err| AppError::new(ErrorCode::ConfigIoError, err.to_string()))?;
-    fs::rename(&tmp_path, path)
-        .map_err(|err| AppError::new(ErrorCode::ConfigIoError, err.to_string()))
+    if let Err(err) = file
+        .write_all(json.as_bytes())
+        .and_then(|()| file.sync_all())
+    {
+        drop(file);
+        let _ = fs::remove_file(&tmp_path);
+        return Err(AppError::new(ErrorCode::ConfigIoError, err.to_string()));
+    }
+    drop(file);
+    if let Err(err) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(AppError::new(ErrorCode::ConfigIoError, err.to_string()));
+    }
+    Ok(())
 }
 
 pub fn detect_git_branch(project_dir: &Path) -> Option<String> {
+    detect_git_branch_with_path(project_dir, None)
+}
+
+pub fn detect_git_branch_with_path(project_dir: &Path, path_env: Option<&str>) -> Option<String> {
     if !project_dir.is_dir() {
         return None;
     }
-    let output = Command::new("git")
+    let git_bin = path_env
+        .and_then(|env_path| crate::services::env_probe::find_executable_in_path("git", env_path))
+        .map_or_else(
+            || "git".to_string(),
+            |resolved| resolved.to_string_lossy().to_string(),
+        );
+    let output = Command::new(&git_bin)
         .arg("-C")
         .arg(project_dir)
         .args(["rev-parse", "--abbrev-ref", "HEAD"])
@@ -56,4 +83,59 @@ pub fn detect_git_branch(project_dir: &Path) -> Option<String> {
     }
     let branch = String::from_utf8_lossy(&output.stdout).trim().to_string();
     (!branch.is_empty()).then_some(branch)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde::{Deserialize, Serialize};
+    use uuid::Uuid;
+
+    use super::*;
+
+    #[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+    struct SampleCfg {
+        name: String,
+        count: u32,
+    }
+
+    #[test]
+    fn write_json_atomic_and_read_or_default_handle_roundtrip_empty_and_corrupt_files() {
+        let dir = std::env::temp_dir().join(format!("aiter-config-io-{}", Uuid::new_v4()));
+        let cfg_path = dir.join("nested/sample.json");
+
+        assert_eq!(
+            read_json_or_default::<SampleCfg>(&cfg_path).ok(),
+            Some(SampleCfg::default())
+        );
+
+        let payload = SampleCfg {
+            name: "aiter".to_string(),
+            count: 7,
+        };
+        assert!(write_json_atomic(&cfg_path, &payload).is_ok());
+        assert_eq!(
+            read_json_or_default::<SampleCfg>(&cfg_path).ok(),
+            Some(payload)
+        );
+
+        if let Ok(entries) = fs::read_dir(dir.join("nested")) {
+            let names: Vec<String> = entries
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .collect();
+            assert_eq!(names, vec!["sample.json".to_string()]);
+        }
+
+        assert!(fs::write(&cfg_path, "   \n").is_ok());
+        assert_eq!(
+            read_json_or_default::<SampleCfg>(&cfg_path).ok(),
+            Some(SampleCfg::default())
+        );
+
+        assert!(fs::write(&cfg_path, "{invalid json").is_ok());
+        let err = read_json_or_default::<SampleCfg>(&cfg_path);
+        assert!(err.is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

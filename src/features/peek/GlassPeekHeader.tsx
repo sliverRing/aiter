@@ -2,6 +2,7 @@ import type { PeekViewMode } from '@/core/contracts/generated';
 import { useI18n } from '@/core/i18n';
 import { getShortcutKeycaps } from '@/core/shortcuts/registry';
 import { FileTypeIcon, SkinIcon } from '@/design-system/icons';
+import { encodeTooltipKeys } from '@/design-system/primitives';
 import { useSkinStore } from '@/skins';
 import type { PeekDiffLayout, PeekPresentation } from './store';
 
@@ -116,7 +117,7 @@ export function GlassPeekHeader({
             disabled={saving}
             onClick={onSave}
             data-tooltip={t('peek.saveAria')}
-            data-tooltip-keys={getShortcutKeycaps('peek.save').join(',')}
+            data-tooltip-keys={encodeTooltipKeys(getShortcutKeycaps('peek.save'))}
             className="skin-btn-primary inline-flex h-[22px] cursor-pointer items-center gap-1 px-2 text-[11px] font-medium disabled:opacity-50"
           >
             <SkinIcon name="save" size={14} packId={packId} />
@@ -142,7 +143,7 @@ export function GlassPeekHeader({
             onClick={onTogglePin}
             aria-label={presentation === 'pinned' ? t('peek.unpinAction') : t('peek.pinAction')}
             data-tooltip={presentation === 'pinned' ? t('peek.unpinAction') : t('peek.pinAction')}
-            data-tooltip-keys={getShortcutKeycaps('peek.togglePin').join(',')}
+            data-tooltip-keys={encodeTooltipKeys(getShortcutKeycaps('peek.togglePin'))}
             className={[
               'cursor-pointer rounded-[4px] p-1 transition-colors hover:bg-hover',
               presentation === 'pinned'

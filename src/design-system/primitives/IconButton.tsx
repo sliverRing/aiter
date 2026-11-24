@@ -1,6 +1,6 @@
 import type { ButtonHTMLAttributes, ReactNode } from 'react';
 
-import type { TooltipSide } from './TooltipLayer';
+import { type TooltipSide, encodeTooltipKeys } from './TooltipLayer';
 
 export interface IconButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   label: string;
@@ -26,7 +26,7 @@ export function IconButton({
       aria-label={label}
       data-active={active ? 'true' : 'false'}
       data-tooltip={label}
-      data-tooltip-keys={shortcut && shortcut.length > 0 ? shortcut.join(',') : undefined}
+      data-tooltip-keys={encodeTooltipKeys(shortcut)}
       data-tooltip-side={tooltipSide}
       {...rest}
       className={[

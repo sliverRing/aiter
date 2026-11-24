@@ -147,6 +147,7 @@
   :root[data-chrome-style="neon"] .skin-btn-primary,
   :root[data-chrome-style="neon"] .skin-btn-secondary,
   :root[data-chrome-style="neon"] .welcome-cta-flat,
+  :root[data-chrome-style="neon"] .welcome-cta-secondary,
   :root[data-chrome-style="neon"] .launcher-card {
     border-radius: 0;
     clip-path: polygon(
@@ -174,6 +175,17 @@
 
   :root[data-chrome-style="neon"] .launcher-card:hover {
     transform: translateY(-1px);
+    border-color: #00e5ff;
+    background: var(--surface-card-hover);
+    box-shadow: inset 0 1px 0 rgba(0, 229, 255, 0.55);
+  }
+
+  :root[data-chrome-style="neon"] .welcome-cta-secondary {
+    border: 1px solid rgba(0, 229, 255, 0.24);
+    background: var(--surface-card);
+  }
+
+  :root[data-chrome-style="neon"] .welcome-cta-secondary:hover {
     border-color: #00e5ff;
     background: var(--surface-card-hover);
     box-shadow: inset 0 1px 0 rgba(0, 229, 255, 0.55);

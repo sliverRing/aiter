@@ -1,6 +1,22 @@
 import { describe, expect, it } from 'vitest';
 
-import { computeTooltipPosition } from './TooltipLayer';
+import { computeTooltipPosition, encodeTooltipKeys, parseTooltipKeys } from './TooltipLayer';
+
+describe('tooltip key encoding', () => {
+  it('preserves comma keycaps across encode and parse round-trip', () => {
+    const encoded = encodeTooltipKeys(['Cmd', ',']);
+    expect(encoded).toBe('["Cmd",","]');
+    expect(parseTooltipKeys(encoded)).toEqual(['Cmd', ',']);
+    expect(encodeTooltipKeys([])).toBeUndefined();
+    expect(encodeTooltipKeys(undefined)).toBeUndefined();
+  });
+
+  it('supports legacy plain or comma-delimited tooltip key attributes', () => {
+    expect(parseTooltipKeys('Esc')).toEqual(['Esc']);
+    expect(parseTooltipKeys('Cmd, F')).toEqual(['Cmd', 'F']);
+    expect(parseTooltipKeys(null)).toEqual([]);
+  });
+});
 
 describe('computeTooltipPosition', () => {
   const viewport = { width: 800, height: 600 };

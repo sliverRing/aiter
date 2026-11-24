@@ -24,8 +24,18 @@ pub struct PtySpawnRequest {
     pub command: Option<String>,
     pub args: Option<Vec<String>>,
     pub env: Option<HashMap<String, String>>,
+    #[serde(default)]
+    pub triggers: Option<Vec<String>>,
     pub cols: u16,
     pub rows: u16,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct PtyOscCwdEvent {
+    pub pty_id: String,
+    pub cwd: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

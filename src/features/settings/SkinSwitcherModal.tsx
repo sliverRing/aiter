@@ -23,6 +23,14 @@ export function SkinSwitcherModal() {
 
   const [activeIdx, setActiveIdx] = useState(0);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const prevOpenRef = useRef(false);
+
+  useEffect(() => {
+    if (prevOpenRef.current && !open && useSkinStore.getState().isPreviewing) {
+      void cancelPreview();
+    }
+    prevOpenRef.current = open;
+  }, [open, cancelPreview]);
 
   useEffect(() => {
     if (!open) return;

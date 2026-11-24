@@ -125,4 +125,28 @@ export const workspaceActionIcons = {
       <rect x="11" y="11" width="2" height="2" fill="var(--accent)" />
     </PixelFrame>
   ),
+  'pane-zoom': (p) => (
+    <PixelFrame {...p}>
+      <rect x="9" y="2" width="5" height="2" fill="var(--accent)" />
+      <rect x="12" y="4" width="2" height="3" fill="var(--accent)" />
+      <rect x="10" y="4" width="2" height="2" />
+      <rect x="8" y="6" width="2" height="2" />
+      <rect x="2" y="12" width="5" height="2" fill="var(--accent-alt)" />
+      <rect x="2" y="9" width="2" height="3" fill="var(--accent-alt)" />
+      <rect x="4" y="10" width="2" height="2" />
+      <rect x="6" y="8" width="2" height="2" />
+    </PixelFrame>
+  ),
+  'pane-unzoom': (p) => (
+    <PixelFrame {...p}>
+      <rect x="2" y="2" width="2" height="2" />
+      <rect x="4" y="4" width="2" height="2" />
+      <rect x="6" y="3" width="1" height="4" fill="var(--accent)" />
+      <rect x="3" y="6" width="3" height="1" fill="var(--accent)" />
+      <rect x="12" y="12" width="2" height="2" />
+      <rect x="10" y="10" width="2" height="2" />
+      <rect x="9" y="9" width="1" height="4" fill="var(--accent-alt)" />
+      <rect x="10" y="9" width="3" height="1" fill="var(--accent-alt)" />
+    </PixelFrame>
+  ),
 } satisfies Record<string, SvgIconComponent>;

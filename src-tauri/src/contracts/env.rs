@@ -19,4 +19,6 @@ pub struct EnvSummary {
     pub duration_ms: u32,
     pub has_node: bool,
     pub detected_bins: Vec<String>,
+    #[serde(default)]
+    pub hostname: Option<String>,
 }

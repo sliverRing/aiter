@@ -1,5 +1,3 @@
-export { GlassPill } from './GlassPill';
-export type { GlassPillProps } from './GlassPill';
 export { IconButton } from './IconButton';
 export type { IconButtonProps } from './IconButton';
 export { Keycap } from './Keycap';
@@ -10,7 +8,12 @@ export { StatusDot } from './StatusDot';
 export type { StatusDotProps } from './StatusDot';
 export { Switch } from './Switch';
 export type { SwitchProps } from './Switch';
-export { TooltipLayer, computeTooltipPosition } from './TooltipLayer';
+export {
+  TooltipLayer,
+  computeTooltipPosition,
+  encodeTooltipKeys,
+  parseTooltipKeys,
+} from './TooltipLayer';
 export type { TooltipSide } from './TooltipLayer';
 export { createPresenceController, resolvePresenceSnapshot, usePresence } from './usePresence';
 export type { PresencePhase, PresenceSnapshot } from './usePresence';
