@@ -1,0 +1,124 @@
+@layer components {
+  :root[data-chrome-style="pixel"] .panel-island,
+  :root[data-chrome-style="pixel"] .dialog-sheet,
+  :root[data-chrome-style="pixel"] .skin-modal,
+  :root[data-chrome-style="pixel"] .glass-pill,
+  :root[data-chrome-style="pixel"] .skin-tab,
+  :root[data-chrome-style="pixel"] .skin-pane-index,
+  :root[data-chrome-style="pixel"] .skin-tree-row,
+  :root[data-chrome-style="pixel"] .switch-track,
+  :root[data-chrome-style="pixel"] .switch-thumb,
+  :root[data-chrome-style="pixel"] .skin-status-dot,
+  :root[data-chrome-style="pixel"] .keycap-flat,
+  :root[data-chrome-style="pixel"] .launcher-card,
+  :root[data-chrome-style="pixel"] .cli-emblem-tile,
+  :root[data-chrome-style="pixel"] .dialog-btn-secondary,
+  :root[data-chrome-style="pixel"] .dialog-btn-danger,
+  :root[data-chrome-style="pixel"] .welcome-cta-flat,
+  [data-skin-preview="pixel"].skin-preview-window,
+  [data-skin-preview="pixel"] .skin-preview-tab,
+  [data-skin-preview="pixel"] .skin-preview-keycap {
+    border-radius: 0;
+  }
+
+  :root[data-chrome-style="pixel"] .dialog-sheet,
+  :root[data-chrome-style="pixel"] .skin-modal,
+  [data-skin-preview="pixel"].skin-preview-window {
+    border: 1px solid rgba(245, 158, 11, 0.48);
+    box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.14);
+  }
+
+  :root[data-chrome-style="pixel"][data-fx="on"] .dialog-sheet::before,
+  :root[data-chrome-style="pixel"][data-fx="on"] .skin-modal::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 2;
+    background-image: linear-gradient(#f59e0b, #f59e0b), linear-gradient(#f59e0b, #f59e0b),
+      linear-gradient(#38bdf8, #38bdf8), linear-gradient(#38bdf8, #38bdf8);
+    background-size: 4px 4px;
+    background-position: 0 0, 100% 0, 0 100%, 100% 100%;
+    background-repeat: no-repeat;
+  }
+
+  :root[data-chrome-style="pixel"] .panel-island {
+    clip-path: none;
+    border: 1px solid rgba(56, 189, 248, 0.18);
+    box-shadow: none;
+  }
+
+  :root[data-chrome-style="pixel"] .font-display {
+    letter-spacing: 0.02em;
+  }
+
+  :root[data-chrome-style="pixel"] .skin-tab {
+    font-size: 10px;
+  }
+
+  :root[data-chrome-style="pixel"] .skin-tab[data-active="true"],
+  [data-skin-preview="pixel"] .skin-preview-tab {
+    border-color: #f59e0b;
+    background: rgba(245, 158, 11, 0.16);
+    box-shadow: inset 0 2px 0 #f59e0b;
+  }
+
+  :root[data-chrome-style="pixel"] .skin-pane-header {
+    border-bottom: 1px solid rgba(56, 189, 248, 0.16);
+  }
+
+  :root[data-chrome-style="pixel"] .skin-pane-index {
+    font-size: 9px;
+    border: 1px solid rgba(245, 158, 11, 0.65);
+    background: rgba(245, 158, 11, 0.14);
+    color: #facc15;
+  }
+
+  :root[data-chrome-style="pixel"] .skin-tree-row[data-selected="true"] {
+    background: rgba(245, 158, 11, 0.14);
+    box-shadow: inset 3px 0 0 #f59e0b;
+  }
+
+  :root[data-chrome-style="pixel"] .switch-track {
+    border: 1px solid rgba(56, 189, 248, 0.3);
+    box-shadow: none;
+  }
+
+  :root[data-chrome-style="pixel"] .switch-thumb {
+    box-shadow: none;
+  }
+
+  :root[data-chrome-style="pixel"] .keycap-flat,
+  [data-skin-preview="pixel"] .skin-preview-keycap {
+    font-size: 9px;
+    border: 1px solid rgba(56, 189, 248, 0.42);
+    background: rgba(30, 36, 64, 0.85);
+    box-shadow: none;
+  }
+
+  :root[data-chrome-style="pixel"] .dialog-btn-secondary,
+  :root[data-chrome-style="pixel"] .dialog-btn-danger,
+  :root[data-chrome-style="pixel"] .launcher-card {
+    font-family: var(--font-display);
+    box-shadow: none;
+  }
+
+  :root[data-chrome-style="pixel"] .launcher-card {
+    border: 1px solid rgba(56, 189, 248, 0.18);
+  }
+
+  :root[data-chrome-style="pixel"] .launcher-card:hover {
+    border-color: #f59e0b;
+  }
+
+  :root[data-chrome-style="pixel"] .glass-peek-panel {
+    border-radius: 0;
+    border: 2px solid rgba(56, 189, 248, 0.36);
+    box-shadow: none;
+  }
+}
+
+:root[data-chrome-style="pixel"] *::-webkit-scrollbar-thumb,
+:root[data-chrome-style="pixel"] .xterm .xterm-viewport::-webkit-scrollbar-thumb {
+  border-radius: 0;
+}

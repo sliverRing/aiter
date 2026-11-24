@@ -1,0 +1,722 @@
+import { create } from 'zustand';
+
+import type {
+  CliPreset,
+  EnvSummary,
+  LayoutCommandEvent,
+  LayoutDirection,
+  ProjectConfig,
+  PtyExitEvent,
+  PtyStatusEvent,
+} from '@/core/contracts/generated';
+import { translate } from '@/core/i18n';
+import { ptyKill, ptyWrite, ptyWriteBatch, windowNotify } from '@/core/ipc';
+import { formatCodeSnippet, formatFileRef, formatLineRef, wrapBracketedPaste } from '@/core/utils';
+import { useDraftStore } from './draftStore';
+import {
+  collectLeafPaneIds,
+  hydrateLayout,
+  removeLeaf,
+  splitLeaf,
+  updateSplitRatio,
+} from './splitTree';
+import {
+  type PaneModel,
+  type TerminalTab,
+  canClosePaneInWorkspace,
+  canCloseTabInWorkspace,
+  createLaunchSpec,
+  isPaneBusy,
+  nextUid,
+} from './storeHelpers';
+
+export interface ToastMessage {
+  id: number;
+  text: string;
+  tone: 'info' | 'error';
+}
+
+const encoder = new TextEncoder();
+const LAST_NOTIFY_MS = new Map<string, number>();
+const NOTIFY_COOLDOWN_MS = 5000;
+
+interface TerminalState {
+  tabs: TerminalTab[];
+  activeTabId: string | null;
+  panes: Record<string, PaneModel>;
+  toast: ToastMessage | null;
+  envSummary: EnvSummary | null;
+  setEnvSummary: (summary: EnvSummary) => void;
+  initForProject: (config: ProjectConfig, presets: CliPreset[]) => void;
+  createTab: (preset?: CliPreset | null) => void;
+  selectTab: (tabId: string) => void;
+  selectTabByIndex: (oneBased: number) => void;
+  cycleTab: (delta: -1 | 1) => void;
+  focusPane: (paneId: string) => void;
+  focusPaneByIndex: (oneBased: number) => void;
+  splitPane: (paneId: string, direction: LayoutDirection) => void;
+  updateRatio: (tabId: string, splitId: string, ratio: number) => void;
+  launchPanePreset: (paneId: string, preset: CliPreset, resume?: boolean) => void;
+  showPaneLauncher: (paneId: string) => void;
+  restartPane: (paneId: string) => void;
+  setPanePty: (paneId: string, ptyId: string, title: string) => void;
+  clearPanePty: (paneId: string, ptyId: string) => void;
+  applyStatusEvent: (event: PtyStatusEvent) => void;
+  applyExitEvent: (event: PtyExitEvent) => void;
+  markPaneUserInput: (paneId: string) => void;
+  clearActivePane: () => void;
+  setPaneSearchOpen: (paneId: string, open: boolean) => void;
+  handleLayoutCommand: (event: LayoutCommandEvent) => void;
+  closePaneForce: (paneId: string) => void;
+  closeTabForce: (tabId: string) => void;
+  countBusyInPane: (paneId: string) => number;
+  countBusyInTab: (tabId: string) => number;
+  countBusyTotal: () => number;
+  injectPathToPane: (paneId: string, relPath: string, absPath: string) => boolean;
+  injectPathToActivePane: (relPath: string, absPath: string) => boolean;
+  injectLineRefToTarget: (
+    target: 'active' | 'all' | string,
+    relPath: string,
+    absPath: string,
+    startLine: number,
+    endLine: number,
+  ) => number;
+  injectSnippetToTarget: (
+    target: 'active' | 'all' | string,
+    relPath: string,
+    startLine: number,
+    endLine: number,
+    code: string,
+  ) => number;
+  sendBracketedTextToActivePane: (text: string) => boolean;
+  broadcastBracketedTextToActiveTab: (text: string) => number;
+  showToast: (text: string, tone?: 'info' | 'error') => void;
+  clearToast: () => void;
+}
+
+function makeEmptyPane(title = 'New Pane'): PaneModel {
+  return {
+    id: nextUid('pane'),
+    mode: 'launcher',
+    ptyId: null,
+    title,
+    presetId: null,
+    resumePresetId: null,
+    launchSpec: null,
+    status: 'idle',
+    activePorts: [],
+    exitInfo: null,
+    unreadAttention: false,
+    lastNotice: null,
+    clearNonce: 0,
+    searchOpen: false,
+  };
+}
+
+export const useTerminalStore = create<TerminalState>((set, get) => ({
+  tabs: [],
+  activeTabId: null,
+  panes: {},
+  toast: null,
+  envSummary: null,
+  setEnvSummary: (envSummary) => set({ envSummary }),
+
+  initForProject: (config, presets) => {
+    const oldPanes = Object.values(get().panes);
+    for (const p of oldPanes) {
+      if (p.ptyId) void ptyKill(p.ptyId);
+    }
+
+    const panes: Record<string, PaneModel> = {};
+    const savedTabs = config.lastLayout?.tabs ?? [];
+    if (savedTabs.length > 0) {
+      const tabs: TerminalTab[] = savedTabs.map((st) => {
+        const hydrated = hydrateLayout(st.root, () => nextUid('n'));
+        for (const leaf of hydrated.leaves) {
+          panes[leaf.paneId] = {
+            id: leaf.paneId,
+            mode: leaf.presetId ? 'resume-skeleton' : 'launcher',
+            ptyId: null,
+            title: leaf.title ?? st.title,
+            presetId: leaf.presetId,
+            resumePresetId: leaf.presetId,
+            launchSpec: null,
+            status: 'idle',
+            activePorts: [],
+            exitInfo: null,
+            unreadAttention: false,
+            lastNotice: null,
+            clearNonce: 0,
+            searchOpen: false,
+          };
+        }
+        return {
+          id: st.id || nextUid('tab'),
+          title: st.title,
+          root: hydrated.root,
+          focusedPaneId: hydrated.leaves[0]?.paneId ?? nextUid('pane'),
+        };
+      });
+      const activeId = tabs.some((t) => t.id === config.lastLayout?.activeTabId)
+        ? (config.lastLayout?.activeTabId ?? tabs[0]?.id ?? null)
+        : (tabs[0]?.id ?? null);
+      set({ tabs, activeTabId: activeId, panes });
+      return;
+    }
+
+    const pane = makeEmptyPane();
+    const autoPreset = config.autoLaunchPresetId
+      ? (presets.find((p) => p.id === config.autoLaunchPresetId) ?? null)
+      : null;
+    if (autoPreset) {
+      pane.mode = 'terminal';
+      pane.presetId = autoPreset.id;
+      pane.title = autoPreset.shortLabel || autoPreset.name;
+      pane.launchSpec = createLaunchSpec(autoPreset, false);
+      pane.status = autoPreset.command ? 'running' : 'idle';
+    }
+    panes[pane.id] = pane;
+    const tab: TerminalTab = {
+      id: nextUid('tab'),
+      title: pane.title,
+      root: { type: 'leaf', paneId: pane.id },
+      focusedPaneId: pane.id,
+    };
+    set({ tabs: [tab], activeTabId: tab.id, panes });
+  },
+
+  createTab: (preset) => {
+    const pane = makeEmptyPane(preset?.shortLabel ?? 'Terminal');
+    if (preset) {
+      pane.mode = 'terminal';
+      pane.presetId = preset.id;
+      pane.launchSpec = createLaunchSpec(preset, false);
+      pane.status = preset.command ? 'running' : 'idle';
+    }
+    const tab: TerminalTab = {
+      id: nextUid('tab'),
+      title: pane.title,
+      root: { type: 'leaf', paneId: pane.id },
+      focusedPaneId: pane.id,
+    };
+    set((state) => ({
+      tabs: [...state.tabs, tab],
+      activeTabId: tab.id,
+      panes: { ...state.panes, [pane.id]: pane },
+    }));
+  },
+
+  selectTab: (tabId) =>
+    set((state) => {
+      const targetTab = state.tabs.find((t) => t.id === tabId);
+      if (!targetTab) return { activeTabId: tabId };
+      const nextPanes = { ...state.panes };
+      for (const id of collectLeafPaneIds(targetTab.root)) {
+        const p = nextPanes[id];
+        if (!p) continue;
+        nextPanes[id] = {
+          ...p,
+          unreadAttention: false,
+          status:
+            p.status === 'attention' ? (p.launchSpec?.command ? 'waiting' : 'idle') : p.status,
+        };
+      }
+      return { activeTabId: tabId, panes: nextPanes };
+    }),
+  selectTabByIndex: (oneBased) => {
+    const tab = get().tabs[oneBased - 1];
+    if (tab) get().selectTab(tab.id);
+  },
+  cycleTab: (delta) => {
+    const { tabs, activeTabId } = get();
+    if (tabs.length <= 1 || !activeTabId) return;
+    const idx = tabs.findIndex((t) => t.id === activeTabId);
+    const nextIdx = (idx + delta + tabs.length) % tabs.length;
+    const nextTab = tabs[nextIdx];
+    if (nextTab) get().selectTab(nextTab.id);
+  },
+
+  focusPane: (paneId) =>
+    set((state) => {
+      const p = state.panes[paneId];
+      const nextPanes = p
+        ? {
+            ...state.panes,
+            [paneId]: {
+              ...p,
+              unreadAttention: false,
+              status:
+                p.status === 'attention' ? (p.launchSpec?.command ? 'waiting' : 'idle') : p.status,
+            },
+          }
+        : state.panes;
+      return {
+        panes: nextPanes,
+        tabs: state.tabs.map((tab) =>
+          collectLeafPaneIds(tab.root).includes(paneId) ? { ...tab, focusedPaneId: paneId } : tab,
+        ),
+      };
+    }),
+
+  focusPaneByIndex: (oneBased) => {
+    const { tabs, activeTabId } = get();
+    const activeTab = tabs.find((t) => t.id === activeTabId);
+    if (!activeTab) return;
+    const paneId = collectLeafPaneIds(activeTab.root)[oneBased - 1];
+    if (paneId) get().focusPane(paneId);
+  },
+
+  splitPane: (paneId, direction) => {
+    const newPane = makeEmptyPane();
+    set((state) => ({
+      panes: { ...state.panes, [newPane.id]: newPane },
+      tabs: state.tabs.map((tab) => {
+        if (!collectLeafPaneIds(tab.root).includes(paneId)) return tab;
+        return {
+          ...tab,
+          root: splitLeaf(tab.root, paneId, newPane.id, direction, nextUid('split')),
+          focusedPaneId: newPane.id,
+        };
+      }),
+    }));
+  },
+
+  updateRatio: (tabId, splitId, ratio) =>
+    set((state) => ({
+      tabs: state.tabs.map((tab) =>
+        tab.id === tabId ? { ...tab, root: updateSplitRatio(tab.root, splitId, ratio) } : tab,
+      ),
+    })),
+
+  launchPanePreset: (paneId, preset, resume = false) =>
+    set((state) => {
+      const existing = state.panes[paneId];
+      if (!existing) return state;
+      if (existing.ptyId) void ptyKill(existing.ptyId);
+      const spec = createLaunchSpec(preset, resume);
+      return {
+        panes: {
+          ...state.panes,
+          [paneId]: {
+            ...existing,
+            mode: 'terminal',
+            ptyId: null,
+            presetId: preset.id,
+            title: spec.title,
+            launchSpec: spec,
+            status: spec.command ? 'running' : 'idle',
+            activePorts: [],
+            exitInfo: null,
+            unreadAttention: false,
+            lastNotice: null,
+          },
+        },
+        tabs: state.tabs.map((tab) => {
+          const ids = collectLeafPaneIds(tab.root);
+          if (ids.length === 1 && ids[0] === paneId) {
+            return { ...tab, title: spec.title };
+          }
+          return tab;
+        }),
+      };
+    }),
+
+  showPaneLauncher: (paneId) =>
+    set((state) => {
+      const existing = state.panes[paneId];
+      if (!existing) return state;
+      return {
+        panes: {
+          ...state.panes,
+          [paneId]: { ...existing, mode: 'launcher', resumePresetId: null },
+        },
+      };
+    }),
+
+  restartPane: (paneId) =>
+    set((state) => {
+      const existing = state.panes[paneId];
+      if (!existing?.launchSpec) return state;
+      if (existing.ptyId) void ptyKill(existing.ptyId);
+      return {
+        panes: {
+          ...state.panes,
+          [paneId]: {
+            ...existing,
+            ptyId: null,
+            launchSpec: { ...existing.launchSpec },
+            exitInfo: null,
+            activePorts: [],
+            unreadAttention: false,
+            lastNotice: null,
+            status: existing.launchSpec.command ? 'running' : 'idle',
+          },
+        },
+      };
+    }),
+
+  setPanePty: (paneId, ptyId, title) =>
+    set((state) => {
+      const pane = state.panes[paneId];
+      if (!pane) return state;
+      return {
+        panes: {
+          ...state.panes,
+          [paneId]: {
+            ...pane,
+            ptyId,
+            title: pane.launchSpec?.title || title,
+            status: pane.launchSpec?.command ? 'running' : 'idle',
+          },
+        },
+      };
+    }),
+
+  clearPanePty: (paneId, ptyId) =>
+    set((state) => {
+      const pane = state.panes[paneId];
+      if (!pane || pane.ptyId !== ptyId) return state;
+      return { panes: { ...state.panes, [paneId]: { ...pane, ptyId: null } } };
+    }),
+
+  applyStatusEvent: (event) => {
+    const prev = get();
+    const entry = Object.values(prev.panes).find((p) => p.ptyId === event.ptyId);
+    if (!entry) return;
+
+    const activeTab = prev.tabs.find((t) => t.id === prev.activeTabId);
+    const winFocused = typeof document !== 'undefined' ? document.hasFocus() : true;
+    const isCurrentlyViewed = winFocused && activeTab?.focusedPaneId === entry.id;
+    const hasAlert = event.state === 'attention' || event.bell || Boolean(event.notice);
+    const unreadAttention = isCurrentlyViewed ? false : entry.unreadAttention || hasAlert;
+
+    const shouldNotify =
+      !winFocused &&
+      (hasAlert ||
+        (event.state === 'waiting' &&
+          entry.status === 'running' &&
+          Boolean(entry.launchSpec?.command)));
+    if (shouldNotify) {
+      const now = Date.now();
+      const last = LAST_NOTIFY_MS.get(event.ptyId) ?? 0;
+      if (now - last >= NOTIFY_COOLDOWN_MS) {
+        LAST_NOTIFY_MS.set(event.ptyId, now);
+        const t = translate();
+        const title = hasAlert
+          ? t('notify.attentionTitle', { name: entry.title })
+          : t('notify.waitingTitle', { name: entry.title });
+        const body = event.notice?.trim() || t('notify.defaultBody');
+        void windowNotify(title, body).catch(() => {});
+      }
+    }
+
+    set((state) => {
+      const current = state.panes[entry.id];
+      if (!current) return state;
+      return {
+        panes: {
+          ...state.panes,
+          [entry.id]: {
+            ...current,
+            status: event.state,
+            activePorts: event.detectedPorts,
+            lastNotice: event.notice ?? current.lastNotice,
+            unreadAttention,
+          },
+        },
+      };
+    });
+  },
+
+  markPaneUserInput: (paneId) =>
+    set((state) => {
+      const pane = state.panes[paneId];
+      if (!pane) return state;
+      const nextStatus =
+        pane.status === 'waiting' || pane.status === 'attention'
+          ? pane.launchSpec?.command
+            ? 'running'
+            : 'idle'
+          : pane.status;
+      if (!pane.unreadAttention && nextStatus === pane.status) return state;
+      return {
+        panes: {
+          ...state.panes,
+          [paneId]: { ...pane, unreadAttention: false, status: nextStatus },
+        },
+      };
+    }),
+
+  clearActivePane: () =>
+    set((state) => {
+      const activeTab = state.tabs.find((t) => t.id === state.activeTabId);
+      const pane = activeTab ? state.panes[activeTab.focusedPaneId] : undefined;
+      if (!pane) return state;
+      return {
+        panes: {
+          ...state.panes,
+          [pane.id]: { ...pane, clearNonce: pane.clearNonce + 1 },
+        },
+      };
+    }),
+
+  setPaneSearchOpen: (paneId, searchOpen) =>
+    set((state) => {
+      const pane = state.panes[paneId];
+      if (!pane || pane.searchOpen === searchOpen) return state;
+      return {
+        panes: {
+          ...state.panes,
+          [paneId]: { ...pane, searchOpen },
+        },
+      };
+    }),
+
+  applyExitEvent: (event) =>
+    set((state) => {
+      const entry = Object.values(state.panes).find((p) => p.ptyId === event.ptyId);
+      if (!entry) return state;
+      return {
+        panes: {
+          ...state.panes,
+          [entry.id]: {
+            ...entry,
+            status: 'exited',
+            exitInfo: { exitCode: event.exitCode, signal: event.signal },
+          },
+        },
+      };
+    }),
+
+  handleLayoutCommand: (event) => {
+    const { tabs, activeTabId } = get();
+    const activeTab = tabs.find((t) => t.id === activeTabId);
+    if (!activeTab) return;
+    if (event.kind === 'split') {
+      get().splitPane(
+        event.targetPaneId ?? activeTab.focusedPaneId,
+        event.direction ?? 'horizontal',
+      );
+    } else if (event.kind === 'focus' && event.targetPaneId) {
+      get().focusPane(event.targetPaneId);
+    } else if (event.kind === 'close' && event.targetPaneId) {
+      get().closePaneForce(event.targetPaneId);
+    }
+  },
+
+  closePaneForce: (paneId) => {
+    const { tabs, activeTabId, panes } = get();
+    if (!canClosePaneInWorkspace(tabs, panes, paneId)) return;
+    const target = panes[paneId];
+    if (target?.ptyId) void ptyKill(target.ptyId);
+    const nextPanes = { ...panes };
+    delete nextPanes[paneId];
+
+    const updatedTabs: TerminalTab[] = [];
+    for (const tab of tabs) {
+      const ids = collectLeafPaneIds(tab.root);
+      if (!ids.includes(paneId)) {
+        updatedTabs.push(tab);
+        continue;
+      }
+      const nextRoot = removeLeaf(tab.root, paneId);
+      if (nextRoot) {
+        const remaining = collectLeafPaneIds(nextRoot);
+        updatedTabs.push({
+          ...tab,
+          root: nextRoot,
+          focusedPaneId: remaining.includes(tab.focusedPaneId)
+            ? tab.focusedPaneId
+            : (remaining[0] ?? tab.focusedPaneId),
+        });
+      }
+    }
+
+    if (updatedTabs.length === 0) {
+      const fallback = makeEmptyPane();
+      nextPanes[fallback.id] = fallback;
+      const freshTab: TerminalTab = {
+        id: nextUid('tab'),
+        title: fallback.title,
+        root: { type: 'leaf', paneId: fallback.id },
+        focusedPaneId: fallback.id,
+      };
+      set({ tabs: [freshTab], activeTabId: freshTab.id, panes: nextPanes });
+      return;
+    }
+
+    const nextActive = updatedTabs.some((t) => t.id === activeTabId)
+      ? activeTabId
+      : (updatedTabs[0]?.id ?? null);
+    set({ tabs: updatedTabs, activeTabId: nextActive, panes: nextPanes });
+  },
+
+  closeTabForce: (tabId) => {
+    const { tabs, panes } = get();
+    if (!canCloseTabInWorkspace(tabs, panes, tabId)) return;
+    const tab = tabs.find((t) => t.id === tabId);
+    if (!tab) return;
+    const ids = collectLeafPaneIds(tab.root);
+    const nextPanes = { ...get().panes };
+    for (const id of ids) {
+      const p = nextPanes[id];
+      if (p?.ptyId) void ptyKill(p.ptyId);
+      delete nextPanes[id];
+    }
+    const remaining = get().tabs.filter((t) => t.id !== tabId);
+    if (remaining.length === 0) {
+      const fallback = makeEmptyPane();
+      nextPanes[fallback.id] = fallback;
+      const freshTab: TerminalTab = {
+        id: nextUid('tab'),
+        title: fallback.title,
+        root: { type: 'leaf', paneId: fallback.id },
+        focusedPaneId: fallback.id,
+      };
+      set({ tabs: [freshTab], activeTabId: freshTab.id, panes: nextPanes });
+      return;
+    }
+    const nextActive = get().activeTabId === tabId ? (remaining[0]?.id ?? null) : get().activeTabId;
+    set({ tabs: remaining, activeTabId: nextActive, panes: nextPanes });
+  },
+
+  countBusyInPane: (paneId) => (isPaneBusy(get().panes[paneId]) ? 1 : 0),
+  countBusyInTab: (tabId) => {
+    const tab = get().tabs.find((t) => t.id === tabId);
+    if (!tab) return 0;
+    return collectLeafPaneIds(tab.root).filter((id) => isPaneBusy(get().panes[id])).length;
+  },
+  countBusyTotal: () => Object.values(get().panes).filter((p) => isPaneBusy(p)).length,
+
+  injectPathToPane: (paneId, relPath, absPath) => {
+    const pane = get().panes[paneId];
+    if (!pane?.ptyId || pane.mode !== 'terminal') return false;
+    const template = pane.launchSpec?.fileRefTemplate ?? '{{relPath}} ';
+    const formatted = formatFileRef(template, relPath, absPath);
+    void ptyWrite(pane.ptyId, encoder.encode(formatted));
+    return true;
+  },
+
+  injectPathToActivePane: (relPath, absPath) => {
+    const activeTab = get().tabs.find((t) => t.id === get().activeTabId);
+    const activePane = activeTab ? get().panes[activeTab.focusedPaneId] : undefined;
+    if (useDraftStore.getState().open) {
+      const template = activePane?.launchSpec?.fileRefTemplate ?? '@{{relPath}} ';
+      const formatted = formatFileRef(template, relPath, absPath);
+      useDraftStore.getState().insertIntoDraft(formatted);
+      return true;
+    }
+    if (!activeTab) return false;
+    return get().injectPathToPane(activeTab.focusedPaneId, relPath, absPath);
+  },
+
+  injectLineRefToTarget: (target, relPath, absPath, startLine, endLine) => {
+    const activeTab = get().tabs.find((t) => t.id === get().activeTabId);
+    const panesMap = get().panes;
+    if (target === 'active' && useDraftStore.getState().open) {
+      const activePane = activeTab ? panesMap[activeTab.focusedPaneId] : undefined;
+      const tpl =
+        activePane?.launchSpec?.lineRefTemplate ?? '@{{relPath}}:{{startLine}}-{{endLine}} ';
+      useDraftStore
+        .getState()
+        .insertIntoDraft(formatLineRef(tpl, relPath, absPath, startLine, endLine));
+      return 1;
+    }
+    if (!activeTab) return 0;
+    const candidateIds =
+      target === 'all'
+        ? collectLeafPaneIds(activeTab.root)
+        : target === 'active'
+          ? [activeTab.focusedPaneId]
+          : [target];
+    const targetPanes = candidateIds
+      .map((id) => panesMap[id])
+      .filter((p): p is PaneModel => Boolean(p && p.mode === 'terminal' && p.ptyId));
+    if (targetPanes.length === 0) return 0;
+
+    const byPayload = new Map<string, string[]>();
+    for (const p of targetPanes) {
+      const tpl = p.launchSpec?.lineRefTemplate ?? '{{relPath}}:{{startLine}}-{{endLine}} ';
+      const text = formatLineRef(tpl, relPath, absPath, startLine, endLine);
+      const bucket = byPayload.get(text) ?? [];
+      if (p.ptyId) bucket.push(p.ptyId);
+      byPayload.set(text, bucket);
+      get().markPaneUserInput(p.id);
+    }
+    for (const [text, ptyIds] of byPayload.entries()) {
+      const bytes = encoder.encode(text);
+      if (ptyIds.length === 1 && ptyIds[0]) {
+        void ptyWrite(ptyIds[0], bytes);
+      } else if (ptyIds.length > 1) {
+        void ptyWriteBatch(ptyIds, bytes);
+      }
+    }
+    if (target !== 'all' && target !== 'active' && targetPanes[0]) {
+      get().focusPane(targetPanes[0].id);
+    }
+    return targetPanes.length;
+  },
+
+  injectSnippetToTarget: (target, relPath, startLine, endLine, code) => {
+    const formatted = formatCodeSnippet(relPath, startLine, endLine, code);
+    if (target === 'active' && useDraftStore.getState().open) {
+      useDraftStore.getState().insertIntoDraft(formatted);
+      return 1;
+    }
+    const activeTab = get().tabs.find((t) => t.id === get().activeTabId);
+    if (!activeTab) return 0;
+    const panesMap = get().panes;
+    const candidateIds =
+      target === 'all'
+        ? collectLeafPaneIds(activeTab.root)
+        : target === 'active'
+          ? [activeTab.focusedPaneId]
+          : [target];
+    const targetPanes = candidateIds
+      .map((id) => panesMap[id])
+      .filter((p): p is PaneModel => Boolean(p && p.mode === 'terminal' && p.ptyId));
+    if (targetPanes.length === 0) return 0;
+
+    const bytes = encoder.encode(wrapBracketedPaste(formatted));
+    const ptyIds = targetPanes.map((p) => p.ptyId).filter((id): id is string => Boolean(id));
+    for (const p of targetPanes) get().markPaneUserInput(p.id);
+    if (ptyIds.length === 1 && ptyIds[0]) {
+      void ptyWrite(ptyIds[0], bytes);
+    } else if (ptyIds.length > 1) {
+      void ptyWriteBatch(ptyIds, bytes);
+    }
+    if (target !== 'all' && target !== 'active' && targetPanes[0]) {
+      get().focusPane(targetPanes[0].id);
+    }
+    return targetPanes.length;
+  },
+
+  sendBracketedTextToActivePane: (text) => {
+    const activeTab = get().tabs.find((t) => t.id === get().activeTabId);
+    const pane = activeTab ? get().panes[activeTab.focusedPaneId] : undefined;
+    if (!pane?.ptyId || pane.mode !== 'terminal') return false;
+    void ptyWrite(pane.ptyId, encoder.encode(wrapBracketedPaste(text)));
+    get().markPaneUserInput(pane.id);
+    return true;
+  },
+
+  broadcastBracketedTextToActiveTab: (text) => {
+    const activeTab = get().tabs.find((t) => t.id === get().activeTabId);
+    if (!activeTab) return 0;
+    const panes = get().panes;
+    const ptyIds: string[] = [];
+    for (const id of collectLeafPaneIds(activeTab.root)) {
+      const p = panes[id];
+      if (p?.mode === 'terminal' && p.ptyId) {
+        ptyIds.push(p.ptyId);
+        get().markPaneUserInput(p.id);
+      }
+    }
+    if (ptyIds.length === 0) return 0;
+    void ptyWriteBatch(ptyIds, encoder.encode(wrapBracketedPaste(text)));
+    return ptyIds.length;
+  },
+
+  showToast: (text, tone = 'info') => set({ toast: { id: Date.now(), text, tone } }),
+  clearToast: () => set({ toast: null }),
+}));

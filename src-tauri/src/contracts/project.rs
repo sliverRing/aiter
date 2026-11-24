@@ -1,0 +1,88 @@
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+use super::{CliPreset, LayoutDirection};
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(export)]
+pub enum SplitLayoutNode {
+    Leaf {
+        preset_id: Option<String>,
+        title: Option<String>,
+    },
+    Split {
+        direction: LayoutDirection,
+        ratio: f64,
+        first: Box<SplitLayoutNode>,
+        second: Box<SplitLayoutNode>,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct SavedTabLayout {
+    pub id: String,
+    pub title: String,
+    pub root: SplitLayoutNode,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ProjectLastLayout {
+    pub active_tab_id: Option<String>,
+    pub tabs: Vec<SavedTabLayout>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ProjectConfig {
+    pub path: String,
+    pub name: String,
+    pub last_opened_at: String,
+    pub git_branch: Option<String>,
+    pub auto_launch_preset_id: Option<String>,
+    pub sidebar_width: u32,
+    pub sidebar_collapsed: bool,
+    pub last_layout: Option<ProjectLastLayout>,
+    pub custom_presets: Vec<CliPreset>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ProjectConfigPatch {
+    pub auto_launch_preset_id: Option<String>,
+    pub clear_auto_launch: Option<bool>,
+    pub sidebar_width: Option<u32>,
+    pub sidebar_collapsed: Option<bool>,
+    pub last_layout: Option<ProjectLastLayout>,
+    pub custom_presets: Option<Vec<CliPreset>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ProjectSummary {
+    pub path: String,
+    pub name: String,
+    pub last_opened_at: String,
+    pub git_branch: Option<String>,
+    pub exists: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct WindowOpenProjectResult {
+    pub window_label: String,
+    pub created: bool,
+    pub project_root: String,
+}

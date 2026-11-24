@@ -1,0 +1,102 @@
+import { PixelFrame } from '../../frames';
+import type { SvgIconComponent } from '../../types';
+
+export const workspaceActionIcons = {
+  'pin-default': (p) => (
+    <PixelFrame {...p}>
+      <rect x="5" y="2" width="6" height="2" fill="var(--accent)" />
+      <rect x="6" y="4" width="4" height="3" fillOpacity={0.65} />
+      <rect x="4" y="7" width="8" height="2" />
+      <rect x="7" y="9" width="2" height="5" />
+    </PixelFrame>
+  ),
+  'chevron-right': (p) => (
+    <PixelFrame {...p}>
+      <rect x="6" y="4" width="1" height="2" />
+      <rect x="7" y="5" width="2" height="2" />
+      <rect x="9" y="7" width="2" height="2" fill="var(--accent)" />
+      <rect x="7" y="9" width="2" height="2" />
+      <rect x="6" y="10" width="1" height="2" />
+    </PixelFrame>
+  ),
+  'chevron-down': (p) => (
+    <PixelFrame {...p}>
+      <rect x="4" y="6" width="2" height="1" />
+      <rect x="5" y="7" width="2" height="2" />
+      <rect x="7" y="9" width="2" height="2" fill="var(--accent)" />
+      <rect x="9" y="7" width="2" height="2" />
+      <rect x="10" y="6" width="2" height="1" />
+    </PixelFrame>
+  ),
+  'scroll-bottom': (p) => (
+    <PixelFrame {...p}>
+      <rect x="7" y="2" width="2" height="7" />
+      <rect x="5" y="7" width="2" height="2" />
+      <rect x="9" y="7" width="2" height="2" />
+      <rect x="7" y="9" width="2" height="2" fill="var(--accent)" />
+      <rect x="4" y="13" width="8" height="1" />
+    </PixelFrame>
+  ),
+  'split-horizontal': (p) => (
+    <PixelFrame {...p}>
+      <rect x="2" y="3" width="12" height="1" />
+      <rect x="2" y="12" width="12" height="1" />
+      <rect x="2" y="4" width="1" height="8" />
+      <rect x="13" y="4" width="1" height="8" />
+      <rect x="7" y="4" width="2" height="8" fill="var(--accent-alt)" />
+    </PixelFrame>
+  ),
+  'split-vertical': (p) => (
+    <PixelFrame {...p}>
+      <rect x="2" y="3" width="12" height="1" />
+      <rect x="2" y="12" width="12" height="1" />
+      <rect x="2" y="4" width="1" height="8" />
+      <rect x="13" y="4" width="1" height="8" />
+      <rect x="3" y="7" width="10" height="2" fill="var(--accent-alt)" />
+    </PixelFrame>
+  ),
+  broadcast: (p) => (
+    <PixelFrame {...p}>
+      <rect x="7" y="7" width="2" height="2" fill="var(--accent)" />
+      <rect x="4" y="5" width="1" height="6" />
+      <rect x="11" y="5" width="1" height="6" />
+      <rect x="2" y="3" width="1" height="10" fill="var(--accent-alt)" />
+      <rect x="13" y="3" width="1" height="10" fill="var(--accent-alt)" />
+    </PixelFrame>
+  ),
+  'command-palette': (p) => (
+    <PixelFrame {...p}>
+      <rect x="2" y="3" width="12" height="1" />
+      <rect x="2" y="12" width="12" height="1" />
+      <rect x="2" y="4" width="1" height="8" />
+      <rect x="13" y="4" width="1" height="8" />
+      <rect x="4" y="6" width="2" height="1" />
+      <rect x="6" y="7" width="1" height="2" />
+      <rect x="4" y="9" width="2" height="1" />
+      <rect x="8" y="9" width="4" height="1" fill="var(--accent)" />
+    </PixelFrame>
+  ),
+  'resume-session': (p) => (
+    <PixelFrame {...p}>
+      <rect x="4" y="3" width="8" height="1" />
+      <rect x="3" y="4" width="1" height="3" />
+      <rect x="12" y="4" width="1" height="8" />
+      <rect x="4" y="12" width="8" height="1" />
+      <rect x="2" y="6" width="3" height="2" fill="var(--accent-alt)" />
+      <rect x="7" y="5" width="1" height="4" />
+      <rect x="8" y="8" width="2" height="1" fill="var(--accent)" />
+    </PixelFrame>
+  ),
+  snippet: (p) => (
+    <PixelFrame {...p}>
+      <rect x="4" y="4" width="1" height="2" />
+      <rect x="2" y="6" width="2" height="4" />
+      <rect x="4" y="10" width="1" height="2" />
+      <rect x="8" y="4" width="1" height="3" fill="var(--accent)" />
+      <rect x="7" y="7" width="1" height="5" fill="var(--accent)" />
+      <rect x="11" y="4" width="1" height="2" />
+      <rect x="12" y="6" width="2" height="4" />
+      <rect x="11" y="10" width="1" height="2" />
+    </PixelFrame>
+  ),
+} satisfies Record<string, SvgIconComponent>;

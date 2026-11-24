@@ -1,0 +1,78 @@
+import { useCallback } from 'react';
+
+import type { AppErrorPayload, ErrorCode } from '@/core/contracts/generated';
+import { enUS } from './locales/en-US';
+import { zhCN } from './locales/zh-CN';
+import { resolveSystemLocale, useI18nStore } from './store';
+import type { MessageKey, NoParamMessageKey, SupportedLocale, TranslateFn } from './types';
+
+const DICTS: Record<SupportedLocale, Record<MessageKey, string>> = {
+  'zh-CN': zhCN,
+  'en-US': enUS,
+};
+
+export function createTranslator(locale: SupportedLocale): TranslateFn {
+  const dict = DICTS[locale];
+  return (key, ...args) => {
+    const template = dict[key];
+    const params = args[0] as Record<string, string | number> | undefined;
+    if (!params) return template;
+    return template.replace(/\{([a-zA-Z0-9_]+)\}/g, (_, token: string) =>
+      token in params ? String(params[token]) : `{${token}}`,
+    );
+  };
+}
+
+export function translate(locale?: SupportedLocale): TranslateFn {
+  return createTranslator(locale ?? useI18nStore.getState().resolvedLocale);
+}
+
+export function useI18n() {
+  const resolvedLocale = useI18nStore((s) => s.resolvedLocale);
+  const preference = useI18nStore((s) => s.preference);
+  const setPreference = useI18nStore((s) => s.setPreference);
+  const toggleLocale = useI18nStore((s) => s.toggleLocale);
+  const t = useCallback<TranslateFn>(
+    (key, ...args) => createTranslator(resolvedLocale)(key, ...args),
+    [resolvedLocale],
+  );
+  const tPlain = useCallback(
+    (key: NoParamMessageKey) => DICTS[resolvedLocale][key],
+    [resolvedLocale],
+  );
+  return { t, tPlain, resolvedLocale, preference, setPreference, toggleLocale };
+}
+
+export function formatAppError(err: AppErrorPayload, t: TranslateFn = translate()): string {
+  const map: Record<ErrorCode, () => string> = {
+    INVALID_INPUT: () => t('error.INVALID_INPUT', { detail: err.message }),
+    ENV_PROBE_TIMEOUT: () => t('error.ENV_PROBE_TIMEOUT'),
+    ENV_PROBE_FAILED: () => t('error.ENV_PROBE_FAILED', { detail: err.message }),
+    PTY_NOT_FOUND: () => t('error.PTY_NOT_FOUND', { ptyId: findParam(err, 'ptyId') || '?' }),
+    PTY_SPAWN_FAILED: () => t('error.PTY_SPAWN_FAILED', { detail: err.message }),
+    PTY_WRITE_FAILED: () => t('error.PTY_WRITE_FAILED', { detail: err.message }),
+    PTY_RESIZE_FAILED: () => t('error.PTY_RESIZE_FAILED', { detail: err.message }),
+    PTY_KILL_FAILED: () => t('error.PTY_KILL_FAILED', { detail: err.message }),
+    WINDOW_NOT_FOUND: () =>
+      t('error.WINDOW_NOT_FOUND', { windowLabel: findParam(err, 'windowLabel') || 'main' }),
+    VIBRANCY_UNSUPPORTED: () => t('error.VIBRANCY_UNSUPPORTED', { detail: err.message }),
+    PATH_OUT_OF_BOUNDS: () => t('error.PATH_OUT_OF_BOUNDS', { detail: err.message }),
+    FS_ERROR: () => t('error.FS_ERROR', { detail: err.message }),
+    CONFIG_IO_ERROR: () => t('error.CONFIG_IO_ERROR', { detail: err.message }),
+    PRESET_INVALID: () => t('error.PRESET_INVALID', { detail: err.message }),
+    PROJECT_NOT_FOUND: () =>
+      t('error.PROJECT_NOT_FOUND', { projectRoot: findParam(err, 'projectRoot') || '?' }),
+    TRASH_FAILED: () => t('error.TRASH_FAILED', { detail: err.message }),
+    CLIPBOARD_ERROR: () => t('error.CLIPBOARD_ERROR', { detail: err.message }),
+    GIT_ERROR: () => t('error.GIT_ERROR', { detail: err.message }),
+    INTERNAL_ERROR: () => t('error.INTERNAL_ERROR', { detail: err.message }),
+  };
+  return map[err.code]();
+}
+
+function findParam(err: AppErrorPayload, key: string): string | undefined {
+  return err.params?.find(([k]) => k === key)?.[1];
+}
+
+export { resolveSystemLocale, useI18nStore };
+export type { MessageKey, NoParamMessageKey, SupportedLocale, TranslateFn };

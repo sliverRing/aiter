@@ -1,0 +1,192 @@
+/* GPU-composited skin-aware ambient animations */
+@layer components {
+  @keyframes orb-drift-a {
+    0%,
+    100% {
+      transform: translate3d(-6%, -4%, 0) scale(1);
+    }
+    50% {
+      transform: translate3d(8%, 6%, 0) scale(1.08);
+    }
+  }
+
+  @keyframes orb-drift-b {
+    0%,
+    100% {
+      transform: translate3d(6%, 5%, 0) scale(1.04);
+    }
+    50% {
+      transform: translate3d(-8%, -6%, 0) scale(0.95);
+    }
+  }
+
+  @keyframes emblem-cursor-blink {
+    0%,
+    48% {
+      opacity: 1;
+    }
+    52%,
+    100% {
+      opacity: 0.28;
+    }
+  }
+
+  @keyframes modal-reveal {
+    from {
+      opacity: 0;
+      transform: translate3d(0, 6px, 0) scale(0.985);
+    }
+    to {
+      opacity: 1;
+      transform: translate3d(0, 0, 0) scale(1);
+    }
+  }
+
+  @keyframes status-attention-halo {
+    0%,
+    100% {
+      box-shadow: 0 0 0 0 rgb(var(--rgb-status-waiting) / 0.65);
+    }
+    50% {
+      box-shadow: 0 0 0 4px rgb(var(--rgb-status-waiting) / 0);
+    }
+  }
+
+  .ambient-grid {
+    opacity: 0;
+    background-image: radial-gradient(rgba(255, 255, 255, 0.08) 1px, transparent 1px);
+    background-size: 24px 24px;
+    mask-image: radial-gradient(circle at 50% 42%, black 18%, transparent 74%);
+    -webkit-mask-image: radial-gradient(circle at 50% 42%, black 18%, transparent 74%);
+  }
+
+  :root[data-chrome-style="pixel"] .ambient-grid {
+    background-size: 16px 16px;
+    opacity: 0.45;
+  }
+
+  :root[data-mode="light"] .ambient-grid {
+    background-image: radial-gradient(rgba(15, 23, 42, 0.08) 1px, transparent 1px);
+  }
+
+  .ambient-orb-primary {
+    background: radial-gradient(circle, rgb(var(--rgb-accent) / 0.11) 0%, transparent 72%);
+    animation: orb-drift-a 16s ease-in-out infinite;
+    will-change: transform;
+  }
+
+  .ambient-orb-secondary {
+    background: radial-gradient(circle, rgb(var(--rgb-accent-alt) / 0.055) 0%, transparent 72%);
+    animation: orb-drift-b 21s ease-in-out infinite;
+    will-change: transform;
+  }
+
+  :root[data-chrome-style="neon"] .ambient-orb-primary {
+    background: radial-gradient(circle, rgb(var(--rgb-accent) / 0.2) 0%, transparent 68%);
+  }
+
+  .cli-emblem-sheen {
+    background: linear-gradient(
+      90deg,
+      transparent 0%,
+      rgba(255, 255, 255, 0.24) 50%,
+      transparent 100%
+    );
+    transform: translateX(-140%) skewX(-18deg);
+    opacity: 0;
+    transition: transform 420ms var(--ease-snappy), opacity 220ms ease;
+  }
+
+  .cli-emblem-tile:hover .cli-emblem-sheen,
+  .group:hover .cli-emblem-tile .cli-emblem-sheen {
+    transform: translateX(260%) skewX(-18deg);
+    opacity: 0.32;
+  }
+
+  .cli-emblem-tile[data-muted="true"] .cli-emblem-sheen {
+    opacity: 0;
+  }
+
+  .emblem-cursor {
+    animation: emblem-cursor-blink 1.6s ease-in-out infinite;
+  }
+
+  .crt-scanlines {
+    background: repeating-linear-gradient(
+      to bottom,
+      transparent 0px,
+      transparent 2px,
+      rgba(0, 0, 0, 0.35) 3px
+    );
+    opacity: var(--fx-scanline-opacity);
+  }
+
+  .modal-enter {
+    animation: modal-reveal var(--duration-panel) var(--ease-snappy) both;
+  }
+
+  .status-attention-ring {
+    animation: status-attention-halo 1.8s ease-out infinite;
+  }
+
+  @keyframes fs-pulse-breathe {
+    0%,
+    100% {
+      background-color: rgb(var(--rgb-accent-alt) / 0.95);
+      transform: scale(1);
+    }
+    50% {
+      background-color: rgb(var(--rgb-accent-alt) / 0.32);
+      transform: scale(0.84);
+    }
+  }
+
+  .fs-pulse-dot {
+    background-color: var(--accent-alt);
+    animation: fs-pulse-breathe 1.7s ease-in-out infinite;
+  }
+
+  @keyframes peek-line-flash {
+    0% {
+      background-color: rgb(var(--rgb-accent-alt) / 0.28);
+    }
+    100% {
+      background-color: transparent;
+    }
+  }
+
+  .cm-aicli-flash-line {
+    animation: peek-line-flash 1.6s var(--ease-snappy) forwards;
+  }
+
+  :root[data-fx="off"] .ambient-orb-primary,
+  :root[data-fx="off"] .ambient-orb-secondary,
+  :root[data-fx="off"] .emblem-sheen,
+  :root[data-fx="off"] .emblem-cursor,
+  :root[data-fx="off"] .status-attention-ring,
+  :root[data-fx="off"] .fs-pulse-dot {
+    animation: none;
+  }
+
+  :root[data-fx="off"] .emblem-sheen,
+  :root[data-fx="off"] .cli-emblem-sheen,
+  :root[data-fx="off"] .ambient-orb-primary,
+  :root[data-fx="off"] .ambient-orb-secondary {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ambient-orb-primary,
+  .ambient-orb-secondary,
+  .emblem-sheen,
+  .cli-emblem-sheen,
+  .emblem-cursor,
+  .status-attention-ring,
+  .fs-pulse-dot,
+  .cm-aicli-flash-line,
+  .modal-enter {
+    animation: none !important;
+    transition: none !important;
+  }
+}

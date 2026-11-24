@@ -1,0 +1,390 @@
+import { useEffect, useState } from 'react';
+
+import { useI18n } from '@/core/i18n';
+import { gitStatus } from '@/core/ipc';
+import { getShortcutKeycaps } from '@/core/shortcuts/registry';
+import { expandSnippetBody } from '@/core/utils';
+import { type SemanticIconId, SkinIcon } from '@/design-system/icons';
+import { Keycap } from '@/design-system/primitives';
+import { usePeekStore } from '@/features/peek';
+import { usePresetStore } from '@/features/presets';
+import { useTreeStore } from '@/features/sidebar';
+import { useDraftStore, useTerminalStore } from '@/features/terminal';
+import { useWorkspaceStore } from '@/features/workspace';
+import { useSkinStore } from '@/skins';
+
+interface PaletteItem {
+  id: string;
+  category: string;
+  label: string;
+  search: string;
+  icon: SemanticIconId;
+  keycaps?: string[] | undefined;
+  run: () => void;
+}
+
+export function CommandPaletteModal() {
+  const { t, toggleLocale } = useI18n();
+  const packId = useSkinStore((s) => s.activeSkin.icons.packId);
+  const toggleGlass = useSkinStore((s) => s.toggleGlass);
+  const toggleFx = useSkinStore((s) => s.toggleFx);
+
+  const projectRoot = useWorkspaceStore((s) => s.projectRoot);
+  const projectConfig = useWorkspaceStore((s) => s.projectConfig);
+  const visible = useWorkspaceStore((s) => s.commandPaletteVisible);
+  const setVisible = useWorkspaceStore((s) => s.setCommandPaletteVisible);
+  const setQuickOpenVisible = useWorkspaceStore((s) => s.setQuickOpenVisible);
+  const setSkinSwitcherOpen = useWorkspaceStore((s) => s.setSkinSwitcherOpen);
+  const openSettings = useWorkspaceStore((s) => s.openSettings);
+  const toggleSidebar = useWorkspaceStore((s) => s.toggleSidebar);
+  const browseAndOpenProject = useWorkspaceStore((s) => s.browseAndOpenProject);
+
+  const tabs = useTerminalStore((s) => s.tabs);
+  const activeTabId = useTerminalStore((s) => s.activeTabId);
+  const panes = useTerminalStore((s) => s.panes);
+  const createTab = useTerminalStore((s) => s.createTab);
+  const splitPane = useTerminalStore((s) => s.splitPane);
+  const launchPanePreset = useTerminalStore((s) => s.launchPanePreset);
+  const clearActivePane = useTerminalStore((s) => s.clearActivePane);
+  const setPaneSearchOpen = useTerminalStore((s) => s.setPaneSearchOpen);
+
+  const presets = usePresetStore((s) => s.presets);
+  const rescanPresets = usePresetStore((s) => s.rescanPresets);
+  const snippets = useDraftStore((s) => s.snippets);
+  const openDraft = useDraftStore((s) => s.openDraft);
+
+  const [query, setQuery] = useState('');
+  const [activeIdx, setActiveIdx] = useState(0);
+
+  useEffect(() => {
+    if (!visible) setQuery('');
+    else setActiveIdx(0);
+  }, [visible]);
+
+  if (!visible || !projectRoot) return null;
+
+  const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? null;
+  const focusedPane = activeTab ? panes[activeTab.focusedPaneId] : undefined;
+  const customPresets = projectConfig?.customPresets ?? [];
+  const allPresets = [...presets, ...customPresets].filter((p) => p.enabled);
+
+  const close = () => setVisible(false);
+  const wrap = (fn: () => void) => () => {
+    close();
+    fn();
+  };
+
+  const items: PaletteItem[] = [
+    {
+      id: 'draft-box',
+      category: t('palette.catTerminal'),
+      label: t('palette.cmdDraftBox'),
+      search: 'draft box broadcast prompt snippet',
+      icon: 'draft-box',
+      keycaps: getShortcutKeycaps('terminal.draftBox'),
+      run: wrap(() => openDraft()),
+    },
+    {
+      id: 'quick-open',
+      category: t('palette.catWorkspace'),
+      label: t('palette.cmdQuickOpen'),
+      search: 'quick open file search inject',
+      icon: 'search',
+      keycaps: getShortcutKeycaps('workspace.quickOpen'),
+      run: wrap(() => setQuickOpenVisible(true)),
+    },
+    {
+      id: 'new-tab',
+      category: t('palette.catTerminal'),
+      label: t('palette.cmdNewTab'),
+      search: 'new tab terminal',
+      icon: 'plus',
+      keycaps: getShortcutKeycaps('terminal.newTab'),
+      run: wrap(() => createTab(null)),
+    },
+    {
+      id: 'split-right',
+      category: t('palette.catTerminal'),
+      label: t('palette.cmdSplitRight'),
+      search: 'split right horizontal',
+      icon: 'split-horizontal',
+      keycaps: getShortcutKeycaps('terminal.splitRight'),
+      run: wrap(() => activeTab && splitPane(activeTab.focusedPaneId, 'horizontal')),
+    },
+    {
+      id: 'split-down',
+      category: t('palette.catTerminal'),
+      label: t('palette.cmdSplitDown'),
+      search: 'split down vertical',
+      icon: 'split-vertical',
+      keycaps: getShortcutKeycaps('terminal.splitDown'),
+      run: wrap(() => activeTab && splitPane(activeTab.focusedPaneId, 'vertical')),
+    },
+    {
+      id: 'find-pane',
+      category: t('palette.catTerminal'),
+      label: t('palette.cmdSearchPane'),
+      search: 'find search terminal buffer',
+      icon: 'search',
+      keycaps: getShortcutKeycaps('terminal.find'),
+      run: wrap(() => activeTab && setPaneSearchOpen(activeTab.focusedPaneId, true)),
+    },
+    {
+      id: 'clear-pane',
+      category: t('palette.catTerminal'),
+      label: t('palette.cmdClearScreen'),
+      search: 'clear reset screen scrollback',
+      icon: 'trash',
+      keycaps: getShortcutKeycaps('terminal.clearScreen'),
+      run: wrap(() => clearActivePane()),
+    },
+    {
+      id: 'toggle-sidebar',
+      category: t('palette.catWorkspace'),
+      label: t('palette.cmdToggleSidebar'),
+      search: 'sidebar toggle explorer tree',
+      icon: 'sidebar-toggle',
+      keycaps: getShortcutKeycaps('workspace.toggleSidebar'),
+      run: wrap(() => toggleSidebar()),
+    },
+    {
+      id: 'toggle-git-changes',
+      category: t('palette.catWorkspace'),
+      label: t('palette.cmdToggleChanges'),
+      search: 'git changes diff sidebar explorer view',
+      icon: 'git-changes',
+      run: wrap(() => {
+        if (useWorkspaceStore.getState().sidebarCollapsed) toggleSidebar();
+        const tree = useTreeStore.getState();
+        tree.setActiveView(tree.activeView === 'changes' ? 'tree' : 'changes');
+      }),
+    },
+    {
+      id: 'peek-toggle-pin',
+      category: t('palette.catWorkspace'),
+      label: t('palette.cmdPeekTogglePin'),
+      search: 'glass peek pin dock overlay',
+      icon: 'pin',
+      keycaps: getShortcutKeycaps('peek.togglePin'),
+      run: wrap(() => {
+        const peek = usePeekStore.getState();
+        if (peek.isOpen) peek.togglePinned();
+      }),
+    },
+    {
+      id: 'peek-toggle-mode',
+      category: t('palette.catWorkspace'),
+      label: t('palette.cmdPeekToggleMode'),
+      search: 'glass peek code diff view switch',
+      icon: 'view-diff',
+      run: wrap(() => {
+        const peek = usePeekStore.getState();
+        if (peek.isOpen) void peek.setViewMode(peek.viewMode === 'diff' ? 'code' : 'diff');
+      }),
+    },
+    {
+      id: 'peek-detach',
+      category: t('palette.catWorkspace'),
+      label: t('palette.cmdPeekDetach'),
+      search: 'glass peek detach popout window secondary monitor',
+      icon: 'detach-window',
+      run: wrap(() => {
+        const peek = usePeekStore.getState();
+        if (peek.isOpen) void peek.detachToWindow();
+      }),
+    },
+    {
+      id: 'open-project',
+      category: t('palette.catWorkspace'),
+      label: t('palette.cmdOpenProject'),
+      search: 'open project folder window',
+      icon: 'project-folder',
+      keycaps: getShortcutKeycaps('workspace.openProjectNewWindow'),
+      run: wrap(() => void browseAndOpenProject('new-window')),
+    },
+    {
+      id: 'open-skin-switcher',
+      category: t('palette.catAppearance'),
+      label: t('palette.cmdSkinSwitcher'),
+      search: 'skin theme switch gallery famicom pixel neon crt paper',
+      icon: 'skin-switcher',
+      keycaps: getShortcutKeycaps('shell.skinSwitcher'),
+      run: wrap(() => setSkinSwitcherOpen(true)),
+    },
+    {
+      id: 'toggle-glass',
+      category: t('palette.catAppearance'),
+      label: t('palette.cmdToggleGlass'),
+      search: 'glass vibrancy solid theme',
+      icon: 'skin-switcher',
+      keycaps: getShortcutKeycaps('shell.toggleGlass'),
+      run: wrap(() => void toggleGlass()),
+    },
+    {
+      id: 'toggle-fx',
+      category: t('palette.catAppearance'),
+      label: t('palette.cmdToggleFx'),
+      search: 'fx animation scanlines glow',
+      icon: 'status-running',
+      run: wrap(() => void toggleFx()),
+    },
+    {
+      id: 'toggle-locale',
+      category: t('palette.catAppearance'),
+      label: t('palette.cmdToggleLocale'),
+      search: 'language locale chinese english',
+      icon: 'settings',
+      keycaps: getShortcutKeycaps('shell.toggleLocale'),
+      run: wrap(() => toggleLocale()),
+    },
+    {
+      id: 'rescan-env',
+      category: t('palette.catAppearance'),
+      label: t('palette.cmdRescanEnv'),
+      search: 'rescan detect cli path env',
+      icon: 'resume-session',
+      run: wrap(() => void rescanPresets()),
+    },
+    {
+      id: 'open-settings',
+      category: t('palette.catWorkspace'),
+      label: t('palette.cmdOpenSettings'),
+      search: 'settings preferences theme font language',
+      icon: 'settings',
+      keycaps: getShortcutKeycaps('workspace.settings'),
+      run: wrap(() => openSettings()),
+    },
+    ...allPresets.map((preset) => ({
+      id: `preset-${preset.id}`,
+      category: t('palette.catPreset'),
+      label: t('palette.launchPresetLabel', { name: preset.name }),
+      search: `preset cli launch ${preset.id} ${preset.name} ${preset.shortLabel}`,
+      icon: preset.icon,
+      run: wrap(() => {
+        if (focusedPane && focusedPane.mode !== 'terminal') {
+          launchPanePreset(focusedPane.id, preset, false);
+        } else {
+          createTab(preset);
+        }
+      }),
+    })),
+    ...snippets.map((snippet) => ({
+      id: `snippet-${snippet.id}`,
+      category: t('palette.catSnippet'),
+      label: t('palette.insertSnippetLabel', { trigger: snippet.trigger, title: snippet.title }),
+      search: `snippet /${snippet.trigger} ${snippet.title}`,
+      icon: 'snippet' as SemanticIconId,
+      run: wrap(() => {
+        void gitStatus(projectRoot).then(
+          (snap) =>
+            openDraft(
+              expandSnippetBody(snippet.body, {
+                branch: snap.branch ?? projectConfig?.gitBranch ?? 'HEAD',
+                changedFiles: Object.keys(snap.entries).slice(0, 30),
+                relPath: '',
+              }),
+            ),
+          () =>
+            openDraft(
+              expandSnippetBody(snippet.body, {
+                branch: projectConfig?.gitBranch ?? 'HEAD',
+                changedFiles: [],
+                relPath: '',
+              }),
+            ),
+        );
+      }),
+    })),
+  ];
+
+  const q = query.trim().toLowerCase();
+  const filtered = q
+    ? items.filter(
+        (item) =>
+          item.label.toLowerCase().includes(q) ||
+          item.category.toLowerCase().includes(q) ||
+          item.search.toLowerCase().includes(q),
+      )
+    : items;
+
+  const executeIdx = (idx: number) => {
+    const picked = filtered[idx];
+    if (picked) picked.run();
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-40 flex items-start justify-center bg-app/55 pt-[76px] backdrop-blur-xs"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) close();
+      }}
+    >
+      <div className="glass-surface skin-modal modal-enter w-full max-w-[560px] overflow-hidden rounded-skin-md">
+        <div className="flex items-center gap-2 border-b border-subtle px-3 py-2.5">
+          <SkinIcon
+            name="command-palette"
+            size={16}
+            packId={packId}
+            className="shrink-0 text-accent-alt"
+          />
+          <input
+            type="text"
+            // biome-ignore lint/a11y/noAutofocus: command palette focuses immediately on Cmd+K
+            autoFocus
+            value={query}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setActiveIdx(0);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                close();
+              } else if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                setActiveIdx((i) => Math.min(filtered.length - 1, i + 1));
+              } else if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                setActiveIdx((i) => Math.max(0, i - 1));
+              } else if (e.key === 'Enter') {
+                e.preventDefault();
+                executeIdx(activeIdx);
+              }
+            }}
+            placeholder={t('palette.placeholder')}
+            className="w-full min-w-0 bg-transparent text-[13px] text-primary placeholder:text-muted outline-none"
+          />
+          <Keycap keys={['Esc']} />
+        </div>
+
+        <div className="max-h-[340px] overflow-y-auto py-1">
+          {filtered.length === 0 ? (
+            <div className="px-4 py-6 text-center text-[12px] text-muted">{t('palette.empty')}</div>
+          ) : (
+            filtered.map((item, idx) => (
+              <button
+                key={item.id}
+                type="button"
+                onMouseEnter={() => setActiveIdx(idx)}
+                onClick={() => item.run()}
+                className={[
+                  'flex h-[34px] w-full cursor-pointer items-center justify-between gap-2 px-3 text-left text-[12px]',
+                  idx === activeIdx ? 'bg-active text-primary' : 'text-secondary hover:bg-hover',
+                ].join(' ')}
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  <SkinIcon name={item.icon} size={14} packId={packId} className="shrink-0" />
+                  <span className="truncate font-medium text-primary">{item.label}</span>
+                  <span className="shrink-0 rounded-[4px] bg-surface/70 px-1.5 py-0.5 text-[10px] text-muted">
+                    {item.category}
+                  </span>
+                </div>
+                {item.keycaps ? <Keycap keys={item.keycaps} /> : null}
+              </button>
+            ))
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

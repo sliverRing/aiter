@@ -1,0 +1,68 @@
+import { CrtFrame } from '../../frames';
+import type { SvgIconComponent } from '../../types';
+
+export const workspaceActionIcons = {
+  'pin-default': (p) => (
+    <CrtFrame {...p}>
+      <path
+        d="M5.2 2.5h5.6l-.8 3.8 1.8 2H4.2l1.8-2-.8-3.8z"
+        fill="var(--accent)"
+        fillOpacity={0.18}
+      />
+      <path d="M8 8.3v5.2" />
+    </CrtFrame>
+  ),
+  'chevron-right': (p) => (
+    <CrtFrame {...p}>
+      <path d="M5.8 3.5 10.3 8l-4.5 4.5" />
+    </CrtFrame>
+  ),
+  'chevron-down': (p) => (
+    <CrtFrame {...p}>
+      <path d="M3.5 5.8 8 10.3l4.5-4.5" />
+    </CrtFrame>
+  ),
+  'scroll-bottom': (p) => (
+    <CrtFrame {...p}>
+      <path d="M8 2.5v8M4.8 7.5 8 10.7l3.2-3.2M3.5 13.5h9" />
+    </CrtFrame>
+  ),
+  'split-horizontal': (p) => (
+    <CrtFrame {...p}>
+      <rect x="2" y="3" width="12" height="10" fill="var(--accent)" fillOpacity={0.07} />
+      <path d="M8 3v10" stroke="var(--accent-alt)" />
+    </CrtFrame>
+  ),
+  'split-vertical': (p) => (
+    <CrtFrame {...p}>
+      <rect x="2" y="3" width="12" height="10" fill="var(--accent)" fillOpacity={0.07} />
+      <path d="M2 8h12" stroke="var(--accent-alt)" />
+    </CrtFrame>
+  ),
+  broadcast: (p) => (
+    <CrtFrame {...p}>
+      <rect x="6.8" y="7.2" width="2.4" height="2.4" fill="var(--accent-alt)" stroke="none" />
+      <path d="M4.8 11.2V5.2M11.2 5.2v6M2.5 13V3.4M13.5 3.4V13" />
+    </CrtFrame>
+  ),
+  'command-palette': (p) => (
+    <CrtFrame {...p}>
+      <rect x="2" y="3" width="12" height="10" fill="var(--accent)" fillOpacity={0.08} />
+      <path d="M4.8 6 7.3 8 4.8 10" stroke="var(--accent-alt)" />
+      <rect x="8.5" y="9" width="3" height="1.5" fill="var(--accent-alt)" stroke="none" />
+    </CrtFrame>
+  ),
+  'resume-session': (p) => (
+    <CrtFrame {...p}>
+      <path d="M3.2 7.5V3h9.6v10H4.5" />
+      <path d="M2.5 5 3.2 7.5 5.5 6" stroke="var(--accent-alt)" />
+      <path d="M7.5 5.6v2.8l2 1.2" />
+    </CrtFrame>
+  ),
+  snippet: (p) => (
+    <CrtFrame {...p}>
+      <path d="M5 4 2.2 8 5 12M11 4l2.8 4L11 12" />
+      <path d="M8.8 3.5 7.2 12.5" stroke="var(--accent-alt)" />
+    </CrtFrame>
+  ),
+} satisfies Record<string, SvgIconComponent>;

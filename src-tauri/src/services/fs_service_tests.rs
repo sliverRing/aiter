@@ -1,0 +1,109 @@
+use std::fs;
+use std::path::PathBuf;
+
+use crate::contracts::FsEntryKind;
+use crate::error::{AppError, ErrorCode};
+
+use super::{
+    create_entry, fuzzy_search, read_dir, read_file, rename_entry, resolve_safe_path, write_file,
+    MAX_PEEK_READ_BYTES,
+};
+
+fn temp_test_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("aicli_fs_test_{name}_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::create_dir_all(&dir);
+    dir
+}
+
+#[test]
+fn rejects_path_traversal_and_absolute_paths() {
+    let root = temp_test_dir("traversal");
+    let root_str = root.to_string_lossy();
+
+    let err_parent = resolve_safe_path(&root_str, "../etc/passwd", false).err();
+    assert!(matches!(
+        err_parent.map(|e| e.code),
+        Some(ErrorCode::PathOutOfBounds)
+    ));
+
+    let err_abs = resolve_safe_path(&root_str, "/etc/passwd", false).err();
+    assert!(matches!(
+        err_abs.map(|e| e.code),
+        Some(ErrorCode::PathOutOfBounds)
+    ));
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn creates_renames_lists_and_respects_gitignore() -> Result<(), AppError> {
+    let root = temp_test_dir("ops");
+    let root_str = root.to_string_lossy();
+    let _ = fs::write(root.join(".gitignore"), "ignored_dir/\n*.tmp\n");
+    let _ = fs::create_dir_all(root.join("ignored_dir"));
+    let _ = fs::write(root.join("ignored_dir/secret.txt"), "x");
+    let _ = fs::write(root.join("scratch.tmp"), "y");
+
+    create_entry(&root_str, "src", FsEntryKind::Dir)?;
+    create_entry(&root_str, "src/main.rs", FsEntryKind::File)?;
+    rename_entry(&root_str, "src/main.rs", "src/app.rs")?;
+
+    let entries = read_dir(&root_str, "", false)?;
+    assert!(entries.iter().any(|e| e.name == "src" && e.is_dir));
+    assert!(!entries.iter().any(|e| e.name == "ignored_dir"));
+    assert!(!entries.iter().any(|e| e.name == "scratch.tmp"));
+
+    let hidden_entries = read_dir(&root_str, "", true)?;
+    assert!(hidden_entries
+        .iter()
+        .any(|e| e.name == "ignored_dir" && e.is_ignored));
+
+    let fuzzy = fuzzy_search(&root_str, "app", 20)?;
+    assert_eq!(
+        fuzzy.first().map(|m| m.rel_path.as_str()),
+        Some("src/app.rs")
+    );
+
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn reads_writes_and_detects_binary_or_truncated_files() -> Result<(), AppError> {
+    let root = temp_test_dir("peek_rw");
+    let root_str = root.to_string_lossy();
+
+    write_file(&root_str, "notes/hello.ts", "export const hi = '你好';\n")?;
+    let loaded = read_file(&root_str, "notes/hello.ts")?;
+    assert_eq!(loaded.rel_path, "notes/hello.ts");
+    assert_eq!(loaded.encoding, "utf-8");
+    assert!(!loaded.is_binary);
+    assert!(!loaded.truncated);
+    assert!(loaded.content.contains("你好"));
+
+    let _ = fs::write(root.join("bin.dat"), b"abc\0\x01\x02");
+    let bin = read_file(&root_str, "bin.dat")?;
+    assert!(bin.is_binary);
+    assert_eq!(bin.encoding, "binary");
+    assert!(bin.content.is_empty());
+
+    let extra = usize::try_from(MAX_PEEK_READ_BYTES).unwrap_or(2_097_152) + 64;
+    let large = vec![b'a'; extra];
+    let _ = fs::write(root.join("big.txt"), &large);
+    let clipped = read_file(&root_str, "big.txt")?;
+    assert!(clipped.truncated);
+    assert_eq!(
+        u64::try_from(clipped.content.len()).unwrap_or(0),
+        MAX_PEEK_READ_BYTES
+    );
+
+    let err_write = write_file(&root_str, "../escape.txt", "nope").err();
+    assert!(matches!(
+        err_write.map(|e| e.code),
+        Some(ErrorCode::PathOutOfBounds)
+    ));
+
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}

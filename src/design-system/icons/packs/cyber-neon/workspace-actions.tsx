@@ -1,0 +1,70 @@
+import { NeonFrame } from '../../frames';
+import type { SvgIconComponent } from '../../types';
+
+export const workspaceActionIcons = {
+  'pin-default': (p) => (
+    <NeonFrame {...p}>
+      <path d="M5 2.5h6l-1 3.8 2 2H4l2-2-1-3.8z" fill="var(--accent-alt)" fillOpacity={0.22} />
+      <path d="M8 8.3v5.2" stroke="var(--accent)" />
+    </NeonFrame>
+  ),
+  'chevron-right': (p) => (
+    <NeonFrame {...p}>
+      <path d="m5.8 3.6 4.4 4.4-4.4 4.4" />
+      <path d="M9.8 8h1.5" stroke="var(--accent-alt)" />
+    </NeonFrame>
+  ),
+  'chevron-down': (p) => (
+    <NeonFrame {...p}>
+      <path d="m3.6 5.8 4.4 4.4 4.4-4.4" />
+      <path d="M8 9.8v1.5" stroke="var(--accent-alt)" />
+    </NeonFrame>
+  ),
+  'scroll-bottom': (p) => (
+    <NeonFrame {...p}>
+      <path d="M8 2.5v7.8M4.8 7.5 8 10.7l3.2-3.2" />
+      <path d="M3.5 13.5h9" stroke="var(--accent-alt)" />
+    </NeonFrame>
+  ),
+  'split-horizontal': (p) => (
+    <NeonFrame {...p}>
+      <path d="M2 4.5 3.5 3H14v8.5L12.5 13H2z" fill="var(--accent)" fillOpacity={0.07} />
+      <path d="M8 3v10" stroke="var(--accent)" />
+    </NeonFrame>
+  ),
+  'split-vertical': (p) => (
+    <NeonFrame {...p}>
+      <path d="M2 4.5 3.5 3H14v8.5L12.5 13H2z" fill="var(--accent)" fillOpacity={0.07} />
+      <path d="M2 8h12" stroke="var(--accent)" />
+    </NeonFrame>
+  ),
+  broadcast: (p) => (
+    <NeonFrame {...p}>
+      <polygon points="8,6.5 9.8,8.3 8,10.1 6.2,8.3" fill="var(--accent-alt)" stroke="none" />
+      <path
+        d="M4.8 11 3.5 9.7v-3L4.8 5.4M11.2 5.4l1.3 1.3v3L11.2 11M2.5 12.6V3.8M13.5 3.8v8.8"
+        stroke="var(--accent)"
+      />
+    </NeonFrame>
+  ),
+  'command-palette': (p) => (
+    <NeonFrame {...p}>
+      <path d="M2 4.5 3.5 3H14v8.5L12.5 13H2z" fill="var(--accent)" fillOpacity={0.08} />
+      <path d="m4.8 6 2.5 2-2.5 2" stroke="var(--accent)" />
+      <path d="M8.5 10h3" stroke="var(--accent-alt)" />
+    </NeonFrame>
+  ),
+  'resume-session': (p) => (
+    <NeonFrame {...p}>
+      <path d="M3.5 5.8 5.2 3h6.3L13.5 5v6.5L11.5 13H4.5" />
+      <path d="M3 3.2v3h3" stroke="var(--accent)" />
+      <path d="M7.8 5.8v2.7l2 1.2" stroke="var(--accent-alt)" />
+    </NeonFrame>
+  ),
+  snippet: (p) => (
+    <NeonFrame {...p}>
+      <path d="M5 4.2 2.2 8 5 11.8M11 4.2 13.8 8 11 11.8" />
+      <path d="m8.8 3.5-1.6 9" stroke="var(--accent-alt)" />
+    </NeonFrame>
+  ),
+} satisfies Record<string, SvgIconComponent>;

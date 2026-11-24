@@ -1,0 +1,23 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Frontend build output
+dist/
+dist-ssr/
+
+# Rust / Tauri build artifacts
+src-tauri/target/
+src-tauri/gen/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.log
+*.local
+
+# Temp test artifacts
+.tmp-contracts/
+
+# Internal design docs
+dev-docs/

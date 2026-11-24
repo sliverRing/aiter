@@ -1,0 +1,378 @@
+use std::cmp::Ordering;
+use std::collections::HashSet;
+use std::fs::{self, File, OpenOptions};
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
+
+use ignore::WalkBuilder;
+
+use crate::contracts::{DirEntryNode, FileReadResult, FsEntryKind, FuzzyFileMatch};
+use crate::error::{AppError, ErrorCode};
+use crate::services::fs_fuzzy::{make_fuzzy_match, score_fuzzy_path};
+
+const MAX_FUZZY_FILES: usize = 50_000;
+pub const MAX_PEEK_READ_BYTES: u64 = 2 * 1024 * 1024;
+
+pub fn resolve_safe_path(
+    project_root: &str,
+    rel_path: &str,
+    must_exist: bool,
+) -> Result<(PathBuf, PathBuf), AppError> {
+    let canon_root = fs::canonicalize(project_root).map_err(|err| {
+        AppError::with_param(
+            ErrorCode::ProjectNotFound,
+            format!("Invalid project root: {err}"),
+            "projectRoot",
+            project_root,
+        )
+    })?;
+    if !canon_root.is_dir() {
+        return Err(AppError::with_param(
+            ErrorCode::ProjectNotFound,
+            "Project root is not a directory",
+            "projectRoot",
+            project_root,
+        ));
+    }
+
+    let trimmed = rel_path.trim_start_matches("./");
+    if trimmed.is_empty() {
+        return Ok((canon_root.clone(), canon_root));
+    }
+    if trimmed.starts_with('/') || trimmed.contains('\0') {
+        return Err(AppError::new(
+            ErrorCode::PathOutOfBounds,
+            "Absolute path not permitted",
+        ));
+    }
+
+    let rel = Path::new(trimmed);
+    for comp in rel.components() {
+        if matches!(
+            comp,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        ) {
+            return Err(AppError::new(
+                ErrorCode::PathOutOfBounds,
+                "Path traversal outside project root is forbidden",
+            ));
+        }
+    }
+
+    let joined = canon_root.join(rel);
+    if must_exist {
+        let canon_target = fs::canonicalize(&joined).map_err(|err| {
+            AppError::new(ErrorCode::FsError, format!("Path does not exist: {err}"))
+        })?;
+        if !canon_target.starts_with(&canon_root) {
+            return Err(AppError::new(
+                ErrorCode::PathOutOfBounds,
+                "Resolved path escapes project root",
+            ));
+        }
+        return Ok((canon_root, canon_target));
+    }
+
+    // Verify nearest existing ancestor does not escape project root via symlink.
+    let mut probe = joined.as_path();
+    while !probe.exists() {
+        probe = probe
+            .parent()
+            .ok_or_else(|| AppError::new(ErrorCode::PathOutOfBounds, "Invalid target ancestor"))?;
+    }
+    let canon_ancestor = fs::canonicalize(probe)
+        .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?;
+    if !canon_ancestor.starts_with(&canon_root) {
+        return Err(AppError::new(
+            ErrorCode::PathOutOfBounds,
+            "Target ancestor escapes project root",
+        ));
+    }
+    Ok((canon_root, joined))
+}
+
+pub fn read_dir(
+    project_root: &str,
+    rel_dir: &str,
+    show_ignored: bool,
+) -> Result<Vec<DirEntryNode>, AppError> {
+    let (canon_root, target_dir) = resolve_safe_path(project_root, rel_dir, true)?;
+    if !target_dir.is_dir() {
+        return Err(AppError::new(
+            ErrorCode::InvalidInput,
+            "Target is not a directory",
+        ));
+    }
+
+    let visible_names = collect_direct_names(&target_dir, true);
+    let mut results = Vec::new();
+    let entries = fs::read_dir(&target_dir)
+        .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?;
+
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !show_ignored && name == ".git" {
+            continue;
+        }
+        let is_ignored = !visible_names.contains(&name);
+        if !show_ignored && is_ignored {
+            continue;
+        }
+        let path = entry.path();
+        let is_dir = entry.file_type().is_ok_and(|ft| ft.is_dir());
+        let rel = path
+            .strip_prefix(&canon_root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        results.push(DirEntryNode {
+            name,
+            rel_path: rel,
+            is_dir,
+            is_ignored,
+        });
+    }
+
+    results.sort_by(|a, b| match (a.is_dir, b.is_dir) {
+        (true, false) => Ordering::Less,
+        (false, true) => Ordering::Greater,
+        _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+    });
+    Ok(results)
+}
+
+fn collect_direct_names(dir: &Path, respect_ignore: bool) -> HashSet<String> {
+    let mut set = HashSet::new();
+    let mut builder = WalkBuilder::new(dir);
+    builder
+        .max_depth(Some(1))
+        .hidden(false)
+        .require_git(false)
+        .git_ignore(respect_ignore)
+        .git_global(respect_ignore)
+        .git_exclude(respect_ignore)
+        .ignore(respect_ignore);
+    for dent in builder.build().flatten() {
+        if dent.depth() == 1 {
+            set.insert(dent.file_name().to_string_lossy().to_string());
+        }
+    }
+    set
+}
+
+pub fn fuzzy_search(
+    project_root: &str,
+    query: &str,
+    limit: u32,
+) -> Result<Vec<FuzzyFileMatch>, AppError> {
+    let (canon_root, _) = resolve_safe_path(project_root, "", true)?;
+    let max_results = usize::try_from(limit.clamp(1, 200)).unwrap_or(50);
+
+    let mut matches = Vec::new();
+    let mut scanned = 0_usize;
+    let walker = WalkBuilder::new(&canon_root)
+        .hidden(false)
+        .require_git(false)
+        .git_ignore(true)
+        .git_global(true)
+        .git_exclude(true)
+        .ignore(true)
+        .filter_entry(|e| e.file_name() != ".git")
+        .build();
+
+    for dent in walker.flatten() {
+        if !dent.file_type().is_some_and(|ft| ft.is_file()) {
+            continue;
+        }
+        scanned += 1;
+        if scanned > MAX_FUZZY_FILES {
+            break;
+        }
+        let rel = dent
+            .path()
+            .strip_prefix(&canon_root)
+            .unwrap_or_else(|_| dent.path())
+            .to_string_lossy()
+            .replace('\\', "/");
+        if let Some(score) = score_fuzzy_path(&rel, query) {
+            matches.push(make_fuzzy_match(rel, score));
+        }
+    }
+
+    matches.sort_by(|a, b| {
+        b.score
+            .cmp(&a.score)
+            .then_with(|| a.rel_path.cmp(&b.rel_path))
+    });
+    matches.truncate(max_results);
+    Ok(matches)
+}
+
+pub fn create_entry(project_root: &str, rel_path: &str, kind: FsEntryKind) -> Result<(), AppError> {
+    if rel_path.trim().is_empty() {
+        return Err(AppError::new(
+            ErrorCode::InvalidInput,
+            "Entry path cannot be empty",
+        ));
+    }
+    let (_, target) = resolve_safe_path(project_root, rel_path, false)?;
+    if target.exists() {
+        return Err(AppError::new(ErrorCode::FsError, "Target already exists"));
+    }
+    match kind {
+        FsEntryKind::Dir => fs::create_dir_all(&target)
+            .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string())),
+        FsEntryKind::File => {
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?;
+            }
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&target)
+                .map(|_| ())
+                .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))
+        }
+    }
+}
+
+pub fn rename_entry(project_root: &str, old_rel: &str, new_rel: &str) -> Result<(), AppError> {
+    if old_rel.trim().is_empty() || new_rel.trim().is_empty() {
+        return Err(AppError::new(
+            ErrorCode::InvalidInput,
+            "Entry path cannot be empty",
+        ));
+    }
+    let (_, old_path) = resolve_safe_path(project_root, old_rel, true)?;
+    let (_, new_path) = resolve_safe_path(project_root, new_rel, false)?;
+    if new_path.exists() {
+        return Err(AppError::new(
+            ErrorCode::FsError,
+            "Destination already exists",
+        ));
+    }
+    if let Some(parent) = new_path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?;
+    }
+    fs::rename(old_path, new_path).map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))
+}
+
+pub fn trash_entry(project_root: &str, rel_path: &str) -> Result<(), AppError> {
+    let (canon_root, target) = resolve_safe_path(project_root, rel_path, true)?;
+    if target == canon_root {
+        return Err(AppError::new(
+            ErrorCode::PathOutOfBounds,
+            "Cannot trash project root",
+        ));
+    }
+    trash::delete(&target).map_err(|err| AppError::new(ErrorCode::TrashFailed, err.to_string()))
+}
+
+pub fn reveal_in_os(project_root: &str, rel_path: &str) -> Result<(), AppError> {
+    let (_, target) = resolve_safe_path(project_root, rel_path, true)?;
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg("-R")
+            .arg(&target)
+            .spawn()
+            .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?;
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = target;
+    }
+    Ok(())
+}
+
+pub fn decode_text_bytes(raw: &[u8], truncated: bool) -> (String, bool) {
+    let probe_len = raw.len().min(8192);
+    if raw[..probe_len].contains(&0) {
+        return (String::new(), true);
+    }
+    match std::str::from_utf8(raw) {
+        Ok(text) => (text.to_string(), false),
+        Err(err) => {
+            if truncated && err.error_len().is_none() {
+                if let Ok(prefix) = std::str::from_utf8(&raw[..err.valid_up_to()]) {
+                    return (prefix.to_string(), false);
+                }
+            }
+            (String::new(), true)
+        }
+    }
+}
+
+pub fn read_bounded_file(path: &Path) -> Result<(Vec<u8>, u64, bool), AppError> {
+    let meta =
+        fs::metadata(path).map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?;
+    let byte_size = meta.len();
+    let file =
+        File::open(path).map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?;
+    let mut buf = Vec::new();
+    file.take(MAX_PEEK_READ_BYTES)
+        .read_to_end(&mut buf)
+        .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?;
+    let truncated = byte_size > MAX_PEEK_READ_BYTES;
+    Ok((buf, byte_size, truncated))
+}
+
+pub fn read_file(project_root: &str, rel_path: &str) -> Result<FileReadResult, AppError> {
+    if rel_path.trim().is_empty() {
+        return Err(AppError::new(
+            ErrorCode::InvalidInput,
+            "File path cannot be empty",
+        ));
+    }
+    let (canon_root, target) = resolve_safe_path(project_root, rel_path, true)?;
+    if target.is_dir() {
+        return Err(AppError::new(
+            ErrorCode::InvalidInput,
+            "Target path is a directory",
+        ));
+    }
+    let norm_rel = target
+        .strip_prefix(&canon_root)
+        .unwrap_or(&target)
+        .to_string_lossy()
+        .replace('\\', "/");
+    let (raw, byte_size, truncated) = read_bounded_file(&target)?;
+    let (content, is_binary) = decode_text_bytes(&raw, truncated);
+    let encoding = if is_binary { "binary" } else { "utf-8" }.to_string();
+    Ok(FileReadResult {
+        rel_path: norm_rel,
+        content,
+        encoding,
+        is_binary,
+        byte_size,
+        truncated,
+    })
+}
+
+pub fn write_file(project_root: &str, rel_path: &str, content: &str) -> Result<(), AppError> {
+    if rel_path.trim().is_empty() {
+        return Err(AppError::new(
+            ErrorCode::InvalidInput,
+            "File path cannot be empty",
+        ));
+    }
+    let (canon_root, target) = resolve_safe_path(project_root, rel_path, false)?;
+    if target == canon_root || target.is_dir() {
+        return Err(AppError::new(
+            ErrorCode::InvalidInput,
+            "Target path cannot be a directory",
+        ));
+    }
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?;
+    }
+    fs::write(&target, content.as_bytes())
+        .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))
+}
+
+#[cfg(test)]
+#[path = "fs_service_tests.rs"]
+mod tests;

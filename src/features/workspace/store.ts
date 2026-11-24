@@ -1,0 +1,192 @@
+import { create } from 'zustand';
+
+import type { ProjectConfig, ProjectLastLayout, ProjectSummary } from '@/core/contracts/generated';
+import {
+  getCurrentWindowLabel,
+  pickProjectFolder,
+  projectGetConfig,
+  projectListRecent,
+  projectRemoveRecent,
+  projectSaveConfig,
+  windowOpenProject,
+  windowRegisterProject,
+} from '@/core/ipc';
+
+export type SettingsTabId = 'general' | 'appearance' | 'cli' | 'shortcuts';
+
+let pickingFolder = false;
+
+export interface ConfirmRequest {
+  title: string;
+  body: string;
+  onConfirm: () => void;
+}
+
+interface WorkspaceState {
+  windowLabel: string;
+  projectRoot: string | null;
+  projectConfig: ProjectConfig | null;
+  recentProjects: ProjectSummary[];
+  sidebarWidth: number;
+  sidebarCollapsed: boolean;
+  quickOpenVisible: boolean;
+  commandPaletteVisible: boolean;
+  settingsOpen: boolean;
+  settingsTab: SettingsTabId;
+  skinSwitcherOpen: boolean;
+  confirmRequest: ConfirmRequest | null;
+  initWindow: (initialProjectRoot: string | null) => Promise<ProjectConfig | null>;
+  loadRecentProjects: () => Promise<void>;
+  openProjectPath: (path: string, mode: 'replace' | 'new-window') => Promise<ProjectConfig | null>;
+  browseAndOpenProject: (mode: 'replace' | 'new-window') => Promise<ProjectConfig | null>;
+  removeRecent: (path: string) => Promise<void>;
+  toggleSidebar: () => void;
+  setSidebarWidth: (width: number, persist?: boolean) => void;
+  toggleAutoLaunchPreset: (presetId: string) => Promise<void>;
+  persistLastLayout: (layout: ProjectLastLayout) => Promise<void>;
+  setQuickOpenVisible: (visible: boolean) => void;
+  setCommandPaletteVisible: (visible: boolean) => void;
+  openSettings: (tab?: SettingsTabId) => void;
+  closeSettings: () => void;
+  setSettingsTab: (tab: SettingsTabId) => void;
+  setSkinSwitcherOpen: (open: boolean) => void;
+  requestConfirm: (req: ConfirmRequest) => void;
+  clearConfirm: () => void;
+}
+
+export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
+  windowLabel: getCurrentWindowLabel(),
+  projectRoot: null,
+  projectConfig: null,
+  recentProjects: [],
+  sidebarWidth: 240,
+  sidebarCollapsed: false,
+  quickOpenVisible: false,
+  commandPaletteVisible: false,
+  settingsOpen: false,
+  settingsTab: 'general',
+  skinSwitcherOpen: false,
+  confirmRequest: null,
+  initWindow: async (initialProjectRoot) => {
+    const label = getCurrentWindowLabel();
+    set({ windowLabel: label });
+    const cfg = await windowRegisterProject(label, initialProjectRoot);
+    if (cfg) {
+      set({
+        projectRoot: cfg.path,
+        projectConfig: cfg,
+        sidebarWidth: cfg.sidebarWidth,
+        sidebarCollapsed: cfg.sidebarCollapsed,
+      });
+      return cfg;
+    }
+    set({ projectRoot: null, projectConfig: null });
+    await get().loadRecentProjects();
+    return null;
+  },
+  loadRecentProjects: async () => {
+    const recentProjects = await projectListRecent();
+    set({ recentProjects });
+  },
+  openProjectPath: async (path, mode) => {
+    const label = get().windowLabel;
+    const res = await windowOpenProject(path, mode === 'replace' ? label : null);
+    if (!res.created && res.windowLabel === label) {
+      const cfg = await projectGetConfig(res.projectRoot);
+      set({
+        projectRoot: cfg.path,
+        projectConfig: cfg,
+        sidebarWidth: cfg.sidebarWidth,
+        sidebarCollapsed: cfg.sidebarCollapsed,
+      });
+      return cfg;
+    }
+    await get().loadRecentProjects();
+    return null;
+  },
+  browseAndOpenProject: async (mode) => {
+    if (pickingFolder) return null;
+    pickingFolder = true;
+    try {
+      const selected = await pickProjectFolder();
+      if (!selected) return null;
+      return await get().openProjectPath(selected, mode);
+    } finally {
+      pickingFolder = false;
+    }
+  },
+  removeRecent: async (path) => {
+    await projectRemoveRecent(path);
+    await get().loadRecentProjects();
+  },
+  toggleSidebar: () => {
+    const next = !get().sidebarCollapsed;
+    set({ sidebarCollapsed: next });
+    const root = get().projectRoot;
+    if (root) {
+      void projectSaveConfig(root, {
+        autoLaunchPresetId: null,
+        clearAutoLaunch: null,
+        sidebarWidth: null,
+        sidebarCollapsed: next,
+        lastLayout: null,
+        customPresets: null,
+      });
+    }
+  },
+  setSidebarWidth: (width, persist = false) => {
+    const clamped = Math.min(420, Math.max(180, Math.round(width)));
+    set({ sidebarWidth: clamped });
+    const root = get().projectRoot;
+    if (persist && root) {
+      void projectSaveConfig(root, {
+        autoLaunchPresetId: null,
+        clearAutoLaunch: null,
+        sidebarWidth: clamped,
+        sidebarCollapsed: null,
+        lastLayout: null,
+        customPresets: null,
+      });
+    }
+  },
+  toggleAutoLaunchPreset: async (presetId) => {
+    const { projectRoot, projectConfig } = get();
+    if (!projectRoot || !projectConfig) return;
+    const isSame = projectConfig.autoLaunchPresetId === presetId;
+    const updated = await projectSaveConfig(projectRoot, {
+      autoLaunchPresetId: isSame ? null : presetId,
+      clearAutoLaunch: isSame,
+      sidebarWidth: null,
+      sidebarCollapsed: null,
+      lastLayout: null,
+      customPresets: null,
+    });
+    set({ projectConfig: updated });
+  },
+  persistLastLayout: async (lastLayout) => {
+    const root = get().projectRoot;
+    if (!root) return;
+    const updated = await projectSaveConfig(root, {
+      autoLaunchPresetId: null,
+      clearAutoLaunch: null,
+      sidebarWidth: null,
+      sidebarCollapsed: null,
+      lastLayout,
+      customPresets: null,
+    });
+    set({ projectConfig: updated });
+  },
+  setQuickOpenVisible: (quickOpenVisible) => set({ quickOpenVisible }),
+  setCommandPaletteVisible: (commandPaletteVisible) => set({ commandPaletteVisible }),
+  openSettings: (tab) =>
+    set((state) => ({
+      settingsOpen: true,
+      skinSwitcherOpen: false,
+      settingsTab: tab ?? state.settingsTab,
+    })),
+  closeSettings: () => set({ settingsOpen: false }),
+  setSettingsTab: (settingsTab) => set({ settingsTab }),
+  setSkinSwitcherOpen: (skinSwitcherOpen) => set({ skinSwitcherOpen }),
+  requestConfirm: (confirmRequest) => set({ confirmRequest }),
+  clearConfirm: () => set({ confirmRequest: null }),
+}));

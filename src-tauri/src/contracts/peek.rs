@@ -1,0 +1,41 @@
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum PeekViewMode {
+    Code,
+    Diff,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct PeekOpenFileEvent {
+    pub project_root: String,
+    pub rel_path: String,
+    pub mode: PeekViewMode,
+    pub line: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum PeekInjectKind {
+    LineRef,
+    Snippet,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct PeekInjectEvent {
+    pub kind: PeekInjectKind,
+    pub target: String,
+    pub rel_path: String,
+    pub abs_path: String,
+    pub start_line: u32,
+    pub end_line: u32,
+    pub code: Option<String>,
+}

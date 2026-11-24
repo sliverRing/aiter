@@ -1,0 +1,149 @@
+import { useI18n } from '@/core/i18n';
+import { getShortcutKeycaps } from '@/core/shortcuts/registry';
+import { abbreviatePath } from '@/core/utils';
+import { SkinBrandEmblem, SkinIcon } from '@/design-system/icons';
+import { IconButton, Keycap, SkinAmbientStage } from '@/design-system/primitives';
+import { useSkinStore } from '@/skins';
+import { useWorkspaceStore } from './store';
+
+/**
+ * Calm, borderless Modern Flat welcome stage separating controls from content
+ * via skin tonal hierarchy without chrome hairlines or drop shadows.
+ */
+export function WelcomeView() {
+  const { t } = useI18n();
+  const packId = useSkinStore((s) => s.activeSkin.icons.packId);
+  const chromeStyle = useSkinStore((s) => s.activeSkin.meta.chromeStyle);
+  const fxEnabled = useSkinStore((s) => s.fxEnabled);
+  const openSettings = useWorkspaceStore((s) => s.openSettings);
+  const settingsOpen = useWorkspaceStore((s) => s.settingsOpen);
+  const skinSwitcherOpen = useWorkspaceStore((s) => s.skinSwitcherOpen);
+  const setSkinSwitcherOpen = useWorkspaceStore((s) => s.setSkinSwitcherOpen);
+
+  const recentProjects = useWorkspaceStore((s) => s.recentProjects);
+  const browseAndOpenProject = useWorkspaceStore((s) => s.browseAndOpenProject);
+  const openProjectPath = useWorkspaceStore((s) => s.openProjectPath);
+  const removeRecent = useWorkspaceStore((s) => s.removeRecent);
+
+  return (
+    <div className="welcome-stage relative flex h-screen w-screen flex-col overflow-hidden">
+      <SkinAmbientStage variant="hero" chromeStyle={chromeStyle} fxEnabled={fxEnabled} />
+
+      <header className="relative z-20 flex h-titlebar w-full shrink-0 items-center pr-3 select-none">
+        <div data-tauri-drag-region className="h-full flex-1" />
+        <div data-tauri-drag-region="false" className="flex shrink-0 items-center gap-1.5">
+          <IconButton
+            label={t('titlebar.skinSwitcherAria')}
+            active={skinSwitcherOpen}
+            onClick={() => setSkinSwitcherOpen(true)}
+          >
+            <SkinIcon name="skin-switcher" size={14} packId={packId} />
+          </IconButton>
+          <IconButton
+            label={t('titlebar.settingsAria')}
+            active={settingsOpen}
+            onClick={() => openSettings('appearance')}
+          >
+            <SkinIcon name="settings" size={14} packId={packId} />
+          </IconButton>
+        </div>
+      </header>
+
+      <main className="relative z-10 flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-6 py-8">
+        <div className="my-auto flex w-full max-w-[460px] flex-col items-center">
+          <div className="flex flex-col items-center text-center">
+            <SkinBrandEmblem size={52} chromeStyle={chromeStyle} />
+            <h1 className="mt-3 font-display text-[22px] font-semibold tracking-tight text-primary">
+              {t('app.name')}
+            </h1>
+          </div>
+
+          <div className="mt-7 w-full">
+            <button
+              type="button"
+              onClick={() => void browseAndOpenProject('replace')}
+              className="welcome-cta-flat flex h-[46px] w-full items-center justify-between rounded-skin-lg px-4 text-[13px] font-medium text-primary"
+            >
+              <span className="flex items-center gap-2.5">
+                <SkinIcon
+                  name="project-folder"
+                  size={16}
+                  packId={packId}
+                  className="text-accent-alt"
+                />
+                <span>{t('welcome.openFolder')}</span>
+              </span>
+              <Keycap keys={getShortcutKeycaps('workspace.openProject')} />
+            </button>
+            <p className="mt-2.5 text-center text-[11px] text-muted">{t('welcome.dropHint')}</p>
+          </div>
+
+          {recentProjects.length > 0 ? (
+            <section className="welcome-tonal-card modal-enter mt-5 w-full rounded-skin-lg p-2">
+              <h2 className="px-2.5 pt-1 pb-1.5 font-display text-[11px] font-medium text-muted">
+                {t('welcome.recentTitle')}
+              </h2>
+              <div className="max-h-[220px] space-y-0.5 overflow-y-auto">
+                {recentProjects.map((item) => (
+                  <div
+                    key={item.path}
+                    className="group flex items-center justify-between gap-2 rounded-skin-sm transition-colors hover:bg-hover"
+                  >
+                    <button
+                      type="button"
+                      disabled={!item.exists}
+                      onClick={() => void openProjectPath(item.path, 'replace')}
+                      className="flex min-w-0 flex-1 items-center gap-2.5 py-2 pl-2.5 pr-1 text-left disabled:opacity-50"
+                    >
+                      <SkinIcon
+                        name="folder-closed"
+                        size={16}
+                        packId={packId}
+                        className="shrink-0 text-accent-alt"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <span className="truncate text-[13px] font-medium text-primary">
+                            {item.name}
+                          </span>
+                          {item.gitBranch ? (
+                            <span className="shrink-0 rounded-full bg-sidebar px-2 py-0.5 text-[10px] font-medium text-secondary">
+                              {item.gitBranch}
+                            </span>
+                          ) : null}
+                          {!item.exists ? (
+                            <span className="text-[11px] text-status-deleted">
+                              {t('welcome.missingDir')}
+                            </span>
+                          ) : null}
+                        </div>
+                        <div className="truncate font-mono text-[11px] text-muted">
+                          {abbreviatePath(item.path)}
+                        </div>
+                      </div>
+                    </button>
+                    <div className="flex items-center gap-1 pr-2 opacity-0 transition-opacity group-hover:opacity-100">
+                      <IconButton
+                        label={t('welcome.openInNewWindow')}
+                        disabled={!item.exists}
+                        onClick={() => void openProjectPath(item.path, 'new-window')}
+                      >
+                        <SkinIcon name="detach-window" size={14} packId={packId} />
+                      </IconButton>
+                      <IconButton
+                        label={t('welcome.removeRecent')}
+                        onClick={() => void removeRecent(item.path)}
+                      >
+                        <SkinIcon name="close" size={14} packId={packId} />
+                      </IconButton>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          ) : null}
+        </div>
+      </main>
+    </div>
+  );
+}

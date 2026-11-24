@@ -1,0 +1,110 @@
+:root {
+  color-scheme: dark;
+
+  /* Tier 2: Default Obsidian Pro RGB channels + glass opacities */
+  --rgb-bg-app: 31 36 46;
+  --rgb-bg-sidebar: 22 26 34;
+  --rgb-bg-terminal: 11 14 20;
+  --rgb-bg-drawer: 18 22 31;
+  --rgb-bg-surface: 39 45 58;
+  --rgb-bg-hover: 255 255 255;
+  --rgb-bg-active: 94 129 172;
+  --rgb-accent: 94 129 172;
+  --rgb-accent-alt: 136 192 208;
+  --rgb-text-primary: 230 234 242;
+  --rgb-status-added: 163 190 140;
+  --rgb-status-running: 136 192 208;
+  --rgb-status-waiting: 235 203 139;
+  --rgb-status-deleted: 191 97 106;
+  --rgb-scrollbar-thumb: 230 234 242;
+
+  --scrollbar-size: 8px;
+  --scrollbar-track: transparent;
+  --scrollbar-thumb-idle: rgb(var(--rgb-scrollbar-thumb) / 0.14);
+  --scrollbar-thumb-hover: rgb(var(--rgb-scrollbar-thumb) / 0.32);
+  --scrollbar-thumb-active: rgb(var(--rgb-accent-alt) / 0.62);
+
+  --opacity-app: 0.86;
+  --opacity-chrome: 0.42;
+  --opacity-sidebar: 0.86;
+  --opacity-terminal: 0.96;
+  --opacity-drawer: 0.84;
+  --opacity-surface: 0.78;
+  --opacity-hover: 0.06;
+  --opacity-active: 0.22;
+
+  --bg-app: rgb(var(--rgb-bg-app) / var(--opacity-app));
+  --bg-chrome: rgb(var(--rgb-bg-app) / var(--opacity-chrome));
+  --bg-sidebar: rgb(var(--rgb-bg-sidebar) / var(--opacity-sidebar));
+  --bg-terminal: rgb(var(--rgb-bg-terminal) / var(--opacity-terminal));
+  --bg-drawer: rgb(var(--rgb-bg-drawer) / var(--opacity-drawer));
+  --bg-surface: rgb(var(--rgb-bg-surface) / var(--opacity-surface));
+  --bg-hover: rgb(var(--rgb-bg-hover) / var(--opacity-hover));
+  --bg-active: rgb(var(--rgb-bg-active) / var(--opacity-active));
+
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --border-specular: rgba(255, 255, 255, 0.12);
+  --specular-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  --shadow-glass-soft: none;
+
+  --text-primary: #e6eaf2;
+  --text-secondary: #9aa5b8;
+  --text-muted: #687387;
+  --accent: #5e81ac;
+  --accent-alt: #88c0d0;
+
+  --status-added: #a3be8c;
+  --status-modified: #ebcb8b;
+  --status-deleted: #bf616a;
+  --status-running: #88c0d0;
+  --status-waiting: #ebcb8b;
+
+  /* CLI brand aura channels (harmonized onto frosted glass skins) */
+  --brand-claude-rgb: 217 119 87;
+  --brand-codex-rgb: 162 178 255;
+  --brand-antigravity-rgb: 108 158 255;
+  --brand-aider-rgb: 120 212 152;
+  --brand-opencode-rgb: 214 220 232;
+  --brand-shell-rgb: var(--rgb-accent-alt);
+  --brand-custom-rgb: var(--rgb-accent);
+  --cli-brand-rgb: var(--rgb-accent-alt);
+  --cli-brand-stop-start: var(--text-primary);
+  --cli-brand-stop-end: rgb(var(--cli-brand-rgb) / 0.92);
+
+  --radius-sm: 8px;
+  --radius-md: 10px;
+  --border-width: 1px;
+
+  --glass-blur: 20px;
+  --glass-saturate: 165%;
+
+  --font-ui: "SF Pro Text", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
+    sans-serif;
+  --font-display: "SF Pro Display", -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+  --font-badge: var(--font-display);
+  --font-mono: "JetBrains Mono", "SF Mono", "Maple Mono", ui-monospace, Menlo, monospace;
+
+  --fx-scanline-opacity: 0;
+}
+
+:root[data-glass="off"] {
+  --opacity-app: 1;
+  --opacity-chrome: 1;
+  --opacity-sidebar: 1;
+  --opacity-terminal: 1;
+  --opacity-drawer: 1;
+  --opacity-surface: 1;
+  --glass-blur: 0px;
+  --glass-saturate: 100%;
+}
+
+:root[data-mode="light"] {
+  color-scheme: light;
+  --opacity-hover: 0.06;
+  --opacity-active: 0.14;
+  --specular-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.78);
+  --shadow-glass-soft: none;
+  --scrollbar-thumb-idle: rgb(var(--rgb-scrollbar-thumb) / 0.18);
+  --scrollbar-thumb-hover: rgb(var(--rgb-scrollbar-thumb) / 0.36);
+}

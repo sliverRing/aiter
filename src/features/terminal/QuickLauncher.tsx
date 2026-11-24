@@ -1,0 +1,224 @@
+import { useEffect, useMemo, useState } from 'react';
+
+import { useI18n } from '@/core/i18n';
+import { CliBrandEmblem, SkinIcon } from '@/design-system/icons';
+import { Keycap, SkinAmbientStage } from '@/design-system/primitives';
+import { usePresetStore } from '@/features/presets';
+import { useWorkspaceStore } from '@/features/workspace';
+import { useSkinStore } from '@/skins';
+import { ResumeSkeletonCard } from './ResumeSkeletonCard';
+import { useTerminalStore } from './store';
+
+export interface QuickLauncherProps {
+  paneId: string;
+  isFocused: boolean;
+}
+
+/**
+ * Centered, borderless tonal launchpad shown inside empty launcher panes
+ * or restored workspace skeletons.
+ */
+export function QuickLauncher({ paneId, isFocused }: QuickLauncherProps) {
+  const { t } = useI18n();
+  const packId = useSkinStore((s) => s.activeSkin.icons.packId);
+  const chromeStyle = useSkinStore((s) => s.activeSkin.meta.chromeStyle);
+  const fxEnabled = useSkinStore((s) => s.fxEnabled);
+  const pane = useTerminalStore((s) => s.panes[paneId]);
+  const launchPanePreset = useTerminalStore((s) => s.launchPanePreset);
+
+  const presets = usePresetStore((s) => s.presets);
+  const detectMap = usePresetStore((s) => s.detectMap);
+  const isDetecting = usePresetStore((s) => s.isDetecting);
+  const rescanPresets = usePresetStore((s) => s.rescanPresets);
+  const getPresetById = usePresetStore((s) => s.getPresetById);
+
+  const projectConfig = useWorkspaceStore((s) => s.projectConfig);
+  const toggleAutoLaunchPreset = useWorkspaceStore((s) => s.toggleAutoLaunchPreset);
+  const [showUnavailable, setShowUnavailable] = useState(false);
+
+  const customPresets = projectConfig?.customPresets ?? [];
+  const enabledBuiltins = useMemo(
+    () => presets.filter((p) => p.enabled).sort((a, b) => a.order - b.order),
+    [presets],
+  );
+  const shellPreset = useMemo(
+    () => enabledBuiltins.find((p) => p.id === 'shell') ?? null,
+    [enabledBuiltins],
+  );
+  const installedPresets = useMemo(
+    () =>
+      enabledBuiltins.filter(
+        (p) => p.id !== 'shell' && (p.detectBin ? detectMap[p.id]?.installed === true : true),
+      ),
+    [enabledBuiltins, detectMap],
+  );
+  const unavailablePresets = useMemo(
+    () =>
+      enabledBuiltins.filter(
+        (p) => p.id !== 'shell' && Boolean(p.detectBin) && detectMap[p.id]?.installed !== true,
+      ),
+    [enabledBuiltins, detectMap],
+  );
+  const enabledCustom = useMemo(
+    () => customPresets.filter((p) => p.enabled).sort((a, b) => a.order - b.order),
+    [customPresets],
+  );
+  const quickCards = useMemo(
+    () => [...installedPresets, ...enabledCustom, ...(shellPreset ? [shellPreset] : [])],
+    [installedPresets, enabledCustom, shellPreset],
+  );
+
+  useEffect(() => {
+    if (!isFocused || pane?.mode !== 'launcher') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+      ) {
+        return;
+      }
+      const idx = Number.parseInt(e.key, 10) - 1;
+      if (idx >= 0 && idx < quickCards.length) {
+        const chosen = quickCards[idx];
+        if (chosen) {
+          e.preventDefault();
+          launchPanePreset(paneId, chosen, false);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isFocused, pane?.mode, paneId, quickCards, launchPanePreset]);
+
+  if (!pane) return null;
+  if (pane.mode === 'resume-skeleton') {
+    const resumePreset = getPresetById(pane.resumePresetId, customPresets) ?? shellPreset;
+    return <ResumeSkeletonCard paneId={paneId} paneTitle={pane.title} preset={resumePreset} />;
+  }
+
+  return (
+    <div className="relative flex h-full w-full flex-col overflow-auto px-6 py-8">
+      <SkinAmbientStage variant="subtle" chromeStyle={chromeStyle} fxEnabled={fxEnabled} />
+      <div className="relative z-10 mx-auto my-auto flex w-full max-w-[660px] flex-col gap-5">
+        <div className="flex items-end justify-between gap-4 px-1">
+          <div>
+            <h2 className="font-display text-[15px] font-semibold tracking-tight text-primary">
+              {t('launcher.headline')}
+            </h2>
+            <p className="mt-0.5 text-[11px] text-secondary">{t('launcher.subheadline')}</p>
+          </div>
+          <button
+            type="button"
+            disabled={isDetecting}
+            onClick={() => void rescanPresets()}
+            className="flex shrink-0 items-center gap-1.5 rounded-skin-sm px-2.5 py-1.5 text-[11px] text-secondary transition-colors hover:bg-hover hover:text-primary disabled:opacity-50"
+          >
+            <SkinIcon
+              name="resume-session"
+              size={14}
+              packId={packId}
+              className={isDetecting ? 'animate-spin' : undefined}
+            />
+            <span>{t('launcher.rescanEnv')}</span>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          {quickCards.map((preset, idx) => {
+            const isPinned = projectConfig?.autoLaunchPresetId === preset.id;
+            return (
+              <div
+                key={preset.id}
+                data-cli-brand={preset.icon}
+                className="launcher-card group relative flex items-center rounded-skin-lg"
+              >
+                <button
+                  type="button"
+                  onClick={() => launchPanePreset(paneId, preset, false)}
+                  className="flex min-w-0 flex-1 items-center gap-3.5 py-3.5 pl-4 pr-2 text-left"
+                >
+                  <CliBrandEmblem icon={preset.icon} size="lg" showReadyDot />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className="truncate font-display text-[13px] font-semibold text-primary">
+                        {preset.name}
+                      </span>
+                      {isPinned ? (
+                        <span className="shrink-0 rounded-full bg-accent/20 px-1.5 py-0.5 text-[10px] font-medium text-accent">
+                          {t('launcher.pinnedBadge')}
+                        </span>
+                      ) : null}
+                    </div>
+                    <p className="mt-0.5 truncate font-mono text-[11px] text-secondary opacity-75">
+                      {preset.id === 'shell' ? t('launcher.shellDesc') : preset.command}
+                    </p>
+                  </div>
+                </button>
+                <div className="flex shrink-0 items-center gap-1.5 pr-3.5">
+                  {projectConfig ? (
+                    <button
+                      type="button"
+                      onClick={() => void toggleAutoLaunchPreset(preset.id)}
+                      aria-label={t('launcher.pinDefaultAria')}
+                      title={t('launcher.pinDefaultAria')}
+                      className={[
+                        'rounded-skin-sm p-1 transition-opacity',
+                        isPinned
+                          ? 'text-accent opacity-100'
+                          : 'text-muted opacity-0 group-hover:opacity-100 hover:bg-hover hover:text-primary',
+                      ].join(' ')}
+                    >
+                      <SkinIcon name="pin-default" size={14} packId={packId} />
+                    </button>
+                  ) : null}
+                  {idx < 9 ? <Keycap keys={[String(idx + 1)]} /> : null}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {unavailablePresets.length > 0 ? (
+          <div className="flex flex-col gap-2 px-1">
+            <button
+              type="button"
+              onClick={() => setShowUnavailable((prev) => !prev)}
+              className="flex items-center gap-1.5 self-start rounded-skin-sm py-0.5 text-[11px] text-muted transition-colors hover:text-secondary"
+            >
+              <SkinIcon
+                name={showUnavailable ? 'chevron-down' : 'chevron-right'}
+                size={14}
+                packId={packId}
+              />
+              <span>
+                {t('launcher.sectionUnavailable')} ({unavailablePresets.length})
+              </span>
+            </button>
+            {showUnavailable ? (
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {unavailablePresets.map((preset) => (
+                  <div
+                    key={preset.id}
+                    className="flex items-center gap-2.5 rounded-skin-md bg-surface/60 px-3 py-2 opacity-60"
+                  >
+                    <CliBrandEmblem icon={preset.icon} size="sm" muted />
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-[12px] font-medium text-secondary">
+                        {preset.name}
+                      </p>
+                      <p className="truncate text-[10px] text-muted">
+                        {t('launcher.notInstalled')}
+                      </p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,319 @@
+import { create } from 'zustand';
+
+import type {
+  DirEntryNode,
+  FsChangedEvent,
+  FsEntryKind,
+  GitFileStatus,
+  GitStatusSnapshot,
+} from '@/core/contracts/generated';
+import {
+  fsCreateEntry,
+  fsReadDir,
+  fsRenameEntry,
+  fsRevealInOs,
+  fsTrashEntry,
+  gitStatus,
+} from '@/core/ipc';
+import { collectAffectedParentDirs, collectAncestorPaths } from './gitTreeHelpers';
+
+export interface FlatTreeRow {
+  node: DirEntryNode;
+  depth: number;
+  expanded: boolean;
+}
+
+export type InlineTreeAction =
+  | { kind: 'create'; entryKind: FsEntryKind; parentDir: string }
+  | { kind: 'rename'; node: DirEntryNode; parentDir: string };
+
+export type SidebarViewMode = 'tree' | 'changes';
+
+const PULSE_TTL_MS = 30_000;
+let pulsePruneTimer: ReturnType<typeof setTimeout> | null = null;
+
+interface TreeState {
+  projectRoot: string | null;
+  activeView: SidebarViewMode;
+  childrenByDir: Record<string, DirEntryNode[]>;
+  expandedDirs: Record<string, boolean>;
+  showIgnored: boolean;
+  filterQuery: string;
+  selectedPath: string | null;
+  inlineAction: InlineTreeAction | null;
+  isGitRepo: boolean;
+  gitBranch: string | null;
+  gitEntries: Record<string, GitFileStatus>;
+  recentPulseByPath: Record<string, number>;
+  initProject: (projectRoot: string) => Promise<void>;
+  setActiveView: (view: SidebarViewMode) => void;
+  refreshGitStatus: () => Promise<void>;
+  applyGitStatusSnapshot: (snapshot: GitStatusSnapshot) => void;
+  applyFsChanged: (event: FsChangedEvent) => void;
+  loadDir: (relDir: string) => Promise<void>;
+  toggleDir: (relDir: string) => Promise<void>;
+  toggleShowIgnored: () => Promise<void>;
+  setFilterQuery: (query: string) => void;
+  setSelectedPath: (relPath: string | null) => void;
+  revealPathInTree: (relPath: string) => Promise<void>;
+  startInlineAction: (action: InlineTreeAction | null) => void;
+  refreshDir: (relDir: string) => Promise<void>;
+  refreshAllExpanded: () => Promise<void>;
+  createEntry: (parentDir: string, name: string, kind: FsEntryKind) => Promise<void>;
+  renameEntry: (oldRelPath: string, parentDir: string, newName: string) => Promise<void>;
+  trashEntry: (relPath: string) => Promise<void>;
+  revealEntry: (relPath: string) => Promise<void>;
+}
+
+function parentOf(relPath: string): string {
+  const idx = relPath.lastIndexOf('/');
+  return idx === -1 ? '' : relPath.slice(0, idx);
+}
+
+export function flattenTreeRows(
+  childrenByDir: Record<string, DirEntryNode[]>,
+  expandedDirs: Record<string, boolean>,
+  filterQuery: string,
+): FlatTreeRow[] {
+  const q = filterQuery.trim().toLowerCase();
+  const rows: FlatTreeRow[] = [];
+
+  const visit = (dir: string, depth: number) => {
+    const list = childrenByDir[dir] ?? [];
+    for (const node of list) {
+      const expanded = Boolean(expandedDirs[node.relPath]);
+      if (!q || node.name.toLowerCase().includes(q) || node.relPath.toLowerCase().includes(q)) {
+        rows.push({ node, depth, expanded });
+      }
+      if (node.isDir && (expanded || q.length > 0) && childrenByDir[node.relPath]) {
+        visit(node.relPath, depth + 1);
+      }
+    }
+  };
+  visit('', 0);
+  return rows;
+}
+
+function schedulePulsePrune(
+  get: () => TreeState,
+  set: (partial: Partial<TreeState>) => void,
+): void {
+  if (pulsePruneTimer !== null) {
+    clearTimeout(pulsePruneTimer);
+    pulsePruneTimer = null;
+  }
+  const entries = Object.entries(get().recentPulseByPath);
+  if (entries.length === 0) return;
+  const now = Date.now();
+  let earliest = Number.POSITIVE_INFINITY;
+  for (const [, expiresAt] of entries) {
+    if (expiresAt < earliest) earliest = expiresAt;
+  }
+  const delayMs = Math.max(120, earliest - now + 30);
+  pulsePruneTimer = setTimeout(() => {
+    pulsePruneTimer = null;
+    const cutoff = Date.now();
+    const next: Record<string, number> = {};
+    for (const [pathKey, expiresAt] of Object.entries(get().recentPulseByPath)) {
+      if (expiresAt > cutoff) next[pathKey] = expiresAt;
+    }
+    set({ recentPulseByPath: next });
+    if (Object.keys(next).length > 0) {
+      schedulePulsePrune(get, set);
+    }
+  }, delayMs);
+}
+
+export const useTreeStore = create<TreeState>((set, get) => ({
+  projectRoot: null,
+  activeView: 'tree',
+  childrenByDir: {},
+  expandedDirs: {},
+  showIgnored: false,
+  filterQuery: '',
+  selectedPath: null,
+  inlineAction: null,
+  isGitRepo: false,
+  gitBranch: null,
+  gitEntries: {},
+  recentPulseByPath: {},
+
+  initProject: async (projectRoot) => {
+    if (pulsePruneTimer !== null) {
+      clearTimeout(pulsePruneTimer);
+      pulsePruneTimer = null;
+    }
+    set({
+      projectRoot,
+      activeView: 'tree',
+      childrenByDir: {},
+      expandedDirs: {},
+      selectedPath: null,
+      inlineAction: null,
+      isGitRepo: false,
+      gitBranch: null,
+      gitEntries: {},
+      recentPulseByPath: {},
+    });
+    await get().loadDir('');
+    const top = get().childrenByDir[''] ?? [];
+    if (top.some((n) => n.isDir && n.relPath === 'src')) {
+      await get().toggleDir('src');
+    }
+    void get().refreshGitStatus();
+  },
+
+  setActiveView: (activeView) =>
+    set((state) => ({
+      activeView: state.isGitRepo ? activeView : 'tree',
+    })),
+
+  refreshGitStatus: async () => {
+    const root = get().projectRoot;
+    if (!root) return;
+    try {
+      const snap = await gitStatus(root);
+      if (get().projectRoot !== root) return;
+      get().applyGitStatusSnapshot(snap);
+    } catch {
+      // Ignore transient git CLI errors while repo index locks settle
+    }
+  },
+
+  applyGitStatusSnapshot: (snapshot) =>
+    set((state) => ({
+      isGitRepo: snapshot.isRepo,
+      gitBranch: snapshot.isRepo ? snapshot.branch : null,
+      gitEntries: snapshot.isRepo ? snapshot.entries : {},
+      activeView: snapshot.isRepo ? state.activeView : 'tree',
+    })),
+
+  applyFsChanged: (event) => {
+    const { projectRoot, childrenByDir, expandedDirs, recentPulseByPath } = get();
+    if (!projectRoot || event.projectRoot.replace(/\/+$/, '') !== projectRoot.replace(/\/+$/, '')) {
+      return;
+    }
+    const expiresAt = Date.now() + PULSE_TTL_MS;
+    const nextPulse = { ...recentPulseByPath };
+    for (const rel of [...event.modified, ...event.created]) {
+      nextPulse[rel] = expiresAt;
+      for (const ancestor of collectAncestorPaths(rel)) {
+        nextPulse[ancestor] = expiresAt;
+      }
+    }
+    for (const rel of event.removed) {
+      delete nextPulse[rel];
+    }
+    set({ recentPulseByPath: nextPulse });
+    schedulePulsePrune(get, set);
+
+    const affectedDirs = collectAffectedParentDirs([
+      ...event.modified,
+      ...event.created,
+      ...event.removed,
+    ]);
+    for (const dir of affectedDirs) {
+      if (dir === '' || expandedDirs[dir] || Boolean(childrenByDir[dir])) {
+        void get().loadDir(dir);
+      }
+    }
+  },
+
+  loadDir: async (relDir) => {
+    const { projectRoot, showIgnored } = get();
+    if (!projectRoot) return;
+    const entries = await fsReadDir(projectRoot, relDir, showIgnored);
+    set((state) => ({
+      childrenByDir: { ...state.childrenByDir, [relDir]: entries },
+    }));
+  },
+
+  toggleDir: async (relDir) => {
+    const nextExpanded = !get().expandedDirs[relDir];
+    set((state) => ({
+      expandedDirs: { ...state.expandedDirs, [relDir]: nextExpanded },
+      selectedPath: relDir,
+    }));
+    if (nextExpanded && !get().childrenByDir[relDir]) {
+      await get().loadDir(relDir);
+    }
+  },
+
+  toggleShowIgnored: async () => {
+    set((state) => ({ showIgnored: !state.showIgnored }));
+    await get().refreshAllExpanded();
+  },
+
+  setFilterQuery: (filterQuery) => set({ filterQuery }),
+  setSelectedPath: (selectedPath) => set({ selectedPath }),
+  startInlineAction: (inlineAction) => set({ inlineAction }),
+
+  refreshDir: async (relDir) => {
+    await get().loadDir(relDir);
+  },
+
+  refreshAllExpanded: async () => {
+    const { expandedDirs } = get();
+    const dirs = ['', ...Object.keys(expandedDirs).filter((k) => expandedDirs[k])];
+    await Promise.all(dirs.map((d) => get().loadDir(d)));
+  },
+
+  createEntry: async (parentDir, name, kind) => {
+    const root = get().projectRoot;
+    const trimmed = name.trim().replace(/^\/+/, '');
+    if (!root || !trimmed) return;
+    const relPath = parentDir ? `${parentDir}/${trimmed}` : trimmed;
+    await fsCreateEntry(root, relPath, kind);
+    set({ inlineAction: null, selectedPath: relPath });
+    if (parentDir) {
+      set((s) => ({ expandedDirs: { ...s.expandedDirs, [parentDir]: true } }));
+    }
+    await get().loadDir(parentDir);
+  },
+
+  renameEntry: async (oldRelPath, parentDir, newName) => {
+    const root = get().projectRoot;
+    const trimmed = newName.trim();
+    if (!root || !trimmed) {
+      set({ inlineAction: null });
+      return;
+    }
+    const newRel = parentDir ? `${parentDir}/${trimmed}` : trimmed;
+    if (newRel === oldRelPath) {
+      set({ inlineAction: null });
+      return;
+    }
+    await fsRenameEntry(root, oldRelPath, newRel);
+    set({ inlineAction: null, selectedPath: newRel });
+    await get().loadDir(parentDir);
+  },
+
+  trashEntry: async (relPath) => {
+    const root = get().projectRoot;
+    if (!root) return;
+    await fsTrashEntry(root, relPath);
+    if (get().selectedPath === relPath) set({ selectedPath: null });
+    await get().loadDir(parentOf(relPath));
+  },
+
+  revealEntry: async (relPath) => {
+    const root = get().projectRoot;
+    if (!root) return;
+    await fsRevealInOs(root, relPath);
+  },
+
+  revealPathInTree: async (relPath) => {
+    const parts = relPath.split('/');
+    let acc = '';
+    for (let i = 0; i < parts.length - 1; i += 1) {
+      acc = acc ? `${acc}/${parts[i]}` : (parts[i] ?? '');
+      if (acc) {
+        set((s) => ({ expandedDirs: { ...s.expandedDirs, [acc]: true } }));
+        if (!get().childrenByDir[acc]) {
+          await get().loadDir(acc);
+        }
+      }
+    }
+    set({ selectedPath: relPath });
+  },
+}));

@@ -1,0 +1,64 @@
+import { ArcadeFrame } from '../../frames';
+import type { SvgIconComponent } from '../../types';
+
+export const workspaceActionIcons = {
+  'pin-default': (p) => (
+    <ArcadeFrame {...p}>
+      <path d="M5 2.5h6l-1 4 2 2H4l2-2-1-4z" fill="var(--accent-alt)" fillOpacity={0.32} />
+      <path d="M8 8.5v5" />
+    </ArcadeFrame>
+  ),
+  'chevron-right': (p) => (
+    <ArcadeFrame {...p}>
+      <path d="M6 3.5 10.5 8 6 12.5" />
+    </ArcadeFrame>
+  ),
+  'chevron-down': (p) => (
+    <ArcadeFrame {...p}>
+      <path d="M3.5 6 8 10.5 12.5 6" />
+    </ArcadeFrame>
+  ),
+  'scroll-bottom': (p) => (
+    <ArcadeFrame {...p}>
+      <path d="M8 2.5v8M4.5 7.5 8 11l3.5-3.5" />
+      <path d="M3.5 13.5h9" stroke="var(--accent)" />
+    </ArcadeFrame>
+  ),
+  'split-horizontal': (p) => (
+    <ArcadeFrame {...p}>
+      <path d="M2 3h12v10H2z" fill="currentColor" fillOpacity={0.08} />
+      <path d="M8 3v10" stroke="var(--accent-alt)" />
+    </ArcadeFrame>
+  ),
+  'split-vertical': (p) => (
+    <ArcadeFrame {...p}>
+      <path d="M2 3h12v10H2z" fill="currentColor" fillOpacity={0.08} />
+      <path d="M2 8h12" stroke="var(--accent-alt)" />
+    </ArcadeFrame>
+  ),
+  broadcast: (p) => (
+    <ArcadeFrame {...p}>
+      <rect x="6.5" y="7" width="3" height="3" fill="var(--accent)" stroke="none" />
+      <path d="M4.5 11.5v-6M11.5 5.5v6M2.5 13V4M13.5 4v9" />
+    </ArcadeFrame>
+  ),
+  'command-palette': (p) => (
+    <ArcadeFrame {...p}>
+      <path d="M2 3h12v10H2z" fill="currentColor" fillOpacity={0.1} />
+      <path d="M4.8 6 7.5 8 4.8 10" />
+      <path d="M8.5 10h3" stroke="var(--accent-alt)" />
+    </ArcadeFrame>
+  ),
+  'resume-session': (p) => (
+    <ArcadeFrame {...p}>
+      <path d="M3.5 5.5V3h9v10h-9v-2.5" />
+      <path d="M3.5 5.5H6M3.5 5.5 2 4M7.5 5.8v3l2 1.2" stroke="var(--accent-alt)" />
+    </ArcadeFrame>
+  ),
+  snippet: (p) => (
+    <ArcadeFrame {...p}>
+      <path d="M5 4 2 8l3 4M11 4l3 4-3 4" />
+      <path d="M9 3.5 7 12.5" stroke="var(--accent)" />
+    </ArcadeFrame>
+  ),
+} satisfies Record<string, SvgIconComponent>;

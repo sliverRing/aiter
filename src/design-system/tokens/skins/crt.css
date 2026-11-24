@@ -1,0 +1,109 @@
+@layer components {
+  :root[data-chrome-style="crt"] .panel-island,
+  :root[data-chrome-style="crt"] .dialog-sheet,
+  :root[data-chrome-style="crt"] .skin-modal,
+  :root[data-chrome-style="crt"] .glass-pill,
+  :root[data-chrome-style="crt"] .skin-tab,
+  :root[data-chrome-style="crt"] .skin-pane-index,
+  :root[data-chrome-style="crt"] .switch-track,
+  :root[data-chrome-style="crt"] .switch-thumb,
+  :root[data-chrome-style="crt"] .skin-status-dot,
+  :root[data-chrome-style="crt"] .keycap-flat,
+  :root[data-chrome-style="crt"] .dialog-btn-secondary,
+  :root[data-chrome-style="crt"] .dialog-btn-danger,
+  :root[data-chrome-style="crt"] .launcher-card,
+  [data-skin-preview="crt"].skin-preview-window,
+  [data-skin-preview="crt"] .skin-preview-tab,
+  [data-skin-preview="crt"] .skin-preview-keycap {
+    border-radius: 2px;
+  }
+
+  :root[data-chrome-style="crt"] .dialog-sheet,
+  :root[data-chrome-style="crt"] .skin-modal,
+  [data-skin-preview="crt"].skin-preview-window {
+    border: 1px solid rgba(124, 255, 178, 0.3);
+    box-shadow: inset 0 1px 0 rgba(124, 255, 178, 0.16);
+  }
+
+  :root[data-chrome-style="crt"][data-fx="on"] .dialog-sheet::before,
+  :root[data-chrome-style="crt"][data-fx="on"] .skin-modal::before,
+  [data-skin-preview="crt"] .skin-preview-trim {
+    content: "";
+    position: absolute;
+    inset-inline: 0;
+    top: 0;
+    height: 1px;
+    pointer-events: none;
+    z-index: 2;
+    background: linear-gradient(90deg, transparent 0%, #7cffb2 50%, transparent 100%);
+    opacity: 0.72;
+  }
+
+  :root[data-chrome-style="crt"] .panel-island {
+    border: 1px solid rgba(124, 255, 178, 0.15);
+    box-shadow: none;
+  }
+
+  :root[data-chrome-style="crt"] .app-shell,
+  :root[data-chrome-style="crt"] .skin-modal,
+  :root[data-chrome-style="crt"] .dialog-sheet {
+    font-family: var(--font-display);
+  }
+
+  :root[data-chrome-style="crt"] .skin-tab[data-active="true"],
+  [data-skin-preview="crt"] .skin-preview-tab {
+    background: rgba(52, 232, 120, 0.14);
+    border-color: rgba(124, 255, 178, 0.48);
+    box-shadow: inset 4px 0 0 #7cffb2;
+  }
+
+  :root[data-chrome-style="crt"] .skin-pane-header {
+    border-bottom: 1px solid rgba(124, 255, 178, 0.14);
+  }
+
+  :root[data-chrome-style="crt"] .skin-pane-index {
+    background: #34e878;
+    color: #040a06;
+    font-weight: 700;
+  }
+
+  :root[data-chrome-style="crt"] .skin-pane-header[data-focused="false"] .skin-pane-index {
+    background: rgba(52, 232, 120, 0.18);
+    color: #7fd19c;
+  }
+
+  :root[data-chrome-style="crt"] .skin-tree-row[data-selected="true"] {
+    background: rgba(52, 232, 120, 0.14);
+    box-shadow: inset 2px 0 0 #7cffb2;
+  }
+
+  :root[data-chrome-style="crt"] .switch-track {
+    border: 1px solid rgba(124, 255, 178, 0.25);
+    box-shadow: none;
+  }
+
+  :root[data-chrome-style="crt"] .switch-thumb {
+    box-shadow: none;
+  }
+
+  :root[data-chrome-style="crt"] .keycap-flat,
+  [data-skin-preview="crt"] .skin-preview-keycap {
+    border: 1px solid rgba(124, 255, 178, 0.3);
+    background: rgba(52, 232, 120, 0.08);
+    color: #7cffb2;
+  }
+
+  :root[data-chrome-style="crt"] .launcher-card {
+    border: 1px solid rgba(124, 255, 178, 0.15);
+    box-shadow: none;
+  }
+
+  :root[data-chrome-style="crt"] .launcher-card:hover {
+    border-color: rgba(124, 255, 178, 0.48);
+  }
+
+  :root[data-chrome-style="crt"] .glass-peek-panel {
+    border-color: rgba(124, 255, 178, 0.28);
+    box-shadow: inset 0 1px 0 rgba(124, 255, 178, 0.24);
+  }
+}

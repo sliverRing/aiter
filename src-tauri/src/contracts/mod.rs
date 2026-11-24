@@ -1,0 +1,85 @@
+pub mod clipboard;
+pub mod env;
+pub mod fs;
+pub mod git;
+pub mod layout;
+pub mod peek;
+pub mod preset;
+pub mod project;
+pub mod pty;
+pub mod settings;
+pub mod skin;
+
+pub use clipboard::*;
+pub use env::*;
+pub use fs::*;
+pub use git::*;
+pub use layout::*;
+pub use peek::*;
+pub use preset::*;
+pub use project::*;
+pub use pty::*;
+pub use settings::*;
+pub use skin::*;
+
+#[cfg(test)]
+mod bindings {
+    use ts_rs::{Config, TS};
+
+    use crate::error::{AppErrorPayload, ErrorCode};
+
+    use super::{
+        AppSettings, CliIconId, CliPreset, DetectResult, DirEntryNode, EnvProbeSource, EnvSummary,
+        FileReadResult, FsChangedEvent, FsEntryKind, FuzzyFileMatch, GitDiffResult, GitFileStatus,
+        GitStatusChangedEvent, GitStatusSnapshot, LayoutCommandEvent, LocalePreference, PaneStatus,
+        PeekInjectEvent, PeekInjectKind, PeekOpenFileEvent, PeekViewMode, ProjectConfig,
+        ProjectConfigPatch, ProjectLastLayout, ProjectSummary, PromptSnippet, PtyExitEvent,
+        PtySpawnRequest, PtySpawnResponse, PtyStatusEvent, PtyTailResponse, SavedClipboardImage,
+        SkinDefinition, SplitLayoutNode, VibrancyMaterial, WindowOpenProjectResult,
+    };
+
+    #[test]
+    fn export_bindings() -> Result<(), Box<dyn std::error::Error>> {
+        let cfg = Config::from_env();
+        ErrorCode::export_all(&cfg)?;
+        AppErrorPayload::export_all(&cfg)?;
+        PaneStatus::export_all(&cfg)?;
+        PtySpawnRequest::export_all(&cfg)?;
+        PtySpawnResponse::export_all(&cfg)?;
+        PtyStatusEvent::export_all(&cfg)?;
+        PtyExitEvent::export_all(&cfg)?;
+        PtyTailResponse::export_all(&cfg)?;
+        EnvProbeSource::export_all(&cfg)?;
+        EnvSummary::export_all(&cfg)?;
+        FsEntryKind::export_all(&cfg)?;
+        DirEntryNode::export_all(&cfg)?;
+        FuzzyFileMatch::export_all(&cfg)?;
+        FileReadResult::export_all(&cfg)?;
+        FsChangedEvent::export_all(&cfg)?;
+        LayoutCommandEvent::export_all(&cfg)?;
+        LocalePreference::export_all(&cfg)?;
+        AppSettings::export_all(&cfg)?;
+        CliIconId::export_all(&cfg)?;
+        CliPreset::export_all(&cfg)?;
+        DetectResult::export_all(&cfg)?;
+        PromptSnippet::export_all(&cfg)?;
+        SplitLayoutNode::export_all(&cfg)?;
+        ProjectLastLayout::export_all(&cfg)?;
+        ProjectConfig::export_all(&cfg)?;
+        ProjectConfigPatch::export_all(&cfg)?;
+        ProjectSummary::export_all(&cfg)?;
+        WindowOpenProjectResult::export_all(&cfg)?;
+        VibrancyMaterial::export_all(&cfg)?;
+        SkinDefinition::export_all(&cfg)?;
+        SavedClipboardImage::export_all(&cfg)?;
+        GitFileStatus::export_all(&cfg)?;
+        GitStatusSnapshot::export_all(&cfg)?;
+        GitDiffResult::export_all(&cfg)?;
+        GitStatusChangedEvent::export_all(&cfg)?;
+        PeekViewMode::export_all(&cfg)?;
+        PeekOpenFileEvent::export_all(&cfg)?;
+        PeekInjectKind::export_all(&cfg)?;
+        PeekInjectEvent::export_all(&cfg)?;
+        Ok(())
+    }
+}

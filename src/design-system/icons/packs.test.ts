@@ -1,0 +1,39 @@
+import { describe, expect, it } from 'vitest';
+
+import { BUILTIN_SKINS } from '@/skins';
+import { ICON_PACKS, REGISTERED_ICON_PACK_IDS, SEMANTIC_ICON_IDS } from './index';
+
+const EXPECTED_PACK_IDS = [
+  'obsidian-pro',
+  'famicom-arcade',
+  'retro-pixel',
+  'cyber-neon',
+  'crt-hacker',
+  'warm-paper',
+];
+
+describe('bespoke skin icon packs', () => {
+  it('registers all 6 independent SVG icon packs', () => {
+    for (const packId of EXPECTED_PACK_IDS) {
+      expect(REGISTERED_ICON_PACK_IDS).toContain(packId);
+    }
+  });
+
+  it('implements every semantic icon ID across all registered packs', () => {
+    expect(SEMANTIC_ICON_IDS).toHaveLength(51);
+    for (const packId of EXPECTED_PACK_IDS) {
+      const pack = ICON_PACKS[packId];
+      expect(pack).toBeDefined();
+      if (!pack) continue;
+      for (const iconId of SEMANTIC_ICON_IDS) {
+        expect(typeof pack[iconId]).toBe('function');
+      }
+    }
+  });
+
+  it('ensures every built-in skin maps to a registered icon pack', () => {
+    for (const skin of BUILTIN_SKINS) {
+      expect(REGISTERED_ICON_PACK_IDS).toContain(skin.icons.packId);
+    }
+  });
+});
