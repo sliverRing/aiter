@@ -33,7 +33,7 @@ export function CliSettingsTab() {
 
   return (
     <div className="space-y-4 text-[12px]">
-      <div className="space-y-2 rounded-skin-md bg-terminal/65 p-3.5">
+      <div className="skin-card-section space-y-2 p-3.5">
         <div className="font-medium text-primary">{t('settings.cli.presetsTitle')}</div>
         <div className="space-y-1.5">
           {presets.map((preset) => {
@@ -71,7 +71,7 @@ export function CliSettingsTab() {
                     <select
                       value={preset.newlineSequence}
                       onChange={(e) => updatePreset(preset, { newlineSequence: e.target.value })}
-                      className="rounded-[5px] border border-subtle bg-terminal px-2 py-1 text-[11px] text-primary outline-none focus:border-strong"
+                      className="skin-input px-2 py-1 text-[11px] text-primary outline-none"
                     >
                       {NEWLINE_OPTIONS.map((opt) => (
                         <option key={opt.value} value={opt.value}>
@@ -98,7 +98,7 @@ export function CliSettingsTab() {
         </div>
       </div>
 
-      <div className="space-y-2 rounded-skin-md bg-terminal/65 p-3.5">
+      <div className="skin-card-section space-y-2 p-3.5">
         <div className="flex items-center justify-between gap-2">
           <div className="font-medium text-primary">{t('settings.cli.snippetsTitle')}</div>
           {projectRoot ? (

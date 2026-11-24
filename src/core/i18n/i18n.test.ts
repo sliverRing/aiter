@@ -28,7 +28,8 @@ describe('i18n engine', () => {
       },
       tEn,
     );
-    expect(msg).toBe('Terminal session pane-9 no longer exists');
+    expect(msg).toBe('Terminal session is closed or unavailable');
+    expect(msg).not.toContain('pane-9');
   });
 
   it('switches locale at runtime without side effects', () => {

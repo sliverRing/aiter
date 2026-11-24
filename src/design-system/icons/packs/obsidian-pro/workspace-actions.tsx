@@ -79,4 +79,21 @@ export const workspaceActionIcons = {
       <path d="M5.4 4.5 2.4 8l3 3.5M10.6 4.5 13.6 8l-3 3.5M8.8 3.6 7.2 12.4" />
     </GlassFrame>
   ),
+  eye: (p) => (
+    <GlassFrame {...p}>
+      <path
+        d="M1.8 8c1.5-2.7 3.7-4 6.2-4s4.7 1.3 6.2 4c-1.5 2.7-3.7 4-6.2 4S3.3 10.7 1.8 8Z"
+        fill="currentColor"
+        fillOpacity={0.08}
+      />
+      <circle cx="8" cy="8" r="1.9" fill="currentColor" fillOpacity={0.22} />
+    </GlassFrame>
+  ),
+  'eye-off': (p) => (
+    <GlassFrame {...p}>
+      <path d="M2.2 8c1.4-2.4 3.5-3.6 5.8-3.6 2.3 0 4.4 1.2 5.8 3.6" />
+      <path d="M3.2 10.2c1.4 1.2 3 1.8 4.8 1.8 1.8 0 3.4-.6 4.8-1.8" />
+      <path d="M2.6 2.6 13.4 13.4" />
+    </GlassFrame>
+  ),
 } satisfies Record<string, SvgIconComponent>;

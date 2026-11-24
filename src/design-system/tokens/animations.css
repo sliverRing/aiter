@@ -124,7 +124,7 @@
     }
   }
 
-  .cm-aicli-flash-line {
+  .cm-aiter-flash-line {
     animation: peek-line-flash 1.6s var(--ease-snappy) forwards;
   }
 
@@ -194,7 +194,7 @@
   .toast-slide[data-phase="entering"],
   .toast-slide[data-phase="exiting"] {
     opacity: 0;
-    transform: translate3d(0, 10px, 0) scale(0.97);
+    transform: translate3d(12px, -6px, 0) scale(0.97);
   }
 
   .toast-slide[data-phase="entered"] {
@@ -350,7 +350,7 @@
   .emblem-cursor,
   .status-attention-ring,
   .fs-pulse-dot,
-  .cm-aicli-flash-line,
+  .cm-aiter-flash-line,
   .modal-enter,
   .tab-enter,
   .tab-stage-enter,

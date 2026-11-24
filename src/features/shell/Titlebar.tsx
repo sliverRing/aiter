@@ -103,13 +103,20 @@ export function Titlebar() {
               className={[
                 'tab-enter group glass-pill skin-tab flex h-[26px] shrink-0 items-center gap-1 rounded-skin-sm text-[11px]',
                 canClose ? 'pr-1.5' : '',
-                isActive ? 'border-strong bg-active text-primary' : 'text-secondary opacity-80',
+                isActive ? 'text-primary' : 'text-secondary opacity-80',
                 !isActive && hasUnread ? 'border-strong' : '',
               ].join(' ')}
             >
               <button
                 type="button"
                 onClick={() => selectTab(tab.id)}
+                onAuxClick={(e) => {
+                  if (e.button === 1 && canClose) {
+                    e.preventDefault();
+                    handleCloseTab(tab.id);
+                  }
+                }}
+                data-tooltip={tabLabel}
                 className={[
                   'flex h-full cursor-pointer items-center gap-1.5',
                   canClose ? 'pl-2 pr-0.5' : 'px-2',
@@ -127,7 +134,12 @@ export function Titlebar() {
                   aria-label={t('titlebar.closeTabAria')}
                   data-tooltip={t('titlebar.closeTabAria')}
                   onClick={() => handleCloseTab(tab.id)}
-                  className="cursor-pointer rounded-[4px] p-0.5 text-muted opacity-0 transition-opacity group-hover:opacity-100 hover:text-primary"
+                  className={[
+                    'cursor-pointer rounded-[4px] p-0.5 text-muted transition-opacity hover:text-primary',
+                    isActive
+                      ? 'opacity-65 group-hover:opacity-100'
+                      : 'opacity-0 group-hover:opacity-100',
+                  ].join(' ')}
                 >
                   <SkinIcon name="close" size={14} packId={packId} />
                 </button>

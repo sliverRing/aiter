@@ -14,7 +14,7 @@ pub fn project_clip_dir(base_tmp: &Path, project_root: &str) -> PathBuf {
         hash ^= u64::from(*byte);
         hash = hash.wrapping_mul(0x0100_0000_01b3);
     }
-    base_tmp.join("aicli-clips").join(format!("{hash:016x}"))
+    base_tmp.join("aiter-clips").join(format!("{hash:016x}"))
 }
 
 pub fn save_rgba_as_png(
@@ -75,7 +75,7 @@ pub fn save_rgba_as_png(
 }
 
 pub fn cleanup_stale_clips(base_tmp: &Path, max_age: Duration) -> usize {
-    let root = base_tmp.join("aicli-clips");
+    let root = base_tmp.join("aiter-clips");
     if !root.is_dir() {
         return 0;
     }
@@ -124,7 +124,7 @@ mod tests {
 
     fn temp_root(name: &str) -> PathBuf {
         let dir =
-            std::env::temp_dir().join(format!("aicli_clip_test_{name}_{}", std::process::id()));
+            std::env::temp_dir().join(format!("aiter_clip_test_{name}_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let _ = fs::create_dir_all(&dir);
         dir

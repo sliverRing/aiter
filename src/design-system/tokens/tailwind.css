@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@layer skins;
 
 @custom-variant hover (&:hover);
 

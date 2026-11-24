@@ -4,7 +4,7 @@ export const retroPixelSkin: SkinDefinition = {
   meta: {
     id: 'retro-pixel',
     name: 'Retro Pixel',
-    author: 'AICLI',
+    author: 'Aiter',
     version: '1.0.0',
     mode: 'dark',
     chromeStyle: 'pixel',

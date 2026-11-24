@@ -13,9 +13,9 @@ import {
   ptySpawn,
   ptyWrite,
 } from '@/core/ipc';
+import { isMacPlatform } from '@/core/shortcuts/registry';
 import {
   Dec2026FrameGate,
-  decodeEscapeSequence,
   formatOscColorReply,
   parseOsc52ClipboardPayload,
   registerDec2026Handler,
@@ -27,36 +27,13 @@ import { IconButton } from '@/design-system/primitives';
 import { usePeekStore } from '@/features/peek';
 import { TERMINAL_MIN_CONTRAST_RATIO, buildXtermTheme, useSkinStore } from '@/skins';
 import { PaneSearchBar } from './PaneSearchBar';
+import { attachImeInputGuard } from './imeInputGuard';
 import { useTerminalStore } from './store';
 import type { PaneLaunchSpec } from './storeHelpers';
+import { resolveTerminalKeyEvent } from './terminalKeymap';
 import { attachTerminalLinkProvider, handleTerminalImagePaste } from './xtermHelpers';
 
 const encoder = new TextEncoder();
-const GLOBAL_META_KEYS = new Set([
-  'o',
-  'b',
-  'p',
-  'e',
-  'f',
-  'k',
-  'l',
-  's',
-  't',
-  'd',
-  'w',
-  ',',
-  '[',
-  ']',
-  '1',
-  '2',
-  '3',
-  '4',
-  '5',
-  '6',
-  '7',
-  '8',
-  '9',
-]);
 
 export interface XtermPaneProps {
   paneId: string;
@@ -119,6 +96,39 @@ export function XtermPane({
     termRef.current = term;
     fitRef.current = fitAddon;
 
+    const isMac = isMacPlatform();
+    const isLivePty = (): boolean => {
+      if (disposed || !activePtyId) return false;
+      const pane = useTerminalStore.getState().panes[paneId];
+      return Boolean(
+        pane && pane.mode === 'terminal' && pane.status !== 'exited' && pane.ptyId === activePtyId,
+      );
+    };
+    const writeUserInput = (input: string) => {
+      if (!isLivePty() || !activePtyId) return;
+      const targetPtyId = activePtyId;
+      useTerminalStore.getState().markPaneUserInput(paneId);
+      if (term.buffer.active.viewportY < term.buffer.active.baseY) {
+        term.scrollToBottom();
+        setScrolledUp(false);
+        setHasNewOutput(false);
+      }
+      void ptyWrite(targetPtyId, encoder.encode(input)).catch((err: unknown) => {
+        if (disposed) return;
+        const appErr = normalizeIpcError(err);
+        if (appErr.code === 'PTY_NOT_FOUND') {
+          if (activePtyId === targetPtyId) activePtyId = null;
+          useTerminalStore.getState().clearPanePty(paneId, targetPtyId);
+          const pane = useTerminalStore.getState().panes[paneId];
+          if (!pane || pane.mode !== 'terminal' || pane.status === 'exited') {
+            return;
+          }
+        }
+        useTerminalStore.getState().showToast(formatAppError(appErr, translate()), 'error');
+      });
+    };
+    const imeGuard = attachImeInputGuard(term, (input) => writeUserInput(input));
+
     const decDisp = registerDec2026Handler(term);
     const frameGate = new Dec2026FrameGate((chunk) => term.write(chunk));
 
@@ -137,67 +147,48 @@ export function XtermPane({
 
     const respondOscColor = (code: 10 | 11, payload: string) => {
       if (payload.trim() !== '?') return false;
-      if (!activePtyId) return true;
+      if (!isLivePty() || !activePtyId) return true;
       const palette = useSkinStore.getState().activeSkin.terminal;
       const hex = code === 10 ? palette.foreground : palette.background;
       const reply = formatOscColorReply(code, hex);
-      if (reply) void ptyWrite(activePtyId, encoder.encode(reply));
+      if (reply) void ptyWrite(activePtyId, encoder.encode(reply)).catch(() => {});
       return true;
     };
     const osc10Disp = term.parser.registerOscHandler(10, (payload) => respondOscColor(10, payload));
     const osc11Disp = term.parser.registerOscHandler(11, (payload) => respondOscColor(11, payload));
 
     term.attachCustomKeyEventHandler((event) => {
-      if (event.type !== 'keydown') return true;
-      if (
-        !event.isComposing &&
-        event.key === 'Enter' &&
-        event.shiftKey &&
-        !event.metaKey &&
-        !event.ctrlKey &&
-        !event.altKey
-      ) {
+      const action = resolveTerminalKeyEvent(event, {
+        isMac,
+        newlineSequence: launchSpec.newlineSequence,
+      });
+      if (action.type === 'xterm') return true;
+      if (action.type === 'passthrough') return false;
+      if (action.type === 'write') {
         event.preventDefault();
-        if (activePtyId) {
-          const seq = decodeEscapeSequence(launchSpec.newlineSequence);
-          void ptyWrite(activePtyId, encoder.encode(seq));
+        if (action.clearTextarea && term.textarea) {
+          term.textarea.value = '';
         }
+        writeUserInput(action.data);
         return false;
       }
-      if (!event.metaKey || event.ctrlKey) return true;
-      const key = event.key.toLowerCase();
-      if (event.altKey) return false;
-      if (key === 'c' && !event.shiftKey) {
-        if (term.hasSelection()) {
-          const text = trimSelectionTrailingSpaces(term.getSelection());
-          void clipboardWriteText(text).then(
-            () =>
-              useTerminalStore
-                .getState()
-                .showToast(translate()('toast.copiedSelection', { chars: text.length }), 'info'),
-            () =>
-              useTerminalStore.getState().showToast(translate()('toast.clipboardFailed'), 'error'),
-          );
-        }
-        return false;
+      if (term.hasSelection()) {
+        const text = trimSelectionTrailingSpaces(term.getSelection());
+        void clipboardWriteText(text).then(
+          () =>
+            useTerminalStore
+              .getState()
+              .showToast(translate()('toast.copiedSelection', { chars: text.length }), 'info'),
+          () =>
+            useTerminalStore.getState().showToast(translate()('toast.clipboardFailed'), 'error'),
+        );
       }
-      if (GLOBAL_META_KEYS.has(key)) return false;
-      return true;
+      return false;
     });
 
     const dataDisp = term.onData((input) => {
-      if (!activePtyId) return;
-      useTerminalStore.getState().markPaneUserInput(paneId);
-      if (term.buffer.active.viewportY < term.buffer.active.baseY) {
-        term.scrollToBottom();
-        setScrolledUp(false);
-        setHasNewOutput(false);
-      }
-      void ptyWrite(activePtyId, encoder.encode(input)).catch((err: unknown) => {
-        useTerminalStore
-          .getState()
-          .showToast(formatAppError(normalizeIpcError(err), translate()), 'error');
-      });
+      imeGuard.onTerminalData(input);
+      writeUserInput(input);
     });
 
     const syncScrollLock = () => {
@@ -280,10 +271,10 @@ export function XtermPane({
       resizeTimer = setTimeout(() => {
         if (disposed) return;
         fitAddon.fit();
-        if (activePtyId && (term.cols !== lastCols || term.rows !== lastRows)) {
+        if (isLivePty() && activePtyId && (term.cols !== lastCols || term.rows !== lastRows)) {
           lastCols = term.cols;
           lastRows = term.rows;
-          void ptyResize(activePtyId, lastCols, lastRows);
+          void ptyResize(activePtyId, lastCols, lastRows).catch(() => {});
         }
       }, 60);
     });
@@ -297,6 +288,7 @@ export function XtermPane({
       scrollDisp.dispose();
       writeParsedDisp.dispose();
       linkDisp.dispose();
+      imeGuard.dispose();
       dataDisp.dispose();
       osc52Disp.dispose();
       osc10Disp.dispose();
@@ -343,8 +335,8 @@ export function XtermPane({
   useEffect(() => {
     if (!isTabVisible || !isFocused) return;
     const onFocusTerminal = () => termRef.current?.focus();
-    window.addEventListener('aicli:focus-terminal', onFocusTerminal);
-    return () => window.removeEventListener('aicli:focus-terminal', onFocusTerminal);
+    window.addEventListener('aiter:focus-terminal', onFocusTerminal);
+    return () => window.removeEventListener('aiter:focus-terminal', onFocusTerminal);
   }, [isTabVisible, isFocused]);
 
   useEffect(() => {
@@ -375,7 +367,18 @@ export function XtermPane({
     : null;
 
   return (
-    <div className="terminal-canvas relative h-full w-full overflow-hidden py-1.5 pr-1 pl-2.5">
+    <div
+      className="terminal-canvas relative h-full w-full overflow-hidden py-1.5 pr-1 pl-2.5"
+      onMouseDown={(e) => {
+        if (searchOpen) return;
+        const target = e.target as HTMLElement | null;
+        if (target?.closest('button, a, input, select, [role="button"]')) return;
+        if (!target?.closest('.xterm')) {
+          e.preventDefault();
+        }
+        termRef.current?.focus();
+      }}
+    >
       <div ref={containerRef} className="h-full w-full" />
       {searchOpen ? (
         <PaneSearchBar term={termRef.current} onClose={() => setPaneSearchOpen(paneId, false)} />

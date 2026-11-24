@@ -214,7 +214,16 @@ export function DraftBoxModal() {
               <span>{t('draft.targetBroadcast', { count: runningCount })}</span>
             </button>
           </div>
-          <Keycap keys={['Esc']} />
+          <button
+            type="button"
+            aria-label={t('common.close')}
+            data-tooltip={t('common.close')}
+            data-tooltip-keys="Esc"
+            onClick={closeDraft}
+            className="inline-flex shrink-0 cursor-pointer items-center justify-center rounded-skin-sm p-1 text-muted hover:bg-hover hover:text-primary"
+          >
+            <SkinIcon name="close" size={14} packId={packId} />
+          </button>
         </div>
 
         <textarea
@@ -255,7 +264,7 @@ export function DraftBoxModal() {
             }
           }}
           placeholder={t('draft.placeholder')}
-          className="w-full resize-y rounded-skin-sm border border-subtle bg-terminal px-3 py-2.5 text-[13px] leading-relaxed text-primary placeholder:text-muted outline-none focus:border-strong"
+          className="skin-input w-full resize-y px-3 py-2.5 text-[13px] leading-relaxed text-primary placeholder:text-muted outline-none"
         />
 
         {slashMatch ? (
@@ -269,33 +278,25 @@ export function DraftBoxModal() {
         ) : null}
 
         <div className="mt-2.5 flex items-center justify-between gap-2 text-[11px] text-muted">
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={() => {
-                insertAtCursor('/');
-                const cur = useDraftStore.getState().text;
-                setSlashMatch(detectSlashMatch(cur, cur.length));
-              }}
-              className="inline-flex cursor-pointer items-center gap-1 rounded-[4px] px-1.5 py-0.5 text-secondary hover:bg-hover hover:text-primary"
-            >
-              <SkinIcon name="snippet" size={14} packId={packId} />
-              <span>{t('draft.snippetsHint')}</span>
-            </button>
-            <span>{t('draft.imageHint')}</span>
-          </div>
+          <button
+            type="button"
+            onClick={() => {
+              insertAtCursor('/');
+              const cur = useDraftStore.getState().text;
+              setSlashMatch(detectSlashMatch(cur, cur.length));
+            }}
+            className="inline-flex cursor-pointer items-center gap-1 rounded-[4px] px-1.5 py-0.5 text-secondary hover:bg-hover hover:text-primary"
+          >
+            <SkinIcon name="snippet" size={14} packId={packId} />
+            <span>{t('draft.snippetsHint')}</span>
+          </button>
           <button
             type="button"
             disabled={!text.trim()}
             onClick={handleSubmit}
-            className="inline-flex cursor-pointer items-center gap-2 rounded-skin-sm border border-strong bg-active px-3 py-1.5 text-[12px] font-medium text-primary transition-colors hover:border-accent-alt disabled:cursor-not-allowed disabled:opacity-45"
+            className="skin-btn-primary inline-flex cursor-pointer items-center gap-2 px-3 py-1.5 text-[12px] font-medium disabled:cursor-not-allowed disabled:opacity-45"
           >
-            <SkinIcon
-              name="send-to-terminal"
-              size={14}
-              packId={packId}
-              className="text-accent-alt"
-            />
+            <SkinIcon name="send-to-terminal" size={14} packId={packId} />
             <span>
               {targetMode === 'broadcast' ? t('draft.broadcastButton') : t('draft.sendButton')}
             </span>

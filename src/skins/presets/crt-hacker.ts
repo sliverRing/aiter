@@ -4,7 +4,7 @@ export const crtHackerSkin: SkinDefinition = {
   meta: {
     id: 'crt-hacker',
     name: 'CRT Hacker',
-    author: 'AICLI',
+    author: 'Aiter',
     version: '1.0.0',
     mode: 'dark',
     chromeStyle: 'crt',

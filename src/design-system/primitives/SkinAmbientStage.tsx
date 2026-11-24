@@ -35,19 +35,8 @@ export function SkinAmbientStage({
         </>
       ) : null}
 
-      {fxEnabled && chromeStyle === 'arcade' ? (
-        <>
-          {!isWorkspace ? (
-            <div className="arcade-metal-bar absolute inset-x-5 top-3 h-[4px] rounded-[2px]" />
-          ) : null}
-          <div className="absolute right-4 bottom-2.5 flex items-center gap-1.5 opacity-55">
-            <span className="h-[2px] w-3 bg-accent" />
-            <span className="h-[2px] w-3 bg-accent-alt" />
-            <span className="font-mono text-[8.5px] font-bold tracking-widest text-accent">
-              {'1P // FC-83'}
-            </span>
-          </div>
-        </>
+      {fxEnabled && chromeStyle === 'arcade' && !isWorkspace ? (
+        <div className="arcade-metal-bar absolute inset-x-5 top-3 h-[4px] rounded-[2px]" />
       ) : null}
 
       {fxEnabled && chromeStyle === 'pixel' ? (
@@ -110,7 +99,7 @@ export function SkinAmbientStage({
         </>
       ) : null}
 
-      {fxEnabled && chromeStyle === 'neon' ? (
+      {fxEnabled && chromeStyle === 'neon' && !isWorkspace ? (
         <>
           <div className="neon-hud-ruler absolute inset-x-0 top-0 h-[5px] opacity-55" />
           <svg
@@ -146,9 +135,6 @@ export function SkinAmbientStage({
             <title>HUD reticle</title>
             <path d="M1 2v9l2 2h9" stroke="var(--accent-alt)" strokeWidth="1.25" />
           </svg>
-          <div className="absolute right-3 bottom-2 font-mono text-[8.5px] tracking-widest text-accent/60">
-            {'HUD // SYNC'}
-          </div>
         </>
       ) : null}
 

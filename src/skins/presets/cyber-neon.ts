@@ -4,7 +4,7 @@ export const cyberNeonSkin: SkinDefinition = {
   meta: {
     id: 'cyber-neon',
     name: 'Cyber Neon',
-    author: 'AICLI',
+    author: 'Aiter',
     version: '1.0.0',
     mode: 'dark',
     chromeStyle: 'neon',

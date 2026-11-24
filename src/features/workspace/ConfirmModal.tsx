@@ -11,6 +11,7 @@ export function ConfirmModal() {
   const chromeStyle = useSkinStore((s) => s.activeSkin.meta.chromeStyle);
   const confirmRequest = useWorkspaceStore((s) => s.confirmRequest);
   const clearConfirm = useWorkspaceStore((s) => s.clearConfirm);
+  const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
   const lastReqRef = useRef<ConfirmRequest | null>(null);
   if (confirmRequest) lastReqRef.current = confirmRequest;
   const activeReq = confirmRequest ?? lastReqRef.current;
@@ -18,15 +19,11 @@ export function ConfirmModal() {
 
   useEffect(() => {
     if (!confirmRequest) return;
+    requestAnimationFrame(() => cancelBtnRef.current?.focus());
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
         clearConfirm();
-      } else if (e.key === 'Enter') {
-        e.preventDefault();
-        const fn = confirmRequest.onConfirm;
-        clearConfirm();
-        fn();
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -68,11 +65,12 @@ export function ConfirmModal() {
 
         <div className="mt-5 grid grid-cols-2 gap-2">
           <button
+            ref={cancelBtnRef}
             type="button"
             onClick={clearConfirm}
-            className="dialog-btn-secondary inline-flex h-[34px] items-center justify-center px-3 text-[12.5px] font-medium transition-all select-none"
+            className="dialog-btn-secondary inline-flex h-[34px] items-center justify-center px-3 text-[12.5px] font-medium transition-all select-none focus-visible:outline-2 focus-visible:outline-accent"
           >
-            {t('confirm.cancel')}
+            {activeReq.cancelLabel ?? t('confirm.cancel')}
           </button>
           <button
             type="button"
@@ -83,7 +81,7 @@ export function ConfirmModal() {
             }}
             className="dialog-btn-danger inline-flex h-[34px] items-center justify-center px-3 text-[12.5px] font-medium transition-all select-none"
           >
-            {t('confirm.confirmClose')}
+            {activeReq.confirmLabel ?? t('confirm.confirmClose')}
           </button>
         </div>
       </div>

@@ -117,7 +117,7 @@ export function GlassPeekHeader({
             onClick={onSave}
             data-tooltip={t('peek.saveAria')}
             data-tooltip-keys={getShortcutKeycaps('peek.save').join(',')}
-            className="inline-flex h-[22px] cursor-pointer items-center gap-1 rounded-skin-sm bg-active px-2 text-[11px] font-medium text-primary hover:opacity-90 disabled:opacity-50"
+            className="skin-btn-primary inline-flex h-[22px] cursor-pointer items-center gap-1 px-2 text-[11px] font-medium disabled:opacity-50"
           >
             <SkinIcon name="save" size={14} packId={packId} />
             <span>{t('peek.saveButton')}</span>
@@ -140,8 +140,8 @@ export function GlassPeekHeader({
           <button
             type="button"
             onClick={onTogglePin}
-            aria-label={t('peek.pinToggleAria')}
-            data-tooltip={t('peek.pinToggleAria')}
+            aria-label={presentation === 'pinned' ? t('peek.unpinAction') : t('peek.pinAction')}
+            data-tooltip={presentation === 'pinned' ? t('peek.unpinAction') : t('peek.pinAction')}
             data-tooltip-keys={getShortcutKeycaps('peek.togglePin').join(',')}
             className={[
               'cursor-pointer rounded-[4px] p-1 transition-colors hover:bg-hover',

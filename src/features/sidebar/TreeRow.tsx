@@ -1,4 +1,4 @@
-import { type DragEvent, type MouseEvent, useState } from 'react';
+import { type DragEvent, type MouseEvent, useEffect, useRef, useState } from 'react';
 
 import type { DirEntryNode, GitFileStatus } from '@/core/contracts/generated';
 import { useI18n } from '@/core/i18n';
@@ -36,7 +36,20 @@ export function TreeRow({
   const { node, depth, expanded } = row;
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
   const [draftName, setDraftName] = useState(node.name);
+  const renameRef = useRef<HTMLInputElement | null>(null);
   const indentPx = 8 + depth * 12;
+
+  useEffect(() => {
+    if (!isRenaming) return;
+    setDraftName(node.name);
+    requestAnimationFrame(() => {
+      const el = renameRef.current;
+      if (!el) return;
+      el.focus();
+      const dot = node.isDir ? -1 : node.name.lastIndexOf('.');
+      el.setSelectionRange(0, dot > 0 ? dot : node.name.length);
+    });
+  }, [isRenaming, node.name, node.isDir]);
 
   if (isRenaming) {
     return (
@@ -55,9 +68,8 @@ export function TreeRow({
           <FileTypeIcon fileName={node.name} size={14} />
         )}
         <input
+          ref={renameRef}
           type="text"
-          // biome-ignore lint/a11y/noAutofocus: inline rename input intentionally claims focus when activated
-          autoFocus
           value={draftName}
           onChange={(e) => setDraftName(e.target.value)}
           onBlur={() => onSubmitRename(draftName)}
@@ -65,7 +77,7 @@ export function TreeRow({
             if (e.key === 'Enter') onSubmitRename(draftName);
             if (e.key === 'Escape') onCancelRename();
           }}
-          className="h-[22px] min-w-0 flex-1 rounded-[4px] border border-strong bg-surface px-1.5 text-[12px] text-primary outline-none"
+          className="skin-input h-[22px] min-w-0 flex-1 border-strong px-1.5 text-[12px] text-primary outline-none"
         />
       </div>
     );
@@ -74,7 +86,7 @@ export function TreeRow({
   const handleDragStart = (e: DragEvent<HTMLButtonElement>) => {
     const absPath = `${projectRoot}/${node.relPath}`;
     e.dataTransfer.setData(
-      'application/x-aicli-path',
+      'application/x-aiter-path',
       JSON.stringify({ relPath: node.relPath, absPath }),
     );
     e.dataTransfer.effectAllowed = 'copy';

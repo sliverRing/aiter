@@ -285,7 +285,7 @@ mod tests {
 
     fn git_test_dir(name: &str) -> PathBuf {
         let dir =
-            std::env::temp_dir().join(format!("aicli_git_test_{name}_{}", std::process::id()));
+            std::env::temp_dir().join(format!("aiter_git_test_{name}_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let _ = fs::create_dir_all(&dir);
         dir
@@ -323,8 +323,8 @@ mod tests {
         let dir = git_test_dir("diff_discard");
         let root_str = dir.to_string_lossy().to_string();
         run_git(&dir, &["init"]);
-        run_git(&dir, &["config", "user.email", "test@aicli.local"]);
-        run_git(&dir, &["config", "user.name", "AICLI Test"]);
+        run_git(&dir, &["config", "user.email", "test@aiter.local"]);
+        run_git(&dir, &["config", "user.name", "Aiter Test"]);
 
         let _ = fs::write(dir.join("main.ts"), "const v = 1;\n");
         run_git(&dir, &["add", "main.ts"]);

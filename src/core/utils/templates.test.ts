@@ -51,8 +51,8 @@ describe('templates helpers', () => {
   });
 
   it('abbreviates home directories cleanly', () => {
-    expect(abbreviatePath('/Users/alice/projects/aicli')).toBe('~/projects/aicli');
-    expect(abbreviatePath('/Volumes/SSD/aicli')).toBe('/Volumes/SSD/aicli');
+    expect(abbreviatePath('/Users/alice/projects/aiter')).toBe('~/projects/aiter');
+    expect(abbreviatePath('/Volumes/SSD/aiter')).toBe('/Volumes/SSD/aiter');
   });
 
   it('formats single-line, multi-line, and spaced line references cleanly', () => {

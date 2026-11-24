@@ -3,7 +3,6 @@ import { useEffect, useState } from 'react';
 import type { LocalePreference } from '@/core/contracts/generated';
 import { useI18n } from '@/core/i18n';
 import { SkinIcon } from '@/design-system/icons';
-import { IconButton } from '@/design-system/primitives';
 import { usePresetStore } from '@/features/presets';
 import { useTerminalStore } from '@/features/terminal';
 import { useSkinStore } from '@/skins';
@@ -53,14 +52,9 @@ export function GeneralSettingsTab() {
 
   return (
     <div className="space-y-4 text-[12px]">
-      <div className="rounded-skin-md bg-terminal/65 p-3.5">
+      <div className="skin-card-section p-3.5">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <div className="font-medium text-primary">{t('settings.general.languageLabel')}</div>
-            <div className="mt-0.5 text-[11px] text-muted">
-              {t('settings.general.languageDesc')}
-            </div>
-          </div>
+          <div className="font-medium text-primary">{t('settings.general.languageLabel')}</div>
           <div className="flex items-center gap-1 rounded-skin-sm bg-sidebar p-0.5 text-[11px]">
             {langChoices.map((item) => (
               <button
@@ -84,11 +78,8 @@ export function GeneralSettingsTab() {
         </div>
       </div>
 
-      <div className="space-y-2.5 rounded-skin-md bg-terminal/65 p-3.5">
-        <div>
-          <div className="font-medium text-primary">{t('settings.general.fontLabel')}</div>
-          <div className="mt-0.5 text-[11px] text-muted">{t('settings.general.fontDesc')}</div>
-        </div>
+      <div className="skin-card-section space-y-2.5 p-3.5">
+        <div className="font-medium text-primary">{t('settings.general.fontLabel')}</div>
         <div className="flex flex-wrap gap-1.5">
           {FONT_OPTIONS.map((opt) => {
             const active = opt.value === null ? monoFont === null : monoFont === opt.value;
@@ -96,6 +87,7 @@ export function GeneralSettingsTab() {
               <button
                 key={opt.id}
                 type="button"
+                data-active={active ? 'true' : 'false'}
                 onClick={() => void setMonoFont(opt.value)}
                 className={[
                   'glass-pill rounded-skin-sm px-2.5 py-1 text-[11px] transition-colors',
@@ -116,24 +108,30 @@ export function GeneralSettingsTab() {
             if (e.key === 'Enter') void setMonoFont(fontDraft);
           }}
           placeholder={t('settings.general.fontCustomPlaceholder')}
-          className="w-full rounded-skin-sm border border-subtle bg-sidebar px-2.5 py-1.5 font-mono text-[11px] text-primary placeholder:text-muted outline-none focus:border-strong"
+          className="skin-input w-full px-2.5 py-1.5 font-mono text-[11px] text-primary placeholder:text-muted outline-none"
         />
       </div>
 
-      <div className="flex items-center justify-between gap-3 rounded-skin-md bg-terminal/65 p-3.5">
+      <div className="skin-card-section flex items-center justify-between gap-3 p-3.5">
         <div className="min-w-0">
           <div className="font-medium text-primary">{t('settings.general.envLabel')}</div>
           <div className="mt-0.5 text-[11px] text-muted">{t('settings.general.envDesc')}</div>
           <div className="mt-1.5 truncate font-mono text-[11px] text-accent-alt">{envLine}</div>
         </div>
-        <IconButton
-          label={t('settings.general.envRescan')}
+        <button
+          type="button"
           disabled={isDetecting}
           onClick={() => void rescanPresets()}
+          className="glass-pill inline-flex h-[26px] shrink-0 items-center gap-1.5 rounded-skin-sm px-2.5 text-[11px] font-medium text-secondary hover:text-primary disabled:opacity-50"
         >
-          <SkinIcon name="resume-session" size={14} packId={packId} />
+          <SkinIcon
+            name="resume-session"
+            size={14}
+            packId={packId}
+            className={isDetecting ? 'animate-spin' : undefined}
+          />
           <span>{t('settings.general.envRescan')}</span>
-        </IconButton>
+        </button>
       </div>
     </div>
   );

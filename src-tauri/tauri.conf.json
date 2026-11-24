@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "AICLI",
+  "productName": "Aiter",
   "version": "0.1.0",
-  "identifier": "com.aicli.desktop",
+  "identifier": "com.sliver.aiter.desktop",
   "build": {
     "beforeDevCommand": "pnpm dev",
     "devUrl": "http://localhost:1420",
@@ -14,7 +14,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "AICLI",
+        "title": "Aiter",
         "width": 1240,
         "height": 820,
         "minWidth": 820,

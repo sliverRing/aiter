@@ -84,7 +84,7 @@ export function WelcomeView() {
           </div>
 
           {recentProjects.length > 0 ? (
-            <section className="welcome-tonal-card panel-content-enter mt-5 w-full rounded-skin-lg p-2">
+            <section className="skin-card-section panel-content-enter mt-5 w-full rounded-skin-lg p-2">
               <h2 className="px-2.5 pt-1 pb-1.5 font-display text-[11px] font-medium text-muted">
                 {t('welcome.recentTitle')}
               </h2>
@@ -93,7 +93,7 @@ export function WelcomeView() {
                   <div
                     key={item.path}
                     style={{ '--stagger-idx': idx } as CSSProperties}
-                    className="stagger-item group flex items-center justify-between gap-2 rounded-skin-sm transition-colors hover:bg-hover"
+                    className="stagger-item skin-list-item group flex items-center justify-between gap-2 rounded-skin-sm"
                   >
                     <button
                       type="button"

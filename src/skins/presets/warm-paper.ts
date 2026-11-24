@@ -4,7 +4,7 @@ export const warmPaperSkin: SkinDefinition = {
   meta: {
     id: 'warm-paper',
     name: 'Warm Paper',
-    author: 'AICLI',
+    author: 'Aiter',
     version: '1.0.0',
     mode: 'light',
     chromeStyle: 'paper',

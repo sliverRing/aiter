@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import type { DirEntryNode } from '@/core/contracts/generated';
 import { useI18n } from '@/core/i18n';
@@ -35,93 +35,136 @@ export interface TreeContextMenuProps {
 export function TreeContextMenu({ menu, hasGitChange, onClose, onAction }: TreeContextMenuProps) {
   const { t } = useI18n();
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
+  const menuRef = useRef<HTMLDivElement | null>(null);
   const lastMenuRef = useRef<ContextMenuState | null>(null);
   if (menu) lastMenuRef.current = menu;
   const activeMenu = menu ?? lastMenuRef.current;
   const { mounted, phase } = usePresence(Boolean(menu), 140);
+  const [pos, setPos] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+
+  useLayoutEffect(() => {
+    if (!menu) return;
+    const el = menuRef.current;
+    const width = el?.offsetWidth || 196;
+    const height = el?.offsetHeight || 280;
+    const maxX = Math.max(8, window.innerWidth - width - 8);
+    const maxY = Math.max(8, window.innerHeight - height - 8);
+    setPos({
+      x: Math.max(8, Math.min(menu.x, maxX)),
+      y: Math.max(8, Math.min(menu.y, maxY)),
+    });
+  }, [menu]);
 
   useEffect(() => {
     if (!menu) return;
-    const dismiss = () => onClose();
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+    const onMouseDown = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) onClose();
     };
-    window.addEventListener('click', dismiss);
-    window.addEventListener('keydown', onKey);
+    const onScroll = () => onClose();
+    const onBlur = () => onClose();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('mousedown', onMouseDown, true);
+    window.addEventListener('scroll', onScroll, true);
+    window.addEventListener('blur', onBlur);
+    window.addEventListener('keydown', onKey, true);
     return () => {
-      window.removeEventListener('click', dismiss);
-      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('mousedown', onMouseDown, true);
+      window.removeEventListener('scroll', onScroll, true);
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('keydown', onKey, true);
     };
   }, [menu, onClose]);
 
   if (!mounted || !activeMenu) return null;
 
-  const items: Array<{
+  type MenuItem = {
     id: ContextMenuAction;
     label: string;
     icon: SemanticIconId;
     danger?: boolean;
-  }> = [
+  };
+
+  const groups: MenuItem[][] = [
     ...(!activeMenu.node.isDir
       ? [
-          {
-            id: 'open-peek' as const,
-            label: t('sidebar.menu.openPeek'),
-            icon: 'view-code' as const,
-          },
-          ...(hasGitChange
-            ? [
-                {
-                  id: 'view-diff' as const,
-                  label: t('sidebar.menu.viewDiff'),
-                  icon: 'view-diff' as const,
-                },
-              ]
-            : []),
+          [
+            {
+              id: 'open-peek' as const,
+              label: t('sidebar.menu.openPeek'),
+              icon: 'view-code' as const,
+            },
+            ...(hasGitChange
+              ? [
+                  {
+                    id: 'view-diff' as const,
+                    label: t('sidebar.menu.viewDiff'),
+                    icon: 'view-diff' as const,
+                  },
+                ]
+              : []),
+          ],
         ]
       : []),
-    { id: 'send-terminal', label: t('sidebar.menu.sendToTerminal'), icon: 'send-to-terminal' },
-    { id: 'copy-rel', label: t('sidebar.menu.copyRelPath'), icon: 'copy-path' },
-    { id: 'copy-abs', label: t('sidebar.menu.copyAbsPath'), icon: 'copy-path' },
-    { id: 'new-file', label: t('sidebar.menu.newFile'), icon: 'file-new' },
-    { id: 'new-folder', label: t('sidebar.menu.newFolder'), icon: 'folder-new' },
-    { id: 'rename', label: t('sidebar.menu.rename'), icon: 'file-config' },
-    { id: 'reveal', label: t('sidebar.menu.revealOs'), icon: 'reveal-os' },
-    ...(hasGitChange && !activeMenu.node.isDir
-      ? [
-          {
-            id: 'discard' as const,
-            label: t('sidebar.menu.discard'),
-            icon: 'discard' as const,
-            danger: true,
-          },
-        ]
-      : []),
-    { id: 'trash', label: t('sidebar.menu.trash'), icon: 'trash', danger: true },
+    [
+      { id: 'send-terminal', label: t('sidebar.menu.sendToTerminal'), icon: 'send-to-terminal' },
+      { id: 'copy-rel', label: t('sidebar.menu.copyRelPath'), icon: 'copy-path' },
+      { id: 'copy-abs', label: t('sidebar.menu.copyAbsPath'), icon: 'copy-path' },
+    ],
+    [
+      { id: 'new-file', label: t('sidebar.menu.newFile'), icon: 'file-new' },
+      { id: 'new-folder', label: t('sidebar.menu.newFolder'), icon: 'folder-new' },
+      { id: 'rename', label: t('sidebar.menu.rename'), icon: 'file-config' },
+      { id: 'reveal', label: t('sidebar.menu.revealOs'), icon: 'reveal-os' },
+    ],
+    [
+      ...(hasGitChange && !activeMenu.node.isDir
+        ? [
+            {
+              id: 'discard' as const,
+              label: t('sidebar.menu.discard'),
+              icon: 'discard' as const,
+              danger: true,
+            },
+          ]
+        : []),
+      { id: 'trash', label: t('sidebar.menu.trash'), icon: 'trash', danger: true },
+    ],
   ];
 
   return (
     <div
+      ref={menuRef}
       data-phase={phase}
-      style={{ top: activeMenu.y, left: activeMenu.x }}
+      style={{ top: pos.y, left: pos.x }}
       className="context-menu-pop glass-surface fixed z-50 min-w-[188px] rounded-skin-md p-1 text-[12px]"
     >
-      {items.map((item) => (
-        <button
-          key={item.id}
-          type="button"
-          onClick={() => {
-            onAction(item.id, activeMenu.node);
-            onClose();
-          }}
-          className={[
-            'flex h-[26px] w-full cursor-pointer items-center gap-2 rounded-skin-sm px-2 text-left transition-colors hover:bg-hover',
-            item.danger ? 'text-status-deleted' : 'text-primary',
-          ].join(' ')}
-        >
-          <SkinIcon name={item.icon} size={14} packId={packId} />
-          <span>{item.label}</span>
-        </button>
+      {groups.map((group, groupIdx) => (
+        <div key={group[0]?.id ?? groupIdx}>
+          {groupIdx > 0 ? <div className="my-1 h-[1px] bg-subtle" /> : null}
+          {group.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => {
+                onAction(item.id, activeMenu.node);
+                onClose();
+              }}
+              className={[
+                'skin-list-item flex h-[26px] w-full cursor-pointer items-center gap-2 rounded-skin-sm px-2 text-left',
+                item.danger ? 'text-status-deleted' : 'text-primary',
+              ].join(' ')}
+            >
+              <SkinIcon name={item.icon} size={14} packId={packId} />
+              <span>{item.label}</span>
+            </button>
+          ))}
+        </div>
       ))}
     </div>
   );

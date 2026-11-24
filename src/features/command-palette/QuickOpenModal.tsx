@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import type { FuzzyFileMatch } from '@/core/contracts/generated';
 import { useI18n } from '@/core/i18n';
@@ -23,6 +23,7 @@ export function QuickOpenModal() {
   const [query, setQuery] = useState('');
   const [matches, setMatches] = useState<FuzzyFileMatch[]>([]);
   const [activeIdx, setActiveIdx] = useState(0);
+  const listRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!visible || !projectRoot) return;
@@ -41,6 +42,13 @@ export function QuickOpenModal() {
   useEffect(() => {
     if (!visible) setQuery('');
   }, [visible]);
+
+  useEffect(() => {
+    if (!visible || activeIdx < 0) return;
+    listRef.current
+      ?.querySelector<HTMLElement>('[data-active="true"]')
+      ?.scrollIntoView({ block: 'nearest' });
+  }, [visible, activeIdx]);
 
   const { mounted, phase } = usePresence(visible && Boolean(projectRoot), 150);
 
@@ -67,10 +75,10 @@ export function QuickOpenModal() {
       setQuickOpenVisible(false);
     } else if (e.key === 'ArrowDown') {
       e.preventDefault();
-      setActiveIdx((i) => Math.min(matches.length - 1, i + 1));
+      setActiveIdx((i) => (matches.length > 0 ? (i + 1) % matches.length : 0));
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
-      setActiveIdx((i) => Math.max(0, i - 1));
+      setActiveIdx((i) => (matches.length > 0 ? (i - 1 + matches.length) % matches.length : 0));
     } else if (e.key === 'Tab' || (e.key === 'Enter' && (e.metaKey || e.ctrlKey))) {
       e.preventDefault();
       blindInject(matches[activeIdx]);
@@ -107,7 +115,7 @@ export function QuickOpenModal() {
           <Keycap keys={['Esc']} />
         </div>
 
-        <div className="max-h-[300px] overflow-y-auto py-1">
+        <div ref={listRef} className="max-h-[300px] space-y-0.5 overflow-y-auto p-1.5">
           {matches.length === 0 ? (
             <div className="px-4 py-6 text-center text-[12px] text-muted">
               {t('quickOpen.empty')}
@@ -117,12 +125,10 @@ export function QuickOpenModal() {
               <button
                 key={match.relPath}
                 type="button"
+                data-active={idx === activeIdx ? 'true' : 'false'}
                 onMouseEnter={() => setActiveIdx(idx)}
                 onClick={(e) => (e.metaKey || e.ctrlKey ? blindInject(match) : openInPeek(match))}
-                className={[
-                  'flex h-[32px] w-full cursor-pointer items-center justify-between gap-2 px-3 text-left text-[12px]',
-                  idx === activeIdx ? 'bg-active text-primary' : 'text-secondary hover:bg-hover',
-                ].join(' ')}
+                className="skin-list-item flex h-[32px] w-full cursor-pointer items-center justify-between gap-2 rounded-skin-sm px-2.5 text-left text-[12px] text-secondary"
               >
                 <div className="flex min-w-0 items-center gap-2">
                   <FileTypeIcon fileName={match.fileName} size={14} />
@@ -139,18 +145,12 @@ export function QuickOpenModal() {
           )}
         </div>
 
-        <div className="flex items-center justify-between border-t border-subtle px-3 py-1.5 text-[11px] text-muted">
-          <div className="flex items-center gap-3">
-            <span className="inline-flex items-center gap-1">
-              <Keycap keys={['Enter']} /> {t('quickOpen.hintPeek')}
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <Keycap keys={['Cmd', 'Enter']} /> / <Keycap keys={['Tab']} />{' '}
-              {t('quickOpen.hintInject')}
-            </span>
-          </div>
-          <span className="inline-flex items-center gap-1">
-            <Keycap keys={['Esc']} /> {t('quickOpen.hintClose')}
+        <div className="flex items-center gap-4 border-t border-subtle px-3 py-1.5 text-[11px] text-muted">
+          <span className="inline-flex items-center gap-1.5">
+            <Keycap keys={['Enter']} /> {t('quickOpen.hintPeek')}
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <Keycap keys={['Tab']} /> {t('quickOpen.hintInject')}
           </span>
         </div>
       </div>

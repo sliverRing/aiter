@@ -13,7 +13,7 @@ function encodeUtf8Base64(input: string): string {
 
 describe('parseOsc52ClipboardPayload', () => {
   it('decodes ASCII and multi-byte Chinese UTF-8 cleanly', () => {
-    const sample = 'Hello AICLI 中文剪贴板 🚀';
+    const sample = 'Hello Aiter 中文剪贴板 🚀';
     const payload = `c;${encodeUtf8Base64(sample)}`;
     expect(parseOsc52ClipboardPayload(payload)).toBe(sample);
   });

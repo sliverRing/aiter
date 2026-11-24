@@ -32,7 +32,7 @@ const flashLineField = StateField.define<DecorationSet>({
         } else {
           const line = tr.state.doc.line(eff.value);
           next = Decoration.set([
-            Decoration.line({ attributes: { class: 'cm-aicli-flash-line' } }).range(line.from),
+            Decoration.line({ attributes: { class: 'cm-aiter-flash-line' } }).range(line.from),
           ]);
         }
       }

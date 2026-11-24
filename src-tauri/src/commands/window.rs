@@ -90,7 +90,7 @@ pub async fn window_detach_peek(
         encode_query_val(&source_window_label),
     );
     let builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(PathBuf::from(url_str)))
-        .title(format!("Glass Peek — {norm_rel}"))
+        .title(format!("{norm_rel} — Aiter"))
         .inner_size(760.0, 680.0)
         .min_inner_size(460.0, 360.0)
         .transparent(true)

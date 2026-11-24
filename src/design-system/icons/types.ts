@@ -22,6 +22,8 @@ export const SEMANTIC_ICON_IDS = [
   'command-palette',
   'resume-session',
   'snippet',
+  'eye',
+  'eye-off',
   // File System (11)
   'folder-closed',
   'folder-open',

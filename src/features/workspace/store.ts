@@ -19,6 +19,8 @@ let pickingFolder = false;
 export interface ConfirmRequest {
   title: string;
   body: string;
+  confirmLabel?: string | undefined;
+  cancelLabel?: string | undefined;
   onConfirm: () => void;
 }
 

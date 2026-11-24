@@ -51,7 +51,7 @@ export function GitChangesList({
 
   const handleDragStart = (e: DragEvent<HTMLDivElement>, relPath: string) => {
     const absPath = `${projectRoot}/${relPath}`;
-    e.dataTransfer.setData('application/x-aicli-path', JSON.stringify({ relPath, absPath }));
+    e.dataTransfer.setData('application/x-aiter-path', JSON.stringify({ relPath, absPath }));
     e.dataTransfer.effectAllowed = 'copy';
   };
 

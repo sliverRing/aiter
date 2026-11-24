@@ -102,6 +102,7 @@ export function FileSidebar() {
       body: isUntracked
         ? t('peek.discardUntrackedBody', { path: relPath })
         : t('peek.discardTrackedBody', { path: relPath }),
+      confirmLabel: t('confirm.discardAction'),
       onConfirm: () => {
         void gitDiscardFile(projectRoot, relPath).then(
           () => {
@@ -245,10 +246,10 @@ export function FileSidebar() {
                 onClick={() => void toggleShowIgnored()}
                 className={[
                   'cursor-pointer rounded-[4px] p-1 hover:bg-hover',
-                  !showIgnored ? 'bg-active text-accent-alt' : 'text-muted hover:text-primary',
+                  !showIgnored ? 'bg-active text-accent-alt' : 'text-secondary hover:text-primary',
                 ].join(' ')}
               >
-                <SkinIcon name="search" size={14} packId={packId} />
+                <SkinIcon name={showIgnored ? 'eye' : 'eye-off'} size={14} packId={packId} />
               </button>
               <button
                 type="button"
@@ -307,12 +308,20 @@ export function FileSidebar() {
           ) : null}
 
           <div className="shrink-0 px-2 pb-1.5">
-            <div className="flex h-[26px] items-center gap-1.5 rounded-skin-sm bg-terminal/70 px-2.5 transition-colors focus-within:bg-terminal">
+            <div className="skin-input flex h-[26px] items-center gap-1.5 px-2.5">
               <SkinIcon name="search" size={14} packId={packId} className="shrink-0 text-muted" />
               <input
                 type="text"
                 value={filterQuery}
                 onChange={(e) => setFilterQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (filterQuery) setFilterQuery('');
+                    e.currentTarget.blur();
+                  }
+                }}
                 placeholder={t('sidebar.filterPlaceholder')}
                 className="w-full min-w-0 bg-transparent text-[11px] text-primary placeholder:text-muted outline-none"
               />
@@ -345,6 +354,10 @@ export function FileSidebar() {
                 onChange={(e) => setCreateInput(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
+                    if (!createInput.trim()) {
+                      startInlineAction(null);
+                      return;
+                    }
                     void createEntry(
                       inlineAction.parentDir,
                       createInput,
@@ -357,7 +370,7 @@ export function FileSidebar() {
                   }
                 }}
                 onBlur={() => startInlineAction(null)}
-                className="h-[24px] w-full rounded-[4px] border border-strong bg-app px-2 text-[11px] text-primary outline-none"
+                className="skin-input h-[24px] w-full border-strong px-2 text-[11px] text-primary outline-none"
               />
             </div>
           ) : null}

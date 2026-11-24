@@ -120,7 +120,7 @@ impl PtyManager for PortablePtyManager {
         }
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
-        cmd.env("TERM_PROGRAM", "AICLI");
+        cmd.env("TERM_PROGRAM", "Aiter");
         cmd.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
 
         let child = pair

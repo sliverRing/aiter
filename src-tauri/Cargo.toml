@@ -1,12 +1,12 @@
 [package]
-name = "aicli"
+name = "aiter"
 version = "0.1.0"
 description = "Lightweight multi-CLI terminal workbench"
-authors = ["AICLI Contributors"]
+authors = ["Aiter Contributors"]
 edition = "2021"
 
 [lib]
-name = "aicli_lib"
+name = "aiter_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

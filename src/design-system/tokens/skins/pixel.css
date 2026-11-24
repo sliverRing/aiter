@@ -1,4 +1,23 @@
-@layer components {
+@layer skins {
+  :root[data-chrome-style="pixel"] {
+    --surface-card: #1b213d;
+    --surface-card-hover: #252f56;
+    --surface-pill: #1b213d;
+    --surface-pill-hover: #27325c;
+    --surface-hover-row: rgba(56, 189, 248, 0.12);
+    --surface-active-row: rgba(245, 158, 11, 0.22);
+    --surface-keycap: #13172b;
+    --border-keycap: rgba(56, 189, 248, 0.42);
+    --btn-primary-bg: #f59e0b;
+    --btn-primary-hover: #fbbf24;
+    --btn-primary-text: #0b0e1a;
+    --btn-secondary-bg: #1b213d;
+    --btn-secondary-hover: #252f56;
+    --shadow-card: 3px 3px 0 #070913;
+    --shadow-card-hover: 4px 4px 0 #070913;
+    --shadow-floating: 6px 6px 0 rgba(5, 7, 15, 0.92);
+  }
+
   :root[data-chrome-style="pixel"][data-fx="on"] {
     --ease-snappy: steps(4, end);
     --ease-tactile: steps(2, end);
@@ -15,12 +34,18 @@
   }
 
   :root[data-chrome-style="pixel"] .panel-island,
+  :root[data-chrome-style="pixel"] .glass-surface,
   :root[data-chrome-style="pixel"] .dialog-sheet,
   :root[data-chrome-style="pixel"] .skin-modal,
   :root[data-chrome-style="pixel"] .glass-pill,
   :root[data-chrome-style="pixel"] .skin-tab,
   :root[data-chrome-style="pixel"] .skin-pane-index,
   :root[data-chrome-style="pixel"] .skin-tree-row,
+  :root[data-chrome-style="pixel"] .skin-list-item,
+  :root[data-chrome-style="pixel"] .skin-card-section,
+  :root[data-chrome-style="pixel"] .skin-input,
+  :root[data-chrome-style="pixel"] .skin-btn-primary,
+  :root[data-chrome-style="pixel"] .skin-btn-secondary,
   :root[data-chrome-style="pixel"] .switch-track,
   :root[data-chrome-style="pixel"] .switch-thumb,
   :root[data-chrome-style="pixel"] .skin-status-dot,
@@ -39,8 +64,14 @@
   :root[data-chrome-style="pixel"] .dialog-sheet,
   :root[data-chrome-style="pixel"] .skin-modal,
   [data-skin-preview="pixel"].skin-preview-window {
-    border: 1px solid rgba(245, 158, 11, 0.48);
-    box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.14);
+    border: 2px solid rgba(245, 158, 11, 0.52);
+    box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.18), var(--shadow-floating);
+  }
+
+  :root[data-chrome-style="pixel"] .skin-card-section {
+    background: #15192e;
+    border: 2px solid rgba(56, 189, 248, 0.24);
+    box-shadow: inset 0 0 0 1px rgba(245, 158, 11, 0.1), var(--shadow-card);
   }
 
   [data-skin-preview="pixel"] .skin-preview-trim {
@@ -98,10 +129,15 @@
     font-size: 10px;
   }
 
+  :root[data-chrome-style="pixel"] .skin-tab:hover:not([data-active="true"]) {
+    background: #252f56;
+    border-color: rgba(56, 189, 248, 0.48);
+  }
+
   :root[data-chrome-style="pixel"] .skin-tab[data-active="true"],
   [data-skin-preview="pixel"] .skin-preview-tab {
     border-color: #f59e0b;
-    background: rgba(245, 158, 11, 0.16);
+    background: #252f56;
     box-shadow: inset 0 2px 0 #f59e0b;
   }
 
@@ -116,13 +152,15 @@
     color: #facc15;
   }
 
-  :root[data-chrome-style="pixel"] .skin-tree-row[data-selected="true"] {
+  :root[data-chrome-style="pixel"] .skin-tree-row[data-selected="true"],
+  :root[data-chrome-style="pixel"] .skin-list-item[data-active="true"] {
     position: relative;
-    background: rgba(245, 158, 11, 0.14);
+    background: rgba(245, 158, 11, 0.2);
     box-shadow: inset 3px 0 0 #f59e0b;
   }
 
-  :root[data-chrome-style="pixel"][data-fx="on"] .skin-tree-row[data-selected="true"]::before {
+  :root[data-chrome-style="pixel"] .skin-tree-row[data-selected="true"]::before,
+  :root[data-chrome-style="pixel"] .skin-list-item[data-active="true"]::before {
     content: "";
     position: absolute;
     left: 4px;
@@ -147,29 +185,74 @@
   [data-skin-preview="pixel"] .skin-preview-keycap {
     font-size: 9px;
     border: 1px solid rgba(56, 189, 248, 0.42);
-    background: rgba(30, 36, 64, 0.85);
+    background: #13172b;
     box-shadow: none;
   }
 
   :root[data-chrome-style="pixel"] .dialog-btn-secondary,
   :root[data-chrome-style="pixel"] .dialog-btn-danger,
+  :root[data-chrome-style="pixel"] .skin-btn-primary,
+  :root[data-chrome-style="pixel"] .skin-btn-secondary,
   :root[data-chrome-style="pixel"] .launcher-card {
     font-family: var(--font-display);
-    box-shadow: none;
   }
 
   :root[data-chrome-style="pixel"] .launcher-card {
-    border: 1px solid rgba(56, 189, 248, 0.18);
+    position: relative;
+    border: 2px solid rgba(56, 189, 248, 0.24);
+    background: #1b213d;
+    box-shadow: 3px 3px 0 #070913;
   }
 
   :root[data-chrome-style="pixel"] .launcher-card:hover {
+    transform: translate(-1px, -1px);
     border-color: #f59e0b;
+    background: #252f56;
+    box-shadow: 4px 4px 0 #070913;
+  }
+
+  :root[data-chrome-style="pixel"] .launcher-card:hover::before {
+    content: "";
+    position: absolute;
+    left: 5px;
+    top: 50%;
+    width: 6px;
+    height: 8px;
+    transform: translateY(-50%);
+    background: #facc15;
+    clip-path: polygon(0 0, 100% 50%, 0 100%);
+    pointer-events: none;
+    z-index: 2;
+  }
+
+  :root[data-chrome-style="pixel"] .launcher-card:active,
+  :root[data-chrome-style="pixel"] .glass-pill:active:not(:disabled),
+  :root[data-chrome-style="pixel"] .skin-btn-primary:active:not(:disabled),
+  :root[data-chrome-style="pixel"] .skin-btn-secondary:active:not(:disabled) {
+    transform: translate(2px, 2px);
+    box-shadow: none;
+  }
+
+  :root[data-chrome-style="pixel"] .glass-pill {
+    border: 1px solid rgba(56, 189, 248, 0.3);
+    box-shadow: 2px 2px 0 #070913;
+  }
+
+  :root[data-chrome-style="pixel"] .glass-pill[data-active="true"] {
+    background: #252f56;
+    border-color: #f59e0b;
+    color: #facc15;
+  }
+
+  :root[data-chrome-style="pixel"] .skin-btn-primary {
+    border: 2px solid #facc15;
+    box-shadow: 3px 3px 0 #070913;
   }
 
   :root[data-chrome-style="pixel"] .glass-peek-panel {
     border-radius: 0;
-    border: 2px solid rgba(56, 189, 248, 0.36);
-    box-shadow: none;
+    border: 2px solid rgba(56, 189, 248, 0.38);
+    box-shadow: var(--shadow-floating);
   }
 
   :root[data-chrome-style="pixel"] .skin-tooltip {
@@ -177,6 +260,18 @@
     border: 1px solid #f59e0b;
     font-family: var(--font-display);
     font-size: 10px;
+    box-shadow: 3px 3px 0 #070913;
+  }
+
+  :root[data-chrome-style="pixel"] .skin-toast {
+    border-radius: 0;
+    background: #15192e;
+    border: 2px solid rgba(245, 158, 11, 0.56);
+    box-shadow: 4px 4px 0 #070913;
+  }
+
+  :root[data-chrome-style="pixel"] .skin-toast-badge {
+    border-radius: 0;
   }
 }
 

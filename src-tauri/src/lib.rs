@@ -1,4 +1,6 @@
 use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -44,11 +46,69 @@ fn install_app_menu(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
+pub const LEGACY_APP_DATA_DIR_NAME: &str = "com.aicli.desktop";
+
+fn copy_dir_non_destructive(src: &Path, dst: &Path) {
+    let Ok(entries) = fs::read_dir(src) else {
+        return;
+    };
+    if fs::create_dir_all(dst).is_err() {
+        return;
+    }
+    for entry in entries.flatten() {
+        let src_path = entry.path();
+        let dst_path = dst.join(entry.file_name());
+        if src_path.is_dir() {
+            copy_dir_non_destructive(&src_path, &dst_path);
+        } else if src_path.is_file() && !dst_path.exists() {
+            let _ = fs::copy(&src_path, &dst_path);
+        }
+    }
+}
+
+pub fn migrate_legacy_app_data(target_dir: &Path) {
+    if target_dir.join("settings.json").exists() || target_dir.join("projects.json").exists() {
+        return;
+    }
+    let Some(parent) = target_dir.parent() else {
+        return;
+    };
+    let legacy_dir = parent.join(LEGACY_APP_DATA_DIR_NAME);
+    if !legacy_dir.is_dir() || legacy_dir == target_dir {
+        return;
+    }
+    if fs::create_dir_all(target_dir).is_err() {
+        return;
+    }
+    for file_name in [
+        "settings.json",
+        "projects.json",
+        "presets.json",
+        "snippets.json",
+    ] {
+        let src = legacy_dir.join(file_name);
+        let dst = target_dir.join(file_name);
+        if src.is_file() && !dst.exists() {
+            let _ = fs::copy(&src, &dst);
+        }
+    }
+    let src_themes = legacy_dir.join("themes");
+    if src_themes.is_dir() {
+        copy_dir_non_destructive(&src_themes, &target_dir.join("themes"));
+    }
+}
+
+pub fn handle_menu_event_id(id: &str) -> Option<&'static str> {
+    match id {
+        "file.open-project" => Some("auto"),
+        "file.open-project-new-window" => Some("new-window"),
+        _ => None,
+    }
+}
+
 fn handle_menu_event(app: &tauri::AppHandle, event: &tauri::menu::MenuEvent) {
-    let mode = match event.id().as_ref() {
-        "file.open-project" => "auto",
-        "file.open-project-new-window" => "new-window",
-        _ => return,
+    let Some(mode) = handle_menu_event_id(event.id().as_ref()) else {
+        return;
     };
     let windows = app.webview_windows();
     let target = windows
@@ -136,6 +196,7 @@ pub fn run() {
         .setup(move |app| {
             install_app_menu(app)?;
             let data_dir = app.path().app_data_dir()?;
+            migrate_legacy_app_data(&data_dir);
             let config_service = ConfigService::new(data_dir);
             std::thread::spawn(|| {
                 let _ = crate::services::clipboard_service::cleanup_stale_clips(
@@ -169,4 +230,51 @@ pub fn run() {
             app_handle.state::<AppState>().pty_manager.kill_all();
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::PathBuf;
+
+    use super::{migrate_legacy_app_data, LEGACY_APP_DATA_DIR_NAME};
+
+    fn temp_base(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("aiter_lib_test_{name}_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::create_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn migrates_legacy_data_non_destructively() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_base("migrate");
+        let legacy = root.join(LEGACY_APP_DATA_DIR_NAME);
+        let target = root.join("com.sliver.aiter.desktop");
+        fs::create_dir_all(legacy.join("themes"))?;
+        fs::write(legacy.join("settings.json"), r#"{"skinId":"crt-hacker"}"#)?;
+        fs::write(legacy.join("projects.json"), r#"{"recentOrder":[]}"#)?;
+        fs::write(legacy.join("themes").join("custom.json"), "{}")?;
+
+        migrate_legacy_app_data(&target);
+
+        assert_eq!(
+            fs::read_to_string(target.join("settings.json"))?,
+            r#"{"skinId":"crt-hacker"}"#
+        );
+        assert!(target.join("projects.json").is_file());
+        assert!(target.join("themes").join("custom.json").is_file());
+
+        // Second run must not overwrite newer target files.
+        fs::write(target.join("settings.json"), r#"{"skinId":"obsidian-pro"}"#)?;
+        migrate_legacy_app_data(&target);
+        assert_eq!(
+            fs::read_to_string(target.join("settings.json"))?,
+            r#"{"skinId":"obsidian-pro"}"#
+        );
+
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
+    }
 }

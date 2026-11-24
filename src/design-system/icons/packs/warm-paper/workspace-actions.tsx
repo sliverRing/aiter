@@ -66,4 +66,21 @@ export const workspaceActionIcons = {
       <path d="M8.8 3.6 7.2 12.4" stroke="var(--accent)" />
     </PaperFrame>
   ),
+  eye: (p) => (
+    <PaperFrame {...p}>
+      <path
+        d="M1.8 8c1.5-2.7 3.7-4 6.2-4s4.7 1.3 6.2 4c-1.5 2.7-3.7 4-6.2 4S3.3 10.7 1.8 8Z"
+        fill="var(--accent)"
+        fillOpacity={0.09}
+      />
+      <circle cx="8" cy="8" r="1.9" fill="var(--accent)" fillOpacity={0.28} />
+    </PaperFrame>
+  ),
+  'eye-off': (p) => (
+    <PaperFrame {...p}>
+      <path d="M2.2 8c1.4-2.4 3.5-3.6 5.8-3.6 2.3 0 4.4 1.2 5.8 3.6" />
+      <path d="M3.2 10.2c1.4 1.2 3 1.8 4.8 1.8 1.8 0 3.4-.6 4.8-1.8" />
+      <path d="M2.6 2.6 13.4 13.4" stroke="var(--accent)" />
+    </PaperFrame>
+  ),
 } satisfies Record<string, SvgIconComponent>;

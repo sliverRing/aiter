@@ -67,4 +67,21 @@ export const workspaceActionIcons = {
       <path d="m8.8 3.5-1.6 9" stroke="var(--accent-alt)" />
     </NeonFrame>
   ),
+  eye: (p) => (
+    <NeonFrame {...p}>
+      <path
+        d="M1.8 8 4.4 4.4h7.2L14.2 8l-2.6 3.6H4.4L1.8 8Z"
+        fill="var(--accent)"
+        fillOpacity={0.08}
+      />
+      <polygon points="8,6.2 9.8,8 8,9.8 6.2,8" fill="var(--accent)" stroke="none" />
+    </NeonFrame>
+  ),
+  'eye-off': (p) => (
+    <NeonFrame {...p}>
+      <path d="M2 8 4.5 4.5h7L14 8" />
+      <path d="M4.5 11.5h7" />
+      <path d="M2.5 2.5 13.5 13.5" stroke="var(--accent-alt)" />
+    </NeonFrame>
+  ),
 } satisfies Record<string, SvgIconComponent>;

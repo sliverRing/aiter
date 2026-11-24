@@ -4,7 +4,7 @@ export const famicomArcadeSkin: SkinDefinition = {
   meta: {
     id: 'famicom-arcade',
     name: 'Famicom Arcade',
-    author: 'AICLI',
+    author: 'Aiter',
     version: '1.0.0',
     mode: 'light',
     chromeStyle: 'arcade',

@@ -51,7 +51,7 @@ export function AppearanceSettingsTab() {
         ))}
       </div>
 
-      <div className="divide-y divide-subtle/50 rounded-skin-md border border-subtle bg-sidebar/55 px-3.5 py-1">
+      <div className="skin-card-section divide-y divide-subtle/50 px-3.5 py-1">
         <div className="flex items-center justify-between gap-3 py-2.5">
           <div>
             <div className="font-medium text-primary">{t('settings.appearance.glassLabel')}</div>

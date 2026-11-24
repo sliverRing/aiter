@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { useI18n } from '@/core/i18n';
 import { gitStatus } from '@/core/ipc';
@@ -55,11 +55,20 @@ export function CommandPaletteModal() {
 
   const [query, setQuery] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const peekOpen = usePeekStore((s) => s.isOpen);
 
   useEffect(() => {
     if (!visible) setQuery('');
     else setActiveIdx(0);
   }, [visible]);
+
+  useEffect(() => {
+    if (!visible || activeIdx < 0) return;
+    listRef.current
+      ?.querySelector<HTMLElement>('[data-active="true"]')
+      ?.scrollIntoView({ block: 'nearest' });
+  }, [visible, activeIdx]);
 
   const { mounted, phase } = usePresence(visible && Boolean(projectRoot), 150);
 
@@ -161,40 +170,44 @@ export function CommandPaletteModal() {
         tree.setActiveView(tree.activeView === 'changes' ? 'tree' : 'changes');
       }),
     },
-    {
-      id: 'peek-toggle-pin',
-      category: t('palette.catWorkspace'),
-      label: t('palette.cmdPeekTogglePin'),
-      search: 'glass peek pin dock overlay',
-      icon: 'pin',
-      keycaps: getShortcutKeycaps('peek.togglePin'),
-      run: wrap(() => {
-        const peek = usePeekStore.getState();
-        if (peek.isOpen) peek.togglePinned();
-      }),
-    },
-    {
-      id: 'peek-toggle-mode',
-      category: t('palette.catWorkspace'),
-      label: t('palette.cmdPeekToggleMode'),
-      search: 'glass peek code diff view switch',
-      icon: 'view-diff',
-      run: wrap(() => {
-        const peek = usePeekStore.getState();
-        if (peek.isOpen) void peek.setViewMode(peek.viewMode === 'diff' ? 'code' : 'diff');
-      }),
-    },
-    {
-      id: 'peek-detach',
-      category: t('palette.catWorkspace'),
-      label: t('palette.cmdPeekDetach'),
-      search: 'glass peek detach popout window secondary monitor',
-      icon: 'detach-window',
-      run: wrap(() => {
-        const peek = usePeekStore.getState();
-        if (peek.isOpen) void peek.detachToWindow();
-      }),
-    },
+    ...(peekOpen
+      ? [
+          {
+            id: 'peek-toggle-pin',
+            category: t('palette.catWorkspace'),
+            label: t('palette.cmdPeekTogglePin'),
+            search: 'glass peek pin dock overlay',
+            icon: 'pin' as SemanticIconId,
+            keycaps: getShortcutKeycaps('peek.togglePin'),
+            run: wrap(() => {
+              const peek = usePeekStore.getState();
+              if (peek.isOpen) peek.togglePinned();
+            }),
+          },
+          {
+            id: 'peek-toggle-mode',
+            category: t('palette.catWorkspace'),
+            label: t('palette.cmdPeekToggleMode'),
+            search: 'glass peek code diff view switch',
+            icon: 'view-diff' as SemanticIconId,
+            run: wrap(() => {
+              const peek = usePeekStore.getState();
+              if (peek.isOpen) void peek.setViewMode(peek.viewMode === 'diff' ? 'code' : 'diff');
+            }),
+          },
+          {
+            id: 'peek-detach',
+            category: t('palette.catWorkspace'),
+            label: t('palette.cmdPeekDetach'),
+            search: 'glass peek detach popout window secondary monitor',
+            icon: 'detach-window' as SemanticIconId,
+            run: wrap(() => {
+              const peek = usePeekStore.getState();
+              if (peek.isOpen) void peek.detachToWindow();
+            }),
+          },
+        ]
+      : []),
     {
       id: 'open-project',
       category: t('palette.catWorkspace'),
@@ -348,10 +361,12 @@ export function CommandPaletteModal() {
                 close();
               } else if (e.key === 'ArrowDown') {
                 e.preventDefault();
-                setActiveIdx((i) => Math.min(filtered.length - 1, i + 1));
+                setActiveIdx((i) => (filtered.length > 0 ? (i + 1) % filtered.length : 0));
               } else if (e.key === 'ArrowUp') {
                 e.preventDefault();
-                setActiveIdx((i) => Math.max(0, i - 1));
+                setActiveIdx((i) =>
+                  filtered.length > 0 ? (i - 1 + filtered.length) % filtered.length : 0,
+                );
               } else if (e.key === 'Enter') {
                 e.preventDefault();
                 executeIdx(activeIdx);
@@ -363,7 +378,7 @@ export function CommandPaletteModal() {
           <Keycap keys={['Esc']} />
         </div>
 
-        <div className="max-h-[340px] overflow-y-auto py-1">
+        <div ref={listRef} className="max-h-[340px] space-y-0.5 overflow-y-auto p-1.5">
           {filtered.length === 0 ? (
             <div className="px-4 py-6 text-center text-[12px] text-muted">{t('palette.empty')}</div>
           ) : (
@@ -371,17 +386,15 @@ export function CommandPaletteModal() {
               <button
                 key={item.id}
                 type="button"
+                data-active={idx === activeIdx ? 'true' : 'false'}
                 onMouseEnter={() => setActiveIdx(idx)}
                 onClick={() => item.run()}
-                className={[
-                  'flex h-[34px] w-full cursor-pointer items-center justify-between gap-2 px-3 text-left text-[12px]',
-                  idx === activeIdx ? 'bg-active text-primary' : 'text-secondary hover:bg-hover',
-                ].join(' ')}
+                className="skin-list-item flex h-[34px] w-full cursor-pointer items-center justify-between gap-2 rounded-skin-sm px-2.5 text-left text-[12px] text-secondary"
               >
                 <div className="flex min-w-0 items-center gap-2">
                   <SkinIcon name={item.icon} size={14} packId={packId} className="shrink-0" />
                   <span className="truncate font-medium text-primary">{item.label}</span>
-                  <span className="shrink-0 rounded-[4px] bg-surface/70 px-1.5 py-0.5 text-[10px] text-muted">
+                  <span className="skin-row-badge shrink-0 rounded-[4px] bg-surface/70 px-1.5 py-0.5 text-[10px] text-muted">
                     {item.category}
                   </span>
                 </div>

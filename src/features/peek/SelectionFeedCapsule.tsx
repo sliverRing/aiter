@@ -61,7 +61,7 @@ export function SelectionFeedCapsule({
                 key={pane.id}
                 type="button"
                 onClick={() => setTarget(pane.id)}
-                title={pane.title}
+                data-tooltip={pane.title}
                 className={[
                   'inline-flex h-[20px] cursor-pointer items-center gap-1 rounded-[4px] px-1.5 text-[10px] font-medium transition-colors',
                   active ? 'bg-active text-primary' : 'text-muted hover:text-primary',
@@ -105,7 +105,7 @@ export function SelectionFeedCapsule({
       <button
         type="button"
         onClick={() => onSendLineRef(target)}
-        className="inline-flex h-[22px] cursor-pointer items-center gap-1 rounded-skin-sm bg-surface/80 px-2 text-[11px] font-medium text-primary hover:bg-active"
+        className="glass-pill inline-flex h-[22px] cursor-pointer items-center gap-1 rounded-skin-sm px-2 text-[11px] font-medium text-primary"
       >
         <SkinIcon name="send-to-terminal" size={14} packId={packId} className="text-accent-alt" />
         <span>{t('peek.sendLineRefButton')}</span>
@@ -115,9 +115,9 @@ export function SelectionFeedCapsule({
       <button
         type="button"
         onClick={() => onSendSnippet(target)}
-        className="inline-flex h-[22px] cursor-pointer items-center gap-1 rounded-skin-sm bg-surface/80 px-2 text-[11px] font-medium text-primary hover:bg-active"
+        className="skin-btn-primary inline-flex h-[22px] cursor-pointer items-center gap-1 px-2 text-[11px] font-medium"
       >
-        <SkinIcon name="snippet" size={14} packId={packId} className="text-accent-alt" />
+        <SkinIcon name="snippet" size={14} packId={packId} />
         <span>{t('peek.sendSnippetButton')}</span>
         <Keycap keys={getShortcutKeycaps('peek.sendSnippet')} />
       </button>

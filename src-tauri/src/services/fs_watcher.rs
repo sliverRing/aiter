@@ -163,7 +163,7 @@ mod tests {
         assert!(is_ignored_watch_path(".git/objects/ab/1234"));
         assert!(is_ignored_watch_path(".git/index.lock"));
         assert!(is_ignored_watch_path("node_modules/react/index.js"));
-        assert!(is_ignored_watch_path("src-tauri/target/debug/aicli"));
+        assert!(is_ignored_watch_path("src-tauri/target/debug/aiter"));
         assert!(is_ignored_watch_path(".vite/deps/chunk.js"));
         assert!(!is_ignored_watch_path("src/App.tsx"));
         assert!(!is_ignored_watch_path(".git/HEAD"));

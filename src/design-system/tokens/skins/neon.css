@@ -1,7 +1,23 @@
-@layer components {
+@layer skins {
   :root[data-chrome-style="neon"] {
     --ease-snappy: cubic-bezier(0.08, 0.96, 0.2, 1);
     --duration-fast: 105ms;
+    --surface-card: rgba(18, 24, 44, 0.88);
+    --surface-card-hover: rgba(16, 38, 60, 0.96);
+    --surface-pill: rgba(18, 24, 44, 0.84);
+    --surface-pill-hover: rgba(0, 229, 255, 0.14);
+    --surface-hover-row: rgba(0, 229, 255, 0.09);
+    --surface-active-row: rgba(0, 229, 255, 0.16);
+    --surface-keycap: rgba(0, 229, 255, 0.08);
+    --border-keycap: rgba(0, 229, 255, 0.3);
+    --btn-primary-bg: #00e5ff;
+    --btn-primary-hover: #4ff0ff;
+    --btn-primary-text: #060811;
+    --btn-secondary-bg: rgba(0, 229, 255, 0.08);
+    --btn-secondary-hover: rgba(0, 229, 255, 0.16);
+    --shadow-card: none;
+    --shadow-card-hover: inset 0 1px 0 rgba(0, 229, 255, 0.55);
+    --shadow-floating: 0 16px 40px rgba(2, 4, 12, 0.65);
   }
 
   :root[data-chrome-style="neon"] .neon-hud-ruler {
@@ -18,8 +34,15 @@
   :root[data-chrome-style="neon"] .skin-modal,
   [data-skin-preview="neon"].skin-preview-window {
     border-radius: 2px;
-    border: 1px solid rgba(0, 229, 255, 0.32);
-    box-shadow: inset 0 1px 0 rgba(0, 229, 255, 0.2);
+    border: 1px solid rgba(0, 229, 255, 0.34);
+    box-shadow: var(--shadow-floating), inset 0 1px 0 rgba(0, 229, 255, 0.2);
+  }
+
+  :root[data-chrome-style="neon"] .skin-card-section {
+    border-radius: 2px;
+    background: rgba(14, 19, 36, 0.86);
+    border: 1px solid rgba(0, 229, 255, 0.2);
+    box-shadow: inset 0 1px 0 rgba(0, 229, 255, 0.14);
   }
 
   :root[data-chrome-style="neon"] .dialog-sheet::before,
@@ -64,12 +87,17 @@
     letter-spacing: 0.02em;
   }
 
+  :root[data-chrome-style="neon"] .skin-tab:hover:not([data-active="true"]) {
+    background: rgba(0, 229, 255, 0.12);
+    border-color: rgba(0, 229, 255, 0.38);
+  }
+
   :root[data-chrome-style="neon"] .skin-tab[data-active="true"],
   [data-skin-preview="neon"] .skin-preview-tab {
     border-radius: 0;
     clip-path: polygon(0 0, calc(100% - 7px) 0, 100% 7px, 100% 100%, 0 100%);
-    background: rgba(0, 229, 255, 0.14);
-    border-color: rgba(0, 229, 255, 0.55);
+    background: rgba(0, 229, 255, 0.16);
+    border-color: rgba(0, 229, 255, 0.58);
     box-shadow: inset 0 -2px 0 #00e5ff;
   }
 
@@ -84,8 +112,9 @@
     color: #00e5ff;
   }
 
-  :root[data-chrome-style="neon"] .skin-tree-row[data-selected="true"] {
-    background: rgba(0, 229, 255, 0.12);
+  :root[data-chrome-style="neon"] .skin-tree-row[data-selected="true"],
+  :root[data-chrome-style="neon"] .skin-list-item[data-active="true"] {
+    background: rgba(0, 229, 255, 0.14);
     box-shadow: inset 2px 0 0 #ff2a85;
   }
 
@@ -115,6 +144,8 @@
 
   :root[data-chrome-style="neon"] .dialog-btn-secondary,
   :root[data-chrome-style="neon"] .dialog-btn-danger,
+  :root[data-chrome-style="neon"] .skin-btn-primary,
+  :root[data-chrome-style="neon"] .skin-btn-secondary,
   :root[data-chrome-style="neon"] .welcome-cta-flat,
   :root[data-chrome-style="neon"] .launcher-card {
     border-radius: 0;
@@ -126,31 +157,62 @@
       10px 100%,
       0 calc(100% - 10px)
     );
-    box-shadow: none;
   }
 
   :root[data-chrome-style="neon"] .dialog-btn-secondary,
-  :root[data-chrome-style="neon"] .dialog-btn-danger {
+  :root[data-chrome-style="neon"] .dialog-btn-danger,
+  :root[data-chrome-style="neon"] .skin-btn-primary,
+  :root[data-chrome-style="neon"] .skin-btn-secondary {
     font-family: var(--font-display);
   }
 
   :root[data-chrome-style="neon"] .launcher-card {
-    border: 1px solid rgba(0, 229, 255, 0.22);
+    position: relative;
+    border: 1px solid rgba(0, 229, 255, 0.24);
+    background: var(--surface-card);
   }
 
   :root[data-chrome-style="neon"] .launcher-card:hover {
-    border-color: rgba(0, 229, 255, 0.52);
+    transform: translateY(-1px);
+    border-color: #00e5ff;
+    background: var(--surface-card-hover);
+    box-shadow: inset 0 1px 0 rgba(0, 229, 255, 0.55);
+  }
+
+  :root[data-chrome-style="neon"] .launcher-card:hover::after {
+    content: "";
+    position: absolute;
+    inset: 3px;
+    pointer-events: none;
+    background-image: linear-gradient(#00e5ff, #00e5ff), linear-gradient(#00e5ff, #00e5ff),
+      linear-gradient(#ff2a85, #ff2a85), linear-gradient(#ff2a85, #ff2a85);
+    background-size: 7px 1px, 1px 7px, 7px 1px, 1px 7px;
+    background-position: 0 0, 0 0, 100% 100%, 100% 100%;
+    background-repeat: no-repeat;
   }
 
   :root[data-chrome-style="neon"] .glass-peek-panel {
     border-radius: 2px;
     border-color: rgba(0, 229, 255, 0.36);
-    box-shadow: inset 0 2px 0 rgba(0, 229, 255, 0.72);
+    box-shadow: var(--shadow-floating), inset 0 2px 0 rgba(0, 229, 255, 0.72);
   }
 
   :root[data-chrome-style="neon"] .skin-tooltip {
     border-radius: 2px;
     border: 1px solid rgba(0, 229, 255, 0.52);
-    box-shadow: inset 0 1px 0 rgba(0, 229, 255, 0.24);
+    box-shadow: var(--shadow-floating), inset 0 1px 0 rgba(0, 229, 255, 0.24);
+  }
+
+  :root[data-chrome-style="neon"] .skin-toast {
+    border-radius: 2px;
+    background: rgba(14, 19, 36, 0.95);
+    border: 1px solid rgba(0, 229, 255, 0.44);
+    box-shadow: var(--shadow-floating), inset 0 1px 0 rgba(0, 229, 255, 0.24);
+  }
+
+  :root[data-chrome-style="neon"] .glass-pill[data-active="true"] {
+    background: rgba(0, 229, 255, 0.16);
+    border-color: #00e5ff;
+    color: #00e5ff;
   }
 }

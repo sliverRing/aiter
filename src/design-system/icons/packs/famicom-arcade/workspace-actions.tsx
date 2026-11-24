@@ -61,4 +61,17 @@ export const workspaceActionIcons = {
       <path d="M9 3.5 7 12.5" stroke="var(--accent)" />
     </ArcadeFrame>
   ),
+  eye: (p) => (
+    <ArcadeFrame {...p}>
+      <path d="M1.8 8 4.5 4.2h7L14.2 8l-2.7 3.8h-7L1.8 8Z" fill="currentColor" fillOpacity={0.08} />
+      <rect x="6.6" y="6.6" width="2.8" height="2.8" fill="var(--accent-alt)" stroke="none" />
+    </ArcadeFrame>
+  ),
+  'eye-off': (p) => (
+    <ArcadeFrame {...p}>
+      <path d="M2 8 4.5 4.5h7L14 8" />
+      <path d="M4.5 11.5h7" />
+      <path d="M2.5 2.5 13.5 13.5" stroke="var(--accent)" />
+    </ArcadeFrame>
+  ),
 } satisfies Record<string, SvgIconComponent>;

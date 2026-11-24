@@ -24,6 +24,7 @@ export function IconButton({
     <button
       type={type}
       aria-label={label}
+      data-active={active ? 'true' : 'false'}
       data-tooltip={label}
       data-tooltip-keys={shortcut && shortcut.length > 0 ? shortcut.join(',') : undefined}
       data-tooltip-side={tooltipSide}

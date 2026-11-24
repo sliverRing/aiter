@@ -27,7 +27,7 @@ export function ResumeSkeletonCard({ paneId, paneTitle, preset }: ResumeSkeleton
   return (
     <div className="relative flex h-full w-full items-center justify-center overflow-auto p-6">
       <SkinAmbientStage variant="subtle" chromeStyle={chromeStyle} fxEnabled={fxEnabled} />
-      <div className="welcome-tonal-card relative z-10 flex w-full max-w-[420px] flex-col items-center rounded-skin-lg px-7 py-7 text-center">
+      <div className="skin-card-section relative z-10 flex w-full max-w-[420px] flex-col items-center rounded-skin-lg px-7 py-7 text-center">
         <CliBrandEmblem icon={preset?.icon ?? 'cli-shell'} size="lg" />
         <h2 className="mt-4 font-display text-[14px] font-semibold text-primary">
           {t('launcher.resumeTitle', { name: preset?.name ?? paneTitle })}
@@ -40,7 +40,7 @@ export function ResumeSkeletonCard({ paneId, paneTitle, preset }: ResumeSkeleton
               <button
                 type="button"
                 onClick={() => launchPanePreset(paneId, preset, true)}
-                className="flex items-center gap-1.5 rounded-skin-md bg-accent/20 px-4 py-2 text-[12px] font-medium text-accent transition-colors hover:bg-accent/30"
+                className="skin-btn-primary flex items-center gap-1.5 px-4 py-2 text-[12px] font-medium"
               >
                 <SkinIcon name="resume-session" size={14} packId={packId} />
                 <span>{t('launcher.resumeAction')}</span>
@@ -49,7 +49,7 @@ export function ResumeSkeletonCard({ paneId, paneTitle, preset }: ResumeSkeleton
             <button
               type="button"
               onClick={() => launchPanePreset(paneId, preset, false)}
-              className="flex items-center gap-1.5 rounded-skin-md bg-hover px-4 py-2 text-[12px] font-medium text-primary transition-colors hover:bg-active"
+              className="skin-btn-secondary flex items-center gap-1.5 px-4 py-2 text-[12px] font-medium"
             >
               <span>{t('launcher.freshAction')}</span>
             </button>

@@ -61,7 +61,7 @@ export function PaneFrame({ paneId, paneIndex, isFocused, isTabVisible }: PaneFr
   };
 
   const handleDrop = (e: DragEvent<HTMLDivElement>) => {
-    const raw = e.dataTransfer.getData('application/x-aicli-path');
+    const raw = e.dataTransfer.getData('application/x-aiter-path');
     setDragOver(false);
     if (!raw) return;
     e.preventDefault();
@@ -84,9 +84,19 @@ export function PaneFrame({ paneId, paneIndex, isFocused, isTabVisible }: PaneFr
       role="region"
       aria-label={t('pane.badgeAria', { index: paneIndex })}
       data-focused={isFocused ? 'true' : 'false'}
-      onMouseDown={() => focusPane(paneId)}
+      onMouseDown={(e) => {
+        const wasFocused = isFocused;
+        focusPane(paneId);
+        if (wasFocused && pane.mode === 'terminal' && !pane.searchOpen) {
+          const target = e.target as HTMLElement | null;
+          if (!target?.closest('.xterm, button, a, input, textarea, select, [role="button"]')) {
+            e.preventDefault();
+            window.dispatchEvent(new Event('aiter:focus-terminal'));
+          }
+        }
+      }}
       onDragOver={(e) => {
-        if (e.dataTransfer.types.includes('application/x-aicli-path')) {
+        if (e.dataTransfer.types.includes('application/x-aiter-path')) {
           e.preventDefault();
           setDragOver(true);
         }
@@ -137,7 +147,14 @@ export function PaneFrame({ paneId, paneIndex, isFocused, isTabVisible }: PaneFr
           ))}
         </div>
 
-        <div className="flex items-center gap-1 opacity-0 transition-opacity group-hover/pane:opacity-100">
+        <div
+          className={[
+            'flex items-center gap-1 transition-opacity',
+            isFocused
+              ? 'opacity-65 group-hover/pane:opacity-100'
+              : 'opacity-0 group-hover/pane:opacity-100',
+          ].join(' ')}
+        >
           <button
             type="button"
             aria-label={t('pane.splitRightAria')}

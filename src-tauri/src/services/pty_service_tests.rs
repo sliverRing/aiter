@@ -49,18 +49,18 @@ fn spawns_pty_captures_output_and_cleans_up() -> Result<(), AppError> {
         Arc::new(TestEventSink),
     )?;
 
-    manager.write(&resp.pty_id, b"echo aicli_m0_ok\r")?;
+    manager.write(&resp.pty_id, b"echo aiter_m0_ok\r")?;
 
     let deadline = Instant::now() + Duration::from_secs(4);
     let mut found = false;
     while Instant::now() < deadline {
         let tail = manager.read_tail(&resp.pty_id, 50)?;
-        if tail.lines.iter().any(|l| l.contains("aicli_m0_ok")) {
+        if tail.lines.iter().any(|l| l.contains("aiter_m0_ok")) {
             found = true;
             break;
         }
         if let Ok(raw) = output.lock() {
-            if String::from_utf8_lossy(&raw).contains("aicli_m0_ok") {
+            if String::from_utf8_lossy(&raw).contains("aiter_m0_ok") {
                 found = true;
                 break;
             }

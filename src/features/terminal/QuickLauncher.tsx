@@ -102,13 +102,10 @@ export function QuickLauncher({ paneId, isFocused }: QuickLauncherProps) {
     <div className="relative flex h-full w-full flex-col overflow-auto px-6 py-8">
       <SkinAmbientStage variant="subtle" chromeStyle={chromeStyle} fxEnabled={fxEnabled} />
       <div className="relative z-10 mx-auto my-auto flex w-full max-w-[660px] flex-col gap-5">
-        <div className="flex items-end justify-between gap-4 px-1">
-          <div>
-            <h2 className="font-display text-[15px] font-semibold tracking-tight text-primary">
-              {t('launcher.headline')}
-            </h2>
-            <p className="mt-0.5 text-[11px] text-secondary">{t('launcher.subheadline')}</p>
-          </div>
+        <div className="flex items-center justify-between gap-4 px-1">
+          <h2 className="font-display text-[15px] font-semibold tracking-tight text-primary">
+            {t('launcher.headline')}
+          </h2>
           <button
             type="button"
             disabled={isDetecting}
@@ -138,7 +135,7 @@ export function QuickLauncher({ paneId, isFocused }: QuickLauncherProps) {
                 <button
                   type="button"
                   onClick={() => launchPanePreset(paneId, preset, false)}
-                  className="flex min-w-0 flex-1 items-center gap-3.5 py-3.5 pl-4 pr-2 text-left"
+                  className="flex min-w-0 flex-1 items-center gap-3.5 rounded-skin-lg py-3.5 pl-4 pr-2 text-left outline-none focus-visible:outline-2 focus-visible:outline-accent"
                 >
                   <CliBrandEmblem icon={preset.icon} size="lg" showReadyDot />
                   <div className="min-w-0 flex-1">
@@ -162,8 +159,12 @@ export function QuickLauncher({ paneId, isFocused }: QuickLauncherProps) {
                     <button
                       type="button"
                       onClick={() => void toggleAutoLaunchPreset(preset.id)}
-                      aria-label={t('launcher.pinDefaultAria')}
-                      data-tooltip={t('launcher.pinDefaultAria')}
+                      aria-label={
+                        isPinned ? t('launcher.unpinDefaultAria') : t('launcher.pinDefaultAria')
+                      }
+                      data-tooltip={
+                        isPinned ? t('launcher.unpinDefaultAria') : t('launcher.pinDefaultAria')
+                      }
                       className={[
                         'rounded-skin-sm p-1 transition-opacity',
                         isPinned

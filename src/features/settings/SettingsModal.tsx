@@ -2,7 +2,7 @@ import { useEffect } from 'react';
 
 import { useI18n } from '@/core/i18n';
 import { type SemanticIconId, SkinIcon } from '@/design-system/icons';
-import { Keycap, usePresence } from '@/design-system/primitives';
+import { usePresence } from '@/design-system/primitives';
 import { type SettingsTabId, useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
 import { AppearanceSettingsTab } from './AppearanceSettingsTab';
@@ -91,12 +91,11 @@ export function SettingsModal() {
               <button
                 key={item.id}
                 type="button"
+                data-active={selected ? 'true' : 'false'}
                 onClick={() => setSettingsTab(item.id)}
                 className={[
-                  'flex h-[32px] w-full items-center gap-2.5 rounded-skin-sm px-2.5 text-left text-[12px] transition-colors duration-150',
-                  selected
-                    ? 'bg-active font-medium text-primary'
-                    : 'text-secondary hover:bg-hover hover:text-primary',
+                  'skin-list-item flex h-[32px] w-full items-center gap-2.5 rounded-skin-sm px-2.5 text-left text-[12px]',
+                  selected ? 'font-medium text-primary' : 'text-secondary',
                 ].join(' ')}
               >
                 <SkinIcon
@@ -112,21 +111,18 @@ export function SettingsModal() {
         </aside>
 
         <section className="flex min-w-0 flex-1 flex-col bg-drawer/92">
-          <div className="flex items-start justify-between gap-3 px-5 pt-4 pb-3">
-            <div className="min-w-0">
-              <h2 className="font-display text-[14px] font-semibold text-primary">
-                {currentNav?.label}
-              </h2>
-              <p className="mt-0.5 truncate text-[11px] text-muted">{currentNav?.subtitle}</p>
-            </div>
+          <div className="flex items-center justify-between gap-3 px-5 pt-4 pb-3">
+            <h2 className="truncate font-display text-[14px] font-semibold text-primary">
+              {currentNav?.label}
+            </h2>
             <button
               type="button"
-              aria-label={t('confirm.cancel')}
-              data-tooltip={t('quickOpen.hintClose')}
+              aria-label={t('common.close')}
+              data-tooltip={t('common.close')}
+              data-tooltip-keys="Esc"
               onClick={closeSettings}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-skin-sm p-1 text-muted hover:bg-hover hover:text-primary"
+              className="inline-flex shrink-0 cursor-pointer items-center justify-center rounded-skin-sm p-1 text-muted hover:bg-hover hover:text-primary"
             >
-              <Keycap keys={['Esc']} />
               <SkinIcon name="close" size={14} packId={packId} />
             </button>
           </div>

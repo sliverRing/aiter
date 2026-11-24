@@ -70,14 +70,14 @@ export function SnippetPopover({
               value={trigger}
               onChange={(e) => setTrigger(e.target.value)}
               placeholder={t('draft.snippetTriggerPlaceholder')}
-              className="w-[130px] rounded-skin-sm border border-subtle bg-terminal px-2 py-1 text-[11px] text-primary placeholder:text-muted outline-none focus:border-strong"
+              className="skin-input w-[130px] px-2 py-1 text-[11px] text-primary placeholder:text-muted outline-none"
             />
             <input
               type="text"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               placeholder={t('draft.snippetTitlePlaceholder')}
-              className="min-w-0 flex-1 rounded-skin-sm border border-subtle bg-terminal px-2 py-1 text-[11px] text-primary placeholder:text-muted outline-none focus:border-strong"
+              className="skin-input min-w-0 flex-1 px-2 py-1 text-[11px] text-primary placeholder:text-muted outline-none"
             />
           </div>
           <textarea
@@ -85,13 +85,13 @@ export function SnippetPopover({
             value={body}
             onChange={(e) => setBody(e.target.value)}
             placeholder={t('draft.snippetBodyPlaceholder')}
-            className="w-full resize-none rounded-skin-sm border border-subtle bg-terminal px-2 py-1 text-[11px] text-primary placeholder:text-muted outline-none focus:border-strong"
+            className="skin-input w-full resize-none px-2 py-1 text-[11px] text-primary placeholder:text-muted outline-none"
           />
           <div className="flex justify-end">
             <button
               type="button"
               onClick={() => void handleSave()}
-              className="cursor-pointer rounded-skin-sm bg-active px-2.5 py-1 text-[11px] font-medium text-primary hover:border-strong"
+              className="skin-btn-primary cursor-pointer px-2.5 py-1 text-[11px] font-medium"
             >
               {t('draft.snippetSave')}
             </button>
@@ -102,17 +102,15 @@ export function SnippetPopover({
           {t('draft.snippetEmpty')}
         </div>
       ) : (
-        <div className="max-h-[168px] overflow-y-auto">
+        <div className="max-h-[168px] space-y-0.5 overflow-y-auto">
           {snippets.map((snippet, idx) => (
             <button
               key={snippet.id}
               type="button"
+              data-active={idx === activeIdx ? 'true' : 'false'}
               onMouseEnter={() => onHoverIdx(idx)}
               onClick={() => onSelect(snippet)}
-              className={[
-                'flex w-full cursor-pointer items-center justify-between gap-2 rounded-skin-sm px-2.5 py-1.5 text-left',
-                idx === activeIdx ? 'bg-active text-primary' : 'text-secondary hover:bg-hover',
-              ].join(' ')}
+              className="skin-list-item flex w-full cursor-pointer items-center justify-between gap-2 rounded-skin-sm px-2.5 py-1.5 text-left text-secondary"
             >
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-2">

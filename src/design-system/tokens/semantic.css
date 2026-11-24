@@ -39,8 +39,27 @@
   --bg-terminal: rgb(var(--rgb-bg-terminal) / var(--opacity-terminal));
   --bg-drawer: rgb(var(--rgb-bg-drawer) / var(--opacity-drawer));
   --bg-surface: rgb(var(--rgb-bg-surface) / var(--opacity-surface));
-  --bg-hover: rgb(var(--rgb-bg-hover) / var(--opacity-hover));
-  --bg-active: rgb(var(--rgb-bg-active) / var(--opacity-active));
+
+  /* Day/night calibrated surface & interactive tokens (overridden per skin) */
+  --surface-card: rgb(var(--rgb-bg-surface) / 0.78);
+  --surface-card-hover: rgb(52 60 76 / 0.92);
+  --surface-pill: rgb(var(--rgb-bg-surface) / 0.72);
+  --surface-pill-hover: rgb(52 60 76 / 0.92);
+  --surface-hover-row: rgba(255, 255, 255, 0.065);
+  --surface-active-row: rgb(var(--rgb-bg-active) / 0.24);
+  --surface-keycap: rgba(255, 255, 255, 0.08);
+  --border-keycap: rgba(255, 255, 255, 0.13);
+  --btn-primary-bg: var(--accent);
+  --btn-primary-hover: #6e92bd;
+  --btn-primary-text: #f8fafc;
+  --btn-secondary-bg: rgba(255, 255, 255, 0.08);
+  --btn-secondary-hover: rgba(255, 255, 255, 0.14);
+  --shadow-card: none;
+  --shadow-card-hover: 0 2px 10px rgba(0, 0, 0, 0.24);
+  --shadow-floating: 0 14px 36px rgba(0, 0, 0, 0.38);
+
+  --bg-hover: var(--surface-hover-row);
+  --bg-active: var(--surface-active-row);
 
   --border-subtle: rgba(255, 255, 255, 0.08);
   --border-strong: rgba(255, 255, 255, 0.16);
@@ -103,6 +122,22 @@
   color-scheme: light;
   --opacity-hover: 0.06;
   --opacity-active: 0.14;
+  --surface-card: rgba(255, 255, 255, 0.92);
+  --surface-card-hover: #ffffff;
+  --surface-pill: rgba(255, 255, 255, 0.86);
+  --surface-pill-hover: #ffffff;
+  --surface-hover-row: rgba(15, 23, 42, 0.055);
+  --surface-active-row: rgb(var(--rgb-bg-active) / 0.13);
+  --surface-keycap: rgba(15, 23, 42, 0.06);
+  --border-keycap: rgba(15, 23, 42, 0.12);
+  --btn-primary-bg: #2563eb;
+  --btn-primary-hover: #1d4ed8;
+  --btn-primary-text: #ffffff;
+  --btn-secondary-bg: rgba(15, 23, 42, 0.06);
+  --btn-secondary-hover: rgba(15, 23, 42, 0.11);
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.06);
+  --shadow-card-hover: 0 4px 12px rgba(15, 23, 42, 0.09);
+  --shadow-floating: 0 14px 36px rgba(15, 23, 42, 0.15);
   --specular-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.78);
   --shadow-glass-soft: none;
   --scrollbar-thumb-idle: rgb(var(--rgb-scrollbar-thumb) / 0.18);
@@ -118,6 +153,11 @@
 :root[data-skin-switching="true"] .skin-tab,
 :root[data-skin-switching="true"] .skin-pane-header,
 :root[data-skin-switching="true"] .skin-tree-row,
+:root[data-skin-switching="true"] .skin-list-item,
+:root[data-skin-switching="true"] .skin-btn-primary,
+:root[data-skin-switching="true"] .skin-btn-secondary,
+:root[data-skin-switching="true"] .skin-card-section,
+:root[data-skin-switching="true"] .skin-input,
 :root[data-skin-switching="true"] .launcher-card,
 :root[data-skin-switching="true"] .terminal-canvas {
   transition:

@@ -116,6 +116,7 @@ export function DetachedPeekView() {
         useWorkspaceStore.getState().requestConfirm({
           title: translate()('peek.unsavedTitle'),
           body: translate()('peek.unsavedCloseBody', { path: peek.relPath ?? '' }),
+          confirmLabel: translate()('confirm.dontSaveAction'),
           onConfirm: () => {
             void notifyClosed().then(() => destroyCurrentWindow());
           },
@@ -166,7 +167,7 @@ export function DetachedPeekView() {
           data-tauri-drag-region
           className="min-w-0 flex-1 truncate font-display text-[11.5px] font-medium text-secondary"
         >
-          Glass Peek — {relPath}
+          {relPath}
         </div>
       </header>
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-2 pb-2">
@@ -187,6 +188,7 @@ export function DetachedPeekView() {
               requestConfirm({
                 title: t('peek.discardConfirmTitle'),
                 body: t('peek.discardTrackedBody', { path: relPath }),
+                confirmLabel: t('confirm.discardAction'),
                 onConfirm: () => void discardCurrentFile(),
               })
             }

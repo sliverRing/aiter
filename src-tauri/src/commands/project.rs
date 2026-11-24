@@ -84,7 +84,7 @@ pub async fn window_register_project(
         .fs_watcher
         .watch_project(&app, &window_label, &cfg.path);
     if let Some(win) = app.get_webview_window(&window_label) {
-        let _ = win.set_title(&format!("AICLI — {}", cfg.name));
+        let _ = win.set_title(&format!("Aiter — {}", cfg.name));
     }
     Ok(Some(cfg))
 }
@@ -130,7 +130,7 @@ pub async fn window_open_project(
             state
                 .fs_watcher
                 .watch_project(&app, &target_label, &cfg.path);
-            let _ = win.set_title(&format!("AICLI — {}", cfg.name));
+            let _ = win.set_title(&format!("Aiter — {}", cfg.name));
             return Ok(WindowOpenProjectResult {
                 window_label: target_label,
                 created: false,
@@ -143,7 +143,7 @@ pub async fn window_open_project(
     let encoded_path = encode_query_component(&cfg.path);
     let url = WebviewUrl::App(PathBuf::from(format!("index.html?project={encoded_path}")));
     let builder = WebviewWindowBuilder::new(&app, &new_label, url)
-        .title(format!("AICLI — {}", cfg.name))
+        .title(format!("Aiter — {}", cfg.name))
         .inner_size(1240.0, 820.0)
         .min_inner_size(820.0, 540.0)
         .transparent(true)

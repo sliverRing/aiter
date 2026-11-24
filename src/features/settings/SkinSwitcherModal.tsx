@@ -1,8 +1,8 @@
-import { type CSSProperties, useCallback, useEffect, useState } from 'react';
+import { type CSSProperties, useCallback, useEffect, useRef, useState } from 'react';
 
 import { useI18n } from '@/core/i18n';
 import { SkinBrandEmblem, SkinIcon } from '@/design-system/icons';
-import { Keycap, Switch, usePresence } from '@/design-system/primitives';
+import { Switch, usePresence } from '@/design-system/primitives';
 import { useWorkspaceStore } from '@/features/workspace';
 import { BUILTIN_SKINS, projectScopedSkinVars, useSkinStore } from '@/skins';
 
@@ -22,12 +22,20 @@ export function SkinSwitcherModal() {
   const toggleFx = useSkinStore((s) => s.toggleFx);
 
   const [activeIdx, setActiveIdx] = useState(0);
+  const listRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!open) return;
     const idx = BUILTIN_SKINS.findIndex((skin) => skin.meta.id === committedSkin.meta.id);
     setActiveIdx(idx >= 0 ? idx : 0);
   }, [open, committedSkin.meta.id]);
+
+  useEffect(() => {
+    if (!open || activeIdx < 0) return;
+    listRef.current
+      ?.querySelector<HTMLElement>('[data-active="true"]')
+      ?.scrollIntoView({ block: 'nearest' });
+  }, [open, activeIdx]);
 
   const handleCancel = useCallback(() => {
     void cancelPreview();
@@ -98,17 +106,23 @@ export function SkinSwitcherModal() {
               packId={activeSkin.icons.packId}
               className="shrink-0 text-accent-alt"
             />
-            <div className="min-w-0">
-              <h2 className="truncate font-display text-[13px] font-semibold text-primary">
-                {t('skinSwitcher.title')}
-              </h2>
-              <p className="truncate text-[10.5px] text-muted">{t('skinSwitcher.subtitle')}</p>
-            </div>
+            <h2 className="truncate font-display text-[13px] font-semibold text-primary">
+              {t('skinSwitcher.title')}
+            </h2>
           </div>
-          <Keycap keys={['Esc']} />
+          <button
+            type="button"
+            aria-label={t('common.close')}
+            data-tooltip={t('common.close')}
+            data-tooltip-keys="Esc"
+            onClick={handleCancel}
+            className="inline-flex shrink-0 cursor-pointer items-center justify-center rounded-skin-sm p-1 text-muted hover:bg-hover hover:text-primary"
+          >
+            <SkinIcon name="close" size={14} packId={activeSkin.icons.packId} />
+          </button>
         </div>
 
-        <div className="max-h-[340px] space-y-0.5 overflow-y-auto p-1.5">
+        <div ref={listRef} className="max-h-[340px] space-y-0.5 overflow-y-auto p-1.5">
           {BUILTIN_SKINS.map((skin, idx) => {
             const isHighlighted = idx === activeIdx;
             const isCommitted = skin.meta.id === committedSkin.meta.id;
@@ -129,15 +143,13 @@ export function SkinSwitcherModal() {
               <button
                 key={skin.meta.id}
                 type="button"
+                data-active={isHighlighted ? 'true' : 'false'}
                 onMouseEnter={() => {
                   setActiveIdx(idx);
                   void previewSkinById(skin.meta.id);
                 }}
                 onClick={() => handleCommitIdx(idx)}
-                className={[
-                  'flex w-full cursor-pointer items-center justify-between gap-3 rounded-skin-sm px-2.5 py-2 text-left transition-colors',
-                  isHighlighted ? 'bg-active text-primary' : 'text-secondary hover:bg-hover',
-                ].join(' ')}
+                className="skin-list-item flex w-full cursor-pointer items-center justify-between gap-3 rounded-skin-sm px-2.5 py-2 text-left text-secondary"
               >
                 <div className="flex min-w-0 items-center gap-2.5">
                   <span style={scopedRowStyle} className="inline-flex shrink-0 text-primary">
@@ -152,7 +164,7 @@ export function SkinSwitcherModal() {
                         {skin.meta.name}
                       </span>
                       {isCommitted ? (
-                        <span className="rounded-[4px] bg-accent/20 px-1.5 py-0.5 text-[9.5px] font-medium text-accent">
+                        <span className="skin-row-badge rounded-[4px] bg-accent/20 px-1.5 py-0.5 text-[9.5px] font-medium text-accent">
                           {t('skinSwitcher.activeTag')}
                         </span>
                       ) : null}
@@ -175,7 +187,7 @@ export function SkinSwitcherModal() {
                       ),
                     )}
                   </div>
-                  <span className="min-w-[40px] rounded-[4px] bg-sidebar/85 px-1.5 py-0.5 text-center text-[10px] text-muted">
+                  <span className="skin-row-badge min-w-[40px] rounded-[4px] bg-sidebar/85 px-1.5 py-0.5 text-center text-[10px] text-muted">
                     {modeLabel}
                   </span>
                 </div>
@@ -203,7 +215,6 @@ export function SkinSwitcherModal() {
               />
             </div>
           </div>
-          <Keycap keys={['Enter']} />
         </div>
       </div>
     </div>

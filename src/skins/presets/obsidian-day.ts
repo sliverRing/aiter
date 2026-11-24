@@ -4,7 +4,7 @@ export const obsidianDaySkin: SkinDefinition = {
   meta: {
     id: 'obsidian-day',
     name: 'Obsidian Day',
-    author: 'AICLI',
+    author: 'Aiter',
     version: '1.0.0',
     mode: 'light',
     chromeStyle: 'modern',

@@ -19,18 +19,18 @@ function getSpecimenMeta(
 ) {
   switch (chromeStyle) {
     case 'arcade':
-      return { cmd: 'aicli --cart', badge: '1P', dotClass: 'h-1.5 w-2 rounded-[2px]' };
+      return { cmd: 'aiter --cart', badge: '1P', dotClass: 'h-1.5 w-2 rounded-[2px]' };
     case 'pixel':
-      return { cmd: 'aicli --8bit', badge: '1P', dotClass: 'h-1.5 w-1.5 rounded-none' };
+      return { cmd: 'aiter --8bit', badge: '1P', dotClass: 'h-1.5 w-1.5 rounded-none' };
     case 'neon':
-      return { cmd: 'aicli --hud', badge: 'HUD', dotClass: 'h-[2px] w-2.5 rounded-none' };
+      return { cmd: 'aiter --hud', badge: 'HUD', dotClass: 'h-[2px] w-2.5 rounded-none' };
     case 'crt':
-      return { cmd: 'aicli --tty', badge: 'P31', dotClass: 'h-2 w-1 rounded-none' };
+      return { cmd: 'aiter --tty', badge: 'P31', dotClass: 'h-2 w-1 rounded-none' };
     case 'paper':
-      return { cmd: 'aicli --ink', badge: 'INK', dotClass: 'h-2 w-2 rounded-[2px]' };
+      return { cmd: 'aiter --ink', badge: 'INK', dotClass: 'h-2 w-2 rounded-[2px]' };
     default:
       return {
-        cmd: 'aicli --flat',
+        cmd: 'aiter --flat',
         badge: mode === 'dark' ? 'PRO' : 'DAY',
         dotClass: 'h-1.5 w-1.5 rounded-full',
       };

@@ -39,6 +39,7 @@ export interface ToastMessage {
 const encoder = new TextEncoder();
 const LAST_NOTIFY_MS = new Map<string, number>();
 const NOTIFY_COOLDOWN_MS = 5000;
+let toastSeq = 0;
 
 interface TerminalState {
   tabs: TerminalTab[];
@@ -130,7 +131,12 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     const panes: Record<string, PaneModel> = {};
     const savedTabs = config.lastLayout?.tabs ?? [];
     if (savedTabs.length > 0) {
+      let matchedActiveId: string | null = null;
       const tabs: TerminalTab[] = savedTabs.map((st) => {
+        const freshTabId = nextUid('tab');
+        if (st.id && st.id === config.lastLayout?.activeTabId && !matchedActiveId) {
+          matchedActiveId = freshTabId;
+        }
         const hydrated = hydrateLayout(st.root, () => nextUid('n'));
         for (const leaf of hydrated.leaves) {
           panes[leaf.paneId] = {
@@ -151,15 +157,13 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
           };
         }
         return {
-          id: st.id || nextUid('tab'),
+          id: freshTabId,
           title: st.title,
           root: hydrated.root,
           focusedPaneId: hydrated.leaves[0]?.paneId ?? nextUid('pane'),
         };
       });
-      const activeId = tabs.some((t) => t.id === config.lastLayout?.activeTabId)
-        ? (config.lastLayout?.activeTabId ?? tabs[0]?.id ?? null)
-        : (tabs[0]?.id ?? null);
+      const activeId = matchedActiveId ?? tabs[0]?.id ?? null;
       set({ tabs, activeTabId: activeId, panes });
       return;
     }
@@ -481,6 +485,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
           ...state.panes,
           [entry.id]: {
             ...entry,
+            ptyId: null,
             status: 'exited',
             exitInfo: { exitCode: event.exitCode, signal: event.signal },
           },
@@ -717,6 +722,9 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     return ptyIds.length;
   },
 
-  showToast: (text, tone = 'info') => set({ toast: { id: Date.now(), text, tone } }),
+  showToast: (text, tone = 'info') => {
+    toastSeq += 1;
+    set({ toast: { id: toastSeq, text, tone } });
+  },
   clearToast: () => set({ toast: null }),
 }));

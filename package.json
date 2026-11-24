@@ -1,5 +1,5 @@
 {
-  "name": "aicli",
+  "name": "aiter",
   "private": true,
   "version": "0.1.0",
   "type": "module",
@@ -17,6 +17,7 @@
     "test:fe": "vitest run",
     "test:be": "cargo test --manifest-path src-tauri/Cargo.toml",
     "check:be": "cargo fmt --manifest-path src-tauri/Cargo.toml --check && cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings && cargo test --manifest-path src-tauri/Cargo.toml",
+    "verify": "node scripts/verify-all.mjs",
     "check": "pnpm types:verify && pnpm i18n:verify && pnpm arch:verify && pnpm typecheck && pnpm lint && pnpm test:fe && pnpm check:be"
   },
   "dependencies": {

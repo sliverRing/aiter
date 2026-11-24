@@ -4,7 +4,7 @@ import { type DetachedPeekSnapshot, resolveReattachPlan } from './detachHelpers'
 
 describe('resolveReattachPlan', () => {
   const baseSnapshot: DetachedPeekSnapshot = {
-    projectRoot: '/repo/aicli',
+    projectRoot: '/repo/aiter',
     relPath: 'src/index.html',
     viewMode: 'code',
     targetLine: 18,
@@ -16,10 +16,10 @@ describe('resolveReattachPlan', () => {
       'peek-abc',
       baseSnapshot,
       { windowLabel: 'peek-abc', relPath: 'src/index.html', mode: 'diff' },
-      '/repo/aicli',
+      '/repo/aiter',
     );
     expect(plan).toEqual({
-      projectRoot: '/repo/aicli',
+      projectRoot: '/repo/aiter',
       relPath: 'src/index.html',
       viewMode: 'diff',
       targetLine: 18,
@@ -32,7 +32,7 @@ describe('resolveReattachPlan', () => {
       'peek-abc',
       baseSnapshot,
       { windowLabel: 'peek-abc', relPath: 'src/App.tsx', mode: 'code' },
-      '/repo/aicli',
+      '/repo/aiter',
     );
     expect(plan?.relPath).toBe('src/App.tsx');
     expect(plan?.targetLine).toBeNull();
@@ -43,7 +43,7 @@ describe('resolveReattachPlan', () => {
       'peek-abc',
       baseSnapshot,
       { windowLabel: 'peek-abc', relPath: null, mode: null },
-      '/repo/aicli',
+      '/repo/aiter',
     );
     expect(plan).toEqual(baseSnapshot);
   });
@@ -54,7 +54,7 @@ describe('resolveReattachPlan', () => {
         null,
         baseSnapshot,
         { windowLabel: 'peek-abc', relPath: 'src/index.html', mode: 'code' },
-        '/repo/aicli',
+        '/repo/aiter',
       ),
     ).toBeNull();
     expect(
@@ -62,7 +62,7 @@ describe('resolveReattachPlan', () => {
         'peek-abc',
         baseSnapshot,
         { windowLabel: 'peek-other', relPath: 'src/index.html', mode: 'code' },
-        '/repo/aicli',
+        '/repo/aiter',
       ),
     ).toBeNull();
     expect(

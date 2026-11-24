@@ -154,6 +154,7 @@ export const usePeekStore = create<PeekState>((set, get) => ({
       useWorkspaceStore.getState().requestConfirm({
         title: t('peek.unsavedTitle'),
         body: t('peek.unsavedSwitchBody', { path: state.relPath ?? '' }),
+        confirmLabel: t('confirm.dontSaveAction'),
         onConfirm: () => {
           void get().openFile(relPath, { ...opts, force: true });
         },
@@ -359,6 +360,7 @@ export const usePeekStore = create<PeekState>((set, get) => ({
       useWorkspaceStore.getState().requestConfirm({
         title: t('peek.unsavedTitle'),
         body: t('peek.unsavedCloseBody', { path: state.relPath }),
+        confirmLabel: t('confirm.dontSaveAction'),
         onConfirm: () => {
           void get().detachToWindow(true);
         },
@@ -419,6 +421,7 @@ export const usePeekStore = create<PeekState>((set, get) => ({
       useWorkspaceStore.getState().requestConfirm({
         title: t('peek.unsavedTitle'),
         body: t('peek.unsavedCloseBody', { path: state.relPath ?? '' }),
+        confirmLabel: t('confirm.dontSaveAction'),
         onConfirm: () => get().close(true),
       });
       return;

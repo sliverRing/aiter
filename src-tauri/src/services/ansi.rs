@@ -139,10 +139,10 @@ mod tests {
 
     #[test]
     fn detects_standalone_bell_and_osc777() {
-        let raw = b"\x07\x1b]777;notify;AICLI;Task ready\x1b\\Listening on 127.0.0.1:3000";
+        let raw = b"\x07\x1b]777;notify;Aiter;Task ready\x1b\\Listening on 127.0.0.1:3000";
         let res = scan_terminal_signals(raw);
         assert!(res.bell);
-        assert_eq!(res.notice.as_deref(), Some("AICLI — Task ready"));
+        assert_eq!(res.notice.as_deref(), Some("Aiter — Task ready"));
         assert_eq!(res.detected_ports, vec![3000]);
     }
 }

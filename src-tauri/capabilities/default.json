@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capability for AICLI workspace windows",
+  "description": "Default capability for Aiter workspace windows",
   "windows": ["*"],
   "permissions": [
     "core:default",

@@ -45,9 +45,10 @@ export interface TerminalTab {
 }
 
 let uidSeq = 0;
+const SESSION_SALT = Math.random().toString(36).slice(2, 8);
 export function nextUid(prefix = 'id'): string {
   uidSeq += 1;
-  return `${prefix}-${uidSeq}`;
+  return `${prefix}-${SESSION_SALT}-${uidSeq}`;
 }
 
 export function createLaunchSpec(preset: CliPreset, resume: boolean): PaneLaunchSpec {

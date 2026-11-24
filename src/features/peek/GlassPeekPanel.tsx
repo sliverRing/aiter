@@ -99,6 +99,7 @@ export function GlassPeekPanel() {
       body: isUntracked
         ? t('peek.discardUntrackedBody', { path: activeRelPath })
         : t('peek.discardTrackedBody', { path: activeRelPath }),
+      confirmLabel: t('confirm.discardAction'),
       onConfirm: () => {
         void discardCurrentFile().catch((err: unknown) =>
           showToast(formatAppError(normalizeIpcError(err), t), 'error'),
@@ -119,7 +120,7 @@ export function GlassPeekPanel() {
       'info',
     );
     if (presentation === 'overlay') close();
-    window.dispatchEvent(new Event('aicli:focus-terminal'));
+    window.dispatchEvent(new Event('aiter:focus-terminal'));
   };
 
   const handleSendLineRef = (target: 'active' | 'all' | string) => {

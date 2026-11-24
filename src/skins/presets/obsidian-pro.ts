@@ -4,7 +4,7 @@ export const obsidianProSkin: SkinDefinition = {
   meta: {
     id: 'obsidian-pro',
     name: 'Obsidian Pro',
-    author: 'AICLI',
+    author: 'Aiter',
     version: '1.0.0',
     mode: 'dark',
     chromeStyle: 'modern',
