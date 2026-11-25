@@ -71,6 +71,16 @@ pub fn window_open_scratch(
 }
 
 #[tauri::command]
+pub fn window_mark_scratch(state: State<'_, AppState>, window_label: String) {
+    if let Ok(mut map) = state.window_projects.lock() {
+        map.remove(&window_label);
+    }
+    if let Ok(mut kinds) = state.window_kinds.lock() {
+        kinds.insert(window_label, crate::contracts::WorkspaceKind::ScratchHome);
+    }
+}
+
+#[tauri::command]
 pub fn window_set_title(
     app: AppHandle,
     window_label: String,

@@ -7,12 +7,14 @@ import type {
   LayoutCommandEvent,
   LayoutDirection,
   ProjectConfig,
+  ProjectLastLayout,
   PtyExitEvent,
   PtyOscCwdEvent,
   PtyStatusEvent,
+  SavedTabLayout,
 } from '@/core/contracts/generated';
 import { translate, useI18nStore } from '@/core/i18n';
-import { ptyKill, ptyWrite, ptyWriteBatch, windowNotify } from '@/core/ipc';
+import { historySnapshotSave, ptyKill, ptyWrite, ptyWriteBatch, windowNotify } from '@/core/ipc';
 import {
   formatCodeSnippet,
   formatFailedCommandDiagnostic,
@@ -34,15 +36,19 @@ import {
   updateSplitRatio,
 } from './splitTree';
 import {
+  type ClosedItem,
+  MAX_CLOSED_STACK,
   type PaneLaunchSpec,
   type PaneModel,
   type TerminalTab,
   canClosePaneInWorkspace,
   canCloseTabInWorkspace,
+  captureLayoutSyncWithGhostTails,
   createLaunchSpec,
   isPaneBusy,
   nextUid,
 } from './storeHelpers';
+import { readPaneTailSync } from './xtermHelpers';
 
 export interface ToastMessage {
   id: number;
@@ -59,6 +65,8 @@ interface TerminalState {
   tabs: TerminalTab[];
   activeTabId: string | null;
   panes: Record<string, PaneModel>;
+  closedStack: ClosedItem[];
+  workspaceProjectRoot: string | null;
   toast: ToastMessage | null;
   envSummary: EnvSummary | null;
   viewportSize: SplitViewportSize | null;
@@ -70,6 +78,8 @@ interface TerminalState {
     detectMap?: Record<string, DetectResult>,
   ) => void;
   initForScratch: (presets: CliPreset[], initialCwd: string) => void;
+  applyLayoutSnapshot: (layout: ProjectLastLayout) => void;
+  reopenLastClosed: () => boolean;
   createTab: (preset?: CliPreset | null, detectResult?: DetectResult) => void;
   selectTab: (tabId: string) => void;
   selectTabByIndex: (oneBased: number) => void;
@@ -91,9 +101,28 @@ interface TerminalState {
     preset: CliPreset,
     resume?: boolean,
     detectResult?: DetectResult,
+    aiSessionId?: string | null,
+    forkSession?: boolean,
   ) => void;
+  launchExactAiSession: (
+    preset: CliPreset,
+    sessionId: string,
+    cwd: string | null,
+    options?: {
+      split?: boolean | undefined;
+      fork?: boolean | undefined;
+      detectResult?: DetectResult | undefined;
+    },
+  ) => boolean;
+  setPaneAiSessionId: (paneId: string, sessionId: string | null) => void;
+  writeRawToActivePane: (text: string) => boolean;
   launchInstallCommand: (
     paneId: string,
+    preset: CliPreset,
+    recipeCommand: string,
+    autoRegisterPath: boolean,
+  ) => void;
+  launchInstallInAvailablePane: (
     preset: CliPreset,
     recipeCommand: string,
     autoRegisterPath: boolean,
@@ -160,6 +189,8 @@ function makeEmptyPane(
     status: 'idle',
     initialCwd,
     liveCwd: initialCwd,
+    aiSessionId: null,
+    ghostTailLines: [],
     activePorts: [],
     exitInfo: null,
     unreadAttention: false,
@@ -184,11 +215,18 @@ function applyPresetLaunchToState(
   preset: CliPreset,
   resume: boolean,
   detectResult?: DetectResult,
+  aiSessionIdOverride?: string | null,
+  forkSession = false,
 ): TerminalState | Pick<TerminalState, 'panes' | 'tabs'> {
   const existing = state.panes[paneId];
   if (!existing) return state;
   if (existing.ptyId) void ptyKill(existing.ptyId);
-  const spec = createLaunchSpec(preset, resume, detectResult);
+  const nextSessionId = resume
+    ? aiSessionIdOverride !== undefined
+      ? aiSessionIdOverride
+      : existing.aiSessionId
+    : (aiSessionIdOverride ?? null);
+  const spec = createLaunchSpec(preset, resume, detectResult, nextSessionId, forkSession);
   return {
     panes: {
       ...state.panes,
@@ -199,6 +237,7 @@ function applyPresetLaunchToState(
         presetId: preset.id,
         title: spec.title,
         launchSpec: spec,
+        aiSessionId: forkSession ? null : nextSessionId,
         status: spec.command ? 'running' : 'idle',
         activePorts: [],
         exitInfo: null,
@@ -216,10 +255,76 @@ function applyPresetLaunchToState(
   };
 }
 
+function hydrateSavedTab(st: SavedTabLayout, panes: Record<string, PaneModel>): TerminalTab {
+  const hydrated = hydrateLayout(st.root, () => nextUid('n'));
+  for (const leaf of hydrated.leaves) {
+    panes[leaf.paneId] = {
+      id: leaf.paneId,
+      mode: leaf.presetId ? 'resume-skeleton' : 'launcher',
+      ptyId: null,
+      title: leaf.title ?? st.title,
+      presetId: leaf.presetId,
+      resumePresetId: leaf.presetId,
+      launchSpec: null,
+      status: 'idle',
+      initialCwd: leaf.liveCwd,
+      liveCwd: leaf.liveCwd,
+      aiSessionId: leaf.aiSessionId,
+      ghostTailLines: leaf.ghostTailLines,
+      activePorts: [],
+      exitInfo: null,
+      unreadAttention: false,
+      lastNotice: null,
+      clearNonce: 0,
+      searchOpen: false,
+      searchFocusNonce: 0,
+    };
+  }
+  const focusLeaf =
+    st.focusedLeafIndex !== null && st.focusedLeafIndex >= 0
+      ? hydrated.leaves[st.focusedLeafIndex]
+      : undefined;
+  const zoomLeaf =
+    st.zoomedLeafIndex !== null && st.zoomedLeafIndex >= 0
+      ? hydrated.leaves[st.zoomedLeafIndex]
+      : undefined;
+  return {
+    id: nextUid('tab'),
+    title: st.title,
+    root: hydrated.root,
+    focusedPaneId: focusLeaf?.paneId ?? hydrated.leaves[0]?.paneId ?? nextUid('pane'),
+    zoomedPaneId: zoomLeaf?.paneId ?? null,
+    customTitle: Boolean(st.customTitle),
+  };
+}
+
+function hydrateSavedLayout(layout: ProjectLastLayout): {
+  tabs: TerminalTab[];
+  activeTabId: string | null;
+  panes: Record<string, PaneModel>;
+} {
+  const panes: Record<string, PaneModel> = {};
+  let matchedActiveId: string | null = null;
+  const tabs: TerminalTab[] = layout.tabs.map((st) => {
+    const tab = hydrateSavedTab(st, panes);
+    if (st.id && st.id === layout.activeTabId && !matchedActiveId) {
+      matchedActiveId = tab.id;
+    }
+    return tab;
+  });
+  return {
+    tabs,
+    activeTabId: matchedActiveId ?? tabs[0]?.id ?? null,
+    panes,
+  };
+}
+
 export const useTerminalStore = create<TerminalState>((set, get) => ({
   tabs: [],
   activeTabId: null,
   panes: {},
+  closedStack: [],
+  workspaceProjectRoot: null,
   toast: null,
   envSummary: null,
   viewportSize: null,
@@ -242,51 +347,20 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
       if (p.ptyId) void ptyKill(p.ptyId);
     }
 
-    const panes: Record<string, PaneModel> = {};
     const savedTabs = config.lastLayout?.tabs ?? [];
-    if (savedTabs.length > 0) {
-      let matchedActiveId: string | null = null;
-      const tabs: TerminalTab[] = savedTabs.map((st) => {
-        const freshTabId = nextUid('tab');
-        if (st.id && st.id === config.lastLayout?.activeTabId && !matchedActiveId) {
-          matchedActiveId = freshTabId;
-        }
-        const hydrated = hydrateLayout(st.root, () => nextUid('n'));
-        for (const leaf of hydrated.leaves) {
-          panes[leaf.paneId] = {
-            id: leaf.paneId,
-            mode: leaf.presetId ? 'resume-skeleton' : 'launcher',
-            ptyId: null,
-            title: leaf.title ?? st.title,
-            presetId: leaf.presetId,
-            resumePresetId: leaf.presetId,
-            launchSpec: null,
-            status: 'idle',
-            initialCwd: null,
-            liveCwd: null,
-            activePorts: [],
-            exitInfo: null,
-            unreadAttention: false,
-            lastNotice: null,
-            clearNonce: 0,
-            searchOpen: false,
-            searchFocusNonce: 0,
-          };
-        }
-        return {
-          id: freshTabId,
-          title: st.title,
-          root: hydrated.root,
-          focusedPaneId: hydrated.leaves[0]?.paneId ?? nextUid('pane'),
-          zoomedPaneId: null,
-          customTitle: false,
-        };
+    if (config.lastLayout && savedTabs.length > 0) {
+      const restored = hydrateSavedLayout(config.lastLayout);
+      set({
+        tabs: restored.tabs,
+        activeTabId: restored.activeTabId,
+        panes: restored.panes,
+        closedStack: [],
+        workspaceProjectRoot: config.path,
       });
-      const activeId = matchedActiveId ?? tabs[0]?.id ?? null;
-      set({ tabs, activeTabId: activeId, panes });
       return;
     }
 
+    const panes: Record<string, PaneModel> = {};
     const pane = makeEmptyPane();
     const autoPreset = config.autoLaunchPresetId
       ? (presets.find((p) => p.id === config.autoLaunchPresetId) ?? null)
@@ -307,7 +381,13 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
       zoomedPaneId: null,
       customTitle: false,
     };
-    set({ tabs: [tab], activeTabId: tab.id, panes });
+    set({
+      tabs: [tab],
+      activeTabId: tab.id,
+      panes,
+      closedStack: [],
+      workspaceProjectRoot: config.path,
+    });
   },
 
   initForScratch: (presets, initialCwd) => {
@@ -342,7 +422,104 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
       zoomedPaneId: null,
       customTitle: false,
     };
-    set({ tabs: [tab], activeTabId: tab.id, panes: { [pane.id]: pane } });
+    set({
+      tabs: [tab],
+      activeTabId: tab.id,
+      panes: { [pane.id]: pane },
+      closedStack: [],
+      workspaceProjectRoot: null,
+    });
+  },
+
+  applyLayoutSnapshot: (layout) => {
+    if (layout.tabs.length === 0) return;
+    for (const p of Object.values(get().panes)) {
+      if (p.ptyId) void ptyKill(p.ptyId);
+    }
+    const restored = hydrateSavedLayout(layout);
+    set({
+      tabs: restored.tabs,
+      activeTabId: restored.activeTabId,
+      panes: restored.panes,
+    });
+  },
+
+  reopenLastClosed: () => {
+    const { closedStack, tabs, panes, viewportSize } = get();
+    const top = closedStack[closedStack.length - 1];
+    if (!top) return false;
+    const nextStack = closedStack.slice(0, -1);
+
+    if (top.kind === 'tab') {
+      const nextPanes = { ...panes };
+      const restoredTab = hydrateSavedTab(top.savedTab, nextPanes);
+      const nextTabs = [...tabs];
+      const insertAt = Math.min(Math.max(0, top.tabIndex), nextTabs.length);
+      nextTabs.splice(insertAt, 0, restoredTab);
+      set({
+        tabs: nextTabs,
+        activeTabId: restoredTab.id,
+        panes: nextPanes,
+        closedStack: nextStack,
+      });
+      return true;
+    }
+
+    const restoredPane: PaneModel = {
+      ...makeEmptyPane(top.title, top.liveCwd),
+      mode: top.presetId ? 'resume-skeleton' : 'launcher',
+      presetId: top.presetId,
+      resumePresetId: top.presetId,
+      initialCwd: top.liveCwd,
+      liveCwd: top.liveCwd,
+      aiSessionId: top.aiSessionId,
+      ghostTailLines: top.ghostTailLines,
+    };
+    const targetTab = tabs.find((t) => t.id === top.tabId);
+    if (
+      targetTab &&
+      canSplitPaneInTree(targetTab.root, targetTab.focusedPaneId, 'horizontal', viewportSize)
+        .allowed
+    ) {
+      set({
+        panes: { ...panes, [restoredPane.id]: restoredPane },
+        tabs: tabs.map((tab) =>
+          tab.id === targetTab.id
+            ? {
+                ...tab,
+                root: splitLeaf(
+                  tab.root,
+                  targetTab.focusedPaneId,
+                  restoredPane.id,
+                  'horizontal',
+                  nextUid('split'),
+                ),
+                focusedPaneId: restoredPane.id,
+                zoomedPaneId: null,
+              }
+            : tab,
+        ),
+        activeTabId: targetTab.id,
+        closedStack: nextStack,
+      });
+      return true;
+    }
+
+    const newTab: TerminalTab = {
+      id: nextUid('tab'),
+      title: restoredPane.title,
+      root: { type: 'leaf', paneId: restoredPane.id },
+      focusedPaneId: restoredPane.id,
+      zoomedPaneId: null,
+      customTitle: false,
+    };
+    set({
+      tabs: [...tabs, newTab],
+      activeTabId: newTab.id,
+      panes: { ...panes, [restoredPane.id]: restoredPane },
+      closedStack: nextStack,
+    });
+    return true;
   },
 
   createTab: (preset, detectResult) => {
@@ -524,8 +701,87 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
       ),
     })),
 
-  launchPanePreset: (paneId, preset, resume, detectResult) =>
-    set((state) => applyPresetLaunchToState(state, paneId, preset, Boolean(resume), detectResult)),
+  launchPanePreset: (paneId, preset, resume, detectResult, aiSessionId, forkSession) =>
+    set((state) =>
+      applyPresetLaunchToState(
+        state,
+        paneId,
+        preset,
+        Boolean(resume),
+        detectResult,
+        aiSessionId,
+        Boolean(forkSession),
+      ),
+    ),
+
+  launchExactAiSession: (preset, sessionId, cwd, options) => {
+    const state = get();
+    const activeTab = state.tabs.find((t) => t.id === state.activeTabId);
+    const activePaneId = activeTab?.focusedPaneId ?? null;
+    const activePane = activePaneId ? state.panes[activePaneId] : undefined;
+    let targetPaneId: string | null = null;
+
+    if (options?.split && activePaneId) {
+      if (get().splitPane(activePaneId, 'horizontal')) {
+        const afterSplit = get();
+        const tabAfter = afterSplit.tabs.find((t) => t.id === afterSplit.activeTabId);
+        targetPaneId = tabAfter?.focusedPaneId ?? null;
+      } else {
+        get().createTab(null);
+        const afterTab = get();
+        const tabAfter = afterTab.tabs.find((t) => t.id === afterTab.activeTabId);
+        targetPaneId = tabAfter?.focusedPaneId ?? null;
+      }
+    } else if (
+      activePane &&
+      (activePane.mode === 'launcher' || activePane.mode === 'resume-skeleton')
+    ) {
+      targetPaneId = activePane.id;
+    } else {
+      get().createTab(null);
+      const afterTab = get();
+      const tabAfter = afterTab.tabs.find((t) => t.id === afterTab.activeTabId);
+      targetPaneId = tabAfter?.focusedPaneId ?? null;
+    }
+
+    if (!targetPaneId) return false;
+    const finalPaneId = targetPaneId;
+    if (cwd) {
+      set((curr) => {
+        const p = curr.panes[finalPaneId];
+        if (!p) return curr;
+        return {
+          panes: {
+            ...curr.panes,
+            [finalPaneId]: { ...p, initialCwd: cwd, liveCwd: cwd, aiSessionId: sessionId },
+          },
+        };
+      });
+    } else {
+      get().setPaneAiSessionId(finalPaneId, sessionId);
+    }
+    get().launchPanePreset(
+      finalPaneId,
+      preset,
+      true,
+      options?.detectResult,
+      sessionId,
+      Boolean(options?.fork),
+    );
+    return true;
+  },
+
+  setPaneAiSessionId: (paneId, sessionId) =>
+    set((state) => {
+      const pane = state.panes[paneId];
+      if (!pane || pane.aiSessionId === sessionId) return state;
+      return {
+        panes: {
+          ...state.panes,
+          [paneId]: { ...pane, aiSessionId: sessionId },
+        },
+      };
+    }),
 
   launchInstallCommand: (paneId, preset, recipeCommand, autoRegisterPath) =>
     set((state) => {
@@ -578,6 +834,23 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
         }),
       };
     }),
+
+  launchInstallInAvailablePane: (preset, recipeCommand, autoRegisterPath) => {
+    const state = get();
+    const activeTab = state.tabs.find((t) => t.id === state.activeTabId);
+    const focusedPane = activeTab ? state.panes[activeTab.focusedPaneId] : undefined;
+    if (focusedPane && focusedPane.mode === 'launcher' && !focusedPane.ptyId) {
+      get().launchInstallCommand(focusedPane.id, preset, recipeCommand, autoRegisterPath);
+      return;
+    }
+    get().createTab(null);
+    const next = get();
+    const nextTab = next.tabs.find((t) => t.id === next.activeTabId);
+    const targetPaneId = nextTab?.focusedPaneId;
+    if (targetPaneId) {
+      get().launchInstallCommand(targetPaneId, preset, recipeCommand, autoRegisterPath);
+    }
+  },
 
   resumePane: (paneId, preset, detectResult) =>
     set((state) => {
@@ -793,9 +1066,24 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
   },
 
   closePaneForce: (paneId) => {
-    const { tabs, activeTabId, panes } = get();
+    const { tabs, activeTabId, panes, closedStack } = get();
     if (!canClosePaneInWorkspace(tabs, panes, paneId)) return;
     const target = panes[paneId];
+    const ownerTab = tabs.find((t) => collectLeafPaneIds(t.root).includes(paneId));
+    let nextClosedStack = closedStack;
+    if (target && target.mode !== 'launcher' && ownerTab) {
+      const syncTail = target.mode === 'terminal' ? readPaneTailSync(paneId, 200) : [];
+      const closedEntry: ClosedItem = {
+        kind: 'pane',
+        tabId: ownerTab.id,
+        title: target.title,
+        presetId: target.presetId ?? target.resumePresetId,
+        liveCwd: target.liveCwd,
+        aiSessionId: target.aiSessionId,
+        ghostTailLines: syncTail.length > 0 ? syncTail : target.ghostTailLines,
+      };
+      nextClosedStack = [...closedStack, closedEntry].slice(-MAX_CLOSED_STACK);
+    }
     if (target?.ptyId) void ptyKill(target.ptyId);
     const nextPanes = { ...panes };
     delete nextPanes[paneId];
@@ -834,22 +1122,49 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
         zoomedPaneId: null,
         customTitle: false,
       };
-      set({ tabs: [freshTab], activeTabId: freshTab.id, panes: nextPanes });
+      set({
+        tabs: [freshTab],
+        activeTabId: freshTab.id,
+        panes: nextPanes,
+        closedStack: nextClosedStack,
+      });
       return;
     }
 
     const nextActive = updatedTabs.some((t) => t.id === activeTabId)
       ? activeTabId
       : (updatedTabs[0]?.id ?? null);
-    set({ tabs: updatedTabs, activeTabId: nextActive, panes: nextPanes });
+    set({
+      tabs: updatedTabs,
+      activeTabId: nextActive,
+      panes: nextPanes,
+      closedStack: nextClosedStack,
+    });
   },
 
   closeTabForce: (tabId) => {
-    const { tabs, panes } = get();
+    const { tabs, activeTabId, panes, closedStack, workspaceProjectRoot } = get();
     if (!canCloseTabInWorkspace(tabs, panes, tabId)) return;
-    const tab = tabs.find((t) => t.id === tabId);
+    const tabIndex = tabs.findIndex((t) => t.id === tabId);
+    const tab = tabIndex >= 0 ? tabs[tabIndex] : undefined;
     if (!tab) return;
     const ids = collectLeafPaneIds(tab.root);
+    const hasMeaningfulPane = ids.some((id) => panes[id] && panes[id]?.mode !== 'launcher');
+    let nextClosedStack = closedStack;
+    if (hasMeaningfulPane) {
+      const captured = captureLayoutSyncWithGhostTails([tab], tab.id, panes);
+      const savedTab = captured.tabs[0];
+      if (savedTab) {
+        nextClosedStack = [...closedStack, { kind: 'tab' as const, tabIndex, savedTab }].slice(
+          -MAX_CLOSED_STACK,
+        );
+      }
+      if (ids.length > 1 && workspaceProjectRoot) {
+        const preCloseLayout = captureLayoutSyncWithGhostTails(tabs, activeTabId, panes);
+        void historySnapshotSave(workspaceProjectRoot, preCloseLayout, null, false).catch(() => {});
+      }
+    }
+
     const nextPanes = { ...get().panes };
     for (const id of ids) {
       const p = nextPanes[id];
@@ -868,11 +1183,21 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
         zoomedPaneId: null,
         customTitle: false,
       };
-      set({ tabs: [freshTab], activeTabId: freshTab.id, panes: nextPanes });
+      set({
+        tabs: [freshTab],
+        activeTabId: freshTab.id,
+        panes: nextPanes,
+        closedStack: nextClosedStack,
+      });
       return;
     }
     const nextActive = get().activeTabId === tabId ? (remaining[0]?.id ?? null) : get().activeTabId;
-    set({ tabs: remaining, activeTabId: nextActive, panes: nextPanes });
+    set({
+      tabs: remaining,
+      activeTabId: nextActive,
+      panes: nextPanes,
+      closedStack: nextClosedStack,
+    });
   },
 
   countBusyInPane: (paneId) => (isPaneBusy(get().panes[paneId]) ? 1 : 0),
@@ -991,6 +1316,15 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     const pane = activeTab ? get().panes[activeTab.focusedPaneId] : undefined;
     if (!pane?.ptyId || pane.mode !== 'terminal') return false;
     void ptyWrite(pane.ptyId, encoder.encode(wrapBracketedPaste(text)));
+    get().markPaneUserInput(pane.id);
+    return true;
+  },
+
+  writeRawToActivePane: (text) => {
+    const activeTab = get().tabs.find((t) => t.id === get().activeTabId);
+    const pane = activeTab ? get().panes[activeTab.focusedPaneId] : undefined;
+    if (!pane?.ptyId || pane.mode !== 'terminal') return false;
+    void ptyWrite(pane.ptyId, encoder.encode(text));
     get().markPaneUserInput(pane.id);
     return true;
   },

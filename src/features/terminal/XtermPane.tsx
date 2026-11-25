@@ -8,6 +8,8 @@ import { formatAppError, translate, useI18n } from '@/core/i18n';
 import {
   clipboardReadText,
   clipboardWriteText,
+  historyAiSessionBindLatest,
+  historyCommandRecord,
   normalizeIpcError,
   openExternalUrl,
   pickExportTextPath,
@@ -51,7 +53,11 @@ import {
 } from './commandBlocks';
 import { attachImeInputGuard } from './imeInputGuard';
 import { useTerminalStore } from './store';
-import { type PaneLaunchSpec, canClosePaneInWorkspace } from './storeHelpers';
+import {
+  type PaneLaunchSpec,
+  canClosePaneInWorkspace,
+  resolveSessionCliKind,
+} from './storeHelpers';
 import { createTerminalHoverPopup } from './terminalHoverPopup';
 import { resolveTerminalKeyEvent } from './terminalKeymap';
 import {
@@ -65,7 +71,9 @@ import {
   type HoveredLinkState,
   attachTerminalLinkProvider,
   createOsc8LinkHandler,
+  extractXtermBufferTail,
   handleTerminalImagePaste,
+  registerPaneTailReader,
   shouldInterceptTuiLinkClick,
 } from './xtermHelpers';
 
@@ -205,6 +213,7 @@ export function XtermPane({
     let disposed = false;
     let activePtyId: string | null = null;
     let resizeTimer: ReturnType<typeof setTimeout> | null = null;
+    let bindSessionTimer: ReturnType<typeof setTimeout> | null = null;
     let lastAutoCopied = '';
 
     const initialState = useSkinStore.getState();
@@ -300,6 +309,9 @@ export function XtermPane({
     fitRef.current = fitAddon;
     searchAddonRef.current = searchAddon;
     blockTrackerRef.current = blockTracker;
+    const unregisterTailReader = registerPaneTailReader(paneId, (maxLines) =>
+      extractXtermBufferTail(term, maxLines),
+    );
     const isLivePty = (): boolean => {
       if (disposed || !activePtyId) return false;
       const pane = useTerminalStore.getState().panes[paneId];
@@ -390,6 +402,16 @@ export function XtermPane({
       if (completed) {
         lastPromptJumpLineRef.current = null;
         setHasCompletedBlock(true);
+        if (completed.command.trim().length > 0) {
+          const cmdCwd = useTerminalStore.getState().panes[paneId]?.liveCwd ?? projectRoot;
+          void historyCommandRecord(
+            useWorkspaceStore.getState().projectRoot,
+            cmdCwd,
+            completed.command,
+            completed.exitCode,
+            completed.durationMs,
+          ).catch(() => {});
+        }
         if (completed.exitCode === 0) {
           setFailedBlock(null);
           const installTarget = launchSpec.installTarget;
@@ -602,6 +624,26 @@ export function XtermPane({
         useTerminalStore
           .getState()
           .setPanePty(paneId, resp.ptyId, resp.resolvedTitle, resp.resolvedCwd);
+        const cliKind = resolveSessionCliKind(launchSpec.presetId, launchSpec.command);
+        if (cliKind && !useTerminalStore.getState().panes[paneId]?.aiSessionId) {
+          const bindCwd = resp.resolvedCwd || initialCwdRef.current || projectRoot;
+          bindSessionTimer = setTimeout(() => {
+            if (disposed || useTerminalStore.getState().panes[paneId]?.aiSessionId) return;
+            void historyAiSessionBindLatest(cliKind, bindCwd).then(
+              (found) => {
+                if (disposed || !found) return;
+                const allPanes = useTerminalStore.getState().panes;
+                const claimedElsewhere = Object.values(allPanes).some(
+                  (p) => p.id !== paneId && p.ptyId && p.aiSessionId === found.sessionId,
+                );
+                if (!claimedElsewhere) {
+                  useTerminalStore.getState().setPaneAiSessionId(paneId, found.sessionId);
+                }
+              },
+              () => {},
+            );
+          }, 6000);
+        }
       },
       (err: unknown) => {
         if (!disposed) {
@@ -621,6 +663,7 @@ export function XtermPane({
     return () => {
       disposed = true;
       if (resizeTimer !== null) clearTimeout(resizeTimer);
+      if (bindSessionTimer !== null) clearTimeout(bindSessionTimer);
       host.removeEventListener('paste', onPasteCapture, true);
       host.removeEventListener('mousedown', onMouseDownCapture, true);
       host.removeEventListener('mouseup', onMouseUpCapture, true);
@@ -650,6 +693,7 @@ export function XtermPane({
       fitRef.current = null;
       searchAddonRef.current = null;
       blockTrackerRef.current = null;
+      unregisterTailReader();
       fitAndResizeRef.current = null;
       writeUserInputRef.current = null;
       syncMarkersRef.current = null;

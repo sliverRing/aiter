@@ -20,6 +20,7 @@ vi.mock('@/core/ipc', () => ({
   projectSaveConfig: ipcMocks.projectSaveConfig,
   windowOpenProject: ipcMocks.windowOpenProject,
   windowRegisterProject: ipcMocks.windowRegisterProject,
+  windowMarkScratch: vi.fn(() => Promise.resolve()),
   windowSetTitle: ipcMocks.windowSetTitle,
 }));
 

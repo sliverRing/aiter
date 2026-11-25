@@ -32,8 +32,8 @@ export const famicomArcadeSkin: SkinDefinition = {
     statusWaiting: '#B68A35',
   },
   chrome: {
-    radiusSm: '4px',
-    radiusMd: '6px',
+    radiusSm: '6px',
+    radiusMd: '8px',
     borderWidth: '1px',
     shadowStyle: 'arcade-glass',
   },

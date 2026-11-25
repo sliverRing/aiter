@@ -29,6 +29,9 @@ export interface HydratedLeaf {
   paneId: string;
   presetId: string | null;
   title: string | null;
+  liveCwd: string | null;
+  aiSessionId: string | null;
+  ghostTailLines: string[];
 }
 
 export function collectLeafPaneIds(node: SplitNode): string[] {
@@ -191,9 +194,17 @@ export function updateSplitRatio(
   };
 }
 
+export interface SerializedPaneMeta {
+  presetId: string | null;
+  title: string;
+  liveCwd?: string | null | undefined;
+  aiSessionId?: string | null | undefined;
+  ghostTailLines?: string[] | undefined;
+}
+
 export function serializeLayout(
   node: SplitNode,
-  panes: Record<string, { presetId: string | null; title: string }>,
+  panes: Record<string, SerializedPaneMeta>,
 ): SplitLayoutNode {
   if (node.type === 'leaf') {
     const pane = panes[node.paneId];
@@ -201,6 +212,9 @@ export function serializeLayout(
       type: 'leaf',
       presetId: pane?.presetId ?? null,
       title: pane?.title ?? null,
+      liveCwd: pane?.liveCwd ?? null,
+      aiSessionId: pane?.aiSessionId ?? null,
+      ghostTailLines: pane?.ghostTailLines ?? [],
     };
   }
   return {
@@ -220,7 +234,16 @@ export function hydrateLayout(
     const paneId = nextId();
     return {
       root: { type: 'leaf', paneId },
-      leaves: [{ paneId, presetId: saved.presetId, title: saved.title }],
+      leaves: [
+        {
+          paneId,
+          presetId: saved.presetId,
+          title: saved.title,
+          liveCwd: saved.liveCwd ?? null,
+          aiSessionId: saved.aiSessionId ?? null,
+          ghostTailLines: saved.ghostTailLines ?? [],
+        },
+      ],
     };
   }
   const left = hydrateLayout(saved.first, nextId);

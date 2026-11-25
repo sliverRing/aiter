@@ -3,6 +3,7 @@ import { useEffect } from 'react';
 import { useI18n, useI18nStore } from '@/core/i18n';
 import { windowOpenScratch } from '@/core/ipc';
 import { isMacPlatform } from '@/core/shortcuts/registry';
+import { useHistoryStore } from '@/features/history';
 import { usePeekStore } from '@/features/peek';
 import { usePresetStore } from '@/features/presets';
 import { canClosePaneInWorkspace, useDraftStore, useTerminalStore } from '@/features/terminal';
@@ -32,6 +33,7 @@ export function useGlobalShortcuts() {
           ws.commandPaletteVisible ||
           ws.confirmRequest !== null ||
           useDraftStore.getState().open ||
+          useHistoryStore.getState().open ||
           usePresetStore.getState().isPresetModalOpen();
         if (!hasModal && peek.isOpen && peek.presentation === 'overlay') {
           if (
@@ -55,6 +57,7 @@ export function useGlobalShortcuts() {
 
       const key = e.key.toLowerCase();
       const draft = useDraftStore.getState();
+      const hist = useHistoryStore.getState();
       const inWorkspace = ws.projectRoot !== null || ws.workspaceKind === 'scratch-home';
       const hasProject = ws.projectRoot !== null;
       const anyModalOpen =
@@ -63,17 +66,29 @@ export function useGlobalShortcuts() {
         ws.quickOpenVisible ||
         ws.commandPaletteVisible ||
         draft.open ||
+        hist.open ||
         usePresetStore.getState().isPresetModalOpen();
 
-      const isSkinSwitcherChord =
-        key === 't' && (isMac ? e.shiftKey && !e.altKey : !e.shiftKey && e.altKey);
+      const isSkinSwitcherChord = (key === 't' || e.code === 'KeyT') && e.altKey && !e.shiftKey;
       if (isSkinSwitcherChord) {
         e.preventDefault();
         ws.closeSettings();
         ws.setQuickOpenVisible(false);
         ws.setCommandPaletteVisible(false);
         draft.closeDraft();
+        hist.setOpen(false);
         ws.setSkinSwitcherOpen(!ws.skinSwitcherOpen);
+        return;
+      }
+
+      if (inWorkspace && (key === 'h' || e.code === 'KeyH') && e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        ws.closeSettings();
+        ws.setSkinSwitcherOpen(false);
+        ws.setQuickOpenVisible(false);
+        ws.setCommandPaletteVisible(false);
+        draft.closeDraft();
+        hist.setOpen(!hist.open);
         return;
       }
 
@@ -207,7 +222,11 @@ export function useGlobalShortcuts() {
         }
         e.preventDefault();
         term.setPaneSearchOpen(activeTab.focusedPaneId, true);
-      } else if (key === 't' && (isMac ? !e.shiftKey : e.shiftKey) && !e.altKey) {
+      } else if ((key === 't' || e.code === 'KeyT') && e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        const restored = term.reopenLastClosed();
+        term.showToast(t(restored ? 'toast.reopenedClosed' : 'toast.reopenEmpty'), 'info');
+      } else if ((key === 't' || e.code === 'KeyT') && !e.shiftKey && !e.altKey) {
         e.preventDefault();
         term.createTab(null);
       } else if (key === 'd' && activeTab && (isMac ? !e.altKey : e.shiftKey !== e.altKey)) {

@@ -1,0 +1,420 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::UNIX_EPOCH;
+
+use rusqlite::{params, Connection, OptionalExtension};
+
+use crate::contracts::{AiSessionDetail, AiSessionSummary, HistoryScope, SessionCliKind};
+use crate::error::{AppError, ErrorCode};
+use crate::services::env_probe::find_executable_in_path;
+
+use super::ai_parsers::parse_session_file;
+use super::db::{build_fts_query, map_sqlite_err};
+
+const MAX_SCAN_FILES: usize = 500;
+
+pub fn cli_kind_str(kind: SessionCliKind) -> &'static str {
+    match kind {
+        SessionCliKind::Claude => "claude",
+        SessionCliKind::Codex => "codex",
+        SessionCliKind::Gemini => "gemini",
+    }
+}
+
+pub fn parse_cli_kind(raw: &str) -> SessionCliKind {
+    match raw {
+        "codex" => SessionCliKind::Codex,
+        "gemini" => SessionCliKind::Gemini,
+        _ => SessionCliKind::Claude,
+    }
+}
+
+fn cwd_matches_root(cwd: &str, root: &str) -> bool {
+    let norm_cwd = cwd.trim().trim_end_matches('/');
+    let norm_root = root.trim().trim_end_matches('/');
+    if norm_cwd.is_empty() || norm_root.is_empty() {
+        return false;
+    }
+    norm_cwd == norm_root
+        || norm_cwd
+            .strip_prefix(norm_root)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+pub fn resolve_git_worktree_roots(project_root: &str, path_env: Option<&str>) -> Vec<String> {
+    let mut roots = Vec::new();
+    let canon_main = fs::canonicalize(project_root)
+        .unwrap_or_else(|_| PathBuf::from(project_root))
+        .to_string_lossy()
+        .to_string();
+    roots.push(canon_main);
+
+    let git_bin = path_env
+        .and_then(|env_path| find_executable_in_path("git", env_path))
+        .map_or_else(
+            || "git".to_string(),
+            |resolved| resolved.to_string_lossy().to_string(),
+        );
+    let Ok(out) = Command::new(&git_bin)
+        .args(["-C", project_root, "worktree", "list", "--porcelain"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+    else {
+        return roots;
+    };
+    if !out.status.success() {
+        return roots;
+    }
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        if let Some(raw_path) = line.strip_prefix("worktree ") {
+            let trimmed = raw_path.trim();
+            if !trimmed.is_empty() {
+                let norm = fs::canonicalize(trimmed)
+                    .unwrap_or_else(|_| PathBuf::from(trimmed))
+                    .to_string_lossy()
+                    .to_string();
+                if !roots.contains(&norm) {
+                    roots.push(norm);
+                }
+            }
+        }
+    }
+    roots
+}
+
+fn file_mtime_secs(path: &Path) -> i64 {
+    fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .and_then(|d| i64::try_from(d.as_secs()).ok())
+        .unwrap_or(0)
+}
+
+fn collect_files_recursive(
+    dir: &Path,
+    depth: usize,
+    cli_type: SessionCliKind,
+    require_chats_parent: bool,
+    out: &mut Vec<(SessionCliKind, PathBuf, i64)>,
+) {
+    if !dir.is_dir() {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(ftype) = entry.file_type() else {
+            continue;
+        };
+        if ftype.is_dir() {
+            if depth > 0 {
+                collect_files_recursive(&path, depth - 1, cli_type, require_chats_parent, out);
+            }
+            continue;
+        }
+        if !ftype.is_file() {
+            continue;
+        }
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        let valid_ext = match cli_type {
+            SessionCliKind::Claude | SessionCliKind::Codex => ext == "jsonl",
+            SessionCliKind::Gemini => ext == "json" || ext == "jsonl",
+        };
+        if !valid_ext {
+            continue;
+        }
+        if require_chats_parent
+            && path.parent().and_then(|p| p.file_name()) != Some("chats".as_ref())
+        {
+            continue;
+        }
+        let mtime = file_mtime_secs(&path);
+        out.push((cli_type, path, mtime));
+    }
+}
+
+fn row_to_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<AiSessionSummary> {
+    let cli_raw: String = row.get(1)?;
+    let msg_cnt: i64 = row.get(7)?;
+    let archived_path: Option<String> = row.get(8)?;
+    let pinned_int: i64 = row.get(9)?;
+    Ok(AiSessionSummary {
+        id: row.get(0)?,
+        cli_type: parse_cli_kind(&cli_raw),
+        session_id: row.get(2)?,
+        cwd: row.get(3)?,
+        git_branch: row.get(4)?,
+        title: row.get(5)?,
+        preview: row.get(6)?,
+        message_count: u32::try_from(msg_cnt.max(0)).unwrap_or(u32::MAX),
+        pinned: pinned_int != 0,
+        archived: archived_path.is_some(),
+        updated_at: row.get(10)?,
+    })
+}
+
+pub fn scan_ai_sessions(conn: &Connection, home_dir: &Path) -> Result<u32, AppError> {
+    let mut candidates = Vec::new();
+    collect_files_recursive(
+        &home_dir.join(".claude/projects"),
+        2,
+        SessionCliKind::Claude,
+        false,
+        &mut candidates,
+    );
+    collect_files_recursive(
+        &home_dir.join(".codex/sessions"),
+        4,
+        SessionCliKind::Codex,
+        false,
+        &mut candidates,
+    );
+    collect_files_recursive(
+        &home_dir.join(".gemini/tmp"),
+        4,
+        SessionCliKind::Gemini,
+        true,
+        &mut candidates,
+    );
+    candidates.sort_by(|a, b| b.2.cmp(&a.2));
+    candidates.truncate(MAX_SCAN_FILES);
+
+    let mut updated_count: u32 = 0;
+    for (cli_type, path, mtime) in candidates {
+        let source_str = path.to_string_lossy().to_string();
+        let existing_mtime: Option<i64> = conn
+            .query_row(
+                "SELECT source_mtime FROM ai_sessions WHERE source_path = ?1",
+                params![source_str],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|err| map_sqlite_err(&err))?;
+        if existing_mtime == Some(mtime) {
+            continue;
+        }
+        let Some(parsed) = parse_session_file(cli_type, &path) else {
+            continue;
+        };
+        let cli_str = cli_kind_str(parsed.cli_type);
+        let row_id = format!("{cli_str}:{}", parsed.session_id);
+        conn.execute(
+            "INSERT INTO ai_sessions (id, cli_type, session_id, cwd, git_branch, title, preview, message_count, source_path, archived_path, pinned, updated_at, source_mtime)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, 0, ?10, ?11)
+             ON CONFLICT(cli_type, session_id) DO UPDATE SET
+               cwd = excluded.cwd,
+               git_branch = excluded.git_branch,
+               title = excluded.title,
+               preview = excluded.preview,
+               message_count = excluded.message_count,
+               source_path = excluded.source_path,
+               updated_at = excluded.updated_at,
+               source_mtime = excluded.source_mtime",
+            params![
+                row_id,
+                cli_str,
+                parsed.session_id,
+                parsed.cwd,
+                parsed.git_branch,
+                parsed.title,
+                parsed.preview,
+                i64::from(parsed.message_count),
+                source_str,
+                parsed.updated_at,
+                mtime
+            ],
+        )
+        .map_err(|err| map_sqlite_err(&err))?;
+        conn.execute("DELETE FROM ai_sessions_fts WHERE id = ?1", params![row_id])
+            .map_err(|err| map_sqlite_err(&err))?;
+        conn.execute(
+            "INSERT INTO ai_sessions_fts (id, title, preview, cwd) VALUES (?1, ?2, ?3, ?4)",
+            params![row_id, parsed.title, parsed.preview, parsed.cwd],
+        )
+        .map_err(|err| map_sqlite_err(&err))?;
+        updated_count = updated_count.saturating_add(1);
+    }
+
+    Ok(updated_count)
+}
+
+pub fn query_ai_sessions(
+    conn: &Connection,
+    scope: HistoryScope,
+    project_root: Option<&str>,
+    worktree_roots: &[String],
+    cli_filter: Option<SessionCliKind>,
+    query: &str,
+    limit: u32,
+) -> Result<Vec<AiSessionSummary>, AppError> {
+    let cli_str = cli_filter.map(cli_kind_str);
+    let max_items = usize::try_from(limit.clamp(1, 100)).unwrap_or(50);
+
+    let all_rows: Vec<AiSessionSummary> = if let Some(fts) = build_fts_query(query) {
+        let mut stmt = conn
+            .prepare(
+                "SELECT s.id, s.cli_type, s.session_id, s.cwd, s.git_branch, s.title, s.preview, s.message_count, s.archived_path, s.pinned, s.updated_at
+                 FROM ai_sessions s
+                 JOIN ai_sessions_fts f ON f.id = s.id
+                 WHERE ai_sessions_fts MATCH ?1 AND (?2 IS NULL OR s.cli_type = ?2)
+                 ORDER BY s.pinned DESC, s.updated_at DESC
+                 LIMIT 300",
+            )
+            .map_err(|err| map_sqlite_err(&err))?;
+        let rows = stmt
+            .query_map(params![fts, cli_str], row_to_summary)
+            .map_err(|err| map_sqlite_err(&err))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|err| map_sqlite_err(&err))?
+    } else {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, cli_type, session_id, cwd, git_branch, title, preview, message_count, archived_path, pinned, updated_at
+                 FROM ai_sessions
+                 WHERE (?1 IS NULL OR cli_type = ?1)
+                 ORDER BY pinned DESC, updated_at DESC
+                 LIMIT 300",
+            )
+            .map_err(|err| map_sqlite_err(&err))?;
+        let rows = stmt
+            .query_map(params![cli_str], row_to_summary)
+            .map_err(|err| map_sqlite_err(&err))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|err| map_sqlite_err(&err))?
+    };
+
+    let filtered = all_rows
+        .into_iter()
+        .filter(|item| match scope {
+            HistoryScope::Global => true,
+            HistoryScope::Project => project_root
+                .filter(|r| !r.trim().is_empty())
+                .is_none_or(|root| cwd_matches_root(&item.cwd, root)),
+            HistoryScope::Worktrees => {
+                if worktree_roots.is_empty() {
+                    project_root
+                        .filter(|r| !r.trim().is_empty())
+                        .is_none_or(|root| cwd_matches_root(&item.cwd, root))
+                } else {
+                    worktree_roots
+                        .iter()
+                        .any(|r| cwd_matches_root(&item.cwd, r))
+                }
+            }
+        })
+        .take(max_items)
+        .collect();
+    Ok(filtered)
+}
+
+pub fn read_ai_session_detail(conn: &Connection, id: &str) -> Result<AiSessionDetail, AppError> {
+    let (summary, source_path, archived_path): (AiSessionSummary, String, Option<String>) = conn
+        .query_row(
+            "SELECT id, cli_type, session_id, cwd, git_branch, title, preview, message_count, archived_path, pinned, updated_at, source_path
+             FROM ai_sessions WHERE id = ?1",
+            params![id],
+            |r| Ok((row_to_summary(r)?, r.get(11)?, r.get(8)?)),
+        )
+        .map_err(|err| map_sqlite_err(&err))?;
+
+    let target = archived_path
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| PathBuf::from(source_path));
+    let messages =
+        parse_session_file(summary.cli_type, &target).map_or_else(Vec::new, |p| p.messages);
+    Ok(AiSessionDetail { summary, messages })
+}
+
+pub fn toggle_pin_ai_session(
+    conn: &Connection,
+    data_dir: &Path,
+    id: &str,
+) -> Result<AiSessionSummary, AppError> {
+    let (cli_str, session_id, source_path, archived_path, pinned_int): (
+        String,
+        String,
+        String,
+        Option<String>,
+        i64,
+    ) = conn
+        .query_row(
+            "SELECT cli_type, session_id, source_path, archived_path, pinned FROM ai_sessions WHERE id = ?1",
+            params![id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .map_err(|err| map_sqlite_err(&err))?;
+
+    if pinned_int == 0 {
+        let src = Path::new(&source_path);
+        let safe_sid: String = session_id
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("jsonl");
+        let dest_dir = data_dir.join("archives").join(&cli_str);
+        fs::create_dir_all(&dest_dir)
+            .map_err(|err| AppError::new(ErrorCode::ConfigIoError, err.to_string()))?;
+        let dest = dest_dir.join(format!("{safe_sid}.{ext}"));
+        if src.is_file() {
+            let tmp = dest_dir.join(format!(".{safe_sid}.{ext}.tmp"));
+            fs::copy(src, &tmp)
+                .map_err(|err| AppError::new(ErrorCode::ConfigIoError, err.to_string()))?;
+            fs::rename(&tmp, &dest)
+                .map_err(|err| AppError::new(ErrorCode::ConfigIoError, err.to_string()))?;
+        }
+        let dest_str = dest.is_file().then(|| dest.to_string_lossy().to_string());
+        conn.execute(
+            "UPDATE ai_sessions SET pinned = 1, archived_path = ?1 WHERE id = ?2",
+            params![dest_str, id],
+        )
+        .map_err(|err| map_sqlite_err(&err))?;
+    } else {
+        if let Some(old_arc) = archived_path {
+            let _ = fs::remove_file(old_arc);
+        }
+        conn.execute(
+            "UPDATE ai_sessions SET pinned = 0, archived_path = NULL WHERE id = ?1",
+            params![id],
+        )
+        .map_err(|err| map_sqlite_err(&err))?;
+    }
+
+    conn.query_row(
+        "SELECT id, cli_type, session_id, cwd, git_branch, title, preview, message_count, archived_path, pinned, updated_at
+         FROM ai_sessions WHERE id = ?1",
+        params![id],
+        row_to_summary,
+    )
+    .map_err(|err| map_sqlite_err(&err))
+}
+
+pub fn find_latest_session_for_cwd(
+    conn: &Connection,
+    home_dir: &Path,
+    cli_type: SessionCliKind,
+    cwd: &str,
+) -> Result<Option<AiSessionSummary>, AppError> {
+    let _ = scan_ai_sessions(conn, home_dir);
+    let matches = query_ai_sessions(
+        conn,
+        HistoryScope::Project,
+        Some(cwd),
+        &[],
+        Some(cli_type),
+        "",
+        1,
+    )?;
+    Ok(matches.into_iter().next())
+}

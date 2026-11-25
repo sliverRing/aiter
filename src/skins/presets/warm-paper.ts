@@ -32,8 +32,8 @@ export const warmPaperSkin: SkinDefinition = {
     statusWaiting: '#D97706',
   },
   chrome: {
-    radiusSm: '5px',
-    radiusMd: '7px',
+    radiusSm: '6px',
+    radiusMd: '8px',
     borderWidth: '1px',
     shadowStyle: 'paper-glass',
   },

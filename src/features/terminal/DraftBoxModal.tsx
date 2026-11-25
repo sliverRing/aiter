@@ -1,13 +1,24 @@
 import { type ClipboardEvent, useCallback, useEffect, useRef, useState } from 'react';
 
-import type { GitStatusSnapshot, PromptSnippet } from '@/core/contracts/generated';
+import type {
+  DraftHistoryEntry,
+  GitStatusSnapshot,
+  PromptSnippet,
+} from '@/core/contracts/generated';
 import { useI18n } from '@/core/i18n';
 import { formatAppError } from '@/core/i18n';
-import { clipboardSaveImage, gitStatus, normalizeIpcError } from '@/core/ipc';
+import {
+  clipboardSaveImage,
+  gitStatus,
+  historyDraftRecord,
+  historyDraftsSearch,
+  normalizeIpcError,
+} from '@/core/ipc';
 import { getShortcutKeycaps } from '@/core/shortcuts/registry';
 import { expandSnippetBody, formatImagePasteRef } from '@/core/utils';
 import { SkinIcon } from '@/design-system/icons';
 import { Keycap, usePresence } from '@/design-system/primitives';
+import { useHistoryStore } from '@/features/history';
 import { useTreeStore } from '@/features/sidebar';
 import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
@@ -64,6 +75,8 @@ export function DraftBoxModal() {
   const [gitSnap, setGitSnap] = useState<GitStatusSnapshot | null>(null);
   const [slashMatch, setSlashMatch] = useState<SlashMatch | null>(null);
   const [snippetIdx, setSnippetIdx] = useState(0);
+  const [recentDrafts, setRecentDrafts] = useState<DraftHistoryEntry[]>([]);
+  const [historyIdx, setHistoryIdx] = useState<number>(-1);
 
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? null;
   const leafIds = activeTab ? collectLeafPaneIds(activeTab.root) : [];
@@ -111,6 +124,23 @@ export function DraftBoxModal() {
   }, [open, projectRoot]);
 
   useEffect(() => {
+    if (!open) {
+      setHistoryIdx(-1);
+      return;
+    }
+    let cancelled = false;
+    void historyDraftsSearch('', projectRoot, 20).then(
+      (entries) => {
+        if (!cancelled) setRecentDrafts(entries);
+      },
+      () => {},
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [open, projectRoot]);
+
+  useEffect(() => {
     if (!open || !pendingInsert) return;
     insertAtCursor(pendingInsert);
     consumePendingInsert();
@@ -142,6 +172,7 @@ export function DraftBoxModal() {
     if (targetMode === 'broadcast') {
       const sent = sendBatch(text);
       if (sent > 0) {
+        void historyDraftRecord(projectRoot, text, 'broadcast').catch(() => {});
         clearDraftText();
         closeDraft();
         showToast(t('draft.sentBatch', { count: sent }), 'info');
@@ -149,6 +180,7 @@ export function DraftBoxModal() {
       return;
     }
     if (sendOne(text)) {
+      void historyDraftRecord(projectRoot, text, 'active').catch(() => {});
       clearDraftText();
       closeDraft();
       showToast(t('draft.sentOne'), 'info');
@@ -269,6 +301,26 @@ export function DraftBoxModal() {
                 const picked = filteredSnippets[snippetIdx] ?? filteredSnippets[0];
                 if (picked) applySnippet(picked);
               }
+            } else if (
+              e.key === 'ArrowUp' &&
+              recentDrafts.length > 0 &&
+              (text.length === 0 || (historyIdx >= 0 && areaRef.current?.selectionStart === 0))
+            ) {
+              e.preventDefault();
+              const nextIdx = Math.min(recentDrafts.length - 1, historyIdx + 1);
+              const picked = recentDrafts[nextIdx];
+              if (picked) {
+                setHistoryIdx(nextIdx);
+                setText(picked.promptText);
+              }
+            } else if (e.key === 'ArrowDown' && historyIdx >= 0) {
+              const atEnd = areaRef.current && areaRef.current.selectionStart === text.length;
+              if (atEnd || historyIdx === 0) {
+                e.preventDefault();
+                const nextIdx = historyIdx - 1;
+                setHistoryIdx(nextIdx);
+                setText(nextIdx >= 0 ? (recentDrafts[nextIdx]?.promptText ?? '') : '');
+              }
             }
           }}
           placeholder={t('draft.placeholder')}
@@ -286,18 +338,31 @@ export function DraftBoxModal() {
         ) : null}
 
         <div className="mt-2.5 flex items-center justify-between gap-2 text-[11px] text-muted">
-          <button
-            type="button"
-            onClick={() => {
-              insertAtCursor('/');
-              const cur = useDraftStore.getState().text;
-              setSlashMatch(detectSlashMatch(cur, cur.length));
-            }}
-            className="inline-flex cursor-pointer items-center gap-1 rounded-[4px] px-1.5 py-0.5 text-secondary hover:bg-hover hover:text-primary"
-          >
-            <SkinIcon name="snippet" size={14} packId={packId} />
-            <span>{t('draft.snippetsHint')}</span>
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                insertAtCursor('/');
+                const cur = useDraftStore.getState().text;
+                setSlashMatch(detectSlashMatch(cur, cur.length));
+              }}
+              className="inline-flex cursor-pointer items-center gap-1 rounded-[4px] px-1.5 py-0.5 text-secondary hover:bg-hover hover:text-primary"
+            >
+              <SkinIcon name="snippet" size={14} packId={packId} />
+              <span>{t('draft.snippetsHint')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                closeDraft();
+                useHistoryStore.getState().setOpen(true, 'drafts');
+              }}
+              className="inline-flex cursor-pointer items-center gap-1 rounded-[4px] px-1.5 py-0.5 text-secondary hover:bg-hover hover:text-primary"
+            >
+              <SkinIcon name="resume-session" size={14} packId={packId} />
+              <span>{t('draft.historyBtn')}</span>
+            </button>
+          </div>
           <button
             type="button"
             disabled={!text.trim()}

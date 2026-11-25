@@ -2,6 +2,7 @@ pub mod clipboard;
 pub mod env;
 pub mod fs;
 pub mod git;
+pub mod history;
 pub mod layout;
 pub mod peek;
 pub mod platform;
@@ -15,6 +16,7 @@ pub use clipboard::*;
 pub use env::*;
 pub use fs::*;
 pub use git::*;
+pub use history::*;
 pub use layout::*;
 pub use peek::*;
 pub use platform::*;
@@ -31,17 +33,19 @@ mod bindings {
     use crate::error::{AppErrorPayload, ErrorCode};
 
     use super::{
-        AppSettings, CliIconId, CliInstallStatus, CliPreset, DetectResult, DetectStatus,
-        DirEntryNode, EnvProbeSource, EnvSummary, FileReadResult, FinderActionStatus,
+        AiSessionDetail, AiSessionMessage, AiSessionSummary, AppSettings, CliIconId,
+        CliInstallStatus, CliPreset, CommandHistoryEntry, DetectResult, DetectStatus, DirEntryNode,
+        DraftHistoryEntry, EnvProbeSource, EnvSummary, FileReadResult, FinderActionStatus,
         FsChangedEvent, FsEntryKind, FuzzyFileMatch, GitDiffResult, GitFileStatus,
-        GitStatusChangedEvent, GitStatusSnapshot, InstallRecipe, LayoutCommandEvent,
-        LocalePreference, PaneStatus, PathRegisterPlan, PathRegisterResult,
+        GitStatusChangedEvent, GitStatusSnapshot, HistoryScope, InstallRecipe, LayoutCommandEvent,
+        LocalePreference, NamedLayoutTemplate, PaneStatus, PathRegisterPlan, PathRegisterResult,
         PeekDetachedClosedEvent, PeekInjectEvent, PeekInjectKind, PeekOpenFileEvent, PeekViewMode,
         PlatformStatus, PresetInstallRecipes, ProjectConfig, ProjectConfigPatch, ProjectLastLayout,
         ProjectSummary, PromptSnippet, PtyExitEvent, PtyOscCwdEvent, PtySpawnRequest,
-        PtySpawnResponse, PtyStatusEvent, PtyTailResponse, SavedClipboardImage, SkinDefinition,
-        SplitLayoutNode, StartupBehavior, TerminalCursorStyle, VibrancyMaterial, WindowBootContext,
-        WindowOpenProjectResult, WindowOpenScratchResult, WorkspaceKind,
+        PtySpawnResponse, PtyStatusEvent, PtyTailResponse, SavedClipboardImage, SavedWindowEntry,
+        SessionCliKind, SkinDefinition, SplitLayoutNode, StartupBehavior, TerminalCursorStyle,
+        VibrancyMaterial, WindowBootContext, WindowOpenProjectResult, WindowOpenScratchResult,
+        WindowRestorePlan, WorkspaceKind, WorkspaceSnapshotRecord,
     };
 
     #[test]
@@ -85,6 +89,17 @@ mod bindings {
         PromptSnippet::export_all(&cfg)?;
         SplitLayoutNode::export_all(&cfg)?;
         ProjectLastLayout::export_all(&cfg)?;
+        WorkspaceSnapshotRecord::export_all(&cfg)?;
+        NamedLayoutTemplate::export_all(&cfg)?;
+        SavedWindowEntry::export_all(&cfg)?;
+        WindowRestorePlan::export_all(&cfg)?;
+        SessionCliKind::export_all(&cfg)?;
+        HistoryScope::export_all(&cfg)?;
+        AiSessionSummary::export_all(&cfg)?;
+        AiSessionMessage::export_all(&cfg)?;
+        AiSessionDetail::export_all(&cfg)?;
+        CommandHistoryEntry::export_all(&cfg)?;
+        DraftHistoryEntry::export_all(&cfg)?;
         ProjectConfig::export_all(&cfg)?;
         ProjectConfigPatch::export_all(&cfg)?;
         ProjectSummary::export_all(&cfg)?;

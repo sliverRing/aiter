@@ -1,15 +1,22 @@
 import { useEffect, useRef, useState } from 'react';
 
 import { useI18n } from '@/core/i18n';
-import { gitStatus, platformQuickTerminalToggle, windowOpenScratch } from '@/core/ipc';
+import {
+  gitStatus,
+  historySnapshotSave,
+  normalizeIpcError,
+  platformQuickTerminalToggle,
+  windowOpenScratch,
+} from '@/core/ipc';
 import { getShortcutKeycaps } from '@/core/shortcuts/registry';
 import { expandSnippetBody } from '@/core/utils';
 import { type SemanticIconId, SkinIcon } from '@/design-system/icons';
 import { Keycap, usePresence } from '@/design-system/primitives';
+import { useHistoryStore } from '@/features/history';
 import { usePeekStore } from '@/features/peek';
 import { usePresetStore } from '@/features/presets';
 import { useTreeStore } from '@/features/sidebar';
-import { useDraftStore, useTerminalStore } from '@/features/terminal';
+import { captureLayoutWithGhostTails, useDraftStore, useTerminalStore } from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
 
@@ -47,6 +54,7 @@ export function CommandPaletteModal() {
   const activeTabId = useTerminalStore((s) => s.activeTabId);
   const panes = useTerminalStore((s) => s.panes);
   const createTab = useTerminalStore((s) => s.createTab);
+  const reopenLastClosed = useTerminalStore((s) => s.reopenLastClosed);
   const splitPane = useTerminalStore((s) => s.splitPane);
   const toggleZoomPane = useTerminalStore((s) => s.toggleZoomPane);
   const showToast = useTerminalStore((s) => s.showToast);
@@ -125,6 +133,72 @@ export function CommandPaletteModal() {
       icon: 'plus',
       keycaps: getShortcutKeycaps('terminal.newTab'),
       run: wrap(() => createTab(null)),
+    },
+    {
+      id: 'reopen-closed',
+      category: t('palette.catTerminal'),
+      label: t('palette.cmdReopenClosed'),
+      search: 'reopen undo closed tab pane restore',
+      icon: 'resume-session',
+      keycaps: getShortcutKeycaps('terminal.reopenClosed'),
+      run: wrap(() => {
+        const ok = reopenLastClosed();
+        showToast(t(ok ? 'toast.reopenedClosed' : 'toast.reopenEmpty'), 'info');
+      }),
+    },
+    {
+      id: 'history-center',
+      category: t('palette.catWorkspace'),
+      label: t('palette.cmdHistoryCenter'),
+      search: 'history snapshot time machine ai session resume',
+      icon: 'resume-session',
+      keycaps: getShortcutKeycaps('workspace.historyCenter'),
+      run: wrap(() => useHistoryStore.getState().setOpen(true, 'sessions')),
+    },
+    {
+      id: 'command-history',
+      category: t('palette.catTerminal'),
+      label: t('palette.cmdCommandHistory'),
+      search: 'command history atuin shell search failed',
+      icon: 'cli-shell',
+      run: wrap(() => useHistoryStore.getState().setOpen(true, 'commands')),
+    },
+    {
+      id: 'draft-history',
+      category: t('palette.catTerminal'),
+      label: t('palette.cmdDraftHistory'),
+      search: 'draft prompt history recall',
+      icon: 'draft-box',
+      run: wrap(() => useHistoryStore.getState().setOpen(true, 'drafts')),
+    },
+    ...(hasProject
+      ? [
+          {
+            id: 'save-snapshot',
+            category: t('palette.catWorkspace'),
+            label: t('palette.cmdSaveSnapshot'),
+            search: 'save snapshot time machine bookmark',
+            icon: 'pin' as SemanticIconId,
+            run: wrap(() => {
+              if (!projectRoot) return;
+              const term = useTerminalStore.getState();
+              void captureLayoutWithGhostTails(term.tabs, term.activeTabId, term.panes)
+                .then((layout) => historySnapshotSave(projectRoot, layout, null, true))
+                .then(
+                  () => showToast(t('history.snapshotSavedToast'), 'info'),
+                  (err: unknown) => showToast(String(normalizeIpcError(err).message), 'error'),
+                );
+            }),
+          },
+        ]
+      : []),
+    {
+      id: 'save-layout-template',
+      category: t('palette.catWorkspace'),
+      label: t('palette.cmdSaveLayout'),
+      search: 'save apply layout template preset',
+      icon: 'split-horizontal',
+      run: wrap(() => useHistoryStore.getState().setOpen(true, 'layouts')),
     },
     {
       id: 'split-right',

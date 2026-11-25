@@ -4,8 +4,30 @@ import type {
   ImagePasteMode,
   PaneStatus,
   ProjectLastLayout,
+  SavedTabLayout,
+  SessionCliKind,
 } from '@/core/contracts/generated';
+import { ptyReadTail } from '@/core/ipc';
 import { type SplitNode, collectLeafPaneIds, serializeLayout } from './splitTree';
+import { readPaneTailSync } from './xtermHelpers';
+
+export const MAX_CLOSED_STACK = 20;
+
+export type ClosedItem =
+  | {
+      kind: 'pane';
+      tabId: string;
+      title: string;
+      presetId: string | null;
+      liveCwd: string | null;
+      aiSessionId: string | null;
+      ghostTailLines: string[];
+    }
+  | {
+      kind: 'tab';
+      tabIndex: number;
+      savedTab: SavedTabLayout;
+    };
 
 export type PaneMode = 'resume-skeleton' | 'launcher' | 'terminal';
 
@@ -40,6 +62,8 @@ export interface PaneModel {
   status: PaneStatus;
   initialCwd: string | null;
   liveCwd: string | null;
+  aiSessionId: string | null;
+  ghostTailLines: string[];
   activePorts: number[];
   exitInfo: { exitCode: number | null; signal: string | null } | null;
   unreadAttention: boolean;
@@ -65,15 +89,41 @@ export function nextUid(prefix = 'id'): string {
   return `${prefix}-${SESSION_SALT}-${uidSeq}`;
 }
 
+export function resolveSessionCliKind(
+  presetId: string | null | undefined,
+  command?: string | null,
+): SessionCliKind | null {
+  const id = (presetId ?? '').trim().toLowerCase();
+  const baseCmd = (command ?? '').trim().split('/').pop()?.toLowerCase() ?? '';
+  if (id === 'claude' || baseCmd === 'claude') return 'claude';
+  if (id === 'codex' || baseCmd === 'codex') return 'codex';
+  if (id === 'gemini' || baseCmd === 'gemini') return 'gemini';
+  return null;
+}
+
 export function createLaunchSpec(
   preset: CliPreset,
   resume: boolean,
   detectResult?: DetectResult,
+  aiSessionId?: string | null,
+  forkSession = false,
 ): PaneLaunchSpec {
-  const args =
-    resume && preset.resumeArgs && preset.resumeArgs.length > 0
-      ? [...preset.args, ...preset.resumeArgs]
-      : [...preset.args];
+  const cliKind = resolveSessionCliKind(preset.id, preset.command);
+  let extraResumeArgs: string[] = [];
+  if (resume) {
+    if (aiSessionId && cliKind === 'claude') {
+      extraResumeArgs = forkSession
+        ? ['--resume', aiSessionId, '--fork-session']
+        : ['--resume', aiSessionId];
+    } else if (aiSessionId && cliKind === 'codex') {
+      extraResumeArgs = [forkSession ? 'fork' : 'resume', aiSessionId];
+    } else if (aiSessionId && cliKind === 'gemini') {
+      extraResumeArgs = ['--resume', aiSessionId];
+    } else if (preset.resumeArgs && preset.resumeArgs.length > 0) {
+      extraResumeArgs = [...preset.resumeArgs];
+    }
+  }
+  const args = [...preset.args, ...extraResumeArgs];
   const baseCommand = preset.command.trim() ? preset.command.trim() : null;
   const resolvedCommand =
     baseCommand && detectResult?.status === 'foundOutsidePath' && detectResult.binPath
@@ -170,10 +220,64 @@ export function buildLastLayout(
 ): ProjectLastLayout {
   return {
     activeTabId,
-    tabs: tabs.map((tab) => ({
-      id: tab.id,
-      title: tab.title,
-      root: serializeLayout(tab.root, panes),
-    })),
+    tabs: tabs.map((tab) => {
+      const leafIds = collectLeafPaneIds(tab.root);
+      const focusIdx = leafIds.indexOf(tab.focusedPaneId);
+      const zoomIdx = tab.zoomedPaneId ? leafIds.indexOf(tab.zoomedPaneId) : -1;
+      return {
+        id: tab.id,
+        title: tab.title,
+        root: serializeLayout(tab.root, panes),
+        customTitle: tab.customTitle,
+        focusedLeafIndex: focusIdx >= 0 ? focusIdx : null,
+        zoomedLeafIndex: zoomIdx >= 0 ? zoomIdx : null,
+      };
+    }),
   };
+}
+
+export function captureLayoutSyncWithGhostTails(
+  tabs: TerminalTab[],
+  activeTabId: string | null,
+  panes: Record<string, PaneModel>,
+): ProjectLastLayout {
+  const enriched: Record<string, PaneModel> = {};
+  for (const [id, pane] of Object.entries(panes)) {
+    const syncTail = pane.mode === 'terminal' ? readPaneTailSync(id, 200) : [];
+    enriched[id] = {
+      ...pane,
+      ghostTailLines: syncTail.length > 0 ? syncTail : pane.ghostTailLines,
+    };
+  }
+  return buildLastLayout(tabs, activeTabId, enriched);
+}
+
+export async function captureLayoutWithGhostTails(
+  tabs: TerminalTab[],
+  activeTabId: string | null,
+  panes: Record<string, PaneModel>,
+): Promise<ProjectLastLayout> {
+  const enriched: Record<string, PaneModel> = {};
+  await Promise.all(
+    Object.entries(panes).map(async ([id, pane]) => {
+      if (pane.mode !== 'terminal') {
+        enriched[id] = pane;
+        return;
+      }
+      const syncTail = readPaneTailSync(id, 200);
+      if (syncTail.length > 0) {
+        enriched[id] = { ...pane, ghostTailLines: syncTail };
+        return;
+      }
+      if (pane.ptyId) {
+        const res = await ptyReadTail(pane.ptyId, 200).catch(() => null);
+        if (res && res.lines.length > 0) {
+          enriched[id] = { ...pane, ghostTailLines: res.lines };
+          return;
+        }
+      }
+      enriched[id] = pane;
+    }),
+  );
+  return buildLastLayout(tabs, activeTabId, enriched);
 }

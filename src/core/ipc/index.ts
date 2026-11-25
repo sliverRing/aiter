@@ -35,6 +35,28 @@ export {
 } from './fs';
 export { gitDiffFile, gitDiscardFile, gitStatus } from './git';
 export {
+  historyAiSessionBindLatest,
+  historyAiSessionRead,
+  historyAiSessionTogglePin,
+  historyAiSessionsScan,
+  historyCommandDelete,
+  historyCommandRecord,
+  historyCommandsSearch,
+  historyDraftDelete,
+  historyDraftRecord,
+  historyDraftsSearch,
+  historyHeartbeatAck,
+  historyLayoutDelete,
+  historyLayoutSave,
+  historyLayoutsList,
+  historySnapshotDelete,
+  historySnapshotSave,
+  historySnapshotTogglePin,
+  historySnapshotsList,
+  historyWindowsRestorePlan,
+  historyWindowsSave,
+} from './history';
+export {
   platformGetStatus,
   platformInstallCli,
   platformInstallFinderAction,
@@ -44,6 +66,7 @@ export {
   platformUninstallCli,
   platformUninstallFinderAction,
   windowGetBootContext,
+  windowMarkScratch,
   windowOpenScratch,
   windowSetTitle,
 } from './platform';
@@ -66,6 +89,7 @@ export {
 export {
   ptyExportText,
   ptyKill,
+  ptyReadTail,
   ptyResize,
   ptySpawn,
   ptyWrite,

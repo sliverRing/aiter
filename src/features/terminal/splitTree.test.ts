@@ -48,12 +48,21 @@ describe('splitTree pure layout operations', () => {
   it('round-trips layout serialization and hydration', () => {
     const tree = splitLeaf({ type: 'leaf', paneId: 'a' }, 'a', 'b', 'horizontal', 's1');
     const saved = serializeLayout(tree, {
-      a: { presetId: 'claude', title: 'Claude' },
+      a: {
+        presetId: 'claude',
+        title: 'Claude',
+        liveCwd: '/repo/app',
+        aiSessionId: 'sess-123',
+        ghostTailLines: ['line 1', 'line 2'],
+      },
       b: { presetId: 'codex', title: 'Codex' },
     });
     const hydrated = hydrateLayout(saved, nextId);
     expect(hydrated.leaves).toHaveLength(2);
     expect(hydrated.leaves[0]?.presetId).toBe('claude');
+    expect(hydrated.leaves[0]?.liveCwd).toBe('/repo/app');
+    expect(hydrated.leaves[0]?.aiSessionId).toBe('sess-123');
+    expect(hydrated.leaves[0]?.ghostTailLines).toEqual(['line 1', 'line 2']);
     expect(hydrated.leaves[1]?.presetId).toBe('codex');
   });
 });
@@ -70,6 +79,8 @@ function makeMockPane(id: string, mode: PaneMode): PaneModel {
     status: 'idle',
     initialCwd: null,
     liveCwd: null,
+    aiSessionId: null,
+    ghostTailLines: [],
     activePorts: [],
     exitInfo: null,
     unreadAttention: false,

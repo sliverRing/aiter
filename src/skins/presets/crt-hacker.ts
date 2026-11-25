@@ -32,8 +32,8 @@ export const crtHackerSkin: SkinDefinition = {
     statusWaiting: '#FBBF24',
   },
   chrome: {
-    radiusSm: '2px',
-    radiusMd: '2px',
+    radiusSm: '6px',
+    radiusMd: '8px',
     borderWidth: '1px',
     shadowStyle: 'crt-glass',
   },

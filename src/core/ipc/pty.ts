@@ -1,6 +1,10 @@
 import { Channel } from '@tauri-apps/api/core';
 
-import type { PtySpawnRequest, PtySpawnResponse } from '@/core/contracts/generated';
+import type {
+  PtySpawnRequest,
+  PtySpawnResponse,
+  PtyTailResponse,
+} from '@/core/contracts/generated';
 import { invokeCommand } from './client';
 
 type RawBinaryPayload = ArrayBuffer | Uint8Array | number[];
@@ -46,6 +50,10 @@ export async function ptyResize(ptyId: string, cols: number, rows: number): Prom
 
 export async function ptyKill(ptyId: string): Promise<void> {
   await invokeCommand<void>('pty_kill', { ptyId });
+}
+
+export async function ptyReadTail(ptyId: string, lines = 200): Promise<PtyTailResponse> {
+  return invokeCommand<PtyTailResponse>('pty_read_tail', { ptyId, lines });
 }
 
 export async function ptyExportText(path: string, content: string): Promise<void> {

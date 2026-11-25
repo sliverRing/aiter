@@ -32,8 +32,8 @@ export const retroPixelSkin: SkinDefinition = {
     statusWaiting: '#FFCC00',
   },
   chrome: {
-    radiusSm: '0px',
-    radiusMd: '0px',
+    radiusSm: '2px',
+    radiusMd: '3px',
     borderWidth: '1px',
     shadowStyle: 'pixel-glass',
   },

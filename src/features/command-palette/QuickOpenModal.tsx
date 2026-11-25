@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 
-import type { FuzzyFileMatch } from '@/core/contracts/generated';
+import type { AiSessionSummary, FuzzyFileMatch } from '@/core/contracts/generated';
 import { useI18n } from '@/core/i18n';
-import { fsFuzzySearch } from '@/core/ipc';
+import { fsFuzzySearch, historyAiSessionsScan } from '@/core/ipc';
 import { FileTypeIcon, SkinIcon } from '@/design-system/icons';
 import { Keycap, usePresence } from '@/design-system/primitives';
+import { useHistoryStore } from '@/features/history';
 import { usePeekStore } from '@/features/peek';
 import { useTerminalStore } from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
@@ -22,22 +23,40 @@ export function QuickOpenModal() {
 
   const [query, setQuery] = useState('');
   const [matches, setMatches] = useState<FuzzyFileMatch[]>([]);
+  const [historyMatches, setHistoryMatches] = useState<AiSessionSummary[]>([]);
   const [activeIdx, setActiveIdx] = useState(0);
   const listRef = useRef<HTMLDivElement | null>(null);
+
+  const isHistoryMode = query.trimStart().toLowerCase().startsWith('h:');
+  const historyQuery = isHistoryMode ? query.trimStart().slice(2).trim() : '';
 
   useEffect(() => {
     if (!visible || !projectRoot) return;
     let cancelled = false;
-    void fsFuzzySearch(projectRoot, query, 40).then((items) => {
-      if (!cancelled) {
-        setMatches(items);
-        setActiveIdx(0);
-      }
-    });
+    if (isHistoryMode) {
+      setMatches([]);
+      void historyAiSessionsScan('worktrees', projectRoot, null, historyQuery, 10).then(
+        (items) => {
+          if (!cancelled) {
+            setHistoryMatches(items);
+            setActiveIdx(0);
+          }
+        },
+        () => {},
+      );
+    } else {
+      setHistoryMatches([]);
+      void fsFuzzySearch(projectRoot, query, 40).then((items) => {
+        if (!cancelled) {
+          setMatches(items);
+          setActiveIdx(0);
+        }
+      });
+    }
     return () => {
       cancelled = true;
     };
-  }, [visible, projectRoot, query]);
+  }, [visible, projectRoot, query, isHistoryMode, historyQuery]);
 
   useEffect(() => {
     if (!visible) setQuery('');
@@ -69,22 +88,40 @@ export function QuickOpenModal() {
     setQuickOpenVisible(false);
   };
 
+  const openHistoryRow = (item?: AiSessionSummary) => {
+    setQuickOpenVisible(false);
+    const hist = useHistoryStore.getState();
+    hist.setOpen(true, 'sessions', historyQuery);
+    if (item) {
+      void hist.selectSession(item.id);
+    }
+  };
+
+  const totalItems = isHistoryMode ? 1 + historyMatches.length : matches.length;
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Escape') {
       e.preventDefault();
       setQuickOpenVisible(false);
     } else if (e.key === 'ArrowDown') {
       e.preventDefault();
-      setActiveIdx((i) => (matches.length > 0 ? (i + 1) % matches.length : 0));
+      setActiveIdx((i) => (totalItems > 0 ? (i + 1) % totalItems : 0));
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
-      setActiveIdx((i) => (matches.length > 0 ? (i - 1 + matches.length) % matches.length : 0));
-    } else if (e.key === 'Tab' || (e.key === 'Enter' && (e.metaKey || e.ctrlKey))) {
+      setActiveIdx((i) => (totalItems > 0 ? (i - 1 + totalItems) % totalItems : 0));
+    } else if (
+      !isHistoryMode &&
+      (e.key === 'Tab' || (e.key === 'Enter' && (e.metaKey || e.ctrlKey)))
+    ) {
       e.preventDefault();
       blindInject(matches[activeIdx]);
     } else if (e.key === 'Enter') {
       e.preventDefault();
-      openInPeek(matches[activeIdx]);
+      if (isHistoryMode) {
+        openHistoryRow(activeIdx === 0 ? undefined : historyMatches[activeIdx - 1]);
+      } else {
+        openInPeek(matches[activeIdx]);
+      }
     }
   };
 
@@ -116,7 +153,43 @@ export function QuickOpenModal() {
         </div>
 
         <div ref={listRef} className="max-h-[300px] space-y-0.5 overflow-y-auto p-1.5">
-          {matches.length === 0 ? (
+          {isHistoryMode ? (
+            <>
+              <button
+                type="button"
+                data-active={activeIdx === 0 ? 'true' : 'false'}
+                onMouseEnter={() => setActiveIdx(0)}
+                onClick={() => openHistoryRow()}
+                className="skin-list-item flex h-[32px] w-full cursor-pointer items-center justify-between gap-2 rounded-skin-sm px-2.5 text-left text-[12px] text-accent-alt"
+              >
+                <span className="truncate font-medium">
+                  {t('quickOpen.historySearchRow', { query: historyQuery || '*' })}
+                </span>
+                {activeIdx === 0 ? <Keycap keys={['Enter']} /> : null}
+              </button>
+              {historyMatches.map((item, idx) => {
+                const rowIdx = idx + 1;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    data-active={rowIdx === activeIdx ? 'true' : 'false'}
+                    onMouseEnter={() => setActiveIdx(rowIdx)}
+                    onClick={() => openHistoryRow(item)}
+                    className="skin-list-item flex h-[32px] w-full cursor-pointer items-center justify-between gap-2 rounded-skin-sm px-2.5 text-left text-[12px] text-secondary"
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="shrink-0 rounded-[4px] bg-hover px-1.5 py-0.5 font-mono text-[10px] uppercase text-secondary">
+                        {item.cliType}
+                      </span>
+                      <span className="truncate font-medium text-primary">{item.title}</span>
+                      <span className="truncate font-mono text-[10px] text-muted">{item.cwd}</span>
+                    </div>
+                  </button>
+                );
+              })}
+            </>
+          ) : matches.length === 0 ? (
             <div className="px-4 py-6 text-center text-[12px] text-muted">
               {t('quickOpen.empty')}
             </div>

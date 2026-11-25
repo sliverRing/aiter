@@ -9,6 +9,7 @@ const ipcMocks = vi.hoisted(() => ({
 vi.mock('@/core/ipc', () => ({
   getCurrentWindowLabel: () => 'main',
   ptyKill: ipcMocks.ptyKill,
+  ptyReadTail: vi.fn(() => Promise.resolve({ ptyId: 'pty-1', lines: [] })),
   ptyWrite: vi.fn(() => Promise.resolve()),
   ptyWriteBatch: vi.fn(() => Promise.resolve()),
   ptyResize: vi.fn(() => Promise.resolve()),
@@ -50,7 +51,30 @@ vi.mock('@/core/ipc', () => ({
   windowOpenScratch: vi.fn(() =>
     Promise.resolve({ windowLabel: 'scratch-1', homeDir: '/Users/tester' }),
   ),
+  windowMarkScratch: vi.fn(() => Promise.resolve()),
   windowSetTitle: vi.fn(() => Promise.resolve()),
+  historyWindowsSave: vi.fn(() => Promise.resolve()),
+  historyWindowsRestorePlan: vi.fn(() =>
+    Promise.resolve({ windows: [], quarantined: false, quarantineReason: null }),
+  ),
+  historyHeartbeatAck: vi.fn(() => Promise.resolve()),
+  historySnapshotsList: vi.fn(() => Promise.resolve([])),
+  historySnapshotSave: vi.fn(() => Promise.resolve(null)),
+  historySnapshotTogglePin: vi.fn(() => Promise.resolve(null)),
+  historySnapshotDelete: vi.fn(() => Promise.resolve()),
+  historyLayoutsList: vi.fn(() => Promise.resolve([])),
+  historyLayoutSave: vi.fn(() => Promise.resolve(null)),
+  historyLayoutDelete: vi.fn(() => Promise.resolve()),
+  historyAiSessionsScan: vi.fn(() => Promise.resolve([])),
+  historyAiSessionRead: vi.fn(() => Promise.resolve(null)),
+  historyAiSessionTogglePin: vi.fn(() => Promise.resolve(null)),
+  historyAiSessionBindLatest: vi.fn(() => Promise.resolve(null)),
+  historyCommandRecord: vi.fn(() => Promise.resolve()),
+  historyCommandsSearch: vi.fn(() => Promise.resolve([])),
+  historyCommandDelete: vi.fn(() => Promise.resolve()),
+  historyDraftRecord: vi.fn(() => Promise.resolve()),
+  historyDraftsSearch: vi.fn(() => Promise.resolve([])),
+  historyDraftDelete: vi.fn(() => Promise.resolve()),
   platformGetStatus: vi.fn(() =>
     Promise.resolve({
       cli: {
@@ -129,7 +153,9 @@ vi.mock('@xterm/addon-webgl', () => ({ WebglAddon: class {} }));
 
 import type { CliPreset, ProjectConfig } from '@/core/contracts/generated';
 import { createTranslator, formatAppError, useI18nStore } from '@/core/i18n';
+import { HistoryCenterModal, useHistoryStore } from '@/features/history';
 import { usePresetStore } from '@/features/presets';
+import { SettingsModal } from '@/features/settings';
 import { Titlebar, ToastOverlay } from '@/features/shell';
 import {
   DraftBoxModal,
@@ -139,6 +165,7 @@ import {
   useTerminalStore,
 } from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
+import { ResumeSkeletonCard } from './ResumeSkeletonCard';
 import { TerminalContextMenu } from './TerminalContextMenu';
 
 const CODEX_PRESET: CliPreset = {
@@ -172,7 +199,21 @@ const SAVED_CONFIG: ProjectConfig = {
   lastLayout: {
     activeTabId: 'tab-3',
     tabs: [
-      { id: 'tab-3', title: 'Codex', root: { type: 'leaf', presetId: 'codex', title: 'Codex' } },
+      {
+        id: 'tab-3',
+        title: 'Codex',
+        customTitle: false,
+        focusedLeafIndex: 0,
+        zoomedLeafIndex: null,
+        root: {
+          type: 'leaf',
+          presetId: 'codex',
+          title: 'Codex',
+          liveCwd: null,
+          aiSessionId: null,
+          ghostTailLines: [],
+        },
+      },
     ],
   },
   customPresets: [],
@@ -374,5 +415,192 @@ describe('workbench tab switching and toast render flows', () => {
     );
     expect(html).toContain('恢复最近会话');
     expect(html).toContain('重启会话');
+  });
+
+  it('renders Ghost Tail preview in ResumeSkeletonCard and Time Machine HistoryCenterModal', () => {
+    const ghostHtml = renderToString(
+      <ResumeSkeletonCard
+        paneId="p-ghost"
+        paneTitle="Codex"
+        preset={{ ...CODEX_PRESET, resumeArgs: ['resume', '--last'] }}
+        liveCwd="/repo/aiter/src"
+        ghostTailLines={['$ pnpm test', 'Tests 139 passed']}
+      />,
+    );
+    expect(ghostHtml).toContain('$ pnpm test');
+    expect(ghostHtml).toContain('Tests 139 passed');
+    expect(ghostHtml).toContain('/repo/aiter/src');
+
+    useWorkspaceStore.setState({ projectRoot: '/repo/aiter', workspaceKind: 'local-project' });
+    useHistoryStore.setState({
+      open: true,
+      activeTab: 'snapshots',
+      loading: false,
+      snapshots: [
+        {
+          id: 'snap-1',
+          projectRoot: '/repo/aiter',
+          createdAt: '2026-11-25T00:00:00Z',
+          label: 'Before Refactor',
+          pinned: true,
+          tabCount: 2,
+          paneCount: 3,
+          layout: SAVED_CONFIG.lastLayout ?? { activeTabId: null, tabs: [] },
+        },
+      ],
+      layouts: [
+        {
+          id: 'tpl-1',
+          name: 'Fullstack Trio',
+          projectRoot: null,
+          createdAt: '2026-11-25T00:00:00Z',
+          updatedAt: '2026-11-25T00:00:00Z',
+          layout: SAVED_CONFIG.lastLayout ?? { activeTabId: null, tabs: [] },
+        },
+      ],
+    });
+
+    const snapModalHtml = renderToString(<HistoryCenterModal />);
+    expect(snapModalHtml).toContain('Before Refactor');
+    expect(snapModalHtml).toContain('2 标签 · 3 分屏');
+
+    useHistoryStore.setState({ activeTab: 'layouts' });
+    const tplModalHtml = renderToString(<HistoryCenterModal />);
+    expect(tplModalHtml).toContain('Fullstack Trio');
+    expect(tplModalHtml).toContain('全局模板');
+
+    useHistoryStore.setState({
+      activeTab: 'sessions',
+      selectedSessionId: 'claude:sess-1',
+      aiSessions: [
+        {
+          id: 'claude:sess-1',
+          cliType: 'claude',
+          sessionId: 'sess-1',
+          cwd: '/repo/aiter',
+          gitBranch: 'main',
+          title: 'Fix terminal history restore',
+          preview: 'Investigate FTS5 session scan',
+          messageCount: 2,
+          pinned: true,
+          archived: true,
+          updatedAt: '2026-11-25T00:00:00Z',
+        },
+      ],
+      selectedSessionDetail: {
+        summary: {
+          id: 'claude:sess-1',
+          cliType: 'claude',
+          sessionId: 'sess-1',
+          cwd: '/repo/aiter',
+          gitBranch: 'main',
+          title: 'Fix terminal history restore',
+          preview: 'Investigate FTS5 session scan',
+          messageCount: 2,
+          pinned: true,
+          archived: true,
+          updatedAt: '2026-11-25T00:00:00Z',
+        },
+        messages: [
+          { role: 'user', content: 'Audit FTS5 schema', timestamp: '2026-11-25T00:00:00Z' },
+          {
+            role: 'assistant',
+            content: 'Verified sqlite WAL index',
+            timestamp: '2026-11-25T00:01:00Z',
+          },
+        ],
+      },
+      commands: [
+        {
+          id: 'cmd-1',
+          projectRoot: '/repo/aiter',
+          cwd: '/repo/aiter',
+          command: 'pnpm test',
+          exitCode: 1,
+          durationMs: 1200,
+          createdAt: '2026-11-25T00:00:00Z',
+        },
+      ],
+      drafts: [
+        {
+          id: 'draft-1',
+          projectRoot: '/repo/aiter',
+          promptText: 'Summarize current git diff carefully',
+          targetMode: 'active',
+          createdAt: '2026-11-25T00:00:00Z',
+        },
+      ],
+    });
+
+    const sessionsHtml = renderToString(<HistoryCenterModal />);
+    expect(sessionsHtml).toContain('Fix terminal history restore');
+    expect(sessionsHtml).toContain('已永久归档');
+    expect(sessionsHtml).toContain('Verified sqlite WAL index');
+
+    useHistoryStore.setState({ activeTab: 'commands' });
+    const commandsHtml = renderToString(<HistoryCenterModal />);
+    expect(commandsHtml).toContain('pnpm test');
+    expect(commandsHtml).toContain('填入');
+    expect(commandsHtml).toContain('执行');
+
+    useHistoryStore.setState({ activeTab: 'drafts' });
+    const draftsHtml = renderToString(<HistoryCenterModal />);
+    expect(draftsHtml).toContain('Summarize current git diff carefully');
+  });
+
+  it('separates installed and uninstalled CLIs cleanly in Settings CLI tab', () => {
+    const aiderPreset: CliPreset = {
+      ...CODEX_PRESET,
+      id: 'aider',
+      name: 'Aider',
+      shortLabel: 'Aider',
+      icon: 'cli-aider',
+      command: 'aider',
+      detectBin: 'aider',
+      order: 2,
+    };
+    const shellPreset: CliPreset = {
+      ...CODEX_PRESET,
+      id: 'shell',
+      name: 'Default Shell',
+      shortLabel: 'Shell',
+      icon: 'cli-shell',
+      command: '',
+      detectBin: null,
+      order: 3,
+    };
+
+    usePresetStore.setState({
+      presets: [CODEX_PRESET, aiderPreset, shellPreset],
+      detectMap: {
+        codex: {
+          installed: true,
+          binPath: '/usr/local/bin/codex',
+          status: 'inPath',
+          missingPathDir: null,
+        },
+        aider: {
+          installed: false,
+          binPath: null,
+          status: 'notInstalled',
+          missingPathDir: null,
+        },
+      },
+      loaded: true,
+    });
+    useWorkspaceStore.setState({ settingsOpen: true, settingsTab: 'cli' });
+
+    const html = renderToString(<SettingsModal />).replace(/<!-- -->/g, '');
+    expect(html).toContain('已安装 (2)');
+    expect(html).toContain('未安装 (1)');
+    expect(html).toContain('配置');
+    // Installed items collapse advanced fields by default
+    expect(html).not.toContain('Shift+Enter 换行');
+
+    const uninstalledSlice = html.split('未安装 (1)')[1]?.split('文本片段')[0] ?? '';
+    expect(uninstalledSlice).toContain('Aider');
+    expect(uninstalledSlice).toContain('一键安装');
+    expect(uninstalledSlice).not.toContain('role="switch"');
+    expect(uninstalledSlice).not.toContain('<select');
   });
 });

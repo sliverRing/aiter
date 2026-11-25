@@ -7,6 +7,7 @@ pub mod fs_fuzzy;
 pub mod fs_service;
 pub mod fs_watcher;
 pub mod git_service;
+pub mod history;
 pub mod install_recipes;
 pub mod notify_service;
 pub mod path_register;

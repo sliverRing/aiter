@@ -1,0 +1,130 @@
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+use super::{ProjectLastLayout, WorkspaceKind};
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct WorkspaceSnapshotRecord {
+    pub id: String,
+    pub project_root: String,
+    pub created_at: String,
+    pub label: Option<String>,
+    pub pinned: bool,
+    pub tab_count: u32,
+    pub pane_count: u32,
+    pub layout: ProjectLastLayout,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct NamedLayoutTemplate {
+    pub id: String,
+    pub name: String,
+    pub project_root: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub layout: ProjectLastLayout,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct SavedWindowEntry {
+    pub window_label: String,
+    pub workspace_kind: WorkspaceKind,
+    pub project_root: Option<String>,
+    pub scratch_cwd: Option<String>,
+    pub focused: bool,
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct WindowRestorePlan {
+    pub windows: Vec<SavedWindowEntry>,
+    pub quarantined: bool,
+    pub quarantine_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "kebab-case")]
+#[ts(export)]
+pub enum SessionCliKind {
+    Claude,
+    Codex,
+    Gemini,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "kebab-case")]
+#[ts(export)]
+pub enum HistoryScope {
+    Project,
+    Worktrees,
+    Global,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct AiSessionSummary {
+    pub id: String,
+    pub cli_type: SessionCliKind,
+    pub session_id: String,
+    pub cwd: String,
+    pub git_branch: Option<String>,
+    pub title: String,
+    pub preview: String,
+    pub message_count: u32,
+    pub pinned: bool,
+    pub archived: bool,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct AiSessionMessage {
+    pub role: String,
+    pub content: String,
+    pub timestamp: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct AiSessionDetail {
+    pub summary: AiSessionSummary,
+    pub messages: Vec<AiSessionMessage>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct CommandHistoryEntry {
+    pub id: String,
+    pub project_root: Option<String>,
+    pub cwd: Option<String>,
+    pub command: String,
+    pub exit_code: Option<i32>,
+    pub duration_ms: Option<u32>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct DraftHistoryEntry {
+    pub id: String,
+    pub project_root: Option<String>,
+    pub prompt_text: String,
+    pub target_mode: String,
+    pub created_at: String,
+}

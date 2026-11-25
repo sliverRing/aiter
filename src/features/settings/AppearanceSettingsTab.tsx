@@ -19,9 +19,9 @@ export function AppearanceSettingsTab() {
   const setSkinSwitcherOpen = useWorkspaceStore((s) => s.setSkinSwitcherOpen);
 
   return (
-    <div className="space-y-4 text-[12px]">
-      <div className="flex items-center justify-between gap-2">
-        <h3 className="font-display text-[12px] font-semibold text-primary">
+    <div className="space-y-5 text-[12px]">
+      <div className="flex items-center justify-between gap-2 px-0.5">
+        <h3 className="text-[11px] font-semibold text-muted">
           {t('settings.appearance.skinLabel')}
         </h3>
         <button
@@ -30,7 +30,7 @@ export function AppearanceSettingsTab() {
             closeSettings();
             setSkinSwitcherOpen(true);
           }}
-          className="glass-pill inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-skin-sm px-2 py-1 text-[11px] font-medium text-secondary hover:border-strong hover:text-primary"
+          className="glass-pill inline-flex h-[26px] shrink-0 cursor-pointer items-center gap-1.5 rounded-skin-sm px-2.5 text-[11px] font-medium text-secondary hover:border-strong hover:text-primary"
         >
           <SkinIcon name="skin-switcher" size={14} packId={packId} className="text-accent-alt" />
           <span>{t('settings.appearance.openSwitcher')}</span>
@@ -51,8 +51,8 @@ export function AppearanceSettingsTab() {
         ))}
       </div>
 
-      <div className="skin-card-section divide-y divide-subtle/50 px-3.5 py-1">
-        <div className="flex items-center justify-between gap-3 py-2.5">
+      <div className="skin-card-section divide-y divide-subtle/45 overflow-hidden">
+        <div className="flex items-center justify-between gap-3 px-4 py-3">
           <div>
             <div className="font-medium text-primary">{t('settings.appearance.glassLabel')}</div>
             <div className="mt-0.5 text-[11px] text-muted">
@@ -69,7 +69,7 @@ export function AppearanceSettingsTab() {
           />
         </div>
 
-        <div className="flex items-center justify-between gap-3 py-2.5">
+        <div className="flex items-center justify-between gap-3 px-4 py-3">
           <div>
             <div className="font-medium text-primary">{t('settings.appearance.fxLabel')}</div>
             <div className="mt-0.5 text-[11px] text-muted">{t('settings.appearance.fxDesc')}</div>

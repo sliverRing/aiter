@@ -15,6 +15,10 @@ export async function windowOpenScratch(cwd?: string | null): Promise<WindowOpen
   return invokeCommand<WindowOpenScratchResult>('window_open_scratch', { cwd: cwd ?? null });
 }
 
+export async function windowMarkScratch(windowLabel: string): Promise<void> {
+  return invokeCommand<void>('window_mark_scratch', { windowLabel });
+}
+
 export async function windowSetTitle(windowLabel: string, title: string): Promise<void> {
   return invokeCommand<void>('window_set_title', { windowLabel, title });
 }

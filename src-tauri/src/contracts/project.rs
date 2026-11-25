@@ -14,6 +14,12 @@ pub enum SplitLayoutNode {
     Leaf {
         preset_id: Option<String>,
         title: Option<String>,
+        #[serde(default)]
+        live_cwd: Option<String>,
+        #[serde(default)]
+        ai_session_id: Option<String>,
+        #[serde(default)]
+        ghost_tail_lines: Vec<String>,
     },
     Split {
         direction: LayoutDirection,
@@ -30,6 +36,12 @@ pub struct SavedTabLayout {
     pub id: String,
     pub title: String,
     pub root: SplitLayoutNode,
+    #[serde(default)]
+    pub custom_title: bool,
+    #[serde(default)]
+    pub focused_leaf_index: Option<u32>,
+    #[serde(default)]
+    pub zoomed_leaf_index: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

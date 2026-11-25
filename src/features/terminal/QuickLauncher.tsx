@@ -5,6 +5,7 @@ import { formatAppError, useI18n } from '@/core/i18n';
 import { normalizeIpcError, pickExecutableFile } from '@/core/ipc';
 import { CliBrandEmblem, SkinIcon } from '@/design-system/icons';
 import { Keycap, SkinAmbientStage } from '@/design-system/primitives';
+import { useHistoryStore } from '@/features/history';
 import { usePresetStore } from '@/features/presets';
 import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
@@ -102,6 +103,7 @@ export function QuickLauncher({ paneId, isFocused }: QuickLauncherProps) {
         ws.commandPaletteVisible ||
         ws.confirmRequest !== null ||
         useDraftStore.getState().open ||
+        useHistoryStore.getState().open ||
         usePresetStore.getState().isPresetModalOpen()
       ) {
         return;
@@ -129,7 +131,16 @@ export function QuickLauncher({ paneId, isFocused }: QuickLauncherProps) {
   if (!pane) return null;
   if (pane.mode === 'resume-skeleton') {
     const resumePreset = getPresetById(pane.resumePresetId, customPresets) ?? shellPreset;
-    return <ResumeSkeletonCard paneId={paneId} paneTitle={pane.title} preset={resumePreset} />;
+    return (
+      <ResumeSkeletonCard
+        paneId={paneId}
+        paneTitle={pane.title}
+        preset={resumePreset}
+        liveCwd={pane.liveCwd}
+        aiSessionId={pane.aiSessionId}
+        ghostTailLines={pane.ghostTailLines}
+      />
+    );
   }
 
   return (

@@ -78,9 +78,9 @@ export function SettingsModal() {
     >
       <div
         data-phase={phase}
-        className="overlay-sheet glass-surface skin-modal flex h-[560px] max-h-[84vh] w-[780px] max-w-[92vw] overflow-hidden rounded-skin-md"
+        className="overlay-sheet glass-surface skin-modal flex h-[600px] max-h-[85vh] w-[820px] max-w-[92vw] overflow-hidden rounded-skin-md"
       >
-        <aside className="flex w-[200px] shrink-0 flex-col gap-1 bg-sidebar p-3 select-none">
+        <aside className="flex w-[196px] shrink-0 flex-col gap-1 border-r border-subtle/50 bg-sidebar/75 p-3.5 select-none">
           <div className="mb-2 flex items-center gap-2 px-2 py-1 font-display text-[13px] font-semibold text-primary">
             <SkinIcon name="settings" size={16} packId={packId} className="text-accent-alt" />
             <span>{t('settings.title')}</span>
@@ -94,7 +94,7 @@ export function SettingsModal() {
                 data-active={selected ? 'true' : 'false'}
                 onClick={() => setSettingsTab(item.id)}
                 className={[
-                  'skin-list-item flex h-[32px] w-full items-center gap-2.5 rounded-skin-sm px-2.5 text-left text-[12px]',
+                  'skin-list-item flex h-[34px] w-full items-center gap-2.5 rounded-skin-sm px-2.5 text-left text-[12px]',
                   selected ? 'font-medium text-primary' : 'text-secondary',
                 ].join(' ')}
               >
@@ -110,11 +110,16 @@ export function SettingsModal() {
           })}
         </aside>
 
-        <section className="flex min-w-0 flex-1 flex-col bg-drawer/92">
-          <div className="flex items-center justify-between gap-3 px-5 pt-4 pb-3">
-            <h2 className="truncate font-display text-[14px] font-semibold text-primary">
-              {currentNav?.label}
-            </h2>
+        <section className="flex min-w-0 flex-1 flex-col bg-drawer/88">
+          <div className="flex items-start justify-between gap-3 border-b border-subtle/45 px-6 py-4">
+            <div className="min-w-0">
+              <h2 className="truncate font-display text-[14px] font-semibold text-primary">
+                {currentNav?.label}
+              </h2>
+              {currentNav?.subtitle ? (
+                <p className="mt-0.5 truncate text-[11px] text-muted">{currentNav.subtitle}</p>
+              ) : null}
+            </div>
             <button
               type="button"
               aria-label={t('common.close')}
@@ -127,7 +132,7 @@ export function SettingsModal() {
             </button>
           </div>
 
-          <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-5">
+          <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
             <div key={activeTab} className="panel-content-enter">
               {activeTab === 'general' ? <GeneralSettingsTab /> : null}
               {activeTab === 'appearance' ? <AppearanceSettingsTab /> : null}

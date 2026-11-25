@@ -32,8 +32,8 @@ export const cyberNeonSkin: SkinDefinition = {
     statusWaiting: '#FF2A85',
   },
   chrome: {
-    radiusSm: '2px',
-    radiusMd: '4px',
+    radiusSm: '6px',
+    radiusMd: '8px',
     borderWidth: '1px',
     shadowStyle: 'neon-glass',
   },

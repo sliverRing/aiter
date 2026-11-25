@@ -1,0 +1,232 @@
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use chrono::Utc;
+use rusqlite::Connection;
+
+use crate::contracts::{
+    AiSessionDetail, AiSessionSummary, CommandHistoryEntry, DraftHistoryEntry, HistoryScope,
+    NamedLayoutTemplate, ProjectLastLayout, SavedWindowEntry, SessionCliKind, WindowRestorePlan,
+    WorkspaceSnapshotRecord,
+};
+use crate::error::{AppError, ErrorCode};
+
+pub mod ai_parsers;
+pub mod ai_scanner;
+pub mod db;
+pub mod omni_history;
+pub mod redact;
+pub mod snapshots;
+pub mod window_session;
+
+#[cfg(test)]
+mod ai_history_tests;
+#[cfg(test)]
+mod history_tests;
+
+pub struct AiSessionQuery<'a> {
+    pub home_dir: &'a Path,
+    pub scope: HistoryScope,
+    pub project_root: Option<&'a str>,
+    pub path_env: Option<&'a str>,
+    pub cli_filter: Option<SessionCliKind>,
+    pub query: &'a str,
+    pub limit: u32,
+}
+
+#[derive(Clone)]
+pub struct HistoryService {
+    data_dir: PathBuf,
+    conn: Arc<Mutex<Connection>>,
+}
+
+impl HistoryService {
+    pub fn new(data_dir: PathBuf) -> Result<Self, AppError> {
+        let db_path = data_dir.join("history.db");
+        let conn = db::open_history_db(&db_path)?;
+        Ok(Self {
+            data_dir,
+            conn: Arc::new(Mutex::new(conn)),
+        })
+    }
+
+    fn lock_conn(&self) -> Result<MutexGuard<'_, Connection>, AppError> {
+        self.conn
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::InternalError, "History DB lock poisoned"))
+    }
+
+    pub fn begin_boot_and_build_restore_plan(&self) -> Result<WindowRestorePlan, AppError> {
+        window_session::begin_boot_and_build_restore_plan(&self.data_dir, Utc::now().timestamp())
+    }
+
+    pub fn ack_boot_heartbeat(&self) -> Result<(), AppError> {
+        window_session::ack_boot_heartbeat(&self.data_dir)
+    }
+
+    pub fn save_window_session(
+        &self,
+        windows: Vec<SavedWindowEntry>,
+        clean_quit: bool,
+    ) -> Result<(), AppError> {
+        window_session::save_window_session(&self.data_dir, windows, clean_quit)
+    }
+
+    pub fn remove_window_from_session(&self, window_label: &str) -> Result<(), AppError> {
+        window_session::remove_window_from_session(&self.data_dir, window_label)
+    }
+
+    pub fn save_snapshot(
+        &self,
+        project_root: &str,
+        label: Option<&str>,
+        pinned: bool,
+        layout: &ProjectLastLayout,
+    ) -> Result<WorkspaceSnapshotRecord, AppError> {
+        let conn = self.lock_conn()?;
+        snapshots::save_snapshot(&conn, project_root, label, pinned, layout)
+    }
+
+    pub fn list_snapshots(
+        &self,
+        project_root: &str,
+    ) -> Result<Vec<WorkspaceSnapshotRecord>, AppError> {
+        let conn = self.lock_conn()?;
+        snapshots::list_snapshots(&conn, project_root)
+    }
+
+    pub fn toggle_pin_snapshot(
+        &self,
+        snapshot_id: &str,
+    ) -> Result<WorkspaceSnapshotRecord, AppError> {
+        let conn = self.lock_conn()?;
+        snapshots::toggle_pin_snapshot(&conn, snapshot_id)
+    }
+
+    pub fn delete_snapshot(&self, snapshot_id: &str) -> Result<(), AppError> {
+        let conn = self.lock_conn()?;
+        snapshots::delete_snapshot(&conn, snapshot_id)
+    }
+
+    pub fn save_layout_template(
+        &self,
+        name: &str,
+        project_root: Option<&str>,
+        layout: &ProjectLastLayout,
+    ) -> Result<NamedLayoutTemplate, AppError> {
+        let conn = self.lock_conn()?;
+        snapshots::save_layout_template(&conn, name, project_root, layout)
+    }
+
+    pub fn list_layout_templates(
+        &self,
+        project_root: Option<&str>,
+    ) -> Result<Vec<NamedLayoutTemplate>, AppError> {
+        let conn = self.lock_conn()?;
+        snapshots::list_layout_templates(&conn, project_root)
+    }
+
+    pub fn delete_layout_template(&self, template_id: &str) -> Result<(), AppError> {
+        let conn = self.lock_conn()?;
+        snapshots::delete_layout_template(&conn, template_id)
+    }
+
+    pub fn scan_and_list_ai_sessions(
+        &self,
+        req: &AiSessionQuery<'_>,
+    ) -> Result<Vec<AiSessionSummary>, AppError> {
+        let worktree_roots = if req.scope == HistoryScope::Worktrees {
+            req.project_root
+                .filter(|r| !r.trim().is_empty())
+                .map_or_else(Vec::new, |root| {
+                    ai_scanner::resolve_git_worktree_roots(root, req.path_env)
+                })
+        } else {
+            Vec::new()
+        };
+        let conn = self.lock_conn()?;
+        let _ = ai_scanner::scan_ai_sessions(&conn, req.home_dir)?;
+        ai_scanner::query_ai_sessions(
+            &conn,
+            req.scope,
+            req.project_root,
+            &worktree_roots,
+            req.cli_filter,
+            req.query,
+            req.limit,
+        )
+    }
+
+    pub fn read_ai_session_detail(&self, id: &str) -> Result<AiSessionDetail, AppError> {
+        let conn = self.lock_conn()?;
+        ai_scanner::read_ai_session_detail(&conn, id)
+    }
+
+    pub fn toggle_pin_ai_session(&self, id: &str) -> Result<AiSessionSummary, AppError> {
+        let conn = self.lock_conn()?;
+        ai_scanner::toggle_pin_ai_session(&conn, &self.data_dir, id)
+    }
+
+    pub fn bind_latest_ai_session(
+        &self,
+        home_dir: &Path,
+        cli_type: SessionCliKind,
+        cwd: &str,
+    ) -> Result<Option<AiSessionSummary>, AppError> {
+        let conn = self.lock_conn()?;
+        ai_scanner::find_latest_session_for_cwd(&conn, home_dir, cli_type, cwd)
+    }
+
+    pub fn record_command(
+        &self,
+        project_root: Option<&str>,
+        cwd: Option<&str>,
+        command: &str,
+        exit_code: Option<i32>,
+        duration_ms: Option<u32>,
+    ) -> Result<Option<CommandHistoryEntry>, AppError> {
+        let conn = self.lock_conn()?;
+        omni_history::record_command(&conn, project_root, cwd, command, exit_code, duration_ms)
+    }
+
+    pub fn search_commands(
+        &self,
+        query: &str,
+        project_root: Option<&str>,
+        failed_only: bool,
+        limit: u32,
+    ) -> Result<Vec<CommandHistoryEntry>, AppError> {
+        let conn = self.lock_conn()?;
+        omni_history::search_commands(&conn, query, project_root, failed_only, limit)
+    }
+
+    pub fn delete_command(&self, id: &str) -> Result<(), AppError> {
+        let conn = self.lock_conn()?;
+        omni_history::delete_command(&conn, id)
+    }
+
+    pub fn record_draft(
+        &self,
+        project_root: Option<&str>,
+        prompt_text: &str,
+        target_mode: &str,
+    ) -> Result<Option<DraftHistoryEntry>, AppError> {
+        let conn = self.lock_conn()?;
+        omni_history::record_draft(&conn, project_root, prompt_text, target_mode)
+    }
+
+    pub fn search_drafts(
+        &self,
+        query: &str,
+        project_root: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<DraftHistoryEntry>, AppError> {
+        let conn = self.lock_conn()?;
+        omni_history::search_drafts(&conn, query, project_root, limit)
+    }
+
+    pub fn delete_draft(&self, id: &str) -> Result<(), AppError> {
+        let conn = self.lock_conn()?;
+        omni_history::delete_draft(&conn, id)
+    }
+}

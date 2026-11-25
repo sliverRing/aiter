@@ -12,6 +12,51 @@ import type { PaneLaunchSpec } from './storeHelpers';
 import type { TerminalHoverPopup } from './terminalHoverPopup';
 
 const encoder = new TextEncoder();
+const paneTailReaders = new Map<string, (maxLines: number) => string[]>();
+
+export function registerPaneTailReader(
+  paneId: string,
+  reader: (maxLines: number) => string[],
+): () => void {
+  paneTailReaders.set(paneId, reader);
+  return () => {
+    if (paneTailReaders.get(paneId) === reader) {
+      paneTailReaders.delete(paneId);
+    }
+  };
+}
+
+export function readPaneTailSync(paneId: string, maxLines = 200): string[] {
+  const reader = paneTailReaders.get(paneId);
+  if (!reader) return [];
+  try {
+    return reader(maxLines);
+  } catch {
+    return [];
+  }
+}
+
+export function extractXtermBufferTail(term: Terminal, maxLines = 200): string[] {
+  const buf = term.buffer.active;
+  let lastNonEmpty = -1;
+  for (let row = buf.length - 1; row >= 0; row -= 1) {
+    const line = buf.getLine(row);
+    if (line && line.translateToString(true).trim().length > 0) {
+      lastNonEmpty = row;
+      break;
+    }
+  }
+  if (lastNonEmpty < 0) return [];
+  const start = Math.max(0, lastNonEmpty - maxLines + 1);
+  const out: string[] = [];
+  for (let row = start; row <= lastNonEmpty; row += 1) {
+    const line = buf.getLine(row);
+    if (line) {
+      out.push(line.translateToString(true));
+    }
+  }
+  return out;
+}
 
 export interface LinkCellLike {
   getChars(): string;

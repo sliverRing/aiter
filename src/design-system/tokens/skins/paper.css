@@ -3,36 +3,50 @@
     --ease-snappy: cubic-bezier(0.25, 0.85, 0.35, 1);
     --duration-fast: 155ms;
     --duration-panel: 220ms;
-    --surface-card: #fffdf9;
-    --surface-card-hover: #ffffff;
-    --surface-pill: #fffdf9;
-    --surface-pill-hover: #ffffff;
+    --surface-card: rgba(255, 253, 249, 0.82);
+    --surface-card-hover: rgba(255, 255, 255, 0.94);
+    --surface-pill: rgba(255, 253, 249, 0.82);
+    --surface-pill-hover: rgba(255, 255, 255, 0.95);
     --surface-hover-row: rgba(26, 24, 22, 0.045);
     --surface-active-row: rgba(194, 59, 34, 0.08);
-    --surface-keycap: rgba(255, 253, 249, 0.9);
+    --surface-keycap: rgba(255, 253, 249, 0.86);
     --border-keycap: rgba(31, 28, 24, 0.16);
     --btn-primary-bg: #c23b22;
     --btn-primary-hover: #a8311b;
     --btn-primary-text: #fffefc;
     --btn-secondary-bg: rgba(26, 24, 22, 0.05);
     --btn-secondary-hover: rgba(26, 24, 22, 0.09);
-    --shadow-card: 0 1px 0 rgba(26, 24, 22, 0.05);
+    --shadow-card: 0 1px 0 rgba(26, 24, 22, 0.04);
     --shadow-card-hover: 0 3px 10px rgba(26, 24, 22, 0.07);
     --shadow-floating: 0 14px 34px rgba(26, 24, 22, 0.12);
+  }
+
+  :root[data-chrome-style="paper"][data-glass="off"] {
+    --surface-card: #fffdf9;
+    --surface-card-hover: #ffffff;
+    --surface-pill: #fffdf9;
+    --surface-pill-hover: #ffffff;
   }
 
   :root[data-chrome-style="paper"] .dialog-sheet,
   :root[data-chrome-style="paper"] .skin-modal,
   [data-skin-preview="paper"].skin-preview-window {
-    border-radius: 7px;
+    border-radius: 8px;
     border: 1px solid rgba(26, 24, 22, 0.14);
     box-shadow: var(--shadow-floating), inset 0 0 0 4px rgba(194, 59, 34, 0.045);
   }
 
   :root[data-chrome-style="paper"] .skin-card-section {
-    background: #fffdf9;
+    background: var(--surface-card);
     border: 1px solid rgba(26, 24, 22, 0.1);
     box-shadow: var(--shadow-card);
+  }
+
+  :root[data-chrome-style="paper"][data-glass="off"] .skin-modal,
+  :root[data-chrome-style="paper"][data-glass="off"] .dialog-sheet,
+  :root[data-chrome-style="paper"][data-glass="off"] .skin-card-section,
+  :root[data-chrome-style="paper"][data-glass="off"] .skin-toast {
+    background: #fffdf9;
   }
 
   :root[data-chrome-style="paper"] .dialog-sheet::before,
@@ -193,8 +207,8 @@
   }
 
   :root[data-chrome-style="paper"] .skin-toast {
-    border-radius: 7px;
-    background: #fffdf9;
+    border-radius: 8px;
+    background: rgba(255, 253, 249, 0.94);
     border: 1px solid rgba(26, 24, 22, 0.18);
     box-shadow: var(--shadow-floating), inset 0 1px 0 rgba(255, 254, 252, 0.9);
   }

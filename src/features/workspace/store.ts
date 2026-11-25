@@ -13,6 +13,7 @@ import {
   projectListRecent,
   projectRemoveRecent,
   projectSaveConfig,
+  windowMarkScratch,
   windowOpenProject,
   windowRegisterProject,
   windowSetTitle,
@@ -101,6 +102,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       projectConfig: null,
       sidebarCollapsed: true,
     });
+    void windowMarkScratch(label).catch(() => {});
     void windowSetTitle(label, 'Aiter — ~').catch(() => {});
   },
   initWindow: async (initialProjectRoot) => {

@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 
 import type { CliPreset } from '@/core/contracts/generated';
-import { useI18n } from '@/core/i18n';
-import { openExternalUrl } from '@/core/ipc';
+import { formatAppError, useI18n } from '@/core/i18n';
+import { normalizeIpcError, openExternalUrl, pickExecutableFile } from '@/core/ipc';
 import { CliBrandEmblem, SkinIcon } from '@/design-system/icons';
 import { usePresence } from '@/design-system/primitives';
 import { useSkinStore } from '@/skins';
@@ -10,18 +10,22 @@ import { usePresetStore } from './store';
 
 export interface InstallRecipeModalProps {
   onRunInstall: (
-    paneId: string,
+    paneId: string | null,
     preset: CliPreset,
     command: string,
     autoRegisterPath: boolean,
   ) => void;
+  onToast?: (text: string, tone?: 'info' | 'error') => void;
 }
 
-export function InstallRecipeModal({ onRunInstall }: InstallRecipeModalProps) {
+export function InstallRecipeModal({ onRunInstall, onToast }: InstallRecipeModalProps) {
   const { t } = useI18n();
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
   const target = usePresetStore((s) => s.installModalTarget);
+  const presets = usePresetStore((s) => s.presets);
   const recipesById = usePresetStore((s) => s.installRecipes);
+  const savePresets = usePresetStore((s) => s.savePresets);
+  const rescanPresets = usePresetStore((s) => s.rescanPresets);
   const closeModal = usePresetStore((s) => s.closeInstallModal);
   const { mounted, phase } = usePresence(target !== null, 150);
 
@@ -69,10 +73,26 @@ export function InstallRecipeModal({ onRunInstall }: InstallRecipeModalProps) {
     onRunInstall(paneId, preset, activeRecipe.command, autoRegister);
   };
 
+  const handleLocateExisting = async () => {
+    const selected = await pickExecutableFile(t('launcher.locateBinTitle'));
+    if (!selected) return;
+    try {
+      const next = presets.map((p) =>
+        p.id === target.preset.id ? { ...p, command: selected, detectBin: selected } : p,
+      );
+      await savePresets(next);
+      await rescanPresets();
+      onToast?.(t('launcher.binUpdatedToast', { name: target.preset.name }), 'info');
+      closeModal();
+    } catch (err: unknown) {
+      onToast?.(formatAppError(normalizeIpcError(err), t), 'error');
+    }
+  };
+
   return (
     <div
       data-phase={phase}
-      className="overlay-backdrop fixed inset-0 z-50 flex items-center justify-center bg-app/55 px-4 backdrop-blur-xs"
+      className="overlay-backdrop fixed inset-0 z-[60] flex items-center justify-center bg-app/55 px-4 backdrop-blur-xs"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) closeModal();
       }}
@@ -153,16 +173,25 @@ export function InstallRecipeModal({ onRunInstall }: InstallRecipeModalProps) {
             <span>{t('installModal.autoRegisterLabel')}</span>
           </label>
 
-          <div className="flex items-center justify-end gap-2 pt-1">
-            {spec?.docsUrl ? (
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+            <div className="mr-auto flex items-center gap-3">
+              {spec?.docsUrl ? (
+                <button
+                  type="button"
+                  onClick={() => void openExternalUrl(spec.docsUrl)}
+                  className="cursor-pointer text-[11px] text-accent-alt hover:underline"
+                >
+                  {t('installModal.docsLink')}
+                </button>
+              ) : null}
               <button
                 type="button"
-                onClick={() => void openExternalUrl(spec.docsUrl)}
-                className="mr-auto cursor-pointer text-[11px] text-accent-alt hover:underline"
+                onClick={() => void handleLocateExisting()}
+                className="cursor-pointer text-[11px] text-muted transition-colors hover:text-primary"
               >
-                {t('installModal.docsLink')}
+                {t('installModal.locateExistingBtn')}
               </button>
-            ) : null}
+            </div>
             <button
               type="button"
               onClick={closeModal}

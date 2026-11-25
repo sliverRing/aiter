@@ -76,153 +76,167 @@ export function GeneralSettingsTab() {
     : t('titlebar.env.loading');
 
   return (
-    <div className="space-y-4 text-[12px]">
-      <div className="skin-card-section p-3.5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="font-medium text-primary">{t('settings.general.languageLabel')}</div>
-          <div className="flex items-center gap-1 rounded-skin-sm bg-sidebar p-0.5 text-[11px]">
-            {langChoices.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  setPreference(item.id);
-                  saveCurrentSettings();
-                }}
-                className={[
-                  'rounded-[5px] px-2.5 py-1 transition-colors',
-                  preference === item.id
-                    ? 'bg-active font-medium text-primary'
-                    : 'text-secondary hover:text-primary',
-                ].join(' ')}
-              >
-                {item.label}
-              </button>
-            ))}
+    <div className="space-y-5 text-[12px]">
+      <section className="space-y-1.5">
+        <h3 className="px-0.5 text-[11px] font-semibold text-muted">
+          {t('settings.general.languageLabel')}
+        </h3>
+        <div className="skin-card-section px-4 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="font-medium text-primary">{t('settings.general.languageLabel')}</div>
+            <div className="flex items-center gap-1 rounded-skin-sm bg-sidebar p-0.5 text-[11px]">
+              {langChoices.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    setPreference(item.id);
+                    saveCurrentSettings();
+                  }}
+                  className={[
+                    'h-[24px] rounded-[5px] px-2.5 transition-colors',
+                    preference === item.id
+                      ? 'bg-active font-medium text-primary'
+                      : 'text-secondary hover:text-primary',
+                  ].join(' ')}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
-      </div>
+      </section>
 
-      <div className="skin-card-section space-y-2.5 p-3.5">
-        <div className="font-medium text-primary">{t('settings.general.fontLabel')}</div>
-        <div className="flex flex-wrap gap-1.5">
-          {FONT_OPTIONS.map((opt) => {
-            const active = opt.value === null ? monoFont === null : monoFont === opt.value;
-            return (
-              <button
-                key={opt.id}
-                type="button"
-                data-active={active ? 'true' : 'false'}
-                onClick={() => void setMonoFont(opt.value)}
-                className={[
-                  'glass-pill rounded-skin-sm px-2.5 py-1 text-[11px] transition-colors',
-                  active ? 'border-strong bg-active font-medium text-primary' : 'text-secondary',
-                ].join(' ')}
-              >
-                {opt.id === 'default' ? t('settings.general.fontDefault') : opt.label}
-              </button>
-            );
-          })}
+      <section className="space-y-1.5">
+        <h3 className="px-0.5 text-[11px] font-semibold text-muted">
+          {t('settings.general.fontLabel')}
+        </h3>
+        <div className="skin-card-section space-y-2.5 px-4 py-3">
+          <div className="flex flex-wrap gap-1.5">
+            {FONT_OPTIONS.map((opt) => {
+              const active = opt.value === null ? monoFont === null : monoFont === opt.value;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-active={active ? 'true' : 'false'}
+                  onClick={() => void setMonoFont(opt.value)}
+                  className={[
+                    'glass-pill h-[26px] rounded-skin-sm px-2.5 text-[11px] transition-colors',
+                    active ? 'border-strong bg-active font-medium text-primary' : 'text-secondary',
+                  ].join(' ')}
+                >
+                  {opt.id === 'default' ? t('settings.general.fontDefault') : opt.label}
+                </button>
+              );
+            })}
+          </div>
+          <input
+            type="text"
+            value={fontDraft}
+            onChange={(e) => setFontDraft(e.target.value)}
+            onBlur={() => void setMonoFont(fontDraft)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') void setMonoFont(fontDraft);
+            }}
+            placeholder={t('settings.general.fontCustomPlaceholder')}
+            className="skin-input h-[28px] w-full px-2.5 font-mono text-[11px] text-primary placeholder:text-muted outline-none"
+          />
         </div>
-        <input
-          type="text"
-          value={fontDraft}
-          onChange={(e) => setFontDraft(e.target.value)}
-          onBlur={() => void setMonoFont(fontDraft)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') void setMonoFont(fontDraft);
-          }}
-          placeholder={t('settings.general.fontCustomPlaceholder')}
-          className="skin-input w-full px-2.5 py-1.5 font-mono text-[11px] text-primary placeholder:text-muted outline-none"
-        />
-      </div>
+      </section>
 
-      <div className="skin-card-section divide-y divide-subtle/50 px-3.5 py-1">
-        <div className="py-2.5 font-medium text-primary">
+      <section className="space-y-1.5">
+        <h3 className="px-0.5 text-[11px] font-semibold text-muted">
           {t('settings.general.terminalSectionTitle')}
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-2 py-2.5">
-          <span className="text-secondary">{t('settings.general.fontSizeLabel')}</span>
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => stepTerminalFontSize(-1)}
-              className="glass-pill h-[24px] w-[26px] cursor-pointer rounded-skin-sm font-mono text-primary"
-            >
-              -
-            </button>
-            <span className="min-w-[44px] text-center font-mono text-[11px] text-primary tabular-nums-strict">
-              {terminalFontSize}px
-            </span>
-            <button
-              type="button"
-              onClick={() => stepTerminalFontSize(1)}
-              className="glass-pill h-[24px] w-[26px] cursor-pointer rounded-skin-sm font-mono text-primary"
-            >
-              +
-            </button>
-            {terminalFontSize !== DEFAULT_TERMINAL_FONT_SIZE ? (
+        </h3>
+        <div className="skin-card-section divide-y divide-subtle/45 overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+            <span className="text-secondary">{t('settings.general.fontSizeLabel')}</span>
+            <div className="flex items-center gap-1.5">
               <button
                 type="button"
-                onClick={() => resetTerminalFontSize()}
-                className="glass-pill cursor-pointer rounded-skin-sm px-2 py-0.5 text-[11px] text-secondary hover:text-primary"
+                onClick={() => stepTerminalFontSize(-1)}
+                className="glass-pill h-[24px] w-[26px] cursor-pointer rounded-skin-sm font-mono text-primary"
               >
-                {t('settings.general.fontSizeReset')}
+                -
               </button>
-            ) : null}
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-2 py-2.5">
-          <span className="text-secondary">{t('settings.general.lineHeightLabel')}</span>
-          <div className="flex items-center gap-1">
-            {LINE_HEIGHT_OPTIONS.map((val) => {
-              const active = Math.abs(terminalLineHeight - val) < 0.01;
-              return (
+              <span className="min-w-[44px] text-center font-mono text-[11px] text-primary tabular-nums-strict">
+                {terminalFontSize}px
+              </span>
+              <button
+                type="button"
+                onClick={() => stepTerminalFontSize(1)}
+                className="glass-pill h-[24px] w-[26px] cursor-pointer rounded-skin-sm font-mono text-primary"
+              >
+                +
+              </button>
+              {terminalFontSize !== DEFAULT_TERMINAL_FONT_SIZE ? (
                 <button
-                  key={val}
                   type="button"
-                  onClick={() => setTerminalLineHeight(val)}
-                  className={[
-                    'glass-pill cursor-pointer rounded-skin-sm px-2 py-0.5 font-mono text-[11px] tabular-nums-strict',
-                    active ? 'border-strong bg-active font-medium text-primary' : 'text-secondary',
-                  ].join(' ')}
+                  onClick={() => resetTerminalFontSize()}
+                  className="glass-pill cursor-pointer rounded-skin-sm px-2 py-0.5 text-[11px] text-secondary hover:text-primary"
                 >
-                  {val.toFixed(2)}
+                  {t('settings.general.fontSizeReset')}
                 </button>
-              );
-            })}
+              ) : null}
+            </div>
           </div>
-        </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 py-2.5">
-          <span className="text-secondary">{t('settings.general.scrollbackLabel')}</span>
-          <div className="flex items-center gap-1">
-            {SCROLLBACK_OPTIONS.map((opt) => {
-              const active = terminalScrollback === opt.value;
-              return (
-                <button
-                  key={opt.value}
-                  type="button"
-                  onClick={() => setTerminalScrollback(opt.value)}
-                  className={[
-                    'glass-pill cursor-pointer rounded-skin-sm px-2 py-0.5 font-mono text-[11px] tabular-nums-strict',
-                    active ? 'border-strong bg-active font-medium text-primary' : 'text-secondary',
-                  ].join(' ')}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+            <span className="text-secondary">{t('settings.general.lineHeightLabel')}</span>
+            <div className="flex items-center gap-1">
+              {LINE_HEIGHT_OPTIONS.map((val) => {
+                const active = Math.abs(terminalLineHeight - val) < 0.01;
+                return (
+                  <button
+                    key={val}
+                    type="button"
+                    onClick={() => setTerminalLineHeight(val)}
+                    className={[
+                      'glass-pill cursor-pointer rounded-skin-sm px-2 py-0.5 font-mono text-[11px] tabular-nums-strict',
+                      active
+                        ? 'border-strong bg-active font-medium text-primary'
+                        : 'text-secondary',
+                    ].join(' ')}
+                  >
+                    {val.toFixed(2)}
+                  </button>
+                );
+              })}
+            </div>
           </div>
-        </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 py-2.5">
-          <span className="text-secondary">{t('settings.general.cursorStyleLabel')}</span>
-          <div className="flex items-center gap-1">
-            {(['block', 'bar', 'underline'] as const satisfies readonly TerminalCursorStyle[]).map(
-              (style) => {
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+            <span className="text-secondary">{t('settings.general.scrollbackLabel')}</span>
+            <div className="flex items-center gap-1">
+              {SCROLLBACK_OPTIONS.map((opt) => {
+                const active = terminalScrollback === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => setTerminalScrollback(opt.value)}
+                    className={[
+                      'glass-pill cursor-pointer rounded-skin-sm px-2 py-0.5 font-mono text-[11px] tabular-nums-strict',
+                      active
+                        ? 'border-strong bg-active font-medium text-primary'
+                        : 'text-secondary',
+                    ].join(' ')}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+            <span className="text-secondary">{t('settings.general.cursorStyleLabel')}</span>
+            <div className="flex items-center gap-1">
+              {(
+                ['block', 'bar', 'underline'] as const satisfies readonly TerminalCursorStyle[]
+              ).map((style) => {
                 const active = terminalCursorStyle === style;
                 const labelKey =
                   style === 'block'
@@ -245,62 +259,66 @@ export function GeneralSettingsTab() {
                     {t(labelKey)}
                   </button>
                 );
-              },
-            )}
+              })}
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between gap-3 px-4 py-3">
+            <span className="text-secondary">{t('settings.general.cursorBlinkLabel')}</span>
+            <Switch
+              checked={terminalCursorBlink}
+              onCheckedChange={setTerminalCursorBlink}
+              label={t('settings.general.cursorBlinkLabel')}
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-3 px-4 py-3">
+            <span className="text-secondary">{t('settings.general.copyOnSelectLabel')}</span>
+            <Switch
+              checked={copyOnSelect}
+              onCheckedChange={setCopyOnSelect}
+              label={t('settings.general.copyOnSelectLabel')}
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-3 px-4 py-3">
+            <span className="text-secondary">{t('settings.general.inheritCwdLabel')}</span>
+            <Switch
+              checked={inheritPaneCwd}
+              onCheckedChange={setInheritPaneCwd}
+              label={t('settings.general.inheritCwdLabel')}
+            />
           </div>
         </div>
-
-        <div className="flex items-center justify-between gap-3 py-2.5">
-          <span className="text-secondary">{t('settings.general.cursorBlinkLabel')}</span>
-          <Switch
-            checked={terminalCursorBlink}
-            onCheckedChange={setTerminalCursorBlink}
-            label={t('settings.general.cursorBlinkLabel')}
-          />
-        </div>
-
-        <div className="flex items-center justify-between gap-3 py-2.5">
-          <span className="text-secondary">{t('settings.general.copyOnSelectLabel')}</span>
-          <Switch
-            checked={copyOnSelect}
-            onCheckedChange={setCopyOnSelect}
-            label={t('settings.general.copyOnSelectLabel')}
-          />
-        </div>
-
-        <div className="flex items-center justify-between gap-3 py-2.5">
-          <span className="text-secondary">{t('settings.general.inheritCwdLabel')}</span>
-          <Switch
-            checked={inheritPaneCwd}
-            onCheckedChange={setInheritPaneCwd}
-            label={t('settings.general.inheritCwdLabel')}
-          />
-        </div>
-      </div>
+      </section>
 
       <SystemEntrySettingsSection />
 
-      <div className="skin-card-section flex items-center justify-between gap-3 p-3.5">
-        <div className="min-w-0">
-          <div className="font-medium text-primary">{t('settings.general.envLabel')}</div>
-          <div className="mt-0.5 text-[11px] text-muted">{t('settings.general.envDesc')}</div>
-          <div className="mt-1.5 truncate font-mono text-[11px] text-accent-alt">{envLine}</div>
+      <section className="space-y-1.5">
+        <h3 className="px-0.5 text-[11px] font-semibold text-muted">
+          {t('settings.general.envLabel')}
+        </h3>
+        <div className="skin-card-section flex items-center justify-between gap-3 px-4 py-3">
+          <div className="min-w-0">
+            <div className="text-[11px] text-muted">{t('settings.general.envDesc')}</div>
+            <div className="mt-1 truncate font-mono text-[11px] text-accent-alt">{envLine}</div>
+          </div>
+          <button
+            type="button"
+            disabled={isDetecting}
+            onClick={() => void rescanPresets()}
+            className="glass-pill inline-flex h-[26px] shrink-0 items-center gap-1.5 rounded-skin-sm px-2.5 text-[11px] font-medium text-secondary hover:text-primary disabled:opacity-50"
+          >
+            <SkinIcon
+              name="resume-session"
+              size={14}
+              packId={packId}
+              className={isDetecting ? 'animate-spin' : undefined}
+            />
+            <span>{t('settings.general.envRescan')}</span>
+          </button>
         </div>
-        <button
-          type="button"
-          disabled={isDetecting}
-          onClick={() => void rescanPresets()}
-          className="glass-pill inline-flex h-[26px] shrink-0 items-center gap-1.5 rounded-skin-sm px-2.5 text-[11px] font-medium text-secondary hover:text-primary disabled:opacity-50"
-        >
-          <SkinIcon
-            name="resume-session"
-            size={14}
-            packId={packId}
-            className={isDetecting ? 'animate-spin' : undefined}
-          />
-          <span>{t('settings.general.envRescan')}</span>
-        </button>
-      </div>
+      </section>
     </div>
   );
 }

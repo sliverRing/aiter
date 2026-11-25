@@ -10,7 +10,7 @@ import {
 } from '@/core/ipc';
 
 interface InstallModalTarget {
-  paneId: string;
+  paneId: string | null;
   preset: CliPreset;
 }
 
@@ -29,7 +29,7 @@ interface PresetState {
   resetBuiltinPresets: () => Promise<void>;
   openPathRegisterModal: (targetDir: string) => void;
   closePathRegisterModal: () => void;
-  openInstallModal: (paneId: string, preset: CliPreset) => void;
+  openInstallModal: (paneId: string | null, preset: CliPreset) => void;
   closeInstallModal: () => void;
   isPresetModalOpen: () => boolean;
   getPresetById: (id: string | null | undefined, customPresets?: CliPreset[]) => CliPreset | null;

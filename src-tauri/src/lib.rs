@@ -1,13 +1,15 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::{Emitter, Manager, RunEvent, WindowEvent};
 
-use crate::contracts::WorkspaceKind;
+use crate::contracts::{SavedWindowEntry, WorkspaceKind};
 use crate::services::config_service::ConfigService;
 use crate::services::env_probe::EnvService;
 use crate::services::fs_watcher::FsWatcherManager;
+use crate::services::history::HistoryService;
 use crate::services::platform::{self, OpenTarget, PlatformState};
 use crate::services::pty_service::{PortablePtyManager, PtyManager};
 use crate::services::window_chrome::configure_window_chrome;
@@ -102,11 +104,57 @@ pub struct AppState {
     pub env_service: EnvService,
     pub pty_manager: Arc<dyn PtyManager>,
     pub config_service: ConfigService,
+    pub history_service: HistoryService,
     pub fs_watcher: FsWatcherManager,
     pub window_projects: Mutex<HashMap<String, String>>,
     pub window_kinds: Mutex<HashMap<String, WorkspaceKind>>,
     pub peek_sources: Mutex<HashMap<String, String>>,
+    pub app_quitting: AtomicBool,
     pub platform: PlatformState,
+}
+
+fn collect_open_workspace_windows(app_handle: &tauri::AppHandle) -> Vec<SavedWindowEntry> {
+    let state = app_handle.state::<AppState>();
+    let kinds = state
+        .window_kinds
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let projects = state
+        .window_projects
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    app_handle
+        .webview_windows()
+        .into_iter()
+        .filter(|(lbl, _)| {
+            lbl != platform::quick_terminal::QUICK_TERMINAL_LABEL && !lbl.starts_with("peek-")
+        })
+        .filter_map(|(lbl, win)| {
+            let kind = kinds.get(&lbl).copied().unwrap_or(WorkspaceKind::Welcome);
+            if kind == WorkspaceKind::Welcome {
+                return None;
+            }
+            let scale = win.scale_factor().unwrap_or(1.0);
+            let pos = win
+                .outer_position()
+                .ok()
+                .map(|p| p.to_logical::<i32>(scale));
+            let size = win.inner_size().ok().map(|s| s.to_logical::<u32>(scale));
+            Some(SavedWindowEntry {
+                window_label: lbl.clone(),
+                workspace_kind: kind,
+                project_root: projects.get(&lbl).cloned(),
+                scratch_cwd: None,
+                focused: win.is_focused().unwrap_or(false),
+                x: pos.map(|p| p.x),
+                y: pos.map(|p| p.y),
+                width: size.map(|s| s.width),
+                height: size.map(|s| s.height),
+            })
+        })
+        .collect()
 }
 
 fn cleanup_window_resources(window: &tauri::Window) {
@@ -120,14 +168,33 @@ fn cleanup_window_resources(window: &tauri::Window) {
     if let Ok(mut kinds) = state.window_kinds.lock() {
         kinds.remove(&label);
     }
+    if !state.app_quitting.load(Ordering::SeqCst) {
+        let hist = state.history_service.clone();
+        let closed_label = label.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let _ = hist.remove_window_from_session(&closed_label);
+        });
+    }
     let pty_mgr = Arc::clone(&state.pty_manager);
     tauri::async_runtime::spawn_blocking(move || pty_mgr.kill_by_window(&label));
 }
 
 fn handle_app_run_event(app_handle: &tauri::AppHandle, event: &RunEvent) {
     match event {
+        RunEvent::ExitRequested { .. } => {
+            let state = app_handle.state::<AppState>();
+            if !state.app_quitting.swap(true, Ordering::SeqCst) {
+                let entries = collect_open_workspace_windows(app_handle);
+                let _ = state.history_service.save_window_session(entries, true);
+            }
+        }
         RunEvent::Exit => {
-            app_handle.state::<AppState>().pty_manager.kill_all();
+            let state = app_handle.state::<AppState>();
+            if !state.app_quitting.swap(true, Ordering::SeqCst) {
+                let entries = collect_open_workspace_windows(app_handle);
+                let _ = state.history_service.save_window_session(entries, true);
+            }
+            state.pty_manager.kill_all();
         }
         #[cfg(target_os = "macos")]
         RunEvent::Opened { urls } => {
@@ -179,7 +246,8 @@ fn setup_app(
 ) -> Result<(), Box<dyn std::error::Error>> {
     install_app_menu(app)?;
     let data_dir = app.path().app_data_dir()?;
-    let config_service = ConfigService::new(data_dir);
+    let config_service = ConfigService::new(data_dir.clone());
+    let history_service = HistoryService::new(data_dir)?;
     let saved_settings = config_service.get_settings().unwrap_or_default();
     let platform_state = PlatformState::from_settings(&saved_settings);
     let raw_args: Vec<String> = std::env::args().collect();
@@ -197,6 +265,7 @@ fn setup_app(
         env_service,
         pty_manager,
         config_service,
+        history_service,
         fs_watcher: FsWatcherManager::default(),
         window_projects: Mutex::new(HashMap::new()),
         window_kinds: Mutex::new(HashMap::from([(
@@ -204,6 +273,7 @@ fn setup_app(
             WorkspaceKind::Welcome,
         )])),
         peek_sources: Mutex::new(HashMap::new()),
+        app_quitting: AtomicBool::new(false),
         platform: platform_state,
     });
     let _ = platform::tray::sync_tray(app.handle(), saved_settings.tray_enabled);
@@ -218,6 +288,7 @@ fn setup_app(
     Ok(())
 }
 
+#[allow(clippy::too_many_lines)]
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let env_service = EnvService::new();
@@ -282,8 +353,29 @@ pub fn run() {
             commands::project::window_register_project,
             commands::project::window_open_project,
             commands::project::window_close_cleanup,
+            commands::history::history_windows_save,
+            commands::history::history_windows_restore_plan,
+            commands::history::history_heartbeat_ack,
+            commands::history::history_snapshots_list,
+            commands::history::history_snapshot_save,
+            commands::history::history_snapshot_toggle_pin,
+            commands::history::history_snapshot_delete,
+            commands::history::history_layouts_list,
+            commands::history::history_layout_save,
+            commands::history::history_layout_delete,
+            commands::history::history_ai_sessions_scan,
+            commands::history::history_ai_session_read,
+            commands::history::history_ai_session_toggle_pin,
+            commands::history::history_ai_session_bind_latest,
+            commands::history::history_command_record,
+            commands::history::history_commands_search,
+            commands::history::history_command_delete,
+            commands::history::history_draft_record,
+            commands::history::history_drafts_search,
+            commands::history::history_draft_delete,
             commands::platform::window_get_boot_context,
             commands::platform::window_open_scratch,
+            commands::platform::window_mark_scratch,
             commands::platform::window_set_title,
             commands::platform::platform_get_status,
             commands::platform::platform_quick_terminal_toggle,

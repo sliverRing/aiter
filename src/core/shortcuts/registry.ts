@@ -7,8 +7,10 @@ export type ActionId =
   | 'workspace.toggleSidebar'
   | 'workspace.quickOpen'
   | 'workspace.commandPalette'
+  | 'workspace.historyCenter'
   | 'workspace.settings'
   | 'terminal.newTab'
+  | 'terminal.reopenClosed'
   | 'terminal.splitRight'
   | 'terminal.splitDown'
   | 'terminal.closePane'
@@ -80,6 +82,12 @@ export const ACTION_SHORTCUTS: Record<ActionId, ShortcutBinding> = {
     winKeycap: ['Ctrl', 'K'],
     descriptionKey: 'titlebar.commandPaletteAria',
   },
+  'workspace.historyCenter': {
+    id: 'workspace.historyCenter',
+    macKeycap: ['Cmd', 'Shift', 'H'],
+    winKeycap: ['Ctrl', 'Shift', 'H'],
+    descriptionKey: 'shortcuts.historyCenter',
+  },
   'workspace.settings': {
     id: 'workspace.settings',
     macKeycap: ['Cmd', ','],
@@ -89,8 +97,14 @@ export const ACTION_SHORTCUTS: Record<ActionId, ShortcutBinding> = {
   'terminal.newTab': {
     id: 'terminal.newTab',
     macKeycap: ['Cmd', 'T'],
-    winKeycap: ['Ctrl', 'Shift', 'T'],
+    winKeycap: ['Ctrl', 'T'],
     descriptionKey: 'titlebar.newTabAria',
+  },
+  'terminal.reopenClosed': {
+    id: 'terminal.reopenClosed',
+    macKeycap: ['Cmd', 'Shift', 'T'],
+    winKeycap: ['Ctrl', 'Shift', 'T'],
+    descriptionKey: 'shortcuts.reopenClosed',
   },
   'terminal.splitRight': {
     id: 'terminal.splitRight',
@@ -232,7 +246,7 @@ export const ACTION_SHORTCUTS: Record<ActionId, ShortcutBinding> = {
   },
   'shell.skinSwitcher': {
     id: 'shell.skinSwitcher',
-    macKeycap: ['Cmd', 'Shift', 'T'],
+    macKeycap: ['Cmd', 'Opt', 'T'],
     winKeycap: ['Ctrl', 'Alt', 'T'],
     descriptionKey: 'titlebar.skinSwitcherAria',
   },

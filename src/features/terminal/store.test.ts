@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const ipcMocks = vi.hoisted(() => ({
   ptyKill: vi.fn(() => Promise.resolve()),
-  ptyWrite: vi.fn(() => Promise.resolve()),
+  ptyWrite: vi.fn((_ptyId: string, _data: Uint8Array) => Promise.resolve()),
   ptyWriteBatch: vi.fn(() => Promise.resolve()),
   windowNotify: vi.fn(() => Promise.resolve()),
 }));
@@ -13,6 +13,8 @@ vi.mock('@/core/ipc', () => ({
   ptyWrite: ipcMocks.ptyWrite,
   ptyWriteBatch: ipcMocks.ptyWriteBatch,
   windowNotify: ipcMocks.windowNotify,
+  historySnapshotSave: vi.fn(() => Promise.resolve(null)),
+  ptyReadTail: vi.fn(() => Promise.resolve({ ptyId: 'pty-1', lines: [] })),
   settingsSave: vi.fn(() => Promise.resolve()),
   openExternalUrl: vi.fn(() => Promise.resolve()),
 }));
@@ -78,12 +80,32 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
         {
           id: 'tab-3',
           title: 'Codex',
-          root: { type: 'leaf', presetId: 'codex', title: 'Codex' },
+          customTitle: false,
+          focusedLeafIndex: 0,
+          zoomedLeafIndex: null,
+          root: {
+            type: 'leaf',
+            presetId: 'codex',
+            title: 'Codex',
+            liveCwd: null,
+            aiSessionId: null,
+            ghostTailLines: [],
+          },
         },
         {
           id: 'tab-3',
           title: 'Dup',
-          root: { type: 'leaf', presetId: null, title: 'Dup' },
+          customTitle: false,
+          focusedLeafIndex: 0,
+          zoomedLeafIndex: null,
+          root: {
+            type: 'leaf',
+            presetId: null,
+            title: 'Dup',
+            liveCwd: null,
+            aiSessionId: null,
+            ghostTailLines: [],
+          },
         },
       ],
       'tab-3',
@@ -378,5 +400,174 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
     expect(useTerminalStore.getState().splitPane(ninthFocused, 'horizontal')).toBe(false);
     expect(Object.keys(useTerminalStore.getState().panes)).toHaveLength(9);
     expect(useTerminalStore.getState().toast?.tone).toBe('info');
+  });
+
+  it('tracks ReopenClosedStack up to 20 items, skips empty launchers, and restores snapshots', () => {
+    const store = useTerminalStore.getState();
+    store.initForProject(makeConfig([], null), [CODEX_PRESET]);
+
+    // Empty launcher close should not push onto closedStack
+    const initialTab = useTerminalStore.getState().tabs[0];
+    if (!initialTab) return;
+    store.launchPanePreset(initialTab.focusedPaneId, CODEX_PRESET, false);
+    store.setPanePty(initialTab.focusedPaneId, 'pty-main', 'Codex', '/repo/aiter');
+
+    // Create 22 tabs with active presets and close them to verify 20-item FIFO trim
+    for (let i = 0; i < 22; i += 1) {
+      useTerminalStore.getState().createTab(CODEX_PRESET);
+      const tab = useTerminalStore.getState().tabs.at(-1);
+      if (!tab) continue;
+      useTerminalStore.getState().setPaneLiveCwd(tab.focusedPaneId, `/repo/aiter/pkg-${i}`);
+      useTerminalStore.getState().closeTabForce(tab.id);
+    }
+
+    const stack = useTerminalStore.getState().closedStack;
+    expect(stack).toHaveLength(20);
+    expect(useTerminalStore.getState().reopenLastClosed()).toBe(true);
+    const reopenedTab = useTerminalStore.getState().tabs[1];
+    expect(reopenedTab).toBeDefined();
+    if (!reopenedTab) return;
+    expect(useTerminalStore.getState().panes[reopenedTab.focusedPaneId]?.mode).toBe(
+      'resume-skeleton',
+    );
+    expect(useTerminalStore.getState().panes[reopenedTab.focusedPaneId]?.liveCwd).toBe(
+      '/repo/aiter/pkg-21',
+    );
+
+    // Apply layout snapshot restores customTitle, liveCwd, and ghostTailLines cleanly
+    useTerminalStore.getState().applyLayoutSnapshot({
+      activeTabId: 'snap-1',
+      tabs: [
+        {
+          id: 'snap-1',
+          title: 'TimeMachine Tab',
+          customTitle: true,
+          focusedLeafIndex: 0,
+          zoomedLeafIndex: null,
+          root: {
+            type: 'leaf',
+            presetId: 'codex',
+            title: 'Codex',
+            liveCwd: '/repo/aiter/packages/core',
+            aiSessionId: 'sess-xyz',
+            ghostTailLines: ['prev line 1', 'prev line 2'],
+          },
+        },
+      ],
+    });
+    const snapped = useTerminalStore.getState();
+    expect(snapped.tabs).toHaveLength(1);
+    expect(snapped.tabs[0]?.customTitle).toBe(true);
+    const snappedPane = snapped.panes[snapped.tabs[0]?.focusedPaneId ?? ''];
+    expect(snappedPane?.liveCwd).toBe('/repo/aiter/packages/core');
+    expect(snappedPane?.ghostTailLines).toEqual(['prev line 1', 'prev line 2']);
+  });
+
+  it('builds exact aiSessionId resume/fork args, launches exact AI sessions, and writes raw commands', () => {
+    const claudePreset: CliPreset = {
+      ...CODEX_PRESET,
+      id: 'claude',
+      name: 'Claude Code',
+      shortLabel: 'Claude',
+      command: 'claude',
+      args: ['--permission-mode', 'plan'],
+      resumeArgs: ['--continue'],
+    };
+    const codexWithFlags: CliPreset = {
+      ...CODEX_PRESET,
+      args: ['--disable', 'tui_workspace'],
+      resumeArgs: ['resume', '--last'],
+    };
+
+    expect(createLaunchSpec(claudePreset, true, undefined, 'sess-claude-1', false).args).toEqual([
+      '--permission-mode',
+      'plan',
+      '--resume',
+      'sess-claude-1',
+    ]);
+    expect(createLaunchSpec(claudePreset, true, undefined, 'sess-claude-1', true).args).toEqual([
+      '--permission-mode',
+      'plan',
+      '--resume',
+      'sess-claude-1',
+      '--fork-session',
+    ]);
+    expect(createLaunchSpec(codexWithFlags, true, undefined, 'sess-codex-9', false).args).toEqual([
+      '--disable',
+      'tui_workspace',
+      'resume',
+      'sess-codex-9',
+    ]);
+    expect(createLaunchSpec(codexWithFlags, true, undefined, 'sess-codex-9', true).args).toEqual([
+      '--disable',
+      'tui_workspace',
+      'fork',
+      'sess-codex-9',
+    ]);
+
+    const store = useTerminalStore.getState();
+    store.initForProject(makeConfig([], null), [claudePreset, codexWithFlags]);
+    expect(
+      store.launchExactAiSession(codexWithFlags, 'sess-codex-9', '/repo/aiter', {
+        split: true,
+        fork: true,
+      }),
+    ).toBe(true);
+
+    const focusedId = useTerminalStore.getState().tabs[0]?.focusedPaneId ?? '';
+    const forkedPane = useTerminalStore.getState().panes[focusedId];
+    expect(forkedPane?.mode).toBe('terminal');
+    expect(forkedPane?.aiSessionId).toBeNull();
+    expect(forkedPane?.launchSpec?.args).toEqual([
+      '--disable',
+      'tui_workspace',
+      'fork',
+      'sess-codex-9',
+    ]);
+
+    useTerminalStore.getState().setPanePty(focusedId, 'pty-cmd-1', 'Codex', '/repo/aiter');
+    ipcMocks.ptyWrite.mockClear();
+    expect(useTerminalStore.getState().writeRawToActivePane('git status\r')).toBe(true);
+    expect(ipcMocks.ptyWrite).toHaveBeenCalledTimes(1);
+    const written = ipcMocks.ptyWrite.mock.calls[0]?.[1] as Uint8Array | undefined;
+    expect(new TextDecoder().decode(written)).toBe('git status\r');
+  });
+
+  it('routes launchInstallInAvailablePane into idle launcher or fresh tab without killing active PTY', () => {
+    const store = useTerminalStore.getState();
+    store.initForProject(makeConfig([], null), [CODEX_PRESET]);
+
+    // 1. Reuses idle focused launcher pane
+    const initialTab = useTerminalStore.getState().tabs[0];
+    expect(initialTab).toBeDefined();
+    if (!initialTab) return;
+    useTerminalStore
+      .getState()
+      .launchInstallInAvailablePane(CODEX_PRESET, 'npm install -g @openai/codex', true);
+
+    expect(useTerminalStore.getState().tabs).toHaveLength(1);
+    const reusedPane = useTerminalStore.getState().panes[initialTab.focusedPaneId];
+    expect(reusedPane?.mode).toBe('terminal');
+    expect(reusedPane?.launchSpec?.command).toBe('eval');
+    expect(reusedPane?.launchSpec?.args).toEqual(['npm install -g @openai/codex']);
+    expect(reusedPane?.launchSpec?.installTarget?.presetId).toBe('codex');
+
+    // 2. When active pane is already running a live PTY, opens a new tab instead of killing it
+    useTerminalStore
+      .getState()
+      .setPanePty(initialTab.focusedPaneId, 'pty-live-1', 'Codex', '/repo/aiter');
+    ipcMocks.ptyKill.mockClear();
+    useTerminalStore
+      .getState()
+      .launchInstallInAvailablePane(CODEX_PRESET, 'brew install --cask codex', false);
+
+    expect(ipcMocks.ptyKill).not.toHaveBeenCalled();
+    expect(useTerminalStore.getState().tabs).toHaveLength(2);
+    const secondTab = useTerminalStore.getState().tabs[1];
+    expect(secondTab).toBeDefined();
+    if (!secondTab) return;
+    const newPane = useTerminalStore.getState().panes[secondTab.focusedPaneId];
+    expect(newPane?.launchSpec?.command).toBe('eval');
+    expect(newPane?.launchSpec?.args).toEqual(['brew install --cask codex']);
   });
 });

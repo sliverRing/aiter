@@ -1,10 +1,14 @@
 import { useEffect, useRef } from 'react';
 
+import type { CliPreset } from '@/core/contracts/generated';
 import { formatAppError, translate, useI18nStore } from '@/core/i18n';
 import {
   destroyCurrentWindow,
   envGetSummary,
   getCurrentWindowLabel,
+  historyHeartbeatAck,
+  historySnapshotSave,
+  historyWindowsRestorePlan,
   normalizeIpcError,
   onFsChanged,
   onGitStatusChanged,
@@ -22,9 +26,12 @@ import {
   settingsGet,
   windowCloseCleanup,
   windowGetBootContext,
+  windowOpenProject,
+  windowOpenScratch,
 } from '@/core/ipc';
 import { SkinAmbientStage, TooltipLayer } from '@/design-system/primitives';
 import { CommandPaletteModal, QuickOpenModal } from '@/features/command-palette';
+import { HistoryCenterModal } from '@/features/history';
 import { DetachedPeekView, GlassPeekPanel, usePeekStore } from '@/features/peek';
 import { InstallRecipeModal, PathRegisterModal, usePresetStore } from '@/features/presets';
 import { SettingsModal, SkinSwitcherModal } from '@/features/settings';
@@ -35,6 +42,7 @@ import {
   QuickTerminalView,
   SplitTreeView,
   buildLastLayout,
+  captureLayoutWithGhostTails,
   useDraftStore,
   useTerminalStore,
 } from '@/features/terminal';
@@ -85,12 +93,43 @@ function WorkspaceApp() {
           await ws.initWindow(bootCtx.pendingProjectPath);
         } else if (bootCtx?.pendingScratch) {
           ws.enterScratchHome(bootCtx.homeDir || '/');
-        } else if (saved?.startupBehavior === 'scratch-home') {
-          ws.enterScratchHome(bootCtx?.homeDir || '/');
-        } else if (saved?.startupBehavior === 'restore-last' && bootCtx?.lastProjectPath) {
-          await ws.initWindow(bootCtx.lastProjectPath).catch(() => ws.initWindow(null));
         } else {
-          await ws.initWindow(null);
+          const restorePlan =
+            windowLabel === 'main' ? await historyWindowsRestorePlan().catch(() => null) : null;
+          if (restorePlan?.quarantined) {
+            await ws.initWindow(null);
+            useTerminalStore
+              .getState()
+              .showToast(translate()('history.crashLoopQuarantinedToast'), 'error');
+          } else if (saved?.startupBehavior === 'scratch-home') {
+            ws.enterScratchHome(bootCtx?.homeDir || '/');
+          } else if (
+            saved?.startupBehavior === 'restore-last' &&
+            restorePlan &&
+            restorePlan.windows.length > 0
+          ) {
+            const primary =
+              restorePlan.windows.find((w) => w.focused) ?? restorePlan.windows[0] ?? null;
+            const others = restorePlan.windows.filter((w) => w !== primary);
+            if (primary?.workspaceKind === 'scratch-home') {
+              ws.enterScratchHome(bootCtx?.homeDir || '/', primary.scratchCwd);
+            } else if (primary?.workspaceKind === 'local-project' && primary.projectRoot) {
+              await ws.initWindow(primary.projectRoot).catch(() => ws.initWindow(null));
+            } else {
+              await ws.initWindow(null);
+            }
+            for (const extra of others) {
+              if (extra.workspaceKind === 'scratch-home') {
+                void windowOpenScratch(extra.scratchCwd).catch(() => {});
+              } else if (extra.workspaceKind === 'local-project' && extra.projectRoot) {
+                void windowOpenProject(extra.projectRoot, null).catch(() => {});
+              }
+            }
+          } else if (saved?.startupBehavior === 'restore-last' && bootCtx?.lastProjectPath) {
+            await ws.initWindow(bootCtx.lastProjectPath).catch(() => ws.initWindow(null));
+          } else {
+            await ws.initWindow(null);
+          }
         }
 
         const openProjectParam = params.get('openProject');
@@ -121,6 +160,13 @@ function WorkspaceApp() {
       (summary) => useTerminalStore.getState().setEnvSummary(summary),
       () => {},
     );
+
+    const heartbeatTimer =
+      windowLabel === 'main'
+        ? setTimeout(() => {
+            void historyHeartbeatAck().catch(() => {});
+          }, 10_000)
+        : null;
 
     const unlisteners: Array<() => void> = [];
     let cancelled = false;
@@ -220,7 +266,13 @@ function WorkspaceApp() {
         const busy = term.countBusyTotal();
         const flushAndClose = async () => {
           if (ws.projectRoot) {
-            await ws.persistLastLayout(buildLastLayout(term.tabs, term.activeTabId, term.panes));
+            const enriched = await captureLayoutWithGhostTails(
+              term.tabs,
+              term.activeTabId,
+              term.panes,
+            );
+            await ws.persistLastLayout(enriched);
+            await historySnapshotSave(ws.projectRoot, enriched, null, false).catch(() => {});
           }
           await windowCloseCleanup(ws.windowLabel);
         };
@@ -247,6 +299,7 @@ function WorkspaceApp() {
 
     return () => {
       cancelled = true;
+      if (heartbeatTimer !== null) clearTimeout(heartbeatTimer);
       window.removeEventListener('focus', onWinFocus);
       for (const unlisten of unlisteners) unlisten();
     };
@@ -301,6 +354,34 @@ function WorkspaceApp() {
     };
   }, [projectRoot]);
 
+  const handleRunInstall = (
+    paneId: string | null,
+    preset: CliPreset,
+    command: string,
+    autoRegister: boolean,
+  ) => {
+    const ws = useWorkspaceStore.getState();
+    ws.closeSettings();
+    const term = useTerminalStore.getState();
+    if (paneId) {
+      term.launchInstallCommand(paneId, preset, command, autoRegister);
+      return;
+    }
+    if (!ws.projectRoot && ws.workspaceKind === 'welcome') {
+      const cwd = ws.homeDir || '/';
+      scratchInitializedRef.current = true;
+      ws.enterScratchHome(cwd);
+      term.initForScratch(usePresetStore.getState().presets, cwd);
+      const next = useTerminalStore.getState();
+      const firstTab = next.tabs.find((t) => t.id === next.activeTabId) ?? next.tabs[0];
+      if (firstTab?.focusedPaneId) {
+        next.launchInstallCommand(firstTab.focusedPaneId, preset, command, autoRegister);
+      }
+      return;
+    }
+    term.launchInstallInAvailablePane(preset, command, autoRegister);
+  };
+
   if (!bootReady && !projectRoot && workspaceKind === 'welcome') {
     return <div className="app-shell h-screen w-screen" />;
   }
@@ -312,6 +393,10 @@ function WorkspaceApp() {
         <SettingsModal />
         <SkinSwitcherModal />
         <PathRegisterModal
+          onToast={(text, tone) => useTerminalStore.getState().showToast(text, tone)}
+        />
+        <InstallRecipeModal
+          onRunInstall={handleRunInstall}
           onToast={(text, tone) => useTerminalStore.getState().showToast(text, tone)}
         />
         <ToastOverlay />
@@ -333,15 +418,15 @@ function WorkspaceApp() {
       {projectRoot ? <QuickOpenModal /> : null}
       <CommandPaletteModal />
       <DraftBoxModal />
+      <HistoryCenterModal />
       <SettingsModal />
       <SkinSwitcherModal />
       <PathRegisterModal
         onToast={(text, tone) => useTerminalStore.getState().showToast(text, tone)}
       />
       <InstallRecipeModal
-        onRunInstall={(paneId, preset, command, autoRegister) =>
-          useTerminalStore.getState().launchInstallCommand(paneId, preset, command, autoRegister)
-        }
+        onRunInstall={handleRunInstall}
+        onToast={(text, tone) => useTerminalStore.getState().showToast(text, tone)}
       />
       <ConfirmModal />
       <ToastOverlay />

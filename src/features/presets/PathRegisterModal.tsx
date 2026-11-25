@@ -102,7 +102,7 @@ export function PathRegisterModal({ onToast }: PathRegisterModalProps) {
   return (
     <div
       data-phase={phase}
-      className="overlay-backdrop fixed inset-0 z-50 flex items-center justify-center bg-app/55 px-4 backdrop-blur-xs"
+      className="overlay-backdrop fixed inset-0 z-[60] flex items-center justify-center bg-app/55 px-4 backdrop-blur-xs"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) closeModal();
       }}
