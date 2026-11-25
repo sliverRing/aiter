@@ -7,6 +7,7 @@ import {
   envGetSummary,
   getCurrentWindowLabel,
   historyHeartbeatAck,
+  historyHotExitSave,
   historyWindowsRestorePlan,
   normalizeIpcError,
   onFsChanged,
@@ -266,6 +267,10 @@ function WorkspaceApp() {
               term.panes,
             );
             await ws.persistLastLayout(enriched);
+            await historyHotExitSave(
+              ws.projectRoot,
+              usePeekStore.getState().buildHotExitState(),
+            ).catch(() => {});
           }
           const returnToWelcome = await windowCloseCheckReturnWelcome(ws.windowLabel).catch(
             () => false,
@@ -322,6 +327,7 @@ function WorkspaceApp() {
       .getState()
       .initForProject(cfg, allPresets, usePresetStore.getState().detectMap);
     void useTreeStore.getState().initProject(projectRoot);
+    void usePeekStore.getState().restoreHotExit(projectRoot);
   }, [projectRoot, presetsLoaded]);
 
   useEffect(() => {
@@ -341,15 +347,20 @@ function WorkspaceApp() {
   useEffect(() => {
     if (!projectRoot) return;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let peekTimer: ReturnType<typeof setTimeout> | null = null;
     const initTerm = useTerminalStore.getState();
     let lastJson = JSON.stringify(
       buildLastLayout(initTerm.tabs, initTerm.activeTabId, initTerm.panes),
     );
+    let lastHotExitJson = JSON.stringify(usePeekStore.getState().buildHotExitState());
     const flushWithGhost = () => {
       const state = useTerminalStore.getState();
-      if (state.tabs.length === 0) return;
-      const layout = captureLayoutSyncWithGhostTails(state.tabs, state.activeTabId, state.panes);
-      void useWorkspaceStore.getState().persistLastLayout(layout);
+      if (state.tabs.length > 0) {
+        const layout = captureLayoutSyncWithGhostTails(state.tabs, state.activeTabId, state.panes);
+        void useWorkspaceStore.getState().persistLastLayout(layout);
+      }
+      const hotExit = usePeekStore.getState().buildHotExitState();
+      void historyHotExitSave(projectRoot, hotExit).catch(() => {});
     };
     const unsub = useTerminalStore.subscribe((state) => {
       if (state.tabs.length === 0) return;
@@ -362,13 +373,25 @@ function WorkspaceApp() {
         void useWorkspaceStore.getState().persistLastLayout(layout);
       }, 500);
     });
+    const unsubPeek = usePeekStore.subscribe(() => {
+      const hotExit = usePeekStore.getState().buildHotExitState();
+      const nextJson = JSON.stringify(hotExit);
+      if (nextJson === lastHotExitJson) return;
+      lastHotExitJson = nextJson;
+      if (peekTimer !== null) clearTimeout(peekTimer);
+      peekTimer = setTimeout(() => {
+        void historyHotExitSave(projectRoot, hotExit).catch(() => {});
+      }, 500);
+    });
     window.addEventListener('blur', flushWithGhost);
     window.addEventListener('beforeunload', flushWithGhost);
     return () => {
       if (timer !== null) clearTimeout(timer);
+      if (peekTimer !== null) clearTimeout(peekTimer);
       window.removeEventListener('blur', flushWithGhost);
       window.removeEventListener('beforeunload', flushWithGhost);
       unsub();
+      unsubPeek();
     };
   }, [projectRoot]);
 

@@ -1,6 +1,16 @@
 import type { PeekDetachedClosedEvent, PeekViewMode } from '@/core/contracts/generated';
 
-export type PeekPresentation = 'overlay' | 'pinned';
+export type PeekPresentation = 'overlay' | 'pinned' | 'expanded';
+
+export type GlassTabKind =
+  | 'code'
+  | 'diff'
+  | 'preview'
+  | 'db-table'
+  | 'db-console'
+  | 'db-redis'
+  | 'db-designer'
+  | 'db-er';
 
 export interface DetachedPeekSnapshot {
   projectRoot: string;

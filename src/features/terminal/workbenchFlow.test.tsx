@@ -77,6 +77,9 @@ vi.mock('@/core/ipc', () => ({
   historyDraftRecord: vi.fn(() => Promise.resolve()),
   historyDraftsSearch: vi.fn(() => Promise.resolve([])),
   historyDraftDelete: vi.fn(() => Promise.resolve()),
+  historyHotExitLoad: vi.fn(() => Promise.resolve(null)),
+  historyHotExitSave: vi.fn(() => Promise.resolve()),
+  historyHotExitClear: vi.fn(() => Promise.resolve()),
   platformGetStatus: vi.fn(() =>
     Promise.resolve({
       cli: {
@@ -157,6 +160,7 @@ import type { CliPreset, ProjectConfig } from '@/core/contracts/generated';
 import { createTranslator, formatAppError, useI18nStore } from '@/core/i18n';
 import { useToastStore } from '@/core/toast';
 import { HistoryCenterModal, useHistoryStore } from '@/features/history';
+import { GlassPeekPanel, usePeekStore } from '@/features/peek';
 import { usePresetStore } from '@/features/presets';
 import { SettingsModal } from '@/features/settings';
 import { Titlebar, ToastOverlay } from '@/features/shell';
@@ -420,20 +424,35 @@ describe('workbench tab switching and toast render flows', () => {
     expect(html).toContain('重启会话');
   });
 
-  it('renders Ghost Tail preview in ResumeSkeletonCard and revamped 3-tab HistoryCenterModal', () => {
-    const ghostHtml = renderToString(
+  it('renders slim fallback bar with unobstructed Ghost Tail in ResumeSkeletonCard and revamped 3-tab HistoryCenterModal', () => {
+    const missingIdHtml = renderToString(
       <ResumeSkeletonCard
         paneId="p-ghost"
         paneTitle="修复窗口关闭闭环"
         preset={{ ...CODEX_PRESET, resumeArgs: ['resume', '--last'] }}
         liveCwd="/repo/aiter/src"
         ghostTailLines={['$ pnpm test', 'Tests 139 passed']}
+        fallbackReason="missing-session-id"
       />,
     );
-    expect(ghostHtml).toContain('修复窗口关闭闭环');
-    expect(ghostHtml).toContain('$ pnpm test');
-    expect(ghostHtml).toContain('Tests 139 passed');
-    expect(ghostHtml).toContain('/repo/aiter/src');
+    expect(missingIdHtml).toContain('修复窗口关闭闭环');
+    expect(missingIdHtml).toContain('未关联上次会话');
+    expect(missingIdHtml).toContain('$ pnpm test');
+    expect(missingIdHtml).toContain('Tests 139 passed');
+    expect(missingIdHtml).toContain('/repo/aiter/src');
+
+    const failedHtml = renderToString(
+      <ResumeSkeletonCard
+        paneId="p-failed"
+        paneTitle="修复窗口关闭闭环"
+        preset={{ ...CODEX_PRESET, resumeArgs: ['resume', '--last'] }}
+        aiSessionId="sess-12345678"
+        fallbackReason="resume-failed"
+      />,
+    );
+    expect(failedHtml).toContain('上次会话恢复失败');
+    expect(failedHtml).toContain('重试续接');
+    expect(failedHtml).toContain('sess-123');
 
     useWorkspaceStore.setState({ projectRoot: '/repo/aiter', workspaceKind: 'local-project' });
     useHistoryStore.setState({
@@ -614,5 +633,99 @@ describe('workbench tab switching and toast render flows', () => {
     expect(uninstalledSlice).toContain('一键安装');
     expect(uninstalledSlice).not.toContain('role="switch"');
     expect(uninstalledSlice).not.toContain('<select');
+  });
+
+  it('renders multi-tab bar, dirty dot, and expanded presentation in GlassPeekPanel', () => {
+    useWorkspaceStore.setState({ projectRoot: '/repo/aiter', workspaceKind: 'local-project' });
+    usePeekStore.setState({
+      projectRoot: '/repo/aiter',
+      isOpen: true,
+      presentation: 'expanded',
+      lastCompactPresentation: 'overlay',
+      activeTabId: 't-1',
+      relPath: 'src/a.ts',
+      viewMode: 'code',
+      loading: true,
+      isDirty: true,
+      tabs: [
+        {
+          id: 't-1',
+          kind: 'code',
+          title: 'a.ts',
+          relPath: 'src/a.ts',
+          viewMode: 'code',
+          diffLayout: 'unified',
+          targetLine: null,
+          jumpNonce: 0,
+          loading: true,
+          saving: false,
+          error: null,
+          fileData: null,
+          diffData: null,
+          draftContent: 'dirty',
+          savedContent: 'clean',
+          isDirty: true,
+          diskChangedWhileDirty: false,
+        },
+        {
+          id: 't-2',
+          kind: 'code',
+          title: 'b.ts',
+          relPath: 'src/b.ts',
+          viewMode: 'code',
+          diffLayout: 'unified',
+          targetLine: null,
+          jumpNonce: 0,
+          loading: false,
+          saving: false,
+          error: null,
+          fileData: null,
+          diffData: null,
+          draftContent: 'clean',
+          savedContent: 'clean',
+          isDirty: false,
+          diskChangedWhileDirty: false,
+        },
+      ],
+    });
+
+    const html = renderToString(<GlassPeekPanel />);
+    expect(html).toContain('data-side="expanded"');
+    expect(html).toContain('a.ts');
+    expect(html).toContain('b.ts');
+    expect(html).toContain('未保存');
+  });
+
+  it('keeps surviving panes in stable flat data-pane-slot containers across split and close', () => {
+    useWorkspaceStore.setState({ projectRoot: '/repo/aiter', workspaceKind: 'local-project' });
+    useTerminalStore.getState().initForProject(SAVED_CONFIG, [CODEX_PRESET]);
+    const initialTab = useTerminalStore.getState().tabs[0];
+    expect(initialTab).toBeDefined();
+    if (!initialTab) return;
+    const origPaneId = initialTab.focusedPaneId;
+
+    const singleHtml = renderToString(<SplitTreeView />);
+    expect(singleHtml).toContain(`data-pane-slot="${origPaneId}"`);
+    expect(singleHtml).toContain('width:100%;height:100%');
+
+    // Horizontal split -> vertical split keeps origPaneId directly inside the same flat stage
+    expect(useTerminalStore.getState().splitPane(origPaneId, 'horizontal')).toBe(true);
+    const secondPaneId = useTerminalStore.getState().tabs[0]?.focusedPaneId ?? '';
+    expect(useTerminalStore.getState().splitPane(secondPaneId, 'vertical')).toBe(true);
+    const thirdPaneId = useTerminalStore.getState().tabs[0]?.focusedPaneId ?? '';
+
+    const multiHtml = renderToString(<SplitTreeView />);
+    expect(multiHtml).toContain(`data-pane-slot="${origPaneId}"`);
+    expect(multiHtml).toContain(`data-pane-slot="${secondPaneId}"`);
+    expect(multiHtml).toContain(`data-pane-slot="${thirdPaneId}"`);
+    expect(multiHtml.match(/aria-orientation=/g)).toHaveLength(2);
+
+    // Closing a sibling leaves origPaneId mounted with 100% / resized slot
+    useTerminalStore.getState().closePaneForce(secondPaneId);
+    const afterCloseHtml = renderToString(<SplitTreeView />);
+    expect(afterCloseHtml).toContain(`data-pane-slot="${origPaneId}"`);
+    expect(afterCloseHtml).toContain(`data-pane-slot="${thirdPaneId}"`);
+    expect(afterCloseHtml).not.toContain(`data-pane-slot="${secondPaneId}"`);
+    expect(afterCloseHtml.match(/aria-orientation=/g)).toHaveLength(1);
   });
 });

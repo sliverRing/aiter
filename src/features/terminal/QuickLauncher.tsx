@@ -140,6 +140,7 @@ export function QuickLauncher({ paneId, isFocused }: QuickLauncherProps) {
         liveCwd={pane.liveCwd}
         aiSessionId={pane.aiSessionId}
         ghostTailLines={pane.ghostTailLines}
+        fallbackReason={pane.resumeFallbackReason}
       />
     );
   }

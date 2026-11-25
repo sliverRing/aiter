@@ -37,15 +37,16 @@ mod bindings {
         CliInstallStatus, CliPreset, CommandHistoryEntry, DetectResult, DetectStatus, DirEntryNode,
         DraftHistoryEntry, EnvProbeSource, EnvSummary, FileReadResult, FinderActionStatus,
         FsChangedEvent, FsEntryKind, FuzzyFileMatch, GitDiffResult, GitFileStatus,
-        GitStatusChangedEvent, GitStatusSnapshot, HistoryScope, InstallRecipe, LayoutCommandEvent,
-        LocalePreference, NamedLayoutTemplate, PaneStatus, PathRegisterPlan, PathRegisterResult,
-        PeekDetachedClosedEvent, PeekInjectEvent, PeekInjectKind, PeekOpenFileEvent, PeekViewMode,
-        PlatformStatus, PresetInstallRecipes, ProjectConfig, ProjectConfigPatch, ProjectLastLayout,
-        ProjectSummary, PromptSnippet, PtyExitEvent, PtyOscCwdEvent, PtySpawnRequest,
-        PtySpawnResponse, PtyStatusEvent, PtyTailResponse, SavedClipboardImage, SavedWindowEntry,
-        SessionCliKind, SkinDefinition, SplitLayoutNode, StartupBehavior, TerminalCursorStyle,
-        VibrancyMaterial, WindowBootContext, WindowOpenProjectResult, WindowOpenScratchResult,
-        WindowRestorePlan, WorkspaceKind, WorkspaceSnapshotRecord,
+        GitStatusChangedEvent, GitStatusSnapshot, HistoryScope, HotExitState, HotExitTabEntry,
+        InstallRecipe, LayoutCommandEvent, LocalePreference, NamedLayoutTemplate, PaneStatus,
+        PathRegisterPlan, PathRegisterResult, PeekDetachedClosedEvent, PeekInjectEvent,
+        PeekInjectKind, PeekOpenFileEvent, PeekViewMode, PlatformStatus, PresetInstallRecipes,
+        ProjectConfig, ProjectConfigPatch, ProjectLastLayout, ProjectSummary, PromptSnippet,
+        PtyExitEvent, PtyOscCwdEvent, PtySpawnRequest, PtySpawnResponse, PtyStatusEvent,
+        PtyTailResponse, SavedClipboardImage, SavedWindowEntry, SessionCliKind, SkinDefinition,
+        SplitLayoutNode, StartupBehavior, TerminalCursorStyle, VibrancyMaterial, WindowBootContext,
+        WindowOpenProjectResult, WindowOpenScratchResult, WindowRestorePlan, WorkspaceKind,
+        WorkspaceSnapshotRecord,
     };
 
     #[test]
@@ -100,6 +101,8 @@ mod bindings {
         AiSessionDetail::export_all(&cfg)?;
         CommandHistoryEntry::export_all(&cfg)?;
         DraftHistoryEntry::export_all(&cfg)?;
+        HotExitTabEntry::export_all(&cfg)?;
+        HotExitState::export_all(&cfg)?;
         ProjectConfig::export_all(&cfg)?;
         ProjectConfigPatch::export_all(&cfg)?;
         ProjectSummary::export_all(&cfg)?;

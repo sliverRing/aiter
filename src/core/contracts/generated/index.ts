@@ -27,6 +27,8 @@ export type * from './GitFileStatus';
 export type * from './GitStatusChangedEvent';
 export type * from './GitStatusSnapshot';
 export type * from './HistoryScope';
+export type * from './HotExitState';
+export type * from './HotExitTabEntry';
 export type * from './IconShapeRendering';
 export type * from './ImagePasteMode';
 export type * from './InstallRecipe';

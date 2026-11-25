@@ -4,7 +4,7 @@ export interface FocusScopeContext {
   activeElement: { closest?: (selector: string) => unknown } | null | undefined;
   hasBlockingModal: boolean;
   peekOpen: boolean;
-  peekPresentation: 'overlay' | 'pinned' | 'detached';
+  peekPresentation: 'overlay' | 'pinned' | 'expanded' | 'detached';
 }
 
 export function resolveActiveFocusScope(ctx: FocusScopeContext): FocusScope {
@@ -24,10 +24,9 @@ export function resolveActiveFocusScope(ctx: FocusScopeContext): FocusScope {
     }
   }
 
-  // Note: when Glass Peek is open in detached/pinned/overlay mode without explicit DOM focus inside
-  // editor, keyboard shortcuts keep routing to terminal unless editor actually holds focus.
-  void ctx.peekOpen;
-  void ctx.peekPresentation;
+  if (ctx.peekOpen && ctx.peekPresentation === 'expanded') {
+    return 'editor';
+  }
   return 'terminal';
 }
 

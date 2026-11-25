@@ -15,6 +15,16 @@ const activeEntries = new Map<string, PoolEntry>();
 const lostPanes = new Set<string>();
 let accessSeq = 0;
 
+/**
+ * `@xterm/addon-webgl@0.18.0` uses `precision lowp float` in its WebGL2 fragment
+ * shader and dynamic glyph atlas uploads, which shreds CJK/dim glyphs on macOS
+ * WKWebView (Metal ANGLE). Fall back to xterm's native CoreText DOM renderer there.
+ */
+export function isWebkitWebglAtlasUnsafe(userAgent?: string): boolean {
+  const ua = userAgent ?? (typeof navigator !== 'undefined' ? navigator.userAgent : '');
+  return /AppleWebKit/i.test(ua) && !/Chrome|Chromium|Edg|OPR|Firefox/i.test(ua);
+}
+
 export function isWebglBlocked(paneId: string): boolean {
   return lostPanes.has(paneId);
 }

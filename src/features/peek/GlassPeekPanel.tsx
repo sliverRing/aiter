@@ -9,6 +9,7 @@ import { collectLeafPaneIds, useTerminalStore } from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
 import { GlassPeekBody } from './GlassPeekBody';
 import { GlassPeekHeader } from './GlassPeekHeader';
+import { GlassPeekTabBar } from './GlassPeekTabBar';
 import type { FeedTargetPane } from './SelectionFeedCapsule';
 import { computeSmartDodgePlacement } from './smartDodge';
 import { usePeekStore } from './store';
@@ -30,6 +31,8 @@ export function GlassPeekPanel() {
   const isOpen = usePeekStore((s) => s.isOpen);
   const presentation = usePeekStore((s) => s.presentation);
   const pinnedWidth = usePeekStore((s) => s.pinnedWidth);
+  const tabsState = usePeekStore((s) => s.tabs);
+  const activePeekTabId = usePeekStore((s) => s.activeTabId);
   const relPath = usePeekStore((s) => s.relPath);
   const viewMode = usePeekStore((s) => s.viewMode);
   const diffLayout = usePeekStore((s) => s.diffLayout);
@@ -45,9 +48,13 @@ export function GlassPeekPanel() {
   const diskChangedWhileDirty = usePeekStore((s) => s.diskChangedWhileDirty);
   const activeSelection = usePeekStore((s) => s.activeSelection);
 
+  const selectPeekTab = usePeekStore((s) => s.selectTab);
+  const closePeekTab = usePeekStore((s) => s.closeTab);
+  const reorderPeekTab = usePeekStore((s) => s.reorderTab);
   const setViewMode = usePeekStore((s) => s.setViewMode);
   const setDiffLayout = usePeekStore((s) => s.setDiffLayout);
   const togglePinned = usePeekStore((s) => s.togglePinned);
+  const toggleExpanded = usePeekStore((s) => s.toggleExpanded);
   const setPinnedWidth = usePeekStore((s) => s.setPinnedWidth);
   const updateDraft = usePeekStore((s) => s.updateDraft);
   const saveFile = usePeekStore((s) => s.saveFile);
@@ -162,6 +169,13 @@ export function GlassPeekPanel() {
       data-focus-scope="editor"
       className="glass-peek-panel flex h-full w-full flex-col overflow-hidden rounded-skin-md"
     >
+      <GlassPeekTabBar
+        tabs={tabsState}
+        activeTabId={activePeekTabId}
+        onSelectTab={selectPeekTab}
+        onCloseTab={(tabId) => closePeekTab(tabId)}
+        onReorderTab={reorderPeekTab}
+      />
       <GlassPeekHeader
         relPath={activeRelPath}
         isDirty={isDirty}
@@ -176,6 +190,7 @@ export function GlassPeekPanel() {
         onSave={() => void saveFile()}
         onDiscard={handleDiscard}
         onTogglePin={togglePinned}
+        onToggleExpand={toggleExpanded}
         onDetach={() => void detachToWindow()}
         onClose={() => close()}
       />
@@ -203,6 +218,18 @@ export function GlassPeekPanel() {
       />
     </div>
   );
+
+  if (presentation === 'expanded') {
+    return (
+      <div
+        data-side="expanded"
+        data-phase={phase}
+        className="peek-slide absolute inset-0 z-30 flex"
+      >
+        {panelInner}
+      </div>
+    );
+  }
 
   if (presentation === 'pinned') {
     return (

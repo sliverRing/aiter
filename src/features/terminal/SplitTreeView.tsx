@@ -4,164 +4,25 @@ import { useI18n } from '@/core/i18n';
 import { useResizeDrag } from '@/design-system/primitives';
 import { PaneFrame } from './PaneFrame';
 import {
-  type SplitNode,
-  type SplitViewportSize,
+  type FlatGutterLayout,
   canSplitPaneInTree,
   collectLeafPaneIds,
+  computeSplitOverlayLayout,
   computeSplitRatioBounds,
-  containsPane,
+  linearRectToStyle,
+  resolveLinearDimPx,
 } from './splitTree';
 import { useTerminalStore } from './store';
 
-interface NodeViewProps {
-  tabId: string;
-  tabRoot: SplitNode;
-  node: SplitNode;
-  leafOrder: string[];
-  focusedPaneId: string;
-  zoomedPaneId: string | null;
-  viewportSize: SplitViewportSize | null;
-  isTabVisible: boolean;
-}
-
-function SplitNodeView({
-  tabId,
-  tabRoot,
-  node,
-  leafOrder,
-  focusedPaneId,
-  zoomedPaneId,
-  viewportSize,
-  isTabVisible,
-}: NodeViewProps) {
-  const { t } = useI18n();
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const trackResize = useResizeDrag();
-  const updateRatio = useTerminalStore((s) => s.updateRatio);
-
-  if (node.type === 'leaf') {
-    const paneIndex = Math.max(1, leafOrder.indexOf(node.paneId) + 1);
-    const splitRightCheck = canSplitPaneInTree(tabRoot, node.paneId, 'horizontal', viewportSize);
-    const splitDownCheck = canSplitPaneInTree(tabRoot, node.paneId, 'vertical', viewportSize);
-    return (
-      <PaneFrame
-        paneId={node.paneId}
-        paneIndex={paneIndex}
-        paneCount={leafOrder.length}
-        isZoomed={zoomedPaneId === node.paneId}
-        isFocused={isTabVisible && focusedPaneId === node.paneId}
-        isTabVisible={isTabVisible}
-        splitRightCheck={splitRightCheck}
-        splitDownCheck={splitDownCheck}
-      />
-    );
-  }
-
-  const isHorizontal = node.direction === 'horizontal';
-  const hideFirst = Boolean(zoomedPaneId && !containsPane(node.first, zoomedPaneId));
-  const hideSecond = Boolean(zoomedPaneId && !containsPane(node.second, zoomedPaneId));
-  const isZoomBranchActive = hideFirst || hideSecond;
-
-  const startResize = (e: ReactMouseEvent<HTMLElement>) => {
-    if (e.button !== 0 || isZoomBranchActive) return;
-    e.preventDefault();
-    const container = containerRef.current;
-    if (!container) return;
-    const rect = container.getBoundingClientRect();
-    const bounds = computeSplitRatioBounds(node, isHorizontal ? rect.width : rect.height);
-    trackResize(isHorizontal ? 'col-resize' : 'row-resize', (moveEvt) => {
-      const nextRatio = isHorizontal
-        ? (moveEvt.clientX - rect.left) / Math.max(1, rect.width)
-        : (moveEvt.clientY - rect.top) / Math.max(1, rect.height);
-      updateRatio(tabId, node.id, nextRatio, bounds);
-    });
-  };
-
-  return (
-    <div
-      ref={containerRef}
-      className={[
-        'flex h-full w-full min-h-0 min-w-0',
-        isHorizontal ? 'flex-row' : 'flex-col',
-      ].join(' ')}
-    >
-      <div
-        className={hideFirst ? 'hidden' : 'flex min-h-0 min-w-0 overflow-hidden'}
-        style={
-          hideFirst
-            ? undefined
-            : hideSecond
-              ? { flex: '1 1 0%' }
-              : { flexGrow: node.ratio, flexShrink: 1, flexBasis: 0 }
-        }
-      >
-        <SplitNodeView
-          tabId={tabId}
-          tabRoot={tabRoot}
-          node={node.first}
-          leafOrder={leafOrder}
-          focusedPaneId={focusedPaneId}
-          zoomedPaneId={zoomedPaneId}
-          viewportSize={viewportSize}
-          isTabVisible={isTabVisible && !hideFirst}
-        />
-      </div>
-
-      {/* Tonal gutter split resizer */}
-      {!isZoomBranchActive ? (
-        <hr
-          aria-orientation={isHorizontal ? 'vertical' : 'horizontal'}
-          aria-valuenow={Math.round(node.ratio * 100)}
-          tabIndex={0}
-          data-tooltip={t('pane.resetSplitTooltip')}
-          onMouseDown={startResize}
-          onDoubleClick={() => {
-            const rect = containerRef.current?.getBoundingClientRect();
-            const bounds = rect
-              ? computeSplitRatioBounds(node, isHorizontal ? rect.width : rect.height)
-              : undefined;
-            updateRatio(tabId, node.id, 0.5, bounds);
-          }}
-          className={[
-            'm-0 flex shrink-0 items-center justify-center border-0 bg-transparent after:rounded-full after:bg-accent-alt after:opacity-0 after:transition-opacity after:content-[""] hover:after:opacity-80',
-            isHorizontal
-              ? 'h-full w-[8px] cursor-col-resize after:h-10 after:w-[2px]'
-              : 'h-[8px] w-full cursor-row-resize after:h-[2px] after:w-10',
-          ].join(' ')}
-        />
-      ) : null}
-
-      <div
-        className={hideSecond ? 'hidden' : 'flex min-h-0 min-w-0 overflow-hidden'}
-        style={
-          hideSecond
-            ? undefined
-            : hideFirst
-              ? { flex: '1 1 0%' }
-              : { flexGrow: 1 - node.ratio, flexShrink: 1, flexBasis: 0 }
-        }
-      >
-        <SplitNodeView
-          tabId={tabId}
-          tabRoot={tabRoot}
-          node={node.second}
-          leafOrder={leafOrder}
-          focusedPaneId={focusedPaneId}
-          zoomedPaneId={zoomedPaneId}
-          viewportSize={viewportSize}
-          isTabVisible={isTabVisible && !hideSecond}
-        />
-      </div>
-    </div>
-  );
-}
-
 export function SplitTreeView() {
+  const { t } = useI18n();
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const trackResize = useResizeDrag();
   const tabs = useTerminalStore((s) => s.tabs);
   const activeTabId = useTerminalStore((s) => s.activeTabId);
   const viewportSize = useTerminalStore((s) => s.viewportSize);
   const setViewportSize = useTerminalStore((s) => s.setViewportSize);
+  const updateRatio = useTerminalStore((s) => s.updateRatio);
 
   useEffect(() => {
     const el = rootRef.current;
@@ -179,26 +40,116 @@ export function SplitTreeView() {
     return () => obs.disconnect();
   }, [setViewportSize]);
 
+  const startResize = (
+    tabId: string,
+    gutter: FlatGutterLayout,
+    e: ReactMouseEvent<HTMLElement>,
+  ) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const container = rootRef.current;
+    if (!container) return;
+    const rootRect = container.getBoundingClientRect();
+    const isHorizontal = gutter.direction === 'horizontal';
+    const parentStart = isHorizontal
+      ? rootRect.left + resolveLinearDimPx(gutter.parentRect.left, rootRect.width)
+      : rootRect.top + resolveLinearDimPx(gutter.parentRect.top, rootRect.height);
+    const parentSize = isHorizontal
+      ? resolveLinearDimPx(gutter.parentRect.width, rootRect.width)
+      : resolveLinearDimPx(gutter.parentRect.height, rootRect.height);
+    const bounds = computeSplitRatioBounds(gutter.node, parentSize);
+    trackResize(isHorizontal ? 'col-resize' : 'row-resize', (moveEvt) => {
+      const pointerPos = isHorizontal ? moveEvt.clientX : moveEvt.clientY;
+      const nextRatio = (pointerPos - parentStart) / Math.max(1, parentSize);
+      updateRatio(tabId, gutter.splitId, nextRatio, bounds);
+    });
+  };
+
   return (
     <div ref={rootRef} className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
       {tabs.map((tab) => {
         const isVisible = tab.id === activeTabId;
         const leafOrder = collectLeafPaneIds(tab.root);
+        const overlay = computeSplitOverlayLayout(tab.root, tab.zoomedPaneId);
         return (
           <div
             key={tab.id}
             className={isVisible ? 'tab-stage-enter flex h-full w-full' : 'hidden h-full w-full'}
           >
-            <SplitNodeView
-              tabId={tab.id}
-              tabRoot={tab.root}
-              node={tab.root}
-              leafOrder={leafOrder}
-              focusedPaneId={tab.focusedPaneId}
-              zoomedPaneId={tab.zoomedPaneId}
-              viewportSize={viewportSize}
-              isTabVisible={isVisible}
-            />
+            <div className="relative flex h-full w-full min-h-0 min-w-0 flex-1">
+              {leafOrder.map((paneId, idx) => {
+                const layout = overlay.panes[paneId];
+                if (!layout) return null;
+                const splitRightCheck = canSplitPaneInTree(
+                  tab.root,
+                  paneId,
+                  'horizontal',
+                  viewportSize,
+                );
+                const splitDownCheck = canSplitPaneInTree(
+                  tab.root,
+                  paneId,
+                  'vertical',
+                  viewportSize,
+                );
+                return (
+                  <div
+                    key={paneId}
+                    data-pane-slot={paneId}
+                    className={
+                      layout.hidden ? 'hidden' : 'absolute flex min-h-0 min-w-0 overflow-hidden'
+                    }
+                    style={layout.hidden ? undefined : linearRectToStyle(layout.rect)}
+                  >
+                    <PaneFrame
+                      paneId={paneId}
+                      paneIndex={idx + 1}
+                      paneCount={leafOrder.length}
+                      isZoomed={tab.zoomedPaneId === paneId}
+                      isFocused={isVisible && tab.focusedPaneId === paneId}
+                      isTabVisible={isVisible && !layout.hidden}
+                      splitRightCheck={splitRightCheck}
+                      splitDownCheck={splitDownCheck}
+                    />
+                  </div>
+                );
+              })}
+
+              {overlay.gutters.map((gutter) => {
+                const isHorizontal = gutter.direction === 'horizontal';
+                return (
+                  <hr
+                    key={gutter.splitId}
+                    aria-orientation={isHorizontal ? 'vertical' : 'horizontal'}
+                    aria-valuenow={Math.round(gutter.ratio * 100)}
+                    tabIndex={0}
+                    data-tooltip={t('pane.resetSplitTooltip')}
+                    onMouseDown={(e) => startResize(tab.id, gutter, e)}
+                    onDoubleClick={() => {
+                      const rootRect = rootRef.current?.getBoundingClientRect();
+                      const parentSize = rootRect
+                        ? resolveLinearDimPx(
+                            isHorizontal ? gutter.parentRect.width : gutter.parentRect.height,
+                            isHorizontal ? rootRect.width : rootRect.height,
+                          )
+                        : undefined;
+                      const bounds =
+                        parentSize !== undefined
+                          ? computeSplitRatioBounds(gutter.node, parentSize)
+                          : undefined;
+                      updateRatio(tab.id, gutter.splitId, 0.5, bounds);
+                    }}
+                    style={linearRectToStyle(gutter.rect)}
+                    className={[
+                      'absolute m-0 flex items-center justify-center border-0 bg-transparent after:rounded-full after:bg-accent-alt after:opacity-0 after:transition-opacity after:content-[""] hover:after:opacity-80',
+                      isHorizontal
+                        ? 'cursor-col-resize after:h-10 after:w-[2px]'
+                        : 'cursor-row-resize after:h-[2px] after:w-10',
+                    ].join(' ')}
+                  />
+                );
+              })}
+            </div>
           </div>
         );
       })}

@@ -4,8 +4,8 @@ use tauri::State;
 
 use crate::contracts::{
     AiSessionDetail, AiSessionSummary, CommandHistoryEntry, DraftHistoryEntry, HistoryScope,
-    NamedLayoutTemplate, ProjectLastLayout, SavedWindowEntry, SessionCliKind, WindowRestorePlan,
-    WorkspaceSnapshotRecord,
+    HotExitState, NamedLayoutTemplate, ProjectLastLayout, SavedWindowEntry, SessionCliKind,
+    WindowRestorePlan, WorkspaceSnapshotRecord,
 };
 use crate::error::{AppError, ErrorCode};
 use crate::services::history::AiSessionQuery;
@@ -284,6 +284,40 @@ pub async fn history_drafts_search(
 pub async fn history_draft_delete(state: State<'_, AppState>, id: String) -> Result<(), AppError> {
     let svc = state.history_service.clone();
     tauri::async_runtime::spawn_blocking(move || svc.delete_draft(&id))
+        .await
+        .map_err(|err| AppError::new(ErrorCode::ConfigIoError, err.to_string()))?
+}
+
+#[tauri::command]
+pub async fn history_hot_exit_save(
+    state: State<'_, AppState>,
+    project_root: String,
+    hot_exit: HotExitState,
+) -> Result<(), AppError> {
+    let svc = state.history_service.clone();
+    tauri::async_runtime::spawn_blocking(move || svc.save_hot_exit(&project_root, &hot_exit))
+        .await
+        .map_err(|err| AppError::new(ErrorCode::ConfigIoError, err.to_string()))?
+}
+
+#[tauri::command]
+pub async fn history_hot_exit_load(
+    state: State<'_, AppState>,
+    project_root: String,
+) -> Result<Option<HotExitState>, AppError> {
+    let svc = state.history_service.clone();
+    tauri::async_runtime::spawn_blocking(move || svc.load_hot_exit(&project_root))
+        .await
+        .map_err(|err| AppError::new(ErrorCode::ConfigIoError, err.to_string()))?
+}
+
+#[tauri::command]
+pub async fn history_hot_exit_clear(
+    state: State<'_, AppState>,
+    project_root: String,
+) -> Result<(), AppError> {
+    let svc = state.history_service.clone();
+    tauri::async_runtime::spawn_blocking(move || svc.clear_hot_exit(&project_root))
         .await
         .map_err(|err| AppError::new(ErrorCode::ConfigIoError, err.to_string()))?
 }

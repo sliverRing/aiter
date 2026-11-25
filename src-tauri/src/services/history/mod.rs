@@ -6,14 +6,15 @@ use rusqlite::Connection;
 
 use crate::contracts::{
     AiSessionDetail, AiSessionSummary, CommandHistoryEntry, DraftHistoryEntry, HistoryScope,
-    NamedLayoutTemplate, ProjectLastLayout, SavedWindowEntry, SessionCliKind, WindowRestorePlan,
-    WorkspaceSnapshotRecord,
+    HotExitState, NamedLayoutTemplate, ProjectLastLayout, SavedWindowEntry, SessionCliKind,
+    WindowRestorePlan, WorkspaceSnapshotRecord,
 };
 use crate::error::{AppError, ErrorCode};
 
 pub mod ai_parsers;
 pub mod ai_scanner;
 pub mod db;
+pub mod hot_exit;
 pub mod omni_history;
 pub mod redact;
 pub mod snapshots;
@@ -228,5 +229,17 @@ impl HistoryService {
     pub fn delete_draft(&self, id: &str) -> Result<(), AppError> {
         let conn = self.lock_conn()?;
         omni_history::delete_draft(&conn, id)
+    }
+
+    pub fn save_hot_exit(&self, project_root: &str, state: &HotExitState) -> Result<(), AppError> {
+        hot_exit::save_hot_exit(&self.data_dir, project_root, state)
+    }
+
+    pub fn load_hot_exit(&self, project_root: &str) -> Result<Option<HotExitState>, AppError> {
+        hot_exit::load_hot_exit(&self.data_dir, project_root)
+    }
+
+    pub fn clear_hot_exit(&self, project_root: &str) -> Result<(), AppError> {
+        hot_exit::clear_hot_exit(&self.data_dir, project_root)
     }
 }

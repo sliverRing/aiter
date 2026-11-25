@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::{ProjectLastLayout, WorkspaceKind};
+use super::{PeekViewMode, ProjectLastLayout, WorkspaceKind};
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -130,4 +130,26 @@ pub struct DraftHistoryEntry {
     pub prompt_text: String,
     pub target_mode: String,
     pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct HotExitTabEntry {
+    pub rel_path: String,
+    pub view_mode: PeekViewMode,
+    pub draft_content: String,
+    pub saved_content: String,
+    pub is_dirty: bool,
+    pub target_line: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct HotExitState {
+    pub active_rel_path: Option<String>,
+    pub presentation: String,
+    pub is_open: bool,
+    pub tabs: Vec<HotExitTabEntry>,
 }

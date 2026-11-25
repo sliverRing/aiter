@@ -565,7 +565,7 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
     expect(newPane?.launchSpec?.args).toEqual(['brew install --cask codex']);
   });
 
-  it('auto-spawns restored shell panes while keeping AI CLI panes in resume-skeleton mode', () => {
+  it('auto-resumes active exact-session AI panes, lazy-loads inactive tabs, and falls back safely without ID or on early exit', () => {
     const shellPreset: CliPreset = {
       ...CODEX_PRESET,
       id: 'shell',
@@ -576,8 +576,63 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
       resumeArgs: null,
       detectBin: null,
     };
+    const detectMap = {
+      codex: {
+        installed: true,
+        status: 'inPath' as const,
+        binPath: '/usr/bin/codex',
+        missingPathDir: null,
+      },
+    };
+
+    // 1. Active AI tab with exact aiSessionId resumes immediately into live terminal;
+    //    active AI tab without aiSessionId stays in slim fallback to avoid `--last` collision;
+    //    inactive AI tab with exact aiSessionId stays lazy until selected.
     const cfg = makeConfig(
       [
+        {
+          id: 't-active-ai',
+          title: '重构历史中心',
+          customTitle: false,
+          focusedLeafIndex: 0,
+          zoomedLeafIndex: null,
+          root: {
+            type: 'split',
+            direction: 'horizontal',
+            ratio: 0.5,
+            first: {
+              type: 'leaf',
+              presetId: 'codex',
+              title: '重构历史中心',
+              liveCwd: '/repo/aiter',
+              aiSessionId: 'sess-codex-77',
+              ghostTailLines: ['> done'],
+            },
+            second: {
+              type: 'leaf',
+              presetId: 'codex',
+              title: 'Codex',
+              liveCwd: '/repo/aiter',
+              aiSessionId: null,
+              ghostTailLines: ['> legacy'],
+            },
+          },
+        },
+        {
+          id: 't-bg-ai',
+          title: '后台分析',
+          customTitle: false,
+          focusedLeafIndex: 0,
+          zoomedLeafIndex: null,
+          root: {
+            type: 'leaf',
+            presetId: 'codex',
+            title: '后台分析',
+            liveCwd: '/repo/aiter/src',
+            aiSessionId: 'sess-codex-88',
+            ghostTailLines: [],
+          },
+        },
         {
           id: 't-shell',
           title: 'Shell',
@@ -593,35 +648,75 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
             ghostTailLines: [],
           },
         },
-        {
-          id: 't-ai',
-          title: '重构历史中心',
-          customTitle: false,
-          focusedLeafIndex: 0,
-          zoomedLeafIndex: null,
-          root: {
-            type: 'leaf',
-            presetId: 'codex',
-            title: '重构历史中心',
-            liveCwd: '/repo/aiter',
-            aiSessionId: 'sess-codex-77',
-            ghostTailLines: ['> done'],
-          },
-        },
       ],
-      't-shell',
+      't-active-ai',
     );
 
     const store = useTerminalStore.getState();
-    store.initForProject(cfg, [shellPreset, CODEX_PRESET]);
+    store.initForProject(cfg, [shellPreset, CODEX_PRESET], detectMap);
     const next = useTerminalStore.getState();
-    expect(next.tabs).toHaveLength(2);
-    const shellPane = next.panes[next.tabs[0]?.focusedPaneId ?? ''];
-    const aiPane = next.panes[next.tabs[1]?.focusedPaneId ?? ''];
-    expect(shellPane?.mode).toBe('terminal');
-    expect(shellPane?.liveCwd).toBe('/repo/aiter/src');
-    expect(aiPane?.mode).toBe('resume-skeleton');
-    expect(aiPane?.title).toBe('重构历史中心');
+    expect(next.tabs).toHaveLength(3);
+
+    const activeTab = next.tabs[0];
+    const bgTab = next.tabs[1];
+    const shellTab = next.tabs[2];
+    expect(activeTab).toBeDefined();
+    expect(bgTab).toBeDefined();
+    expect(shellTab).toBeDefined();
+    if (!activeTab || !bgTab || !shellTab) return;
+
+    const activeFirstId = activeTab.focusedPaneId;
+    const exactPane = next.panes[activeFirstId];
+    const missingIdPane = Object.values(next.panes).find(
+      (p) => p.id !== activeFirstId && p.aiSessionId === null && p.presetId === 'codex',
+    );
+    const bgPaneBefore = next.panes[bgTab.focusedPaneId];
+    const shellPaneBefore = next.panes[shellTab.focusedPaneId];
+
+    expect(exactPane?.mode).toBe('terminal');
+    expect(exactPane?.launchSpec?.autoResumed).toBe(true);
+    expect(exactPane?.launchSpec?.args).toEqual(['resume', 'sess-codex-77']);
+    expect(exactPane?.launchSpec?.title).toBe('重构历史中心');
+    expect(missingIdPane?.mode).toBe('resume-skeleton');
+    expect(missingIdPane?.resumeFallbackReason).toBe('missing-session-id');
+    expect(bgPaneBefore?.mode).toBe('resume-skeleton');
+    expect(bgPaneBefore?.resumeFallbackReason).toBe('pending-tab');
+    expect(shellPaneBefore?.mode).toBe('resume-skeleton');
+    expect(shellPaneBefore?.resumeFallbackReason).toBe('pending-tab');
+
+    // 2. Selecting lazy background tab promotes exact AI pane immediately
+    store.selectTab(bgTab.id);
+    const afterBgSelect = useTerminalStore.getState();
+    const bgPaneAfter = afterBgSelect.panes[bgTab.focusedPaneId];
+    expect(bgPaneAfter?.mode).toBe('terminal');
+    expect(bgPaneAfter?.resumeFallbackReason).toBeNull();
+    expect(bgPaneAfter?.launchSpec?.args).toEqual(['resume', 'sess-codex-88']);
+
+    store.selectTab(shellTab.id);
+    expect(useTerminalStore.getState().panes[shellTab.focusedPaneId]?.mode).toBe('terminal');
+
+    // 3. Early non-zero exit (< 8s) on an autoResumed pane degrades cleanly to resume-failed
+    store.setPanePty(activeFirstId, 'pty-auto-1', '重构历史中心', '/repo/aiter');
+    store.applyExitEvent({ ptyId: 'pty-auto-1', exitCode: 1, signal: null });
+    const failedFallback = useTerminalStore.getState().panes[activeFirstId];
+    expect(failedFallback?.mode).toBe('resume-skeleton');
+    expect(failedFallback?.ptyId).toBeNull();
+    expect(failedFallback?.resumeFallbackReason).toBe('resume-failed');
+    expect(failedFallback?.aiSessionId).toBe('sess-codex-77');
+
+    // 4. Clean exit (exitCode 0) stays in normal exited terminal state
+    store.launchPanePreset(
+      bgTab.focusedPaneId,
+      CODEX_PRESET,
+      true,
+      detectMap.codex,
+      'sess-codex-88',
+    );
+    store.setPanePty(bgTab.focusedPaneId, 'pty-auto-2', '后台分析', '/repo/aiter/src');
+    store.applyExitEvent({ ptyId: 'pty-auto-2', exitCode: 0, signal: null });
+    const normalExited = useTerminalStore.getState().panes[bgTab.focusedPaneId];
+    expect(normalExited?.mode).toBe('terminal');
+    expect(normalExited?.status).toBe('exited');
   });
 
   it('syncs session title in setPaneAiSessionId (respecting customTitle) and consumes pendingExactLaunch', () => {

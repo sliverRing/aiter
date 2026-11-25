@@ -31,6 +31,12 @@ export type ClosedItem =
 
 export type PaneMode = 'resume-skeleton' | 'launcher' | 'terminal';
 
+export type ResumeFallbackReason =
+  | 'pending-tab'
+  | 'missing-session-id'
+  | 'resume-failed'
+  | 'cli-missing';
+
 export interface InstallLaunchTarget {
   presetId: string;
   presetName: string;
@@ -48,6 +54,7 @@ export interface PaneLaunchSpec {
   newlineSequence: string;
   imagePasteMode: ImagePasteMode;
   triggers: string[];
+  autoResumed?: boolean | undefined;
   installTarget?: InstallLaunchTarget | undefined;
 }
 
@@ -58,6 +65,7 @@ export interface PaneModel {
   title: string;
   presetId: string | null;
   resumePresetId: string | null;
+  resumeFallbackReason: ResumeFallbackReason | null;
   launchSpec: PaneLaunchSpec | null;
   status: PaneStatus;
   initialCwd: string | null;
@@ -66,6 +74,7 @@ export interface PaneModel {
   ghostTailLines: string[];
   activePorts: number[];
   exitInfo: { exitCode: number | null; signal: string | null } | null;
+  ptySpawnedAtMs: number | null;
   unreadAttention: boolean;
   lastNotice: string | null;
   clearNonce: number;
@@ -145,6 +154,72 @@ export function createLaunchSpec(
     imagePasteMode: preset.imagePasteMode,
     triggers: [...(preset.triggers ?? [])],
   };
+}
+
+export function buildRestoredShellLaunchSpec(
+  presets: readonly CliPreset[],
+  fallbackTitle: string,
+  detectMap?: Record<string, DetectResult>,
+): PaneLaunchSpec {
+  const shellPreset = presets.find((p) => p.id === 'shell') ?? null;
+  if (shellPreset) {
+    return createLaunchSpec(shellPreset, false, detectMap?.[shellPreset.id]);
+  }
+  return {
+    presetId: 'shell',
+    command: null,
+    args: [],
+    env: null,
+    title: fallbackTitle || 'Shell',
+    fileRefTemplate: '{{relPath}} ',
+    lineRefTemplate: '{{relPath}}:{{startLine}}-{{endLine}} ',
+    newlineSequence: '\n',
+    imagePasteMode: 'path',
+    triggers: [],
+  };
+}
+
+export type AutoResumeBuildResult =
+  | { ok: true; presetId: string; launchSpec: PaneLaunchSpec }
+  | { ok: false; reason: Exclude<ResumeFallbackReason, 'pending-tab' | 'resume-failed'> };
+
+/**
+ * Resolves a safe auto-resume launch spec for a restored pane.
+ * AI CLI presets require an exact `aiSessionId` so multi-pane sessions never collide on `--last`.
+ */
+export function tryBuildAutoResumeLaunchSpec(
+  pane: Pick<PaneModel, 'title' | 'presetId' | 'resumePresetId' | 'aiSessionId'>,
+  presets: readonly CliPreset[],
+  detectMap?: Record<string, DetectResult>,
+): AutoResumeBuildResult {
+  const targetPresetId = pane.presetId ?? pane.resumePresetId;
+  if (!targetPresetId) {
+    return { ok: false, reason: 'cli-missing' };
+  }
+  if (targetPresetId === 'shell') {
+    const shellSpec = buildRestoredShellLaunchSpec(presets, pane.title, detectMap);
+    shellSpec.autoResumed = true;
+    return { ok: true, presetId: 'shell', launchSpec: shellSpec };
+  }
+  const preset = presets.find((p) => p.id === targetPresetId);
+  if (!preset) {
+    return { ok: false, reason: 'cli-missing' };
+  }
+  const detect = detectMap?.[preset.id];
+  if (preset.detectBin && detect && !detect.installed) {
+    return { ok: false, reason: 'cli-missing' };
+  }
+  const sessionId = pane.aiSessionId?.trim();
+  if (!sessionId) {
+    return { ok: false, reason: 'missing-session-id' };
+  }
+  const spec = createLaunchSpec(preset, true, detect, sessionId, false);
+  const trimmedTitle = pane.title.trim();
+  if (trimmedTitle && trimmedTitle !== preset.name && trimmedTitle !== preset.shortLabel) {
+    spec.title = trimmedTitle;
+  }
+  spec.autoResumed = true;
+  return { ok: true, presetId: preset.id, launchSpec: spec };
 }
 
 export function isPaneBusy(pane: PaneModel | undefined): boolean {

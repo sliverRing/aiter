@@ -150,6 +150,187 @@ export function computePaneRects(
   };
 }
 
+export function resolveLinearDimPx(dim: LinearDim, containerPx: number): number {
+  return (dim.pct / 100) * containerPx + dim.px;
+}
+
+export interface LinearDim {
+  pct: number;
+  px: number;
+}
+
+export interface LinearRect {
+  left: LinearDim;
+  top: LinearDim;
+  width: LinearDim;
+  height: LinearDim;
+}
+
+export interface FlatPaneLayout {
+  paneId: string;
+  hidden: boolean;
+  rect: LinearRect;
+}
+
+export interface FlatGutterLayout {
+  splitId: string;
+  node: Extract<SplitNode, { type: 'split' }>;
+  direction: LayoutDirection;
+  ratio: number;
+  parentRect: LinearRect;
+  rect: LinearRect;
+}
+
+export function formatLinearDim(dim: LinearDim): string {
+  if (Math.abs(dim.px) < 0.001) {
+    return `${Number(dim.pct.toFixed(4))}%`;
+  }
+  if (Math.abs(dim.pct) < 0.001) {
+    return `${Number(dim.px.toFixed(2))}px`;
+  }
+  const sign = dim.px >= 0 ? '+' : '-';
+  return `calc(${Number(dim.pct.toFixed(4))}% ${sign} ${Number(Math.abs(dim.px).toFixed(2))}px)`;
+}
+
+export function linearRectToStyle(rect: LinearRect): {
+  left: string;
+  top: string;
+  width: string;
+  height: string;
+} {
+  return {
+    left: formatLinearDim(rect.left),
+    top: formatLinearDim(rect.top),
+    width: formatLinearDim(rect.width),
+    height: formatLinearDim(rect.height),
+  };
+}
+
+/**
+ * Computes flat `calc(% + px)` rects for all leaves and gutters so splitting,
+ * closing, or zooming never changes React tree depth or unmounts surviving panes.
+ */
+export function computeSplitOverlayLayout(
+  root: SplitNode,
+  zoomedPaneId: string | null,
+): { panes: Record<string, FlatPaneLayout>; gutters: FlatGutterLayout[] } {
+  const panes: Record<string, FlatPaneLayout> = {};
+  const gutters: FlatGutterLayout[] = [];
+
+  const visit = (node: SplitNode, rect: LinearRect, hidden: boolean): void => {
+    if (node.type === 'leaf') {
+      panes[node.paneId] = { paneId: node.paneId, hidden, rect };
+      return;
+    }
+
+    const hideFirst = hidden || Boolean(zoomedPaneId && !containsPane(node.first, zoomedPaneId));
+    const hideSecond = hidden || Boolean(zoomedPaneId && !containsPane(node.second, zoomedPaneId));
+
+    if (hideFirst && !hideSecond) {
+      visit(node.first, rect, true);
+      visit(node.second, rect, false);
+      return;
+    }
+    if (hideSecond && !hideFirst) {
+      visit(node.first, rect, false);
+      visit(node.second, rect, true);
+      return;
+    }
+    if (hideFirst && hideSecond) {
+      visit(node.first, rect, true);
+      visit(node.second, rect, true);
+      return;
+    }
+
+    if (node.direction === 'horizontal') {
+      const availW: LinearDim = { pct: rect.width.pct, px: rect.width.px - SPLIT_GUTTER_PX };
+      const firstW: LinearDim = { pct: availW.pct * node.ratio, px: availW.px * node.ratio };
+      const secondW: LinearDim = {
+        pct: availW.pct * (1 - node.ratio),
+        px: availW.px * (1 - node.ratio),
+      };
+      const gutterLeft: LinearDim = {
+        pct: rect.left.pct + firstW.pct,
+        px: rect.left.px + firstW.px,
+      };
+      const secondLeft: LinearDim = {
+        pct: gutterLeft.pct,
+        px: gutterLeft.px + SPLIT_GUTTER_PX,
+      };
+      gutters.push({
+        splitId: node.id,
+        node,
+        direction: node.direction,
+        ratio: node.ratio,
+        parentRect: rect,
+        rect: {
+          left: gutterLeft,
+          top: rect.top,
+          width: { pct: 0, px: SPLIT_GUTTER_PX },
+          height: rect.height,
+        },
+      });
+      visit(
+        node.first,
+        { left: rect.left, top: rect.top, width: firstW, height: rect.height },
+        false,
+      );
+      visit(
+        node.second,
+        { left: secondLeft, top: rect.top, width: secondW, height: rect.height },
+        false,
+      );
+      return;
+    }
+
+    const availH: LinearDim = { pct: rect.height.pct, px: rect.height.px - SPLIT_GUTTER_PX };
+    const firstH: LinearDim = { pct: availH.pct * node.ratio, px: availH.px * node.ratio };
+    const secondH: LinearDim = {
+      pct: availH.pct * (1 - node.ratio),
+      px: availH.px * (1 - node.ratio),
+    };
+    const gutterTop: LinearDim = {
+      pct: rect.top.pct + firstH.pct,
+      px: rect.top.px + firstH.px,
+    };
+    const secondTop: LinearDim = {
+      pct: gutterTop.pct,
+      px: gutterTop.px + SPLIT_GUTTER_PX,
+    };
+    gutters.push({
+      splitId: node.id,
+      node,
+      direction: node.direction,
+      ratio: node.ratio,
+      parentRect: rect,
+      rect: {
+        left: rect.left,
+        top: gutterTop,
+        width: rect.width,
+        height: { pct: 0, px: SPLIT_GUTTER_PX },
+      },
+    });
+    visit(node.first, { left: rect.left, top: rect.top, width: rect.width, height: firstH }, false);
+    visit(
+      node.second,
+      { left: rect.left, top: secondTop, width: rect.width, height: secondH },
+      false,
+    );
+  };
+
+  visit(
+    root,
+    {
+      left: { pct: 0, px: 0 },
+      top: { pct: 0, px: 0 },
+      width: { pct: 100, px: 0 },
+      height: { pct: 100, px: 0 },
+    },
+    false,
+  );
+  return { panes, gutters };
+}
+
 export function canSplitPaneInTree(
   root: SplitNode,
   paneId: string,

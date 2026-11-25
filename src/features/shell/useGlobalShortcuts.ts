@@ -37,7 +37,11 @@ export function useGlobalShortcuts() {
           useDraftStore.getState().open ||
           useHistoryStore.getState().open ||
           usePresetStore.getState().isPresetModalOpen();
-        if (!hasModal && peek.isOpen && peek.presentation === 'overlay') {
+        if (
+          !hasModal &&
+          peek.isOpen &&
+          (peek.presentation === 'overlay' || peek.presentation === 'expanded')
+        ) {
           if (
             activePaneSearchOpen ||
             (document.activeElement as HTMLElement | null)?.closest('[data-pane-search="true"]') ||
@@ -46,8 +50,14 @@ export function useGlobalShortcuts() {
             return;
           }
           e.preventDefault();
-          peek.close();
-          window.dispatchEvent(new Event('aiter:focus-terminal'));
+          if (peek.presentation === 'expanded') {
+            peek.collapseExpandedOrClose();
+          } else {
+            peek.close();
+          }
+          if (!usePeekStore.getState().isOpen) {
+            window.dispatchEvent(new Event('aiter:focus-terminal'));
+          }
         }
         return;
       }
@@ -185,6 +195,11 @@ export function useGlobalShortcuts() {
           e.preventDefault();
           peek.togglePinned();
         }
+      } else if (key === 'm' && e.shiftKey && !e.altKey) {
+        if (hasProject && peek.isOpen) {
+          e.preventDefault();
+          peek.toggleExpanded();
+        }
       } else if (
         key === 's' &&
         !e.shiftKey &&
@@ -316,10 +331,16 @@ export function useGlobalShortcuts() {
         e.preventDefault();
         window.dispatchEvent(new Event('aiter:terminal-copy-last-output'));
       } else if (key === 'w' && !e.shiftKey && !e.altKey) {
-        if (focusScope === 'editor' && peek.isOpen) {
+        if (
+          (focusScope === 'editor' || peek.presentation === 'expanded') &&
+          peek.isOpen &&
+          peek.activeTabId
+        ) {
           e.preventDefault();
-          peek.close();
-          window.dispatchEvent(new Event('aiter:focus-terminal'));
+          peek.closeTab(peek.activeTabId);
+          if (!usePeekStore.getState().isOpen) {
+            window.dispatchEvent(new Event('aiter:focus-terminal'));
+          }
           return;
         }
         if (!activeTab || !isActionAllowedInScope('terminal.closePane', focusScope)) return;
@@ -378,6 +399,12 @@ export function useGlobalShortcuts() {
         e.preventDefault();
         if (e.altKey) {
           term.focusPaneByIndex(index);
+        } else if (
+          peek.isOpen &&
+          (peek.presentation === 'expanded' || focusScope === 'editor') &&
+          peek.tabs.length > 0
+        ) {
+          peek.selectTabByIndex(index);
         } else {
           term.selectTabByIndex(index);
         }

@@ -3,11 +3,18 @@ import { create } from 'zustand';
 import type {
   FileReadResult,
   GitDiffResult,
+  HotExitState,
   PeekDetachedClosedEvent,
   PeekViewMode,
 } from '@/core/contracts/generated';
 import { formatAppError, translate } from '@/core/i18n';
-import { fsWriteFile, gitDiscardFile, normalizeIpcError, windowDetachPeek } from '@/core/ipc';
+import {
+  fsWriteFile,
+  gitDiscardFile,
+  historyHotExitLoad,
+  normalizeIpcError,
+  windowDetachPeek,
+} from '@/core/ipc';
 import { showToast } from '@/core/toast';
 import { useTreeStore } from '@/features/sidebar';
 import { useWorkspaceStore } from '@/features/workspace';
@@ -17,9 +24,19 @@ import {
   resolveReattachPlan,
 } from './detachHelpers';
 import { loadPeekPayload } from './peekLoader';
+import {
+  type ClosedGlassTab,
+  EMPTY_ACTIVE_MIRROR,
+  type GlassTabState,
+  type PeekDiffLayout,
+  basenameOfPath,
+  buildHotExitSnapshot,
+  syncActiveTabMirror,
+  updateTabById,
+} from './tabHelpers';
 
-export type { PeekPresentation };
-export type PeekDiffLayout = 'unified' | 'split';
+export type { GlassTabKind, PeekPresentation } from './detachHelpers';
+export type { GlassTabState, PeekDiffLayout };
 
 export interface PeekSelection {
   startLine: number;
@@ -36,7 +53,15 @@ export interface OpenPeekOptions {
   projectRoot?: string | undefined;
 }
 
-let loadSeq = 0;
+let tabSeq = 0;
+let resetGeneration = 0;
+const tabLoadSeqs = new Map<string, number>();
+
+function nextLoadSeq(tabId: string): number {
+  const next = (tabLoadSeqs.get(tabId) ?? 0) + 1;
+  tabLoadSeqs.set(tabId, next);
+  return next;
+}
 
 interface PeekState {
   projectRoot: string | null;
@@ -44,7 +69,11 @@ interface PeekState {
   detachedWindowLabel: string | null;
   detachedSnapshot: DetachedPeekSnapshot | null;
   presentation: PeekPresentation;
+  lastCompactPresentation: 'overlay' | 'pinned';
   pinnedWidth: number;
+  tabs: GlassTabState[];
+  activeTabId: string | null;
+  closedTabs: ClosedGlassTab[];
   relPath: string | null;
   viewMode: PeekViewMode;
   diffLayout: PeekDiffLayout;
@@ -61,9 +90,16 @@ interface PeekState {
   diskChangedWhileDirty: boolean;
   activeSelection: PeekSelection | null;
   openFile: (relPath: string, opts?: OpenPeekOptions) => Promise<void>;
+  selectTab: (tabId: string) => void;
+  selectTabByIndex: (oneBased: number) => void;
+  reorderTab: (fromTabId: string, toTabId: string) => void;
+  closeTab: (tabId: string, force?: boolean) => void;
+  reopenLastClosedTab: () => Promise<boolean>;
   setViewMode: (mode: PeekViewMode) => Promise<void>;
   setDiffLayout: (layout: PeekDiffLayout) => void;
   togglePinned: () => void;
+  toggleExpanded: () => void;
+  collapseExpandedOrClose: () => void;
   setPinnedWidth: (width: number) => void;
   updateDraft: (content: string) => void;
   saveFile: () => Promise<boolean>;
@@ -75,6 +111,8 @@ interface PeekState {
   setActiveSelection: (selection: PeekSelection | null) => void;
   detachToWindow: (force?: boolean) => Promise<void>;
   handleDetachedClosed: (event: PeekDetachedClosedEvent) => Promise<void>;
+  buildHotExitState: () => HotExitState;
+  restoreHotExit: (projectRoot: string) => Promise<void>;
   close: (force?: boolean) => void;
   reset: () => void;
 }
@@ -85,21 +123,12 @@ export const usePeekStore = create<PeekState>((set, get) => ({
   detachedWindowLabel: null,
   detachedSnapshot: null,
   presentation: 'overlay',
+  lastCompactPresentation: 'overlay',
   pinnedWidth: 520,
-  relPath: null,
-  viewMode: 'code',
-  diffLayout: 'unified',
-  targetLine: null,
-  jumpNonce: 0,
-  loading: false,
-  saving: false,
-  error: null,
-  fileData: null,
-  diffData: null,
-  draftContent: '',
-  savedContent: '',
-  isDirty: false,
-  diskChangedWhileDirty: false,
+  tabs: [],
+  activeTabId: null,
+  closedTabs: [],
+  ...EMPTY_ACTIVE_MIRROR,
   activeSelection: null,
 
   openFile: async (relPath, opts) => {
@@ -107,10 +136,12 @@ export const usePeekStore = create<PeekState>((set, get) => ({
     const root = opts?.projectRoot ?? state.projectRoot ?? useWorkspaceStore.getState().projectRoot;
     if (!root) return;
 
+    const existingSameProject =
+      state.projectRoot === root ? state.tabs.find((t) => t.relPath === relPath) : undefined;
     const requestedMode =
       opts?.mode ??
-      (state.isOpen && state.relPath === relPath
-        ? state.viewMode
+      (existingSameProject
+        ? existingSameProject.viewMode
         : state.detachedWindowLabel && state.detachedSnapshot?.relPath === relPath
           ? state.detachedSnapshot.viewMode
           : 'code');
@@ -133,128 +164,305 @@ export const usePeekStore = create<PeekState>((set, get) => ({
           relPath,
           viewMode: requestedMode,
           targetLine: requestedLine,
-          presentation: s.detachedSnapshot?.presentation ?? s.presentation,
+          presentation: s.detachedSnapshot?.presentation ?? s.lastCompactPresentation,
         },
       }));
       return;
     }
 
-    if (state.isOpen && state.relPath === relPath && state.projectRoot === root) {
-      if (requestedLine !== null) {
-        set((s) => ({ targetLine: requestedLine, jumpNonce: s.jumpNonce + 1 }));
-      }
-      if (requestedMode !== state.viewMode) {
+    if (existingSameProject) {
+      const nextTabs =
+        requestedLine !== null
+          ? updateTabById(state.tabs, existingSameProject.id, (t) => ({
+              ...t,
+              targetLine: requestedLine,
+              jumpNonce: t.jumpNonce + 1,
+            }))
+          : state.tabs;
+      set({
+        projectRoot: root,
+        isOpen: true,
+        tabs: nextTabs,
+        activeTabId: existingSameProject.id,
+        activeSelection: null,
+        ...syncActiveTabMirror(nextTabs, existingSameProject.id),
+      });
+      if (requestedMode !== existingSameProject.viewMode) {
         await get().setViewMode(requestedMode);
       }
       return;
     }
 
-    if (state.isOpen && state.isDirty && !opts?.force) {
-      const t = translate();
-      useWorkspaceStore.getState().requestConfirm({
-        title: t('peek.unsavedTitle'),
-        body: t('peek.unsavedSwitchBody', { path: state.relPath ?? '' }),
-        confirmLabel: t('confirm.dontSaveAction'),
-        onConfirm: () => {
-          void get().openFile(relPath, { ...opts, force: true });
-        },
-      });
-      return;
-    }
-
-    const seq = ++loadSeq;
-    set((s) => ({
-      projectRoot: root,
-      isOpen: true,
+    const baseTabs = state.projectRoot === root ? state.tabs : [];
+    const newId = `glass-tab-${++tabSeq}`;
+    const newTab: GlassTabState = {
+      id: newId,
+      kind: requestedMode === 'diff' ? 'diff' : 'code',
+      title: basenameOfPath(relPath),
       relPath,
       viewMode: requestedMode,
+      diffLayout: 'unified',
       targetLine: requestedLine,
-      jumpNonce: requestedLine !== null ? s.jumpNonce + 1 : s.jumpNonce,
+      jumpNonce: requestedLine !== null ? 1 : 0,
       loading: true,
+      saving: false,
       error: null,
-      activeSelection: null,
+      fileData: null,
+      diffData: null,
+      draftContent: '',
+      savedContent: '',
+      isDirty: false,
       diskChangedWhileDirty: false,
-    }));
+    };
+    const nextTabs = [...baseTabs, newTab];
+    const seq = nextLoadSeq(newId);
+    const gen = resetGeneration;
+    set({
+      projectRoot: root,
+      isOpen: true,
+      tabs: nextTabs,
+      activeTabId: newId,
+      activeSelection: null,
+      ...syncActiveTabMirror(nextTabs, newId),
+    });
 
     try {
       const loaded = await loadPeekPayload(root, relPath, requestedMode);
-      if (seq !== loadSeq) return;
-      set({
-        loading: false,
-        fileData: loaded.fileData,
-        diffData: loaded.diffData,
-        draftContent: loaded.content,
-        savedContent: loaded.content,
-        isDirty: false,
+      if (resetGeneration !== gen || tabLoadSeqs.get(newId) !== seq) return;
+      set((s) => {
+        if (!s.tabs.some((t) => t.id === newId)) return s;
+        const updated = updateTabById(s.tabs, newId, {
+          loading: false,
+          error: null,
+          fileData: loaded.fileData,
+          diffData: loaded.diffData,
+          draftContent: loaded.content,
+          savedContent: loaded.content,
+          isDirty: false,
+          diskChangedWhileDirty: false,
+        });
+        return { tabs: updated, ...syncActiveTabMirror(updated, s.activeTabId) };
       });
     } catch (err: unknown) {
-      if (seq !== loadSeq) return;
-      set({
-        loading: false,
-        error: formatAppError(normalizeIpcError(err), translate()),
+      if (resetGeneration !== gen || tabLoadSeqs.get(newId) !== seq) return;
+      const errMsg = formatAppError(normalizeIpcError(err), translate());
+      set((s) => {
+        if (!s.tabs.some((t) => t.id === newId)) return s;
+        const updated = updateTabById(s.tabs, newId, { loading: false, error: errMsg });
+        return { tabs: updated, ...syncActiveTabMirror(updated, s.activeTabId) };
       });
     }
+  },
+
+  selectTab: (tabId) =>
+    set((s) => {
+      if (!s.tabs.some((t) => t.id === tabId) || s.activeTabId === tabId) return s;
+      return {
+        activeTabId: tabId,
+        activeSelection: null,
+        ...syncActiveTabMirror(s.tabs, tabId),
+      };
+    }),
+
+  selectTabByIndex: (oneBased) => {
+    const target = get().tabs[oneBased - 1];
+    if (target) get().selectTab(target.id);
+  },
+
+  reorderTab: (fromTabId, toTabId) =>
+    set((s) => {
+      if (fromTabId === toTabId) return s;
+      const fromIdx = s.tabs.findIndex((t) => t.id === fromTabId);
+      const toIdx = s.tabs.findIndex((t) => t.id === toTabId);
+      if (fromIdx === -1 || toIdx === -1) return s;
+      const next = [...s.tabs];
+      const [moved] = next.splice(fromIdx, 1);
+      if (!moved) return s;
+      next.splice(toIdx, 0, moved);
+      return { tabs: next };
+    }),
+
+  closeTab: (tabId, force = false) => {
+    const state = get();
+    const idx = state.tabs.findIndex((t) => t.id === tabId);
+    const target = idx >= 0 ? state.tabs[idx] : undefined;
+    if (!target) return;
+    if (target.isDirty && !force) {
+      const t = translate();
+      useWorkspaceStore.getState().requestConfirm({
+        title: t('peek.unsavedTitle'),
+        body: t('peek.unsavedCloseBody', { path: target.relPath }),
+        confirmLabel: t('confirm.dontSaveAction'),
+        onConfirm: () => get().closeTab(tabId, true),
+      });
+      return;
+    }
+    const nextClosed = [
+      ...state.closedTabs,
+      { relPath: target.relPath, viewMode: target.viewMode, targetLine: target.targetLine },
+    ].slice(-15);
+    const remaining = state.tabs.filter((t) => t.id !== tabId);
+    if (remaining.length === 0) {
+      set({
+        isOpen: false,
+        tabs: [],
+        activeTabId: null,
+        closedTabs: nextClosed,
+        activeSelection: null,
+        ...EMPTY_ACTIVE_MIRROR,
+      });
+      return;
+    }
+    const nextActiveId =
+      state.activeTabId === tabId
+        ? (remaining[Math.min(idx, remaining.length - 1)]?.id ?? remaining[0]?.id ?? null)
+        : state.activeTabId;
+    set({
+      tabs: remaining,
+      activeTabId: nextActiveId,
+      closedTabs: nextClosed,
+      activeSelection: null,
+      ...syncActiveTabMirror(remaining, nextActiveId),
+    });
+  },
+
+  reopenLastClosedTab: async () => {
+    const { closedTabs } = get();
+    const last = closedTabs[closedTabs.length - 1];
+    if (!last) return false;
+    set({ closedTabs: closedTabs.slice(0, -1) });
+    await get().openFile(last.relPath, { mode: last.viewMode, line: last.targetLine });
+    return true;
   },
 
   setViewMode: async (mode) => {
     const state = get();
     const root = state.projectRoot ?? useWorkspaceStore.getState().projectRoot;
-    if (!root || !state.relPath) return;
-    if (mode === state.viewMode && (mode === 'code' ? state.fileData : state.diffData)) return;
+    const tab = state.tabs.find((t) => t.id === state.activeTabId);
+    if (!root || !tab) return;
+    if (mode === tab.viewMode && (mode === 'code' ? tab.fileData : tab.diffData)) return;
 
-    const seq = ++loadSeq;
-    set({ viewMode: mode, loading: true, error: null, activeSelection: null });
+    const seq = nextLoadSeq(tab.id);
+    const gen = resetGeneration;
+    set((s) => {
+      const updated = updateTabById(s.tabs, tab.id, {
+        viewMode: mode,
+        kind: mode === 'diff' ? 'diff' : 'code',
+        loading: true,
+        error: null,
+      });
+      return {
+        tabs: updated,
+        activeSelection: null,
+        ...syncActiveTabMirror(updated, s.activeTabId),
+      };
+    });
     try {
-      const loaded = await loadPeekPayload(root, state.relPath, mode);
-      if (seq !== loadSeq) return;
-      set((s) => ({
-        loading: false,
-        fileData: loaded.fileData ?? s.fileData,
-        diffData: loaded.diffData ?? s.diffData,
-        draftContent: s.isDirty ? s.draftContent : loaded.content,
-        savedContent: s.isDirty ? s.savedContent : loaded.content,
-      }));
+      const loaded = await loadPeekPayload(root, tab.relPath, mode);
+      if (resetGeneration !== gen || tabLoadSeqs.get(tab.id) !== seq) return;
+      set((s) => {
+        if (!s.tabs.some((t) => t.id === tab.id)) return s;
+        const updated = updateTabById(s.tabs, tab.id, (curr) => ({
+          ...curr,
+          loading: false,
+          fileData: loaded.fileData ?? curr.fileData,
+          diffData: loaded.diffData ?? curr.diffData,
+          draftContent: curr.isDirty ? curr.draftContent : loaded.content,
+          savedContent: curr.isDirty ? curr.savedContent : loaded.content,
+        }));
+        return { tabs: updated, ...syncActiveTabMirror(updated, s.activeTabId) };
+      });
     } catch (err: unknown) {
-      if (seq !== loadSeq) return;
-      set({
-        loading: false,
-        error: formatAppError(normalizeIpcError(err), translate()),
+      if (resetGeneration !== gen || tabLoadSeqs.get(tab.id) !== seq) return;
+      const errMsg = formatAppError(normalizeIpcError(err), translate());
+      set((s) => {
+        const updated = updateTabById(s.tabs, tab.id, { loading: false, error: errMsg });
+        return { tabs: updated, ...syncActiveTabMirror(updated, s.activeTabId) };
       });
     }
   },
 
-  setDiffLayout: (diffLayout) => set({ diffLayout }),
+  setDiffLayout: (diffLayout) =>
+    set((s) => {
+      if (!s.activeTabId) return { diffLayout };
+      const updated = updateTabById(s.tabs, s.activeTabId, { diffLayout });
+      return { tabs: updated, ...syncActiveTabMirror(updated, s.activeTabId) };
+    }),
+
   togglePinned: () =>
-    set((s) => ({ presentation: s.presentation === 'overlay' ? 'pinned' : 'overlay' })),
+    set((s) => {
+      const next = s.presentation === 'pinned' ? 'overlay' : 'pinned';
+      return { presentation: next, lastCompactPresentation: next };
+    }),
+
+  toggleExpanded: () =>
+    set((s) => {
+      if (s.presentation === 'expanded') {
+        return { presentation: s.lastCompactPresentation };
+      }
+      const compact = s.presentation === 'pinned' ? 'pinned' : 'overlay';
+      return { presentation: 'expanded', lastCompactPresentation: compact };
+    }),
+
+  collapseExpandedOrClose: () => {
+    const state = get();
+    if (state.presentation !== 'expanded') {
+      state.close();
+      return;
+    }
+    if (state.lastCompactPresentation === 'pinned') {
+      set({ presentation: 'pinned' });
+    } else {
+      set({ presentation: 'overlay' });
+      get().close();
+    }
+  },
+
   setPinnedWidth: (width) => set({ pinnedWidth: Math.min(900, Math.max(320, Math.round(width))) }),
 
   updateDraft: (content) =>
-    set((s) => ({
-      draftContent: content,
-      isDirty: content !== s.savedContent,
-    })),
+    set((s) => {
+      if (!s.activeTabId) return s;
+      const updated = updateTabById(s.tabs, s.activeTabId, (t) => ({
+        ...t,
+        draftContent: content,
+        isDirty: content !== t.savedContent,
+      }));
+      return { tabs: updated, ...syncActiveTabMirror(updated, s.activeTabId) };
+    }),
 
   saveFile: async () => {
     const state = get();
     const root = state.projectRoot ?? useWorkspaceStore.getState().projectRoot;
-    if (!root || !state.relPath || state.fileData?.isBinary || state.fileData?.truncated) {
+    const tab = state.tabs.find((t) => t.id === state.activeTabId);
+    if (!root || !tab || tab.fileData?.isBinary || tab.fileData?.truncated) {
       return false;
     }
-    set({ saving: true });
+    set((s) => {
+      const updated = updateTabById(s.tabs, tab.id, { saving: true });
+      return { tabs: updated, ...syncActiveTabMirror(updated, s.activeTabId) };
+    });
     try {
-      await fsWriteFile(root, state.relPath, state.draftContent);
-      set((s) => ({
-        saving: false,
-        savedContent: s.draftContent,
-        isDirty: false,
-        diskChangedWhileDirty: false,
-        fileData: s.fileData ? { ...s.fileData, content: s.draftContent } : null,
-      }));
-      showToast(translate()('peek.savedToast', { path: state.relPath }), 'info');
+      await fsWriteFile(root, tab.relPath, tab.draftContent);
+      set((s) => {
+        const updated = updateTabById(s.tabs, tab.id, (curr) => ({
+          ...curr,
+          saving: false,
+          savedContent: curr.draftContent,
+          isDirty: false,
+          diskChangedWhileDirty: false,
+          fileData: curr.fileData ? { ...curr.fileData, content: curr.draftContent } : null,
+        }));
+        return { tabs: updated, ...syncActiveTabMirror(updated, s.activeTabId) };
+      });
+      showToast(translate()('peek.savedToast', { path: tab.relPath }), 'info');
       void useTreeStore.getState().refreshGitStatus();
       return true;
     } catch (err: unknown) {
-      set({ saving: false });
+      set((s) => {
+        const updated = updateTabById(s.tabs, tab.id, { saving: false });
+        return { tabs: updated, ...syncActiveTabMirror(updated, s.activeTabId) };
+      });
       showToast(formatAppError(normalizeIpcError(err), translate()), 'error');
       return false;
     }
@@ -275,72 +483,118 @@ export const usePeekStore = create<PeekState>((set, get) => ({
   reloadFromDisk: async () => {
     const state = get();
     const root = state.projectRoot ?? useWorkspaceStore.getState().projectRoot;
-    if (!root || !state.relPath) return;
-    const seq = ++loadSeq;
-    const silent = state.fileData !== null || state.diffData !== null;
-    set(silent ? { error: null } : { loading: true, error: null });
+    const tab = state.tabs.find((t) => t.id === state.activeTabId);
+    if (!root || !tab) return;
+    const seq = nextLoadSeq(tab.id);
+    const gen = resetGeneration;
+    const silent = tab.fileData !== null || tab.diffData !== null;
+    set((s) => {
+      const updated = updateTabById(s.tabs, tab.id, {
+        loading: silent ? tab.loading : true,
+        error: null,
+      });
+      return { tabs: updated, ...syncActiveTabMirror(updated, s.activeTabId) };
+    });
     try {
-      const loaded = await loadPeekPayload(root, state.relPath, state.viewMode);
-      if (seq !== loadSeq) return;
-      set({
-        loading: false,
-        fileData: loaded.fileData,
-        diffData: loaded.diffData,
-        draftContent: loaded.content,
-        savedContent: loaded.content,
-        isDirty: false,
-        diskChangedWhileDirty: false,
+      const loaded = await loadPeekPayload(root, tab.relPath, tab.viewMode);
+      if (resetGeneration !== gen || tabLoadSeqs.get(tab.id) !== seq) return;
+      set((s) => {
+        const updated = updateTabById(s.tabs, tab.id, {
+          loading: false,
+          fileData: loaded.fileData,
+          diffData: loaded.diffData,
+          draftContent: loaded.content,
+          savedContent: loaded.content,
+          isDirty: false,
+          diskChangedWhileDirty: false,
+        });
+        return { tabs: updated, ...syncActiveTabMirror(updated, s.activeTabId) };
       });
     } catch (err: unknown) {
-      if (seq !== loadSeq) return;
-      set({
-        loading: false,
-        error: formatAppError(normalizeIpcError(err), translate()),
+      if (resetGeneration !== gen || tabLoadSeqs.get(tab.id) !== seq) return;
+      const errMsg = formatAppError(normalizeIpcError(err), translate());
+      set((s) => {
+        const updated = updateTabById(s.tabs, tab.id, { loading: false, error: errMsg });
+        return { tabs: updated, ...syncActiveTabMirror(updated, s.activeTabId) };
       });
     }
   },
 
-  dismissDiskConflict: () => set({ diskChangedWhileDirty: false }),
+  dismissDiskConflict: () =>
+    set((s) => {
+      if (!s.activeTabId) return s;
+      const updated = updateTabById(s.tabs, s.activeTabId, { diskChangedWhileDirty: false });
+      return { tabs: updated, ...syncActiveTabMirror(updated, s.activeTabId) };
+    }),
 
   handleFsChanged: async (modified, removed) => {
     const state = get();
-    if (!state.isOpen || !state.relPath) return;
-    if (removed.includes(state.relPath)) {
-      if (state.isDirty) {
-        set({ diskChangedWhileDirty: true });
-      } else if (state.viewMode === 'diff') {
-        await get().reloadFromDisk();
-      } else {
-        get().close(true);
+    const root = state.projectRoot ?? useWorkspaceStore.getState().projectRoot;
+    if (!root || state.tabs.length === 0) return;
+
+    for (const tab of [...state.tabs]) {
+      const isRemoved = removed.includes(tab.relPath);
+      const isModified = modified.includes(tab.relPath);
+      if (!isRemoved && !isModified) continue;
+      if (isRemoved && !tab.isDirty && tab.viewMode !== 'diff') {
+        get().closeTab(tab.id, true);
+        continue;
       }
-      return;
-    }
-    if (modified.includes(state.relPath)) {
-      if (state.isDirty) {
-        set({ diskChangedWhileDirty: true });
-      } else {
-        await get().reloadFromDisk();
+      if (tab.isDirty) {
+        set((s) => {
+          const updated = updateTabById(s.tabs, tab.id, { diskChangedWhileDirty: true });
+          return { tabs: updated, ...syncActiveTabMirror(updated, s.activeTabId) };
+        });
+        continue;
+      }
+      const seq = nextLoadSeq(tab.id);
+      const gen = resetGeneration;
+      try {
+        const loaded = await loadPeekPayload(root, tab.relPath, tab.viewMode);
+        if (resetGeneration !== gen || tabLoadSeqs.get(tab.id) !== seq) continue;
+        set((s) => {
+          if (!s.tabs.some((t) => t.id === tab.id)) return s;
+          const updated = updateTabById(s.tabs, tab.id, (curr) =>
+            curr.isDirty
+              ? { ...curr, diskChangedWhileDirty: true }
+              : {
+                  ...curr,
+                  fileData: loaded.fileData,
+                  diffData: loaded.diffData,
+                  draftContent: loaded.content,
+                  savedContent: loaded.content,
+                  isDirty: false,
+                  diskChangedWhileDirty: false,
+                },
+          );
+          return { tabs: updated, ...syncActiveTabMirror(updated, s.activeTabId) };
+        });
+      } catch {
+        // Ignore transient FS errors on background tabs
       }
     }
   },
 
   handleFileDiscarded: async (relPath) => {
     const state = get();
-    if (!state.isOpen || state.relPath !== relPath) return;
+    const tab = state.tabs.find((t) => t.relPath === relPath);
     const root = state.projectRoot ?? useWorkspaceStore.getState().projectRoot;
-    if (!root) return;
+    if (!tab || !root) return;
     try {
-      const loaded = await loadPeekPayload(root, relPath, state.viewMode);
-      set({
-        fileData: loaded.fileData,
-        diffData: loaded.diffData,
-        draftContent: loaded.content,
-        savedContent: loaded.content,
-        isDirty: false,
-        diskChangedWhileDirty: false,
+      const loaded = await loadPeekPayload(root, relPath, tab.viewMode);
+      set((s) => {
+        const updated = updateTabById(s.tabs, tab.id, {
+          fileData: loaded.fileData,
+          diffData: loaded.diffData,
+          draftContent: loaded.content,
+          savedContent: loaded.content,
+          isDirty: false,
+          diskChangedWhileDirty: false,
+        });
+        return { tabs: updated, ...syncActiveTabMirror(updated, s.activeTabId) };
       });
     } catch {
-      get().close(true);
+      get().closeTab(tab.id, true);
     }
   },
 
@@ -349,12 +603,13 @@ export const usePeekStore = create<PeekState>((set, get) => ({
   detachToWindow: async (force = false) => {
     const state = get();
     const root = state.projectRoot ?? useWorkspaceStore.getState().projectRoot;
-    if (!root || !state.relPath) return;
-    if (state.isDirty && !force) {
+    const tab = state.tabs.find((t) => t.id === state.activeTabId);
+    if (!root || !tab) return;
+    if (tab.isDirty && !force) {
       const t = translate();
       useWorkspaceStore.getState().requestConfirm({
         title: t('peek.unsavedTitle'),
-        body: t('peek.unsavedCloseBody', { path: state.relPath }),
+        body: t('peek.unsavedCloseBody', { path: tab.relPath }),
         confirmLabel: t('confirm.dontSaveAction'),
         onConfirm: () => {
           void get().detachToWindow(true);
@@ -363,29 +618,32 @@ export const usePeekStore = create<PeekState>((set, get) => ({
       return;
     }
     const sourceWindowLabel = useWorkspaceStore.getState().windowLabel;
+    const compactPres =
+      state.presentation === 'expanded' ? state.lastCompactPresentation : state.presentation;
     const snapshot: DetachedPeekSnapshot = {
       projectRoot: root,
-      relPath: state.relPath,
-      viewMode: state.viewMode,
-      targetLine: state.targetLine,
-      presentation: state.presentation,
+      relPath: tab.relPath,
+      viewMode: tab.viewMode,
+      targetLine: tab.targetLine,
+      presentation: compactPres,
     };
     const label = await windowDetachPeek(
       root,
-      state.relPath,
-      state.viewMode,
-      state.targetLine,
+      tab.relPath,
+      tab.viewMode,
+      tab.targetLine,
       sourceWindowLabel,
     );
+    const remaining = state.tabs.filter((t) => t.id !== tab.id);
+    const nextActiveId = remaining[0]?.id ?? null;
     set({
       detachedWindowLabel: label,
       detachedSnapshot: snapshot,
-      isOpen: false,
-      loading: false,
-      error: null,
-      isDirty: false,
-      diskChangedWhileDirty: false,
+      tabs: remaining,
+      activeTabId: nextActiveId,
+      isOpen: remaining.length > 0,
       activeSelection: null,
+      ...syncActiveTabMirror(remaining, nextActiveId),
     });
   },
 
@@ -409,13 +667,103 @@ export const usePeekStore = create<PeekState>((set, get) => ({
     });
   },
 
+  buildHotExitState: () => {
+    const state = get();
+    return buildHotExitSnapshot(state.tabs, state.activeTabId, state.presentation, state.isOpen);
+  },
+
+  restoreHotExit: async (projectRoot) => {
+    const gen = resetGeneration;
+    const saved = await historyHotExitLoad(projectRoot).catch(() => null);
+    if (resetGeneration !== gen || !saved || saved.tabs.length === 0) return;
+
+    const hydrated: GlassTabState[] = saved.tabs.map((entry) => ({
+      id: `glass-tab-${++tabSeq}`,
+      kind: entry.viewMode === 'diff' ? 'diff' : 'code',
+      title: basenameOfPath(entry.relPath),
+      relPath: entry.relPath,
+      viewMode: entry.viewMode,
+      diffLayout: 'unified',
+      targetLine: entry.targetLine,
+      jumpNonce: entry.targetLine !== null ? 1 : 0,
+      loading: !entry.isDirty,
+      saving: false,
+      error: null,
+      fileData: null,
+      diffData: null,
+      draftContent: entry.draftContent,
+      savedContent: entry.savedContent,
+      isDirty: entry.isDirty,
+      diskChangedWhileDirty: false,
+    }));
+
+    const activeTab =
+      hydrated.find((t) => t.relPath === saved.activeRelPath) ?? hydrated[0] ?? null;
+    const pres: PeekPresentation =
+      saved.presentation === 'expanded' || saved.presentation === 'pinned'
+        ? saved.presentation
+        : 'overlay';
+    const compact: 'overlay' | 'pinned' = pres === 'pinned' ? 'pinned' : 'overlay';
+
+    set({
+      projectRoot,
+      isOpen: saved.isOpen || hydrated.some((t) => t.isDirty),
+      presentation: pres,
+      lastCompactPresentation: compact,
+      tabs: hydrated,
+      activeTabId: activeTab?.id ?? null,
+      ...syncActiveTabMirror(hydrated, activeTab?.id ?? null),
+    });
+
+    await Promise.all(
+      hydrated.map(async (tab, index) => {
+        const entry = saved.tabs[index];
+        if (!entry) return;
+        const seq = nextLoadSeq(tab.id);
+        try {
+          const loaded = await loadPeekPayload(projectRoot, tab.relPath, tab.viewMode);
+          if (resetGeneration !== gen || tabLoadSeqs.get(tab.id) !== seq) return;
+          set((s) => {
+            const updated = updateTabById(s.tabs, tab.id, (curr) => {
+              if (!curr.isDirty) {
+                return {
+                  ...curr,
+                  loading: false,
+                  fileData: loaded.fileData,
+                  diffData: loaded.diffData,
+                  draftContent: loaded.content,
+                  savedContent: loaded.content,
+                };
+              }
+              return {
+                ...curr,
+                loading: false,
+                fileData: loaded.fileData,
+                diffData: loaded.diffData,
+                diskChangedWhileDirty: loaded.content !== entry.savedContent,
+              };
+            });
+            return { tabs: updated, ...syncActiveTabMirror(updated, s.activeTabId) };
+          });
+        } catch {
+          if (resetGeneration !== gen || tabLoadSeqs.get(tab.id) !== seq) return;
+          set((s) => {
+            const updated = updateTabById(s.tabs, tab.id, { loading: false });
+            return { tabs: updated, ...syncActiveTabMirror(updated, s.activeTabId) };
+          });
+        }
+      }),
+    );
+  },
+
   close: (force = false) => {
     const state = get();
-    if (state.isDirty && !force) {
+    const dirtyTabs = state.tabs.filter((t) => t.isDirty);
+    if (dirtyTabs.length > 0 && !force) {
       const t = translate();
       useWorkspaceStore.getState().requestConfirm({
         title: t('peek.unsavedTitle'),
-        body: t('peek.unsavedCloseBody', { path: state.relPath ?? '' }),
+        body: t('peek.unsavedCloseBody', { path: dirtyTabs[0]?.relPath ?? state.relPath ?? '' }),
         confirmLabel: t('confirm.dontSaveAction'),
         onConfirm: () => get().close(true),
       });
@@ -423,35 +771,27 @@ export const usePeekStore = create<PeekState>((set, get) => ({
     }
     set({
       isOpen: false,
-      loading: false,
-      error: null,
-      isDirty: false,
-      diskChangedWhileDirty: false,
+      tabs: [],
+      activeTabId: null,
       activeSelection: null,
+      ...EMPTY_ACTIVE_MIRROR,
     });
   },
 
   reset: () => {
-    loadSeq += 1;
+    resetGeneration += 1;
+    tabLoadSeqs.clear();
     set({
       projectRoot: null,
       isOpen: false,
       detachedWindowLabel: null,
       detachedSnapshot: null,
       presentation: 'overlay',
-      relPath: null,
-      viewMode: 'code',
-      diffLayout: 'unified',
-      targetLine: null,
-      loading: false,
-      saving: false,
-      error: null,
-      fileData: null,
-      diffData: null,
-      draftContent: '',
-      savedContent: '',
-      isDirty: false,
-      diskChangedWhileDirty: false,
+      lastCompactPresentation: 'overlay',
+      tabs: [],
+      activeTabId: null,
+      closedTabs: [],
+      ...EMPTY_ACTIVE_MIRROR,
       activeSelection: null,
     });
   },

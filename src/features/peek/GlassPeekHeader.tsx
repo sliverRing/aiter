@@ -21,6 +21,7 @@ export interface GlassPeekHeaderProps {
   onSave: () => void;
   onDiscard: () => void;
   onTogglePin?: (() => void) | undefined;
+  onToggleExpand?: (() => void) | undefined;
   onDetach?: (() => void) | undefined;
   onClose?: (() => void) | undefined;
 }
@@ -40,6 +41,7 @@ export function GlassPeekHeader({
   onSave,
   onDiscard,
   onTogglePin,
+  onToggleExpand,
   onDetach,
   onClose,
 }: GlassPeekHeaderProps) {
@@ -134,6 +136,32 @@ export function GlassPeekHeader({
             className="inline-flex h-[22px] cursor-pointer items-center gap-1 rounded-skin-sm px-1.5 text-[11px] text-muted hover:bg-hover hover:text-status-deleted"
           >
             <SkinIcon name="discard" size={14} packId={packId} />
+          </button>
+        ) : null}
+
+        {!detached && onToggleExpand ? (
+          <button
+            type="button"
+            onClick={onToggleExpand}
+            aria-label={
+              presentation === 'expanded' ? t('peek.collapseAction') : t('peek.expandAction')
+            }
+            data-tooltip={
+              presentation === 'expanded' ? t('peek.collapseAction') : t('peek.expandAction')
+            }
+            data-tooltip-keys={encodeTooltipKeys(getShortcutKeycaps('peek.toggleExpand'))}
+            className={[
+              'cursor-pointer rounded-[4px] p-1 transition-colors hover:bg-hover',
+              presentation === 'expanded'
+                ? 'bg-active text-accent-alt'
+                : 'text-muted hover:text-primary',
+            ].join(' ')}
+          >
+            <SkinIcon
+              name={presentation === 'expanded' ? 'pane-unzoom' : 'pane-zoom'}
+              size={14}
+              packId={packId}
+            />
           </button>
         ) : null}
 

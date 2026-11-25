@@ -4,6 +4,7 @@ import { useI18n } from '@/core/i18n';
 import {
   destroyCurrentWindow,
   gitStatus,
+  historyHotExitSave,
   platformQuickTerminalToggle,
   windowCloseCheckReturnWelcome,
   windowCloseCleanup,
@@ -191,6 +192,10 @@ export function CommandPaletteModal() {
               term.panes,
             );
             await ws.persistLastLayout(enriched);
+            await historyHotExitSave(
+              ws.projectRoot,
+              usePeekStore.getState().buildHotExitState(),
+            ).catch(() => {});
           }
           const returnToWelcome = await windowCloseCheckReturnWelcome(ws.windowLabel).catch(
             () => false,
@@ -365,6 +370,18 @@ export function CommandPaletteModal() {
             run: wrap(() => {
               const peek = usePeekStore.getState();
               if (peek.isOpen) peek.togglePinned();
+            }),
+          },
+          {
+            id: 'peek-toggle-expand',
+            category: t('palette.catWorkspace'),
+            label: t('palette.cmdPeekToggleExpand'),
+            search: 'glass peek expand full width workspace',
+            icon: 'pane-zoom' as SemanticIconId,
+            keycaps: getShortcutKeycaps('peek.toggleExpand'),
+            run: wrap(() => {
+              const peek = usePeekStore.getState();
+              if (peek.isOpen) peek.toggleExpanded();
             }),
           },
           {

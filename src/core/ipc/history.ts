@@ -4,6 +4,7 @@ import type {
   CommandHistoryEntry,
   DraftHistoryEntry,
   HistoryScope,
+  HotExitState,
   NamedLayoutTemplate,
   ProjectLastLayout,
   SavedWindowEntry,
@@ -174,4 +175,19 @@ export async function historyDraftsSearch(
 
 export async function historyDraftDelete(id: string): Promise<void> {
   await invokeCommand<void>('history_draft_delete', { id });
+}
+
+export async function historyHotExitSave(
+  projectRoot: string,
+  hotExit: HotExitState,
+): Promise<void> {
+  await invokeCommand<void>('history_hot_exit_save', { projectRoot, hotExit });
+}
+
+export async function historyHotExitLoad(projectRoot: string): Promise<HotExitState | null> {
+  return invokeCommand<HotExitState | null>('history_hot_exit_load', { projectRoot });
+}
+
+export async function historyHotExitClear(projectRoot: string): Promise<void> {
+  await invokeCommand<void>('history_hot_exit_clear', { projectRoot });
 }

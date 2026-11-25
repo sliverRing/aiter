@@ -64,6 +64,7 @@ import { resolveTerminalKeyEvent } from './terminalKeymap';
 import {
   acquireWebgl,
   isWebglBlocked,
+  isWebkitWebglAtlasUnsafe,
   markWebglContextLost,
   releaseWebgl,
   touchWebgl,
@@ -98,7 +99,7 @@ function attachPaneWebglAddon(
     touchWebgl(paneId);
     return;
   }
-  if (isWebglBlocked(paneId)) return;
+  if (isWebglBlocked(paneId) || isWebkitWebglAtlasUnsafe()) return;
   try {
     webglRef.current = acquireWebgl(
       paneId,
@@ -163,8 +164,10 @@ export function XtermPane({
   const syncMarkersRef = useRef<(() => void) | null>(null);
   const lastPromptJumpLineRef = useRef<number | null>(null);
   const programmaticScrollRef = useRef(false);
+  const didInitOptionsRef = useRef(false);
   const isTabVisibleRef = useRef(isTabVisible);
   isTabVisibleRef.current = isTabVisible;
+  const prevTabVisibleRef = useRef(isTabVisible);
   const initialCwdRef = useRef(initialCwd);
 
   const activeSkin = useSkinStore((s) => s.activeSkin);
@@ -215,7 +218,54 @@ export function XtermPane({
     let activePtyId: string | null = null;
     let resizeTimer: ReturnType<typeof setTimeout> | null = null;
     const bindSessionTimers: Array<ReturnType<typeof setTimeout>> = [];
+    let inputBindTimers: Array<ReturnType<typeof setTimeout>> = [];
+    let resolvedBindCwd = initialCwdRef.current || projectRoot;
+    const cliKind = resolveSessionCliKind(launchSpec.presetId, launchSpec.command);
     let lastAutoCopied = '';
+
+    const tryBindLatestSession = () => {
+      if (disposed || !cliKind) return;
+      const bindCwd = useTerminalStore.getState().panes[paneId]?.liveCwd || resolvedBindCwd;
+      void historyAiSessionBindLatest(cliKind, bindCwd).then(
+        (found) => {
+          if (disposed || !found) return;
+          const store = useTerminalStore.getState();
+          const currentPane = store.panes[paneId];
+          if (!currentPane) return;
+          if (!currentPane.aiSessionId) {
+            const claimedElsewhere = Object.values(store.panes).some(
+              (p) => p.id !== paneId && p.ptyId && p.aiSessionId === found.sessionId,
+            );
+            if (!claimedElsewhere) {
+              store.setPaneAiSessionId(paneId, found.sessionId, found.title);
+            }
+          } else if (
+            currentPane.aiSessionId === found.sessionId &&
+            found.title.trim() &&
+            found.title.trim() !== currentPane.title
+          ) {
+            store.setPaneAiSessionId(paneId, found.sessionId, found.title);
+          }
+        },
+        () => {},
+      );
+    };
+
+    const scheduleBindSession = (delays: readonly number[], fromInput = false) => {
+      if (!cliKind) return;
+      if (fromInput) {
+        for (const timer of inputBindTimers) clearTimeout(timer);
+        inputBindTimers = [];
+      }
+      for (const delayMs of delays) {
+        const timer = setTimeout(tryBindLatestSession, delayMs);
+        if (fromInput) {
+          inputBindTimers.push(timer);
+        } else {
+          bindSessionTimers.push(timer);
+        }
+      }
+    };
 
     const initialState = useSkinStore.getState();
     const initialSkin = initialState.activeSkin;
@@ -297,6 +347,8 @@ export function XtermPane({
     term.loadAddon(fitAddon);
     term.loadAddon(searchAddon);
     term.open(host);
+    didInitOptionsRef.current = false;
+    prevTabVisibleRef.current = isTabVisibleRef.current;
     if (host.clientWidth > 0 && host.clientHeight > 0) {
       fitAddon.fit();
     }
@@ -323,6 +375,13 @@ export function XtermPane({
       const targetPtyId = activePtyId;
       lastPromptJumpLineRef.current = null;
       useTerminalStore.getState().markPaneUserInput(paneId);
+      if (
+        cliKind !== null &&
+        (input.includes('\r') || input.includes('\n')) &&
+        !useTerminalStore.getState().panes[paneId]?.aiSessionId
+      ) {
+        scheduleBindSession([3_000, 10_000], true);
+      }
       if (term.buffer.active.viewportY < term.buffer.active.baseY) {
         term.scrollToBottom();
         setScrolledUp(false);
@@ -608,42 +667,16 @@ export function XtermPane({
         useTerminalStore
           .getState()
           .setPanePty(paneId, resp.ptyId, resp.resolvedTitle, resp.resolvedCwd);
-        const cliKind = resolveSessionCliKind(launchSpec.presetId, launchSpec.command);
         if (cliKind) {
-          const bindCwd = resp.resolvedCwd || initialCwdRef.current || projectRoot;
-          for (const delayMs of [4_000, 14_000, 32_000]) {
-            const timer = setTimeout(() => {
-              if (disposed) return;
-              void historyAiSessionBindLatest(cliKind, bindCwd).then(
-                (found) => {
-                  if (disposed || !found) return;
-                  const store = useTerminalStore.getState();
-                  const currentPane = store.panes[paneId];
-                  if (!currentPane) return;
-                  if (!currentPane.aiSessionId) {
-                    const claimedElsewhere = Object.values(store.panes).some(
-                      (p) => p.id !== paneId && p.ptyId && p.aiSessionId === found.sessionId,
-                    );
-                    if (!claimedElsewhere) {
-                      store.setPaneAiSessionId(paneId, found.sessionId, found.title);
-                    }
-                  } else if (
-                    currentPane.aiSessionId === found.sessionId &&
-                    found.title.trim() &&
-                    found.title.trim() !== currentPane.title
-                  ) {
-                    store.setPaneAiSessionId(paneId, found.sessionId, found.title);
-                  }
-                },
-                () => {},
-              );
-            }, delayMs);
-            bindSessionTimers.push(timer);
-          }
+          resolvedBindCwd = resp.resolvedCwd || initialCwdRef.current || projectRoot;
+          scheduleBindSession([4_000, 14_000, 32_000]);
         }
       },
       (err: unknown) => {
         if (!disposed) {
+          if (launchSpec.autoResumed) {
+            useTerminalStore.getState().fallbackPaneToResumeSkeleton(paneId, 'resume-failed');
+          }
           showGlobalToast(formatAppError(normalizeIpcError(err), translate()), 'error');
         }
       },
@@ -659,6 +692,7 @@ export function XtermPane({
       disposed = true;
       if (resizeTimer !== null) clearTimeout(resizeTimer);
       for (const timer of bindSessionTimers) clearTimeout(timer);
+      for (const timer of inputBindTimers) clearTimeout(timer);
       host.removeEventListener('paste', onPasteCapture, true);
       host.removeEventListener('mousedown', onMouseDownCapture, true);
       host.removeEventListener('mouseup', onMouseUpCapture, true);
@@ -700,6 +734,8 @@ export function XtermPane({
   useEffect(() => {
     const term = termRef.current;
     if (!term) return;
+    if (prevTabVisibleRef.current === isTabVisible) return;
+    prevTabVisibleRef.current = isTabVisible;
     if (!isTabVisible) {
       releaseWebgl(paneId);
       webglRef.current = null;
@@ -707,6 +743,7 @@ export function XtermPane({
     }
     fitAndResizeRef.current?.();
     attachPaneWebglAddon(paneId, term, webglRef);
+    term.refresh(0, Math.max(0, term.rows - 1));
   }, [paneId, isTabVisible]);
 
   useEffect(() => {
@@ -773,6 +810,10 @@ export function XtermPane({
   }, [isTabVisible, isFocused, showToast]);
 
   useEffect(() => {
+    if (!didInitOptionsRef.current) {
+      didInitOptionsRef.current = true;
+      return;
+    }
     const term = termRef.current;
     if (!term) return;
     term.options.theme = buildXtermTheme(activeSkin);
@@ -785,6 +826,7 @@ export function XtermPane({
     term.options.cursorBlink = terminalCursorBlink;
     webglRef.current?.clearTextureAtlas();
     fitAndResizeRef.current?.();
+    term.refresh(0, Math.max(0, term.rows - 1));
   }, [
     activeSkin,
     monoFont,

@@ -7,6 +7,7 @@ const ipcMocks = vi.hoisted(() => ({
   gitDiscardFile: vi.fn(),
   gitStatus: vi.fn(),
   windowDetachPeek: vi.fn(),
+  historyHotExitLoad: vi.fn(),
 }));
 
 vi.mock('@/core/ipc', () => ({
@@ -17,6 +18,7 @@ vi.mock('@/core/ipc', () => ({
   gitDiscardFile: ipcMocks.gitDiscardFile,
   gitStatus: ipcMocks.gitStatus,
   windowDetachPeek: ipcMocks.windowDetachPeek,
+  historyHotExitLoad: ipcMocks.historyHotExitLoad,
   ptyKill: vi.fn(() => Promise.resolve()),
   ptyWrite: vi.fn(() => Promise.resolve()),
   ptyWriteBatch: vi.fn(() => Promise.resolve()),
@@ -137,5 +139,103 @@ describe('usePeekStore', () => {
 
     usePeekStore.getState().dismissDiskConflict();
     expect(usePeekStore.getState().diskChangedWhileDirty).toBe(false);
+  });
+
+  it('supports multi-tab non-blocking switches, reordering, background FS reload, expanded mode, and Hot Exit restore', async () => {
+    ipcMocks.fsReadFile
+      .mockResolvedValueOnce({
+        relPath: 'src/a.ts',
+        content: 'const a = 1;\n',
+        encoding: 'utf-8',
+        isBinary: false,
+        byteSize: 13,
+        truncated: false,
+      })
+      .mockResolvedValueOnce({
+        relPath: 'src/b.ts',
+        content: 'const b = 1;\n',
+        encoding: 'utf-8',
+        isBinary: false,
+        byteSize: 13,
+        truncated: false,
+      });
+
+    await usePeekStore.getState().openFile('src/a.ts');
+    usePeekStore.getState().updateDraft('const a = 99;\n');
+    await usePeekStore.getState().openFile('src/b.ts');
+
+    const state = usePeekStore.getState();
+    expect(state.tabs).toHaveLength(2);
+    expect(state.relPath).toBe('src/b.ts');
+    expect(state.isDirty).toBe(false);
+
+    // Background dirty tab a.ts stays dirty while clean tab b.ts reloads silently
+    ipcMocks.fsReadFile.mockResolvedValueOnce({
+      relPath: 'src/b.ts',
+      content: 'const b = 2;\n',
+      encoding: 'utf-8',
+      isBinary: false,
+      byteSize: 13,
+      truncated: false,
+    });
+    await usePeekStore.getState().handleFsChanged(['src/a.ts', 'src/b.ts'], []);
+    expect(usePeekStore.getState().draftContent).toBe('const b = 2;\n');
+
+    const tabAId = usePeekStore.getState().tabs[0]?.id ?? '';
+    const tabBId = usePeekStore.getState().tabs[1]?.id ?? '';
+    usePeekStore.getState().selectTab(tabAId);
+    expect(usePeekStore.getState().draftContent).toBe('const a = 99;\n');
+    expect(usePeekStore.getState().diskChangedWhileDirty).toBe(true);
+
+    usePeekStore.getState().reorderTab(tabAId, tabBId);
+    expect(usePeekStore.getState().tabs.map((t) => t.relPath)).toEqual(['src/b.ts', 'src/a.ts']);
+
+    // Expanded toggles back to previous compact mode (overlay or pinned)
+    usePeekStore.getState().togglePinned();
+    expect(usePeekStore.getState().presentation).toBe('pinned');
+    usePeekStore.getState().toggleExpanded();
+    expect(usePeekStore.getState().presentation).toBe('expanded');
+    usePeekStore.getState().collapseExpandedOrClose();
+    expect(usePeekStore.getState().presentation).toBe('pinned');
+    expect(usePeekStore.getState().isOpen).toBe(true);
+
+    // Closing last tab hides panel cleanly
+    usePeekStore.getState().closeTab(tabAId, true);
+    expect(usePeekStore.getState().tabs).toHaveLength(1);
+    usePeekStore.getState().closeTab(tabBId, true);
+    expect(usePeekStore.getState().isOpen).toBe(false);
+
+    // Hot Exit restores dirty buffer and detects external disk divergence
+    usePeekStore.getState().reset();
+    ipcMocks.historyHotExitLoad.mockResolvedValueOnce({
+      activeRelPath: 'src/c.ts',
+      presentation: 'expanded',
+      isOpen: true,
+      tabs: [
+        {
+          relPath: 'src/c.ts',
+          viewMode: 'code',
+          draftContent: 'unsaved draft\n',
+          savedContent: 'disk v1\n',
+          isDirty: true,
+          targetLine: 3,
+        },
+      ],
+    });
+    ipcMocks.fsReadFile.mockResolvedValueOnce({
+      relPath: 'src/c.ts',
+      content: 'disk v2\n',
+      encoding: 'utf-8',
+      isBinary: false,
+      byteSize: 8,
+      truncated: false,
+    });
+    await usePeekStore.getState().restoreHotExit('/repo/aiter');
+    const restored = usePeekStore.getState();
+    expect(restored.isOpen).toBe(true);
+    expect(restored.presentation).toBe('expanded');
+    expect(restored.draftContent).toBe('unsaved draft\n');
+    expect(restored.isDirty).toBe(true);
+    expect(restored.diskChangedWhileDirty).toBe(true);
   });
 });

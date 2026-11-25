@@ -31,6 +31,7 @@ export type ActionId =
   | 'terminal.nextCommand'
   | 'terminal.copyLastOutput'
   | 'peek.togglePin'
+  | 'peek.toggleExpand'
   | 'peek.save'
   | 'peek.sendLineRef'
   | 'peek.sendSnippet'
@@ -262,6 +263,13 @@ export const ACTION_SHORTCUTS: Record<ActionId, ShortcutBinding> = {
     macKeycap: ['Cmd', 'Shift', 'P'],
     winKeycap: ['Ctrl', 'Shift', 'P'],
     descriptionKey: 'peek.pinToggleAria',
+    scopes: PEEK_SCOPES,
+  },
+  'peek.toggleExpand': {
+    id: 'peek.toggleExpand',
+    macKeycap: ['Cmd', 'Shift', 'M'],
+    winKeycap: ['Ctrl', 'Shift', 'M'],
+    descriptionKey: 'peek.expandToggleAria',
     scopes: PEEK_SCOPES,
   },
   'peek.save': {

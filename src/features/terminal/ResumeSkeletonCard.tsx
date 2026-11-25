@@ -6,6 +6,7 @@ import { useHistoryStore } from '@/features/history';
 import { usePresetStore } from '@/features/presets';
 import { useSkinStore } from '@/skins';
 import { useTerminalStore } from './store';
+import type { ResumeFallbackReason } from './storeHelpers';
 
 export interface ResumeSkeletonCardProps {
   paneId: string;
@@ -14,11 +15,13 @@ export interface ResumeSkeletonCardProps {
   liveCwd?: string | null | undefined;
   aiSessionId?: string | null | undefined;
   ghostTailLines?: string[] | undefined;
+  fallbackReason?: ResumeFallbackReason | null | undefined;
 }
 
 /**
- * Restored workspace layout placeholder offering safe manual resume,
- * fresh launch, or switching back to the CLI launcher.
+ * Slim top fallback bar rendered over unobstructed ghost tail output when a
+ * restored pane cannot auto-resume cleanly (missing session ID, CLI missing,
+ * or early resume failure).
  */
 export function ResumeSkeletonCard({
   paneId,
@@ -27,6 +30,7 @@ export function ResumeSkeletonCard({
   liveCwd,
   aiSessionId,
   ghostTailLines,
+  fallbackReason,
 }: ResumeSkeletonCardProps) {
   const { t } = useI18n();
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
@@ -41,95 +45,105 @@ export function ResumeSkeletonCard({
   );
   const hasGhostTail = Boolean(ghostTailLines && ghostTailLines.length > 0);
   const ghostText = hasGhostTail ? (ghostTailLines?.slice(-200).join('\n') ?? '') : '';
+  const preferFresh = fallbackReason === 'missing-session-id' || fallbackReason === 'resume-failed';
+
+  const reasonLabel =
+    fallbackReason === 'resume-failed'
+      ? t('launcher.fallbackResumeFailed')
+      : fallbackReason === 'cli-missing'
+        ? t('launcher.fallbackCliMissing', { name: preset?.name ?? paneTitle })
+        : fallbackReason === 'missing-session-id'
+          ? t('launcher.fallbackMissingSession')
+          : t('launcher.fallbackPaused');
 
   return (
-    <div className="relative flex h-full w-full items-center justify-center overflow-auto p-6">
-      {hasGhostTail ? (
-        <pre
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 flex flex-col justify-end overflow-hidden bg-terminal px-4 py-3 font-mono text-[11px] leading-[1.45] whitespace-pre-wrap break-all text-secondary opacity-35 select-none"
-        >
-          {ghostText}
-        </pre>
-      ) : (
-        <SkinAmbientStage variant="subtle" chromeStyle={chromeStyle} fxEnabled={fxEnabled} />
-      )}
-      <div
-        className={[
-          'relative z-10 flex w-full max-w-[420px] flex-col items-center rounded-skin-lg px-7 py-7 text-center',
-          hasGhostTail ? 'glass-surface skin-card-section' : 'skin-card-section',
-        ].join(' ')}
-      >
-        <CliBrandEmblem icon={preset?.icon ?? 'cli-shell'} size="lg" />
-        <h2 className="mt-4 max-w-full truncate font-display text-[14px] font-semibold text-primary">
-          {hasSessionTitle
-            ? paneTitle
-            : t('launcher.resumeTitle', { name: preset?.name ?? paneTitle })}
-        </h2>
-        <p className="mt-1 text-[11px] text-secondary">{t('launcher.resumeSubtitle')}</p>
-        {liveCwd || aiSessionId || (hasSessionTitle && preset) ? (
-          <div className="mt-2 flex max-w-full flex-wrap items-center justify-center gap-1.5">
-            {hasSessionTitle && preset ? (
-              <span className="rounded-skin-sm bg-hover px-2 py-0.5 text-[10px] font-medium text-secondary">
-                {preset.name}
-              </span>
-            ) : null}
-            {liveCwd ? (
-              <span className="max-w-[260px] truncate rounded-skin-sm bg-hover px-2 py-0.5 font-mono text-[10px] text-muted">
-                {liveCwd}
-              </span>
-            ) : null}
-            {aiSessionId ? (
-              <span className="rounded-skin-sm bg-active px-2 py-0.5 font-mono text-[10px] text-accent-alt">
-                {aiSessionId.slice(0, 8)}
-              </span>
-            ) : null}
-          </div>
-        ) : null}
-        {hasGhostTail ? (
-          <p className="mt-2 text-[10px] text-muted">{t('launcher.ghostTailHint')}</p>
-        ) : null}
+    <div className="relative flex h-full w-full flex-col overflow-hidden bg-terminal">
+      <div className="glass-surface relative z-10 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-subtle px-3 py-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <CliBrandEmblem icon={preset?.icon ?? 'cli-shell'} size="sm" />
+          <span className="max-w-[200px] truncate font-display text-[12px] font-semibold text-primary">
+            {hasSessionTitle ? paneTitle : (preset?.name ?? paneTitle)}
+          </span>
+          <span
+            className={[
+              'rounded-skin-sm px-2 py-0.5 text-[10px] font-medium',
+              fallbackReason === 'resume-failed' || fallbackReason === 'cli-missing'
+                ? 'bg-status-deleted/15 text-status-deleted'
+                : 'bg-hover text-secondary',
+            ].join(' ')}
+          >
+            {reasonLabel}
+          </span>
+          {liveCwd ? (
+            <span className="max-w-[180px] truncate rounded-skin-sm bg-hover px-1.5 py-0.5 font-mono text-[10px] text-muted">
+              {liveCwd}
+            </span>
+          ) : null}
+          {aiSessionId ? (
+            <span className="rounded-skin-sm bg-active px-1.5 py-0.5 font-mono text-[10px] text-accent-alt">
+              {aiSessionId.slice(0, 8)}
+            </span>
+          ) : null}
+        </div>
 
-        {preset ? (
-          <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
-            {hasResume ? (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {preset ? (
+            <>
               <button
                 type="button"
-                onClick={() => launchPanePreset(paneId, preset, true, detect, aiSessionId)}
-                className="skin-btn-primary flex items-center gap-1.5 px-4 py-2 text-[12px] font-medium"
+                onClick={() => launchPanePreset(paneId, preset, false, detect)}
+                className={[
+                  preferFresh ? 'skin-btn-primary' : 'skin-btn-secondary',
+                  'flex cursor-pointer items-center gap-1 px-2.5 py-1 text-[11px] font-medium',
+                ].join(' ')}
               >
-                <SkinIcon name="resume-session" size={14} packId={packId} />
-                <span>{t('launcher.resumeAction')}</span>
+                <span>{t('launcher.freshAction')}</span>
               </button>
-            ) : null}
-            <button
-              type="button"
-              onClick={() => launchPanePreset(paneId, preset, false, detect)}
-              className="skin-btn-secondary flex items-center gap-1.5 px-4 py-2 text-[12px] font-medium"
-            >
-              <span>{t('launcher.freshAction')}</span>
-            </button>
-          </div>
-        ) : null}
-
-        <div className="mt-4 flex flex-wrap items-center justify-center gap-3 text-[11px]">
+              {hasResume && fallbackReason !== 'cli-missing' ? (
+                <button
+                  type="button"
+                  onClick={() => launchPanePreset(paneId, preset, true, detect, aiSessionId)}
+                  className={[
+                    !preferFresh ? 'skin-btn-primary' : 'skin-btn-secondary',
+                    'flex cursor-pointer items-center gap-1 px-2.5 py-1 text-[11px] font-medium',
+                  ].join(' ')}
+                >
+                  <SkinIcon name="resume-session" size={14} packId={packId} />
+                  <span>
+                    {fallbackReason === 'resume-failed'
+                      ? t('launcher.retryResumeAction')
+                      : t('launcher.resumeAction')}
+                  </span>
+                </button>
+              ) : null}
+            </>
+          ) : null}
           <button
             type="button"
             onClick={() => useHistoryStore.getState().setOpen(true, 'sessions')}
-            className="cursor-pointer text-accent-alt underline-offset-2 transition-colors hover:underline"
+            className="cursor-pointer rounded-skin-sm px-2 py-1 text-[11px] text-accent-alt transition-colors hover:bg-hover"
           >
             {t('launcher.pickFromHistoryAction')}
           </button>
-          <span className="text-muted">·</span>
           <button
             type="button"
             onClick={() => showPaneLauncher(paneId)}
-            className="cursor-pointer text-muted underline-offset-2 transition-colors hover:text-primary hover:underline"
+            className="cursor-pointer rounded-skin-sm px-2 py-1 text-[11px] text-muted transition-colors hover:bg-hover hover:text-primary"
           >
             {t('launcher.chooseOtherAction')}
           </button>
         </div>
       </div>
+
+      {hasGhostTail ? (
+        <pre className="min-h-0 flex-1 overflow-auto px-4 py-3 font-mono text-[11px] leading-[1.45] whitespace-pre-wrap break-all text-secondary opacity-55 select-text">
+          {ghostText}
+        </pre>
+      ) : (
+        <div className="relative flex min-h-0 flex-1 items-center justify-center">
+          <SkinAmbientStage variant="subtle" chromeStyle={chromeStyle} fxEnabled={fxEnabled} />
+        </div>
+      )}
     </div>
   );
 }

@@ -5,6 +5,7 @@ import {
   acquireWebgl,
   getActiveWebglPaneIds,
   isWebglBlocked,
+  isWebkitWebglAtlasUnsafe,
   markWebglContextLost,
   releaseWebgl,
   resetWebglPoolForTests,
@@ -62,5 +63,23 @@ describe('webglPool', () => {
 
     releaseWebgl('pane-a');
     expect(isWebglBlocked('pane-a')).toBe(true);
+  });
+
+  it('flags macOS WKWebView / Safari WebKit as unsafe for WebGL2 glyph atlas while allowing Chromium/Firefox', () => {
+    expect(
+      isWebkitWebglAtlasUnsafe(
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)',
+      ),
+    ).toBe(true);
+    expect(
+      isWebkitWebglAtlasUnsafe(
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      ),
+    ).toBe(false);
+    expect(
+      isWebkitWebglAtlasUnsafe(
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:132.0) Gecko/20100101 Firefox/132.0',
+      ),
+    ).toBe(false);
   });
 });

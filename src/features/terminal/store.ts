@@ -42,6 +42,7 @@ import {
   MAX_CLOSED_STACK,
   type PaneLaunchSpec,
   type PaneModel,
+  type ResumeFallbackReason,
   type TerminalTab,
   canClosePaneInWorkspace,
   canCloseTabInWorkspace,
@@ -49,6 +50,7 @@ import {
   createLaunchSpec,
   isPaneBusy,
   nextUid,
+  tryBuildAutoResumeLaunchSpec,
 } from './storeHelpers';
 import { readPaneTailSync } from './xtermHelpers';
 
@@ -73,9 +75,15 @@ interface TerminalState {
   envSummary: EnvSummary | null;
   viewportSize: SplitViewportSize | null;
   pendingExactLaunch: PendingExactSessionLaunch | null;
+  cachedPresets: CliPreset[];
+  cachedDetectMap: Record<string, DetectResult>;
   setEnvSummary: (summary: EnvSummary) => void;
   setViewportSize: (size: SplitViewportSize) => void;
   setPendingExactLaunch: (req: PendingExactSessionLaunch | null) => void;
+  fallbackPaneToResumeSkeleton: (
+    paneId: string,
+    reason: Exclude<ResumeFallbackReason, 'pending-tab'>,
+  ) => void;
   resetWorkspace: () => void;
   initForProject: (
     config: ProjectConfig,
@@ -193,6 +201,7 @@ function makeEmptyPane(
     title,
     presetId: null,
     resumePresetId: null,
+    resumeFallbackReason: null,
     launchSpec: null,
     status: 'idle',
     initialCwd,
@@ -201,6 +210,7 @@ function makeEmptyPane(
     ghostTailLines: [],
     activePorts: [],
     exitInfo: null,
+    ptySpawnedAtMs: null,
     unreadAttention: false,
     lastNotice: null,
     clearNonce: 0,
@@ -250,12 +260,14 @@ function applyPresetLaunchToState(
         mode: 'terminal',
         ptyId: null,
         presetId: preset.id,
+        resumeFallbackReason: null,
         title: resolvedTitle,
         launchSpec: spec,
         aiSessionId: forkSession ? null : nextSessionId,
         status: spec.command ? 'running' : 'idle',
         activePorts: [],
         exitInfo: null,
+        ptySpawnedAtMs: null,
         unreadAttention: false,
         lastNotice: null,
       },
@@ -270,54 +282,58 @@ function applyPresetLaunchToState(
   };
 }
 
-function buildRestoredShellLaunchSpec(
-  presets: CliPreset[],
-  fallbackTitle: string,
-  detectMap?: Record<string, DetectResult>,
-): PaneLaunchSpec {
-  const shellPreset = presets.find((p) => p.id === 'shell') ?? null;
-  if (shellPreset) {
-    return createLaunchSpec(shellPreset, false, detectMap?.[shellPreset.id]);
-  }
-  return {
-    presetId: 'shell',
-    command: null,
-    args: [],
-    env: null,
-    title: fallbackTitle || 'Shell',
-    fileRefTemplate: '{{relPath}} ',
-    lineRefTemplate: '{{relPath}}:{{startLine}}-{{endLine}} ',
-    newlineSequence: '\n',
-    imagePasteMode: 'path',
-    triggers: [],
-  };
-}
-
 function hydrateSavedTab(
   st: SavedTabLayout,
   panes: Record<string, PaneModel>,
-  presets: CliPreset[] = [],
+  presets: readonly CliPreset[] = [],
   detectMap?: Record<string, DetectResult>,
+  isActiveTab = true,
 ): TerminalTab {
   const hydrated = hydrateLayout(st.root, () => nextUid('n'));
   for (const leaf of hydrated.leaves) {
-    const isShell = leaf.presetId === 'shell';
     const paneTitle = leaf.title ?? st.title;
+    let mode: PaneModel['mode'] = 'launcher';
+    let resumeFallbackReason: ResumeFallbackReason | null = null;
+    let launchSpec: PaneLaunchSpec | null = null;
+    if (leaf.presetId) {
+      const autoSpec = tryBuildAutoResumeLaunchSpec(
+        {
+          title: paneTitle,
+          presetId: leaf.presetId,
+          resumePresetId: leaf.presetId,
+          aiSessionId: leaf.aiSessionId,
+        },
+        presets,
+        detectMap,
+      );
+      if (!autoSpec.ok) {
+        mode = 'resume-skeleton';
+        resumeFallbackReason = autoSpec.reason;
+      } else if (!isActiveTab) {
+        mode = 'resume-skeleton';
+        resumeFallbackReason = 'pending-tab';
+      } else {
+        mode = 'terminal';
+        launchSpec = autoSpec.launchSpec;
+      }
+    }
     panes[leaf.paneId] = {
       id: leaf.paneId,
-      mode: isShell ? 'terminal' : leaf.presetId ? 'resume-skeleton' : 'launcher',
+      mode,
       ptyId: null,
       title: paneTitle,
       presetId: leaf.presetId,
       resumePresetId: leaf.presetId,
-      launchSpec: isShell ? buildRestoredShellLaunchSpec(presets, paneTitle, detectMap) : null,
-      status: 'idle',
+      resumeFallbackReason,
+      launchSpec,
+      status: launchSpec?.command ? 'running' : 'idle',
       initialCwd: leaf.liveCwd,
       liveCwd: leaf.liveCwd,
       aiSessionId: leaf.aiSessionId,
       ghostTailLines: leaf.ghostTailLines,
       activePorts: [],
       exitInfo: null,
+      ptySpawnedAtMs: null,
       unreadAttention: false,
       lastNotice: null,
       clearNonce: 0,
@@ -345,7 +361,7 @@ function hydrateSavedTab(
 
 function hydrateSavedLayout(
   layout: ProjectLastLayout,
-  presets: CliPreset[] = [],
+  presets: readonly CliPreset[] = [],
   detectMap?: Record<string, DetectResult>,
 ): {
   tabs: TerminalTab[];
@@ -353,10 +369,13 @@ function hydrateSavedLayout(
   panes: Record<string, PaneModel>;
 } {
   const panes: Record<string, PaneModel> = {};
+  const matchedIdx = layout.tabs.findIndex((st) => Boolean(st.id && st.id === layout.activeTabId));
+  const activeIndex = matchedIdx >= 0 ? matchedIdx : 0;
   let matchedActiveId: string | null = null;
-  const tabs: TerminalTab[] = layout.tabs.map((st) => {
-    const tab = hydrateSavedTab(st, panes, presets, detectMap);
-    if (st.id && st.id === layout.activeTabId && !matchedActiveId) {
+  const tabs: TerminalTab[] = layout.tabs.map((st, idx) => {
+    const isActiveTab = idx === activeIndex;
+    const tab = hydrateSavedTab(st, panes, presets, detectMap, isActiveTab);
+    if (isActiveTab && !matchedActiveId) {
       matchedActiveId = tab.id;
     }
     return tab;
@@ -377,6 +396,8 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
   envSummary: null,
   viewportSize: null,
   pendingExactLaunch: null,
+  cachedPresets: [],
+  cachedDetectMap: {},
   setEnvSummary: (envSummary) => set({ envSummary }),
   setViewportSize: (size) => {
     const width = Math.max(0, Math.round(size.width));
@@ -419,6 +440,8 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
         panes: restored.panes,
         closedStack: [],
         workspaceProjectRoot: config.path,
+        cachedPresets: presets,
+        cachedDetectMap: detectMap ?? {},
       });
     } else {
       const panes: Record<string, PaneModel> = {};
@@ -448,6 +471,8 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
         panes,
         closedStack: [],
         workspaceProjectRoot: config.path,
+        cachedPresets: presets,
+        cachedDetectMap: detectMap ?? {},
       });
     }
 
@@ -505,6 +530,8 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
       panes: { [pane.id]: pane },
       closedStack: [],
       workspaceProjectRoot: null,
+      cachedPresets: presets,
+      cachedDetectMap: {},
     });
   },
 
@@ -513,7 +540,8 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     for (const p of Object.values(get().panes)) {
       if (p.ptyId) void ptyKill(p.ptyId);
     }
-    const restored = hydrateSavedLayout(layout);
+    const { cachedPresets, cachedDetectMap } = get();
+    const restored = hydrateSavedLayout(layout, cachedPresets, cachedDetectMap);
     set({
       tabs: restored.tabs,
       activeTabId: restored.activeTabId,
@@ -522,14 +550,20 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
   },
 
   reopenLastClosed: () => {
-    const { closedStack, tabs, panes, viewportSize } = get();
+    const { closedStack, tabs, panes, viewportSize, cachedPresets, cachedDetectMap } = get();
     const top = closedStack[closedStack.length - 1];
     if (!top) return false;
     const nextStack = closedStack.slice(0, -1);
 
     if (top.kind === 'tab') {
       const nextPanes = { ...panes };
-      const restoredTab = hydrateSavedTab(top.savedTab, nextPanes);
+      const restoredTab = hydrateSavedTab(
+        top.savedTab,
+        nextPanes,
+        cachedPresets,
+        cachedDetectMap,
+        true,
+      );
       const nextTabs = [...tabs];
       const insertAt = Math.min(Math.max(0, top.tabIndex), nextTabs.length);
       nextTabs.splice(insertAt, 0, restoredTab);
@@ -542,11 +576,37 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
       return true;
     }
 
+    let paneMode: PaneModel['mode'] = 'launcher';
+    let fallbackReason: ResumeFallbackReason | null = null;
+    let paneLaunchSpec: PaneLaunchSpec | null = null;
+    if (top.presetId) {
+      const autoSpec = tryBuildAutoResumeLaunchSpec(
+        {
+          title: top.title,
+          presetId: top.presetId,
+          resumePresetId: top.presetId,
+          aiSessionId: top.aiSessionId,
+        },
+        cachedPresets,
+        cachedDetectMap,
+      );
+      if (autoSpec.ok) {
+        paneMode = 'terminal';
+        paneLaunchSpec = autoSpec.launchSpec;
+      } else {
+        paneMode = 'resume-skeleton';
+        fallbackReason = autoSpec.reason;
+      }
+    }
+
     const restoredPane: PaneModel = {
       ...makeEmptyPane(top.title, top.liveCwd),
-      mode: top.presetId ? 'resume-skeleton' : 'launcher',
+      mode: paneMode,
       presetId: top.presetId,
       resumePresetId: top.presetId,
+      resumeFallbackReason: fallbackReason,
+      launchSpec: paneLaunchSpec,
+      status: paneLaunchSpec?.command ? 'running' : 'idle',
       initialCwd: top.liveCwd,
       liveCwd: top.liveCwd,
       aiSessionId: top.aiSessionId,
@@ -636,6 +696,29 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
       for (const id of collectLeafPaneIds(targetTab.root)) {
         const p = nextPanes[id];
         if (!p) continue;
+        if (p.mode === 'resume-skeleton' && p.resumeFallbackReason === 'pending-tab') {
+          const autoSpec = tryBuildAutoResumeLaunchSpec(
+            p,
+            state.cachedPresets,
+            state.cachedDetectMap,
+          );
+          nextPanes[id] = autoSpec.ok
+            ? {
+                ...p,
+                mode: 'terminal',
+                presetId: autoSpec.presetId,
+                launchSpec: autoSpec.launchSpec,
+                resumeFallbackReason: null,
+                status: autoSpec.launchSpec.command ? 'running' : 'idle',
+                unreadAttention: false,
+              }
+            : {
+                ...p,
+                resumeFallbackReason: autoSpec.reason,
+                unreadAttention: false,
+              };
+          continue;
+        }
         nextPanes[id] = {
           ...p,
           unreadAttention: false,
@@ -909,11 +992,13 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
             mode: 'terminal',
             ptyId: null,
             presetId: null,
+            resumeFallbackReason: null,
             title,
             launchSpec: spec,
             status: 'running',
             activePorts: [],
             exitInfo: null,
+            ptySpawnedAtMs: null,
             unreadAttention: false,
             lastNotice: null,
           },
@@ -958,7 +1043,35 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
       return {
         panes: {
           ...state.panes,
-          [paneId]: { ...existing, mode: 'launcher', resumePresetId: null },
+          [paneId]: {
+            ...existing,
+            mode: 'launcher',
+            resumePresetId: null,
+            resumeFallbackReason: null,
+            ptySpawnedAtMs: null,
+          },
+        },
+      };
+    }),
+
+  fallbackPaneToResumeSkeleton: (paneId, reason) =>
+    set((state) => {
+      const existing = state.panes[paneId];
+      if (!existing) return state;
+      if (existing.ptyId) void ptyKill(existing.ptyId);
+      return {
+        panes: {
+          ...state.panes,
+          [paneId]: {
+            ...existing,
+            mode: 'resume-skeleton',
+            ptyId: null,
+            launchSpec: null,
+            status: 'idle',
+            exitInfo: null,
+            ptySpawnedAtMs: null,
+            resumeFallbackReason: reason,
+          },
         },
       };
     }),
@@ -974,8 +1087,10 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
           [paneId]: {
             ...existing,
             ptyId: null,
+            resumeFallbackReason: null,
             launchSpec: { ...existing.launchSpec },
             exitInfo: null,
+            ptySpawnedAtMs: null,
             activePorts: [],
             unreadAttention: false,
             lastNotice: null,
@@ -995,6 +1110,8 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
           [paneId]: {
             ...pane,
             ptyId,
+            resumeFallbackReason: null,
+            ptySpawnedAtMs: Date.now(),
             title: pane.launchSpec?.title || title,
             status: pane.launchSpec?.command ? 'running' : 'idle',
             liveCwd: pane.liveCwd ?? resolvedCwd ?? pane.initialCwd,
@@ -1129,6 +1246,29 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     set((state) => {
       const entry = Object.values(state.panes).find((p) => p.ptyId === event.ptyId);
       if (!entry) return state;
+      const isEarlyAutoResumeFailure =
+        Boolean(entry.launchSpec?.autoResumed) &&
+        event.exitCode !== null &&
+        event.exitCode !== 0 &&
+        entry.ptySpawnedAtMs !== null &&
+        Date.now() - entry.ptySpawnedAtMs < 8_000;
+      if (isEarlyAutoResumeFailure) {
+        return {
+          panes: {
+            ...state.panes,
+            [entry.id]: {
+              ...entry,
+              mode: 'resume-skeleton',
+              ptyId: null,
+              launchSpec: null,
+              status: 'idle',
+              exitInfo: null,
+              ptySpawnedAtMs: null,
+              resumeFallbackReason: 'resume-failed',
+            },
+          },
+        };
+      }
       return {
         panes: {
           ...state.panes,
@@ -1137,6 +1277,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
             ptyId: null,
             status: 'exited',
             exitInfo: { exitCode: event.exitCode, signal: event.signal },
+            ptySpawnedAtMs: null,
           },
         },
       };

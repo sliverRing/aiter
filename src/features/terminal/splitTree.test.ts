@@ -8,11 +8,15 @@ import {
   canSplitPaneInTree,
   collectLeafPaneIds,
   computePaneRects,
+  computeSplitOverlayLayout,
   computeSplitRatioBounds,
   containsPane,
+  formatLinearDim,
   hydrateLayout,
+  linearRectToStyle,
   measureSubtreeMinSize,
   removeLeaf,
+  resolveLinearDimPx,
   serializeLayout,
   splitLeaf,
   updateSplitRatio,
@@ -75,6 +79,7 @@ function makeMockPane(id: string, mode: PaneMode): PaneModel {
     title: id,
     presetId: null,
     resumePresetId: null,
+    resumeFallbackReason: null,
     launchSpec: null,
     status: 'idle',
     initialCwd: null,
@@ -83,6 +88,7 @@ function makeMockPane(id: string, mode: PaneMode): PaneModel {
     ghostTailLines: [],
     activePorts: [],
     exitInfo: null,
+    ptySpawnedAtMs: null,
     unreadAttention: false,
     lastNotice: null,
     clearNonce: 0,
@@ -172,6 +178,67 @@ describe('workspace close-guard for sole empty launcher', () => {
     };
     expect(canClosePaneInWorkspace([tab1, tab2], panes, 'p1')).toBe(true);
     expect(canCloseTabInWorkspace([tab1, tab2], panes, 't1')).toBe(true);
+  });
+
+  it('computes flat calc rects and gutters without unmounting on split or zoom', () => {
+    const single = { type: 'leaf' as const, paneId: 'p1' };
+    const singleLayout = computeSplitOverlayLayout(single, null);
+    expect(singleLayout.gutters).toHaveLength(0);
+    const singleP1 = singleLayout.panes.p1;
+    expect(singleP1).toBeDefined();
+    if (!singleP1) return;
+    expect(linearRectToStyle(singleP1.rect)).toEqual({
+      left: '0%',
+      top: '0%',
+      width: '100%',
+      height: '100%',
+    });
+
+    const two = splitLeaf(single, 'p1', 'p2', 'horizontal', 's1');
+    const twoLayout = computeSplitOverlayLayout(two, null);
+    expect(twoLayout.gutters).toHaveLength(1);
+    expect(twoLayout.gutters[0]?.splitId).toBe('s1');
+    const twoP1 = twoLayout.panes.p1;
+    const twoP2 = twoLayout.panes.p2;
+    expect(twoP1).toBeDefined();
+    expect(twoP2).toBeDefined();
+    if (!twoP1 || !twoP2) return;
+    expect(linearRectToStyle(twoP1.rect).width).toBe('calc(50% - 4px)');
+    expect(linearRectToStyle(twoP2.rect).left).toBe('calc(50% + 4px)');
+
+    // Nested 3-pane split (horizontal root -> vertical left) resolves exact pixels summing to parent
+    const three = splitLeaf(two, 'p1', 'p3', 'vertical', 's2');
+    const threeLayout = computeSplitOverlayLayout(three, null);
+    expect(threeLayout.gutters).toHaveLength(2);
+    const W = 1008;
+    const H = 608;
+    const p1 = threeLayout.panes.p1?.rect;
+    const p2 = threeLayout.panes.p2?.rect;
+    const p3 = threeLayout.panes.p3?.rect;
+    expect(p1).toBeDefined();
+    expect(p2).toBeDefined();
+    expect(p3).toBeDefined();
+    if (!p1 || !p2 || !p3) return;
+    expect(resolveLinearDimPx(p1.width, W)).toBeCloseTo(500, 4);
+    expect(resolveLinearDimPx(p2.width, W)).toBeCloseTo(500, 4);
+    expect(resolveLinearDimPx(p1.height, H)).toBeCloseTo(300, 4);
+    expect(resolveLinearDimPx(p3.height, H)).toBeCloseTo(300, 4);
+    expect(formatLinearDim({ pct: 25, px: 0 })).toBe('25%');
+
+    // Zoom hides siblings, drops gutters, and stretches zoomed pane to 100%
+    const zoomed = computeSplitOverlayLayout(three, 'p3');
+    expect(zoomed.gutters).toHaveLength(0);
+    expect(zoomed.panes.p1?.hidden).toBe(true);
+    expect(zoomed.panes.p2?.hidden).toBe(true);
+    const zoomedP3 = zoomed.panes.p3;
+    expect(zoomedP3?.hidden).toBe(false);
+    if (!zoomedP3) return;
+    expect(linearRectToStyle(zoomedP3.rect)).toEqual({
+      left: '0%',
+      top: '0%',
+      width: '100%',
+      height: '100%',
+    });
   });
 });
 
