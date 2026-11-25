@@ -14,9 +14,9 @@ import {
   windowEmitPeekClosed,
   windowEmitPeekInject,
 } from '@/core/ipc';
+import { useToastStore } from '@/core/toast';
 import { SkinAmbientStage } from '@/design-system/primitives';
 import { ToastOverlay } from '@/features/shell';
-import { useTerminalStore } from '@/features/terminal';
 import { ConfirmModal, useWorkspaceStore } from '@/features/workspace';
 import { applySkin, useSkinStore } from '@/skins';
 import { GlassPeekBody } from './GlassPeekBody';
@@ -28,7 +28,7 @@ export function DetachedPeekView() {
   const chromeStyle = useSkinStore((s) => s.activeSkin.meta.chromeStyle);
   const fxEnabled = useSkinStore((s) => s.fxEnabled);
   const requestConfirm = useWorkspaceStore((s) => s.requestConfirm);
-  const showToast = useTerminalStore((s) => s.showToast);
+  const showToast = useToastStore((s) => s.showToast);
 
   const relPath = usePeekStore((s) => s.relPath);
   const projectRoot = usePeekStore((s) => s.projectRoot);

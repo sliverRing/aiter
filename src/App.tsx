@@ -7,7 +7,6 @@ import {
   envGetSummary,
   getCurrentWindowLabel,
   historyHeartbeatAck,
-  historySnapshotSave,
   historyWindowsRestorePlan,
   normalizeIpcError,
   onFsChanged,
@@ -24,14 +23,16 @@ import {
   onWindowCloseRequested,
   onWindowFileDrop,
   settingsGet,
+  windowCloseCheckReturnWelcome,
   windowCloseCleanup,
   windowGetBootContext,
   windowOpenProject,
   windowOpenScratch,
 } from '@/core/ipc';
+import { showToast } from '@/core/toast';
 import { SkinAmbientStage, TooltipLayer } from '@/design-system/primitives';
 import { CommandPaletteModal, QuickOpenModal } from '@/features/command-palette';
-import { HistoryCenterModal } from '@/features/history';
+import { HistoryCenterModal, useHistoryStore } from '@/features/history';
 import { DetachedPeekView, GlassPeekPanel, usePeekStore } from '@/features/peek';
 import { InstallRecipeModal, PathRegisterModal, usePresetStore } from '@/features/presets';
 import { SettingsModal, SkinSwitcherModal } from '@/features/settings';
@@ -42,6 +43,7 @@ import {
   QuickTerminalView,
   SplitTreeView,
   buildLastLayout,
+  captureLayoutSyncWithGhostTails,
   captureLayoutWithGhostTails,
   useDraftStore,
   useTerminalStore,
@@ -80,12 +82,15 @@ function WorkspaceApp() {
       }
 
       const params = new URLSearchParams(window.location.search);
+      const forceWelcome = params.get('welcome') === '1';
       const initialProject = params.get('project');
       const isScratch = params.get('scratch') === '1';
       const scratchCwd = params.get('cwd');
 
       try {
-        if (initialProject) {
+        if (forceWelcome) {
+          await ws.initWindow(null);
+        } else if (initialProject) {
           await ws.initWindow(initialProject);
         } else if (isScratch) {
           ws.enterScratchHome(bootCtx?.homeDir || '/', scratchCwd);
@@ -98,13 +103,11 @@ function WorkspaceApp() {
             windowLabel === 'main' ? await historyWindowsRestorePlan().catch(() => null) : null;
           if (restorePlan?.quarantined) {
             await ws.initWindow(null);
-            useTerminalStore
-              .getState()
-              .showToast(translate()('history.crashLoopQuarantinedToast'), 'error');
+            showToast(translate()('history.crashLoopQuarantinedToast'), 'error');
           } else if (saved?.startupBehavior === 'scratch-home') {
             ws.enterScratchHome(bootCtx?.homeDir || '/');
           } else if (
-            saved?.startupBehavior === 'restore-last' &&
+            saved?.startupBehavior !== 'welcome' &&
             restorePlan &&
             restorePlan.windows.length > 0
           ) {
@@ -125,8 +128,6 @@ function WorkspaceApp() {
                 void windowOpenProject(extra.projectRoot, null).catch(() => {});
               }
             }
-          } else if (saved?.startupBehavior === 'restore-last' && bootCtx?.lastProjectPath) {
-            await ws.initWindow(bootCtx.lastProjectPath).catch(() => ws.initWindow(null));
           } else {
             await ws.initWindow(null);
           }
@@ -143,16 +144,12 @@ function WorkspaceApp() {
               ? 'new-window'
               : 'replace';
           void ws.browseAndOpenProject(openMode).catch((err: unknown) => {
-            useTerminalStore
-              .getState()
-              .showToast(formatAppError(normalizeIpcError(err), translate()), 'error');
+            showToast(formatAppError(normalizeIpcError(err), translate()), 'error');
           });
         }
       } catch (err: unknown) {
         await ws.initWindow(null).catch(() => {});
-        useTerminalStore
-          .getState()
-          .showToast(formatAppError(normalizeIpcError(err), translate()), 'error');
+        showToast(formatAppError(normalizeIpcError(err), translate()), 'error');
       }
     });
 
@@ -212,7 +209,7 @@ function WorkspaceApp() {
                 evt.startLine,
                 evt.endLine,
               );
-        term.showToast(
+        showToast(
           count > 0
             ? translate()(
                 evt.kind === 'snippet' ? 'peek.injectedSnippetToast' : 'peek.injectedLineToast',
@@ -230,9 +227,7 @@ function WorkspaceApp() {
             ? 'new-window'
             : 'replace';
         void ws.browseAndOpenProject(mode).catch((err: unknown) => {
-          useTerminalStore
-            .getState()
-            .showToast(formatAppError(normalizeIpcError(err), translate()), 'error');
+          showToast(formatAppError(normalizeIpcError(err), translate()), 'error');
         });
       }),
       onOpenProjectPath((targetPath) => {
@@ -243,9 +238,7 @@ function WorkspaceApp() {
             ? 'replace'
             : 'new-window';
         void ws.openProjectPath(targetPath, mode).catch((err: unknown) => {
-          useTerminalStore
-            .getState()
-            .showToast(formatAppError(normalizeIpcError(err), translate()), 'error');
+          showToast(formatAppError(normalizeIpcError(err), translate()), 'error');
         });
       }),
       onWindowFileDrop((paths) => {
@@ -255,16 +248,17 @@ function WorkspaceApp() {
         const busy = useTerminalStore.getState().countBusyTotal();
         const mode = ws.projectRoot === null && busy === 0 ? 'replace' : 'new-window';
         void ws.openProjectPath(firstPath, mode).catch((err: unknown) => {
-          useTerminalStore
-            .getState()
-            .showToast(formatAppError(normalizeIpcError(err), translate()), 'error');
+          showToast(formatAppError(normalizeIpcError(err), translate()), 'error');
         });
       }),
       onWindowCloseRequested(async () => {
         const term = useTerminalStore.getState();
         const ws = useWorkspaceStore.getState();
+        if (ws.workspaceKind === 'welcome') {
+          return true;
+        }
         const busy = term.countBusyTotal();
-        const flushAndClose = async () => {
+        const executeClose = async (fromConfirm: boolean): Promise<boolean> => {
           if (ws.projectRoot) {
             const enriched = await captureLayoutWithGhostTails(
               term.tabs,
@@ -272,19 +266,33 @@ function WorkspaceApp() {
               term.panes,
             );
             await ws.persistLastLayout(enriched);
-            await historySnapshotSave(ws.projectRoot, enriched, null, false).catch(() => {});
+          }
+          const returnToWelcome = await windowCloseCheckReturnWelcome(ws.windowLabel).catch(
+            () => false,
+          );
+          if (returnToWelcome) {
+            useTerminalStore.getState().resetWorkspace();
+            usePeekStore.getState().reset();
+            useTreeStore.getState().reset();
+            useHistoryStore.getState().setOpen(false);
+            useDraftStore.getState().closeDraft();
+            await ws.returnToWelcome();
+            return false;
           }
           await windowCloseCleanup(ws.windowLabel);
+          if (fromConfirm) {
+            await destroyCurrentWindow();
+          }
+          return true;
         };
         if (busy === 0) {
-          await flushAndClose();
-          return true;
+          return executeClose(false);
         }
         ws.requestConfirm({
           title: translate()('confirm.closeTitle'),
           body: translate()('confirm.closeWindowBody', { count: busy }),
           onConfirm: () => {
-            void flushAndClose().then(() => destroyCurrentWindow());
+            void executeClose(true);
           },
         });
         return false;
@@ -337,6 +345,12 @@ function WorkspaceApp() {
     let lastJson = JSON.stringify(
       buildLastLayout(initTerm.tabs, initTerm.activeTabId, initTerm.panes),
     );
+    const flushWithGhost = () => {
+      const state = useTerminalStore.getState();
+      if (state.tabs.length === 0) return;
+      const layout = captureLayoutSyncWithGhostTails(state.tabs, state.activeTabId, state.panes);
+      void useWorkspaceStore.getState().persistLastLayout(layout);
+    };
     const unsub = useTerminalStore.subscribe((state) => {
       if (state.tabs.length === 0) return;
       const layout = buildLastLayout(state.tabs, state.activeTabId, state.panes);
@@ -348,8 +362,12 @@ function WorkspaceApp() {
         void useWorkspaceStore.getState().persistLastLayout(layout);
       }, 500);
     });
+    window.addEventListener('blur', flushWithGhost);
+    window.addEventListener('beforeunload', flushWithGhost);
     return () => {
       if (timer !== null) clearTimeout(timer);
+      window.removeEventListener('blur', flushWithGhost);
+      window.removeEventListener('beforeunload', flushWithGhost);
       unsub();
     };
   }, [projectRoot]);
@@ -389,16 +407,12 @@ function WorkspaceApp() {
   if (!projectRoot && workspaceKind === 'welcome') {
     return (
       <>
-        <WelcomeView />
+        <WelcomeView onOpenHistory={() => useHistoryStore.getState().setOpen(true, 'sessions')} />
+        <HistoryCenterModal />
         <SettingsModal />
         <SkinSwitcherModal />
-        <PathRegisterModal
-          onToast={(text, tone) => useTerminalStore.getState().showToast(text, tone)}
-        />
-        <InstallRecipeModal
-          onRunInstall={handleRunInstall}
-          onToast={(text, tone) => useTerminalStore.getState().showToast(text, tone)}
-        />
+        <PathRegisterModal onToast={showToast} />
+        <InstallRecipeModal onRunInstall={handleRunInstall} onToast={showToast} />
         <ToastOverlay />
       </>
     );
@@ -421,13 +435,8 @@ function WorkspaceApp() {
       <HistoryCenterModal />
       <SettingsModal />
       <SkinSwitcherModal />
-      <PathRegisterModal
-        onToast={(text, tone) => useTerminalStore.getState().showToast(text, tone)}
-      />
-      <InstallRecipeModal
-        onRunInstall={handleRunInstall}
-        onToast={(text, tone) => useTerminalStore.getState().showToast(text, tone)}
-      />
+      <PathRegisterModal onToast={showToast} />
+      <InstallRecipeModal onRunInstall={handleRunInstall} onToast={showToast} />
       <ConfirmModal />
       <ToastOverlay />
     </div>

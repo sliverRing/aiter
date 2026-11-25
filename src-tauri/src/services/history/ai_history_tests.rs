@@ -7,17 +7,15 @@ use crate::contracts::{HistoryScope, SessionCliKind};
 use super::*;
 
 #[test]
-fn scans_claude_codex_gemini_filters_scopes_and_preserves_pinned_archives() {
+fn scans_claude_and_codex_filters_scopes_and_preserves_pinned_archives() {
     let base = std::env::temp_dir().join(format!("aiter-ai-hist-{}", Uuid::new_v4()));
     let home = base.join("home");
     let data = base.join("data");
 
     let claude_dir = home.join(".claude/projects/-repo-app");
     let codex_dir = home.join(".codex/sessions/2026/11/25");
-    let gemini_dir = home.join(".gemini/tmp/hash1/chats");
     assert!(fs::create_dir_all(&claude_dir).is_ok());
     assert!(fs::create_dir_all(&codex_dir).is_ok());
-    assert!(fs::create_dir_all(&gemini_dir).is_ok());
 
     let claude_file = claude_dir.join("sess-claude-1.jsonl");
     let claude_content = concat!(
@@ -33,10 +31,6 @@ fn scans_claude_codex_gemini_filters_scopes_and_preserves_pinned_archives() {
         "{\"timestamp\":\"2026-11-25T08:07:00Z\",\"type\":\"response_item\",\"payload\":{\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"FTS5 virtual tables verified.\"}]}}\n"
     );
     assert!(fs::write(&codex_file, codex_content).is_ok());
-
-    let gemini_file = gemini_dir.join("session-gem-1.json");
-    let gemini_content = "{\"sessionId\":\"sess-gemini-1\",\"cwd\":\"/other/proj\",\"lastUpdated\":\"2026-11-25T08:10:00Z\",\"messages\":[{\"type\":\"user\",\"content\":\"Design icon pack\"},{\"type\":\"gemini\",\"content\":\"6 SVG packs ready.\"}]}";
-    assert!(fs::write(&gemini_file, gemini_content).is_ok());
 
     let svc_res = HistoryService::new(data.clone());
     assert!(svc_res.is_ok());
@@ -84,7 +78,7 @@ fn scans_claude_codex_gemini_filters_scopes_and_preserves_pinned_archives() {
             limit: 20,
         })
         .unwrap_or_default();
-    assert_eq!(all_global.len(), 3);
+    assert_eq!(all_global.len(), 2);
 
     // Pin Claude session -> archives copy, survives original deletion
     let pinned = svc.toggle_pin_ai_session("claude:sess-claude-1");
@@ -147,4 +141,104 @@ fn omni_history_records_redacts_searches_and_dedups_commands_and_drafts() {
     assert!(!drafts[0].prompt_text.contains("abcd1234"));
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn resolves_native_titles_flags_injected_messages_and_returns_not_found_for_missing_transcript() {
+    let base = std::env::temp_dir().join(format!("aiter-ai-titles-{}", Uuid::new_v4()));
+    let home = base.join("home");
+    let data = base.join("data");
+
+    let claude_dir = home.join(".claude/projects/-repo-demo");
+    let codex_dir = home.join(".codex/sessions/2026/11/25");
+    assert!(fs::create_dir_all(&claude_dir).is_ok());
+    assert!(fs::create_dir_all(&codex_dir).is_ok());
+
+    let codex_idx = home.join(".codex/session_index.jsonl");
+    assert!(fs::write(
+        &codex_idx,
+        "{\"id\":\"sess-codex-title\",\"thread_name\":\"Native Codex Session Title\"}\n",
+    )
+    .is_ok());
+
+    let codex_file = codex_dir.join("rollout-2026-sess-codex-title.jsonl");
+    let codex_content = concat!(
+        "{\"timestamp\":\"2026-11-25T09:00:00Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"sess-codex-title\",\"cwd\":\"/repo/demo\"}}\n",
+        "{\"timestamp\":\"2026-11-25T09:00:01Z\",\"type\":\"response_item\",\"payload\":{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"# AGENTS.md instructions for /repo/demo\\n<INSTRUCTIONS>\\nFollow rules\\n</INSTRUCTIONS>\"}]}}\n",
+        "{\"timestamp\":\"2026-11-25T09:00:02Z\",\"type\":\"response_item\",\"payload\":{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"<environment_context>\\n<cwd>/repo/demo</cwd>\\n</environment_context>\"}]}}\n",
+        "{\"timestamp\":\"2026-11-25T09:00:03Z\",\"type\":\"response_item\",\"payload\":{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"Implement dark glass header\"}]}}\n",
+        "{\"timestamp\":\"2026-11-25T09:00:04Z\",\"type\":\"response_item\",\"payload\":{\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Done implementing header.\"}]}}\n"
+    );
+    assert!(fs::write(&codex_file, codex_content).is_ok());
+
+    let claude_file = claude_dir.join("sess-claude-title.jsonl");
+    let claude_content = concat!(
+        "{\"type\":\"summary\",\"sessionId\":\"sess-claude-title\",\"summary\":\"Summary fallback\"}\n",
+        "{\"type\":\"ai-title\",\"sessionId\":\"sess-claude-title\",\"aiTitle\":\"AI auto title\"}\n",
+        "{\"type\":\"custom-title\",\"sessionId\":\"sess-claude-title\",\"customTitle\":\"Custom User Title\"}\n",
+        "{\"type\":\"user\",\"sessionId\":\"sess-claude-title\",\"cwd\":\"/repo/demo\",\"timestamp\":\"2026-11-25T09:10:00Z\",\"message\":{\"role\":\"user\",\"content\":\"Fix layout\"}}\n"
+    );
+    assert!(fs::write(&claude_file, claude_content).is_ok());
+
+    let svc_res = HistoryService::new(data);
+    assert!(svc_res.is_ok());
+    let Ok(svc) = svc_res else {
+        return;
+    };
+    let list_res = svc.scan_and_list_ai_sessions(&AiSessionQuery {
+        home_dir: &home,
+        scope: HistoryScope::Project,
+        project_root: Some("/repo/demo"),
+        path_env: None,
+        cli_filter: None,
+        query: "",
+        limit: 20,
+    });
+    assert!(list_res.is_ok());
+    let Ok(list) = list_res else {
+        return;
+    };
+    assert_eq!(list.len(), 2);
+
+    let codex_summary = list.iter().find(|s| s.session_id == "sess-codex-title");
+    assert!(codex_summary.is_some());
+    let Some(codex_summary) = codex_summary else {
+        return;
+    };
+    assert_eq!(codex_summary.title, "Native Codex Session Title");
+    assert_eq!(codex_summary.message_count, 2);
+
+    let claude_summary = list.iter().find(|s| s.session_id == "sess-claude-title");
+    assert!(claude_summary.is_some());
+    let Some(claude_summary) = claude_summary else {
+        return;
+    };
+    assert_eq!(claude_summary.title, "Custom User Title");
+
+    let detail_res = svc.read_ai_session_detail(&codex_summary.id);
+    assert!(detail_res.is_ok());
+    let Ok(codex_detail) = detail_res else {
+        return;
+    };
+    assert_eq!(codex_detail.messages.len(), 4);
+    assert!(codex_detail.messages[0].is_injected);
+    assert_eq!(
+        codex_detail.messages[0].injected_label.as_deref(),
+        Some("agents_md")
+    );
+    assert!(codex_detail.messages[1].is_injected);
+    assert_eq!(
+        codex_detail.messages[1].injected_label.as_deref(),
+        Some("environment_context")
+    );
+    assert!(!codex_detail.messages[2].is_injected);
+
+    assert!(fs::remove_file(&codex_file).is_ok());
+    let missing_res = svc.read_ai_session_detail(&codex_summary.id);
+    assert!(matches!(
+        missing_res,
+        Err(ref err) if err.code == crate::error::ErrorCode::FsError
+    ));
+
+    let _ = fs::remove_dir_all(&base);
 }

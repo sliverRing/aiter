@@ -38,12 +38,20 @@ export type ActionId =
   | 'shell.toggleGlass'
   | 'shell.toggleLocale';
 
+export type FocusScope = 'modal' | 'editor' | 'grid' | 'sidebar' | 'terminal';
+
 export interface ShortcutBinding {
   id: ActionId;
   macKeycap: string[];
   winKeycap: string[];
   descriptionKey: NoParamMessageKey;
+  scopes: readonly FocusScope[];
 }
+
+const GLOBAL_SCOPES: readonly FocusScope[] = ['modal', 'editor', 'grid', 'sidebar', 'terminal'];
+const TAB_WINDOW_SCOPES: readonly FocusScope[] = ['terminal', 'sidebar', 'editor', 'grid'];
+const TERMINAL_ONLY_SCOPES: readonly FocusScope[] = ['terminal', 'sidebar'];
+const PEEK_SCOPES: readonly FocusScope[] = ['editor', 'terminal', 'sidebar'];
 
 export const ACTION_SHORTCUTS: Record<ActionId, ShortcutBinding> = {
   'workspace.openProject': {
@@ -51,216 +59,252 @@ export const ACTION_SHORTCUTS: Record<ActionId, ShortcutBinding> = {
     macKeycap: ['Cmd', 'O'],
     winKeycap: ['Ctrl', 'O'],
     descriptionKey: 'titlebar.openProjectAria',
+    scopes: GLOBAL_SCOPES,
   },
   'workspace.openProjectNewWindow': {
     id: 'workspace.openProjectNewWindow',
     macKeycap: ['Cmd', 'Shift', 'O'],
     winKeycap: ['Ctrl', 'Shift', 'O'],
     descriptionKey: 'titlebar.newWindowAria',
+    scopes: GLOBAL_SCOPES,
   },
   'workspace.newScratch': {
     id: 'workspace.newScratch',
     macKeycap: ['Cmd', 'Shift', 'N'],
     winKeycap: ['Ctrl', 'Shift', 'N'],
     descriptionKey: 'shortcuts.newScratch',
+    scopes: GLOBAL_SCOPES,
   },
   'workspace.toggleSidebar': {
     id: 'workspace.toggleSidebar',
     macKeycap: ['Cmd', 'B'],
     winKeycap: ['Ctrl', 'B'],
     descriptionKey: 'titlebar.sidebarToggleAria',
+    scopes: GLOBAL_SCOPES,
   },
   'workspace.quickOpen': {
     id: 'workspace.quickOpen',
     macKeycap: ['Cmd', 'P'],
     winKeycap: ['Ctrl', 'P'],
     descriptionKey: 'titlebar.quickOpenAria',
+    scopes: GLOBAL_SCOPES,
   },
   'workspace.commandPalette': {
     id: 'workspace.commandPalette',
     macKeycap: ['Cmd', 'K'],
     winKeycap: ['Ctrl', 'K'],
     descriptionKey: 'titlebar.commandPaletteAria',
+    scopes: GLOBAL_SCOPES,
   },
   'workspace.historyCenter': {
     id: 'workspace.historyCenter',
     macKeycap: ['Cmd', 'Shift', 'H'],
     winKeycap: ['Ctrl', 'Shift', 'H'],
     descriptionKey: 'shortcuts.historyCenter',
+    scopes: GLOBAL_SCOPES,
   },
   'workspace.settings': {
     id: 'workspace.settings',
     macKeycap: ['Cmd', ','],
     winKeycap: ['Ctrl', ','],
     descriptionKey: 'titlebar.settingsAria',
+    scopes: GLOBAL_SCOPES,
   },
   'terminal.newTab': {
     id: 'terminal.newTab',
     macKeycap: ['Cmd', 'T'],
     winKeycap: ['Ctrl', 'T'],
     descriptionKey: 'titlebar.newTabAria',
+    scopes: TAB_WINDOW_SCOPES,
   },
   'terminal.reopenClosed': {
     id: 'terminal.reopenClosed',
     macKeycap: ['Cmd', 'Shift', 'T'],
     winKeycap: ['Ctrl', 'Shift', 'T'],
     descriptionKey: 'shortcuts.reopenClosed',
+    scopes: TAB_WINDOW_SCOPES,
   },
   'terminal.splitRight': {
     id: 'terminal.splitRight',
     macKeycap: ['Cmd', 'D'],
     winKeycap: ['Ctrl', 'Shift', 'D'],
     descriptionKey: 'pane.splitRightAria',
+    scopes: TERMINAL_ONLY_SCOPES,
   },
   'terminal.splitDown': {
     id: 'terminal.splitDown',
     macKeycap: ['Cmd', 'Shift', 'D'],
     winKeycap: ['Ctrl', 'Alt', 'D'],
     descriptionKey: 'titlebar.splitDownAria',
+    scopes: TERMINAL_ONLY_SCOPES,
   },
   'terminal.closePane': {
     id: 'terminal.closePane',
     macKeycap: ['Cmd', 'W'],
     winKeycap: ['Ctrl', 'W'],
     descriptionKey: 'pane.closeAria',
+    scopes: TERMINAL_ONLY_SCOPES,
   },
   'terminal.prevTab': {
     id: 'terminal.prevTab',
     macKeycap: ['Cmd', '['],
     winKeycap: ['Ctrl', 'PgUp'],
     descriptionKey: 'shortcuts.prevTab',
+    scopes: TAB_WINDOW_SCOPES,
   },
   'terminal.nextTab': {
     id: 'terminal.nextTab',
     macKeycap: ['Cmd', ']'],
     winKeycap: ['Ctrl', 'PgDn'],
     descriptionKey: 'shortcuts.nextTab',
+    scopes: TAB_WINDOW_SCOPES,
   },
   'terminal.copySelection': {
     id: 'terminal.copySelection',
     macKeycap: ['Cmd', 'C'],
     winKeycap: ['Ctrl', 'Shift', 'C'],
     descriptionKey: 'shortcuts.copySelection',
+    scopes: TERMINAL_ONLY_SCOPES,
   },
   'terminal.restartSession': {
     id: 'terminal.restartSession',
     macKeycap: ['Cmd', 'R'],
     winKeycap: ['Ctrl', 'Shift', 'R'],
     descriptionKey: 'terminal.restartButton',
+    scopes: TERMINAL_ONLY_SCOPES,
   },
   'terminal.draftBox': {
     id: 'terminal.draftBox',
     macKeycap: ['Cmd', 'E'],
     winKeycap: ['Ctrl', 'E'],
     descriptionKey: 'titlebar.draftBoxAria',
+    scopes: TAB_WINDOW_SCOPES,
   },
   'terminal.draftSend': {
     id: 'terminal.draftSend',
     macKeycap: ['Cmd', 'Enter'],
     winKeycap: ['Ctrl', 'Enter'],
     descriptionKey: 'shortcuts.draftSend',
+    scopes: TAB_WINDOW_SCOPES,
   },
   'terminal.clearScreen': {
     id: 'terminal.clearScreen',
     macKeycap: ['Cmd', 'Shift', 'K'],
     winKeycap: ['Ctrl', 'Shift', 'K'],
     descriptionKey: 'palette.cmdClearScreen',
+    scopes: TERMINAL_ONLY_SCOPES,
   },
   'terminal.find': {
     id: 'terminal.find',
     macKeycap: ['Cmd', 'F'],
     winKeycap: ['Ctrl', 'Shift', 'F'],
     descriptionKey: 'palette.cmdSearchPane',
+    scopes: TERMINAL_ONLY_SCOPES,
   },
   'terminal.newline': {
     id: 'terminal.newline',
     macKeycap: ['Shift', 'Enter'],
     winKeycap: ['Shift', 'Enter'],
     descriptionKey: 'shortcuts.newline',
+    scopes: TERMINAL_ONLY_SCOPES,
   },
   'terminal.zoomIn': {
     id: 'terminal.zoomIn',
     macKeycap: ['Cmd', '+'],
     winKeycap: ['Ctrl', '+'],
     descriptionKey: 'shortcuts.zoomIn',
+    scopes: TAB_WINDOW_SCOPES,
   },
   'terminal.zoomOut': {
     id: 'terminal.zoomOut',
     macKeycap: ['Cmd', '-'],
     winKeycap: ['Ctrl', '-'],
     descriptionKey: 'shortcuts.zoomOut',
+    scopes: TAB_WINDOW_SCOPES,
   },
   'terminal.zoomReset': {
     id: 'terminal.zoomReset',
     macKeycap: ['Cmd', '0'],
     winKeycap: ['Ctrl', '0'],
     descriptionKey: 'shortcuts.zoomReset',
+    scopes: TAB_WINDOW_SCOPES,
   },
   'terminal.toggleZoom': {
     id: 'terminal.toggleZoom',
     macKeycap: ['Cmd', 'Shift', 'Enter'],
     winKeycap: ['Ctrl', 'Shift', 'Enter'],
     descriptionKey: 'shortcuts.toggleZoom',
+    scopes: TERMINAL_ONLY_SCOPES,
   },
   'terminal.prevCommand': {
     id: 'terminal.prevCommand',
     macKeycap: ['Cmd', '↑'],
     winKeycap: ['Ctrl', 'Shift', '↑'],
     descriptionKey: 'shortcuts.prevCommand',
+    scopes: TERMINAL_ONLY_SCOPES,
   },
   'terminal.nextCommand': {
     id: 'terminal.nextCommand',
     macKeycap: ['Cmd', '↓'],
     winKeycap: ['Ctrl', 'Shift', '↓'],
     descriptionKey: 'shortcuts.nextCommand',
+    scopes: TERMINAL_ONLY_SCOPES,
   },
   'terminal.copyLastOutput': {
     id: 'terminal.copyLastOutput',
     macKeycap: ['Cmd', 'Shift', 'C'],
     winKeycap: ['Ctrl', 'Alt', 'C'],
     descriptionKey: 'shortcuts.copyLastOutput',
+    scopes: TERMINAL_ONLY_SCOPES,
   },
   'peek.togglePin': {
     id: 'peek.togglePin',
     macKeycap: ['Cmd', 'Shift', 'P'],
     winKeycap: ['Ctrl', 'Shift', 'P'],
     descriptionKey: 'peek.pinToggleAria',
+    scopes: PEEK_SCOPES,
   },
   'peek.save': {
     id: 'peek.save',
     macKeycap: ['Cmd', 'S'],
     winKeycap: ['Ctrl', 'S'],
     descriptionKey: 'peek.saveAria',
+    scopes: PEEK_SCOPES,
   },
   'peek.sendLineRef': {
     id: 'peek.sendLineRef',
     macKeycap: ['Cmd', 'L'],
     winKeycap: ['Ctrl', 'L'],
     descriptionKey: 'peek.sendLineRefAria',
+    scopes: PEEK_SCOPES,
   },
   'peek.sendSnippet': {
     id: 'peek.sendSnippet',
     macKeycap: ['Cmd', 'Shift', 'L'],
     winKeycap: ['Ctrl', 'Shift', 'L'],
     descriptionKey: 'peek.sendSnippetAria',
+    scopes: PEEK_SCOPES,
   },
   'shell.skinSwitcher': {
     id: 'shell.skinSwitcher',
     macKeycap: ['Cmd', 'Opt', 'T'],
     winKeycap: ['Ctrl', 'Alt', 'T'],
     descriptionKey: 'titlebar.skinSwitcherAria',
+    scopes: GLOBAL_SCOPES,
   },
   'shell.toggleGlass': {
     id: 'shell.toggleGlass',
     macKeycap: ['Cmd', 'Opt', 'G'],
     winKeycap: ['Ctrl', 'Alt', 'G'],
     descriptionKey: 'titlebar.glass.toggleAria',
+    scopes: GLOBAL_SCOPES,
   },
   'shell.toggleLocale': {
     id: 'shell.toggleLocale',
     macKeycap: ['Cmd', 'Opt', 'L'],
     winKeycap: ['Ctrl', 'Alt', 'L'],
     descriptionKey: 'titlebar.locale.toggleAria',
+    scopes: GLOBAL_SCOPES,
   },
 };
 

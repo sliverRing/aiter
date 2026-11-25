@@ -20,6 +20,7 @@ import {
   ptyWrite,
 } from '@/core/ipc';
 import { isMacPlatform } from '@/core/shortcuts/registry';
+import { showToast as showGlobalToast, useToastStore } from '@/core/toast';
 import {
   Dec2026FrameGate,
   type ResolvedTerminalLinkTarget,
@@ -188,7 +189,7 @@ export function XtermPane({
   const splitPane = useTerminalStore((s) => s.splitPane);
   const toggleZoomPane = useTerminalStore((s) => s.toggleZoomPane);
   const diagnoseFailedCommand = useTerminalStore((s) => s.diagnoseFailedCommand);
-  const showToast = useTerminalStore((s) => s.showToast);
+  const showToast = useToastStore((s) => s.showToast);
 
   const [scrolledUp, setScrolledUp] = useState(false);
   const [hasNewOutput, setHasNewOutput] = useState(false);
@@ -213,7 +214,7 @@ export function XtermPane({
     let disposed = false;
     let activePtyId: string | null = null;
     let resizeTimer: ReturnType<typeof setTimeout> | null = null;
-    let bindSessionTimer: ReturnType<typeof setTimeout> | null = null;
+    const bindSessionTimers: Array<ReturnType<typeof setTimeout>> = [];
     let lastAutoCopied = '';
 
     const initialState = useSkinStore.getState();
@@ -257,9 +258,7 @@ export function XtermPane({
         });
         return;
       }
-      useTerminalStore
-        .getState()
-        .showToast(translate()('terminal.linkOutsideProject', { path: target.absPath }), 'info');
+      showGlobalToast(translate()('terminal.linkOutsideProject', { path: target.absPath }), 'info');
     };
 
     const linkRoutingOpts = {
@@ -340,7 +339,7 @@ export function XtermPane({
             return;
           }
         }
-        useTerminalStore.getState().showToast(formatAppError(appErr, translate()), 'error');
+        showGlobalToast(formatAppError(appErr, translate()), 'error');
       });
     };
     writeUserInputRef.current = writeUserInput;
@@ -431,7 +430,7 @@ export function XtermPane({
                 ) {
                   usePresetStore.getState().openPathRegisterModal(updated.missingPathDir);
                 } else {
-                  useTerminalStore.getState().showToast(
+                  showGlobalToast(
                     translate()('installModal.installedReadyToast', {
                       name: installTarget.presetName,
                     }),
@@ -459,11 +458,8 @@ export function XtermPane({
       const decoded = parseOsc52ClipboardPayload(payload);
       if (decoded === null) return true;
       void clipboardWriteText(decoded).then(
-        () =>
-          useTerminalStore
-            .getState()
-            .showToast(translate()('toast.osc52Copied', { chars: decoded.length }), 'info'),
-        () => useTerminalStore.getState().showToast(translate()('toast.clipboardFailed'), 'error'),
+        () => showGlobalToast(translate()('toast.osc52Copied', { chars: decoded.length }), 'info'),
+        () => showGlobalToast(translate()('toast.clipboardFailed'), 'error'),
       );
       return true;
     });
@@ -487,11 +483,8 @@ export function XtermPane({
         const text = trimSelectionTrailingSpaces(term.getSelection());
         void clipboardWriteText(text).then(
           () =>
-            useTerminalStore
-              .getState()
-              .showToast(translate()('toast.copiedSelection', { chars: text.length }), 'info'),
-          () =>
-            useTerminalStore.getState().showToast(translate()('toast.clipboardFailed'), 'error'),
+            showGlobalToast(translate()('toast.copiedSelection', { chars: text.length }), 'info'),
+          () => showGlobalToast(translate()('toast.clipboardFailed'), 'error'),
         );
       }
       return false;
@@ -529,10 +522,7 @@ export function XtermPane({
       if (!text || text === lastAutoCopied) return;
       lastAutoCopied = text;
       void clipboardWriteText(text).then(
-        () =>
-          useTerminalStore
-            .getState()
-            .showToast(translate()('toast.copiedSelection', { chars: text.length }), 'info'),
+        () => showGlobalToast(translate()('toast.copiedSelection', { chars: text.length }), 'info'),
         () => {},
       );
     };
@@ -570,14 +560,8 @@ export function XtermPane({
         projectRoot,
         () => activePtyId,
         launchSpec,
-        (fileName) =>
-          useTerminalStore
-            .getState()
-            .showToast(translate()('toast.imagePasted', { name: fileName }), 'info'),
-        (err) =>
-          useTerminalStore
-            .getState()
-            .showToast(formatAppError(normalizeIpcError(err), translate()), 'error'),
+        (fileName) => showGlobalToast(translate()('toast.imagePasted', { name: fileName }), 'info'),
+        (err) => showGlobalToast(formatAppError(normalizeIpcError(err), translate()), 'error'),
       );
     };
     host.addEventListener('paste', onPasteCapture, true);
@@ -625,31 +609,42 @@ export function XtermPane({
           .getState()
           .setPanePty(paneId, resp.ptyId, resp.resolvedTitle, resp.resolvedCwd);
         const cliKind = resolveSessionCliKind(launchSpec.presetId, launchSpec.command);
-        if (cliKind && !useTerminalStore.getState().panes[paneId]?.aiSessionId) {
+        if (cliKind) {
           const bindCwd = resp.resolvedCwd || initialCwdRef.current || projectRoot;
-          bindSessionTimer = setTimeout(() => {
-            if (disposed || useTerminalStore.getState().panes[paneId]?.aiSessionId) return;
-            void historyAiSessionBindLatest(cliKind, bindCwd).then(
-              (found) => {
-                if (disposed || !found) return;
-                const allPanes = useTerminalStore.getState().panes;
-                const claimedElsewhere = Object.values(allPanes).some(
-                  (p) => p.id !== paneId && p.ptyId && p.aiSessionId === found.sessionId,
-                );
-                if (!claimedElsewhere) {
-                  useTerminalStore.getState().setPaneAiSessionId(paneId, found.sessionId);
-                }
-              },
-              () => {},
-            );
-          }, 6000);
+          for (const delayMs of [4_000, 14_000, 32_000]) {
+            const timer = setTimeout(() => {
+              if (disposed) return;
+              void historyAiSessionBindLatest(cliKind, bindCwd).then(
+                (found) => {
+                  if (disposed || !found) return;
+                  const store = useTerminalStore.getState();
+                  const currentPane = store.panes[paneId];
+                  if (!currentPane) return;
+                  if (!currentPane.aiSessionId) {
+                    const claimedElsewhere = Object.values(store.panes).some(
+                      (p) => p.id !== paneId && p.ptyId && p.aiSessionId === found.sessionId,
+                    );
+                    if (!claimedElsewhere) {
+                      store.setPaneAiSessionId(paneId, found.sessionId, found.title);
+                    }
+                  } else if (
+                    currentPane.aiSessionId === found.sessionId &&
+                    found.title.trim() &&
+                    found.title.trim() !== currentPane.title
+                  ) {
+                    store.setPaneAiSessionId(paneId, found.sessionId, found.title);
+                  }
+                },
+                () => {},
+              );
+            }, delayMs);
+            bindSessionTimers.push(timer);
+          }
         }
       },
       (err: unknown) => {
         if (!disposed) {
-          useTerminalStore
-            .getState()
-            .showToast(formatAppError(normalizeIpcError(err), translate()), 'error');
+          showGlobalToast(formatAppError(normalizeIpcError(err), translate()), 'error');
         }
       },
     );
@@ -663,7 +658,7 @@ export function XtermPane({
     return () => {
       disposed = true;
       if (resizeTimer !== null) clearTimeout(resizeTimer);
-      if (bindSessionTimer !== null) clearTimeout(bindSessionTimer);
+      for (const timer of bindSessionTimers) clearTimeout(timer);
       host.removeEventListener('paste', onPasteCapture, true);
       host.removeEventListener('mousedown', onMouseDownCapture, true);
       host.removeEventListener('mouseup', onMouseUpCapture, true);
@@ -821,7 +816,7 @@ export function XtermPane({
     setHasCompletedBlock(false);
     setScrolledUp(false);
     setHasNewOutput(false);
-    useTerminalStore.getState().showToast(translate()('terminal.clearedNotice'), 'info');
+    showGlobalToast(translate()('terminal.clearedNotice'), 'info');
   }, [clearNonce]);
 
   const copyCommandOutput = (text: string, emptyFallback = true) => {

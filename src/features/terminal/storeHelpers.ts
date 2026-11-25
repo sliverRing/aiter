@@ -97,7 +97,6 @@ export function resolveSessionCliKind(
   const baseCmd = (command ?? '').trim().split('/').pop()?.toLowerCase() ?? '';
   if (id === 'claude' || baseCmd === 'claude') return 'claude';
   if (id === 'codex' || baseCmd === 'codex') return 'codex';
-  if (id === 'gemini' || baseCmd === 'gemini') return 'gemini';
   return null;
 }
 
@@ -117,8 +116,6 @@ export function createLaunchSpec(
         : ['--resume', aiSessionId];
     } else if (aiSessionId && cliKind === 'codex') {
       extraResumeArgs = [forkSession ? 'fork' : 'resume', aiSessionId];
-    } else if (aiSessionId && cliKind === 'gemini') {
-      extraResumeArgs = ['--resume', aiSessionId];
     } else if (preset.resumeArgs && preset.resumeArgs.length > 0) {
       extraResumeArgs = [...preset.resumeArgs];
     }

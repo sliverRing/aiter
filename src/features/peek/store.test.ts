@@ -43,8 +43,9 @@ vi.mock('@/core/ipc', () => ({
   }),
 }));
 
-vi.mock('@/features/terminal', () => ({
-  useTerminalStore: {
+vi.mock('@/core/toast', () => ({
+  showToast: vi.fn(),
+  useToastStore: {
     getState: () => ({ showToast: vi.fn() }),
   },
 }));

@@ -2,6 +2,7 @@ import { type MouseEvent as ReactMouseEvent, useMemo, useRef } from 'react';
 
 import { formatAppError, useI18n } from '@/core/i18n';
 import { normalizeIpcError } from '@/core/ipc';
+import { useToastStore } from '@/core/toast';
 import { usePresence, useResizeDrag } from '@/design-system/primitives';
 import { useTreeStore } from '@/features/sidebar';
 import { collectLeafPaneIds, useTerminalStore } from '@/features/terminal';
@@ -24,7 +25,7 @@ export function GlassPeekPanel() {
   const panes = useTerminalStore((s) => s.panes);
   const injectLineRefToTarget = useTerminalStore((s) => s.injectLineRefToTarget);
   const injectSnippetToTarget = useTerminalStore((s) => s.injectSnippetToTarget);
-  const showToast = useTerminalStore((s) => s.showToast);
+  const showToast = useToastStore((s) => s.showToast);
 
   const isOpen = usePeekStore((s) => s.isOpen);
   const presentation = usePeekStore((s) => s.presentation);
@@ -157,7 +158,10 @@ export function GlassPeekPanel() {
   };
 
   const panelInner = (
-    <div className="glass-peek-panel flex h-full w-full flex-col overflow-hidden rounded-skin-md">
+    <div
+      data-focus-scope="editor"
+      className="glass-peek-panel flex h-full w-full flex-col overflow-hidden rounded-skin-md"
+    >
       <GlassPeekHeader
         relPath={activeRelPath}
         isDirty={isDirty}

@@ -59,22 +59,7 @@ pub async fn project_remove_recent(
 
 pub fn close_orphan_peek_windows(app: &AppHandle, owner_label: &str) {
     let state = app.state::<AppState>();
-    let orphan_labels: Vec<String> = state
-        .peek_sources
-        .lock()
-        .ok()
-        .map(|mut sources| {
-            let matched: Vec<String> = sources
-                .iter()
-                .filter(|(_, src)| src.as_str() == owner_label)
-                .map(|(lbl, _)| lbl.clone())
-                .collect();
-            for lbl in &matched {
-                sources.remove(lbl);
-            }
-            matched
-        })
-        .unwrap_or_default();
+    let orphan_labels = state.window_registry.take_orphan_peeks(owner_label);
     for label in orphan_labels {
         if let Some(peek_win) = app.get_webview_window(&label) {
             let _ = peek_win.close();
@@ -90,16 +75,14 @@ pub async fn window_register_project(
     project_root: Option<String>,
 ) -> Result<Option<ProjectConfig>, AppError> {
     let Some(root) = project_root.filter(|s| !s.trim().is_empty()) else {
-        if let Ok(mut map) = state.window_projects.lock() {
-            map.remove(&window_label);
-        }
-        if let Ok(mut kinds) = state.window_kinds.lock() {
-            kinds.insert(window_label.clone(), WorkspaceKind::Welcome);
-        }
+        state
+            .window_registry
+            .set_kind(&window_label, WorkspaceKind::Welcome);
         state.fs_watcher.unwatch_window(&window_label);
         if let Some(win) = app.get_webview_window(&window_label) {
             let _ = win.set_title("Aiter");
         }
+        crate::sync_live_window_session(&app);
         return Ok(None);
     };
 
@@ -108,18 +91,16 @@ pub async fn window_register_project(
         .await
         .map_err(|err| AppError::new(ErrorCode::ConfigIoError, err.to_string()))??;
 
-    if let Ok(mut map) = state.window_projects.lock() {
-        map.insert(window_label.clone(), cfg.path.clone());
-    }
-    if let Ok(mut kinds) = state.window_kinds.lock() {
-        kinds.insert(window_label.clone(), WorkspaceKind::LocalProject);
-    }
+    state
+        .window_registry
+        .register_local_project(&window_label, &cfg.path);
     state
         .fs_watcher
         .watch_project(&app, &window_label, &cfg.path);
     if let Some(win) = app.get_webview_window(&window_label) {
         let _ = win.set_title(&format!("Aiter — {}", cfg.name));
     }
+    crate::sync_live_window_session(&app);
     Ok(Some(cfg))
 }
 
@@ -128,31 +109,11 @@ fn find_live_project_window(
     canonical_path: &str,
     ignore_label: Option<&str>,
 ) -> Option<String> {
-    let state = app.state::<AppState>();
-    let mut found = None;
-    if let Ok(mut map) = state.window_projects.lock() {
-        let mut dead = Vec::new();
-        for (lbl, path) in map.iter() {
-            if app.get_webview_window(lbl).is_none() {
-                dead.push(lbl.clone());
-                continue;
-            }
-            if found.is_none() && path == canonical_path && ignore_label != Some(lbl.as_str()) {
-                found = Some(lbl.clone());
-            }
-        }
-        if !dead.is_empty() {
-            if let Ok(mut kinds) = state.window_kinds.lock() {
-                for lbl in &dead {
-                    kinds.remove(lbl);
-                }
-            }
-            for lbl in dead {
-                map.remove(&lbl);
-            }
-        }
-    }
-    found
+    app.state::<AppState>()
+        .window_registry
+        .find_live_project_window(canonical_path, ignore_label, |lbl| {
+            app.get_webview_window(lbl).is_some()
+        })
 }
 
 pub fn open_project_from_external(
@@ -174,19 +135,9 @@ pub fn open_project_from_external(
         }
     }
 
-    let welcome_label = {
-        let kinds = state.window_kinds.lock().ok();
-        let projects = state.window_projects.lock().ok();
-        kinds.and_then(|k| {
-            k.iter()
-                .find(|(lbl, kind)| {
-                    **kind == WorkspaceKind::Welcome
-                        && projects.as_ref().is_none_or(|p| !p.contains_key(*lbl))
-                        && app.get_webview_window(lbl).is_some()
-                })
-                .map(|(lbl, _)| lbl.clone())
-        })
-    };
+    let welcome_label = state
+        .window_registry
+        .find_live_welcome_window(|lbl| app.get_webview_window(lbl).is_some());
     if let Some(label) = welcome_label {
         if let Some(win) = app.get_webview_window(&label) {
             let _ = win.show();
@@ -228,16 +179,14 @@ pub fn open_or_focus_project_window(
     if let Some(target_label) = replace_window_label {
         if let Some(win) = app.get_webview_window(&target_label) {
             close_orphan_peek_windows(app, &target_label);
-            if let Ok(mut map) = state.window_projects.lock() {
-                map.insert(target_label.clone(), cfg.path.clone());
-            }
-            if let Ok(mut kinds) = state.window_kinds.lock() {
-                kinds.insert(target_label.clone(), WorkspaceKind::LocalProject);
-            }
+            state
+                .window_registry
+                .register_local_project(&target_label, &cfg.path);
             state
                 .fs_watcher
                 .watch_project(app, &target_label, &cfg.path);
             let _ = win.set_title(&format!("Aiter — {}", cfg.name));
+            crate::sync_live_window_session(app);
             return Ok(WindowOpenProjectResult {
                 window_label: target_label,
                 created: false,
@@ -251,12 +200,10 @@ pub fn open_or_focus_project_window(
     let url = format!("index.html?project={encoded_path}");
     let _win = build_workspace_window(app, &new_label, &format!("Aiter — {}", cfg.name), &url)?;
 
-    if let Ok(mut map) = state.window_projects.lock() {
-        map.insert(new_label.clone(), cfg.path.clone());
-    }
-    if let Ok(mut kinds) = state.window_kinds.lock() {
-        kinds.insert(new_label.clone(), WorkspaceKind::LocalProject);
-    }
+    state
+        .window_registry
+        .register_local_project(&new_label, &cfg.path);
+    crate::sync_live_window_session(app);
 
     Ok(WindowOpenProjectResult {
         window_label: new_label,
@@ -286,15 +233,29 @@ pub async fn window_close_cleanup(
 ) -> Result<(), AppError> {
     close_orphan_peek_windows(&app, &window_label);
     state.fs_watcher.unwatch_window(&window_label);
-    if let Ok(mut map) = state.window_projects.lock() {
-        map.remove(&window_label);
-    }
-    if let Ok(mut kinds) = state.window_kinds.lock() {
-        kinds.remove(&window_label);
-    }
+    state.window_registry.remove_window(&window_label);
+    crate::sync_live_window_session(&app);
     let pty_manager = Arc::clone(&state.pty_manager);
     tauri::async_runtime::spawn_blocking(move || pty_manager.kill_by_window(&window_label))
         .await
         .map_err(|err| AppError::new(ErrorCode::PtyKillFailed, err.to_string()))?;
     Ok(())
+}
+
+#[tauri::command]
+pub fn window_close_check_return_welcome(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    window_label: String,
+) -> bool {
+    let (kind, _) = state.window_registry.window_snapshot(&window_label);
+    if kind == WorkspaceKind::Welcome {
+        return false;
+    }
+    let has_other_window = app.webview_windows().keys().any(|lbl| {
+        lbl != &window_label
+            && lbl != crate::services::platform::quick_terminal::QUICK_TERMINAL_LABEL
+            && !lbl.starts_with("peek-")
+    });
+    !has_other_window
 }

@@ -6,11 +6,9 @@ import type {
   CommandHistoryEntry,
   DraftHistoryEntry,
   HistoryScope,
-  NamedLayoutTemplate,
-  ProjectLastLayout,
   SessionCliKind,
-  WorkspaceSnapshotRecord,
 } from '@/core/contracts/generated';
+import { formatAppError, translate } from '@/core/i18n';
 import {
   historyAiSessionRead,
   historyAiSessionTogglePin,
@@ -19,16 +17,10 @@ import {
   historyCommandsSearch,
   historyDraftDelete,
   historyDraftsSearch,
-  historyLayoutDelete,
-  historyLayoutSave,
-  historyLayoutsList,
-  historySnapshotDelete,
-  historySnapshotSave,
-  historySnapshotTogglePin,
-  historySnapshotsList,
+  normalizeIpcError,
 } from '@/core/ipc';
 
-export type HistoryCenterTab = 'sessions' | 'commands' | 'drafts' | 'snapshots' | 'layouts';
+export type HistoryCenterTab = 'sessions' | 'commands' | 'drafts';
 
 interface HistoryState {
   open: boolean;
@@ -41,11 +33,11 @@ interface HistoryState {
   selectedSessionId: string | null;
   selectedSessionDetail: AiSessionDetail | null;
   detailLoading: boolean;
+  detailError: string | null;
   commands: CommandHistoryEntry[];
   drafts: DraftHistoryEntry[];
-  snapshots: WorkspaceSnapshotRecord[];
-  layouts: NamedLayoutTemplate[];
   loading: boolean;
+  error: string | null;
   setOpen: (open: boolean, tab?: HistoryCenterTab, query?: string) => void;
   setActiveTab: (tab: HistoryCenterTab) => void;
   setScope: (scope: HistoryScope) => void;
@@ -67,21 +59,6 @@ interface HistoryState {
   deleteCommand: (id: string) => Promise<void>;
   loadDrafts: (projectRoot: string | null, query?: string) => Promise<void>;
   deleteDraft: (id: string) => Promise<void>;
-  load: (projectRoot: string | null) => Promise<void>;
-  saveSnapshot: (
-    projectRoot: string,
-    layout: ProjectLastLayout,
-    label: string | null,
-    pinned: boolean,
-  ) => Promise<WorkspaceSnapshotRecord>;
-  togglePin: (snapshotId: string) => Promise<void>;
-  deleteSnapshot: (snapshotId: string) => Promise<void>;
-  saveLayout: (
-    name: string,
-    projectRoot: string | null,
-    layout: ProjectLastLayout,
-  ) => Promise<NamedLayoutTemplate>;
-  deleteLayout: (templateId: string) => Promise<void>;
 }
 
 export const useHistoryStore = create<HistoryState>((set, get) => ({
@@ -95,29 +72,33 @@ export const useHistoryStore = create<HistoryState>((set, get) => ({
   selectedSessionId: null,
   selectedSessionDetail: null,
   detailLoading: false,
+  detailError: null,
   commands: [],
   drafts: [],
-  snapshots: [],
-  layouts: [],
   loading: false,
+  error: null,
   setOpen: (open, tab, query) =>
     set((state) => ({
       open,
       activeTab: tab ?? (open ? 'sessions' : state.activeTab),
       initialQuery: query !== undefined ? query : open ? state.initialQuery : '',
     })),
-  setActiveTab: (activeTab) => set({ activeTab }),
+  setActiveTab: (activeTab) => set({ activeTab, error: null }),
   setScope: (scope) => set({ scope }),
   setCliFilter: (cliFilter) => set({ cliFilter }),
   setFailedOnly: (failedOnly) => set({ failedOnly }),
   loadSessions: async (projectRoot, query, scopeOverride, cliOverride) => {
-    set({ loading: true });
+    set({ loading: true, error: null });
     try {
       const state = get();
       const scope = scopeOverride ?? state.scope;
       const cliFilter = cliOverride !== undefined ? cliOverride : state.cliFilter;
       const { selectedSessionId } = state;
-      const effectiveScope: HistoryScope = !projectRoot && scope !== 'global' ? 'global' : scope;
+      const effectiveScope: HistoryScope = !projectRoot
+        ? 'global'
+        : scope === 'global'
+          ? 'project'
+          : scope;
       const aiSessions = await historyAiSessionsScan(
         effectiveScope,
         projectRoot,
@@ -128,30 +109,42 @@ export const useHistoryStore = create<HistoryState>((set, get) => ({
       const nextSelectedId = aiSessions.some((s) => s.id === selectedSessionId)
         ? selectedSessionId
         : (aiSessions[0]?.id ?? null);
-      set({ aiSessions, selectedSessionId: nextSelectedId, loading: false });
+      set({ aiSessions, selectedSessionId: nextSelectedId, loading: false, error: null });
       if (nextSelectedId) {
         await get().selectSession(nextSelectedId);
       } else {
-        set({ selectedSessionDetail: null });
+        set({ selectedSessionDetail: null, detailError: null });
       }
-    } catch {
-      set({ loading: false });
+    } catch (err: unknown) {
+      set({
+        loading: false,
+        error: formatAppError(normalizeIpcError(err), translate()),
+      });
     }
   },
   selectSession: async (id) => {
     if (!id) {
-      set({ selectedSessionId: null, selectedSessionDetail: null, detailLoading: false });
+      set({
+        selectedSessionId: null,
+        selectedSessionDetail: null,
+        detailLoading: false,
+        detailError: null,
+      });
       return;
     }
-    set({ selectedSessionId: id, detailLoading: true });
+    set({ selectedSessionId: id, detailLoading: true, detailError: null });
     try {
       const detail = await historyAiSessionRead(id);
       if (get().selectedSessionId === id) {
-        set({ selectedSessionDetail: detail, detailLoading: false });
+        set({ selectedSessionDetail: detail, detailLoading: false, detailError: null });
       }
-    } catch {
+    } catch (err: unknown) {
       if (get().selectedSessionId === id) {
-        set({ selectedSessionDetail: null, detailLoading: false });
+        set({
+          selectedSessionDetail: null,
+          detailLoading: false,
+          detailError: formatAppError(normalizeIpcError(err), translate()),
+        });
       }
     }
   },
@@ -166,13 +159,16 @@ export const useHistoryStore = create<HistoryState>((set, get) => ({
     }));
   },
   loadCommands: async (projectRoot, query, failedOnlyOverride) => {
-    set({ loading: true });
+    set({ loading: true, error: null });
     try {
       const failedOnly = failedOnlyOverride ?? get().failedOnly;
       const commands = await historyCommandsSearch(query ?? '', projectRoot, failedOnly, 80);
-      set({ commands, loading: false });
-    } catch {
-      set({ loading: false });
+      set({ commands, loading: false, error: null });
+    } catch (err: unknown) {
+      set({
+        loading: false,
+        error: formatAppError(normalizeIpcError(err), translate()),
+      });
     }
   },
   deleteCommand: async (id) => {
@@ -180,58 +176,19 @@ export const useHistoryStore = create<HistoryState>((set, get) => ({
     set((state) => ({ commands: state.commands.filter((c) => c.id !== id) }));
   },
   loadDrafts: async (projectRoot, query = '') => {
-    set({ loading: true });
+    set({ loading: true, error: null });
     try {
       const drafts = await historyDraftsSearch(query, projectRoot, 40);
-      set({ drafts, loading: false });
-    } catch {
-      set({ loading: false });
+      set({ drafts, loading: false, error: null });
+    } catch (err: unknown) {
+      set({
+        loading: false,
+        error: formatAppError(normalizeIpcError(err), translate()),
+      });
     }
   },
   deleteDraft: async (id) => {
     await historyDraftDelete(id);
     set((state) => ({ drafts: state.drafts.filter((d) => d.id !== id) }));
-  },
-  load: async (projectRoot) => {
-    set({ loading: true });
-    try {
-      const [snapshots, layouts] = await Promise.all([
-        projectRoot ? historySnapshotsList(projectRoot) : Promise.resolve([]),
-        historyLayoutsList(projectRoot),
-      ]);
-      set({ snapshots, layouts, loading: false });
-    } catch {
-      set({ loading: false });
-    }
-  },
-  saveSnapshot: async (projectRoot, layout, label, pinned) => {
-    const record = await historySnapshotSave(projectRoot, layout, label, pinned);
-    await get().load(projectRoot);
-    return record;
-  },
-  togglePin: async (snapshotId) => {
-    const updated = await historySnapshotTogglePin(snapshotId);
-    set((state) => ({
-      snapshots: state.snapshots.map((item) => (item.id === snapshotId ? updated : item)),
-    }));
-  },
-  deleteSnapshot: async (snapshotId) => {
-    await historySnapshotDelete(snapshotId);
-    set((state) => ({
-      snapshots: state.snapshots.filter((item) => item.id !== snapshotId),
-    }));
-  },
-  saveLayout: async (name, projectRoot, layout) => {
-    const created = await historyLayoutSave(name, layout, projectRoot);
-    set((state) => ({
-      layouts: [created, ...state.layouts],
-    }));
-    return created;
-  },
-  deleteLayout: async (templateId) => {
-    await historyLayoutDelete(templateId);
-    set((state) => ({
-      layouts: state.layouts.filter((item) => item.id !== templateId),
-    }));
   },
 }));

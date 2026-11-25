@@ -2,7 +2,9 @@ import { useEffect } from 'react';
 
 import { useI18n, useI18nStore } from '@/core/i18n';
 import { windowOpenScratch } from '@/core/ipc';
+import { isActionAllowedInScope, resolveActiveFocusScope } from '@/core/shortcuts/focusScope';
 import { isMacPlatform } from '@/core/shortcuts/registry';
+import { showToast } from '@/core/toast';
 import { useHistoryStore } from '@/features/history';
 import { usePeekStore } from '@/features/peek';
 import { usePresetStore } from '@/features/presets';
@@ -81,7 +83,7 @@ export function useGlobalShortcuts() {
         return;
       }
 
-      if (inWorkspace && (key === 'h' || e.code === 'KeyH') && e.shiftKey && !e.altKey) {
+      if ((key === 'h' || e.code === 'KeyH') && e.shiftKey && !e.altKey) {
         e.preventDefault();
         ws.closeSettings();
         ws.setSkinSwitcherOpen(false);
@@ -145,6 +147,13 @@ export function useGlobalShortcuts() {
 
       if (anyModalOpen) return;
 
+      const focusScope = resolveActiveFocusScope({
+        activeElement: document.activeElement,
+        hasBlockingModal: anyModalOpen,
+        peekOpen: peek.isOpen,
+        peekPresentation: peek.presentation,
+      });
+
       if (key === 'o' && !e.altKey) {
         e.preventDefault();
         const mode =
@@ -201,35 +210,48 @@ export function useGlobalShortcuts() {
           ? term.injectSnippetToTarget('active', peek.relPath, sel.startLine, sel.endLine, sel.text)
           : term.injectLineRefToTarget('active', peek.relPath, absPath, sel.startLine, sel.endLine);
         if (count > 0) {
-          term.showToast(
+          showToast(
             t(e.shiftKey ? 'peek.injectedSnippetToast' : 'peek.injectedLineToast', { count }),
             'info',
           );
           if (peek.presentation === 'overlay') peek.close();
           window.dispatchEvent(new Event('aiter:focus-terminal'));
         } else {
-          term.showToast(t('draft.noRunningPane'), 'error');
+          showToast(t('draft.noRunningPane'), 'error');
         }
-      } else if (key === 'k' && e.shiftKey && !e.altKey) {
+      } else if (
+        key === 'k' &&
+        e.shiftKey &&
+        !e.altKey &&
+        isActionAllowedInScope('terminal.clearScreen', focusScope)
+      ) {
         e.preventDefault();
         term.clearActivePane();
-      } else if (key === 'f' && (isMac ? !e.shiftKey : e.shiftKey) && !e.altKey && activeTab) {
-        if (
-          peek.isOpen &&
-          (document.activeElement as HTMLElement | null)?.closest('.glass-peek-panel')
-        ) {
-          return;
-        }
+      } else if (
+        key === 'f' &&
+        (isMac ? !e.shiftKey : e.shiftKey) &&
+        !e.altKey &&
+        activeTab &&
+        isActionAllowedInScope('terminal.find', focusScope)
+      ) {
         e.preventDefault();
         term.setPaneSearchOpen(activeTab.focusedPaneId, true);
       } else if ((key === 't' || e.code === 'KeyT') && e.shiftKey && !e.altKey) {
         e.preventDefault();
         const restored = term.reopenLastClosed();
-        term.showToast(t(restored ? 'toast.reopenedClosed' : 'toast.reopenEmpty'), 'info');
+        showToast(t(restored ? 'toast.reopenedClosed' : 'toast.reopenEmpty'), 'info');
       } else if ((key === 't' || e.code === 'KeyT') && !e.shiftKey && !e.altKey) {
         e.preventDefault();
         term.createTab(null);
-      } else if (key === 'd' && activeTab && (isMac ? !e.altKey : e.shiftKey !== e.altKey)) {
+      } else if (
+        key === 'd' &&
+        activeTab &&
+        (isMac ? !e.altKey : e.shiftKey !== e.altKey) &&
+        isActionAllowedInScope(
+          e.shiftKey && isMac ? 'terminal.splitDown' : 'terminal.splitRight',
+          focusScope,
+        )
+      ) {
         e.preventDefault();
         const dir = isMac
           ? e.shiftKey
@@ -243,7 +265,8 @@ export function useGlobalShortcuts() {
         (e.key === 'Enter' || e.code === 'Enter') &&
         e.shiftKey &&
         !e.altKey &&
-        activeTab
+        activeTab &&
+        isActionAllowedInScope('terminal.toggleZoom', focusScope)
       ) {
         e.preventDefault();
         term.toggleZoomPane(activeTab.focusedPaneId);
@@ -253,14 +276,14 @@ export function useGlobalShortcuts() {
       ) {
         e.preventDefault();
         const size = useSkinStore.getState().stepTerminalFontSize(1);
-        term.showToast(t('toast.fontZoomed', { size }), 'info');
+        showToast(t('toast.fontZoomed', { size }), 'info');
       } else if (
         !e.altKey &&
         (e.key === '-' || e.key === '_' || e.code === 'Minus' || e.code === 'NumpadSubtract')
       ) {
         e.preventDefault();
         const size = useSkinStore.getState().stepTerminalFontSize(-1);
-        term.showToast(t('toast.fontZoomed', { size }), 'info');
+        showToast(t('toast.fontZoomed', { size }), 'info');
       } else if (
         !e.shiftKey &&
         !e.altKey &&
@@ -268,28 +291,38 @@ export function useGlobalShortcuts() {
       ) {
         e.preventDefault();
         const size = useSkinStore.getState().resetTerminalFontSize();
-        term.showToast(t('toast.fontZoomed', { size }), 'info');
+        showToast(t('toast.fontZoomed', { size }), 'info');
       } else if (
         (e.key === 'ArrowUp' || e.code === 'ArrowUp') &&
         !e.altKey &&
-        (isMac ? !e.shiftKey : e.shiftKey)
+        (isMac ? !e.shiftKey : e.shiftKey) &&
+        isActionAllowedInScope('terminal.prevCommand', focusScope)
       ) {
         e.preventDefault();
         window.dispatchEvent(new Event('aiter:terminal-prev-command'));
       } else if (
         (e.key === 'ArrowDown' || e.code === 'ArrowDown') &&
         !e.altKey &&
-        (isMac ? !e.shiftKey : e.shiftKey)
+        (isMac ? !e.shiftKey : e.shiftKey) &&
+        isActionAllowedInScope('terminal.nextCommand', focusScope)
       ) {
         e.preventDefault();
         window.dispatchEvent(new Event('aiter:terminal-next-command'));
       } else if (
         (key === 'c' || e.code === 'KeyC') &&
-        (isMac ? e.shiftKey && !e.altKey : e.altKey && !e.shiftKey)
+        (isMac ? e.shiftKey && !e.altKey : e.altKey && !e.shiftKey) &&
+        isActionAllowedInScope('terminal.copyLastOutput', focusScope)
       ) {
         e.preventDefault();
         window.dispatchEvent(new Event('aiter:terminal-copy-last-output'));
-      } else if (key === 'w' && activeTab && !e.shiftKey && !e.altKey) {
+      } else if (key === 'w' && !e.shiftKey && !e.altKey) {
+        if (focusScope === 'editor' && peek.isOpen) {
+          e.preventDefault();
+          peek.close();
+          window.dispatchEvent(new Event('aiter:focus-terminal'));
+          return;
+        }
+        if (!activeTab || !isActionAllowedInScope('terminal.closePane', focusScope)) return;
         e.preventDefault();
         if (!canClosePaneInWorkspace(term.tabs, term.panes, activeTab.focusedPaneId)) return;
         const busy = term.countBusyInPane(activeTab.focusedPaneId);
@@ -323,7 +356,8 @@ export function useGlobalShortcuts() {
       } else if (
         (key === 'r' || e.code === 'KeyR') &&
         !e.altKey &&
-        (isMac ? !e.shiftKey : e.shiftKey)
+        (isMac ? !e.shiftKey : e.shiftKey) &&
+        isActionAllowedInScope('terminal.restartSession', focusScope)
       ) {
         e.preventDefault();
         const pane = activeTab ? term.panes[activeTab.focusedPaneId] : undefined;

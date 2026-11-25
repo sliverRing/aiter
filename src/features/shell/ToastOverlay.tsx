@@ -1,16 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
 
 import { useI18n } from '@/core/i18n';
+import { useToastStore } from '@/core/toast';
 import { SkinIcon } from '@/design-system/icons';
 import { usePresence } from '@/design-system/primitives';
-import { useTerminalStore } from '@/features/terminal';
 import { useSkinStore } from '@/skins';
 
 export function ToastOverlay() {
   const { t } = useI18n();
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
-  const toast = useTerminalStore((s) => s.toast);
-  const clearToast = useTerminalStore((s) => s.clearToast);
+  const toast = useToastStore((s) => s.toast);
+  const clearToast = useToastStore((s) => s.clearToast);
   const [hovered, setHovered] = useState(false);
 
   const lastToastRef = useRef<typeof toast>(null);

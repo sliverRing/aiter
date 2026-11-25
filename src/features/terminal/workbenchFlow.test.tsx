@@ -39,6 +39,8 @@ vi.mock('@/core/ipc', () => ({
   projectRemoveRecent: vi.fn(() => Promise.resolve()),
   projectSaveConfig: vi.fn(() => Promise.resolve()),
   windowOpenProject: ipcMocks.windowOpenProject,
+  windowCloseCleanup: vi.fn(() => Promise.resolve()),
+  windowCloseCheckReturnWelcome: vi.fn(() => Promise.resolve(false)),
   windowRegisterProject: vi.fn(() => Promise.resolve(null)),
   windowGetBootContext: vi.fn(() =>
     Promise.resolve({
@@ -153,6 +155,7 @@ vi.mock('@xterm/addon-webgl', () => ({ WebglAddon: class {} }));
 
 import type { CliPreset, ProjectConfig } from '@/core/contracts/generated';
 import { createTranslator, formatAppError, useI18nStore } from '@/core/i18n';
+import { useToastStore } from '@/core/toast';
 import { HistoryCenterModal, useHistoryStore } from '@/features/history';
 import { usePresetStore } from '@/features/presets';
 import { SettingsModal } from '@/features/settings';
@@ -227,9 +230,9 @@ describe('workbench tab switching and toast render flows', () => {
       tabs: [],
       activeTabId: null,
       panes: {},
-      toast: null,
       viewportSize: null,
     });
+    useToastStore.getState().clearToast();
     useDraftStore.setState({ open: false, text: '', pendingInsert: null });
     useWorkspaceStore.setState({ projectRoot: '/repo/aiter', projectConfig: SAVED_CONFIG });
     usePresetStore.setState({
@@ -303,7 +306,7 @@ describe('workbench tab switching and toast render flows', () => {
       { code: 'PTY_NOT_FOUND', message: 'raw', params: [['ptyId', 'uuid-1234']] },
       tZh,
     );
-    useTerminalStore.getState().showToast(text, 'error');
+    useToastStore.getState().showToast(text, 'error');
 
     const html = renderToString(<ToastOverlay />);
     expect(html).toContain('top-[calc(var(--dim-titlebar-h)+10px)] right-3');
@@ -417,16 +420,17 @@ describe('workbench tab switching and toast render flows', () => {
     expect(html).toContain('重启会话');
   });
 
-  it('renders Ghost Tail preview in ResumeSkeletonCard and Time Machine HistoryCenterModal', () => {
+  it('renders Ghost Tail preview in ResumeSkeletonCard and revamped 3-tab HistoryCenterModal', () => {
     const ghostHtml = renderToString(
       <ResumeSkeletonCard
         paneId="p-ghost"
-        paneTitle="Codex"
+        paneTitle="修复窗口关闭闭环"
         preset={{ ...CODEX_PRESET, resumeArgs: ['resume', '--last'] }}
         liveCwd="/repo/aiter/src"
         ghostTailLines={['$ pnpm test', 'Tests 139 passed']}
       />,
     );
+    expect(ghostHtml).toContain('修复窗口关闭闭环');
     expect(ghostHtml).toContain('$ pnpm test');
     expect(ghostHtml).toContain('Tests 139 passed');
     expect(ghostHtml).toContain('/repo/aiter/src');
@@ -434,43 +438,33 @@ describe('workbench tab switching and toast render flows', () => {
     useWorkspaceStore.setState({ projectRoot: '/repo/aiter', workspaceKind: 'local-project' });
     useHistoryStore.setState({
       open: true,
-      activeTab: 'snapshots',
-      loading: false,
-      snapshots: [
-        {
-          id: 'snap-1',
-          projectRoot: '/repo/aiter',
-          createdAt: '2026-11-25T00:00:00Z',
-          label: 'Before Refactor',
-          pinned: true,
-          tabCount: 2,
-          paneCount: 3,
-          layout: SAVED_CONFIG.lastLayout ?? { activeTabId: null, tabs: [] },
-        },
-      ],
-      layouts: [
-        {
-          id: 'tpl-1',
-          name: 'Fullstack Trio',
-          projectRoot: null,
-          createdAt: '2026-11-25T00:00:00Z',
-          updatedAt: '2026-11-25T00:00:00Z',
-          layout: SAVED_CONFIG.lastLayout ?? { activeTabId: null, tabs: [] },
-        },
-      ],
+      activeTab: 'sessions',
+      loading: true,
+      error: null,
+      detailError: null,
+      aiSessions: [],
+      selectedSessionId: null,
+      selectedSessionDetail: null,
     });
 
-    const snapModalHtml = renderToString(<HistoryCenterModal />);
-    expect(snapModalHtml).toContain('Before Refactor');
-    expect(snapModalHtml).toContain('2 标签 · 3 分屏');
-
-    useHistoryStore.setState({ activeTab: 'layouts' });
-    const tplModalHtml = renderToString(<HistoryCenterModal />);
-    expect(tplModalHtml).toContain('Fullstack Trio');
-    expect(tplModalHtml).toContain('全局模板');
+    const loadingHtml = renderToString(<HistoryCenterModal />);
+    expect(loadingHtml).toContain('aria-busy="true"');
+    expect(loadingHtml).not.toContain('滚动快照');
+    expect(loadingHtml).not.toContain('布局模板');
+    expect(loadingHtml).not.toContain('全局模板');
 
     useHistoryStore.setState({
-      activeTab: 'sessions',
+      loading: false,
+      error: '读取失败，请重试',
+      aiSessions: [],
+    });
+    const errorHtml = renderToString(<HistoryCenterModal />);
+    expect(errorHtml).toContain('读取失败，请重试');
+    expect(errorHtml).toContain('重试');
+
+    useHistoryStore.setState({
+      loading: false,
+      error: null,
       selectedSessionId: 'claude:sess-1',
       aiSessions: [
         {
@@ -502,11 +496,26 @@ describe('workbench tab switching and toast render flows', () => {
           updatedAt: '2026-11-25T00:00:00Z',
         },
         messages: [
-          { role: 'user', content: 'Audit FTS5 schema', timestamp: '2026-11-25T00:00:00Z' },
+          {
+            role: 'user',
+            content: '# AGENTS.md instructions\nSECRET_RULE_HIDDEN_BY_DEFAULT',
+            timestamp: '2026-11-25T00:00:00Z',
+            isInjected: true,
+            injectedLabel: 'agents_md',
+          },
+          {
+            role: 'user',
+            content: 'Audit FTS5 schema',
+            timestamp: '2026-11-25T00:00:01Z',
+            isInjected: false,
+            injectedLabel: null,
+          },
           {
             role: 'assistant',
             content: 'Verified sqlite WAL index',
             timestamp: '2026-11-25T00:01:00Z',
+            isInjected: false,
+            injectedLabel: null,
           },
         ],
       },
@@ -535,6 +544,9 @@ describe('workbench tab switching and toast render flows', () => {
     const sessionsHtml = renderToString(<HistoryCenterModal />);
     expect(sessionsHtml).toContain('Fix terminal history restore');
     expect(sessionsHtml).toContain('已永久归档');
+    expect(sessionsHtml).toContain('AGENTS.md 项目规范');
+    expect(sessionsHtml).toContain('展开');
+    expect(sessionsHtml).not.toContain('SECRET_RULE_HIDDEN_BY_DEFAULT');
     expect(sessionsHtml).toContain('Verified sqlite WAL index');
 
     useHistoryStore.setState({ activeTab: 'commands' });

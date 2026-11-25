@@ -3,6 +3,7 @@ import { type DragEvent, useState } from 'react';
 import { useI18n } from '@/core/i18n';
 import { openExternalUrl } from '@/core/ipc';
 import { getShortcutKeycaps } from '@/core/shortcuts/registry';
+import { useToastStore } from '@/core/toast';
 import { formatRelativeCwd } from '@/core/utils';
 import { SkinIcon } from '@/design-system/icons';
 import { StatusDot, encodeTooltipKeys } from '@/design-system/primitives';
@@ -48,7 +49,7 @@ export function PaneFrame({
   const countBusyInPane = useTerminalStore((s) => s.countBusyInPane);
   const closePaneForce = useTerminalStore((s) => s.closePaneForce);
   const injectPathToPane = useTerminalStore((s) => s.injectPathToPane);
-  const showToast = useTerminalStore((s) => s.showToast);
+  const showToast = useToastStore((s) => s.showToast);
 
   const windowLabel = useWorkspaceStore((s) => s.windowLabel);
   const projectRoot = useWorkspaceStore((s) => s.projectRoot) ?? '';
@@ -155,7 +156,10 @@ export function PaneFrame({
           </span>
           <SkinIcon name={presetIcon ?? 'cli-shell'} size={14} packId={packId} />
           <StatusDot status={pane.status} label={t(`terminal.status.${pane.status}`)} />
-          <span className="truncate font-display font-medium">
+          <span
+            data-tooltip={pane.mode === 'terminal' ? pane.title : undefined}
+            className="truncate font-display font-medium"
+          >
             {pane.mode === 'launcher' ? t('launcher.newSessionTab') : pane.title}
           </span>
           {relCwd ? (

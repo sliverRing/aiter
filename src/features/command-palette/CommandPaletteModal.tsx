@@ -2,13 +2,15 @@ import { useEffect, useRef, useState } from 'react';
 
 import { useI18n } from '@/core/i18n';
 import {
+  destroyCurrentWindow,
   gitStatus,
-  historySnapshotSave,
-  normalizeIpcError,
   platformQuickTerminalToggle,
+  windowCloseCheckReturnWelcome,
+  windowCloseCleanup,
   windowOpenScratch,
 } from '@/core/ipc';
 import { getShortcutKeycaps } from '@/core/shortcuts/registry';
+import { useToastStore } from '@/core/toast';
 import { expandSnippetBody } from '@/core/utils';
 import { type SemanticIconId, SkinIcon } from '@/design-system/icons';
 import { Keycap, usePresence } from '@/design-system/primitives';
@@ -57,7 +59,7 @@ export function CommandPaletteModal() {
   const reopenLastClosed = useTerminalStore((s) => s.reopenLastClosed);
   const splitPane = useTerminalStore((s) => s.splitPane);
   const toggleZoomPane = useTerminalStore((s) => s.toggleZoomPane);
-  const showToast = useTerminalStore((s) => s.showToast);
+  const showToast = useToastStore((s) => s.showToast);
   const launchPanePreset = useTerminalStore((s) => s.launchPanePreset);
   const clearActivePane = useTerminalStore((s) => s.clearActivePane);
   const setPaneSearchOpen = useTerminalStore((s) => s.setPaneSearchOpen);
@@ -171,34 +173,52 @@ export function CommandPaletteModal() {
       icon: 'draft-box',
       run: wrap(() => useHistoryStore.getState().setOpen(true, 'drafts')),
     },
-    ...(hasProject
-      ? [
-          {
-            id: 'save-snapshot',
-            category: t('palette.catWorkspace'),
-            label: t('palette.cmdSaveSnapshot'),
-            search: 'save snapshot time machine bookmark',
-            icon: 'pin' as SemanticIconId,
-            run: wrap(() => {
-              if (!projectRoot) return;
-              const term = useTerminalStore.getState();
-              void captureLayoutWithGhostTails(term.tabs, term.activeTabId, term.panes)
-                .then((layout) => historySnapshotSave(projectRoot, layout, null, true))
-                .then(
-                  () => showToast(t('history.snapshotSavedToast'), 'info'),
-                  (err: unknown) => showToast(String(normalizeIpcError(err).message), 'error'),
-                );
-            }),
-          },
-        ]
-      : []),
     {
-      id: 'save-layout-template',
+      id: 'close-workspace',
       category: t('palette.catWorkspace'),
-      label: t('palette.cmdSaveLayout'),
-      search: 'save apply layout template preset',
-      icon: 'split-horizontal',
-      run: wrap(() => useHistoryStore.getState().setOpen(true, 'layouts')),
+      label: t('palette.cmdCloseWorkspace'),
+      search: 'close project workspace return welcome exit',
+      icon: 'close',
+      run: wrap(() => {
+        const ws = useWorkspaceStore.getState();
+        const term = useTerminalStore.getState();
+        const busy = term.countBusyTotal();
+        const runClose = async () => {
+          if (ws.projectRoot) {
+            const enriched = await captureLayoutWithGhostTails(
+              term.tabs,
+              term.activeTabId,
+              term.panes,
+            );
+            await ws.persistLastLayout(enriched);
+          }
+          const returnToWelcome = await windowCloseCheckReturnWelcome(ws.windowLabel).catch(
+            () => false,
+          );
+          if (returnToWelcome) {
+            useTerminalStore.getState().resetWorkspace();
+            usePeekStore.getState().reset();
+            useTreeStore.getState().reset();
+            useHistoryStore.getState().setOpen(false);
+            useDraftStore.getState().closeDraft();
+            await ws.returnToWelcome();
+          } else {
+            await windowCloseCleanup(ws.windowLabel);
+            await destroyCurrentWindow();
+          }
+        };
+        if (busy === 0) {
+          void runClose();
+          return;
+        }
+        ws.requestConfirm({
+          title: t('confirm.closeTitle'),
+          body: t('confirm.closeWindowBody', { count: busy }),
+          onConfirm: () => {
+            void runClose();
+          },
+        });
+      }),
     },
     {
       id: 'split-right',

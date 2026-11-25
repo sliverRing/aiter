@@ -8,8 +8,8 @@ import type {
 } from '@/core/contracts/generated';
 import { formatAppError, translate } from '@/core/i18n';
 import { fsWriteFile, gitDiscardFile, normalizeIpcError, windowDetachPeek } from '@/core/ipc';
+import { showToast } from '@/core/toast';
 import { useTreeStore } from '@/features/sidebar';
-import { useTerminalStore } from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
 import {
   type DetachedPeekSnapshot,
@@ -250,16 +250,12 @@ export const usePeekStore = create<PeekState>((set, get) => ({
         diskChangedWhileDirty: false,
         fileData: s.fileData ? { ...s.fileData, content: s.draftContent } : null,
       }));
-      useTerminalStore
-        .getState()
-        .showToast(translate()('peek.savedToast', { path: state.relPath }), 'info');
+      showToast(translate()('peek.savedToast', { path: state.relPath }), 'info');
       void useTreeStore.getState().refreshGitStatus();
       return true;
     } catch (err: unknown) {
       set({ saving: false });
-      useTerminalStore
-        .getState()
-        .showToast(formatAppError(normalizeIpcError(err), translate()), 'error');
+      showToast(formatAppError(normalizeIpcError(err), translate()), 'error');
       return false;
     }
   },
@@ -270,9 +266,7 @@ export const usePeekStore = create<PeekState>((set, get) => ({
     if (!root || !state.relPath) return;
     const targetPath = state.relPath;
     await gitDiscardFile(root, targetPath);
-    useTerminalStore
-      .getState()
-      .showToast(translate()('peek.discardSuccess', { path: targetPath }), 'info');
+    showToast(translate()('peek.discardSuccess', { path: targetPath }), 'info');
     void useTreeStore.getState().refreshGitStatus();
     void useTreeStore.getState().refreshAllExpanded();
     await get().handleFileDiscarded(targetPath);

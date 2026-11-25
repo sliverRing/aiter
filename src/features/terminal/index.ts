@@ -9,6 +9,7 @@ export {
   buildLastLayout,
   canClosePaneInWorkspace,
   canCloseTabInWorkspace,
+  captureLayoutSyncWithGhostTails,
   captureLayoutWithGhostTails,
   resolveSessionCliKind,
 } from './storeHelpers';
@@ -16,4 +17,5 @@ export type { ClosedItem, PaneLaunchSpec, PaneModel, TerminalTab } from './store
 export { collectLeafPaneIds, containsPane } from './splitTree';
 export type { SplitNode } from './splitTree';
 export { useTerminalStore } from './store';
+export type { PendingExactSessionLaunch } from './store';
 export { XtermPane } from './XtermPane';

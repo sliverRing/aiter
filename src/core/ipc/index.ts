@@ -82,6 +82,7 @@ export {
   projectListRecent,
   projectRemoveRecent,
   projectSaveConfig,
+  windowCloseCheckReturnWelcome,
   windowCloseCleanup,
   windowOpenProject,
   windowRegisterProject,

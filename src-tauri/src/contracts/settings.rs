@@ -26,8 +26,8 @@ pub enum TerminalCursorStyle {
 #[serde(rename_all = "kebab-case")]
 #[ts(export)]
 pub enum StartupBehavior {
-    #[default]
     Welcome,
+    #[default]
     RestoreLast,
     ScratchHome,
 }
@@ -73,7 +73,7 @@ impl Default for AppSettings {
             terminal_cursor_blink: true,
             copy_on_select: false,
             inherit_pane_cwd: true,
-            startup_behavior: StartupBehavior::Welcome,
+            startup_behavior: StartupBehavior::RestoreLast,
             tray_enabled: true,
             quick_terminal_enabled: true,
             quick_terminal_hotkey: "Alt+Space".to_string(),

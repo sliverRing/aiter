@@ -3,6 +3,7 @@ import { type CSSProperties, useEffect, useMemo, useState } from 'react';
 import type { CliPreset } from '@/core/contracts/generated';
 import { formatAppError, useI18n } from '@/core/i18n';
 import { normalizeIpcError, pickExecutableFile } from '@/core/ipc';
+import { useToastStore } from '@/core/toast';
 import { CliBrandEmblem, SkinIcon } from '@/design-system/icons';
 import { Keycap, SkinAmbientStage } from '@/design-system/primitives';
 import { useHistoryStore } from '@/features/history';
@@ -29,7 +30,7 @@ export function QuickLauncher({ paneId, isFocused }: QuickLauncherProps) {
   const fxEnabled = useSkinStore((s) => s.fxEnabled);
   const pane = useTerminalStore((s) => s.panes[paneId]);
   const launchPanePreset = useTerminalStore((s) => s.launchPanePreset);
-  const showToast = useTerminalStore((s) => s.showToast);
+  const showToast = useToastStore((s) => s.showToast);
 
   const presets = usePresetStore((s) => s.presets);
   const detectMap = usePresetStore((s) => s.detectMap);

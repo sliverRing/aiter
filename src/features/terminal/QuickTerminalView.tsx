@@ -15,6 +15,7 @@ import {
   windowGetBootContext,
 } from '@/core/ipc';
 import { isMacPlatform } from '@/core/shortcuts/registry';
+import { showToast } from '@/core/toast';
 import { abbreviatePath } from '@/core/utils';
 import { SkinIcon } from '@/design-system/icons';
 import { IconButton, Keycap, SkinAmbientStage } from '@/design-system/primitives';
@@ -113,14 +114,14 @@ export function QuickTerminalView() {
       ) {
         e.preventDefault();
         const size = useSkinStore.getState().stepTerminalFontSize(1);
-        term.showToast(t('toast.fontZoomed', { size }), 'info');
+        showToast(t('toast.fontZoomed', { size }), 'info');
       } else if (
         !e.altKey &&
         (e.key === '-' || e.key === '_' || e.code === 'Minus' || e.code === 'NumpadSubtract')
       ) {
         e.preventDefault();
         const size = useSkinStore.getState().stepTerminalFontSize(-1);
-        term.showToast(t('toast.fontZoomed', { size }), 'info');
+        showToast(t('toast.fontZoomed', { size }), 'info');
       } else if (
         !e.shiftKey &&
         !e.altKey &&
@@ -128,7 +129,7 @@ export function QuickTerminalView() {
       ) {
         e.preventDefault();
         const size = useSkinStore.getState().resetTerminalFontSize();
-        term.showToast(t('toast.fontZoomed', { size }), 'info');
+        showToast(t('toast.fontZoomed', { size }), 'info');
       } else if (
         (e.key === 'ArrowUp' || e.code === 'ArrowUp') &&
         !e.altKey &&

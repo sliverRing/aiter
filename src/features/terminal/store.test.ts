@@ -20,6 +20,7 @@ vi.mock('@/core/ipc', () => ({
 }));
 
 import type { CliPreset, ProjectConfig } from '@/core/contracts/generated';
+import { useToastStore } from '@/core/toast';
 import { useSkinStore } from '@/skins';
 import { useDraftStore } from './draftStore';
 import { useTerminalStore } from './store';
@@ -69,9 +70,9 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
       tabs: [],
       activeTabId: null,
       panes: {},
-      toast: null,
       viewportSize: null,
     });
+    useToastStore.getState().clearToast();
   });
 
   it('prevents tab-3 ID collision after initForProject and closes only the new launcher tab', () => {
@@ -216,14 +217,6 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
     expect(store.sendBracketedTextToActivePane('hi')).toBe(false);
     expect(store.broadcastBracketedTextToActiveTab('hi')).toBe(0);
     expect(ipcMocks.ptyWrite).not.toHaveBeenCalled();
-
-    store.showToast('first', 'info');
-    const firstId = useTerminalStore.getState().toast?.id ?? 0;
-    store.showToast('second', 'error');
-    const secondId = useTerminalStore.getState().toast?.id ?? 0;
-    expect(secondId).toBeGreaterThan(firstId);
-    store.clearToast();
-    expect(useTerminalStore.getState().toast).toBeNull();
   });
 
   it('supports tab rename, tab reorder, zoom pane auto-restore, liveCwd inheritance, and failure AI diagnostics', () => {
@@ -378,10 +371,11 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
     store.initForScratch([CODEX_PRESET], '/repo/aiter');
     const firstPaneId = useTerminalStore.getState().tabs[0]?.focusedPaneId ?? '';
 
+    useToastStore.getState().clearToast();
     store.setViewportSize({ width: 480, height: 600 });
     expect(store.splitPane(firstPaneId, 'horizontal')).toBe(false);
     expect(useTerminalStore.getState().tabs[0]?.root.type).toBe('leaf');
-    expect(useTerminalStore.getState().toast?.tone).toBe('info');
+    expect(useToastStore.getState().toast?.tone).toBe('info');
 
     // Vertical split succeeds at height 600 >= 288
     expect(store.splitPane(firstPaneId, 'vertical')).toBe(true);
@@ -396,10 +390,10 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
     expect(Object.keys(useTerminalStore.getState().panes)).toHaveLength(9);
 
     const ninthFocused = useTerminalStore.getState().tabs[0]?.focusedPaneId ?? '';
-    useTerminalStore.getState().clearToast();
+    useToastStore.getState().clearToast();
     expect(useTerminalStore.getState().splitPane(ninthFocused, 'horizontal')).toBe(false);
     expect(Object.keys(useTerminalStore.getState().panes)).toHaveLength(9);
-    expect(useTerminalStore.getState().toast?.tone).toBe('info');
+    expect(useToastStore.getState().toast?.tone).toBe('info');
   });
 
   it('tracks ReopenClosedStack up to 20 items, skips empty launchers, and restores snapshots', () => {
@@ -569,5 +563,97 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
     const newPane = useTerminalStore.getState().panes[secondTab.focusedPaneId];
     expect(newPane?.launchSpec?.command).toBe('eval');
     expect(newPane?.launchSpec?.args).toEqual(['brew install --cask codex']);
+  });
+
+  it('auto-spawns restored shell panes while keeping AI CLI panes in resume-skeleton mode', () => {
+    const shellPreset: CliPreset = {
+      ...CODEX_PRESET,
+      id: 'shell',
+      name: 'Default Shell',
+      shortLabel: 'Shell',
+      icon: 'cli-shell',
+      command: '',
+      resumeArgs: null,
+      detectBin: null,
+    };
+    const cfg = makeConfig(
+      [
+        {
+          id: 't-shell',
+          title: 'Shell',
+          customTitle: false,
+          focusedLeafIndex: 0,
+          zoomedLeafIndex: null,
+          root: {
+            type: 'leaf',
+            presetId: 'shell',
+            title: 'Shell',
+            liveCwd: '/repo/aiter/src',
+            aiSessionId: null,
+            ghostTailLines: [],
+          },
+        },
+        {
+          id: 't-ai',
+          title: '重构历史中心',
+          customTitle: false,
+          focusedLeafIndex: 0,
+          zoomedLeafIndex: null,
+          root: {
+            type: 'leaf',
+            presetId: 'codex',
+            title: '重构历史中心',
+            liveCwd: '/repo/aiter',
+            aiSessionId: 'sess-codex-77',
+            ghostTailLines: ['> done'],
+          },
+        },
+      ],
+      't-shell',
+    );
+
+    const store = useTerminalStore.getState();
+    store.initForProject(cfg, [shellPreset, CODEX_PRESET]);
+    const next = useTerminalStore.getState();
+    expect(next.tabs).toHaveLength(2);
+    const shellPane = next.panes[next.tabs[0]?.focusedPaneId ?? ''];
+    const aiPane = next.panes[next.tabs[1]?.focusedPaneId ?? ''];
+    expect(shellPane?.mode).toBe('terminal');
+    expect(shellPane?.liveCwd).toBe('/repo/aiter/src');
+    expect(aiPane?.mode).toBe('resume-skeleton');
+    expect(aiPane?.title).toBe('重构历史中心');
+  });
+
+  it('syncs session title in setPaneAiSessionId (respecting customTitle) and consumes pendingExactLaunch', () => {
+    const store = useTerminalStore.getState();
+    store.initForProject(makeConfig([], null), [CODEX_PRESET]);
+    const tab = useTerminalStore.getState().tabs[0];
+    expect(tab).toBeDefined();
+    if (!tab) return;
+
+    store.setPaneAiSessionId(tab.focusedPaneId, 'sess-99', '重构历史中心');
+    expect(useTerminalStore.getState().panes[tab.focusedPaneId]?.title).toBe('重构历史中心');
+    expect(useTerminalStore.getState().tabs[0]?.title).toBe('重构历史中心');
+
+    store.renameTab(tab.id, '我的固定标签');
+    store.setPaneAiSessionId(tab.focusedPaneId, 'sess-100', '新对话标题');
+    expect(useTerminalStore.getState().panes[tab.focusedPaneId]?.title).toBe('新对话标题');
+    expect(useTerminalStore.getState().tabs[0]?.title).toBe('我的固定标签');
+
+    store.setPendingExactLaunch({
+      cliType: 'codex',
+      sessionId: 'sess-welcome-1',
+      cwd: '/repo/aiter',
+      title: '从欢迎页续接的会话',
+      fork: false,
+    });
+    store.initForProject(makeConfig([], null), [CODEX_PRESET]);
+    const afterBoot = useTerminalStore.getState();
+    expect(afterBoot.pendingExactLaunch).toBeNull();
+    const launchedPane = afterBoot.panes[afterBoot.tabs[0]?.focusedPaneId ?? ''];
+    expect(launchedPane?.mode).toBe('terminal');
+    expect(launchedPane?.aiSessionId).toBe('sess-welcome-1');
+    expect(launchedPane?.title).toBe('从欢迎页续接的会话');
+    expect(afterBoot.tabs[0]?.title).toBe('从欢迎页续接的会话');
   });
 });

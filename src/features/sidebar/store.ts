@@ -46,6 +46,7 @@ interface TreeState {
   gitEntries: Record<string, GitFileStatus>;
   recentPulseByPath: Record<string, number>;
   initProject: (projectRoot: string) => Promise<void>;
+  reset: () => void;
   setActiveView: (view: SidebarViewMode) => void;
   refreshGitStatus: () => Promise<void>;
   applyGitStatusSnapshot: (snapshot: GitStatusSnapshot) => void;
@@ -315,5 +316,25 @@ export const useTreeStore = create<TreeState>((set, get) => ({
       }
     }
     set({ selectedPath: relPath });
+  },
+
+  reset: () => {
+    if (pulsePruneTimer !== null) {
+      clearTimeout(pulsePruneTimer);
+      pulsePruneTimer = null;
+    }
+    set({
+      projectRoot: null,
+      activeView: 'tree',
+      childrenByDir: {},
+      expandedDirs: {},
+      filterQuery: '',
+      selectedPath: null,
+      inlineAction: null,
+      isGitRepo: false,
+      gitBranch: null,
+      gitEntries: {},
+      recentPulseByPath: {},
+    });
   },
 }));

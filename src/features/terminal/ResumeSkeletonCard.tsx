@@ -35,7 +35,10 @@ export function ResumeSkeletonCard({
   const launchPanePreset = useTerminalStore((s) => s.launchPanePreset);
   const showPaneLauncher = useTerminalStore((s) => s.showPaneLauncher);
   const detect = usePresetStore((s) => (preset ? s.detectMap[preset.id] : undefined));
-  const hasResume = Boolean(preset?.resumeArgs && preset.resumeArgs.length > 0);
+  const hasResume = Boolean(aiSessionId || (preset?.resumeArgs && preset.resumeArgs.length > 0));
+  const hasSessionTitle = Boolean(
+    paneTitle.trim() && paneTitle !== preset?.name && paneTitle !== preset?.shortLabel,
+  );
   const hasGhostTail = Boolean(ghostTailLines && ghostTailLines.length > 0);
   const ghostText = hasGhostTail ? (ghostTailLines?.slice(-200).join('\n') ?? '') : '';
 
@@ -58,12 +61,19 @@ export function ResumeSkeletonCard({
         ].join(' ')}
       >
         <CliBrandEmblem icon={preset?.icon ?? 'cli-shell'} size="lg" />
-        <h2 className="mt-4 font-display text-[14px] font-semibold text-primary">
-          {t('launcher.resumeTitle', { name: preset?.name ?? paneTitle })}
+        <h2 className="mt-4 max-w-full truncate font-display text-[14px] font-semibold text-primary">
+          {hasSessionTitle
+            ? paneTitle
+            : t('launcher.resumeTitle', { name: preset?.name ?? paneTitle })}
         </h2>
         <p className="mt-1 text-[11px] text-secondary">{t('launcher.resumeSubtitle')}</p>
-        {liveCwd || aiSessionId ? (
+        {liveCwd || aiSessionId || (hasSessionTitle && preset) ? (
           <div className="mt-2 flex max-w-full flex-wrap items-center justify-center gap-1.5">
+            {hasSessionTitle && preset ? (
+              <span className="rounded-skin-sm bg-hover px-2 py-0.5 text-[10px] font-medium text-secondary">
+                {preset.name}
+              </span>
+            ) : null}
             {liveCwd ? (
               <span className="max-w-[260px] truncate rounded-skin-sm bg-hover px-2 py-0.5 font-mono text-[10px] text-muted">
                 {liveCwd}
@@ -85,7 +95,7 @@ export function ResumeSkeletonCard({
             {hasResume ? (
               <button
                 type="button"
-                onClick={() => launchPanePreset(paneId, preset, true, detect)}
+                onClick={() => launchPanePreset(paneId, preset, true, detect, aiSessionId)}
                 className="skin-btn-primary flex items-center gap-1.5 px-4 py-2 text-[12px] font-medium"
               >
                 <SkinIcon name="resume-session" size={14} packId={packId} />

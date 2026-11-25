@@ -12,9 +12,11 @@ import type {
   PtyOscCwdEvent,
   PtyStatusEvent,
   SavedTabLayout,
+  SessionCliKind,
 } from '@/core/contracts/generated';
 import { translate, useI18nStore } from '@/core/i18n';
-import { historySnapshotSave, ptyKill, ptyWrite, ptyWriteBatch, windowNotify } from '@/core/ipc';
+import { ptyKill, ptyWrite, ptyWriteBatch, windowNotify } from '@/core/ipc';
+import { showToast } from '@/core/toast';
 import {
   formatCodeSnippet,
   formatFailedCommandDiagnostic,
@@ -50,16 +52,17 @@ import {
 } from './storeHelpers';
 import { readPaneTailSync } from './xtermHelpers';
 
-export interface ToastMessage {
-  id: number;
-  text: string;
-  tone: 'info' | 'error';
-}
-
 const encoder = new TextEncoder();
 const LAST_NOTIFY_MS = new Map<string, number>();
 const NOTIFY_COOLDOWN_MS = 5000;
-let toastSeq = 0;
+
+export interface PendingExactSessionLaunch {
+  cliType: SessionCliKind;
+  sessionId: string;
+  cwd: string;
+  title: string;
+  fork: boolean;
+}
 
 interface TerminalState {
   tabs: TerminalTab[];
@@ -67,11 +70,13 @@ interface TerminalState {
   panes: Record<string, PaneModel>;
   closedStack: ClosedItem[];
   workspaceProjectRoot: string | null;
-  toast: ToastMessage | null;
   envSummary: EnvSummary | null;
   viewportSize: SplitViewportSize | null;
+  pendingExactLaunch: PendingExactSessionLaunch | null;
   setEnvSummary: (summary: EnvSummary) => void;
   setViewportSize: (size: SplitViewportSize) => void;
+  setPendingExactLaunch: (req: PendingExactSessionLaunch | null) => void;
+  resetWorkspace: () => void;
   initForProject: (
     config: ProjectConfig,
     presets: CliPreset[],
@@ -111,10 +116,15 @@ interface TerminalState {
     options?: {
       split?: boolean | undefined;
       fork?: boolean | undefined;
+      title?: string | null | undefined;
       detectResult?: DetectResult | undefined;
     },
   ) => boolean;
-  setPaneAiSessionId: (paneId: string, sessionId: string | null) => void;
+  setPaneAiSessionId: (
+    paneId: string,
+    sessionId: string | null,
+    sessionTitle?: string | null,
+  ) => void;
   writeRawToActivePane: (text: string) => boolean;
   launchInstallCommand: (
     paneId: string,
@@ -170,8 +180,6 @@ interface TerminalState {
   ) => number;
   sendBracketedTextToActivePane: (text: string) => boolean;
   broadcastBracketedTextToActiveTab: (text: string) => number;
-  showToast: (text: string, tone?: 'info' | 'error') => void;
-  clearToast: () => void;
 }
 
 function makeEmptyPane(
@@ -227,6 +235,13 @@ function applyPresetLaunchToState(
       : existing.aiSessionId
     : (aiSessionIdOverride ?? null);
   const spec = createLaunchSpec(preset, resume, detectResult, nextSessionId, forkSession);
+  const preserveSkeletonTitle =
+    resume &&
+    existing.mode === 'resume-skeleton' &&
+    Boolean(existing.title.trim()) &&
+    existing.title !== preset.name &&
+    existing.title !== preset.shortLabel;
+  const resolvedTitle = preserveSkeletonTitle ? existing.title : spec.title;
   return {
     panes: {
       ...state.panes,
@@ -235,7 +250,7 @@ function applyPresetLaunchToState(
         mode: 'terminal',
         ptyId: null,
         presetId: preset.id,
-        title: spec.title,
+        title: resolvedTitle,
         launchSpec: spec,
         aiSessionId: forkSession ? null : nextSessionId,
         status: spec.command ? 'running' : 'idle',
@@ -248,24 +263,54 @@ function applyPresetLaunchToState(
     tabs: state.tabs.map((tab) => {
       const ids = collectLeafPaneIds(tab.root);
       if (ids.length === 1 && ids[0] === paneId && !tab.customTitle) {
-        return { ...tab, title: spec.title };
+        return { ...tab, title: resolvedTitle };
       }
       return tab;
     }),
   };
 }
 
-function hydrateSavedTab(st: SavedTabLayout, panes: Record<string, PaneModel>): TerminalTab {
+function buildRestoredShellLaunchSpec(
+  presets: CliPreset[],
+  fallbackTitle: string,
+  detectMap?: Record<string, DetectResult>,
+): PaneLaunchSpec {
+  const shellPreset = presets.find((p) => p.id === 'shell') ?? null;
+  if (shellPreset) {
+    return createLaunchSpec(shellPreset, false, detectMap?.[shellPreset.id]);
+  }
+  return {
+    presetId: 'shell',
+    command: null,
+    args: [],
+    env: null,
+    title: fallbackTitle || 'Shell',
+    fileRefTemplate: '{{relPath}} ',
+    lineRefTemplate: '{{relPath}}:{{startLine}}-{{endLine}} ',
+    newlineSequence: '\n',
+    imagePasteMode: 'path',
+    triggers: [],
+  };
+}
+
+function hydrateSavedTab(
+  st: SavedTabLayout,
+  panes: Record<string, PaneModel>,
+  presets: CliPreset[] = [],
+  detectMap?: Record<string, DetectResult>,
+): TerminalTab {
   const hydrated = hydrateLayout(st.root, () => nextUid('n'));
   for (const leaf of hydrated.leaves) {
+    const isShell = leaf.presetId === 'shell';
+    const paneTitle = leaf.title ?? st.title;
     panes[leaf.paneId] = {
       id: leaf.paneId,
-      mode: leaf.presetId ? 'resume-skeleton' : 'launcher',
+      mode: isShell ? 'terminal' : leaf.presetId ? 'resume-skeleton' : 'launcher',
       ptyId: null,
-      title: leaf.title ?? st.title,
+      title: paneTitle,
       presetId: leaf.presetId,
       resumePresetId: leaf.presetId,
-      launchSpec: null,
+      launchSpec: isShell ? buildRestoredShellLaunchSpec(presets, paneTitle, detectMap) : null,
       status: 'idle',
       initialCwd: leaf.liveCwd,
       liveCwd: leaf.liveCwd,
@@ -298,7 +343,11 @@ function hydrateSavedTab(st: SavedTabLayout, panes: Record<string, PaneModel>): 
   };
 }
 
-function hydrateSavedLayout(layout: ProjectLastLayout): {
+function hydrateSavedLayout(
+  layout: ProjectLastLayout,
+  presets: CliPreset[] = [],
+  detectMap?: Record<string, DetectResult>,
+): {
   tabs: TerminalTab[];
   activeTabId: string | null;
   panes: Record<string, PaneModel>;
@@ -306,7 +355,7 @@ function hydrateSavedLayout(layout: ProjectLastLayout): {
   const panes: Record<string, PaneModel> = {};
   let matchedActiveId: string | null = null;
   const tabs: TerminalTab[] = layout.tabs.map((st) => {
-    const tab = hydrateSavedTab(st, panes);
+    const tab = hydrateSavedTab(st, panes, presets, detectMap);
     if (st.id && st.id === layout.activeTabId && !matchedActiveId) {
       matchedActiveId = tab.id;
     }
@@ -325,9 +374,9 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
   panes: {},
   closedStack: [],
   workspaceProjectRoot: null,
-  toast: null,
   envSummary: null,
   viewportSize: null,
+  pendingExactLaunch: null,
   setEnvSummary: (envSummary) => set({ envSummary }),
   setViewportSize: (size) => {
     const width = Math.max(0, Math.round(size.width));
@@ -340,6 +389,20 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
         : { viewportSize: { width, height } },
     );
   },
+  setPendingExactLaunch: (pendingExactLaunch) => set({ pendingExactLaunch }),
+  resetWorkspace: () => {
+    for (const p of Object.values(get().panes)) {
+      if (p.ptyId) void ptyKill(p.ptyId);
+    }
+    set({
+      tabs: [],
+      activeTabId: null,
+      panes: {},
+      closedStack: [],
+      workspaceProjectRoot: null,
+      pendingExactLaunch: null,
+    });
+  },
 
   initForProject: (config, presets, detectMap) => {
     const oldPanes = Object.values(get().panes);
@@ -349,7 +412,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
 
     const savedTabs = config.lastLayout?.tabs ?? [];
     if (config.lastLayout && savedTabs.length > 0) {
-      const restored = hydrateSavedLayout(config.lastLayout);
+      const restored = hydrateSavedLayout(config.lastLayout, presets, detectMap);
       set({
         tabs: restored.tabs,
         activeTabId: restored.activeTabId,
@@ -357,37 +420,51 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
         closedStack: [],
         workspaceProjectRoot: config.path,
       });
-      return;
+    } else {
+      const panes: Record<string, PaneModel> = {};
+      const pane = makeEmptyPane();
+      const autoPreset = config.autoLaunchPresetId
+        ? (presets.find((p) => p.id === config.autoLaunchPresetId) ?? null)
+        : null;
+      if (autoPreset) {
+        pane.mode = 'terminal';
+        pane.presetId = autoPreset.id;
+        pane.title = autoPreset.shortLabel || autoPreset.name;
+        pane.launchSpec = createLaunchSpec(autoPreset, false, detectMap?.[autoPreset.id]);
+        pane.status = autoPreset.command ? 'running' : 'idle';
+      }
+      panes[pane.id] = pane;
+      const tab: TerminalTab = {
+        id: nextUid('tab'),
+        title: pane.title,
+        root: { type: 'leaf', paneId: pane.id },
+        focusedPaneId: pane.id,
+        zoomedPaneId: null,
+        customTitle: false,
+      };
+      set({
+        tabs: [tab],
+        activeTabId: tab.id,
+        panes,
+        closedStack: [],
+        workspaceProjectRoot: config.path,
+      });
     }
 
-    const panes: Record<string, PaneModel> = {};
-    const pane = makeEmptyPane();
-    const autoPreset = config.autoLaunchPresetId
-      ? (presets.find((p) => p.id === config.autoLaunchPresetId) ?? null)
-      : null;
-    if (autoPreset) {
-      pane.mode = 'terminal';
-      pane.presetId = autoPreset.id;
-      pane.title = autoPreset.shortLabel || autoPreset.name;
-      pane.launchSpec = createLaunchSpec(autoPreset, false, detectMap?.[autoPreset.id]);
-      pane.status = autoPreset.command ? 'running' : 'idle';
+    const pending = get().pendingExactLaunch;
+    if (pending) {
+      set({ pendingExactLaunch: null });
+      const matched =
+        presets.find((p) => p.id.toLowerCase() === pending.cliType) ??
+        presets.find((p) => p.command.trim().split('/').pop()?.toLowerCase() === pending.cliType);
+      if (matched) {
+        get().launchExactAiSession(matched, pending.sessionId, pending.cwd, {
+          fork: pending.fork,
+          title: pending.title,
+          detectResult: detectMap?.[matched.id],
+        });
+      }
     }
-    panes[pane.id] = pane;
-    const tab: TerminalTab = {
-      id: nextUid('tab'),
-      title: pane.title,
-      root: { type: 'leaf', paneId: pane.id },
-      focusedPaneId: pane.id,
-      zoomedPaneId: null,
-      customTitle: false,
-    };
-    set({
-      tabs: [tab],
-      activeTabId: tab.id,
-      panes,
-      closedStack: [],
-      workspaceProjectRoot: config.path,
-    });
   },
 
   initForScratch: (presets, initialCwd) => {
@@ -667,7 +744,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     if (!targetTab) return false;
     const check = canSplitPaneInTree(targetTab.root, paneId, direction, state.viewportSize);
     if (!check.allowed) {
-      state.showToast(
+      showToast(
         check.reason === 'max-panes'
           ? translate()('toast.splitMaxPanes', { max: MAX_PANES_PER_TAB })
           : translate()('toast.splitNoSpace'),
@@ -768,18 +845,34 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
       sessionId,
       Boolean(options?.fork),
     );
+    if (options?.title?.trim()) {
+      get().setPaneAiSessionId(finalPaneId, options?.fork ? null : sessionId, options.title);
+    }
     return true;
   },
 
-  setPaneAiSessionId: (paneId, sessionId) =>
+  setPaneAiSessionId: (paneId, sessionId, sessionTitle) =>
     set((state) => {
       const pane = state.panes[paneId];
-      if (!pane || pane.aiSessionId === sessionId) return state;
+      if (!pane) return state;
+      const cleanTitle = sessionTitle?.trim() ? sessionTitle.trim() : null;
+      const titleChanged = cleanTitle !== null && cleanTitle !== pane.title;
+      if (pane.aiSessionId === sessionId && !titleChanged) return state;
+      const nextTitle = cleanTitle ?? pane.title;
       return {
         panes: {
           ...state.panes,
-          [paneId]: { ...pane, aiSessionId: sessionId },
+          [paneId]: { ...pane, aiSessionId: sessionId, title: nextTitle },
         },
+        tabs: titleChanged
+          ? state.tabs.map((tab) => {
+              const ids = collectLeafPaneIds(tab.root);
+              if (ids.length === 1 && ids[0] === paneId && !tab.customTitle) {
+                return { ...tab, title: nextTitle };
+              }
+              return tab;
+            })
+          : state.tabs,
       };
     }),
 
@@ -1143,7 +1236,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
   },
 
   closeTabForce: (tabId) => {
-    const { tabs, activeTabId, panes, closedStack, workspaceProjectRoot } = get();
+    const { tabs, panes, closedStack } = get();
     if (!canCloseTabInWorkspace(tabs, panes, tabId)) return;
     const tabIndex = tabs.findIndex((t) => t.id === tabId);
     const tab = tabIndex >= 0 ? tabs[tabIndex] : undefined;
@@ -1158,10 +1251,6 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
         nextClosedStack = [...closedStack, { kind: 'tab' as const, tabIndex, savedTab }].slice(
           -MAX_CLOSED_STACK,
         );
-      }
-      if (ids.length > 1 && workspaceProjectRoot) {
-        const preCloseLayout = captureLayoutSyncWithGhostTails(tabs, activeTabId, panes);
-        void historySnapshotSave(workspaceProjectRoot, preCloseLayout, null, false).catch(() => {});
       }
     }
 
@@ -1346,12 +1435,6 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     return ptyIds.length;
   },
 
-  showToast: (text, tone = 'info') => {
-    toastSeq += 1;
-    set({ toast: { id: toastSeq, text, tone } });
-  },
-  clearToast: () => set({ toast: null }),
-
   diagnoseFailedCommand: (sourcePaneId, command, exitCode, output, cwd) => {
     const { tabs, activeTabId, panes } = get();
     const prompt = formatFailedCommandDiagnostic({
@@ -1384,14 +1467,14 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
           get().markPaneUserInput(candidate.id);
           if (tab.id !== activeTabId) get().selectTab(tab.id);
           get().focusPane(candidate.id);
-          get().showToast(translate()('toast.diagnosticFed', { target: candidate.title }), 'info');
+          showToast(translate()('toast.diagnosticFed', { target: candidate.title }), 'info');
           return 'sent';
         }
       }
     }
 
     useDraftStore.getState().openDraft(prompt);
-    get().showToast(translate()('toast.diagnosticToDraft'), 'info');
+    showToast(translate()('toast.diagnosticToDraft'), 'info');
     return 'draft';
   },
 }));

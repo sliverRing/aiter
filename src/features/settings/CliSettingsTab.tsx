@@ -3,10 +3,11 @@ import { useState } from 'react';
 import type { CliPreset } from '@/core/contracts/generated';
 import { formatAppError, useI18n } from '@/core/i18n';
 import { normalizeIpcError, pickExecutableFile } from '@/core/ipc';
+import { useToastStore } from '@/core/toast';
 import { CliBrandEmblem, SkinIcon } from '@/design-system/icons';
 import { Switch } from '@/design-system/primitives';
 import { usePresetStore } from '@/features/presets';
-import { useDraftStore, useTerminalStore } from '@/features/terminal';
+import { useDraftStore } from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
 
@@ -46,7 +47,7 @@ export function CliSettingsTab() {
   const resetBuiltinPresets = usePresetStore((s) => s.resetBuiltinPresets);
   const openPathRegisterModal = usePresetStore((s) => s.openPathRegisterModal);
   const openInstallModal = usePresetStore((s) => s.openInstallModal);
-  const showToast = useTerminalStore((s) => s.showToast);
+  const showToast = useToastStore((s) => s.showToast);
 
   const snippets = useDraftStore((s) => s.snippets);
   const saveSnippets = useDraftStore((s) => s.saveSnippets);

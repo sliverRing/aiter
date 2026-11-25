@@ -199,9 +199,10 @@ pub fn open_scratch_window(
         |cwd| format!("index.html?scratch=1&cwd={}", encode_query_component(cwd)),
     );
     let _win = build_workspace_window(app, &label, "Aiter — ~", &url)?;
-    if let Ok(mut kinds) = app.state::<AppState>().window_kinds.lock() {
-        kinds.insert(label.clone(), WorkspaceKind::ScratchHome);
-    }
+    app.state::<AppState>()
+        .window_registry
+        .set_kind(&label, WorkspaceKind::ScratchHome);
+    crate::sync_live_window_session(app);
     Ok(WindowOpenScratchResult {
         window_label: label,
         home_dir,
@@ -229,10 +230,10 @@ pub fn ensure_or_show_main_window(app: &AppHandle) -> Result<String, AppError> {
         return Ok(label);
     }
     let label = "main".to_string();
-    let _win = build_workspace_window(app, &label, "Aiter", "index.html")?;
-    if let Ok(mut kinds) = app.state::<AppState>().window_kinds.lock() {
-        kinds.insert(label.clone(), WorkspaceKind::Welcome);
-    }
+    let _win = build_workspace_window(app, &label, "Aiter", "index.html?welcome=1")?;
+    app.state::<AppState>()
+        .window_registry
+        .set_kind(&label, WorkspaceKind::Welcome);
     Ok(label)
 }
 
@@ -255,8 +256,8 @@ pub fn ensure_or_show_main_window_for_open(
     let label = "main".to_string();
     let url = format!("index.html?openProject={}", encode_query_component(mode));
     let _win = build_workspace_window(app, &label, "Aiter", &url)?;
-    if let Ok(mut kinds) = app.state::<AppState>().window_kinds.lock() {
-        kinds.insert(label.clone(), WorkspaceKind::Welcome);
-    }
+    app.state::<AppState>()
+        .window_registry
+        .set_kind(&label, WorkspaceKind::Welcome);
     Ok(label)
 }

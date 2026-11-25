@@ -3,6 +3,7 @@ import { type MouseEvent as ReactMouseEvent, useEffect, useMemo, useRef, useStat
 import type { DirEntryNode, GitFileStatus } from '@/core/contracts/generated';
 import { formatAppError, useI18n } from '@/core/i18n';
 import { clipboardWriteText, gitDiscardFile, normalizeIpcError } from '@/core/ipc';
+import { useToastStore } from '@/core/toast';
 import { SkinIcon } from '@/design-system/icons';
 import { useResizeDrag, useVirtualRows } from '@/design-system/primitives';
 import { usePeekStore } from '@/features/peek';
@@ -58,7 +59,7 @@ export function FileSidebar() {
   const revealEntry = useTreeStore((s) => s.revealEntry);
 
   const injectPathToActivePane = useTerminalStore((s) => s.injectPathToActivePane);
-  const showToast = useTerminalStore((s) => s.showToast);
+  const showToast = useToastStore((s) => s.showToast);
 
   const flatRows = useMemo(
     () => flattenTreeRows(childrenByDir, expandedDirs, filterQuery),
@@ -196,6 +197,7 @@ export function FileSidebar() {
     >
       <div className="h-full w-full overflow-hidden">
         <aside
+          data-focus-scope="sidebar"
           style={{ minWidth: `${sidebarWidth}px` }}
           className="panel-island flex h-full w-full flex-col overflow-hidden rounded-skin-md bg-sidebar select-none"
         >

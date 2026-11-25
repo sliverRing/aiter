@@ -1,72 +1,104 @@
 #![allow(clippy::needless_pass_by_value)]
 
+use tauri::{State, Window};
+
 use crate::contracts::{DirEntryNode, FileReadResult, FsEntryKind, FuzzyFileMatch};
 use crate::error::{AppError, ErrorCode};
-use crate::services::fs_service;
+use crate::AppState;
 
 #[tauri::command]
 pub async fn fs_read_dir(
+    window: Window,
+    state: State<'_, AppState>,
     project_root: String,
     rel_dir: String,
     show_ignored: bool,
 ) -> Result<Vec<DirEntryNode>, AppError> {
-    tauri::async_runtime::spawn_blocking(move || {
-        fs_service::read_dir(&project_root, &rel_dir, show_ignored)
-    })
-    .await
-    .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?
+    let provider = state
+        .window_registry
+        .resolve_fs_provider(Some(window.label()), &project_root)?;
+    tauri::async_runtime::spawn_blocking(move || provider.read_dir(&rel_dir, show_ignored))
+        .await
+        .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?
 }
 
 #[tauri::command]
 pub async fn fs_fuzzy_search(
+    window: Window,
+    state: State<'_, AppState>,
     project_root: String,
     query: String,
     limit: u32,
 ) -> Result<Vec<FuzzyFileMatch>, AppError> {
-    tauri::async_runtime::spawn_blocking(move || {
-        fs_service::fuzzy_search(&project_root, &query, limit)
-    })
-    .await
-    .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?
+    let provider = state
+        .window_registry
+        .resolve_fs_provider(Some(window.label()), &project_root)?;
+    tauri::async_runtime::spawn_blocking(move || provider.fuzzy_search(&query, limit))
+        .await
+        .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?
 }
 
 #[tauri::command]
 pub async fn fs_create_entry(
+    window: Window,
+    state: State<'_, AppState>,
     project_root: String,
     rel_path: String,
     kind: FsEntryKind,
 ) -> Result<(), AppError> {
-    tauri::async_runtime::spawn_blocking(move || {
-        fs_service::create_entry(&project_root, &rel_path, kind)
-    })
-    .await
-    .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?
+    let provider = state
+        .window_registry
+        .resolve_fs_provider(Some(window.label()), &project_root)?;
+    tauri::async_runtime::spawn_blocking(move || provider.create_entry(&rel_path, kind))
+        .await
+        .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?
 }
 
 #[tauri::command]
 pub async fn fs_rename_entry(
+    window: Window,
+    state: State<'_, AppState>,
     project_root: String,
     old_rel_path: String,
     new_rel_path: String,
 ) -> Result<(), AppError> {
+    let provider = state
+        .window_registry
+        .resolve_fs_provider(Some(window.label()), &project_root)?;
     tauri::async_runtime::spawn_blocking(move || {
-        fs_service::rename_entry(&project_root, &old_rel_path, &new_rel_path)
+        provider.rename_entry(&old_rel_path, &new_rel_path)
     })
     .await
     .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?
 }
 
 #[tauri::command]
-pub async fn fs_trash_entry(project_root: String, rel_path: String) -> Result<(), AppError> {
-    tauri::async_runtime::spawn_blocking(move || fs_service::trash_entry(&project_root, &rel_path))
+pub async fn fs_trash_entry(
+    window: Window,
+    state: State<'_, AppState>,
+    project_root: String,
+    rel_path: String,
+) -> Result<(), AppError> {
+    let provider = state
+        .window_registry
+        .resolve_fs_provider(Some(window.label()), &project_root)?;
+    tauri::async_runtime::spawn_blocking(move || provider.trash_entry(&rel_path))
         .await
         .map_err(|err| AppError::new(ErrorCode::TrashFailed, err.to_string()))?
 }
 
 #[tauri::command]
-pub async fn fs_reveal_in_os(project_root: String, rel_path: String) -> Result<(), AppError> {
+pub async fn fs_reveal_in_os(
+    window: Window,
+    state: State<'_, AppState>,
+    project_root: String,
+    rel_path: String,
+) -> Result<(), AppError> {
+    let provider = state
+        .window_registry
+        .resolve_fs_provider(Some(window.label()), &project_root)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let (_, target) = fs_service::resolve_safe_path(&project_root, &rel_path, true)?;
+        let target = provider.resolve_local_path(&rel_path, true)?;
         tauri_plugin_opener::reveal_item_in_dir(&target)
             .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))
     })
@@ -76,23 +108,31 @@ pub async fn fs_reveal_in_os(project_root: String, rel_path: String) -> Result<(
 
 #[tauri::command]
 pub async fn fs_read_file(
+    window: Window,
+    state: State<'_, AppState>,
     project_root: String,
     rel_path: String,
 ) -> Result<FileReadResult, AppError> {
-    tauri::async_runtime::spawn_blocking(move || fs_service::read_file(&project_root, &rel_path))
+    let provider = state
+        .window_registry
+        .resolve_fs_provider(Some(window.label()), &project_root)?;
+    tauri::async_runtime::spawn_blocking(move || provider.read_file(&rel_path))
         .await
         .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?
 }
 
 #[tauri::command]
 pub async fn fs_write_file(
+    window: Window,
+    state: State<'_, AppState>,
     project_root: String,
     rel_path: String,
     content: String,
 ) -> Result<(), AppError> {
-    tauri::async_runtime::spawn_blocking(move || {
-        fs_service::write_file(&project_root, &rel_path, &content)
-    })
-    .await
-    .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?
+    let provider = state
+        .window_registry
+        .resolve_fs_provider(Some(window.label()), &project_root)?;
+    tauri::async_runtime::spawn_blocking(move || provider.write_file(&rel_path, &content))
+        .await
+        .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?
 }

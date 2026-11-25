@@ -8,11 +8,15 @@ import { IconButton, Keycap, SkinAmbientStage } from '@/design-system/primitives
 import { useSkinStore } from '@/skins';
 import { useWorkspaceStore } from './store';
 
+export interface WelcomeViewProps {
+  onOpenHistory?: (() => void) | undefined;
+}
+
 /**
  * Calm, borderless Modern Flat welcome stage separating controls from content
  * via skin tonal hierarchy without chrome hairlines or drop shadows.
  */
-export function WelcomeView() {
+export function WelcomeView({ onOpenHistory }: WelcomeViewProps) {
   const { t } = useI18n();
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
   const chromeStyle = useSkinStore((s) => s.activeSkin.meta.chromeStyle);
@@ -37,6 +41,15 @@ export function WelcomeView() {
       <header className="relative z-20 flex h-titlebar w-full shrink-0 items-center pr-3 select-none">
         <div data-tauri-drag-region className="h-full flex-1" />
         <div data-tauri-drag-region="false" className="flex shrink-0 items-center gap-1.5">
+          {onOpenHistory ? (
+            <IconButton
+              label={t('welcome.historyAria')}
+              shortcut={getShortcutKeycaps('workspace.historyCenter')}
+              onClick={onOpenHistory}
+            >
+              <SkinIcon name="resume-session" size={14} packId={packId} />
+            </IconButton>
+          ) : null}
           <IconButton
             label={t('titlebar.skinSwitcherAria')}
             shortcut={getShortcutKeycaps('shell.skinSwitcher')}

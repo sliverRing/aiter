@@ -1,0 +1,112 @@
+use std::path::PathBuf;
+
+use crate::contracts::{DirEntryNode, FileReadResult, FsEntryKind, FuzzyFileMatch};
+use crate::error::AppError;
+use crate::services::fs_service;
+
+pub trait WorkspaceFsProvider: Send + Sync {
+    fn root(&self) -> &str;
+
+    fn read_dir(&self, rel_dir: &str, show_ignored: bool) -> Result<Vec<DirEntryNode>, AppError>;
+
+    fn fuzzy_search(&self, query: &str, limit: u32) -> Result<Vec<FuzzyFileMatch>, AppError>;
+
+    fn create_entry(&self, rel_path: &str, kind: FsEntryKind) -> Result<(), AppError>;
+
+    fn rename_entry(&self, old_rel_path: &str, new_rel_path: &str) -> Result<(), AppError>;
+
+    fn trash_entry(&self, rel_path: &str) -> Result<(), AppError>;
+
+    fn read_file(&self, rel_path: &str) -> Result<FileReadResult, AppError>;
+
+    fn write_file(&self, rel_path: &str, content: &str) -> Result<(), AppError>;
+
+    fn resolve_local_path(&self, rel_path: &str, must_exist: bool) -> Result<PathBuf, AppError>;
+}
+
+#[derive(Debug, Clone)]
+pub struct LocalFsProvider {
+    root: String,
+}
+
+impl LocalFsProvider {
+    #[must_use]
+    pub fn new(root: impl Into<String>) -> Self {
+        Self { root: root.into() }
+    }
+}
+
+impl WorkspaceFsProvider for LocalFsProvider {
+    fn root(&self) -> &str {
+        &self.root
+    }
+
+    fn read_dir(&self, rel_dir: &str, show_ignored: bool) -> Result<Vec<DirEntryNode>, AppError> {
+        fs_service::read_dir(&self.root, rel_dir, show_ignored)
+    }
+
+    fn fuzzy_search(&self, query: &str, limit: u32) -> Result<Vec<FuzzyFileMatch>, AppError> {
+        fs_service::fuzzy_search(&self.root, query, limit)
+    }
+
+    fn create_entry(&self, rel_path: &str, kind: FsEntryKind) -> Result<(), AppError> {
+        fs_service::create_entry(&self.root, rel_path, kind)
+    }
+
+    fn rename_entry(&self, old_rel_path: &str, new_rel_path: &str) -> Result<(), AppError> {
+        fs_service::rename_entry(&self.root, old_rel_path, new_rel_path)
+    }
+
+    fn trash_entry(&self, rel_path: &str) -> Result<(), AppError> {
+        fs_service::trash_entry(&self.root, rel_path)
+    }
+
+    fn read_file(&self, rel_path: &str) -> Result<FileReadResult, AppError> {
+        fs_service::read_file(&self.root, rel_path)
+    }
+
+    fn write_file(&self, rel_path: &str, content: &str) -> Result<(), AppError> {
+        fs_service::write_file(&self.root, rel_path, content)
+    }
+
+    fn resolve_local_path(&self, rel_path: &str, must_exist: bool) -> Result<PathBuf, AppError> {
+        let (_, target) = fs_service::resolve_safe_path(&self.root, rel_path, must_exist)?;
+        Ok(target)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn local_fs_provider_delegates_crud_and_blocks_traversal() {
+        let dir =
+            std::env::temp_dir().join(format!("aiter_fs_provider_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::create_dir_all(&dir);
+        let root_str = dir.to_string_lossy().to_string();
+        let provider: Box<dyn WorkspaceFsProvider> = Box::new(LocalFsProvider::new(root_str));
+
+        assert!(provider.create_entry("notes", FsEntryKind::Dir).is_ok());
+        assert!(provider.write_file("notes/todo.txt", "hello aiter").is_ok());
+
+        let read_res = provider.read_file("notes/todo.txt");
+        assert!(matches!(read_res, Ok(ref file) if file.content == "hello aiter"));
+
+        let entries = provider.read_dir("notes", false);
+        assert!(matches!(entries, Ok(ref list) if list.len() == 1 && list[0].name == "todo.txt"));
+
+        assert!(provider
+            .rename_entry("notes/todo.txt", "notes/done.txt")
+            .is_ok());
+        assert!(fs::metadata(dir.join("notes/done.txt")).is_ok());
+
+        assert!(provider.write_file("../escape.txt", "nope").is_err());
+        assert!(provider
+            .resolve_local_path("../../etc/passwd", false)
+            .is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

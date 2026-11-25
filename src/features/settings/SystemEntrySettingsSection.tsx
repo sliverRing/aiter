@@ -12,8 +12,8 @@ import {
   platformUninstallCli,
   platformUninstallFinderAction,
 } from '@/core/ipc';
+import { useToastStore } from '@/core/toast';
 import { Switch } from '@/design-system/primitives';
-import { useTerminalStore } from '@/features/terminal';
 import { useSkinStore } from '@/skins';
 
 const STARTUP_CHOICES: Array<{
@@ -50,7 +50,7 @@ export function SystemEntrySettingsSection() {
   const setQuickTerminalHotkey = useSkinStore((s) => s.setQuickTerminalHotkey);
   const setQuickTerminalHideOnBlur = useSkinStore((s) => s.setQuickTerminalHideOnBlur);
   const setQuickTerminalSize = useSkinStore((s) => s.setQuickTerminalSize);
-  const showToast = useTerminalStore((s) => s.showToast);
+  const showToast = useToastStore((s) => s.showToast);
 
   const [hotkeyDraft, setHotkeyDraft] = useState(quickTerminalHotkey);
   const [status, setStatus] = useState<PlatformStatus | null>(null);

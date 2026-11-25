@@ -59,7 +59,6 @@ pub struct WindowRestorePlan {
 pub enum SessionCliKind {
     Claude,
     Codex,
-    Gemini,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -95,6 +94,10 @@ pub struct AiSessionMessage {
     pub role: String,
     pub content: String,
     pub timestamp: Option<String>,
+    #[serde(default)]
+    pub is_injected: bool,
+    #[serde(default)]
+    pub injected_label: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

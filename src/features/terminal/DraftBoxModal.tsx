@@ -15,6 +15,7 @@ import {
   normalizeIpcError,
 } from '@/core/ipc';
 import { getShortcutKeycaps } from '@/core/shortcuts/registry';
+import { useToastStore } from '@/core/toast';
 import { expandSnippetBody, formatImagePasteRef } from '@/core/utils';
 import { SkinIcon } from '@/design-system/icons';
 import { Keycap, usePresence } from '@/design-system/primitives';
@@ -69,7 +70,7 @@ export function DraftBoxModal() {
   const panes = useTerminalStore((s) => s.panes);
   const sendOne = useTerminalStore((s) => s.sendBracketedTextToActivePane);
   const sendBatch = useTerminalStore((s) => s.broadcastBracketedTextToActiveTab);
-  const showToast = useTerminalStore((s) => s.showToast);
+  const showToast = useToastStore((s) => s.showToast);
 
   const areaRef = useRef<HTMLTextAreaElement | null>(null);
   const [gitSnap, setGitSnap] = useState<GitStatusSnapshot | null>(null);

@@ -13,6 +13,7 @@ import {
   projectListRecent,
   projectRemoveRecent,
   projectSaveConfig,
+  windowCloseCleanup,
   windowMarkScratch,
   windowOpenProject,
   windowRegisterProject,
@@ -51,6 +52,7 @@ interface WorkspaceState {
   confirmRequest: ConfirmRequest | null;
   setHomeDir: (homeDir: string) => void;
   enterScratchHome: (homeDir: string, initialCwd?: string | null) => void;
+  returnToWelcome: () => Promise<void>;
   initWindow: (initialProjectRoot: string | null) => Promise<ProjectConfig | null>;
   loadRecentProjects: () => Promise<void>;
   openProjectPath: (path: string, mode: 'replace' | 'new-window') => Promise<ProjectConfig | null>;
@@ -104,6 +106,24 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     });
     void windowMarkScratch(label).catch(() => {});
     void windowSetTitle(label, 'Aiter — ~').catch(() => {});
+  },
+  returnToWelcome: async () => {
+    const label = get().windowLabel;
+    await windowCloseCleanup(label).catch(() => {});
+    await windowRegisterProject(label, null).catch(() => {});
+    set({
+      workspaceKind: 'welcome',
+      scratchInitialCwd: null,
+      bootReady: true,
+      projectRoot: null,
+      projectConfig: null,
+      quickOpenVisible: false,
+      commandPaletteVisible: false,
+      confirmRequest: null,
+    });
+    await get()
+      .loadRecentProjects()
+      .catch(() => {});
   },
   initWindow: async (initialProjectRoot) => {
     const label = getCurrentWindowLabel();

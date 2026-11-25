@@ -69,9 +69,9 @@ pub async fn window_detach_peek(
     norm_root.hash(&mut hasher);
     let label = format!("peek-{:x}", hasher.finish());
 
-    if let Ok(mut sources) = state.peek_sources.lock() {
-        sources.insert(label.clone(), source_window_label.clone());
-    }
+    state
+        .window_registry
+        .register_peek_source(&label, &source_window_label);
 
     if let Some(existing) = app.get_webview_window(&label) {
         let _ = app.emit_to(
@@ -124,10 +124,8 @@ pub async fn window_detach_peek(
         if let tauri::WindowEvent::Destroyed = event {
             let source_label = app_handle
                 .state::<AppState>()
-                .peek_sources
-                .lock()
-                .ok()
-                .and_then(|mut map| map.remove(&peek_label))
+                .window_registry
+                .take_peek_source(&peek_label)
                 .unwrap_or_else(|| source_window_label.clone());
             let _ = app_handle.emit_to(
                 &source_label,

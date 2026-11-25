@@ -1,4 +1,6 @@
+use std::collections::HashMap;
 use std::fs::{self, File};
+use std::hash::BuildHasher;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 
@@ -79,39 +81,129 @@ fn non_empty_str(val: Option<&Value>) -> Option<String> {
         .map(str::to_string)
 }
 
-fn finalize_parsed(
+fn clean_single_line(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[must_use]
+pub fn classify_injected_user_message(text: &str) -> Option<&'static str> {
+    let trimmed = text.trim_start();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let head: String = trimmed.chars().take(320).collect();
+    if trimmed.starts_with("# AGENTS.md instructions")
+        || trimmed.starts_with("<INSTRUCTIONS>")
+        || (trimmed.starts_with("# ") && head.contains("<INSTRUCTIONS>"))
+    {
+        return Some("agents_md");
+    }
+    if trimmed.starts_with("<environment_context>") {
+        return Some("environment_context");
+    }
+    if trimmed.starts_with("<permissions instructions>")
+        || trimmed.starts_with("<collaboration_mode>")
+        || trimmed.starts_with("<user_instructions>")
+        || trimmed.starts_with("<system-reminder>")
+        || trimmed.starts_with("<turn_aborted>")
+        || trimmed.starts_with("<app-context>")
+    {
+        return Some("system_instructions");
+    }
+    if trimmed.starts_with("<local-command-caveat>")
+        || trimmed.starts_with("<command-name>")
+        || trimmed.starts_with("<local-command-stdout>")
+        || trimmed.starts_with("<command-message>")
+    {
+        return Some("local_command");
+    }
+    None
+}
+
+fn make_session_message(
+    role: &str,
+    content: String,
+    timestamp: Option<String>,
+) -> AiSessionMessage {
+    let injected_label = if role == "user" {
+        classify_injected_user_message(&content).map(str::to_string)
+    } else {
+        None
+    };
+    let is_injected = injected_label.is_some();
+    AiSessionMessage {
+        role: role.to_string(),
+        content,
+        timestamp,
+        is_injected,
+        injected_label,
+    }
+}
+
+struct SessionMetaInput {
     cli_type: SessionCliKind,
     session_id: String,
     cwd: String,
     git_branch: Option<String>,
+    native_title: Option<String>,
     last_ts: Option<String>,
+}
+
+fn finalize_parsed(
+    meta: SessionMetaInput,
     path: &Path,
     all_messages: &[AiSessionMessage],
 ) -> Option<ParsedAiSession> {
-    if session_id.is_empty() || all_messages.is_empty() {
+    if meta.session_id.is_empty() || all_messages.is_empty() {
         return None;
     }
-    let message_count = u32::try_from(all_messages.len()).unwrap_or(u32::MAX);
-    let first_user = all_messages
-        .iter()
-        .find(|m| m.role == "user" && !m.content.trim().is_empty())
-        .or_else(|| all_messages.first())
-        .map_or_else(|| session_id.clone(), |m| truncate_chars(&m.content, 120));
+    let non_injected_count = all_messages.iter().filter(|m| !m.is_injected).count();
+    let effective_count = if non_injected_count > 0 {
+        non_injected_count
+    } else {
+        all_messages.len()
+    };
+    let message_count = u32::try_from(effective_count).unwrap_or(u32::MAX);
+
+    let chosen_native = meta
+        .native_title
+        .map(|t| clean_single_line(&t))
+        .filter(|t| !t.is_empty() && classify_injected_user_message(t).is_none());
+
+    let title_raw = chosen_native.unwrap_or_else(|| {
+        all_messages
+            .iter()
+            .find(|m| m.role == "user" && !m.is_injected && !m.content.trim().is_empty())
+            .or_else(|| {
+                all_messages
+                    .iter()
+                    .find(|m| !m.is_injected && !m.content.trim().is_empty())
+            })
+            .or_else(|| all_messages.first())
+            .map_or_else(
+                || meta.session_id.clone(),
+                |m| clean_single_line(&m.content),
+            )
+    });
+    let title = truncate_chars(&title_raw, 96);
+
     let preview = all_messages
         .iter()
-        .rfind(|m| !m.content.trim().is_empty())
-        .map(|m| truncate_chars(&m.content, 280))
+        .rfind(|m| !m.is_injected && !m.content.trim().is_empty())
+        .or_else(|| all_messages.iter().rfind(|m| !m.content.trim().is_empty()))
+        .map(|m| truncate_chars(&clean_single_line(&m.content), 240))
         .unwrap_or_default();
+
     let start = all_messages.len().saturating_sub(MAX_PARSED_MESSAGES);
     let messages = all_messages[start..].to_vec();
-    let updated_at = last_ts.unwrap_or_else(|| file_mtime_rfc3339(path));
+    let updated_at = meta.last_ts.unwrap_or_else(|| file_mtime_rfc3339(path));
 
     Some(ParsedAiSession {
-        cli_type,
-        session_id,
-        cwd,
-        git_branch,
-        title: first_user,
+        cli_type: meta.cli_type,
+        session_id: meta.session_id,
+        cwd: meta.cwd,
+        git_branch: meta.git_branch,
+        title,
         preview,
         message_count,
         updated_at,
@@ -130,6 +222,9 @@ pub fn parse_claude_jsonl(path: &Path) -> Option<ParsedAiSession> {
     let mut cwd = String::new();
     let mut git_branch = None;
     let mut last_ts = None;
+    let mut custom_title = None;
+    let mut ai_title = None;
+    let mut summary_title = None;
     let mut messages = Vec::new();
 
     for line in reader.lines().map_while(Result::ok) {
@@ -152,10 +247,28 @@ pub fn parse_claude_jsonl(path: &Path) -> Option<ParsedAiSession> {
         if let Some(ts) = non_empty_str(val.get("timestamp")) {
             last_ts = Some(ts);
         }
+        let kind = val.get("type").and_then(Value::as_str).unwrap_or("");
+        if kind == "custom-title" {
+            if let Some(t) = non_empty_str(val.get("customTitle")) {
+                custom_title = Some(t);
+            }
+            continue;
+        }
+        if kind == "ai-title" {
+            if let Some(t) = non_empty_str(val.get("aiTitle")) {
+                ai_title = Some(t);
+            }
+            continue;
+        }
+        if kind == "summary" {
+            if let Some(t) = non_empty_str(val.get("summary")) {
+                summary_title = Some(t);
+            }
+            continue;
+        }
         if val.get("isMeta").and_then(Value::as_bool) == Some(true) {
             continue;
         }
-        let kind = val.get("type").and_then(Value::as_str).unwrap_or("");
         if kind != "user" && kind != "assistant" {
             continue;
         }
@@ -166,19 +279,22 @@ pub fn parse_claude_jsonl(path: &Path) -> Option<ParsedAiSession> {
         if text.is_empty() {
             continue;
         }
-        messages.push(AiSessionMessage {
-            role: kind.to_string(),
-            content: text,
-            timestamp: non_empty_str(val.get("timestamp")),
-        });
+        messages.push(make_session_message(
+            kind,
+            text,
+            non_empty_str(val.get("timestamp")),
+        ));
     }
 
     finalize_parsed(
-        SessionCliKind::Claude,
-        session_id,
-        cwd,
-        git_branch,
-        last_ts,
+        SessionMetaInput {
+            cli_type: SessionCliKind::Claude,
+            session_id,
+            cwd,
+            git_branch,
+            native_title: custom_title.or(ai_title).or(summary_title),
+            last_ts,
+        },
         path,
         &messages,
     )
@@ -195,12 +311,16 @@ fn extract_codex_fallback_id(path: &Path) -> String {
     stem.to_string()
 }
 
-pub fn parse_codex_jsonl(path: &Path) -> Option<ParsedAiSession> {
+pub fn parse_codex_jsonl<S: BuildHasher>(
+    path: &Path,
+    codex_titles: &HashMap<String, String, S>,
+) -> Option<ParsedAiSession> {
     let file = File::open(path).ok()?;
     let reader = BufReader::new(file);
     let mut session_id = extract_codex_fallback_id(path);
     let mut cwd = String::new();
     let mut git_branch = None;
+    let mut meta_title = None;
     let mut last_ts = None;
     let mut resp_messages = Vec::new();
     let mut evt_messages = Vec::new();
@@ -231,6 +351,14 @@ pub fn parse_codex_jsonl(path: &Path) -> Option<ParsedAiSession> {
             if let Some(branch) = non_empty_str(payload.get("git").and_then(|g| g.get("branch"))) {
                 git_branch = Some(branch);
             }
+            if let Some(title) = non_empty_str(
+                payload
+                    .get("title")
+                    .or_else(|| payload.get("thread_name"))
+                    .or_else(|| payload.get("name")),
+            ) {
+                meta_title = Some(title);
+            }
             if let Some(pts) = non_empty_str(payload.get("timestamp")) {
                 last_ts = Some(pts);
             }
@@ -241,11 +369,7 @@ pub fn parse_codex_jsonl(path: &Path) -> Option<ParsedAiSession> {
                     .get("content")
                     .map_or_else(String::new, extract_text_from_value);
                 if !text.is_empty() {
-                    resp_messages.push(AiSessionMessage {
-                        role: role.to_string(),
-                        content: text,
-                        timestamp: ts,
-                    });
+                    resp_messages.push(make_session_message(role, text, ts));
                 }
             }
         } else if kind == "event_msg" {
@@ -257,11 +381,7 @@ pub fn parse_codex_jsonl(path: &Path) -> Option<ParsedAiSession> {
             };
             if let Some(r) = role {
                 if let Some(msg) = non_empty_str(payload.get("message")) {
-                    evt_messages.push(AiSessionMessage {
-                        role: r.to_string(),
-                        content: msg,
-                        timestamp: ts,
-                    });
+                    evt_messages.push(make_session_message(r, msg, ts));
                 }
             }
         }
@@ -272,131 +392,28 @@ pub fn parse_codex_jsonl(path: &Path) -> Option<ParsedAiSession> {
     } else {
         resp_messages
     };
+    let native_title = codex_titles.get(&session_id).cloned().or(meta_title);
     finalize_parsed(
-        SessionCliKind::Codex,
-        session_id,
-        cwd,
-        git_branch,
-        last_ts,
+        SessionMetaInput {
+            cli_type: SessionCliKind::Codex,
+            session_id,
+            cwd,
+            git_branch,
+            native_title,
+            last_ts,
+        },
         path,
         &chosen,
     )
 }
 
-fn normalize_gemini_role(raw: &str) -> Option<&'static str> {
-    match raw {
-        "user" => Some("user"),
-        "gemini" | "model" | "assistant" => Some("assistant"),
-        _ => None,
-    }
-}
-
-pub fn parse_gemini_chat(path: &Path) -> Option<ParsedAiSession> {
-    let raw = fs::read_to_string(path).ok()?;
-    let stem = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .to_string();
-    let mut session_id = stem;
-    let mut cwd = String::new();
-    let mut last_ts = None;
-    let mut messages = Vec::new();
-
-    if let Ok(doc) = serde_json::from_str::<Value>(&raw) {
-        if let Some(sid) = non_empty_str(doc.get("sessionId")) {
-            session_id = sid;
-        }
-        if let Some(dir) = non_empty_str(doc.get("cwd")) {
-            cwd = dir;
-        }
-        if let Some(ts) = non_empty_str(doc.get("lastUpdated")) {
-            last_ts = Some(ts);
-        }
-        if let Some(arr) = doc.get("messages").and_then(Value::as_array) {
-            for item in arr {
-                let role_raw = item
-                    .get("type")
-                    .or_else(|| item.get("role"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                let Some(role) = normalize_gemini_role(role_raw) else {
-                    continue;
-                };
-                let text = item
-                    .get("content")
-                    .or_else(|| item.get("parts"))
-                    .map_or_else(String::new, extract_text_from_value);
-                if text.is_empty() {
-                    continue;
-                }
-                let ts = non_empty_str(item.get("timestamp"));
-                if let Some(ref ts_str) = ts {
-                    last_ts = Some(ts_str.clone());
-                }
-                messages.push(AiSessionMessage {
-                    role: role.to_string(),
-                    content: text,
-                    timestamp: ts,
-                });
-            }
-        }
-    } else {
-        for line in raw.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let Ok(item) = serde_json::from_str::<Value>(trimmed) else {
-                continue;
-            };
-            if let Some(sid) = non_empty_str(item.get("sessionId")) {
-                session_id = sid;
-            }
-            if let Some(dir) = non_empty_str(item.get("cwd")) {
-                cwd = dir;
-            }
-            let role_raw = item
-                .get("role")
-                .or_else(|| item.get("type"))
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            let Some(role) = normalize_gemini_role(role_raw) else {
-                continue;
-            };
-            let text = item
-                .get("content")
-                .or_else(|| item.get("parts"))
-                .map_or_else(String::new, extract_text_from_value);
-            if !text.is_empty() {
-                let ts = non_empty_str(item.get("timestamp"));
-                if let Some(ref ts_str) = ts {
-                    last_ts = Some(ts_str.clone());
-                }
-                messages.push(AiSessionMessage {
-                    role: role.to_string(),
-                    content: text,
-                    timestamp: ts,
-                });
-            }
-        }
-    }
-
-    finalize_parsed(
-        SessionCliKind::Gemini,
-        session_id,
-        cwd,
-        None,
-        last_ts,
-        path,
-        &messages,
-    )
-}
-
-pub fn parse_session_file(cli_type: SessionCliKind, path: &Path) -> Option<ParsedAiSession> {
+pub fn parse_session_file<S: BuildHasher>(
+    cli_type: SessionCliKind,
+    path: &Path,
+    codex_titles: &HashMap<String, String, S>,
+) -> Option<ParsedAiSession> {
     match cli_type {
         SessionCliKind::Claude => parse_claude_jsonl(path),
-        SessionCliKind::Codex => parse_codex_jsonl(path),
-        SessionCliKind::Gemini => parse_gemini_chat(path),
+        SessionCliKind::Codex => parse_codex_jsonl(path, codex_titles),
     }
 }

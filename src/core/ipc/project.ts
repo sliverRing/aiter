@@ -48,3 +48,7 @@ export async function windowOpenProject(
 export async function windowCloseCleanup(windowLabel: string): Promise<void> {
   await invokeCommand<void>('window_close_cleanup', { windowLabel });
 }
+
+export async function windowCloseCheckReturnWelcome(windowLabel: string): Promise<boolean> {
+  return invokeCommand<boolean>('window_close_check_return_welcome', { windowLabel });
+}

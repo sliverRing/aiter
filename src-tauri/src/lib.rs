@@ -1,6 +1,5 @@
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::{Emitter, Manager, RunEvent, WindowEvent};
@@ -13,6 +12,7 @@ use crate::services::history::HistoryService;
 use crate::services::platform::{self, OpenTarget, PlatformState};
 use crate::services::pty_service::{PortablePtyManager, PtyManager};
 use crate::services::window_chrome::configure_window_chrome;
+use crate::services::window_registry::WindowRegistry;
 
 pub mod commands;
 pub mod contracts;
@@ -106,25 +106,15 @@ pub struct AppState {
     pub config_service: ConfigService,
     pub history_service: HistoryService,
     pub fs_watcher: FsWatcherManager,
-    pub window_projects: Mutex<HashMap<String, String>>,
-    pub window_kinds: Mutex<HashMap<String, WorkspaceKind>>,
-    pub peek_sources: Mutex<HashMap<String, String>>,
+    pub window_registry: WindowRegistry,
     pub app_quitting: AtomicBool,
     pub platform: PlatformState,
 }
 
-fn collect_open_workspace_windows(app_handle: &tauri::AppHandle) -> Vec<SavedWindowEntry> {
+pub(crate) fn collect_open_workspace_windows(
+    app_handle: &tauri::AppHandle,
+) -> Vec<SavedWindowEntry> {
     let state = app_handle.state::<AppState>();
-    let kinds = state
-        .window_kinds
-        .lock()
-        .map(|g| g.clone())
-        .unwrap_or_default();
-    let projects = state
-        .window_projects
-        .lock()
-        .map(|g| g.clone())
-        .unwrap_or_default();
     app_handle
         .webview_windows()
         .into_iter()
@@ -132,7 +122,7 @@ fn collect_open_workspace_windows(app_handle: &tauri::AppHandle) -> Vec<SavedWin
             lbl != platform::quick_terminal::QUICK_TERMINAL_LABEL && !lbl.starts_with("peek-")
         })
         .filter_map(|(lbl, win)| {
-            let kind = kinds.get(&lbl).copied().unwrap_or(WorkspaceKind::Welcome);
+            let (kind, project_root) = state.window_registry.window_snapshot(&lbl);
             if kind == WorkspaceKind::Welcome {
                 return None;
             }
@@ -145,7 +135,7 @@ fn collect_open_workspace_windows(app_handle: &tauri::AppHandle) -> Vec<SavedWin
             Some(SavedWindowEntry {
                 window_label: lbl.clone(),
                 workspace_kind: kind,
-                project_root: projects.get(&lbl).cloned(),
+                project_root,
                 scratch_cwd: None,
                 focused: win.is_focused().unwrap_or(false),
                 x: pos.map(|p| p.x),
@@ -157,23 +147,26 @@ fn collect_open_workspace_windows(app_handle: &tauri::AppHandle) -> Vec<SavedWin
         .collect()
 }
 
+pub(crate) fn sync_live_window_session(app_handle: &tauri::AppHandle) {
+    let state = app_handle.state::<AppState>();
+    if state.app_quitting.load(Ordering::SeqCst) {
+        return;
+    }
+    let entries = collect_open_workspace_windows(app_handle);
+    let hist = state.history_service.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _ = hist.save_window_session(entries, false);
+    });
+}
+
 fn cleanup_window_resources(window: &tauri::Window) {
     let label = window.label().to_string();
     commands::project::close_orphan_peek_windows(window.app_handle(), &label);
     let state = window.state::<AppState>();
     state.fs_watcher.unwatch_window(&label);
-    if let Ok(mut map) = state.window_projects.lock() {
-        map.remove(&label);
-    }
-    if let Ok(mut kinds) = state.window_kinds.lock() {
-        kinds.remove(&label);
-    }
+    state.window_registry.remove_window(&label);
     if !state.app_quitting.load(Ordering::SeqCst) {
-        let hist = state.history_service.clone();
-        let closed_label = label.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            let _ = hist.remove_window_from_session(&closed_label);
-        });
+        sync_live_window_session(window.app_handle());
     }
     let pty_mgr = Arc::clone(&state.pty_manager);
     tauri::async_runtime::spawn_blocking(move || pty_mgr.kill_by_window(&label));
@@ -267,12 +260,7 @@ fn setup_app(
         config_service,
         history_service,
         fs_watcher: FsWatcherManager::default(),
-        window_projects: Mutex::new(HashMap::new()),
-        window_kinds: Mutex::new(HashMap::from([(
-            "main".to_string(),
-            WorkspaceKind::Welcome,
-        )])),
-        peek_sources: Mutex::new(HashMap::new()),
+        window_registry: WindowRegistry::new_with_main(),
         app_quitting: AtomicBool::new(false),
         platform: platform_state,
     });
@@ -353,6 +341,7 @@ pub fn run() {
             commands::project::window_register_project,
             commands::project::window_open_project,
             commands::project::window_close_cleanup,
+            commands::project::window_close_check_return_welcome,
             commands::history::history_windows_save,
             commands::history::history_windows_restore_plan,
             commands::history::history_heartbeat_ack,

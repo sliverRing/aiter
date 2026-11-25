@@ -29,7 +29,7 @@ const BASE_SETTINGS: AppSettings = {
   terminalCursorBlink: true,
   copyOnSelect: false,
   inheritPaneCwd: true,
-  startupBehavior: 'welcome',
+  startupBehavior: 'restore-last',
   trayEnabled: true,
   quickTerminalEnabled: true,
   quickTerminalHotkey: DEFAULT_QUICK_TERMINAL_HOTKEY,

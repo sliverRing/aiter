@@ -1,9 +1,12 @@
-use std::fs;
+use std::collections::HashMap;
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::UNIX_EPOCH;
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
+use serde_json::Value;
 
 use crate::contracts::{AiSessionDetail, AiSessionSummary, HistoryScope, SessionCliKind};
 use crate::error::{AppError, ErrorCode};
@@ -18,14 +21,12 @@ pub fn cli_kind_str(kind: SessionCliKind) -> &'static str {
     match kind {
         SessionCliKind::Claude => "claude",
         SessionCliKind::Codex => "codex",
-        SessionCliKind::Gemini => "gemini",
     }
 }
 
 pub fn parse_cli_kind(raw: &str) -> SessionCliKind {
     match raw {
         "codex" => SessionCliKind::Codex,
-        "gemini" => SessionCliKind::Gemini,
         _ => SessionCliKind::Claude,
     }
 }
@@ -97,7 +98,6 @@ fn collect_files_recursive(
     dir: &Path,
     depth: usize,
     cli_type: SessionCliKind,
-    require_chats_parent: bool,
     out: &mut Vec<(SessionCliKind, PathBuf, i64)>,
 ) {
     if !dir.is_dir() {
@@ -113,7 +113,7 @@ fn collect_files_recursive(
         };
         if ftype.is_dir() {
             if depth > 0 {
-                collect_files_recursive(&path, depth - 1, cli_type, require_chats_parent, out);
+                collect_files_recursive(&path, depth - 1, cli_type, out);
             }
             continue;
         }
@@ -121,16 +121,7 @@ fn collect_files_recursive(
             continue;
         }
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-        let valid_ext = match cli_type {
-            SessionCliKind::Claude | SessionCliKind::Codex => ext == "jsonl",
-            SessionCliKind::Gemini => ext == "json" || ext == "jsonl",
-        };
-        if !valid_ext {
-            continue;
-        }
-        if require_chats_parent
-            && path.parent().and_then(|p| p.file_name()) != Some("chats".as_ref())
-        {
+        if ext != "jsonl" {
             continue;
         }
         let mtime = file_mtime_secs(&path);
@@ -158,32 +149,97 @@ fn row_to_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<AiSessionSummary>
     })
 }
 
+fn insert_codex_title(map: &mut HashMap<String, String>, id: String, candidate: &str) {
+    let clean = candidate.trim();
+    if id.trim().is_empty() || clean.is_empty() {
+        return;
+    }
+    match map.get(&id) {
+        Some(existing) if existing != "Guardian review" => {}
+        Some(_) if clean == "Guardian review" => {}
+        _ => {
+            map.insert(id, clean.to_string());
+        }
+    }
+}
+
+pub fn load_codex_title_map(home_dir: &Path) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let idx_path = home_dir.join(".codex/session_index.jsonl");
+    if let Ok(file) = File::open(&idx_path) {
+        for line in BufReader::new(file).lines().map_while(Result::ok) {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+                if let (Some(id), Some(name)) = (
+                    val.get("id").and_then(Value::as_str),
+                    val.get("thread_name").and_then(Value::as_str),
+                ) {
+                    insert_codex_title(&mut map, id.to_string(), name);
+                }
+            }
+        }
+    }
+
+    let db_path = home_dir.join(".codex/state_5.sqlite");
+    if db_path.is_file() {
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        if let Ok(conn) = Connection::open_with_flags(&db_path, flags) {
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT id, name, title FROM threads WHERE (name IS NOT NULL AND name != '') OR (title IS NOT NULL AND title != '')",
+            ) {
+                if let Ok(rows) = stmt.query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, Option<String>>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                    ))
+                }) {
+                    for row in rows.flatten() {
+                        let candidate = row
+                            .1
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .or_else(|| row.2.as_deref().map(str::trim).filter(|s| !s.is_empty()));
+                        if let Some(title) = candidate {
+                            insert_codex_title(&mut map, row.0, title);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    map
+}
+
 pub fn scan_ai_sessions(conn: &Connection, home_dir: &Path) -> Result<u32, AppError> {
     let mut candidates = Vec::new();
     collect_files_recursive(
         &home_dir.join(".claude/projects"),
         2,
         SessionCliKind::Claude,
-        false,
         &mut candidates,
     );
     collect_files_recursive(
         &home_dir.join(".codex/sessions"),
         4,
         SessionCliKind::Codex,
-        false,
         &mut candidates,
     );
     collect_files_recursive(
-        &home_dir.join(".gemini/tmp"),
+        &home_dir.join(".codex/archived_sessions"),
         4,
-        SessionCliKind::Gemini,
-        true,
+        SessionCliKind::Codex,
         &mut candidates,
     );
     candidates.sort_by(|a, b| b.2.cmp(&a.2));
     candidates.truncate(MAX_SCAN_FILES);
 
+    let codex_titles = load_codex_title_map(home_dir);
     let mut updated_count: u32 = 0;
     for (cli_type, path, mtime) in candidates {
         let source_str = path.to_string_lossy().to_string();
@@ -198,7 +254,7 @@ pub fn scan_ai_sessions(conn: &Connection, home_dir: &Path) -> Result<u32, AppEr
         if existing_mtime == Some(mtime) {
             continue;
         }
-        let Some(parsed) = parse_session_file(cli_type, &path) else {
+        let Some(parsed) = parse_session_file(cli_type, &path, &codex_titles) else {
             continue;
         };
         let cli_str = cli_kind_str(parsed.cli_type);
@@ -326,8 +382,15 @@ pub fn read_ai_session_detail(conn: &Connection, id: &str) -> Result<AiSessionDe
         .map(PathBuf::from)
         .filter(|p| p.is_file())
         .unwrap_or_else(|| PathBuf::from(source_path));
-    let messages =
-        parse_session_file(summary.cli_type, &target).map_or_else(Vec::new, |p| p.messages);
+    if !target.is_file() {
+        return Err(AppError::new(
+            ErrorCode::FsError,
+            "Session file not found on disk",
+        ));
+    }
+    let empty_titles = HashMap::new();
+    let messages = parse_session_file(summary.cli_type, &target, &empty_titles)
+        .map_or_else(Vec::new, |p| p.messages);
     Ok(AiSessionDetail { summary, messages })
 }
 

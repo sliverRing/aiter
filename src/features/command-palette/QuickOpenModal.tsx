@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { AiSessionSummary, FuzzyFileMatch } from '@/core/contracts/generated';
 import { useI18n } from '@/core/i18n';
 import { fsFuzzySearch, historyAiSessionsScan } from '@/core/ipc';
+import { useToastStore } from '@/core/toast';
 import { FileTypeIcon, SkinIcon } from '@/design-system/icons';
 import { Keycap, usePresence } from '@/design-system/primitives';
 import { useHistoryStore } from '@/features/history';
@@ -19,7 +20,7 @@ export function QuickOpenModal() {
   const setQuickOpenVisible = useWorkspaceStore((s) => s.setQuickOpenVisible);
 
   const injectPathToActivePane = useTerminalStore((s) => s.injectPathToActivePane);
-  const showToast = useTerminalStore((s) => s.showToast);
+  const showToast = useToastStore((s) => s.showToast);
 
   const [query, setQuery] = useState('');
   const [matches, setMatches] = useState<FuzzyFileMatch[]>([]);
