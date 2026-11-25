@@ -43,7 +43,6 @@ export function Titlebar() {
   const selectTab = useTerminalStore((s) => s.selectTab);
   const renameTab = useTerminalStore((s) => s.renameTab);
   const reorderTab = useTerminalStore((s) => s.reorderTab);
-  const splitPane = useTerminalStore((s) => s.splitPane);
   const countBusyInTab = useTerminalStore((s) => s.countBusyInTab);
   const closeTabForce = useTerminalStore((s) => s.closeTabForce);
 
@@ -53,7 +52,6 @@ export function Titlebar() {
   const [draggingTabId, setDraggingTabId] = useState<string | null>(null);
   const [dragOverTabId, setDragOverTabId] = useState<string | null>(null);
 
-  const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? null;
   const livePorts = Array.from(
     new Set(Object.values(panes).flatMap((pane) => pane.activePorts)),
   ).slice(0, 4);
@@ -177,7 +175,7 @@ export function Titlebar() {
                 setDragOverTabId(null);
               }}
               className={[
-                'tab-enter group glass-pill skin-tab flex h-[26px] shrink-0 items-center gap-1 rounded-skin-sm text-[11px]',
+                'tab-enter group glass-pill skin-tab flex h-[24px] shrink-0 items-center gap-1 rounded-skin-sm text-[11px]',
                 canClose && !isEditing ? 'pr-1.5' : '',
                 isActive ? 'text-primary' : 'text-secondary opacity-80',
                 !isActive && hasUnread ? 'border-strong' : '',
@@ -288,14 +286,6 @@ export function Titlebar() {
             <span>:{port}</span>
           </button>
         ))}
-        <IconButton
-          label={t('titlebar.splitRightAria')}
-          shortcut={getShortcutKeycaps('terminal.splitRight')}
-          disabled={!activeTab}
-          onClick={() => activeTab && splitPane(activeTab.focusedPaneId, 'horizontal')}
-        >
-          <SkinIcon name="split-horizontal" size={14} packId={packId} />
-        </IconButton>
         <IconButton
           label={t('titlebar.draftBoxAria')}
           shortcut={getShortcutKeycaps('terminal.draftBox')}

@@ -2,6 +2,7 @@ import { create } from 'zustand';
 
 import type {
   CliPreset,
+  DetectResult,
   EnvSummary,
   LayoutCommandEvent,
   LayoutDirection,
@@ -22,6 +23,9 @@ import {
 import { useSkinStore } from '@/skins';
 import { useDraftStore } from './draftStore';
 import {
+  MAX_PANES_PER_TAB,
+  type SplitViewportSize,
+  canSplitPaneInTree,
   collectLeafPaneIds,
   containsPane,
   hydrateLayout,
@@ -30,6 +34,7 @@ import {
   updateSplitRatio,
 } from './splitTree';
 import {
+  type PaneLaunchSpec,
   type PaneModel,
   type TerminalTab,
   canClosePaneInWorkspace,
@@ -56,10 +61,16 @@ interface TerminalState {
   panes: Record<string, PaneModel>;
   toast: ToastMessage | null;
   envSummary: EnvSummary | null;
+  viewportSize: SplitViewportSize | null;
   setEnvSummary: (summary: EnvSummary) => void;
-  initForProject: (config: ProjectConfig, presets: CliPreset[]) => void;
+  setViewportSize: (size: SplitViewportSize) => void;
+  initForProject: (
+    config: ProjectConfig,
+    presets: CliPreset[],
+    detectMap?: Record<string, DetectResult>,
+  ) => void;
   initForScratch: (presets: CliPreset[], initialCwd: string) => void;
-  createTab: (preset?: CliPreset | null) => void;
+  createTab: (preset?: CliPreset | null, detectResult?: DetectResult) => void;
   selectTab: (tabId: string) => void;
   selectTabByIndex: (oneBased: number) => void;
   cycleTab: (delta: -1 | 1) => void;
@@ -68,10 +79,26 @@ interface TerminalState {
   toggleZoomPane: (paneId?: string) => void;
   focusPane: (paneId: string) => void;
   focusPaneByIndex: (oneBased: number) => void;
-  splitPane: (paneId: string, direction: LayoutDirection) => void;
-  updateRatio: (tabId: string, splitId: string, ratio: number) => void;
-  launchPanePreset: (paneId: string, preset: CliPreset, resume?: boolean) => void;
-  resumePane: (paneId: string, preset: CliPreset) => void;
+  splitPane: (paneId: string, direction: LayoutDirection) => boolean;
+  updateRatio: (
+    tabId: string,
+    splitId: string,
+    ratio: number,
+    bounds?: { min: number; max: number },
+  ) => void;
+  launchPanePreset: (
+    paneId: string,
+    preset: CliPreset,
+    resume?: boolean,
+    detectResult?: DetectResult,
+  ) => void;
+  launchInstallCommand: (
+    paneId: string,
+    preset: CliPreset,
+    recipeCommand: string,
+    autoRegisterPath: boolean,
+  ) => void;
+  resumePane: (paneId: string, preset: CliPreset, detectResult?: DetectResult) => void;
   showPaneLauncher: (paneId: string) => void;
   restartPane: (paneId: string) => void;
   setPanePty: (paneId: string, ptyId: string, title: string, resolvedCwd?: string) => void;
@@ -156,11 +183,12 @@ function applyPresetLaunchToState(
   paneId: string,
   preset: CliPreset,
   resume: boolean,
+  detectResult?: DetectResult,
 ): TerminalState | Pick<TerminalState, 'panes' | 'tabs'> {
   const existing = state.panes[paneId];
   if (!existing) return state;
   if (existing.ptyId) void ptyKill(existing.ptyId);
-  const spec = createLaunchSpec(preset, resume);
+  const spec = createLaunchSpec(preset, resume, detectResult);
   return {
     panes: {
       ...state.panes,
@@ -194,9 +222,21 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
   panes: {},
   toast: null,
   envSummary: null,
+  viewportSize: null,
   setEnvSummary: (envSummary) => set({ envSummary }),
+  setViewportSize: (size) => {
+    const width = Math.max(0, Math.round(size.width));
+    const height = Math.max(0, Math.round(size.height));
+    set((state) =>
+      state.viewportSize &&
+      state.viewportSize.width === width &&
+      state.viewportSize.height === height
+        ? state
+        : { viewportSize: { width, height } },
+    );
+  },
 
-  initForProject: (config, presets) => {
+  initForProject: (config, presets, detectMap) => {
     const oldPanes = Object.values(get().panes);
     for (const p of oldPanes) {
       if (p.ptyId) void ptyKill(p.ptyId);
@@ -255,7 +295,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
       pane.mode = 'terminal';
       pane.presetId = autoPreset.id;
       pane.title = autoPreset.shortLabel || autoPreset.name;
-      pane.launchSpec = createLaunchSpec(autoPreset, false);
+      pane.launchSpec = createLaunchSpec(autoPreset, false, detectMap?.[autoPreset.id]);
       pane.status = autoPreset.command ? 'running' : 'idle';
     }
     panes[pane.id] = pane;
@@ -305,7 +345,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     set({ tabs: [tab], activeTabId: tab.id, panes: { [pane.id]: pane } });
   },
 
-  createTab: (preset) => {
+  createTab: (preset, detectResult) => {
     const prev = get();
     const activeTab = prev.tabs.find((t) => t.id === prev.activeTabId);
     const inheritedCwd = resolveInheritedCwd(prev.panes, activeTab?.focusedPaneId);
@@ -316,7 +356,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     if (preset) {
       pane.mode = 'terminal';
       pane.presetId = preset.id;
-      pane.launchSpec = createLaunchSpec(preset, false);
+      pane.launchSpec = createLaunchSpec(preset, false, detectResult);
       pane.status = preset.command ? 'running' : 'idle';
     }
     const tab: TerminalTab = {
@@ -445,12 +485,25 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
   },
 
   splitPane: (paneId, direction) => {
-    const inheritedCwd = resolveInheritedCwd(get().panes, paneId);
+    const state = get();
+    const targetTab = state.tabs.find((tab) => containsPane(tab.root, paneId));
+    if (!targetTab) return false;
+    const check = canSplitPaneInTree(targetTab.root, paneId, direction, state.viewportSize);
+    if (!check.allowed) {
+      state.showToast(
+        check.reason === 'max-panes'
+          ? translate()('toast.splitMaxPanes', { max: MAX_PANES_PER_TAB })
+          : translate()('toast.splitNoSpace'),
+        'info',
+      );
+      return false;
+    }
+    const inheritedCwd = resolveInheritedCwd(state.panes, paneId);
     const newPane = makeEmptyPane(undefined, inheritedCwd);
-    set((state) => ({
-      panes: { ...state.panes, [newPane.id]: newPane },
-      tabs: state.tabs.map((tab) => {
-        if (!collectLeafPaneIds(tab.root).includes(paneId)) return tab;
+    set((curr) => ({
+      panes: { ...curr.panes, [newPane.id]: newPane },
+      tabs: curr.tabs.map((tab) => {
+        if (tab.id !== targetTab.id) return tab;
         return {
           ...tab,
           root: splitLeaf(tab.root, paneId, newPane.id, direction, nextUid('split')),
@@ -459,22 +512,77 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
         };
       }),
     }));
+    return true;
   },
 
-  updateRatio: (tabId, splitId, ratio) =>
+  updateRatio: (tabId, splitId, ratio, bounds) =>
     set((state) => ({
       tabs: state.tabs.map((tab) =>
-        tab.id === tabId ? { ...tab, root: updateSplitRatio(tab.root, splitId, ratio) } : tab,
+        tab.id === tabId
+          ? { ...tab, root: updateSplitRatio(tab.root, splitId, ratio, bounds) }
+          : tab,
       ),
     })),
 
-  launchPanePreset: (paneId, preset, resume = false) =>
-    set((state) => applyPresetLaunchToState(state, paneId, preset, resume)),
+  launchPanePreset: (paneId, preset, resume, detectResult) =>
+    set((state) => applyPresetLaunchToState(state, paneId, preset, Boolean(resume), detectResult)),
 
-  resumePane: (paneId, preset) =>
+  launchInstallCommand: (paneId, preset, recipeCommand, autoRegisterPath) =>
+    set((state) => {
+      const existing = state.panes[paneId];
+      if (!existing) return state;
+      if (existing.ptyId) void ptyKill(existing.ptyId);
+      const title = translate()('installModal.installPaneTitle', {
+        name: preset.shortLabel || preset.name,
+      });
+      const spec: PaneLaunchSpec = {
+        presetId: null,
+        command: 'eval',
+        args: [recipeCommand],
+        env: { AITER_NOTIFY_INITIAL_CMD: '1' },
+        title,
+        fileRefTemplate: preset.fileRefTemplate,
+        lineRefTemplate: preset.lineRefTemplate,
+        newlineSequence: preset.newlineSequence,
+        imagePasteMode: preset.imagePasteMode,
+        triggers: [],
+        installTarget: {
+          presetId: preset.id,
+          presetName: preset.name,
+          autoRegisterPath,
+        },
+      };
+      return {
+        panes: {
+          ...state.panes,
+          [paneId]: {
+            ...existing,
+            mode: 'terminal',
+            ptyId: null,
+            presetId: null,
+            title,
+            launchSpec: spec,
+            status: 'running',
+            activePorts: [],
+            exitInfo: null,
+            unreadAttention: false,
+            lastNotice: null,
+          },
+        },
+        tabs: state.tabs.map((tab) => {
+          const ids = collectLeafPaneIds(tab.root);
+          if (ids.length === 1 && ids[0] === paneId && !tab.customTitle) {
+            return { ...tab, title };
+          }
+          return tab;
+        }),
+      };
+    }),
+
+  resumePane: (paneId, preset, detectResult) =>
     set((state) => {
       if (!preset.resumeArgs || preset.resumeArgs.length === 0) return state;
-      return applyPresetLaunchToState(state, paneId, preset, true);
+      return applyPresetLaunchToState(state, paneId, preset, true, detectResult);
     }),
 
   showPaneLauncher: (paneId) =>

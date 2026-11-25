@@ -11,6 +11,7 @@ import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
 import { QuickLauncher } from './QuickLauncher';
 import { XtermPane } from './XtermPane';
+import { MAX_PANES_PER_TAB, type SplitCheckResult, type SplitGuardReason } from './splitTree';
 import { useTerminalStore } from './store';
 import { canClosePaneInWorkspace } from './storeHelpers';
 
@@ -21,6 +22,8 @@ export interface PaneFrameProps {
   isZoomed: boolean;
   isFocused: boolean;
   isTabVisible: boolean;
+  splitRightCheck: SplitCheckResult;
+  splitDownCheck: SplitCheckResult;
 }
 
 export function PaneFrame({
@@ -30,6 +33,8 @@ export function PaneFrame({
   isZoomed,
   isFocused,
   isTabVisible,
+  splitRightCheck,
+  splitDownCheck,
 }: PaneFrameProps) {
   const { t } = useI18n();
   const [dragOver, setDragOver] = useState(false);
@@ -49,7 +54,7 @@ export function PaneFrame({
   const projectRoot = useWorkspaceStore((s) => s.projectRoot) ?? '';
   const homeDir = useWorkspaceStore((s) => s.homeDir) || '/';
   const workspaceRoot = projectRoot || homeDir;
-  const customPresets = useWorkspaceStore((s) => s.projectConfig?.customPresets ?? []);
+  const customPresets = useWorkspaceStore((s) => s.projectConfig?.customPresets);
   const requestConfirm = useWorkspaceStore((s) => s.requestConfirm);
   const getPresetById = usePresetStore((s) => s.getPresetById);
 
@@ -59,6 +64,16 @@ export function PaneFrame({
   const relCwd = formatRelativeCwd(pane.liveCwd, workspaceRoot);
   const canZoom = paneCount > 1;
   const canClose = canClosePaneInWorkspace(tabs, panes, paneId);
+  const disabledReasonText = (reason: SplitGuardReason) =>
+    reason === 'max-panes'
+      ? t('pane.splitMaxPanesTooltip', { max: MAX_PANES_PER_TAB })
+      : t('pane.splitNoSpaceTooltip');
+  const splitRightTooltip = splitRightCheck.allowed
+    ? t('pane.splitRightAria')
+    : disabledReasonText(splitRightCheck.reason);
+  const splitDownTooltip = splitDownCheck.allowed
+    ? t('pane.splitDownAria')
+    : disabledReasonText(splitDownCheck.reason);
 
   const handleClose = () => {
     if (!canClose) return;
@@ -180,26 +195,48 @@ export function PaneFrame({
           <button
             type="button"
             aria-label={t('pane.splitRightAria')}
-            data-tooltip={t('pane.splitRightAria')}
-            data-tooltip-keys={encodeTooltipKeys(getShortcutKeycaps('terminal.splitRight'))}
+            aria-disabled={!splitRightCheck.allowed}
+            data-tooltip={splitRightTooltip}
+            data-tooltip-keys={
+              splitRightCheck.allowed
+                ? encodeTooltipKeys(getShortcutKeycaps('terminal.splitRight'))
+                : undefined
+            }
             onClick={(e) => {
               e.stopPropagation();
+              if (!splitRightCheck.allowed) return;
               splitPane(paneId, 'horizontal');
             }}
-            className="cursor-pointer rounded-[4px] p-0.5 text-muted hover:bg-hover hover:text-primary"
+            className={[
+              'rounded-[4px] p-0.5 text-muted',
+              splitRightCheck.allowed
+                ? 'cursor-pointer hover:bg-hover hover:text-primary'
+                : 'cursor-not-allowed opacity-35',
+            ].join(' ')}
           >
             <SkinIcon name="split-horizontal" size={14} packId={packId} />
           </button>
           <button
             type="button"
             aria-label={t('pane.splitDownAria')}
-            data-tooltip={t('pane.splitDownAria')}
-            data-tooltip-keys={encodeTooltipKeys(getShortcutKeycaps('terminal.splitDown'))}
+            aria-disabled={!splitDownCheck.allowed}
+            data-tooltip={splitDownTooltip}
+            data-tooltip-keys={
+              splitDownCheck.allowed
+                ? encodeTooltipKeys(getShortcutKeycaps('terminal.splitDown'))
+                : undefined
+            }
             onClick={(e) => {
               e.stopPropagation();
+              if (!splitDownCheck.allowed) return;
               splitPane(paneId, 'vertical');
             }}
-            className="cursor-pointer rounded-[4px] p-0.5 text-muted hover:bg-hover hover:text-primary"
+            className={[
+              'rounded-[4px] p-0.5 text-muted',
+              splitDownCheck.allowed
+                ? 'cursor-pointer hover:bg-hover hover:text-primary'
+                : 'cursor-not-allowed opacity-35',
+            ].join(' ')}
           >
             <SkinIcon name="split-vertical" size={14} packId={packId} />
           </button>
@@ -253,6 +290,8 @@ export function PaneFrame({
             isZoomed={isZoomed}
             isTabVisible={isTabVisible}
             isFocused={isFocused}
+            canSplitRight={splitRightCheck.allowed}
+            canSplitDown={splitDownCheck.allowed}
           />
         ) : (
           <QuickLauncher paneId={paneId} isFocused={isFocused} />

@@ -38,5 +38,9 @@ export {
   wrapBracketedPaste,
 } from './templates';
 export type { SnippetExpandContext } from './templates';
-export { findTerminalLinksInLine } from './terminalLinks';
-export type { ParsedTerminalLink } from './terminalLinks';
+export { findTerminalLinksInLine, parseTerminalLinkTarget } from './terminalLinks';
+export type {
+  ParsedTerminalLink,
+  ResolvedTerminalLinkTarget,
+  TerminalLinkContext,
+} from './terminalLinks';

@@ -20,6 +20,8 @@ import {
 import { isMacPlatform } from '@/core/shortcuts/registry';
 import {
   Dec2026FrameGate,
+  type ResolvedTerminalLinkTarget,
+  type TerminalLinkContext,
   type TerminalProtocolController,
   isTerminalProtocolReply,
   parseOsc7Payload,
@@ -50,6 +52,7 @@ import {
 import { attachImeInputGuard } from './imeInputGuard';
 import { useTerminalStore } from './store';
 import { type PaneLaunchSpec, canClosePaneInWorkspace } from './storeHelpers';
+import { createTerminalHoverPopup } from './terminalHoverPopup';
 import { resolveTerminalKeyEvent } from './terminalKeymap';
 import {
   acquireWebgl,
@@ -58,7 +61,13 @@ import {
   releaseWebgl,
   touchWebgl,
 } from './webglPool';
-import { attachTerminalLinkProvider, handleTerminalImagePaste } from './xtermHelpers';
+import {
+  type HoveredLinkState,
+  attachTerminalLinkProvider,
+  createOsc8LinkHandler,
+  handleTerminalImagePaste,
+  shouldInterceptTuiLinkClick,
+} from './xtermHelpers';
 
 const encoder = new TextEncoder();
 const AITER_APP_VERSION = '0.1.0';
@@ -114,6 +123,8 @@ export interface XtermPaneProps {
   isQuickTerminal?: boolean | undefined;
   isTabVisible: boolean;
   isFocused: boolean;
+  canSplitRight?: boolean | undefined;
+  canSplitDown?: boolean | undefined;
 }
 
 export function XtermPane({
@@ -127,6 +138,8 @@ export function XtermPane({
   isQuickTerminal = false,
   isTabVisible,
   isFocused,
+  canSplitRight = true,
+  canSplitDown = true,
 }: XtermPaneProps) {
   const { t } = useI18n();
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -210,6 +223,47 @@ export function XtermPane({
     setSpawnPolarity(spawnSkin.meta.mode);
     setColorSchemeSubscribed(false);
     setThemeMismatchDismissed(false);
+    const isMac = isMacPlatform();
+    let hoveredLink: HoveredLinkState | null = null;
+    let interceptedTuiLink: ResolvedTerminalLinkTarget | null = null;
+    let handledInstallCompletion = false;
+    const hoverPopup = createTerminalHoverPopup(host);
+
+    const getLinkContext = (): TerminalLinkContext => ({
+      projectRoot,
+      liveCwd: useTerminalStore.getState().panes[paneId]?.liveCwd ?? null,
+      localHostname: useTerminalStore.getState().envSummary?.hostname ?? null,
+    });
+
+    const activateResolvedLink = (target: ResolvedTerminalLinkTarget) => {
+      if (target.kind === 'url') {
+        void openExternalUrl(target.target);
+        return;
+      }
+      if (target.kind === 'file') {
+        if (!useWorkspaceStore.getState().projectRoot) return;
+        void usePeekStore.getState().openFile(target.relPath, {
+          mode: 'code',
+          line: target.line ?? null,
+        });
+        return;
+      }
+      useTerminalStore
+        .getState()
+        .showToast(translate()('terminal.linkOutsideProject', { path: target.absPath }), 'info');
+    };
+
+    const linkRoutingOpts = {
+      isMac,
+      hoverHint: translate()('terminal.linkHoverHint', { mod: isMac ? 'Cmd' : 'Ctrl' }),
+      getContext: getLinkContext,
+      hoverPopup,
+      onActivateResolved: activateResolvedLink,
+      onHoverChange: (next: HoveredLinkState | null) => {
+        hoveredLink = next;
+      },
+    };
+
     const term = new Terminal({
       allowProposedApi: true,
       scrollback: initialState.terminalScrollback,
@@ -217,6 +271,7 @@ export function XtermPane({
       cursorStyle: initialState.terminalCursorStyle,
       allowTransparency: false,
       drawBoldTextInBrightColors: false,
+      linkHandler: createOsc8LinkHandler(linkRoutingOpts),
       windowOptions: {
         getWinSizePixels: true,
         getCellSizePixels: true,
@@ -245,8 +300,6 @@ export function XtermPane({
     fitRef.current = fitAddon;
     searchAddonRef.current = searchAddon;
     blockTrackerRef.current = blockTracker;
-
-    const isMac = isMacPlatform();
     const isLivePty = (): boolean => {
       if (disposed || !activePtyId) return false;
       const pane = useTerminalStore.getState().panes[paneId];
@@ -337,7 +390,35 @@ export function XtermPane({
       if (completed) {
         lastPromptJumpLineRef.current = null;
         setHasCompletedBlock(true);
-        if (completed.exitCode !== null && completed.exitCode !== 0 && completed.exitCode !== 130) {
+        if (completed.exitCode === 0) {
+          setFailedBlock(null);
+          const installTarget = launchSpec.installTarget;
+          if (installTarget && !handledInstallCompletion) {
+            handledInstallCompletion = true;
+            void usePresetStore
+              .getState()
+              .rescanPresets()
+              .then(() => {
+                if (disposed) return;
+                const updated = usePresetStore.getState().detectMap[installTarget.presetId];
+                if (!updated?.installed) return;
+                if (
+                  updated.status === 'foundOutsidePath' &&
+                  installTarget.autoRegisterPath &&
+                  updated.missingPathDir
+                ) {
+                  usePresetStore.getState().openPathRegisterModal(updated.missingPathDir);
+                } else {
+                  useTerminalStore.getState().showToast(
+                    translate()('installModal.installedReadyToast', {
+                      name: installTarget.presetName,
+                    }),
+                    'info',
+                  );
+                }
+              });
+          }
+        } else if (completed.exitCode !== null && completed.exitCode !== 130) {
           const blockData = blockTracker.extractBlockOutput(completed.id);
           const cwd = useTerminalStore.getState().panes[paneId]?.liveCwd ?? projectRoot;
           setFailedBlock({
@@ -347,8 +428,6 @@ export function XtermPane({
             output: blockData?.output ?? '',
             cwd,
           });
-        } else if (completed.exitCode === 0) {
-          setFailedBlock(null);
         }
       }
       return true;
@@ -437,14 +516,31 @@ export function XtermPane({
     };
     host.addEventListener('mouseup', onMouseUp);
 
-    const linkDisp = attachTerminalLinkProvider(
-      term,
-      (url) => void openExternalUrl(url),
-      (relPath, line) => {
-        if (!useWorkspaceStore.getState().projectRoot) return;
-        void usePeekStore.getState().openFile(relPath, { mode: 'code', line: line ?? null });
-      },
-    );
+    const onMouseDownCapture = (evt: MouseEvent) => {
+      if (shouldInterceptTuiLinkClick(term.modes.mouseTrackingMode, evt, isMac) && hoveredLink) {
+        interceptedTuiLink = hoveredLink.resolved;
+        evt.preventDefault();
+        evt.stopPropagation();
+      }
+    };
+    const onMouseUpCapture = (evt: MouseEvent) => {
+      if (!interceptedTuiLink) return;
+      const target = interceptedTuiLink;
+      interceptedTuiLink = null;
+      evt.preventDefault();
+      evt.stopPropagation();
+      activateResolvedLink(target);
+    };
+    const onMouseLeave = () => {
+      interceptedTuiLink = null;
+      hoveredLink = null;
+      hoverPopup.hide();
+    };
+    host.addEventListener('mousedown', onMouseDownCapture, true);
+    host.addEventListener('mouseup', onMouseUpCapture, true);
+    host.addEventListener('mouseleave', onMouseLeave);
+
+    const linkDisp = attachTerminalLinkProvider(term, linkRoutingOpts);
 
     const onPasteCapture = (evt: ClipboardEvent) => {
       handleTerminalImagePaste(
@@ -526,11 +622,15 @@ export function XtermPane({
       disposed = true;
       if (resizeTimer !== null) clearTimeout(resizeTimer);
       host.removeEventListener('paste', onPasteCapture, true);
+      host.removeEventListener('mousedown', onMouseDownCapture, true);
+      host.removeEventListener('mouseup', onMouseUpCapture, true);
+      host.removeEventListener('mouseleave', onMouseLeave);
       host.removeEventListener('mouseup', onMouseUp);
       observer.disconnect();
       scrollDisp.dispose();
       writeParsedDisp.dispose();
       linkDisp.dispose();
+      hoverPopup.dispose();
       imeGuard.dispose();
       dataDisp.dispose();
       osc7Disp.dispose();
@@ -757,7 +857,9 @@ export function XtermPane({
         toggleZoomPane(paneId);
         break;
       case 'resume':
-        if (activePreset && canResumePreset) resumePane(paneId, activePreset);
+        if (activePreset && canResumePreset) {
+          resumePane(paneId, activePreset, usePresetStore.getState().detectMap[activePreset.id]);
+        }
         break;
       case 'restart':
         restartPane(paneId);
@@ -854,7 +956,7 @@ export function XtermPane({
         </div>
       ) : null}
 
-      <div ref={containerRef} className="h-full w-full" />
+      <div ref={containerRef} className="relative h-full w-full" />
       {searchOpen ? (
         <PaneSearchBar
           term={termRef.current}
@@ -874,7 +976,13 @@ export function XtermPane({
           {activePreset && canResumePreset ? (
             <button
               type="button"
-              onClick={() => resumePane(paneId, activePreset)}
+              onClick={() =>
+                resumePane(
+                  paneId,
+                  activePreset,
+                  usePresetStore.getState().detectMap[activePreset.id],
+                )
+              }
               className="skin-btn-primary shrink-0 cursor-pointer px-2 py-0.5 text-[10px] font-medium"
             >
               {t('terminal.themeMismatchResume')}
@@ -991,6 +1099,8 @@ export function XtermPane({
         canZoom={canZoom}
         isZoomed={isZoomed}
         canSplit={!isQuickTerminal}
+        canSplitRight={canSplitRight}
+        canSplitDown={canSplitDown}
         canResume={canResumePreset}
         canClose={!isQuickTerminal && canCloseFromMenu}
         onClose={() => setContextMenu(null)}

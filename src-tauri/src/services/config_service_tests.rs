@@ -27,7 +27,10 @@ fn lists_builtin_presets_and_detects_shell() -> Result<(), AppError> {
     assert!(presets.iter().any(|p| p.id == "shell"));
 
     let detected = svc.detect_presets(&EnvService::new(), true)?;
-    assert_eq!(detected.get("shell").map(|d| d.installed), Some(true));
+    assert_eq!(
+        detected.get("shell").map(|d| (d.installed, d.status)),
+        Some((true, crate::contracts::DetectStatus::InPath))
+    );
     let _ = fs::remove_dir_all(&cfg_dir);
     Ok(())
 }
@@ -228,6 +231,23 @@ fn save_presets_invalidates_detect_cache_and_remove_recent_matches_variants() ->
     assert_eq!(svc.list_recent_projects()?.len(), 1);
     svc.remove_recent_project(&format!("{}/", opened.path))?;
     assert!(svc.list_recent_projects()?.is_empty());
+
+    let modified = svc
+        .list_presets()?
+        .into_iter()
+        .map(|mut p| {
+            if p.id == "codex" {
+                p.args = Vec::new();
+            }
+            p
+        })
+        .collect::<Vec<_>>();
+    svc.save_presets(&modified)?;
+    let reset = svc.reset_builtin_presets()?;
+    assert!(reset
+        .iter()
+        .any(|p| p.id == "codex" && p.args == ["--disable", "tui_workspace"]));
+    assert!(reset.iter().any(|p| p.id == "custom-echo"));
 
     let _ = fs::remove_dir_all(&cfg_dir);
     let _ = fs::remove_dir_all(&projects_root);

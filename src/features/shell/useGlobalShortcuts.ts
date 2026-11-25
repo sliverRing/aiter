@@ -4,6 +4,7 @@ import { useI18n, useI18nStore } from '@/core/i18n';
 import { windowOpenScratch } from '@/core/ipc';
 import { isMacPlatform } from '@/core/shortcuts/registry';
 import { usePeekStore } from '@/features/peek';
+import { usePresetStore } from '@/features/presets';
 import { canClosePaneInWorkspace, useDraftStore, useTerminalStore } from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
@@ -30,7 +31,8 @@ export function useGlobalShortcuts() {
           ws.quickOpenVisible ||
           ws.commandPaletteVisible ||
           ws.confirmRequest !== null ||
-          useDraftStore.getState().open;
+          useDraftStore.getState().open ||
+          usePresetStore.getState().isPresetModalOpen();
         if (!hasModal && peek.isOpen && peek.presentation === 'overlay') {
           if (
             activePaneSearchOpen ||
@@ -46,7 +48,7 @@ export function useGlobalShortcuts() {
         return;
       }
 
-      if (ws.confirmRequest !== null) return;
+      if (ws.confirmRequest !== null || usePresetStore.getState().isPresetModalOpen()) return;
 
       const mod = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
       if (!mod) return;
@@ -60,7 +62,8 @@ export function useGlobalShortcuts() {
         ws.skinSwitcherOpen ||
         ws.quickOpenVisible ||
         ws.commandPaletteVisible ||
-        draft.open;
+        draft.open ||
+        usePresetStore.getState().isPresetModalOpen();
 
       const isSkinSwitcherChord =
         key === 't' && (isMac ? e.shiftKey && !e.altKey : !e.shiftKey && e.altKey);

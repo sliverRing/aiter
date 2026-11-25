@@ -32,6 +32,8 @@ export interface TerminalContextMenuProps {
   canZoom: boolean;
   isZoomed: boolean;
   canSplit?: boolean | undefined;
+  canSplitRight?: boolean | undefined;
+  canSplitDown?: boolean | undefined;
   canResume?: boolean | undefined;
   canClose: boolean;
   onClose: () => void;
@@ -45,6 +47,8 @@ export function TerminalContextMenu({
   canZoom,
   isZoomed,
   canSplit = true,
+  canSplitRight = canSplit,
+  canSplitDown = canSplit,
   canResume = false,
   canClose,
   onClose,
@@ -129,11 +133,13 @@ export function TerminalContextMenu({
               id: 'split-right' as const,
               label: t('terminal.menu.splitRight'),
               icon: 'split-horizontal' as const,
+              disabled: !canSplitRight,
             },
             {
               id: 'split-down' as const,
               label: t('terminal.menu.splitDown'),
               icon: 'split-vertical' as const,
+              disabled: !canSplitDown,
             },
           ]
         : []),

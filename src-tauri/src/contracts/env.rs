@@ -22,3 +22,26 @@ pub struct EnvSummary {
     #[serde(default)]
     pub hostname: Option<String>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct PathRegisterPlan {
+    pub target_dir: String,
+    pub shell: String,
+    pub config_path: String,
+    pub backup_path: String,
+    pub snippet: String,
+    pub already_registered: bool,
+    pub can_undo: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct PathRegisterResult {
+    pub config_path: String,
+    pub backup_path: String,
+    pub applied: bool,
+    pub can_undo: bool,
+}

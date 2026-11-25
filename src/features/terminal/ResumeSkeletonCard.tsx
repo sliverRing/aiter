@@ -2,6 +2,7 @@ import type { CliPreset } from '@/core/contracts/generated';
 import { useI18n } from '@/core/i18n';
 import { CliBrandEmblem, SkinIcon } from '@/design-system/icons';
 import { SkinAmbientStage } from '@/design-system/primitives';
+import { usePresetStore } from '@/features/presets';
 import { useSkinStore } from '@/skins';
 import { useTerminalStore } from './store';
 
@@ -22,6 +23,7 @@ export function ResumeSkeletonCard({ paneId, paneTitle, preset }: ResumeSkeleton
   const fxEnabled = useSkinStore((s) => s.fxEnabled);
   const launchPanePreset = useTerminalStore((s) => s.launchPanePreset);
   const showPaneLauncher = useTerminalStore((s) => s.showPaneLauncher);
+  const detect = usePresetStore((s) => (preset ? s.detectMap[preset.id] : undefined));
   const hasResume = Boolean(preset?.resumeArgs && preset.resumeArgs.length > 0);
 
   return (
@@ -39,7 +41,7 @@ export function ResumeSkeletonCard({ paneId, paneTitle, preset }: ResumeSkeleton
             {hasResume ? (
               <button
                 type="button"
-                onClick={() => launchPanePreset(paneId, preset, true)}
+                onClick={() => launchPanePreset(paneId, preset, true, detect)}
                 className="skin-btn-primary flex items-center gap-1.5 px-4 py-2 text-[12px] font-medium"
               >
                 <SkinIcon name="resume-session" size={14} packId={packId} />
@@ -48,7 +50,7 @@ export function ResumeSkeletonCard({ paneId, paneTitle, preset }: ResumeSkeleton
             ) : null}
             <button
               type="button"
-              onClick={() => launchPanePreset(paneId, preset, false)}
+              onClick={() => launchPanePreset(paneId, preset, false, detect)}
               className="skin-btn-secondary flex items-center gap-1.5 px-4 py-2 text-[12px] font-medium"
             >
               <span>{t('launcher.freshAction')}</span>

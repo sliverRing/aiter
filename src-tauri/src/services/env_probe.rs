@@ -41,6 +41,7 @@ pub fn local_hostname() -> Option<String> {
 #[derive(Debug, Clone)]
 pub struct ResolvedEnv {
     pub shell: String,
+    pub native_path: String,
     pub env_map: HashMap<String, String>,
     pub source: EnvProbeSource,
     pub duration_ms: u32,
@@ -95,16 +96,26 @@ impl EnvService {
     }
 
     pub fn get_or_probe(&self) -> ResolvedEnv {
+        self.probe_with_refresh(false)
+    }
+
+    pub fn refresh(&self) -> ResolvedEnv {
+        self.probe_with_refresh(true)
+    }
+
+    fn probe_with_refresh(&self, force_refresh: bool) -> ResolvedEnv {
         let (lock, cvar) = &*self.state;
         if let Ok(mut guard) = lock.lock() {
-            while guard.in_flight && guard.cached.is_none() {
+            while guard.in_flight && (force_refresh || guard.cached.is_none()) {
                 let Ok(next) = cvar.wait(guard) else {
                     return probe_blocking(None);
                 };
                 guard = next;
             }
-            if let Some(env) = guard.cached.as_ref() {
-                return env.clone();
+            if !force_refresh {
+                if let Some(env) = guard.cached.as_ref() {
+                    return env.clone();
+                }
             }
             guard.in_flight = true;
         }
@@ -151,10 +162,11 @@ pub fn probe_blocking(shell_override: Option<&str>) -> ResolvedEnv {
 
     if let Some(raw) = run_probe_command(&shell, &probe_args, PROBE_TIMEOUT) {
         let mut env_map = parse_null_env(&raw);
-        let current_path = env_map.get("PATH").cloned().unwrap_or_default();
-        env_map.insert("PATH".to_string(), merge_fallback_paths(&current_path));
+        let native_path = env_map.get("PATH").cloned().unwrap_or_default();
+        env_map.insert("PATH".to_string(), merge_fallback_paths(&native_path));
         return ResolvedEnv {
             shell,
+            native_path,
             env_map,
             source: EnvProbeSource::LoginShell,
             duration_ms: u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX),
@@ -165,11 +177,12 @@ pub fn probe_blocking(shell_override: Option<&str>) -> ResolvedEnv {
     for ephemeral in ["SHLVL", "PWD", "OLDPWD", "_"] {
         env_map.remove(ephemeral);
     }
-    let current_path = env_map.get("PATH").cloned().unwrap_or_default();
-    env_map.insert("PATH".to_string(), merge_fallback_paths(&current_path));
+    let native_path = env_map.get("PATH").cloned().unwrap_or_default();
+    env_map.insert("PATH".to_string(), merge_fallback_paths(&native_path));
 
     ResolvedEnv {
         shell,
+        native_path,
         env_map,
         source: EnvProbeSource::Fallback,
         duration_ms: u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX),
@@ -304,15 +317,30 @@ fn supplemental_paths() -> Vec<PathBuf> {
         PathBuf::from("/opt/homebrew/bin"),
         PathBuf::from("/opt/homebrew/sbin"),
         PathBuf::from("/usr/local/bin"),
+        PathBuf::from("/Applications/Antigravity.app/Contents/Resources/app/bin"),
     ];
+    push_glob_bins(
+        &mut paths,
+        Path::new("/opt/homebrew/opt"),
+        "python",
+        "libexec/bin",
+    );
     if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-        paths.push(home.join(".local/bin"));
+        paths.push(home.join("Applications/Antigravity.app/Contents/Resources/app/bin"));
         paths.push(home.join(".antigravity/antigravity/bin"));
+        paths.push(home.join(".local/bin"));
+        paths.push(home.join(".opencode/bin"));
+        paths.push(home.join("Library/pnpm"));
+        paths.push(home.join(".npm-global/bin"));
+        paths.push(home.join(".yarn/bin"));
         paths.push(home.join(".cargo/bin"));
         paths.push(home.join(".bun/bin"));
+        paths.push(home.join(".asdf/shims"));
+        paths.push(home.join(".local/share/mise/shims"));
         paths.push(home.join(".fnm/aliases/default/bin"));
         paths.push(home.join(".volta/bin"));
         paths.push(home.join(".pyenv/shims"));
+        push_glob_bins(&mut paths, &home.join("Library/Python"), "", "bin");
         if let Ok(entries) = std::fs::read_dir(home.join(".nvm/versions/node")) {
             let mut versions: Vec<((u64, u64, u64), PathBuf)> = entries
                 .flatten()
@@ -329,6 +357,26 @@ fn supplemental_paths() -> Vec<PathBuf> {
         }
     }
     paths
+}
+
+fn push_glob_bins(out: &mut Vec<PathBuf>, parent: &Path, prefix: &str, suffix: &str) {
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return;
+    };
+    let mut dirs: Vec<PathBuf> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            if !prefix.is_empty() && !name_str.starts_with(prefix) {
+                return None;
+            }
+            let bin_dir = entry.path().join(suffix);
+            bin_dir.is_dir().then_some(bin_dir)
+        })
+        .collect();
+    dirs.sort();
+    out.extend(dirs);
 }
 
 pub fn parse_nvm_semver(dir_name: &str) -> (u64, u64, u64) {
@@ -348,6 +396,88 @@ pub fn find_executable_in_path(bin: &str, path_env: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+
+fn expand_tilde(raw: &str) -> PathBuf {
+    if let Some(rest) = raw.strip_prefix("~/") {
+        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+            return home.join(rest);
+        }
+    }
+    PathBuf::from(raw)
+}
+
+pub fn detect_executable_three_state(
+    bin: &str,
+    native_path: &str,
+    expanded_path: &str,
+) -> crate::contracts::DetectResult {
+    use crate::contracts::{DetectResult, DetectStatus};
+
+    let clean = bin.trim();
+    if clean.is_empty() {
+        return DetectResult {
+            installed: false,
+            status: DetectStatus::NotInstalled,
+            bin_path: None,
+            missing_path_dir: None,
+        };
+    }
+
+    if clean.starts_with('/') || clean.starts_with("~/") {
+        let abs = expand_tilde(clean);
+        if is_executable(&abs) {
+            let parent_dir = abs.parent().map(|p| p.to_string_lossy().to_string());
+            let in_native = parent_dir.as_deref().is_some_and(|dir| {
+                native_path
+                    .split(':')
+                    .map(str::trim)
+                    .any(|entry| !entry.is_empty() && entry == dir)
+            });
+            return DetectResult {
+                installed: true,
+                status: if in_native {
+                    DetectStatus::InPath
+                } else {
+                    DetectStatus::FoundOutsidePath
+                },
+                bin_path: Some(abs.to_string_lossy().to_string()),
+                missing_path_dir: if in_native { None } else { parent_dir },
+            };
+        }
+        return DetectResult {
+            installed: false,
+            status: DetectStatus::NotInstalled,
+            bin_path: None,
+            missing_path_dir: None,
+        };
+    }
+
+    if let Some(found_native) = find_executable_in_path(clean, native_path) {
+        return DetectResult {
+            installed: true,
+            status: DetectStatus::InPath,
+            bin_path: Some(found_native.to_string_lossy().to_string()),
+            missing_path_dir: None,
+        };
+    }
+
+    if let Some(found_ext) = find_executable_in_path(clean, expanded_path) {
+        let missing_path_dir = found_ext.parent().map(|p| p.to_string_lossy().to_string());
+        return DetectResult {
+            installed: true,
+            status: DetectStatus::FoundOutsidePath,
+            bin_path: Some(found_ext.to_string_lossy().to_string()),
+            missing_path_dir,
+        };
+    }
+
+    DetectResult {
+        installed: false,
+        status: DetectStatus::NotInstalled,
+        bin_path: None,
+        missing_path_dir: None,
+    }
 }
 
 #[cfg(unix)]

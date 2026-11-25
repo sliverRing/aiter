@@ -1,9 +1,17 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  MAX_PANES_PER_TAB,
+  MIN_PANE_HEIGHT_PX,
+  MIN_PANE_WIDTH_PX,
+  SPLIT_GUTTER_PX,
+  canSplitPaneInTree,
   collectLeafPaneIds,
+  computePaneRects,
+  computeSplitRatioBounds,
   containsPane,
   hydrateLayout,
+  measureSubtreeMinSize,
   removeLeaf,
   serializeLayout,
   splitLeaf,
@@ -153,5 +161,69 @@ describe('workspace close-guard for sole empty launcher', () => {
     };
     expect(canClosePaneInWorkspace([tab1, tab2], panes, 'p1')).toBe(true);
     expect(canCloseTabInWorkspace([tab1, tab2], panes, 't1')).toBe(true);
+  });
+});
+
+describe('splitTree viewport bounds and pane limits', () => {
+  it('measures nested subtree minimum dimensions and derives drag ratio bounds', () => {
+    const leftSplit = splitLeaf({ type: 'leaf', paneId: 'p1' }, 'p1', 'p2', 'horizontal', 's-left');
+    const nested = {
+      type: 'split' as const,
+      id: 's-root',
+      direction: 'horizontal' as const,
+      ratio: 0.6,
+      first: leftSplit,
+      second: { type: 'leaf' as const, paneId: 'p3' },
+    };
+
+    const minSize = measureSubtreeMinSize(nested);
+    expect(minSize).toEqual({
+      width: MIN_PANE_WIDTH_PX * 3 + SPLIT_GUTTER_PX * 2,
+      height: MIN_PANE_HEIGHT_PX,
+    });
+
+    const containerW = 1008; // available = 1000px; left needs 488px, right needs 240px
+    const bounds = computeSplitRatioBounds(nested, containerW);
+    expect(bounds.min).toBeCloseTo((MIN_PANE_WIDTH_PX * 2 + SPLIT_GUTTER_PX) / 1000, 4);
+    expect(bounds.max).toBeCloseTo(1 - MIN_PANE_WIDTH_PX / 1000, 4);
+
+    const clampedLow = updateSplitRatio(nested, 's-root', 0.1, bounds);
+    expect(clampedLow.type === 'split' ? clampedLow.ratio : 0).toBeCloseTo(bounds.min, 4);
+
+    const lockedBounds = computeSplitRatioBounds(nested, 600);
+    expect(lockedBounds.min).toBeCloseTo(lockedBounds.max, 4);
+  });
+
+  it('computes logical pane rects and enforces space and MAX_PANES_PER_TAB guards', () => {
+    const leaf = { type: 'leaf', paneId: 'p1' } as const;
+    const two = splitLeaf(leaf, 'p1', 'p2', 'horizontal', 's1');
+    const rects = computePaneRects(two, { width: 1008, height: 600 });
+    expect(rects.p1).toEqual({ width: 500, height: 600 });
+    expect(rects.p2).toEqual({ width: 500, height: 600 });
+
+    const exactHorizontal = MIN_PANE_WIDTH_PX * 2 + SPLIT_GUTTER_PX; // 488
+    const exactVertical = MIN_PANE_HEIGHT_PX * 2 + SPLIT_GUTTER_PX; // 288
+    expect(
+      canSplitPaneInTree(leaf, 'p1', 'horizontal', { width: exactHorizontal, height: 200 }),
+    ).toEqual({ allowed: true });
+    expect(
+      canSplitPaneInTree(leaf, 'p1', 'horizontal', { width: exactHorizontal - 1, height: 500 }),
+    ).toEqual({ allowed: false, reason: 'insufficient-space' });
+    expect(
+      canSplitPaneInTree(leaf, 'p1', 'vertical', { width: 400, height: exactVertical - 1 }),
+    ).toEqual({ allowed: false, reason: 'insufficient-space' });
+    expect(
+      canSplitPaneInTree(leaf, 'p1', 'vertical', { width: 400, height: exactVertical }),
+    ).toEqual({ allowed: true });
+
+    let tree: ReturnType<typeof splitLeaf> = { type: 'leaf', paneId: 'p1' };
+    for (let i = 2; i <= MAX_PANES_PER_TAB; i += 1) {
+      tree = splitLeaf(tree, `p${i - 1}`, `p${i}`, 'horizontal', `s-${i}`);
+    }
+    expect(collectLeafPaneIds(tree)).toHaveLength(MAX_PANES_PER_TAB);
+    expect(canSplitPaneInTree(tree, 'p1', 'horizontal', null)).toEqual({
+      allowed: false,
+      reason: 'max-panes',
+    });
   });
 });

@@ -26,7 +26,7 @@ import {
 import { SkinAmbientStage, TooltipLayer } from '@/design-system/primitives';
 import { CommandPaletteModal, QuickOpenModal } from '@/features/command-palette';
 import { DetachedPeekView, GlassPeekPanel, usePeekStore } from '@/features/peek';
-import { usePresetStore } from '@/features/presets';
+import { InstallRecipeModal, PathRegisterModal, usePresetStore } from '@/features/presets';
 import { SettingsModal, SkinSwitcherModal } from '@/features/settings';
 import { Titlebar, ToastOverlay, useGlobalShortcuts } from '@/features/shell';
 import { FileSidebar, useTreeStore } from '@/features/sidebar';
@@ -257,7 +257,9 @@ function WorkspaceApp() {
     if (!projectRoot || !cfg || !presetsLoaded) return;
     usePeekStore.getState().reset();
     const allPresets = [...usePresetStore.getState().presets, ...cfg.customPresets];
-    useTerminalStore.getState().initForProject(cfg, allPresets);
+    useTerminalStore
+      .getState()
+      .initForProject(cfg, allPresets, usePresetStore.getState().detectMap);
     void useTreeStore.getState().initProject(projectRoot);
   }, [projectRoot, presetsLoaded]);
 
@@ -309,6 +311,9 @@ function WorkspaceApp() {
         <WelcomeView />
         <SettingsModal />
         <SkinSwitcherModal />
+        <PathRegisterModal
+          onToast={(text, tone) => useTerminalStore.getState().showToast(text, tone)}
+        />
         <ToastOverlay />
       </>
     );
@@ -330,6 +335,14 @@ function WorkspaceApp() {
       <DraftBoxModal />
       <SettingsModal />
       <SkinSwitcherModal />
+      <PathRegisterModal
+        onToast={(text, tone) => useTerminalStore.getState().showToast(text, tone)}
+      />
+      <InstallRecipeModal
+        onRunInstall={(paneId, preset, command, autoRegister) =>
+          useTerminalStore.getState().launchInstallCommand(paneId, preset, command, autoRegister)
+        }
+      />
       <ConfirmModal />
       <ToastOverlay />
     </div>

@@ -26,6 +26,12 @@ vi.mock('@/core/ipc', () => ({
   presetsList: vi.fn(() => Promise.resolve([])),
   presetsDetect: vi.fn(() => Promise.resolve({})),
   presetsSave: vi.fn(() => Promise.resolve()),
+  presetsInstallRecipes: vi.fn(() => Promise.resolve([])),
+  presetsResetBuiltins: vi.fn(() => Promise.resolve([])),
+  pickExecutableFile: vi.fn(() => Promise.resolve(null)),
+  envPlanPathRegister: vi.fn(() => Promise.resolve(null)),
+  envApplyPathRegister: vi.fn(() => Promise.resolve(null)),
+  envUndoPathRegister: vi.fn(() => Promise.resolve(null)),
   pickProjectFolder: vi.fn(() => Promise.resolve(null)),
   projectGetConfig: vi.fn(() => Promise.resolve(SAVED_CONFIG)),
   projectListRecent: vi.fn(() => Promise.resolve([])),
@@ -95,12 +101,18 @@ vi.mock('zustand', async () => {
     await vi.importActual<typeof import('zustand/vanilla')>('zustand/vanilla');
   const buildStore = <T,>(initializer: import('zustand/vanilla').StateCreator<T>) => {
     const api = createStore<T>(initializer);
-    const useBound = <U = T>(selector: (state: T) => U = (s) => s as unknown as U) =>
-      React.useSyncExternalStore(
-        api.subscribe,
-        () => selector(api.getState()),
-        () => selector(api.getState()),
-      );
+    const useBound = <U = T>(selector: (state: T) => U = (s) => s as unknown as U) => {
+      const readSnapshot = () => {
+        const state = api.getState();
+        const first = selector(state);
+        const second = selector(state);
+        if (!Object.is(first, second)) {
+          throw new Error('Unstable Zustand selector returned a new reference on identical state');
+        }
+        return first;
+      };
+      return React.useSyncExternalStore(api.subscribe, readSnapshot, readSnapshot);
+    };
     return Object.assign(useBound, api);
   };
   return {
@@ -170,12 +182,25 @@ describe('workbench tab switching and toast render flows', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     useI18nStore.getState().setPreference('zh-CN');
-    useTerminalStore.setState({ tabs: [], activeTabId: null, panes: {}, toast: null });
+    useTerminalStore.setState({
+      tabs: [],
+      activeTabId: null,
+      panes: {},
+      toast: null,
+      viewportSize: null,
+    });
     useDraftStore.setState({ open: false, text: '', pendingInsert: null });
     useWorkspaceStore.setState({ projectRoot: '/repo/aiter', projectConfig: SAVED_CONFIG });
     usePresetStore.setState({
       presets: [CODEX_PRESET],
-      detectMap: { codex: { installed: true, binPath: '/usr/bin/codex' } },
+      detectMap: {
+        codex: {
+          installed: true,
+          status: 'inPath',
+          binPath: '/usr/bin/codex',
+          missingPathDir: null,
+        },
+      },
       loaded: true,
     });
   });

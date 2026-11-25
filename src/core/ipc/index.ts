@@ -1,7 +1,12 @@
 export { clipboardSaveImage } from './clipboard';
 export { IpcClientError, normalizeIpcError } from './client';
-export { pickExportTextPath, pickProjectFolder } from './dialog';
-export { envGetSummary } from './env';
+export { pickExportTextPath, pickExecutableFile, pickProjectFolder } from './dialog';
+export {
+  envApplyPathRegister,
+  envGetSummary,
+  envPlanPathRegister,
+  envUndoPathRegister,
+} from './env';
 export {
   onFsChanged,
   onGitStatusChanged,
@@ -42,7 +47,13 @@ export {
   windowOpenScratch,
   windowSetTitle,
 } from './platform';
-export { presetsDetect, presetsList, presetsSave } from './preset';
+export {
+  presetsDetect,
+  presetsInstallRecipes,
+  presetsList,
+  presetsResetBuiltins,
+  presetsSave,
+} from './preset';
 export {
   projectGetConfig,
   projectListRecent,

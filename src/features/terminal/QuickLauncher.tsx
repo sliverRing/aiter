@@ -1,6 +1,8 @@
 import { type CSSProperties, useEffect, useMemo, useState } from 'react';
 
-import { useI18n } from '@/core/i18n';
+import type { CliPreset } from '@/core/contracts/generated';
+import { formatAppError, useI18n } from '@/core/i18n';
+import { normalizeIpcError, pickExecutableFile } from '@/core/ipc';
 import { CliBrandEmblem, SkinIcon } from '@/design-system/icons';
 import { Keycap, SkinAmbientStage } from '@/design-system/primitives';
 import { usePresetStore } from '@/features/presets';
@@ -26,16 +28,35 @@ export function QuickLauncher({ paneId, isFocused }: QuickLauncherProps) {
   const fxEnabled = useSkinStore((s) => s.fxEnabled);
   const pane = useTerminalStore((s) => s.panes[paneId]);
   const launchPanePreset = useTerminalStore((s) => s.launchPanePreset);
+  const showToast = useTerminalStore((s) => s.showToast);
 
   const presets = usePresetStore((s) => s.presets);
   const detectMap = usePresetStore((s) => s.detectMap);
   const isDetecting = usePresetStore((s) => s.isDetecting);
   const rescanPresets = usePresetStore((s) => s.rescanPresets);
+  const savePresets = usePresetStore((s) => s.savePresets);
+  const openPathRegisterModal = usePresetStore((s) => s.openPathRegisterModal);
+  const openInstallModal = usePresetStore((s) => s.openInstallModal);
   const getPresetById = usePresetStore((s) => s.getPresetById);
 
   const projectConfig = useWorkspaceStore((s) => s.projectConfig);
   const toggleAutoLaunchPreset = useWorkspaceStore((s) => s.toggleAutoLaunchPreset);
   const [showUnavailable, setShowUnavailable] = useState(false);
+
+  const handleLocateBinary = async (target: CliPreset) => {
+    const selected = await pickExecutableFile(t('launcher.locateBinTitle'));
+    if (!selected) return;
+    try {
+      const next = presets.map((p) =>
+        p.id === target.id ? { ...p, command: selected, detectBin: selected } : p,
+      );
+      await savePresets(next);
+      await rescanPresets();
+      showToast(t('launcher.binUpdatedToast', { name: target.name }), 'info');
+    } catch (err: unknown) {
+      showToast(formatAppError(normalizeIpcError(err)), 'error');
+    }
+  };
 
   const customPresets = projectConfig?.customPresets ?? [];
   const enabledBuiltins = useMemo(
@@ -80,7 +101,8 @@ export function QuickLauncher({ paneId, isFocused }: QuickLauncherProps) {
         ws.quickOpenVisible ||
         ws.commandPaletteVisible ||
         ws.confirmRequest !== null ||
-        useDraftStore.getState().open
+        useDraftStore.getState().open ||
+        usePresetStore.getState().isPresetModalOpen()
       ) {
         return;
       }
@@ -96,7 +118,7 @@ export function QuickLauncher({ paneId, isFocused }: QuickLauncherProps) {
         const chosen = quickCards[idx];
         if (chosen) {
           e.preventDefault();
-          launchPanePreset(paneId, chosen, false);
+          launchPanePreset(paneId, chosen, false, usePresetStore.getState().detectMap[chosen.id]);
         }
       }
     };
@@ -137,6 +159,8 @@ export function QuickLauncher({ paneId, isFocused }: QuickLauncherProps) {
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           {quickCards.map((preset, idx) => {
             const isPinned = projectConfig?.autoLaunchPresetId === preset.id;
+            const detect = detectMap[preset.id];
+            const isOutsidePath = detect?.status === 'foundOutsidePath' && detect.missingPathDir;
             return (
               <div
                 key={preset.id}
@@ -146,12 +170,12 @@ export function QuickLauncher({ paneId, isFocused }: QuickLauncherProps) {
               >
                 <button
                   type="button"
-                  onClick={() => launchPanePreset(paneId, preset, false)}
+                  onClick={() => launchPanePreset(paneId, preset, false, detect)}
                   className="flex min-w-0 flex-1 items-center gap-3.5 rounded-skin-lg py-3.5 pl-4 pr-2 text-left outline-none focus-visible:outline-2 focus-visible:outline-accent"
                 >
                   <CliBrandEmblem icon={preset.icon} size="lg" showReadyDot />
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <span className="truncate font-display text-[13px] font-semibold text-primary">
                         {preset.name}
                       </span>
@@ -160,13 +184,32 @@ export function QuickLauncher({ paneId, isFocused }: QuickLauncherProps) {
                           {t('launcher.pinnedBadge')}
                         </span>
                       ) : null}
+                      {isOutsidePath ? (
+                        <span className="shrink-0 rounded-[4px] bg-active px-1.5 py-0.5 text-[10px] font-medium text-accent-alt">
+                          {t('launcher.outsidePathBadge')}
+                        </span>
+                      ) : null}
                     </div>
                     <p className="mt-0.5 truncate font-mono text-[11px] text-secondary opacity-75">
-                      {preset.id === 'shell' ? t('launcher.shellDesc') : preset.command}
+                      {preset.id === 'shell'
+                        ? t('launcher.shellDesc')
+                        : detect?.binPath || preset.command}
                     </p>
                   </div>
                 </button>
                 <div className="flex shrink-0 items-center gap-1.5 pr-3.5">
+                  {isOutsidePath && detect?.missingPathDir ? (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openPathRegisterModal(detect.missingPathDir ?? '');
+                      }}
+                      className="glass-pill cursor-pointer rounded-skin-sm px-2 py-0.5 text-[10px] font-medium text-accent-alt hover:text-primary"
+                    >
+                      {t('launcher.registerPathBtn')}
+                    </button>
+                  ) : null}
                   {projectConfig ? (
                     <button
                       type="button"
@@ -226,16 +269,36 @@ export function QuickLauncher({ paneId, isFocused }: QuickLauncherProps) {
                   {unavailablePresets.map((preset) => (
                     <div
                       key={preset.id}
-                      className="flex items-center gap-2.5 rounded-skin-md bg-surface/60 px-3 py-2 opacity-60"
+                      className="flex items-center justify-between gap-2 rounded-skin-md bg-surface/60 px-3 py-2"
                     >
-                      <CliBrandEmblem icon={preset.icon} size="sm" muted />
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate text-[12px] font-medium text-secondary">
-                          {preset.name}
-                        </p>
-                        <p className="truncate text-[10px] text-muted">
-                          {t('launcher.notInstalled')}
-                        </p>
+                      <div className="flex min-w-0 items-center gap-2.5 opacity-75">
+                        <CliBrandEmblem icon={preset.icon} size="sm" muted />
+                        <div className="min-w-0">
+                          <p className="truncate text-[12px] font-medium text-secondary">
+                            {preset.name}
+                          </p>
+                          <p className="truncate text-[10px] text-muted">
+                            {t('launcher.notInstalled')}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        {preset.builtin && preset.id !== 'shell' ? (
+                          <button
+                            type="button"
+                            onClick={() => openInstallModal(paneId, preset)}
+                            className="glass-pill cursor-pointer rounded-skin-sm px-2 py-0.5 text-[10px] font-medium text-accent-alt hover:text-primary"
+                          >
+                            {t('launcher.installBtn')}
+                          </button>
+                        ) : null}
+                        <button
+                          type="button"
+                          onClick={() => void handleLocateBinary(preset)}
+                          className="glass-pill cursor-pointer rounded-skin-sm px-2 py-0.5 text-[10px] text-secondary hover:text-primary"
+                        >
+                          {t('launcher.locateBinBtn')}
+                        </button>
                       </div>
                     </div>
                   ))}

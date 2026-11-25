@@ -65,10 +65,45 @@ pub struct PromptSnippet {
     pub body: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum DetectStatus {
+    InPath,
+    FoundOutsidePath,
+    #[default]
+    NotInstalled,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct DetectResult {
     pub installed: bool,
+    #[serde(default)]
+    pub status: DetectStatus,
     pub bin_path: Option<String>,
+    #[serde(default)]
+    pub missing_path_dir: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct InstallRecipe {
+    pub id: String,
+    pub manager: String,
+    pub label: String,
+    pub command: String,
+    pub available: bool,
+    pub recommended: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct PresetInstallRecipes {
+    pub preset_id: String,
+    pub docs_url: String,
+    pub recipes: Vec<InstallRecipe>,
 }

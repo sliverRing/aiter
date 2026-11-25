@@ -55,6 +55,7 @@ export function CommandPaletteModal() {
   const setPaneSearchOpen = useTerminalStore((s) => s.setPaneSearchOpen);
 
   const presets = usePresetStore((s) => s.presets);
+  const detectMap = usePresetStore((s) => s.detectMap);
   const rescanPresets = usePresetStore((s) => s.rescanPresets);
   const snippets = useDraftStore((s) => s.snippets);
   const openDraft = useDraftStore((s) => s.openDraft);
@@ -391,10 +392,11 @@ export function CommandPaletteModal() {
       search: `preset cli launch ${preset.id} ${preset.name} ${preset.shortLabel}`,
       icon: preset.icon,
       run: wrap(() => {
+        const detect = detectMap[preset.id];
         if (focusedPane && focusedPane.mode !== 'terminal') {
-          launchPanePreset(focusedPane.id, preset, false);
+          launchPanePreset(focusedPane.id, preset, false, detect);
         } else {
-          createTab(preset);
+          createTab(preset, detect);
         }
       }),
     })),

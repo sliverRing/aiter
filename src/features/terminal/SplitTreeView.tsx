@@ -1,26 +1,37 @@
-import { type MouseEvent as ReactMouseEvent, useRef } from 'react';
+import { type MouseEvent as ReactMouseEvent, useEffect, useRef } from 'react';
 
 import { useI18n } from '@/core/i18n';
 import { useResizeDrag } from '@/design-system/primitives';
 import { PaneFrame } from './PaneFrame';
-import { type SplitNode, collectLeafPaneIds, containsPane } from './splitTree';
+import {
+  type SplitNode,
+  type SplitViewportSize,
+  canSplitPaneInTree,
+  collectLeafPaneIds,
+  computeSplitRatioBounds,
+  containsPane,
+} from './splitTree';
 import { useTerminalStore } from './store';
 
 interface NodeViewProps {
   tabId: string;
+  tabRoot: SplitNode;
   node: SplitNode;
   leafOrder: string[];
   focusedPaneId: string;
   zoomedPaneId: string | null;
+  viewportSize: SplitViewportSize | null;
   isTabVisible: boolean;
 }
 
 function SplitNodeView({
   tabId,
+  tabRoot,
   node,
   leafOrder,
   focusedPaneId,
   zoomedPaneId,
+  viewportSize,
   isTabVisible,
 }: NodeViewProps) {
   const { t } = useI18n();
@@ -30,6 +41,8 @@ function SplitNodeView({
 
   if (node.type === 'leaf') {
     const paneIndex = Math.max(1, leafOrder.indexOf(node.paneId) + 1);
+    const splitRightCheck = canSplitPaneInTree(tabRoot, node.paneId, 'horizontal', viewportSize);
+    const splitDownCheck = canSplitPaneInTree(tabRoot, node.paneId, 'vertical', viewportSize);
     return (
       <PaneFrame
         paneId={node.paneId}
@@ -38,6 +51,8 @@ function SplitNodeView({
         isZoomed={zoomedPaneId === node.paneId}
         isFocused={isTabVisible && focusedPaneId === node.paneId}
         isTabVisible={isTabVisible}
+        splitRightCheck={splitRightCheck}
+        splitDownCheck={splitDownCheck}
       />
     );
   }
@@ -53,11 +68,12 @@ function SplitNodeView({
     const container = containerRef.current;
     if (!container) return;
     const rect = container.getBoundingClientRect();
+    const bounds = computeSplitRatioBounds(node, isHorizontal ? rect.width : rect.height);
     trackResize(isHorizontal ? 'col-resize' : 'row-resize', (moveEvt) => {
       const nextRatio = isHorizontal
         ? (moveEvt.clientX - rect.left) / Math.max(1, rect.width)
         : (moveEvt.clientY - rect.top) / Math.max(1, rect.height);
-      updateRatio(tabId, node.id, nextRatio);
+      updateRatio(tabId, node.id, nextRatio, bounds);
     });
   };
 
@@ -81,10 +97,12 @@ function SplitNodeView({
       >
         <SplitNodeView
           tabId={tabId}
+          tabRoot={tabRoot}
           node={node.first}
           leafOrder={leafOrder}
           focusedPaneId={focusedPaneId}
           zoomedPaneId={zoomedPaneId}
+          viewportSize={viewportSize}
           isTabVisible={isTabVisible && !hideFirst}
         />
       </div>
@@ -97,7 +115,13 @@ function SplitNodeView({
           tabIndex={0}
           data-tooltip={t('pane.resetSplitTooltip')}
           onMouseDown={startResize}
-          onDoubleClick={() => updateRatio(tabId, node.id, 0.5)}
+          onDoubleClick={() => {
+            const rect = containerRef.current?.getBoundingClientRect();
+            const bounds = rect
+              ? computeSplitRatioBounds(node, isHorizontal ? rect.width : rect.height)
+              : undefined;
+            updateRatio(tabId, node.id, 0.5, bounds);
+          }}
           className={[
             'm-0 flex shrink-0 items-center justify-center border-0 bg-transparent after:rounded-full after:bg-accent-alt after:opacity-0 after:transition-opacity after:content-[""] hover:after:opacity-80',
             isHorizontal
@@ -119,10 +143,12 @@ function SplitNodeView({
       >
         <SplitNodeView
           tabId={tabId}
+          tabRoot={tabRoot}
           node={node.second}
           leafOrder={leafOrder}
           focusedPaneId={focusedPaneId}
           zoomedPaneId={zoomedPaneId}
+          viewportSize={viewportSize}
           isTabVisible={isTabVisible && !hideSecond}
         />
       </div>
@@ -131,11 +157,30 @@ function SplitNodeView({
 }
 
 export function SplitTreeView() {
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const tabs = useTerminalStore((s) => s.tabs);
   const activeTabId = useTerminalStore((s) => s.activeTabId);
+  const viewportSize = useTerminalStore((s) => s.viewportSize);
+  const setViewportSize = useTerminalStore((s) => s.setViewportSize);
+
+  useEffect(() => {
+    const el = rootRef.current;
+    if (!el) return;
+    const sync = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setViewportSize({ width: rect.width, height: rect.height });
+      }
+    };
+    sync();
+    if (typeof ResizeObserver === 'undefined') return;
+    const obs = new ResizeObserver(sync);
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [setViewportSize]);
 
   return (
-    <div className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
+    <div ref={rootRef} className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
       {tabs.map((tab) => {
         const isVisible = tab.id === activeTabId;
         const leafOrder = collectLeafPaneIds(tab.root);
@@ -146,10 +191,12 @@ export function SplitTreeView() {
           >
             <SplitNodeView
               tabId={tab.id}
+              tabRoot={tab.root}
               node={tab.root}
               leafOrder={leafOrder}
               focusedPaneId={tab.focusedPaneId}
               zoomedPaneId={tab.zoomedPaneId}
+              viewportSize={viewportSize}
               isTabVisible={isVisible}
             />
           </div>

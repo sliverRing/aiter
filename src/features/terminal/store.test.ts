@@ -21,7 +21,7 @@ import type { CliPreset, ProjectConfig } from '@/core/contracts/generated';
 import { useSkinStore } from '@/skins';
 import { useDraftStore } from './draftStore';
 import { useTerminalStore } from './store';
-import { canClosePaneInWorkspace, canCloseTabInWorkspace } from './storeHelpers';
+import { canClosePaneInWorkspace, canCloseTabInWorkspace, createLaunchSpec } from './storeHelpers';
 
 const CODEX_PRESET: CliPreset = {
   id: 'codex',
@@ -63,7 +63,13 @@ function makeConfig(
 describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    useTerminalStore.setState({ tabs: [], activeTabId: null, panes: {}, toast: null });
+    useTerminalStore.setState({
+      tabs: [],
+      activeTabId: null,
+      panes: {},
+      toast: null,
+      viewportSize: null,
+    });
   });
 
   it('prevents tab-3 ID collision after initForProject and closes only the new launcher tab', () => {
@@ -296,5 +302,81 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
     const updated = useTerminalStore.getState().panes[paneId];
     expect(updated?.ptyId).toBeNull();
     expect(updated?.launchSpec?.args).toEqual(['resume', '--last']);
+  });
+
+  it('launches foundOutsidePath presets via resolved binPath and AITER_EXTRA_PATH_DIR', () => {
+    const claude: CliPreset = {
+      ...CODEX_PRESET,
+      id: 'claude',
+      name: 'Claude Code',
+      shortLabel: 'Claude',
+      command: 'claude',
+      args: ['--model', 'sonnet'],
+      env: { FORCE_COLOR: '1' },
+    };
+    const spec = createLaunchSpec(claude, false, {
+      installed: true,
+      status: 'foundOutsidePath',
+      binPath: '/Users/test/.local/bin/claude',
+      missingPathDir: '/Users/test/.local/bin',
+    });
+    expect(spec.command).toBe('/Users/test/.local/bin/claude');
+    expect(spec.args).toEqual(['--model', 'sonnet']);
+    expect(spec.env).toEqual({
+      FORCE_COLOR: '1',
+      AITER_EXTRA_PATH_DIR: '/Users/test/.local/bin',
+    });
+  });
+
+  it('launchInstallCommand equips white-box PTY install env and installTarget metadata', () => {
+    const store = useTerminalStore.getState();
+    store.initForScratch([CODEX_PRESET], '/repo/aiter');
+    const paneId = useTerminalStore.getState().tabs[0]?.focusedPaneId ?? '';
+    store.setPanePty(paneId, 'pty-prev', 'Shell');
+    ipcMocks.ptyKill.mockClear();
+
+    store.launchInstallCommand(paneId, CODEX_PRESET, 'npm install -g @openai/codex', true);
+    expect(ipcMocks.ptyKill).toHaveBeenCalledWith('pty-prev');
+
+    const pane = useTerminalStore.getState().panes[paneId];
+    expect(pane?.mode).toBe('terminal');
+    expect(pane?.ptyId).toBeNull();
+    expect(pane?.launchSpec?.command).toBe('eval');
+    expect(pane?.launchSpec?.args).toEqual(['npm install -g @openai/codex']);
+    expect(pane?.launchSpec?.env).toEqual({ AITER_NOTIFY_INITIAL_CMD: '1' });
+    expect(pane?.launchSpec?.installTarget).toEqual({
+      presetId: 'codex',
+      presetName: 'Codex CLI',
+      autoRegisterPath: true,
+    });
+  });
+
+  it('guards splitPane when pane area is too narrow or MAX_PANES_PER_TAB is reached', () => {
+    const store = useTerminalStore.getState();
+    store.initForScratch([CODEX_PRESET], '/repo/aiter');
+    const firstPaneId = useTerminalStore.getState().tabs[0]?.focusedPaneId ?? '';
+
+    store.setViewportSize({ width: 480, height: 600 });
+    expect(store.splitPane(firstPaneId, 'horizontal')).toBe(false);
+    expect(useTerminalStore.getState().tabs[0]?.root.type).toBe('leaf');
+    expect(useTerminalStore.getState().toast?.tone).toBe('info');
+
+    // Vertical split succeeds at height 600 >= 288
+    expect(store.splitPane(firstPaneId, 'vertical')).toBe(true);
+    expect(Object.keys(useTerminalStore.getState().panes)).toHaveLength(2);
+
+    // Abundant viewport allows splitting up to 9 panes, then blocks the 10th by MAX_PANES_PER_TAB
+    store.setViewportSize({ width: 200000, height: 100000 });
+    for (let i = 2; i < 9; i += 1) {
+      const focused = useTerminalStore.getState().tabs[0]?.focusedPaneId ?? '';
+      expect(useTerminalStore.getState().splitPane(focused, 'horizontal')).toBe(true);
+    }
+    expect(Object.keys(useTerminalStore.getState().panes)).toHaveLength(9);
+
+    const ninthFocused = useTerminalStore.getState().tabs[0]?.focusedPaneId ?? '';
+    useTerminalStore.getState().clearToast();
+    expect(useTerminalStore.getState().splitPane(ninthFocused, 'horizontal')).toBe(false);
+    expect(Object.keys(useTerminalStore.getState().panes)).toHaveLength(9);
+    expect(useTerminalStore.getState().toast?.tone).toBe('info');
   });
 });

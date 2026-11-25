@@ -96,7 +96,7 @@ export const ACTION_SHORTCUTS: Record<ActionId, ShortcutBinding> = {
     id: 'terminal.splitRight',
     macKeycap: ['Cmd', 'D'],
     winKeycap: ['Ctrl', 'Shift', 'D'],
-    descriptionKey: 'titlebar.splitRightAria',
+    descriptionKey: 'pane.splitRightAria',
   },
   'terminal.splitDown': {
     id: 'terminal.splitDown',

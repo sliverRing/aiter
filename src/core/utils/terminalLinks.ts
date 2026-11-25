@@ -1,3 +1,5 @@
+import { isLocalOsc7Host, normalizePosixPath } from './oscShell';
+
 export interface ParsedTerminalLink {
   kind: 'url' | 'file';
   raw: string;
@@ -8,30 +10,258 @@ export interface ParsedTerminalLink {
   col?: number | undefined;
 }
 
-const URL_RE = /(?:https?:\/\/|localhost:|127\.0\.0\.1:|0\.0\.0\.0:|\[::1\]:)[^\s<>"'`)\]]+/g;
+export interface TerminalLinkContext {
+  projectRoot?: string | null | undefined;
+  liveCwd?: string | null | undefined;
+  localHostname?: string | null | undefined;
+}
+
+export type ResolvedTerminalLinkTarget =
+  | { kind: 'url'; target: string; host: string }
+  | {
+      kind: 'file';
+      relPath: string;
+      absPath: string;
+      line?: number | undefined;
+      col?: number | undefined;
+    }
+  | {
+      kind: 'external-file';
+      absPath: string;
+      line?: number | undefined;
+      col?: number | undefined;
+    };
+
+const URI_RE =
+  /(?:https?:\/\/|file:\/\/|(?:vscode|vscode-insiders|cursor|windsurf):\/\/file\/|localhost:|127\.0\.0\.1:|0\.0\.0\.0:|\[::1\]:)[^\s<>"'`)\]\u3000-\u303f\uff01-\uffef]+/gi;
+const BRACKET_PATH_RE = /<([^<>\r\n]+)>/g;
 const FILE_RE =
-  /(?:^|[\s'"`(\[@])(\.?\/?(?:[A-Za-z0-9._-]+\/)*[A-Za-z0-9._-]+\.[A-Za-z][A-Za-z0-9]{0,9})(?::(\d+)(?::(\d+))?)?(?=$|[\s'"`)\],;!?]|\.(?=\s|$))/g;
+  /(?:^|[\s'"`(\[@\u3000-\u303f\uff01-\uffef])(\.{0,2}\/?(?:[^\s/'"`()\[\]<>{}:;,!?@\u3000-\u303f\uff01-\uffef]+\/)*[^\s/'"`()\[\]<>{}:;,!?@\u3000-\u303f\uff01-\uffef]+\.[A-Za-z][A-Za-z0-9]{0,9})(?::(\d+)(?::(\d+))?|#L(\d+)(?:C(\d+)|-L?\d+)?)?(?=$|[\s'"`)\],;!?\u3000-\u303f\uff01-\uffef]|\.(?=\s|$))/g;
 const TRAILING_PUNCT_RE = /[.,;:!?]+$/;
-const HOST_PORT_PREFIX_RE = /^(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):/;
+const HOST_PORT_PREFIX_RE = /^(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):/i;
 const EXTERNAL_TLDS = new Set(['com', 'org', 'net', 'io', 'edu', 'gov', 'cn']);
+const EDITOR_FILE_PREFIX_RE = /^(?:vscode|vscode-insiders|cursor|windsurf):\/\/file(\/.*)$/i;
+const HIER_SCHEME_RE = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\//;
+const OPAQUE_SCHEME_RE = /^([a-zA-Z][a-zA-Z0-9+.-]{1,}):(?!\d+(?::\d+)?$)/;
+const BLOCKED_SCHEMES = new Set(['javascript', 'data', 'vbscript', 'about', 'mailto', 'tel']);
 
 function overlapsRange(start: number, end: number, taken: Array<[number, number]>): boolean {
   return taken.some(([s, e]) => start < e && end > s);
+}
+
+function decodeUriComponentSafe(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw.replace(/%(?:[0-9a-fA-F]{2})+/g, (seq) => {
+      try {
+        return decodeURIComponent(seq);
+      } catch {
+        return seq;
+      }
+    });
+  }
+}
+
+function stripLocationSuffix(raw: string): { path: string; line?: number; col?: number } {
+  const hashLineCol = raw.match(/^(.*)#L(\d+)C(\d+)$/);
+  if (hashLineCol?.[1] && hashLineCol[2] && hashLineCol[3]) {
+    return {
+      path: hashLineCol[1],
+      line: Number.parseInt(hashLineCol[2], 10),
+      col: Number.parseInt(hashLineCol[3], 10),
+    };
+  }
+  const hashLine = raw.match(/^(.*)#L(\d+)(?:-L?\d+)?$/);
+  if (hashLine?.[1] && hashLine[2]) {
+    return { path: hashLine[1], line: Number.parseInt(hashLine[2], 10) };
+  }
+  const colonLineCol = raw.match(/^(.*):(\d+):(\d+)$/);
+  if (colonLineCol?.[1] && colonLineCol[2] && colonLineCol[3]) {
+    return {
+      path: colonLineCol[1],
+      line: Number.parseInt(colonLineCol[2], 10),
+      col: Number.parseInt(colonLineCol[3], 10),
+    };
+  }
+  const colonLine = raw.match(/^(.*):(\d+)$/);
+  if (colonLine?.[1] && colonLine[2]) {
+    return { path: colonLine[1], line: Number.parseInt(colonLine[2], 10) };
+  }
+  return { path: raw };
+}
+
+function normalizePosixSegments(raw: string, isAbsolute: boolean): string {
+  const parts = raw.replace(/\\/g, '/').split('/');
+  const stack: string[] = [];
+  for (const part of parts) {
+    if (!part || part === '.') continue;
+    if (part === '..') {
+      if (stack.length > 0 && stack[stack.length - 1] !== '..') stack.pop();
+      else if (!isAbsolute) stack.push('..');
+      continue;
+    }
+    stack.push(part);
+  }
+  if (isAbsolute) return `/${stack.join('/')}`;
+  return stack.join('/');
+}
+
+function isInsideRoot(absPath: string, normRoot: string): boolean {
+  if (normRoot === '/') return absPath.startsWith('/');
+  return absPath.startsWith(`${normRoot}/`);
+}
+
+function extractLocalPathFromUri(
+  trimmed: string,
+  localHostname?: string | null,
+): { rawPath: string; hash: string } | null {
+  const editorMatch = trimmed.match(EDITOR_FILE_PREFIX_RE);
+  if (editorMatch?.[1]) {
+    const hashIdx = editorMatch[1].indexOf('#');
+    const pathPart = hashIdx >= 0 ? editorMatch[1].slice(0, hashIdx) : editorMatch[1];
+    const hash = hashIdx >= 0 ? editorMatch[1].slice(hashIdx) : '';
+    const cleaned = pathPart.startsWith('//') ? pathPart.slice(1) : pathPart;
+    return { rawPath: decodeUriComponentSafe(cleaned), hash };
+  }
+  if (trimmed.toLowerCase().startsWith('file://')) {
+    try {
+      const parsed = new URL(trimmed);
+      if (!isLocalOsc7Host(parsed.hostname, localHostname)) return null;
+      return { rawPath: decodeUriComponentSafe(parsed.pathname), hash: parsed.hash };
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export function parseTerminalLinkTarget(
+  rawUriOrPath: string,
+  ctx: TerminalLinkContext = {},
+): ResolvedTerminalLinkTarget | null {
+  let trimmed = rawUriOrPath.trim();
+  if (trimmed.startsWith('<') && trimmed.endsWith('>') && trimmed.length > 2) {
+    trimmed = trimmed.slice(1, -1).trim();
+  }
+  if (!trimmed) return null;
+
+  if (HOST_PORT_PREFIX_RE.test(trimmed)) {
+    const candidate = `http://${trimmed}`;
+    try {
+      const url = new URL(candidate);
+      return { kind: 'url', target: candidate, host: url.host };
+    } catch {
+      return null;
+    }
+  }
+
+  const hierMatch = trimmed.match(HIER_SCHEME_RE);
+  if (hierMatch?.[1]) {
+    const scheme = hierMatch[1].toLowerCase();
+    if (scheme === 'http' || scheme === 'https') {
+      try {
+        const url = new URL(trimmed);
+        return { kind: 'url', target: trimmed, host: url.host };
+      } catch {
+        return null;
+      }
+    }
+    const localUri = extractLocalPathFromUri(trimmed, ctx.localHostname);
+    if (!localUri) return null;
+    trimmed = `${localUri.rawPath}${localUri.hash}`;
+  } else {
+    const opaqueMatch =
+      trimmed.match(OPAQUE_SCHEME_RE) ?? trimmed.match(/^([a-zA-Z][a-zA-Z0-9+.-]{1,}):/);
+    if (opaqueMatch?.[1]) {
+      const scheme = opaqueMatch[1].toLowerCase();
+      if (trimmed.match(OPAQUE_SCHEME_RE) || BLOCKED_SCHEMES.has(scheme)) {
+        return null;
+      }
+    }
+  }
+
+  const { path: rawPath, line, col } = stripLocationSuffix(trimmed);
+  const slashPath = rawPath.replace(/\\/g, '/').trim();
+  if (!slashPath || slashPath.includes('\0')) return null;
+
+  const normRoot = ctx.projectRoot ? normalizePosixPath(ctx.projectRoot.replace(/\\/g, '/')) : '';
+  const normCwd = ctx.liveCwd ? normalizePosixPath(ctx.liveCwd.replace(/\\/g, '/')) : '';
+  const baseDir =
+    normRoot && normCwd && isInsideRoot(normCwd, normRoot) ? normCwd : normRoot || normCwd;
+
+  let absPath: string;
+  if (slashPath.startsWith('/')) {
+    absPath = normalizePosixSegments(slashPath, true);
+  } else if (baseDir) {
+    absPath = normalizePosixSegments(`${baseDir}/${slashPath}`, true);
+  } else {
+    const cleanRel = normalizePosixSegments(slashPath, false);
+    if (!cleanRel || cleanRel === '..' || cleanRel.startsWith('../')) return null;
+    absPath = cleanRel;
+  }
+
+  if (ctx.projectRoot === null) {
+    return { kind: 'external-file', absPath, line, col };
+  }
+  if (!normRoot) {
+    return {
+      kind: 'file',
+      relPath: absPath.replace(/^\/+/, ''),
+      absPath,
+      line,
+      col,
+    };
+  }
+  if (isInsideRoot(absPath, normRoot)) {
+    const relPath = normRoot === '/' ? absPath.slice(1) : absPath.slice(normRoot.length + 1);
+    return relPath ? { kind: 'file', relPath, absPath, line, col } : null;
+  }
+  return { kind: 'external-file', absPath, line, col };
 }
 
 export function findTerminalLinksInLine(lineText: string): ParsedTerminalLink[] {
   const links: ParsedTerminalLink[] = [];
   const taken: Array<[number, number]> = [];
 
-  for (const match of lineText.matchAll(URL_RE)) {
+  for (const match of lineText.matchAll(URI_RE)) {
     const startCol = match.index ?? -1;
     if (startCol < 0) continue;
     const raw = match[0].replace(TRAILING_PUNCT_RE, '');
     if (!raw) continue;
     const endCol = startCol + raw.length;
-    const target = HOST_PORT_PREFIX_RE.test(raw) ? `http://${raw}` : raw;
-    links.push({ kind: 'url', raw, target, startCol, endCol });
+    const resolved = parseTerminalLinkTarget(raw);
+    if (!resolved) continue;
+    links.push({
+      kind: resolved.kind === 'url' ? 'url' : 'file',
+      raw,
+      target: resolved.kind === 'url' ? resolved.target : raw,
+      startCol,
+      endCol,
+      ...(resolved.kind !== 'url' ? { line: resolved.line, col: resolved.col } : {}),
+    });
     taken.push([startCol, endCol]);
+  }
+
+  for (const match of lineText.matchAll(BRACKET_PATH_RE)) {
+    const fullIndex = match.index ?? -1;
+    const inner = match[1]?.trim();
+    if (fullIndex < 0 || !inner || !/[./]/.test(inner)) continue;
+    const pathStart = fullIndex + 1 + (match[1]?.indexOf(inner) ?? 0);
+    const pathEnd = pathStart + inner.length;
+    if (overlapsRange(pathStart, pathEnd, taken)) continue;
+    const parsed = stripLocationSuffix(inner);
+    if (!/\.[A-Za-z][A-Za-z0-9]{0,9}$/.test(parsed.path) && !inner.startsWith('/')) continue;
+    links.push({
+      kind: 'file',
+      raw: inner,
+      target: parsed.path.replace(/^\.\//, ''),
+      startCol: pathStart,
+      endCol: pathEnd,
+      line: parsed.line,
+      col: parsed.col,
+    });
+    taken.push([pathStart, pathEnd]);
   }
 
   for (const match of lineText.matchAll(FILE_RE)) {
@@ -55,18 +285,20 @@ export function findTerminalLinksInLine(lineText: string): ParsedTerminalLink[] 
       continue;
     }
 
-    const lineNum = match[2] ? Number.parseInt(match[2], 10) : undefined;
-    const colNum = match[3] ? Number.parseInt(match[3], 10) : undefined;
-    const suffixLen = (match[2] ? match[2].length + 1 : 0) + (match[3] ? match[3].length + 1 : 0);
-    const endCol = startCol + pathPart.length + suffixLen;
-
+    const lineStr = match[2] ?? match[4];
+    const colStr = match[3] ?? match[5];
+    const lineNum = lineStr ? Number.parseInt(lineStr, 10) : undefined;
+    const colNum = colStr ? Number.parseInt(colStr, 10) : undefined;
+    const rawFromStart = lineText.slice(startCol);
+    const suffixMatch = rawFromStart
+      .slice(pathPart.length)
+      .match(/^(?::\d+(?::\d+)?|#L\d+(?:C\d+|-L?\d+)?)/);
+    const endCol = startCol + pathPart.length + (suffixMatch?.[0].length ?? 0);
     if (overlapsRange(startCol, endCol, taken)) continue;
 
     const cleanTarget = pathPart.replace(/^\.\//, '');
     const ext = cleanTarget.split('.').pop()?.toLowerCase() ?? '';
-    if (!cleanTarget.includes('/') && EXTERNAL_TLDS.has(ext) && lineNum === undefined) {
-      continue;
-    }
+    if (!cleanTarget.includes('/') && EXTERNAL_TLDS.has(ext) && lineNum === undefined) continue;
 
     links.push({
       kind: 'file',

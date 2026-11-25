@@ -1,5 +1,6 @@
 import type {
   CliPreset,
+  DetectResult,
   ImagePasteMode,
   PaneStatus,
   ProjectLastLayout,
@@ -7,6 +8,12 @@ import type {
 import { type SplitNode, collectLeafPaneIds, serializeLayout } from './splitTree';
 
 export type PaneMode = 'resume-skeleton' | 'launcher' | 'terminal';
+
+export interface InstallLaunchTarget {
+  presetId: string;
+  presetName: string;
+  autoRegisterPath: boolean;
+}
 
 export interface PaneLaunchSpec {
   presetId: string | null;
@@ -19,6 +26,7 @@ export interface PaneLaunchSpec {
   newlineSequence: string;
   imagePasteMode: ImagePasteMode;
   triggers: string[];
+  installTarget?: InstallLaunchTarget | undefined;
 }
 
 export interface PaneModel {
@@ -57,16 +65,32 @@ export function nextUid(prefix = 'id'): string {
   return `${prefix}-${SESSION_SALT}-${uidSeq}`;
 }
 
-export function createLaunchSpec(preset: CliPreset, resume: boolean): PaneLaunchSpec {
+export function createLaunchSpec(
+  preset: CliPreset,
+  resume: boolean,
+  detectResult?: DetectResult,
+): PaneLaunchSpec {
   const args =
     resume && preset.resumeArgs && preset.resumeArgs.length > 0
       ? [...preset.args, ...preset.resumeArgs]
       : [...preset.args];
+  const baseCommand = preset.command.trim() ? preset.command.trim() : null;
+  const resolvedCommand =
+    baseCommand && detectResult?.status === 'foundOutsidePath' && detectResult.binPath
+      ? detectResult.binPath
+      : baseCommand;
+  const extraPathDir =
+    baseCommand && detectResult?.status === 'foundOutsidePath' && detectResult.missingPathDir
+      ? detectResult.missingPathDir
+      : null;
+  const env = extraPathDir
+    ? { ...(preset.env ?? {}), AITER_EXTRA_PATH_DIR: extraPathDir }
+    : preset.env;
   return {
     presetId: preset.id,
-    command: preset.command.trim() ? preset.command : null,
+    command: resolvedCommand,
     args,
-    env: preset.env,
+    env,
     title: preset.shortLabel || preset.name,
     fileRefTemplate: preset.fileRefTemplate,
     lineRefTemplate: preset.lineRefTemplate,

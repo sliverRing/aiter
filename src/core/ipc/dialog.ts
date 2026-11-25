@@ -20,3 +20,12 @@ export async function pickExportTextPath(
   });
   return typeof result === 'string' && result.length > 0 ? result : null;
 }
+
+export async function pickExecutableFile(title?: string): Promise<string | null> {
+  const result = await open({
+    directory: false,
+    multiple: false,
+    ...(title !== undefined ? { title } : {}),
+  });
+  return typeof result === 'string' && result.length > 0 ? result : null;
+}

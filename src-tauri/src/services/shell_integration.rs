@@ -47,6 +47,13 @@ if [[ -r "$__aiter_user_zdotdir/.zshrc" ]]; then
 fi
 unset __aiter_user_zdotdir
 
+if [[ -n "${AITER_EXTRA_PATH_DIR:-}" ]]; then
+  case ":$PATH:" in
+    *":$AITER_EXTRA_PATH_DIR:"*) ;;
+    *) export PATH="$AITER_EXTRA_PATH_DIR:$PATH" ;;
+  esac
+fi
+
 if [[ -z "${AITER_SHELL_INTEGRATION_LOADED:-}" && -o interactive ]]; then
   export AITER_SHELL_INTEGRATION_LOADED=1
   typeset -g __aiter_in_cmd=0
@@ -113,6 +120,13 @@ elif [ -r "$HOME/.profile" ]; then
   source "$HOME/.profile"
 elif [ -r "$HOME/.bashrc" ]; then
   source "$HOME/.bashrc"
+fi
+
+if [ -n "${AITER_EXTRA_PATH_DIR:-}" ]; then
+  case ":$PATH:" in
+    *":$AITER_EXTRA_PATH_DIR:"*) ;;
+    *) export PATH="$AITER_EXTRA_PATH_DIR:$PATH" ;;
+  esac
 fi
 
 if [ -z "${AITER_SHELL_INTEGRATION_LOADED:-}" ]; then
@@ -195,6 +209,10 @@ fi
 "#;
 
 const FISH_INIT_SCRIPT: &str = r#"# Aiter shell integration (fish)
+if set -q AITER_EXTRA_PATH_DIR; and test -n "$AITER_EXTRA_PATH_DIR"; and not contains -- "$AITER_EXTRA_PATH_DIR" $PATH
+  set -gx PATH "$AITER_EXTRA_PATH_DIR" $PATH
+end
+
 if not set -q AITER_SHELL_INTEGRATION_LOADED
   set -gx AITER_SHELL_INTEGRATION_LOADED 1
   set -g __aiter_in_cmd 0
@@ -284,39 +302,48 @@ pub fn prepare_shell_integration_with_command<S: ::std::hash::BuildHasher>(
                 || "unset AITER_ORIG_ZDOTDIR".to_string(),
                 |orig| format!("export AITER_ORIG_ZDOTDIR={}", shell_quote(orig)),
             );
-            launch.argv = vec![
-                "-l".to_string(),
-                "-i".to_string(),
-                "-c".to_string(),
-                format!(
-                    "{full_cmd}; unset AITER_SHELL_INTEGRATION_LOADED; export ZDOTDIR={}; {orig_clause}; exec \"$0\" -l -i",
-                    shell_quote(&zsh_dir_str)
-                ),
-            ];
+            let script = format!(
+                "if [ -n \"${{AITER_EXTRA_PATH_DIR:-}}\" ]; then export PATH=\"$AITER_EXTRA_PATH_DIR:$PATH\"; fi; \
+                 if [ \"${{AITER_NOTIFY_INITIAL_CMD:-0}}\" = \"1\" ]; then printf '\\033]133;C\\007'; fi; \
+                 {full_cmd}; __aiter_init_rc=$?; \
+                 if [ \"${{AITER_NOTIFY_INITIAL_CMD:-0}}\" = \"1\" ]; then printf '\\033]133;D;%s\\007' \"$__aiter_init_rc\"; fi; \
+                 unset AITER_NOTIFY_INITIAL_CMD AITER_SHELL_INTEGRATION_LOADED; \
+                 export ZDOTDIR={}; {orig_clause}; exec \"$0\" -l -i",
+                shell_quote(&zsh_dir_str)
+            );
+            launch.argv = vec!["-l".to_string(), "-i".to_string(), "-c".to_string(), script];
             Some(launch)
         }
         "bash" => {
             let bash_init = base_dir.join("init.bash");
             let bash_init_str = bash_init.to_string_lossy().to_string();
-            launch.argv = vec![
-                "-l".to_string(),
-                "-i".to_string(),
-                "-c".to_string(),
-                format!(
-                    "{full_cmd}; unset AITER_SHELL_INTEGRATION_LOADED; exec \"$0\" --rcfile {} -i",
-                    shell_quote(&bash_init_str)
-                ),
-            ];
+            let script = format!(
+                "if [ -n \"${{AITER_EXTRA_PATH_DIR:-}}\" ]; then export PATH=\"$AITER_EXTRA_PATH_DIR:$PATH\"; fi; \
+                 if [ \"${{AITER_NOTIFY_INITIAL_CMD:-0}}\" = \"1\" ]; then printf '\\033]133;C\\007'; fi; \
+                 {full_cmd}; __aiter_init_rc=$?; \
+                 if [ \"${{AITER_NOTIFY_INITIAL_CMD:-0}}\" = \"1\" ]; then printf '\\033]133;D;%s\\007' \"$__aiter_init_rc\"; fi; \
+                 unset AITER_NOTIFY_INITIAL_CMD AITER_SHELL_INTEGRATION_LOADED; \
+                 exec \"$0\" --rcfile {} -i",
+                shell_quote(&bash_init_str)
+            );
+            launch.argv = vec!["-l".to_string(), "-i".to_string(), "-c".to_string(), script];
             Some(launch)
         }
         "fish" => {
             let fish_init = base_dir.join("init.fish");
             let escaped = fish_init.to_string_lossy().replace('\'', "\\'");
+            let init_cmd = format!(
+                "if set -q AITER_EXTRA_PATH_DIR; and test -n \"$AITER_EXTRA_PATH_DIR\"; set -gx PATH \"$AITER_EXTRA_PATH_DIR\" $PATH; end; \
+                 if test \"$AITER_NOTIFY_INITIAL_CMD\" = \"1\"; printf '\\e]133;C\\a'; end; \
+                 {full_cmd}; set -l __aiter_init_rc $status; \
+                 if test \"$AITER_NOTIFY_INITIAL_CMD\" = \"1\"; printf '\\e]133;D;%s\\a' \"$__aiter_init_rc\"; end; \
+                 set -e AITER_NOTIFY_INITIAL_CMD"
+            );
             launch.argv = vec![
                 "-l".to_string(),
                 "-i".to_string(),
                 "-C".to_string(),
-                full_cmd,
+                init_cmd,
                 "-C".to_string(),
                 format!("source '{escaped}'"),
             ];
@@ -514,6 +541,19 @@ mod tests {
                     fs::canonicalize(&work_dir).ok()
                 );
             }
+        }
+
+        if let Some(cmd_launch) = super::prepare_shell_integration_with_command(
+            &si_root,
+            "/bin/zsh",
+            &HashMap::new(),
+            Some("eval"),
+            &["echo hi".to_string()],
+        ) {
+            assert_eq!(cmd_launch.argv.len(), 4);
+            assert!(cmd_launch.argv[3].contains("AITER_EXTRA_PATH_DIR"));
+            assert!(cmd_launch.argv[3].contains("AITER_NOTIFY_INITIAL_CMD"));
+            assert!(cmd_launch.argv[3].contains("eval 'echo hi'"));
         }
 
         let _ = fs::remove_dir_all(&si_root);

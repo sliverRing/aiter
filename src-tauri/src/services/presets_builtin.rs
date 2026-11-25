@@ -6,6 +6,7 @@ struct BuiltinDef<'a> {
     short_label: &'a str,
     icon: CliIconId,
     command: &'a str,
+    args: &'a [&'a str],
     resume_args: Option<&'a [&'a str]>,
     detect_bin: Option<&'a str>,
     file_ref: &'a str,
@@ -23,7 +24,7 @@ fn to_preset(def: &BuiltinDef<'_>) -> CliPreset {
         short_label: def.short_label.to_string(),
         icon: def.icon,
         command: def.command.to_string(),
-        args: Vec::new(),
+        args: def.args.iter().map(|s| (*s).to_string()).collect(),
         resume_args: def
             .resume_args
             .map(|items| items.iter().map(|s| (*s).to_string()).collect()),
@@ -47,6 +48,7 @@ const DEFS: &[BuiltinDef<'_>] = &[
         short_label: "Claude",
         icon: CliIconId::CliClaude,
         command: "claude",
+        args: &[],
         resume_args: Some(&["--continue"]),
         detect_bin: Some("claude"),
         file_ref: "@{{relPath}} ",
@@ -62,6 +64,7 @@ const DEFS: &[BuiltinDef<'_>] = &[
         short_label: "Codex",
         icon: CliIconId::CliCodex,
         command: "codex",
+        args: &["--disable", "tui_workspace"],
         resume_args: Some(&["resume", "--last"]),
         detect_bin: Some("codex"),
         file_ref: "@{{relPath}} ",
@@ -77,6 +80,7 @@ const DEFS: &[BuiltinDef<'_>] = &[
         short_label: "Antigravity",
         icon: CliIconId::CliAntigravity,
         command: "agy",
+        args: &[],
         resume_args: Some(&["--continue"]),
         detect_bin: Some("agy"),
         file_ref: "@{{relPath}} ",
@@ -92,6 +96,7 @@ const DEFS: &[BuiltinDef<'_>] = &[
         short_label: "Aider",
         icon: CliIconId::CliAider,
         command: "aider",
+        args: &[],
         resume_args: None,
         detect_bin: Some("aider"),
         file_ref: "/add {{relPath}}\n",
@@ -107,6 +112,7 @@ const DEFS: &[BuiltinDef<'_>] = &[
         short_label: "OpenCode",
         icon: CliIconId::CliOpencode,
         command: "opencode",
+        args: &[],
         resume_args: None,
         detect_bin: Some("opencode"),
         file_ref: "@{{relPath}} ",
@@ -122,6 +128,7 @@ const DEFS: &[BuiltinDef<'_>] = &[
         short_label: "Shell",
         icon: CliIconId::CliShell,
         command: "",
+        args: &[],
         resume_args: None,
         detect_bin: None,
         file_ref: "{{relPath}} ",
@@ -164,5 +171,11 @@ mod tests {
 
         let shell = presets.iter().find(|p| p.id == "shell");
         assert!(shell.is_some_and(|p| p.command.is_empty() && p.detect_bin.is_none()));
+
+        let codex = presets.iter().find(|p| p.id == "codex");
+        assert!(codex.is_some_and(|p| {
+            p.args == ["--disable", "tui_workspace"]
+                && p.resume_args == Some(vec!["resume".to_string(), "--last".to_string()])
+        }));
     }
 }

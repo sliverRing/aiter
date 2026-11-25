@@ -31,15 +31,16 @@ mod bindings {
     use crate::error::{AppErrorPayload, ErrorCode};
 
     use super::{
-        AppSettings, CliIconId, CliInstallStatus, CliPreset, DetectResult, DirEntryNode,
-        EnvProbeSource, EnvSummary, FileReadResult, FinderActionStatus, FsChangedEvent,
-        FsEntryKind, FuzzyFileMatch, GitDiffResult, GitFileStatus, GitStatusChangedEvent,
-        GitStatusSnapshot, LayoutCommandEvent, LocalePreference, PaneStatus,
+        AppSettings, CliIconId, CliInstallStatus, CliPreset, DetectResult, DetectStatus,
+        DirEntryNode, EnvProbeSource, EnvSummary, FileReadResult, FinderActionStatus,
+        FsChangedEvent, FsEntryKind, FuzzyFileMatch, GitDiffResult, GitFileStatus,
+        GitStatusChangedEvent, GitStatusSnapshot, InstallRecipe, LayoutCommandEvent,
+        LocalePreference, PaneStatus, PathRegisterPlan, PathRegisterResult,
         PeekDetachedClosedEvent, PeekInjectEvent, PeekInjectKind, PeekOpenFileEvent, PeekViewMode,
-        PlatformStatus, ProjectConfig, ProjectConfigPatch, ProjectLastLayout, ProjectSummary,
-        PromptSnippet, PtyExitEvent, PtyOscCwdEvent, PtySpawnRequest, PtySpawnResponse,
-        PtyStatusEvent, PtyTailResponse, SavedClipboardImage, SkinDefinition, SplitLayoutNode,
-        StartupBehavior, TerminalCursorStyle, VibrancyMaterial, WindowBootContext,
+        PlatformStatus, PresetInstallRecipes, ProjectConfig, ProjectConfigPatch, ProjectLastLayout,
+        ProjectSummary, PromptSnippet, PtyExitEvent, PtyOscCwdEvent, PtySpawnRequest,
+        PtySpawnResponse, PtyStatusEvent, PtyTailResponse, SavedClipboardImage, SkinDefinition,
+        SplitLayoutNode, StartupBehavior, TerminalCursorStyle, VibrancyMaterial, WindowBootContext,
         WindowOpenProjectResult, WindowOpenScratchResult, WorkspaceKind,
     };
 
@@ -57,6 +58,8 @@ mod bindings {
         PtyTailResponse::export_all(&cfg)?;
         EnvProbeSource::export_all(&cfg)?;
         EnvSummary::export_all(&cfg)?;
+        PathRegisterPlan::export_all(&cfg)?;
+        PathRegisterResult::export_all(&cfg)?;
         FsEntryKind::export_all(&cfg)?;
         DirEntryNode::export_all(&cfg)?;
         FuzzyFileMatch::export_all(&cfg)?;
@@ -75,7 +78,10 @@ mod bindings {
         PlatformStatus::export_all(&cfg)?;
         CliIconId::export_all(&cfg)?;
         CliPreset::export_all(&cfg)?;
+        DetectStatus::export_all(&cfg)?;
         DetectResult::export_all(&cfg)?;
+        InstallRecipe::export_all(&cfg)?;
+        PresetInstallRecipes::export_all(&cfg)?;
         PromptSnippet::export_all(&cfg)?;
         SplitLayoutNode::export_all(&cfg)?;
         ProjectLastLayout::export_all(&cfg)?;

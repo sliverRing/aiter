@@ -7,12 +7,12 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
 use crate::contracts::{
-    AppSettings, CliPreset, DetectResult, ProjectConfig, ProjectConfigPatch, ProjectSummary,
-    PromptSnippet,
+    AppSettings, CliPreset, DetectResult, DetectStatus, ProjectConfig, ProjectConfigPatch,
+    ProjectSummary, PromptSnippet,
 };
 use crate::error::{AppError, ErrorCode};
 use crate::services::config_io::{detect_git_branch, read_json_or_default, write_json_atomic};
-use crate::services::env_probe::{find_executable_in_path, EnvService};
+use crate::services::env_probe::{detect_executable_three_state, EnvService};
 use crate::services::presets_builtin::builtin_presets;
 use crate::services::snippets_builtin::builtin_snippets;
 
@@ -163,6 +163,35 @@ impl ConfigService {
         Ok(())
     }
 
+    pub fn clear_detect_cache(&self) {
+        if let Ok(mut cache) = self.detect_cache.write() {
+            *cache = None;
+        }
+    }
+
+    pub fn reset_builtin_presets(&self) -> Result<Vec<CliPreset>, AppError> {
+        let _guard = self
+            .io_lock
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::InternalError, "Config lock poisoned"))?;
+        let existing: Vec<CliPreset> = if self.presets_path().exists() {
+            read_json_or_default(&self.presets_path())?
+        } else {
+            Vec::new()
+        };
+        let mut merged = builtin_presets();
+        let builtin_ids: HashSet<String> = merged.iter().map(|p| p.id.clone()).collect();
+        for item in existing {
+            if !item.builtin && !builtin_ids.contains(&item.id) {
+                merged.push(item);
+            }
+        }
+        merged.sort_by_key(|p| p.order);
+        write_json_atomic(&self.presets_path(), &merged)?;
+        self.clear_detect_cache();
+        Ok(merged)
+    }
+
     pub fn detect_presets(
         &self,
         env_service: &EnvService,
@@ -176,8 +205,12 @@ impl ConfigService {
             }
         }
         let presets = self.list_presets()?;
-        let resolved_env = env_service.get_or_probe();
-        let path_env = resolved_env.env_map.get("PATH").map_or("", String::as_str);
+        let resolved_env = if force_refresh {
+            env_service.refresh()
+        } else {
+            env_service.get_or_probe()
+        };
+        let expanded_path = resolved_env.env_map.get("PATH").map_or("", String::as_str);
 
         let mut result = HashMap::new();
         for preset in presets {
@@ -194,18 +227,16 @@ impl ConfigService {
                     preset.id,
                     DetectResult {
                         installed: true,
+                        status: DetectStatus::InPath,
                         bin_path: Some(resolved_env.shell.clone()),
+                        missing_path_dir: None,
                     },
                 );
                 continue;
             }
-            let found = find_executable_in_path(bin, path_env);
             result.insert(
                 preset.id,
-                DetectResult {
-                    installed: found.is_some(),
-                    bin_path: found.map(|p| p.to_string_lossy().to_string()),
-                },
+                detect_executable_three_state(bin, &resolved_env.native_path, expanded_path),
             );
         }
 
