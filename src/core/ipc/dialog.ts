@@ -29,3 +29,25 @@ export async function pickExecutableFile(title?: string): Promise<string | null>
   });
   return typeof result === 'string' && result.length > 0 ? result : null;
 }
+
+export async function pickLocalUploadFiles(title?: string): Promise<string[]> {
+  const result = await open({
+    directory: false,
+    multiple: true,
+    ...(title !== undefined ? { title } : {}),
+  });
+  return Array.isArray(result)
+    ? result.filter((p): p is string => typeof p === 'string' && p.length > 0)
+    : [];
+}
+
+export async function pickLocalDownloadPath(
+  defaultPath?: string,
+  title?: string,
+): Promise<string | null> {
+  const result = await save({
+    ...(defaultPath !== undefined ? { defaultPath } : {}),
+    ...(title !== undefined ? { title } : {}),
+  });
+  return typeof result === 'string' && result.length > 0 ? result : null;
+}

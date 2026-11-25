@@ -25,6 +25,10 @@ pub enum ErrorCode {
     ClipboardError,
     GitError,
     LspError,
+    SshError,
+    SftpError,
+    SecretStoreError,
+    TunnelError,
     InternalError,
 }
 

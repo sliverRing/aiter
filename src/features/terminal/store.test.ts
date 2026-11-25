@@ -751,4 +751,52 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
     expect(launchedPane?.title).toBe('从欢迎页续接的会话');
     expect(afterBoot.tabs[0]?.title).toBe('从欢迎页续接的会话');
   });
+
+  it('skips remote SSH panes on broadcast by default unless explicitly included', () => {
+    const store = useTerminalStore.getState();
+    store.initForProject(makeConfig([], null), [CODEX_PRESET]);
+    const tab = useTerminalStore.getState().tabs[0];
+    expect(tab).toBeDefined();
+    if (!tab) return;
+
+    store.launchPanePreset(tab.focusedPaneId, CODEX_PRESET, false);
+    store.setPanePty(tab.focusedPaneId, 'pty-local-1', 'Claude', '/repo/aiter');
+
+    store.openSshSession(
+      {
+        id: 'ssh-prod-1',
+        name: 'prod-api',
+        group: null,
+        host: '10.0.1.8',
+        port: 22,
+        username: 'deploy',
+        authMethod: 'agent',
+        privateKeyPath: null,
+        secretRefId: null,
+        jumpHostId: null,
+        defaultRemoteDir: '/srv/app',
+        envTag: 'prod',
+        env: null,
+        source: 'aiter',
+      },
+      'split-right',
+    );
+    const updatedTab = useTerminalStore.getState().tabs[0];
+    const sshPaneId = updatedTab?.focusedPaneId ?? '';
+    useTerminalStore.getState().setPanePty(sshPaneId, 'pty-ssh-1', 'prod-api', '/srv/app');
+
+    expect(useTerminalStore.getState().countActiveTabBroadcastTargets()).toEqual({
+      localRunning: 1,
+      remoteSshRunning: 1,
+    });
+
+    // Default broadcast skips the remote SSH pane
+    expect(useTerminalStore.getState().broadcastBracketedTextToActiveTab('refactor this')).toBe(1);
+    expect(useTerminalStore.getState().injectSnippetToTarget('all', 'src/a.ts', 1, 2, 'x')).toBe(1);
+
+    // Explicit opt-in includes both local and remote SSH panes
+    expect(useTerminalStore.getState().broadcastBracketedTextToActiveTab('check logs', true)).toBe(
+      2,
+    );
+  });
 });

@@ -96,4 +96,28 @@ export const workspaceActionIcons = {
       <path d="M2.6 2.6 6.8 6.8M13.4 13.4 9.2 9.2" stroke="var(--accent)" />
     </NeonFrame>
   ),
+  'remote-server': (p) => (
+    <NeonFrame {...p}>
+      <path d="M2.4 3.6 3.6 2.6H13.6v4.4H2.4z" fill="var(--accent)" fillOpacity={0.09} />
+      <path d="M2.4 9h11.2v4.4l-1.2 1H2.4z" fill="var(--accent-alt)" fillOpacity={0.08} />
+      <path d="M4.6 4.8h1M7.6 4.8h3.8" stroke="var(--accent-alt)" />
+      <path d="M4.6 11.2h1M7.6 11.2h3.8" stroke="var(--accent)" />
+    </NeonFrame>
+  ),
+  'docker-container': (p) => (
+    <NeonFrame {...p}>
+      <path d="M2.2 8.2h11.6l-1.5 4.4H3.8l-1.6-4.4Z" fill="var(--accent)" fillOpacity={0.1} />
+      <rect x="4" y="5.4" width="2" height="2" />
+      <rect x="6.8" y="5.4" width="2" height="2" stroke="var(--accent-alt)" />
+      <rect x="9.6" y="5.4" width="2" height="2" />
+      <rect x="6.8" y="2.8" width="2" height="2" stroke="var(--accent)" />
+    </NeonFrame>
+  ),
+  'tunnel-link': (p) => (
+    <NeonFrame {...p}>
+      <path d="M6.4 10.4 4.8 12H2.5V9.7L4.8 7.4h2.1" stroke="var(--accent)" />
+      <path d="M9.6 5.6 11.2 4h2.3v2.3l-2.3 2.3H9.1" stroke="var(--accent-alt)" />
+      <path d="m5.8 10.2 4.4-4.4" />
+    </NeonFrame>
+  ),
 } satisfies Record<string, SvgIconComponent>;

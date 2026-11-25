@@ -8,7 +8,15 @@ import {
 
 import type { DirEntryNode, GitFileStatus } from '@/core/contracts/generated';
 import { formatAppError, useI18n } from '@/core/i18n';
-import { clipboardWriteText, gitDiscardFile, normalizeIpcError } from '@/core/ipc';
+import {
+  clipboardWriteText,
+  gitDiscardFile,
+  normalizeIpcError,
+  pickLocalDownloadPath,
+  pickLocalUploadFiles,
+  sftpDownload,
+  sftpUpload,
+} from '@/core/ipc';
 import { useToastStore } from '@/core/toast';
 import { SkinIcon } from '@/design-system/icons';
 import { useResizeDrag, useVirtualRows } from '@/design-system/primitives';
@@ -34,9 +42,15 @@ export function FileSidebar() {
   const activeSkinId = useSkinStore((s) => s.activeSkin.meta.id);
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
 
+  const workspaceKind = useWorkspaceStore((s) => s.workspaceKind);
   const projectRoot = useWorkspaceStore((s) => s.projectRoot) ?? '';
   const projectName = useWorkspaceStore((s) => s.projectConfig?.name ?? '');
+  const remoteHostName = useWorkspaceStore((s) => s.remoteHostName);
+  const remoteEnvTag = useWorkspaceStore((s) => s.remoteEnvTag);
+  const followTerminalCwd = useWorkspaceStore((s) => s.followTerminalCwd);
+  const toggleFollowTerminalCwd = useWorkspaceStore((s) => s.toggleFollowTerminalCwd);
   const configBranch = useWorkspaceStore((s) => s.projectConfig?.gitBranch ?? null);
+  const isRemoteSftp = workspaceKind === 'remote-sftp';
   const sidebarWidth = useWorkspaceStore((s) => s.sidebarWidth);
   const sidebarCollapsed = useWorkspaceStore((s) => s.sidebarCollapsed);
   const sidebarResizing = useWorkspaceStore((s) => s.sidebarResizing);
@@ -114,6 +128,20 @@ export function FileSidebar() {
     void usePeekStore.getState().openFile(node.relPath, { mode: 'code' });
   };
 
+  const handleUploadFiles = async () => {
+    const paths = await pickLocalUploadFiles(t('sftp.uploadBtn'));
+    if (paths.length === 0) return;
+    for (const localPath of paths) {
+      try {
+        const res = await sftpUpload(localPath, selectedDir);
+        showToast(t('sftp.uploadSuccessToast', { path: res.remotePath }), 'info');
+      } catch (err: unknown) {
+        showToast(formatAppError(normalizeIpcError(err), t), 'error');
+      }
+    }
+    await refreshAllExpanded();
+  };
+
   const confirmDiscardFile = (relPath: string, status?: GitFileStatus) => {
     const resolvedStatus = status ?? gitEntries[relPath] ?? 'modified';
     const isUntracked = resolvedStatus === 'untracked' || resolvedStatus === 'added';
@@ -171,11 +199,34 @@ export function FileSidebar() {
       if (injectPathToActivePane(node.relPath, absPath)) {
         showToast(t('toast.pathInjected', { path: node.relPath }), 'info');
       }
+    } else if (action === 'sftp-download') {
+      void pickLocalDownloadPath(node.name, t('sftp.downloadAction')).then((dest) => {
+        if (!dest) return;
+        void sftpDownload(node.relPath, dest).then(
+          (res) => showToast(t('sftp.downloadSuccessToast', { path: res.localPath }), 'info'),
+          (err: unknown) => showToast(formatAppError(normalizeIpcError(err), t), 'error'),
+        );
+      });
     } else if (action === 'reveal') {
       void revealEntry(node.relPath).catch((err: unknown) =>
         showToast(formatAppError(normalizeIpcError(err), t), 'error'),
       );
     } else if (action === 'trash') {
+      if (isRemoteSftp) {
+        requestConfirm({
+          title: t('sftp.deleteConfirmTitle'),
+          body: t('sftp.deleteConfirmBody'),
+          requireConfirmText: node.relPath,
+          confirmLabel: t('sidebar.menu.trash'),
+          onConfirm: () => {
+            void trashEntry(node.relPath).then(
+              () => showToast(t('toast.trashed', { name: node.name }), 'info'),
+              (err: unknown) => showToast(formatAppError(normalizeIpcError(err), t), 'error'),
+            );
+          },
+        });
+        return;
+      }
       void trashEntry(node.relPath).then(
         () => showToast(t('toast.trashed', { name: node.name }), 'info'),
         (err: unknown) => showToast(formatAppError(normalizeIpcError(err), t), 'error'),
@@ -203,8 +254,9 @@ export function FileSidebar() {
     );
   };
 
-  const displayProjectName =
-    projectName || projectRoot.split('/').filter(Boolean).pop() || t('sidebar.explorerTitle');
+  const displayProjectName = isRemoteSftp
+    ? `${remoteHostName || 'SFTP'} · ${projectRoot}`
+    : projectName || projectRoot.split('/').filter(Boolean).pop() || t('sidebar.explorerTitle');
 
   return (
     <div
@@ -226,14 +278,53 @@ export function FileSidebar() {
               className="flex min-w-0 items-center gap-1.5 pr-2 font-display text-[11.5px] font-semibold text-primary"
             >
               <SkinIcon
-                name="project-folder"
+                name={isRemoteSftp ? 'remote-server' : 'project-folder'}
                 size={14}
                 packId={packId}
                 className="shrink-0 text-accent-alt"
               />
               <span className="truncate">{displayProjectName}</span>
+              {isRemoteSftp && remoteEnvTag ? (
+                <span
+                  className={[
+                    'shrink-0 rounded-[4px] px-1 py-0.5 font-mono text-[9px] font-semibold',
+                    remoteEnvTag === 'prod'
+                      ? 'bg-status-deleted/15 text-status-deleted'
+                      : 'bg-status-modified/15 text-status-modified',
+                  ].join(' ')}
+                >
+                  {remoteEnvTag.toUpperCase()}
+                </span>
+              ) : null}
             </div>
             <div className="flex shrink-0 items-center gap-1">
+              {isRemoteSftp ? (
+                <>
+                  <button
+                    type="button"
+                    aria-label={t('sftp.followCwdLabel')}
+                    data-tooltip={t('sftp.followCwdLabel')}
+                    onClick={toggleFollowTerminalCwd}
+                    className={[
+                      'cursor-pointer rounded-[4px] p-1 hover:bg-hover',
+                      followTerminalCwd
+                        ? 'bg-active text-accent-alt'
+                        : 'text-muted hover:text-primary',
+                    ].join(' ')}
+                  >
+                    <SkinIcon name="pin" size={14} packId={packId} />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={t('sftp.uploadBtn')}
+                    data-tooltip={t('sftp.uploadBtn')}
+                    onClick={() => void handleUploadFiles()}
+                    className="cursor-pointer rounded-[4px] p-1 text-muted hover:bg-hover hover:text-primary"
+                  >
+                    <SkinIcon name="plus" size={14} packId={packId} />
+                  </button>
+                </>
+              ) : null}
               <button
                 type="button"
                 aria-label={t('sidebar.newFileAria')}
@@ -601,6 +692,7 @@ export function FileSidebar() {
       <TreeContextMenu
         menu={menu}
         hasGitChange={Boolean(menu && gitEntries[menu.node.relPath])}
+        isRemoteSftp={isRemoteSftp}
         onClose={() => setMenu(null)}
         onAction={handleContextAction}
       />

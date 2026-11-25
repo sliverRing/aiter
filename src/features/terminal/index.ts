@@ -11,6 +11,9 @@ export {
   canCloseTabInWorkspace,
   captureLayoutSyncWithGhostTails,
   captureLayoutWithGhostTails,
+  createDockerLaunchSpec,
+  createSshLaunchSpec,
+  isRemoteSshPane,
   resolveSessionCliKind,
 } from './storeHelpers';
 export type { ClosedItem, PaneLaunchSpec, PaneModel, TerminalTab } from './storeHelpers';

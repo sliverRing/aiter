@@ -10,8 +10,12 @@ use crate::services::env_probe::EnvService;
 use crate::services::fs_watcher::FsWatcherManager;
 use crate::services::history::HistoryService;
 use crate::services::lsp_manager::LspManager;
-use crate::services::platform::{self, OpenTarget, PlatformState};
+use crate::services::platform::{
+    self, secret_store::default_secret_store, OpenTarget, PlatformState,
+};
 use crate::services::pty_service::{PortablePtyManager, PtyManager};
+use crate::services::ssh_service::SshHostService;
+use crate::services::ssh_tunnel::SshTunnelManager;
 use crate::services::window_chrome::configure_window_chrome;
 use crate::services::window_registry::WindowRegistry;
 
@@ -108,6 +112,8 @@ pub struct AppState {
     pub history_service: HistoryService,
     pub fs_watcher: FsWatcherManager,
     pub lsp_manager: Arc<LspManager>,
+    pub ssh_service: Arc<SshHostService>,
+    pub ssh_tunnel_manager: Arc<SshTunnelManager>,
     pub window_registry: WindowRegistry,
     pub app_quitting: AtomicBool,
     pub platform: PlatformState,
@@ -124,7 +130,8 @@ pub(crate) fn collect_open_workspace_windows(
             lbl != platform::quick_terminal::QUICK_TERMINAL_LABEL && !lbl.starts_with("peek-")
         })
         .filter_map(|(lbl, win)| {
-            let (kind, project_root) = state.window_registry.window_snapshot(&lbl);
+            let (kind, project_root, remote_host_id) =
+                state.window_registry.window_remote_snapshot(&lbl);
             if kind == WorkspaceKind::Welcome {
                 return None;
             }
@@ -137,8 +144,16 @@ pub(crate) fn collect_open_workspace_windows(
             Some(SavedWindowEntry {
                 window_label: lbl.clone(),
                 workspace_kind: kind,
-                project_root,
+                project_root: (kind == WorkspaceKind::LocalProject)
+                    .then_some(project_root.clone())
+                    .flatten(),
                 scratch_cwd: None,
+                remote_host_id: (kind == WorkspaceKind::RemoteSftp)
+                    .then_some(remote_host_id)
+                    .flatten(),
+                remote_root: (kind == WorkspaceKind::RemoteSftp)
+                    .then_some(project_root)
+                    .flatten(),
                 focused: win.is_focused().unwrap_or(false),
                 x: pos.map(|p| p.x),
                 y: pos.map(|p| p.y),
@@ -196,6 +211,7 @@ fn handle_app_run_event(app_handle: &tauri::AppHandle, event: &RunEvent) {
             }
             state.pty_manager.kill_all();
             state.lsp_manager.stop_all();
+            state.ssh_tunnel_manager.stop_all();
         }
         #[cfg(target_os = "macos")]
         RunEvent::Opened { urls } => {
@@ -225,6 +241,13 @@ fn handle_app_run_event(app_handle: &tauri::AppHandle, event: &RunEvent) {
                             let _ =
                                 commands::project::open_project_from_external(&handle, &path_str);
                         }
+                        OpenTarget::Ssh(host) => {
+                            if let Ok(label) =
+                                platform::quick_terminal::ensure_or_show_main_window(&handle)
+                            {
+                                let _ = handle.emit_to(&label, "open-ssh-host", host);
+                            }
+                        }
                     }
                 }
             });
@@ -248,10 +271,12 @@ fn setup_app(
     install_app_menu(app)?;
     let data_dir = app.path().app_data_dir()?;
     let config_service = ConfigService::new(data_dir.clone());
-    let history_service = HistoryService::new(data_dir)?;
+    let history_service = HistoryService::new(data_dir.clone())?;
     let saved_settings = config_service.get_settings().unwrap_or_default();
     let platform_state = PlatformState::from_settings(&saved_settings);
     let lsp_manager = Arc::new(LspManager::new(saved_settings.lsp_idle_timeout_secs));
+    let ssh_service = Arc::new(SshHostService::new(data_dir, default_secret_store()));
+    let ssh_tunnel_manager = Arc::new(SshTunnelManager::new(Arc::clone(&ssh_service)));
     let raw_args: Vec<String> = std::env::args().collect();
     let cli_targets = platform::parse_cli_args(&raw_args);
     if !cli_targets.is_empty() {
@@ -270,6 +295,8 @@ fn setup_app(
         history_service,
         fs_watcher: FsWatcherManager::default(),
         lsp_manager,
+        ssh_service,
+        ssh_tunnel_manager,
         window_registry: WindowRegistry::new_with_main(),
         app_quitting: AtomicBool::new(false),
         platform: platform_state,
@@ -407,6 +434,21 @@ pub fn run() {
             commands::platform::platform_uninstall_cli,
             commands::platform::platform_install_finder_action,
             commands::platform::platform_uninstall_finder_action,
+            commands::remote::ssh_hosts_list,
+            commands::remote::ssh_host_save,
+            commands::remote::ssh_host_delete,
+            commands::remote::ssh_host_test,
+            commands::remote::docker_list_containers,
+            commands::remote::window_open_remote_sftp,
+            commands::remote::sftp_upload,
+            commands::remote::sftp_download,
+            commands::remote::sftp_set_root,
+            commands::remote::sftp_host_stats,
+            commands::remote::window_emit_remote_send_to_ai,
+            commands::remote::ssh_tunnel_acquire,
+            commands::remote::ssh_tunnel_release,
+            commands::remote::ssh_tunnel_status,
+            commands::remote::ssh_tunnel_reconnect_host,
         ])
         .on_menu_event(|app, event| handle_menu_event(app, &event))
         .on_window_event(|window, event| {

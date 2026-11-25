@@ -8,6 +8,7 @@ pub mod platform;
 pub mod preset;
 pub mod project;
 pub mod pty;
+pub mod remote;
 pub mod settings;
 pub mod snippet;
 pub mod window;

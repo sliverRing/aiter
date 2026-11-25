@@ -20,6 +20,7 @@ import { Keycap, usePresence } from '@/design-system/primitives';
 import { useHistoryStore } from '@/features/history';
 import { usePeekStore } from '@/features/peek';
 import { usePresetStore } from '@/features/presets';
+import { useRemoteStore } from '@/features/remote';
 import { useSearchStore } from '@/features/search';
 import { useTreeStore } from '@/features/sidebar';
 import { captureLayoutWithGhostTails, useDraftStore, useTerminalStore } from '@/features/terminal';
@@ -73,6 +74,14 @@ export function CommandPaletteModal() {
   const rescanPresets = usePresetStore((s) => s.rescanPresets);
   const snippets = useDraftStore((s) => s.snippets);
   const openDraft = useDraftStore((s) => s.openDraft);
+  const hosts = useRemoteStore((s) => s.hosts);
+  const dockerContainers = useRemoteStore((s) => s.dockerContainers);
+  const loadHosts = useRemoteStore((s) => s.loadHosts);
+  const loadDocker = useRemoteStore((s) => s.loadDocker);
+  const setRemoteManagerOpen = useRemoteStore((s) => s.setManagerOpen);
+  const openSftpWindow = useRemoteStore((s) => s.openSftpWindow);
+  const openSshSession = useTerminalStore((s) => s.openSshSession);
+  const openDockerSession = useTerminalStore((s) => s.openDockerSession);
 
   const [query, setQuery] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
@@ -82,8 +91,12 @@ export function CommandPaletteModal() {
 
   useEffect(() => {
     if (!visible) setQuery('');
-    else setActiveIdx(0);
-  }, [visible]);
+    else {
+      setActiveIdx(0);
+      void loadHosts();
+      void loadDocker();
+    }
+  }, [visible, loadHosts, loadDocker]);
 
   useEffect(() => {
     if (!visible || activeIdx < 0) return;
@@ -563,6 +576,46 @@ export function CommandPaletteModal() {
       keycaps: getShortcutKeycaps('workspace.settings'),
       run: wrap(() => openSettings()),
     },
+    {
+      id: 'ssh-manager',
+      category: t('palette.catWorkspace'),
+      label: t('palette.cmdSshManager'),
+      search: 'ssh sftp tunnel docker remote server host',
+      icon: 'remote-server',
+      keycaps: getShortcutKeycaps('workspace.sshManager'),
+      run: wrap(() => setRemoteManagerOpen(true, 'hosts')),
+    },
+    ...hosts.flatMap((host) => [
+      {
+        id: `ssh-connect-${host.id}`,
+        category: 'SSH',
+        label: t('palette.cmdSshConnect', { name: host.name }),
+        search: `ssh connect ${host.name} ${host.host} ${host.username}`,
+        icon: 'remote-server' as SemanticIconId,
+        run: wrap(() => openSshSession(host, 'tab')),
+      },
+      {
+        id: `sftp-open-${host.id}`,
+        category: 'SFTP',
+        label: t('palette.cmdSftpOpen', { name: host.name }),
+        search: `sftp remote files ${host.name} ${host.host}`,
+        icon: 'folder-open' as SemanticIconId,
+        run: wrap(
+          () =>
+            void openSftpWindow(host.id, host.defaultRemoteDir).catch((err: unknown) =>
+              showToast(formatAppError(normalizeIpcError(err), t), 'error'),
+            ),
+        ),
+      },
+    ]),
+    ...dockerContainers.map((ctr) => ({
+      id: `docker-exec-${ctr.id}`,
+      category: 'Docker',
+      label: t('palette.cmdDockerExec', { name: ctr.name }),
+      search: `docker exec container shell ${ctr.name} ${ctr.image} ${ctr.shortId}`,
+      icon: 'docker-container' as SemanticIconId,
+      run: wrap(() => openDockerSession(ctr, 'tab')),
+    })),
     ...allPresets.map((preset) => ({
       id: `preset-${preset.id}`,
       category: t('palette.catPreset'),

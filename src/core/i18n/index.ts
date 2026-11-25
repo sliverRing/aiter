@@ -66,6 +66,10 @@ export function formatAppError(err: AppErrorPayload, t: TranslateFn = translate(
     CLIPBOARD_ERROR: () => t('error.CLIPBOARD_ERROR', { detail: err.message }),
     GIT_ERROR: () => t('error.GIT_ERROR', { detail: err.message }),
     LSP_ERROR: () => t('error.LSP_ERROR', { detail: err.message }),
+    SSH_ERROR: () => t('error.SSH_ERROR', { detail: err.message }),
+    SFTP_ERROR: () => t('error.SFTP_ERROR', { detail: err.message }),
+    SECRET_STORE_ERROR: () => t('error.SECRET_STORE_ERROR', { detail: err.message }),
+    TUNNEL_ERROR: () => t('error.TUNNEL_ERROR', { detail: err.message }),
     INTERNAL_ERROR: () => t('error.INTERNAL_ERROR', { detail: err.message }),
   };
   return map[err.code]();

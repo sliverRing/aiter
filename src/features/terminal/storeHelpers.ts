@@ -1,11 +1,14 @@
 import type {
   CliPreset,
   DetectResult,
+  DockerContainerInfo,
   ImagePasteMode,
   PaneStatus,
   ProjectLastLayout,
   SavedTabLayout,
   SessionCliKind,
+  SshEnvTag,
+  SshHostConfig,
 } from '@/core/contracts/generated';
 import { ptyReadTail } from '@/core/ipc';
 import { type SplitNode, collectLeafPaneIds, serializeLayout } from './splitTree';
@@ -56,6 +59,12 @@ export interface PaneLaunchSpec {
   triggers: string[];
   autoResumed?: boolean | undefined;
   installTarget?: InstallLaunchTarget | undefined;
+  remoteKind?: 'ssh' | 'docker' | undefined;
+  sshHostId?: string | undefined;
+  sshHostName?: string | undefined;
+  sshEnvTag?: SshEnvTag | null | undefined;
+  sshRemoteDir?: string | null | undefined;
+  dockerContainerId?: string | undefined;
 }
 
 export interface PaneModel {
@@ -220,6 +229,60 @@ export function tryBuildAutoResumeLaunchSpec(
   }
   spec.autoResumed = true;
   return { ok: true, presetId: preset.id, launchSpec: spec };
+}
+
+export function createSshLaunchSpec(
+  host: SshHostConfig,
+  remoteDirOverride?: string | null,
+): PaneLaunchSpec {
+  const resolvedDir = remoteDirOverride?.trim()
+    ? remoteDirOverride.trim()
+    : host.defaultRemoteDir?.trim() || null;
+  return {
+    presetId: null,
+    command: 'ssh',
+    args: [],
+    env: host.env ? { ...host.env } : null,
+    title: host.name || host.host,
+    fileRefTemplate: '{{relPath}} ',
+    lineRefTemplate: '{{relPath}}:{{startLine}}-{{endLine}} ',
+    newlineSequence: '\n',
+    imagePasteMode: 'path',
+    triggers: [],
+    remoteKind: 'ssh',
+    sshHostId: host.id,
+    sshHostName: host.name || host.host,
+    sshEnvTag: host.envTag,
+    sshRemoteDir: resolvedDir,
+  };
+}
+
+export function createDockerLaunchSpec(container: DockerContainerInfo): PaneLaunchSpec {
+  return {
+    presetId: null,
+    command: 'docker',
+    args: [
+      'exec',
+      '-it',
+      container.id,
+      '/bin/sh',
+      '-c',
+      'command -v bash >/dev/null 2>&1 && exec bash -l || exec sh -l',
+    ],
+    env: null,
+    title: container.name || container.shortId,
+    fileRefTemplate: '{{relPath}} ',
+    lineRefTemplate: '{{relPath}}:{{startLine}}-{{endLine}} ',
+    newlineSequence: '\n',
+    imagePasteMode: 'path',
+    triggers: [],
+    remoteKind: 'docker',
+    dockerContainerId: container.id,
+  };
+}
+
+export function isRemoteSshPane(pane: Pick<PaneModel, 'launchSpec'> | undefined): boolean {
+  return pane?.launchSpec?.remoteKind === 'ssh';
 }
 
 export function isPaneBusy(pane: PaneModel | undefined): boolean {

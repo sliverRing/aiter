@@ -18,6 +18,7 @@ import {
   ptyResize,
   ptySpawn,
   ptyWrite,
+  sshTunnelReconnectHost,
 } from '@/core/ipc';
 import { isMacPlatform } from '@/core/shortcuts/registry';
 import { showToast as showGlobalToast, useToastStore } from '@/core/toast';
@@ -162,6 +163,7 @@ export function XtermPane({
   const writeUserInputRef = useRef<((input: string) => void) | null>(null);
   const protocolControllerRef = useRef<TerminalProtocolController | null>(null);
   const syncMarkersRef = useRef<(() => void) | null>(null);
+  const spawnPtyRef = useRef<(() => void) | null>(null);
   const lastPromptJumpLineRef = useRef<number | null>(null);
   const programmaticScrollRef = useRef(false);
   const didInitOptionsRef = useRef(false);
@@ -208,6 +210,8 @@ export function XtermPane({
   );
   const [colorSchemeSubscribed, setColorSchemeSubscribed] = useState(false);
   const [themeMismatchDismissed, setThemeMismatchDismissed] = useState(false);
+  const [sshReconnectSecs, setSshReconnectSecs] = useState<number | null>(null);
+  const [sshReconnectCancelled, setSshReconnectCancelled] = useState(false);
   const prevClearNonceRef = useRef(clearNonce);
 
   useEffect(() => {
@@ -644,43 +648,60 @@ export function XtermPane({
     };
     fitAndResizeRef.current = fitAndResize;
 
-    void ptySpawn(
-      {
-        windowLabel,
-        cwd: initialCwdRef.current || projectRoot,
-        presetId: launchSpec.presetId,
-        command: launchSpec.command,
-        args: launchSpec.args.length > 0 ? launchSpec.args : null,
-        env: spawnEnv,
-        triggers: launchSpec.triggers.length > 0 ? launchSpec.triggers : null,
-        cols: lastCols,
-        rows: lastRows,
-      },
-      (chunk) => frameGate.push(chunk),
-    ).then(
-      (resp) => {
-        if (disposed) {
-          void ptyKill(resp.ptyId);
-          return;
+    const spawnSession = (isReconnect = false) => {
+      if (disposed) return;
+      if (isReconnect) {
+        if (activePtyId) {
+          void ptyKill(activePtyId);
+          activePtyId = null;
         }
-        activePtyId = resp.ptyId;
-        useTerminalStore
-          .getState()
-          .setPanePty(paneId, resp.ptyId, resp.resolvedTitle, resp.resolvedCwd);
-        if (cliKind) {
-          resolvedBindCwd = resp.resolvedCwd || initialCwdRef.current || projectRoot;
-          scheduleBindSession([4_000, 14_000, 32_000]);
+        term.write('\r\n\x1b[2m─── Reconnecting SSH session… ───\x1b[0m\r\n');
+        if (launchSpec.sshHostId) {
+          void sshTunnelReconnectHost(launchSpec.sshHostId).catch(() => {});
         }
-      },
-      (err: unknown) => {
-        if (!disposed) {
-          if (launchSpec.autoResumed) {
-            useTerminalStore.getState().fallbackPaneToResumeSkeleton(paneId, 'resume-failed');
+      }
+      void ptySpawn(
+        {
+          windowLabel,
+          cwd: initialCwdRef.current || projectRoot,
+          presetId: launchSpec.presetId,
+          command: launchSpec.command,
+          args: launchSpec.args.length > 0 ? launchSpec.args : null,
+          env: spawnEnv,
+          triggers: launchSpec.triggers.length > 0 ? launchSpec.triggers : null,
+          sshHostId: launchSpec.sshHostId ?? null,
+          sshRemoteDir: launchSpec.sshRemoteDir ?? null,
+          cols: lastCols,
+          rows: lastRows,
+        },
+        (chunk) => frameGate.push(chunk),
+      ).then(
+        (resp) => {
+          if (disposed) {
+            void ptyKill(resp.ptyId);
+            return;
           }
-          showGlobalToast(formatAppError(normalizeIpcError(err), translate()), 'error');
-        }
-      },
-    );
+          activePtyId = resp.ptyId;
+          useTerminalStore
+            .getState()
+            .setPanePty(paneId, resp.ptyId, resp.resolvedTitle, resp.resolvedCwd);
+          if (cliKind) {
+            resolvedBindCwd = resp.resolvedCwd || initialCwdRef.current || projectRoot;
+            scheduleBindSession([4_000, 14_000, 32_000]);
+          }
+        },
+        (err: unknown) => {
+          if (!disposed) {
+            if (launchSpec.autoResumed) {
+              useTerminalStore.getState().fallbackPaneToResumeSkeleton(paneId, 'resume-failed');
+            }
+            showGlobalToast(formatAppError(normalizeIpcError(err), translate()), 'error');
+          }
+        },
+      );
+    };
+    spawnPtyRef.current = () => spawnSession(true);
+    spawnSession(false);
 
     const observer = new ResizeObserver(() => {
       if (resizeTimer !== null) clearTimeout(resizeTimer);
@@ -690,6 +711,7 @@ export function XtermPane({
 
     return () => {
       disposed = true;
+      spawnPtyRef.current = null;
       if (resizeTimer !== null) clearTimeout(resizeTimer);
       for (const timer of bindSessionTimers) clearTimeout(timer);
       for (const timer of inputBindTimers) clearTimeout(timer);
@@ -860,6 +882,34 @@ export function XtermPane({
     setHasNewOutput(false);
     showGlobalToast(translate()('terminal.clearedNotice'), 'info');
   }, [clearNonce]);
+
+  const isSshPane = launchSpec.remoteKind === 'ssh';
+
+  useEffect(() => {
+    if (!isSshPane || !exitInfo) {
+      setSshReconnectSecs(null);
+      setSshReconnectCancelled(false);
+      return;
+    }
+    const unexpectedExit = exitInfo.exitCode !== 0 || exitInfo.signal !== null;
+    if (!unexpectedExit || sshReconnectCancelled) {
+      setSshReconnectSecs(null);
+      return;
+    }
+    let remaining = 3;
+    setSshReconnectSecs(remaining);
+    const interval = setInterval(() => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        clearInterval(interval);
+        setSshReconnectSecs(null);
+        spawnPtyRef.current?.();
+      } else {
+        setSshReconnectSecs(remaining);
+      }
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [isSshPane, exitInfo, sshReconnectCancelled]);
 
   const copyCommandOutput = (text: string, emptyFallback = true) => {
     const trimmed = text.trimEnd();
@@ -1038,6 +1088,45 @@ export function XtermPane({
       ) : null}
 
       <div ref={containerRef} className="relative h-full w-full" />
+      {isSshPane && exitInfo ? (
+        <div
+          className={[
+            'glass-surface modal-enter absolute right-3 left-3 z-20 flex flex-wrap items-center justify-between gap-2 rounded-skin-md border border-status-modified/40 px-3 py-1.5 text-[11px] text-primary',
+            searchOpen ? 'top-12' : 'top-2',
+          ].join(' ')}
+        >
+          <span className="truncate text-secondary">
+            {sshReconnectSecs !== null
+              ? t('terminal.sshReconnectingBar', { secs: sshReconnectSecs })
+              : t('terminal.sshDisconnectedBar')}
+          </span>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setSshReconnectCancelled(false);
+                setSshReconnectSecs(null);
+                spawnPtyRef.current?.();
+              }}
+              className="skin-btn-primary cursor-pointer px-2.5 py-0.5 text-[10px] font-medium"
+            >
+              {t('terminal.sshReconnectNow')}
+            </button>
+            {sshReconnectSecs !== null ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setSshReconnectCancelled(true);
+                  setSshReconnectSecs(null);
+                }}
+                className="glass-pill cursor-pointer rounded-skin-sm px-2 py-0.5 text-[10px] text-secondary hover:text-primary"
+              >
+                {t('terminal.sshReconnectCancel')}
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
       {searchOpen ? (
         <PaneSearchBar
           term={termRef.current}
@@ -1164,7 +1253,7 @@ export function XtermPane({
           </button>
         </div>
       ) : null}
-      {exitMessage ? (
+      {exitMessage && !isSshPane ? (
         <div className="glass-surface absolute right-3 bottom-3 z-20 flex items-center gap-2 rounded-skin-md px-3 py-1.5 text-[12px] text-primary">
           <span>{exitMessage}</span>
           <IconButton label={t('terminal.restartButton')} onClick={() => restartPane(paneId)}>

@@ -34,6 +34,7 @@ let pulsePruneTimer: ReturnType<typeof setTimeout> | null = null;
 
 interface TreeState {
   projectRoot: string | null;
+  isRemoteMode: boolean;
   activeView: SidebarViewMode;
   childrenByDir: Record<string, DirEntryNode[]>;
   expandedDirs: Record<string, boolean>;
@@ -50,7 +51,7 @@ interface TreeState {
   gitBehind: number;
   gitUpstream: string | null;
   recentPulseByPath: Record<string, number>;
-  initProject: (projectRoot: string) => Promise<void>;
+  initProject: (projectRoot: string, options?: { remote?: boolean }) => Promise<void>;
   reset: () => void;
   setActiveView: (view: SidebarViewMode) => void;
   refreshGitStatus: () => Promise<void>;
@@ -132,6 +133,7 @@ function schedulePulsePrune(
 
 export const useTreeStore = create<TreeState>((set, get) => ({
   projectRoot: null,
+  isRemoteMode: false,
   activeView: 'tree',
   childrenByDir: {},
   expandedDirs: {},
@@ -149,13 +151,15 @@ export const useTreeStore = create<TreeState>((set, get) => ({
   gitUpstream: null,
   recentPulseByPath: {},
 
-  initProject: async (projectRoot) => {
+  initProject: async (projectRoot, options) => {
+    const remote = Boolean(options?.remote);
     if (pulsePruneTimer !== null) {
       clearTimeout(pulsePruneTimer);
       pulsePruneTimer = null;
     }
     set({
       projectRoot,
+      isRemoteMode: remote,
       activeView: 'tree',
       childrenByDir: {},
       expandedDirs: {},
@@ -173,10 +177,12 @@ export const useTreeStore = create<TreeState>((set, get) => ({
     });
     await get().loadDir('');
     const top = get().childrenByDir[''] ?? [];
-    if (top.some((n) => n.isDir && n.relPath === 'src')) {
+    if (!remote && top.some((n) => n.isDir && n.relPath === 'src')) {
       await get().toggleDir('src');
     }
-    void get().refreshGitStatus();
+    if (!remote) {
+      void get().refreshGitStatus();
+    }
   },
 
   setActiveView: (activeView) =>
@@ -185,8 +191,8 @@ export const useTreeStore = create<TreeState>((set, get) => ({
     })),
 
   refreshGitStatus: async () => {
-    const root = get().projectRoot;
-    if (!root) return;
+    const { projectRoot: root, isRemoteMode } = get();
+    if (!root || isRemoteMode) return;
     try {
       const snap = await gitStatus(root);
       if (get().projectRoot !== root) return;

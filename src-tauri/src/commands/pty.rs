@@ -47,19 +47,38 @@ impl PtyEventSink for TauriEventSink {
 pub async fn pty_spawn(
     app: AppHandle,
     state: State<'_, AppState>,
-    req: PtySpawnRequest,
+    mut req: PtySpawnRequest,
     on_output: Channel<InvokeResponseBody>,
 ) -> Result<PtySpawnResponse, AppError> {
     let pty_manager = Arc::clone(&state.pty_manager);
+    let ssh_service = Arc::clone(&state.ssh_service);
+    let env_service = state.env_service.clone();
     let output_sink: Arc<dyn PtyOutputSink> = Arc::new(TauriOutputSink { channel: on_output });
     let event_sink: Arc<dyn PtyEventSink> = Arc::new(TauriEventSink {
         app,
         window_label: req.window_label.clone(),
     });
 
-    tauri::async_runtime::spawn_blocking(move || pty_manager.spawn(&req, output_sink, event_sink))
-        .await
-        .map_err(|err| AppError::new(crate::error::ErrorCode::PtySpawnFailed, err.to_string()))?
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(ssh_host_id) = req.ssh_host_id.clone().filter(|s| !s.trim().is_empty()) {
+            let path_env = env_service.get_or_probe().env_map.get("PATH").cloned();
+            let inv = ssh_service.build_terminal_command_args(
+                &ssh_host_id,
+                req.ssh_remote_dir.as_deref(),
+                path_env.as_deref(),
+            )?;
+            let mut env_map = req.env.take().unwrap_or_default();
+            for (k, v) in inv.extra_env {
+                env_map.insert(k, v);
+            }
+            req.command = Some(inv.binary_path);
+            req.args = Some(inv.args);
+            req.env = Some(env_map);
+        }
+        pty_manager.spawn(&req, output_sink, event_sink)
+    })
+    .await
+    .map_err(|err| AppError::new(crate::error::ErrorCode::PtySpawnFailed, err.to_string()))?
 }
 
 #[tauri::command]

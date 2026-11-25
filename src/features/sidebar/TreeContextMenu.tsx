@@ -15,6 +15,7 @@ export interface ContextMenuState {
 export type ContextMenuAction =
   | 'open-peek'
   | 'view-diff'
+  | 'sftp-download'
   | 'new-file'
   | 'new-folder'
   | 'rename'
@@ -28,11 +29,18 @@ export type ContextMenuAction =
 export interface TreeContextMenuProps {
   menu: ContextMenuState | null;
   hasGitChange: boolean;
+  isRemoteSftp?: boolean | undefined;
   onClose: () => void;
   onAction: (action: ContextMenuAction, node: DirEntryNode) => void;
 }
 
-export function TreeContextMenu({ menu, hasGitChange, onClose, onAction }: TreeContextMenuProps) {
+export function TreeContextMenu({
+  menu,
+  hasGitChange,
+  isRemoteSftp = false,
+  onClose,
+  onAction,
+}: TreeContextMenuProps) {
   const { t } = useI18n();
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -99,12 +107,21 @@ export function TreeContextMenu({ menu, hasGitChange, onClose, onAction }: TreeC
               label: t('sidebar.menu.openPeek'),
               icon: 'view-code' as const,
             },
-            ...(hasGitChange
+            ...(!isRemoteSftp && hasGitChange
               ? [
                   {
                     id: 'view-diff' as const,
                     label: t('sidebar.menu.viewDiff'),
                     icon: 'view-diff' as const,
+                  },
+                ]
+              : []),
+            ...(isRemoteSftp
+              ? [
+                  {
+                    id: 'sftp-download' as const,
+                    label: t('sftp.downloadAction'),
+                    icon: 'scroll-bottom' as const,
                   },
                 ]
               : []),
@@ -120,10 +137,12 @@ export function TreeContextMenu({ menu, hasGitChange, onClose, onAction }: TreeC
       { id: 'new-file', label: t('sidebar.menu.newFile'), icon: 'file-new' },
       { id: 'new-folder', label: t('sidebar.menu.newFolder'), icon: 'folder-new' },
       { id: 'rename', label: t('sidebar.menu.rename'), icon: 'file-config' },
-      { id: 'reveal', label: t('sidebar.menu.revealOs'), icon: 'reveal-os' },
+      ...(!isRemoteSftp
+        ? [{ id: 'reveal' as const, label: t('sidebar.menu.revealOs'), icon: 'reveal-os' as const }]
+        : []),
     ],
     [
-      ...(hasGitChange && !activeMenu.node.isDir
+      ...(!isRemoteSftp && hasGitChange && !activeMenu.node.isDir
         ? [
             {
               id: 'discard' as const,

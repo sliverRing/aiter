@@ -39,6 +39,7 @@ export interface GlassPeekBodyProps {
   commitShortHash?: string | null | undefined;
   markdownSplit?: boolean | undefined;
   chunkState?: LargeFileChunkState | null | undefined;
+  disableLsp?: boolean | undefined;
   wordWrap: boolean;
   formatting: boolean;
   loading: boolean;
@@ -76,6 +77,7 @@ export function GlassPeekBody({
   commitShortHash = null,
   markdownSplit = false,
   chunkState = null,
+  disableLsp = false,
   wordWrap,
   formatting,
   loading,
@@ -105,7 +107,7 @@ export function GlassPeekBody({
 }: GlassPeekBodyProps) {
   const { t } = useI18n();
   const vimMode = useSkinStore((s) => s.editorVimMode);
-  const lspEnabled = useSkinStore((s) => s.lspEnabled);
+  const lspEnabled = useSkinStore((s) => s.lspEnabled) && !disableLsp;
   const [lspStatus, setLspStatus] = useState<LspUiStatus>({ state: 'off' });
   const [debouncedMd, setDebouncedMd] = useState(draftContent);
   const [cursorState, setCursorState] = useState<{ relPath: string; info: EditorCursorInfo }>({

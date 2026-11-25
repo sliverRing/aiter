@@ -86,7 +86,7 @@ describe('WelcomeView layout and styling', () => {
     expect(errorSpy).not.toHaveBeenCalled();
 
     const ctaGridMatch = html.match(
-      /<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">[\s\S]*?<\/div>/,
+      /<div class="grid grid-cols-1 gap-3 sm:grid-cols-3">[\s\S]*?<\/div>/,
     );
     expect(ctaGridMatch).not.toBeNull();
     const ctaGridHtml = ctaGridMatch?.[0] ?? '';
@@ -94,6 +94,7 @@ describe('WelcomeView layout and styling', () => {
     expect(ctaGridHtml).toContain('welcome-cta-secondary');
     expect(ctaGridHtml).toContain('打开项目文件夹');
     expect(ctaGridHtml).toContain('打开通用终端 (~)');
+    expect(ctaGridHtml).toContain('SSH 远程主机');
 
     const recentSectionMatch = html.match(/<section[\s\S]*?<\/section>/);
     expect(recentSectionMatch).not.toBeNull();

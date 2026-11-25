@@ -28,6 +28,14 @@ fn decodes_utf8_and_parses_open_urls() {
         parse_open_url("aiter://scratch?from=cli"),
         Some(OpenTarget::Scratch)
     );
+    assert_eq!(
+        parse_open_url("aiter://ssh?host=prod-api"),
+        Some(OpenTarget::Ssh("prod-api".to_string()))
+    );
+    assert_eq!(
+        parse_open_url("aiter://ssh?host=deploy%40api.example.com"),
+        Some(OpenTarget::Ssh("deploy@api.example.com".to_string()))
+    );
 
     let encoded_path = encode_query_component(&cjk_dir.to_string_lossy());
     assert_eq!(
@@ -97,6 +105,12 @@ fn parses_cli_args_skipping_macos_psn() {
         parsed,
         vec![OpenTarget::Scratch, OpenTarget::Project(dir.clone())]
     );
+    let ssh_parsed = parse_cli_args(&[
+        "aiter".to_string(),
+        "ssh".to_string(),
+        "prod-api".to_string(),
+    ]);
+    assert_eq!(ssh_parsed, vec![OpenTarget::Ssh("prod-api".to_string())]);
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -107,6 +121,7 @@ fn renders_cli_script_and_finder_workflow_safely() {
     assert!(script.contains("#!/bin/sh"));
     assert!(script.contains(CLI_MARKER));
     assert!(script.contains("open -a \"$APP_TARGET\" \"aiter://scratch\""));
+    assert!(script.contains("aiter://ssh?host="));
     assert!(script.contains("Aiter & Co'\\''s.app"));
 
     let dev_bin = PathBuf::from("/tmp/target/debug/aiter");

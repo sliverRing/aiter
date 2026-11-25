@@ -4,12 +4,15 @@ use std::sync::{Arc, Mutex};
 use crate::contracts::WorkspaceKind;
 use crate::error::{AppError, ErrorCode};
 use crate::services::fs_provider::{LocalFsProvider, WorkspaceFsProvider};
+use crate::services::sftp_provider::SftpFsProvider;
 
 #[derive(Clone)]
 struct WindowEntry {
     kind: WorkspaceKind,
     project_root: Option<String>,
+    remote_host_id: Option<String>,
     fs_provider: Option<Arc<dyn WorkspaceFsProvider>>,
+    sftp_provider: Option<Arc<SftpFsProvider>>,
 }
 
 #[derive(Default)]
@@ -32,7 +35,9 @@ impl WindowRegistry {
             WindowEntry {
                 kind: WorkspaceKind::Welcome,
                 project_root: None,
+                remote_host_id: None,
                 fs_provider: None,
+                sftp_provider: None,
             },
         );
         Self {
@@ -52,18 +57,24 @@ impl WindowRegistry {
                         WindowEntry {
                             kind,
                             project_root: None,
+                            remote_host_id: None,
                             fs_provider: None,
+                            sftp_provider: None,
                         },
                     );
                 }
-                WorkspaceKind::LocalProject => {
+                WorkspaceKind::LocalProject | WorkspaceKind::RemoteSftp => {
                     let existing = guard.windows.remove(label);
                     guard.windows.insert(
                         label.to_string(),
                         WindowEntry {
                             kind,
                             project_root: existing.as_ref().and_then(|e| e.project_root.clone()),
-                            fs_provider: existing.and_then(|e| e.fs_provider),
+                            remote_host_id: existing
+                                .as_ref()
+                                .and_then(|e| e.remote_host_id.clone()),
+                            fs_provider: existing.as_ref().and_then(|e| e.fs_provider.clone()),
+                            sftp_provider: existing.and_then(|e| e.sftp_provider),
                         },
                     );
                 }
@@ -78,10 +89,120 @@ impl WindowRegistry {
                 WindowEntry {
                     kind: WorkspaceKind::LocalProject,
                     project_root: Some(canonical_root.to_string()),
+                    remote_host_id: None,
                     fs_provider: Some(Arc::new(LocalFsProvider::new(canonical_root))),
+                    sftp_provider: None,
                 },
             );
         }
+    }
+
+    pub fn register_remote_sftp(&self, label: &str, host_id: &str, provider: Arc<SftpFsProvider>) {
+        if let Ok(mut guard) = self.inner.lock() {
+            let root = provider.root().to_string();
+            let dyn_provider: Arc<dyn WorkspaceFsProvider> = provider.clone();
+            guard.windows.insert(
+                label.to_string(),
+                WindowEntry {
+                    kind: WorkspaceKind::RemoteSftp,
+                    project_root: Some(root),
+                    remote_host_id: Some(host_id.to_string()),
+                    fs_provider: Some(dyn_provider),
+                    sftp_provider: Some(provider),
+                },
+            );
+        }
+    }
+
+    pub fn get_sftp_provider(&self, label: &str) -> Option<Arc<SftpFsProvider>> {
+        self.inner.lock().ok().and_then(|guard| {
+            guard
+                .windows
+                .get(label)
+                .and_then(|e| e.sftp_provider.clone())
+        })
+    }
+
+    pub fn update_remote_sftp_root(&self, label: &str, new_root: &str) -> Result<String, AppError> {
+        let mut guard = self.inner.lock().map_err(|_| {
+            AppError::new(ErrorCode::InternalError, "Window registry lock poisoned")
+        })?;
+        let entry = guard.windows.get_mut(label).ok_or_else(|| {
+            AppError::with_param(
+                ErrorCode::WindowNotFound,
+                "Remote SFTP window not found",
+                "windowLabel",
+                label,
+            )
+        })?;
+        let current = entry.sftp_provider.as_ref().ok_or_else(|| {
+            AppError::new(
+                ErrorCode::SftpError,
+                "Window is not a Remote SFTP workspace",
+            )
+        })?;
+        let next_provider = current.with_root(new_root);
+        let resolved = next_provider.root().to_string();
+        let dyn_provider: Arc<dyn WorkspaceFsProvider> = next_provider.clone();
+        entry.project_root = Some(resolved.clone());
+        entry.fs_provider = Some(dyn_provider);
+        entry.sftp_provider = Some(next_provider);
+        Ok(resolved)
+    }
+
+    pub fn window_remote_snapshot(
+        &self,
+        label: &str,
+    ) -> (WorkspaceKind, Option<String>, Option<String>) {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|guard| {
+                guard.windows.get(label).map(|entry| {
+                    (
+                        entry.kind,
+                        entry.project_root.clone(),
+                        entry.remote_host_id.clone(),
+                    )
+                })
+            })
+            .unwrap_or((WorkspaceKind::Welcome, None, None))
+    }
+
+    pub fn find_live_remote_window<F>(&self, host_id: &str, is_live: F) -> Option<String>
+    where
+        F: Fn(&str) -> bool,
+    {
+        let guard = self.inner.lock().ok()?;
+        guard
+            .windows
+            .iter()
+            .find(|(lbl, entry)| {
+                entry.kind == WorkspaceKind::RemoteSftp
+                    && entry.remote_host_id.as_deref() == Some(host_id)
+                    && is_live(lbl)
+            })
+            .map(|(lbl, _)| lbl.clone())
+    }
+
+    pub fn list_live_local_window_labels<F>(&self, is_live: F) -> Vec<String>
+    where
+        F: Fn(&str) -> bool,
+    {
+        let Ok(guard) = self.inner.lock() else {
+            return Vec::new();
+        };
+        guard
+            .windows
+            .iter()
+            .filter(|(lbl, entry)| {
+                matches!(
+                    entry.kind,
+                    WorkspaceKind::LocalProject | WorkspaceKind::ScratchHome
+                ) && is_live(lbl)
+            })
+            .map(|(lbl, _)| lbl.clone())
+            .collect()
     }
 
     pub fn remove_window(&self, label: &str) {

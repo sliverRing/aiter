@@ -10,6 +10,7 @@ pub mod platform;
 pub mod preset;
 pub mod project;
 pub mod pty;
+pub mod remote;
 pub mod settings;
 pub mod skin;
 
@@ -25,6 +26,7 @@ pub use platform::*;
 pub use preset::*;
 pub use project::*;
 pub use pty::*;
+pub use remote::*;
 pub use settings::*;
 pub use skin::*;
 
@@ -39,24 +41,29 @@ mod bindings {
         CliInstallStatus, CliPreset, CommandHistoryEntry, ContentReplaceFileSummary,
         ContentReplaceRequest, ContentReplaceResult, ContentSearchFileGroup, ContentSearchMatch,
         ContentSearchRequest, ContentSearchResult, DetectResult, DetectStatus, DirEntryNode,
-        DraftHistoryEntry, EnvProbeSource, EnvSummary, FileChunkReadResult, FileReadResult,
-        FinderActionStatus, FormatFileResult, FsChangedEvent, FsEntryKind, FuzzyFileMatch,
-        GitBranchItem, GitBranchOverview, GitCommitFileEntry, GitCommitResult, GitDiffResult,
-        GitDiffScope, GitFileStatus, GitHunkAction, GitLogEntry, GitStashAction, GitStashItem,
-        GitStatusChangedEvent, GitStatusSnapshot, GitSyncAction, GitSyncResult, GitWorktreeItem,
-        HistoryScope, HotExitState, HotExitTabEntry, ImagePreviewResult, InstallRecipe,
-        LayoutCommandEvent, LocalePreference, LspDetectItem, LspRpcRecvEvent, LspServerId,
-        LspStartResult, NamedLayoutTemplate, PaneStatus, PathRegisterPlan, PathRegisterResult,
-        PeekDetachedClosedEvent, PeekInjectEvent, PeekInjectKind, PeekOpenFileEvent, PeekViewMode,
-        PlatformStatus, PresetInstallRecipes, ProjectConfig, ProjectConfigPatch, ProjectLastLayout,
-        ProjectSummary, PromptSnippet, PtyExitEvent, PtyOscCwdEvent, PtySpawnRequest,
-        PtySpawnResponse, PtyStatusEvent, PtyTailResponse, SavedClipboardImage, SavedWindowEntry,
-        SessionCliKind, SkinDefinition, SplitLayoutNode, StartupBehavior, TerminalCursorStyle,
-        VibrancyMaterial, WindowBootContext, WindowOpenProjectResult, WindowOpenScratchResult,
-        WindowRestorePlan, WorkspaceKind, WorkspaceSnapshotRecord,
+        DockerContainerInfo, DraftHistoryEntry, EnvProbeSource, EnvSummary, FileChunkReadResult,
+        FileReadResult, FinderActionStatus, FormatFileResult, FsChangedEvent, FsEntryKind,
+        FuzzyFileMatch, GitBranchItem, GitBranchOverview, GitCommitFileEntry, GitCommitResult,
+        GitDiffResult, GitDiffScope, GitFileStatus, GitHunkAction, GitLogEntry, GitStashAction,
+        GitStashItem, GitStatusChangedEvent, GitStatusSnapshot, GitSyncAction, GitSyncResult,
+        GitWorktreeItem, HistoryScope, HotExitState, HotExitTabEntry, ImagePreviewResult,
+        InstallRecipe, LayoutCommandEvent, LocalePreference, LspDetectItem, LspRpcRecvEvent,
+        LspServerId, LspStartResult, NamedLayoutTemplate, PaneStatus, PathRegisterPlan,
+        PathRegisterResult, PeekDetachedClosedEvent, PeekInjectEvent, PeekInjectKind,
+        PeekOpenFileEvent, PeekViewMode, PlatformStatus, PresetInstallRecipes, ProjectConfig,
+        ProjectConfigPatch, ProjectLastLayout, ProjectSummary, PromptSnippet, PtyExitEvent,
+        PtyOscCwdEvent, PtySpawnRequest, PtySpawnResponse, PtyStatusEvent, PtyTailResponse,
+        RemoteSendToAiEvent, SavedClipboardImage, SavedWindowEntry, SessionCliKind,
+        SftpTransferResult, SkinDefinition, SplitLayoutNode, SshAuthMethod, SshEnvTag,
+        SshHostConfig, SshHostSaveRequest, SshHostSource, SshHostStats, SshHostTestResult,
+        SshTunnelAcquireRequest, SshTunnelInfo, SshTunnelStatus, StartupBehavior,
+        TerminalCursorStyle, VibrancyMaterial, WindowBootContext, WindowOpenProjectResult,
+        WindowOpenRemoteSftpResult, WindowOpenScratchResult, WindowRestorePlan, WorkspaceKind,
+        WorkspaceSnapshotRecord,
     };
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn export_bindings() -> Result<(), Box<dyn std::error::Error>> {
         let cfg = Config::from_env();
         ErrorCode::export_all(&cfg)?;
@@ -152,6 +159,20 @@ mod bindings {
         LspDetectItem::export_all(&cfg)?;
         LspStartResult::export_all(&cfg)?;
         LspRpcRecvEvent::export_all(&cfg)?;
+        SshAuthMethod::export_all(&cfg)?;
+        SshEnvTag::export_all(&cfg)?;
+        SshHostSource::export_all(&cfg)?;
+        SshHostConfig::export_all(&cfg)?;
+        SshHostSaveRequest::export_all(&cfg)?;
+        SshHostTestResult::export_all(&cfg)?;
+        SshHostStats::export_all(&cfg)?;
+        DockerContainerInfo::export_all(&cfg)?;
+        SshTunnelStatus::export_all(&cfg)?;
+        SshTunnelAcquireRequest::export_all(&cfg)?;
+        SshTunnelInfo::export_all(&cfg)?;
+        WindowOpenRemoteSftpResult::export_all(&cfg)?;
+        SftpTransferResult::export_all(&cfg)?;
+        RemoteSendToAiEvent::export_all(&cfg)?;
         Ok(())
     }
 }

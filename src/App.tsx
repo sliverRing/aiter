@@ -1,6 +1,11 @@
 import { useEffect, useRef } from 'react';
 
-import type { CliPreset } from '@/core/contracts/generated';
+import type {
+  CliPreset,
+  DockerContainerInfo,
+  SshEnvTag,
+  SshHostConfig,
+} from '@/core/contracts/generated';
 import { formatAppError, translate, useI18nStore } from '@/core/i18n';
 import {
   destroyCurrentWindow,
@@ -15,19 +20,24 @@ import {
   onLayoutCommand,
   onMenuOpenProject,
   onOpenProjectPath,
+  onOpenSshHost,
   onPeekDetachedClosed,
   onPeekInject,
   onPtyExit,
   onPtyOscCwd,
   onPtyStatus,
+  onRemoteSendToLocalAi,
   onSettingsChanged,
   onWindowCloseRequested,
   onWindowFileDrop,
   settingsGet,
+  sftpSetRoot,
+  sftpUpload,
   windowCloseCheckReturnWelcome,
   windowCloseCleanup,
   windowGetBootContext,
   windowOpenProject,
+  windowOpenRemoteSftp,
   windowOpenScratch,
 } from '@/core/ipc';
 import { showToast } from '@/core/toast';
@@ -36,6 +46,7 @@ import { CommandPaletteModal, QuickOpenModal } from '@/features/command-palette'
 import { HistoryCenterModal, useHistoryStore } from '@/features/history';
 import { DetachedPeekView, GlassPeekPanel, usePeekStore } from '@/features/peek';
 import { InstallRecipeModal, PathRegisterModal, usePresetStore } from '@/features/presets';
+import { SshManagerModal, useRemoteStore } from '@/features/remote';
 import { useSearchStore } from '@/features/search';
 import { SettingsModal, SkinSwitcherModal } from '@/features/settings';
 import { Titlebar, ToastOverlay, useGlobalShortcuts } from '@/features/shell';
@@ -88,10 +99,67 @@ function WorkspaceApp() {
       const initialProject = params.get('project');
       const isScratch = params.get('scratch') === '1';
       const scratchCwd = params.get('cwd');
+      const isRemoteSftp = params.get('remoteSftp') === '1';
+      const remoteHostId = params.get('hostId') ?? '';
+      const remoteHostName = params.get('hostName') || remoteHostId;
+      const remoteRoot = params.get('root') || '/';
+      const remoteEnvRaw = params.get('envTag');
+      const remoteEnvTag: SshEnvTag | null =
+        remoteEnvRaw === 'dev' || remoteEnvRaw === 'staging' || remoteEnvRaw === 'prod'
+          ? remoteEnvRaw
+          : null;
+
+      const launchPendingSsh = async (hostQuery: string) => {
+        const list = await useRemoteStore.getState().loadHosts();
+        const q = hostQuery.trim();
+        const found = list.find((h) => h.id === q || h.name === q || h.host === q);
+        const targetHost: SshHostConfig = found ?? {
+          id: q,
+          name: q,
+          group: null,
+          host: q.includes('@') ? (q.split('@')[1] ?? q) : q,
+          port: 22,
+          username: q.includes('@') ? (q.split('@')[0] ?? '') : '',
+          authMethod: 'agent',
+          privateKeyPath: null,
+          secretRefId: null,
+          jumpHostId: null,
+          defaultRemoteDir: null,
+          envTag: null,
+          env: null,
+          source: 'aiter',
+        };
+        if (!ws.projectRoot && ws.workspaceKind === 'welcome') {
+          scratchInitializedRef.current = true;
+          ws.enterScratchHome(bootCtx?.homeDir || '/');
+        }
+        useTerminalStore.getState().openSshSession(targetHost, 'tab');
+      };
 
       try {
         if (forceWelcome) {
           await ws.initWindow(null);
+        } else if (isRemoteSftp && remoteHostId) {
+          ws.initRemoteSftp(remoteHostId, remoteHostName, remoteRoot, remoteEnvTag);
+          const list = await useRemoteStore.getState().loadHosts();
+          const hostObj: SshHostConfig = list.find((h) => h.id === remoteHostId) ?? {
+            id: remoteHostId,
+            name: remoteHostName,
+            group: null,
+            host: remoteHostName,
+            port: 22,
+            username: '',
+            authMethod: 'agent',
+            privateKeyPath: null,
+            secretRefId: null,
+            jumpHostId: null,
+            defaultRemoteDir: remoteRoot,
+            envTag: remoteEnvTag,
+            env: null,
+            source: 'aiter',
+          };
+          useTerminalStore.getState().initForRemoteSftp(hostObj, remoteRoot);
+          await useTreeStore.getState().initProject(remoteRoot, { remote: true });
         } else if (initialProject) {
           await ws.initWindow(initialProject);
         } else if (isScratch) {
@@ -100,6 +168,8 @@ function WorkspaceApp() {
           await ws.initWindow(bootCtx.pendingProjectPath);
         } else if (bootCtx?.pendingScratch) {
           ws.enterScratchHome(bootCtx.homeDir || '/');
+        } else if (bootCtx?.pendingSshHost) {
+          await launchPendingSsh(bootCtx.pendingSshHost);
         } else {
           const restorePlan =
             windowLabel === 'main' ? await historyWindowsRestorePlan().catch(() => null) : null;
@@ -120,6 +190,9 @@ function WorkspaceApp() {
               ws.enterScratchHome(bootCtx?.homeDir || '/', primary.scratchCwd);
             } else if (primary?.workspaceKind === 'local-project' && primary.projectRoot) {
               await ws.initWindow(primary.projectRoot).catch(() => ws.initWindow(null));
+            } else if (primary?.workspaceKind === 'remote-sftp' && primary.remoteHostId) {
+              await ws.initWindow(null);
+              void windowOpenRemoteSftp(primary.remoteHostId, primary.remoteRoot).catch(() => {});
             } else {
               await ws.initWindow(null);
             }
@@ -128,6 +201,8 @@ function WorkspaceApp() {
                 void windowOpenScratch(extra.scratchCwd).catch(() => {});
               } else if (extra.workspaceKind === 'local-project' && extra.projectRoot) {
                 void windowOpenProject(extra.projectRoot, null).catch(() => {});
+              } else if (extra.workspaceKind === 'remote-sftp' && extra.remoteHostId) {
+                void windowOpenRemoteSftp(extra.remoteHostId, extra.remoteRoot).catch(() => {});
               }
             }
           } else {
@@ -177,7 +252,20 @@ function WorkspaceApp() {
 
     void Promise.all([
       onPtyStatus((evt) => useTerminalStore.getState().applyStatusEvent(evt)),
-      onPtyOscCwd((evt) => useTerminalStore.getState().applyOscCwdEvent(evt)),
+      onPtyOscCwd((evt) => {
+        useTerminalStore.getState().applyOscCwdEvent(evt);
+        const ws = useWorkspaceStore.getState();
+        if (ws.workspaceKind === 'remote-sftp' && ws.followTerminalCwd && evt.cwd.startsWith('/')) {
+          void sftpSetRoot(evt.cwd)
+            .then((updated) => {
+              if (useWorkspaceStore.getState().projectRoot !== updated) {
+                useWorkspaceStore.getState().setRemoteRoot(updated);
+                void useTreeStore.getState().initProject(updated, { remote: true });
+              }
+            })
+            .catch(() => {});
+        }
+      }),
       onPtyExit((evt) => useTerminalStore.getState().applyExitEvent(evt)),
       onSettingsChanged((next) => {
         useI18nStore.getState().setPreference(next.locale);
@@ -211,15 +299,58 @@ function WorkspaceApp() {
                 evt.startLine,
                 evt.endLine,
               );
+        const skippedSsh =
+          target === 'all' ? term.countActiveTabBroadcastTargets().remoteSshRunning : 0;
         showToast(
           count > 0
-            ? translate()(
-                evt.kind === 'snippet' ? 'peek.injectedSnippetToast' : 'peek.injectedLineToast',
-                { count },
-              )
+            ? skippedSsh > 0
+              ? translate()('draft.broadcastSkippedRemoteToast', { count, skipped: skippedSsh })
+              : translate()(
+                  evt.kind === 'snippet' ? 'peek.injectedSnippetToast' : 'peek.injectedLineToast',
+                  { count },
+                )
             : translate()('draft.noRunningPane'),
           count > 0 ? 'info' : 'error',
         );
+      }),
+      onOpenSshHost((hostQuery) => {
+        void useRemoteStore
+          .getState()
+          .loadHosts()
+          .then((list) => {
+            const q = hostQuery.trim();
+            const found = list.find((h) => h.id === q || h.name === q || h.host === q);
+            const targetHost: SshHostConfig = found ?? {
+              id: q,
+              name: q,
+              group: null,
+              host: q.includes('@') ? (q.split('@')[1] ?? q) : q,
+              port: 22,
+              username: q.includes('@') ? (q.split('@')[0] ?? '') : '',
+              authMethod: 'agent',
+              privateKeyPath: null,
+              secretRefId: null,
+              jumpHostId: null,
+              defaultRemoteDir: null,
+              envTag: null,
+              env: null,
+              source: 'aiter',
+            };
+            const ws = useWorkspaceStore.getState();
+            if (!ws.projectRoot && ws.workspaceKind === 'welcome') {
+              scratchInitializedRef.current = true;
+              ws.enterScratchHome(ws.homeDir || '/');
+            }
+            useTerminalStore.getState().openSshSession(targetHost, 'tab');
+          });
+      }),
+      onRemoteSendToLocalAi((evt) => {
+        const snippet = `# ${evt.sourceHostName}: ${evt.relPath}\n${evt.text}`;
+        const sent = useTerminalStore.getState().sendBracketedTextToActivePane(snippet);
+        if (!sent) {
+          useDraftStore.getState().openDraft(snippet);
+        }
+        showToast(translate()('sftp.sentToLocalAiToast'), 'info');
       }),
       onMenuOpenProject((requestedMode) => {
         const ws = useWorkspaceStore.getState();
@@ -247,6 +378,22 @@ function WorkspaceApp() {
         const firstPath = paths[0];
         if (!firstPath) return;
         const ws = useWorkspaceStore.getState();
+        if (ws.workspaceKind === 'remote-sftp') {
+          void Promise.all(
+            paths.map((p) =>
+              sftpUpload(p, '').then(
+                (res) =>
+                  showToast(
+                    translate()('sftp.uploadSuccessToast', { path: res.remotePath }),
+                    'info',
+                  ),
+                (err: unknown) =>
+                  showToast(formatAppError(normalizeIpcError(err), translate()), 'error'),
+              ),
+            ),
+          ).then(() => void useTreeStore.getState().loadDir(''));
+          return;
+        }
         const busy = useTerminalStore.getState().countBusyTotal();
         const mode = ws.projectRoot === null && busy === 0 ? 'replace' : 'new-window';
         void ws.openProjectPath(firstPath, mode).catch((err: unknown) => {
@@ -261,7 +408,7 @@ function WorkspaceApp() {
         }
         const busy = term.countBusyTotal();
         const executeClose = async (fromConfirm: boolean): Promise<boolean> => {
-          if (ws.projectRoot) {
+          if (ws.projectRoot && ws.workspaceKind !== 'remote-sftp') {
             const enriched = await captureLayoutWithGhostTails(
               term.tabs,
               term.activeTabId,
@@ -347,7 +494,7 @@ function WorkspaceApp() {
   }, [workspaceKind, projectRoot, presetsLoaded, bootReady]);
 
   useEffect(() => {
-    if (!projectRoot) return;
+    if (!projectRoot || workspaceKind === 'remote-sftp') return;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let peekTimer: ReturnType<typeof setTimeout> | null = null;
     const initTerm = useTerminalStore.getState();
@@ -395,7 +542,7 @@ function WorkspaceApp() {
       unsub();
       unsubPeek();
     };
-  }, [projectRoot]);
+  }, [projectRoot, workspaceKind]);
 
   const handleRunInstall = (
     paneId: string | null,
@@ -425,6 +572,24 @@ function WorkspaceApp() {
     term.launchInstallInAvailablePane(preset, command, autoRegister);
   };
 
+  const handleConnectSsh = (host: SshHostConfig, mode: 'tab' | 'split-right') => {
+    const ws = useWorkspaceStore.getState();
+    if (!ws.projectRoot && ws.workspaceKind === 'welcome') {
+      scratchInitializedRef.current = true;
+      ws.enterScratchHome(ws.homeDir || '/');
+    }
+    useTerminalStore.getState().openSshSession(host, mode);
+  };
+
+  const handleExecDocker = (container: DockerContainerInfo) => {
+    const ws = useWorkspaceStore.getState();
+    if (!ws.projectRoot && ws.workspaceKind === 'welcome') {
+      scratchInitializedRef.current = true;
+      ws.enterScratchHome(ws.homeDir || '/');
+    }
+    useTerminalStore.getState().openDockerSession(container, 'tab');
+  };
+
   if (!bootReady && !projectRoot && workspaceKind === 'welcome') {
     return <div className="app-shell h-screen w-screen" />;
   }
@@ -434,6 +599,7 @@ function WorkspaceApp() {
       <>
         <WelcomeView onOpenHistory={() => useHistoryStore.getState().setOpen(true, 'sessions')} />
         <HistoryCenterModal />
+        <SshManagerModal onConnectSsh={handleConnectSsh} onExecDocker={handleExecDocker} />
         <SettingsModal />
         <SkinSwitcherModal />
         <PathRegisterModal onToast={showToast} />
@@ -454,10 +620,11 @@ function WorkspaceApp() {
           {projectRoot ? <GlassPeekPanel /> : null}
         </main>
       </div>
-      {projectRoot ? <QuickOpenModal /> : null}
+      {projectRoot || workspaceKind === 'scratch-home' ? <QuickOpenModal /> : null}
       <CommandPaletteModal />
       <DraftBoxModal />
       <HistoryCenterModal />
+      <SshManagerModal onConnectSsh={handleConnectSsh} onExecDocker={handleExecDocker} />
       <SettingsModal />
       <SkinSwitcherModal />
       <PathRegisterModal onToast={showToast} />

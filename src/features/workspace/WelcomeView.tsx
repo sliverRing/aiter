@@ -5,6 +5,7 @@ import { getShortcutKeycaps } from '@/core/shortcuts/registry';
 import { abbreviatePath } from '@/core/utils';
 import { SkinBrandEmblem, SkinIcon } from '@/design-system/icons';
 import { IconButton, Keycap, SkinAmbientStage } from '@/design-system/primitives';
+import { useRemoteStore } from '@/features/remote';
 import { useSkinStore } from '@/skins';
 import { useWorkspaceStore } from './store';
 
@@ -33,6 +34,7 @@ export function WelcomeView({ onOpenHistory }: WelcomeViewProps) {
   const browseAndOpenProject = useWorkspaceStore((s) => s.browseAndOpenProject);
   const openProjectPath = useWorkspaceStore((s) => s.openProjectPath);
   const removeRecent = useWorkspaceStore((s) => s.removeRecent);
+  const setRemoteManagerOpen = useRemoteStore((s) => s.setManagerOpen);
 
   return (
     <div className="welcome-stage relative flex h-screen w-screen flex-col overflow-hidden">
@@ -79,7 +81,7 @@ export function WelcomeView({ onOpenHistory }: WelcomeViewProps) {
           </div>
 
           <div className="mt-7 w-full">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <button
                 type="button"
                 onClick={() => void browseAndOpenProject('replace')}
@@ -111,6 +113,22 @@ export function WelcomeView({ onOpenHistory }: WelcomeViewProps) {
                   <Keycap keys={getShortcutKeycaps('workspace.newScratch')} />
                 </span>
                 <span className="truncate">{t('welcome.openScratch')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setRemoteManagerOpen(true, 'hosts')}
+                className="welcome-cta-secondary flex min-h-[70px] w-full flex-col justify-between gap-2.5 rounded-skin-lg px-4 py-3 text-left text-[13px] font-medium text-secondary hover:text-primary"
+              >
+                <span className="flex w-full items-center justify-between gap-2">
+                  <SkinIcon
+                    name="remote-server"
+                    size={18}
+                    packId={packId}
+                    className="shrink-0 text-accent-alt"
+                  />
+                  <Keycap keys={getShortcutKeycaps('workspace.sshManager')} />
+                </span>
+                <span className="truncate">{t('welcome.openSshManager')}</span>
               </button>
             </div>
             <p className="mt-2.5 text-center text-[11px] text-muted">{t('welcome.dropHint')}</p>

@@ -8,6 +8,7 @@ import { showToast } from '@/core/toast';
 import { useHistoryStore } from '@/features/history';
 import { usePeekStore } from '@/features/peek';
 import { usePresetStore } from '@/features/presets';
+import { useRemoteStore } from '@/features/remote';
 import { useSearchStore } from '@/features/search';
 import { useTreeStore } from '@/features/sidebar';
 import { canClosePaneInWorkspace, useDraftStore, useTerminalStore } from '@/features/terminal';
@@ -79,9 +80,23 @@ export function useGlobalShortcuts() {
         ws.skinSwitcherOpen ||
         ws.quickOpenVisible ||
         ws.commandPaletteVisible ||
+        useRemoteStore.getState().managerOpen ||
         draft.open ||
         hist.open ||
         usePresetStore.getState().isPresetModalOpen();
+
+      if (e.altKey === false && e.shiftKey && (key === 's' || e.code === 'KeyS')) {
+        e.preventDefault();
+        ws.closeSettings();
+        ws.setSkinSwitcherOpen(false);
+        ws.setQuickOpenVisible(false);
+        ws.setCommandPaletteVisible(false);
+        draft.closeDraft();
+        hist.setOpen(false);
+        const rem = useRemoteStore.getState();
+        rem.setManagerOpen(!rem.managerOpen);
+        return;
+      }
 
       const isSkinSwitcherChord = (key === 't' || e.code === 'KeyT') && e.altKey && !e.shiftKey;
       if (isSkinSwitcherChord) {
@@ -147,7 +162,7 @@ export function useGlobalShortcuts() {
         return;
       }
 
-      if (hasProject && key === 'p' && !e.shiftKey && !e.altKey) {
+      if (inWorkspace && key === 'p' && !e.shiftKey && !e.altKey) {
         e.preventDefault();
         ws.closeSettings();
         ws.setSkinSwitcherOpen(false);

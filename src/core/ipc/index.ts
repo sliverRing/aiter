@@ -1,6 +1,12 @@
 export { clipboardSaveImage } from './clipboard';
 export { IpcClientError, normalizeIpcError } from './client';
-export { pickExportTextPath, pickExecutableFile, pickProjectFolder } from './dialog';
+export {
+  pickExecutableFile,
+  pickExportTextPath,
+  pickLocalDownloadPath,
+  pickLocalUploadFiles,
+  pickProjectFolder,
+} from './dialog';
 export {
   envApplyPathRegister,
   envGetSummary,
@@ -14,6 +20,7 @@ export {
   onLspRpcRecv,
   onMenuOpenProject,
   onOpenProjectPath,
+  onOpenSshHost,
   onPeekDetachedClosed,
   onPeekInject,
   onPeekOpenFile,
@@ -21,6 +28,7 @@ export {
   onPtyOscCwd,
   onPtyStatus,
   onQuickTerminalShown,
+  onRemoteSendToLocalAi,
   onSettingsChanged,
 } from './events';
 export type { MenuOpenProjectMode, UnlistenFn } from './events';
@@ -121,6 +129,23 @@ export {
   ptyWrite,
   ptyWriteBatch,
 } from './pty';
+export {
+  dockerListContainers,
+  sftpDownload,
+  sftpHostStats,
+  sftpSetRoot,
+  sftpUpload,
+  sshHostDelete,
+  sshHostsList,
+  sshHostSave,
+  sshHostTest,
+  sshTunnelAcquire,
+  sshTunnelReconnectHost,
+  sshTunnelRelease,
+  sshTunnelStatus,
+  windowEmitRemoteSendToAi,
+  windowOpenRemoteSftp,
+} from './remote';
 export { settingsGet, settingsSave } from './settings';
 export { snippetsList, snippetsSave } from './snippet';
 export {

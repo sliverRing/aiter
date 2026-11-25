@@ -8,6 +8,7 @@ import { CliBrandEmblem, SkinIcon } from '@/design-system/icons';
 import { Keycap, SkinAmbientStage } from '@/design-system/primitives';
 import { useHistoryStore } from '@/features/history';
 import { usePresetStore } from '@/features/presets';
+import { useRemoteStore } from '@/features/remote';
 import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
 import { ResumeSkeletonCard } from './ResumeSkeletonCard';
@@ -44,6 +45,19 @@ export function QuickLauncher({ paneId, isFocused }: QuickLauncherProps) {
   const projectConfig = useWorkspaceStore((s) => s.projectConfig);
   const toggleAutoLaunchPreset = useWorkspaceStore((s) => s.toggleAutoLaunchPreset);
   const [showUnavailable, setShowUnavailable] = useState(false);
+
+  const hosts = useRemoteStore((s) => s.hosts);
+  const dockerContainers = useRemoteStore((s) => s.dockerContainers);
+  const loadHosts = useRemoteStore((s) => s.loadHosts);
+  const loadDocker = useRemoteStore((s) => s.loadDocker);
+  const setRemoteManagerOpen = useRemoteStore((s) => s.setManagerOpen);
+  const launchSshInPane = useTerminalStore((s) => s.launchSshInPane);
+  const openDockerSession = useTerminalStore((s) => s.openDockerSession);
+
+  useEffect(() => {
+    void loadHosts();
+    void loadDocker();
+  }, [loadHosts, loadDocker]);
 
   const handleLocateBinary = async (target: CliPreset) => {
     const selected = await pickExecutableFile(t('launcher.locateBinTitle'));
@@ -320,6 +334,68 @@ export function QuickLauncher({ paneId, isFocused }: QuickLauncherProps) {
             </div>
           </div>
         ) : null}
+
+        <div className="flex flex-col gap-2 px-1">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-medium text-muted">
+              {t('launcher.remoteSectionTitle')}
+            </span>
+            <button
+              type="button"
+              onClick={() => setRemoteManagerOpen(true, 'hosts')}
+              className="glass-pill cursor-pointer rounded-skin-sm px-2 py-0.5 text-[10px] text-secondary hover:text-primary"
+            >
+              {t('launcher.manageHostsBtn')}
+            </button>
+          </div>
+          {hosts.length > 0 || dockerContainers.length > 0 ? (
+            <div className="flex flex-wrap gap-1.5">
+              {hosts.slice(0, 6).map((h) => (
+                <button
+                  key={h.id}
+                  type="button"
+                  onClick={() => launchSshInPane(paneId, h)}
+                  className="glass-pill inline-flex cursor-pointer items-center gap-1.5 rounded-skin-sm px-2.5 py-1 text-[11px] text-primary hover:border-strong"
+                >
+                  <SkinIcon
+                    name="remote-server"
+                    size={14}
+                    packId={packId}
+                    className="text-accent-alt"
+                  />
+                  <span className="truncate font-medium">{h.name}</span>
+                  {h.envTag ? (
+                    <span
+                      className={
+                        h.envTag === 'prod'
+                          ? 'font-mono text-[9px] text-status-deleted'
+                          : 'font-mono text-[9px] text-muted'
+                      }
+                    >
+                      {h.envTag.toUpperCase()}
+                    </span>
+                  ) : null}
+                </button>
+              ))}
+              {dockerContainers.slice(0, 4).map((ctr) => (
+                <button
+                  key={ctr.id}
+                  type="button"
+                  onClick={() => openDockerSession(ctr, 'active')}
+                  className="glass-pill inline-flex cursor-pointer items-center gap-1.5 rounded-skin-sm px-2.5 py-1 text-[11px] text-secondary hover:border-strong hover:text-primary"
+                >
+                  <SkinIcon
+                    name="docker-container"
+                    size={14}
+                    packId={packId}
+                    className="text-accent-alt"
+                  />
+                  <span className="truncate">{ctr.name}</span>
+                </button>
+              ))}
+            </div>
+          ) : null}
+        </div>
       </div>
     </div>
   );

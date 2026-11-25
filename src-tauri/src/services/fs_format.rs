@@ -40,7 +40,7 @@ pub fn encode_base64(input: &[u8]) -> String {
     out
 }
 
-fn image_mime_for_path(rel_path: &str) -> Option<&'static str> {
+pub fn image_mime_for_path(rel_path: &str) -> Option<&'static str> {
     let ext = Path::new(rel_path)
         .extension()
         .and_then(|s| s.to_str())

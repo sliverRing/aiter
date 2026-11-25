@@ -9,6 +9,7 @@ pub enum WorkspaceKind {
     Welcome,
     LocalProject,
     ScratchHome,
+    RemoteSftp,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -19,6 +20,7 @@ pub struct WindowBootContext {
     pub last_project_path: Option<String>,
     pub pending_project_path: Option<String>,
     pub pending_scratch: bool,
+    pub pending_ssh_host: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

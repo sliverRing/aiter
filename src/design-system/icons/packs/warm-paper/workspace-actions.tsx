@@ -95,4 +95,49 @@ export const workspaceActionIcons = {
       <path d="M2.6 2.6 6.8 6.8M13.4 13.4 9.2 9.2" />
     </PaperFrame>
   ),
+  'remote-server': (p) => (
+    <PaperFrame {...p}>
+      <rect
+        x="2.6"
+        y="2.8"
+        width="10.8"
+        height="4.2"
+        rx="1.4"
+        fill="var(--accent)"
+        fillOpacity={0.12}
+      />
+      <rect
+        x="2.6"
+        y="9"
+        width="10.8"
+        height="4.2"
+        rx="1.4"
+        fill="var(--accent)"
+        fillOpacity={0.08}
+      />
+      <circle cx="4.8" cy="4.9" r="0.7" fill="var(--accent)" stroke="none" />
+      <circle cx="4.8" cy="11.1" r="0.7" fill="var(--accent)" stroke="none" />
+      <path d="M7.5 4.9h4M7.5 11.1h4" />
+    </PaperFrame>
+  ),
+  'docker-container': (p) => (
+    <PaperFrame {...p}>
+      <path
+        d="M2.4 8.2h11.2c-.3 2.8-2 4.6-5.2 4.6-3.1 0-5.4-1.5-6-4.6Z"
+        fill="var(--accent)"
+        fillOpacity={0.14}
+      />
+      <rect x="4" y="5.4" width="2" height="2" rx="0.3" />
+      <rect x="6.8" y="5.4" width="2" height="2" rx="0.3" />
+      <rect x="9.6" y="5.4" width="2" height="2" rx="0.3" />
+      <rect x="6.8" y="3" width="2" height="2" rx="0.3" stroke="var(--accent)" />
+    </PaperFrame>
+  ),
+  'tunnel-link': (p) => (
+    <PaperFrame {...p}>
+      <path d="M6.5 10.2 5 11.7a2.4 2.4 0 0 1-3.4-3.4L3.8 6a2.4 2.4 0 0 1 3.4 0" />
+      <path d="M9.5 5.8 11 4.3a2.4 2.4 0 0 1 3.4 3.4L12.2 10a2.4 2.4 0 0 1-3.4 0" />
+      <path d="m6 10 4-4" stroke="var(--accent)" />
+    </PaperFrame>
+  ),
 } satisfies Record<string, SvgIconComponent>;

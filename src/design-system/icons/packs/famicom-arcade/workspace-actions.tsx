@@ -86,4 +86,29 @@ export const workspaceActionIcons = {
       <path d="M2.6 2.6 6.8 6.8M13.4 13.4 9.2 9.2" />
     </ArcadeFrame>
   ),
+  'remote-server': (p) => (
+    <ArcadeFrame {...p}>
+      <path d="M2.5 3h11v4h-11z" fill="currentColor" fillOpacity={0.12} />
+      <path d="M2.5 9h11v4h-11z" fill="currentColor" fillOpacity={0.12} />
+      <rect x="4" y="4.3" width="1.6" height="1.4" fill="var(--accent)" stroke="none" />
+      <rect x="4" y="10.3" width="1.6" height="1.4" fill="var(--accent-alt)" stroke="none" />
+      <path d="M7.5 5h4M7.5 11h4" />
+    </ArcadeFrame>
+  ),
+  'docker-container': (p) => (
+    <ArcadeFrame {...p}>
+      <path d="M2.2 8.2h11.6v2.6L12 13H4l-1.8-2.2V8.2Z" fill="currentColor" fillOpacity={0.12} />
+      <rect x="4" y="5.4" width="2" height="2" />
+      <rect x="6.8" y="5.4" width="2" height="2" stroke="var(--accent-alt)" />
+      <rect x="9.6" y="5.4" width="2" height="2" />
+      <rect x="6.8" y="2.8" width="2" height="2" stroke="var(--accent)" />
+    </ArcadeFrame>
+  ),
+  'tunnel-link': (p) => (
+    <ArcadeFrame {...p}>
+      <path d="M6.4 10.4 4.8 12H2.5V9.7L4.8 7.4h2.1" />
+      <path d="M9.6 5.6 11.2 4h2.3v2.3l-2.3 2.3H9.1" stroke="var(--accent-alt)" />
+      <path d="m5.8 10.2 4.4-4.4" stroke="var(--accent)" />
+    </ArcadeFrame>
+  ),
 } satisfies Record<string, SvgIconComponent>;

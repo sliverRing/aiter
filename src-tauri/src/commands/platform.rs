@@ -23,7 +23,7 @@ pub async fn window_get_boot_context(
             .await
             .map_err(|err| AppError::new(ErrorCode::ConfigIoError, err.to_string()))??;
 
-    let (pending_project_path, pending_scratch) = if window_label == "main" {
+    let (pending_project_path, pending_scratch, pending_ssh_host) = if window_label == "main" {
         let mut pending = state.platform.take_pending_and_mark_booted().into_iter();
         let first = pending.next();
         let rest: Vec<OpenTarget> = pending.collect();
@@ -41,17 +41,24 @@ pub async fn window_get_boot_context(
                                 &app_clone, &path_str, None,
                             );
                         }
+                        OpenTarget::Ssh(host) => {
+                            use tauri::Emitter;
+                            let _ = app_clone.emit_to("main", "open-ssh-host", host);
+                        }
                     }
                 }
             });
         }
         match first {
-            Some(OpenTarget::Project(path)) => (Some(path.to_string_lossy().to_string()), false),
-            Some(OpenTarget::Scratch) => (None, true),
-            None => (None, false),
+            Some(OpenTarget::Project(path)) => {
+                (Some(path.to_string_lossy().to_string()), false, None)
+            }
+            Some(OpenTarget::Scratch) => (None, true, None),
+            Some(OpenTarget::Ssh(host)) => (None, false, Some(host)),
+            None => (None, false, None),
         }
     } else {
-        (None, false)
+        (None, false, None)
     };
 
     Ok(WindowBootContext {
@@ -59,6 +66,7 @@ pub async fn window_get_boot_context(
         last_project_path,
         pending_project_path,
         pending_scratch,
+        pending_ssh_host,
     })
 }
 

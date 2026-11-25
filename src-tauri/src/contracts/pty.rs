@@ -26,6 +26,10 @@ pub struct PtySpawnRequest {
     pub env: Option<HashMap<String, String>>,
     #[serde(default)]
     pub triggers: Option<Vec<String>>,
+    #[serde(default)]
+    pub ssh_host_id: Option<String>,
+    #[serde(default)]
+    pub ssh_remote_dir: Option<String>,
     pub cols: u16,
     pub rows: u16,
 }

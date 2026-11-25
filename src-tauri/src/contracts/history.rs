@@ -37,6 +37,10 @@ pub struct SavedWindowEntry {
     pub workspace_kind: WorkspaceKind,
     pub project_root: Option<String>,
     pub scratch_cwd: Option<String>,
+    #[serde(default)]
+    pub remote_host_id: Option<String>,
+    #[serde(default)]
+    pub remote_root: Option<String>,
     pub focused: bool,
     pub x: Option<i32>,
     pub y: Option<i32>,

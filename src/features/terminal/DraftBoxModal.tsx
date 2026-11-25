@@ -78,14 +78,15 @@ export function DraftBoxModal() {
   const [snippetIdx, setSnippetIdx] = useState(0);
   const [recentDrafts, setRecentDrafts] = useState<DraftHistoryEntry[]>([]);
   const [historyIdx, setHistoryIdx] = useState<number>(-1);
+  const [includeRemoteSsh, setIncludeRemoteSsh] = useState(false);
 
+  const countActiveTabBroadcastTargets = useTerminalStore((s) => s.countActiveTabBroadcastTargets);
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? null;
   const leafIds = activeTab ? collectLeafPaneIds(activeTab.root) : [];
   const focusedPane = activeTab ? panes[activeTab.focusedPaneId] : undefined;
   const focusedIndex = Math.max(1, leafIds.indexOf(activeTab?.focusedPaneId ?? '') + 1);
-  const runningCount = leafIds.filter(
-    (id) => panes[id]?.mode === 'terminal' && Boolean(panes[id]?.ptyId),
-  ).length;
+  const { localRunning, remoteSshRunning } = countActiveTabBroadcastTargets();
+  const runningCount = includeRemoteSsh ? localRunning + remoteSshRunning : localRunning;
 
   const insertAtCursor = useCallback(
     (snippetText: string, replaceFrom?: number, replaceTo?: number) => {
@@ -127,6 +128,7 @@ export function DraftBoxModal() {
   useEffect(() => {
     if (!open) {
       setHistoryIdx(-1);
+      setIncludeRemoteSsh(false);
       return;
     }
     let cancelled = false;
@@ -171,12 +173,19 @@ export function DraftBoxModal() {
   const handleSubmit = () => {
     if (!text.trim()) return;
     if (targetMode === 'broadcast') {
-      const sent = sendBatch(text);
+      const sent = sendBatch(text, includeRemoteSsh);
       if (sent > 0) {
         void historyDraftRecord(projectRoot, text, 'broadcast').catch(() => {});
         clearDraftText();
         closeDraft();
-        showToast(t('draft.sentBatch', { count: sent }), 'info');
+        if (!includeRemoteSsh && remoteSshRunning > 0) {
+          showToast(
+            t('draft.broadcastSkippedRemoteToast', { count: sent, skipped: remoteSshRunning }),
+            'info',
+          );
+        } else {
+          showToast(t('draft.sentBatch', { count: sent }), 'info');
+        }
       } else showToast(t('draft.noRunningPane'), 'error');
       return;
     }
@@ -266,6 +275,23 @@ export function DraftBoxModal() {
             <SkinIcon name="close" size={14} packId={packId} />
           </button>
         </div>
+
+        {targetMode === 'broadcast' && remoteSshRunning > 0 ? (
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-skin-sm border border-subtle bg-status-modified/10 px-2.5 py-1.5 text-[11px] text-primary">
+            <span className="text-secondary">
+              {t('draft.sshSkipNotice', { count: remoteSshRunning })}
+            </span>
+            <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium text-primary select-none">
+              <input
+                type="checkbox"
+                checked={includeRemoteSsh}
+                onChange={(e) => setIncludeRemoteSsh(e.target.checked)}
+                className="cursor-pointer accent-accent"
+              />
+              <span>{t('draft.includeRemoteSshLabel')}</span>
+            </label>
+          </div>
+        ) : null}
 
         <textarea
           ref={areaRef}

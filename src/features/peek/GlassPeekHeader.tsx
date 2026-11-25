@@ -13,12 +13,14 @@ export interface GlassPeekHeaderProps {
   canSave: boolean;
   saving: boolean;
   hasGitChange: boolean;
+  isRemoteSftp?: boolean | undefined;
   viewMode: PeekViewMode;
   diffLayout: PeekDiffLayout;
   diffScope?: GitDiffScope | undefined;
   commitShortHash?: string | null | undefined;
   markdownSplit?: boolean | undefined;
   onToggleMarkdownSplit?: (() => void) | undefined;
+  onSendToLocalAi?: (() => void) | undefined;
   secondaryTabOptions?: ReadonlyArray<{ id: string; title: string; relPath: string }> | undefined;
   selectedSecondaryTabId?: string | undefined;
   onSelectSecondaryTab?: ((tabId: string) => void) | undefined;
@@ -37,12 +39,14 @@ export function GlassPeekHeader({
   canSave,
   saving,
   hasGitChange,
+  isRemoteSftp = false,
   viewMode,
   diffLayout,
   diffScope = 'head',
   commitShortHash = null,
   markdownSplit = false,
   onToggleMarkdownSplit,
+  onSendToLocalAi,
   secondaryTabOptions,
   selectedSecondaryTabId,
   onSelectSecondaryTab,
@@ -139,18 +143,31 @@ export function GlassPeekHeader({
                 <span>{t('peek.mdSplitLabel')}</span>
               </button>
             ) : null}
-            <button
-              type="button"
-              onClick={() => onSetViewMode('diff')}
-              className={[
-                'inline-flex h-[20px] cursor-pointer items-center gap-1 rounded-[4px] px-1.5 font-medium transition-colors',
-                viewMode === 'diff' ? 'bg-active text-primary' : 'text-muted hover:text-primary',
-              ].join(' ')}
-            >
-              <SkinIcon name="view-diff" size={14} packId={packId} />
-              <span>{t('peek.modeDiff')}</span>
-            </button>
+            {!isRemoteSftp ? (
+              <button
+                type="button"
+                onClick={() => onSetViewMode('diff')}
+                className={[
+                  'inline-flex h-[20px] cursor-pointer items-center gap-1 rounded-[4px] px-1.5 font-medium transition-colors',
+                  viewMode === 'diff' ? 'bg-active text-primary' : 'text-muted hover:text-primary',
+                ].join(' ')}
+              >
+                <SkinIcon name="view-diff" size={14} packId={packId} />
+                <span>{t('peek.modeDiff')}</span>
+              </button>
+            ) : null}
           </div>
+        ) : null}
+
+        {isRemoteSftp && onSendToLocalAi ? (
+          <button
+            type="button"
+            onClick={onSendToLocalAi}
+            className="glass-pill inline-flex h-[22px] cursor-pointer items-center gap-1 rounded-skin-sm px-2 text-[10.5px] font-medium text-accent-alt hover:border-strong hover:text-primary"
+          >
+            <SkinIcon name="send-to-terminal" size={14} packId={packId} />
+            <span>{t('sftp.sendToAiBtn')}</span>
+          </button>
         ) : null}
 
         {viewMode === 'diff' && !commitShortHash && onSetDiffScope ? (

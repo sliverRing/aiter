@@ -4,6 +4,7 @@ import type {
   ProjectConfig,
   ProjectLastLayout,
   ProjectSummary,
+  SshEnvTag,
   WorkspaceKind,
 } from '@/core/contracts/generated';
 import {
@@ -29,6 +30,7 @@ export interface ConfirmRequest {
   body: string;
   confirmLabel?: string | undefined;
   cancelLabel?: string | undefined;
+  requireConfirmText?: string | undefined;
   onConfirm: () => void;
 }
 
@@ -37,6 +39,11 @@ interface WorkspaceState {
   workspaceKind: WorkspaceKind;
   homeDir: string;
   scratchInitialCwd: string | null;
+  remoteHostId: string | null;
+  remoteHostName: string | null;
+  remoteEnvTag: SshEnvTag | null;
+  followTerminalCwd: boolean;
+  showRemoteStats: boolean;
   bootReady: boolean;
   projectRoot: string | null;
   projectConfig: ProjectConfig | null;
@@ -52,6 +59,15 @@ interface WorkspaceState {
   confirmRequest: ConfirmRequest | null;
   setHomeDir: (homeDir: string) => void;
   enterScratchHome: (homeDir: string, initialCwd?: string | null) => void;
+  initRemoteSftp: (
+    hostId: string,
+    hostName: string,
+    remoteRoot: string,
+    envTag?: SshEnvTag | null,
+  ) => void;
+  setRemoteRoot: (remoteRoot: string) => void;
+  toggleFollowTerminalCwd: () => void;
+  toggleShowRemoteStats: () => void;
   returnToWelcome: () => Promise<void>;
   initWindow: (initialProjectRoot: string | null) => Promise<ProjectConfig | null>;
   loadRecentProjects: () => Promise<void>;
@@ -78,6 +94,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   workspaceKind: 'welcome',
   homeDir: '',
   scratchInitialCwd: null,
+  remoteHostId: null,
+  remoteHostName: null,
+  remoteEnvTag: null,
+  followTerminalCwd: false,
+  showRemoteStats: true,
   bootReady: false,
   projectRoot: null,
   projectConfig: null,
@@ -99,6 +120,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       workspaceKind: 'scratch-home',
       homeDir: resolvedHome,
       scratchInitialCwd: initialCwd?.trim() ? initialCwd.trim() : null,
+      remoteHostId: null,
+      remoteHostName: null,
+      remoteEnvTag: null,
       bootReady: true,
       projectRoot: null,
       projectConfig: null,
@@ -107,6 +131,32 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     void windowMarkScratch(label).catch(() => {});
     void windowSetTitle(label, 'Aiter — ~').catch(() => {});
   },
+  initRemoteSftp: (hostId, hostName, remoteRoot, envTag = null) => {
+    const label = get().windowLabel;
+    set({
+      workspaceKind: 'remote-sftp',
+      remoteHostId: hostId,
+      remoteHostName: hostName,
+      remoteEnvTag: envTag,
+      projectRoot: remoteRoot,
+      projectConfig: null,
+      scratchInitialCwd: null,
+      sidebarCollapsed: false,
+      bootReady: true,
+    });
+    void windowSetTitle(label, `Aiter SFTP — ${hostName} (${remoteRoot})`).catch(() => {});
+  },
+  setRemoteRoot: (remoteRoot) => {
+    const { windowLabel, remoteHostName } = get();
+    set({ projectRoot: remoteRoot });
+    if (remoteHostName) {
+      void windowSetTitle(windowLabel, `Aiter SFTP — ${remoteHostName} (${remoteRoot})`).catch(
+        () => {},
+      );
+    }
+  },
+  toggleFollowTerminalCwd: () => set((s) => ({ followTerminalCwd: !s.followTerminalCwd })),
+  toggleShowRemoteStats: () => set((s) => ({ showRemoteStats: !s.showRemoteStats })),
   returnToWelcome: async () => {
     const label = get().windowLabel;
     await windowCloseCleanup(label).catch(() => {});
@@ -114,6 +164,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set({
       workspaceKind: 'welcome',
       scratchInitialCwd: null,
+      remoteHostId: null,
+      remoteHostName: null,
+      remoteEnvTag: null,
       bootReady: true,
       projectRoot: null,
       projectConfig: null,

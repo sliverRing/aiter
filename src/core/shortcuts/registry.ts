@@ -9,6 +9,7 @@ export type ActionId =
   | 'workspace.commandPalette'
   | 'workspace.projectSearch'
   | 'workspace.historyCenter'
+  | 'workspace.sshManager'
   | 'workspace.settings'
   | 'terminal.newTab'
   | 'terminal.reopenClosed'
@@ -110,6 +111,13 @@ export const ACTION_SHORTCUTS: Record<ActionId, ShortcutBinding> = {
     macKeycap: ['Cmd', 'Shift', 'H'],
     winKeycap: ['Ctrl', 'Shift', 'H'],
     descriptionKey: 'shortcuts.historyCenter',
+    scopes: GLOBAL_SCOPES,
+  },
+  'workspace.sshManager': {
+    id: 'workspace.sshManager',
+    macKeycap: ['Cmd', 'Shift', 'S'],
+    winKeycap: ['Ctrl', 'Shift', 'S'],
+    descriptionKey: 'titlebar.sshManagerAria',
     scopes: GLOBAL_SCOPES,
   },
   'workspace.settings': {

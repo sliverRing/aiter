@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 
 import type { AiSessionSummary, FuzzyFileMatch } from '@/core/contracts/generated';
-import { useI18n } from '@/core/i18n';
-import { fsFuzzySearch, historyAiSessionsScan } from '@/core/ipc';
+import { formatAppError, useI18n } from '@/core/i18n';
+import { fsFuzzySearch, historyAiSessionsScan, normalizeIpcError } from '@/core/ipc';
 import { useToastStore } from '@/core/toast';
 import { FileTypeIcon, SkinIcon } from '@/design-system/icons';
 import { Keycap, usePresence } from '@/design-system/primitives';
 import { useHistoryStore } from '@/features/history';
 import { extractDocumentSymbols, usePeekStore } from '@/features/peek';
+import { resolveHostDisplayTarget, useRemoteStore } from '@/features/remote';
 import { useSearchStore } from '@/features/search';
 import { useTreeStore } from '@/features/sidebar';
 import { useTerminalStore } from '@/features/terminal';
@@ -17,6 +18,7 @@ import { useSkinStore } from '@/skins';
 export function QuickOpenModal() {
   const { t } = useI18n();
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
+  const workspaceKind = useWorkspaceStore((s) => s.workspaceKind);
   const projectRoot = useWorkspaceStore((s) => s.projectRoot);
   const visible = useWorkspaceStore((s) => s.quickOpenVisible);
   const setQuickOpenVisible = useWorkspaceStore((s) => s.setQuickOpenVisible);
@@ -24,6 +26,13 @@ export function QuickOpenModal() {
   const peekRelPath = usePeekStore((s) => s.relPath);
   const peekDraftContent = usePeekStore((s) => s.draftContent);
 
+  const hosts = useRemoteStore((s) => s.hosts);
+  const dockerContainers = useRemoteStore((s) => s.dockerContainers);
+  const loadHosts = useRemoteStore((s) => s.loadHosts);
+  const loadDocker = useRemoteStore((s) => s.loadDocker);
+  const openSftpWindow = useRemoteStore((s) => s.openSftpWindow);
+  const openSshSession = useTerminalStore((s) => s.openSshSession);
+  const openDockerSession = useTerminalStore((s) => s.openDockerSession);
   const injectPathToActivePane = useTerminalStore((s) => s.injectPathToActivePane);
   const showToast = useToastStore((s) => s.showToast);
 
@@ -33,14 +42,21 @@ export function QuickOpenModal() {
   const [activeIdx, setActiveIdx] = useState(0);
   const listRef = useRef<HTMLDivElement | null>(null);
 
+  const hasWorkspace = Boolean(projectRoot) || workspaceKind === 'scratch-home';
   const trimmedQuery = query.trimStart();
   const isCommandHandoff = trimmedQuery.startsWith('>');
   const isHistoryMode = trimmedQuery.toLowerCase().startsWith('h:');
   const isSearchMode = trimmedQuery.toLowerCase().startsWith('f:');
+  const isSshMode = trimmedQuery.toLowerCase().startsWith('ssh:') || !projectRoot;
   const isLineMode = trimmedQuery.startsWith(':');
   const isSymbolMode = trimmedQuery.startsWith('@');
   const historyQuery = isHistoryMode ? trimmedQuery.slice(2).trim() : '';
   const searchQuery = isSearchMode ? trimmedQuery.slice(2).trim() : '';
+  const sshQuery = trimmedQuery.toLowerCase().startsWith('ssh:')
+    ? trimmedQuery.slice(4).trim().toLowerCase()
+    : !projectRoot
+      ? trimmedQuery.toLowerCase()
+      : '';
   const symbolQuery = isSymbolMode ? trimmedQuery.slice(1).trim().toLowerCase() : '';
   const rawLineNum = isLineMode ? Number.parseInt(trimmedQuery.slice(1).trim(), 10) : Number.NaN;
   const targetLineNum = Number.isFinite(rawLineNum) && rawLineNum > 0 ? rawLineNum : null;
@@ -68,8 +84,38 @@ export function QuickOpenModal() {
     useWorkspaceStore.getState().setCommandPaletteVisible(true);
   }, [visible, isCommandHandoff, setQuickOpenVisible]);
 
+  const sshItems = useMemo(() => {
+    if (!isSshMode) return [];
+    const hostEntries = hosts
+      .filter(
+        (h) =>
+          !sshQuery ||
+          h.name.toLowerCase().includes(sshQuery) ||
+          h.host.toLowerCase().includes(sshQuery) ||
+          h.username.toLowerCase().includes(sshQuery),
+      )
+      .map((host) => ({ kind: 'ssh' as const, host }));
+    const dockerEntries = dockerContainers
+      .filter(
+        (c) =>
+          !sshQuery ||
+          c.name.toLowerCase().includes(sshQuery) ||
+          c.image.toLowerCase().includes(sshQuery),
+      )
+      .map((container) => ({ kind: 'docker' as const, container }));
+    return [...hostEntries, ...dockerEntries].slice(0, 30);
+  }, [isSshMode, sshQuery, hosts, dockerContainers]);
+
   useEffect(() => {
-    if (!visible || !projectRoot || isCommandHandoff) return;
+    if (!visible || !hasWorkspace || isCommandHandoff) return;
+    if (isSshMode) {
+      void loadHosts();
+      void loadDocker();
+    }
+  }, [visible, hasWorkspace, isCommandHandoff, isSshMode, loadHosts, loadDocker]);
+
+  useEffect(() => {
+    if (!visible || !hasWorkspace || isCommandHandoff) return;
     let cancelled = false;
     if (isHistoryMode) {
       setMatches([]);
@@ -82,7 +128,7 @@ export function QuickOpenModal() {
         },
         () => {},
       );
-    } else if (isLineMode || isSymbolMode || isSearchMode) {
+    } else if (isLineMode || isSymbolMode || isSearchMode || isSshMode || !projectRoot) {
       setMatches([]);
       setHistoryMatches([]);
       setActiveIdx(0);
@@ -100,6 +146,7 @@ export function QuickOpenModal() {
     };
   }, [
     visible,
+    hasWorkspace,
     projectRoot,
     query,
     isCommandHandoff,
@@ -107,6 +154,7 @@ export function QuickOpenModal() {
     isLineMode,
     isSymbolMode,
     isSearchMode,
+    isSshMode,
     historyQuery,
   ]);
 
@@ -121,12 +169,12 @@ export function QuickOpenModal() {
       ?.scrollIntoView({ block: 'nearest' });
   }, [visible, activeIdx]);
 
-  const { mounted, phase } = usePresence(visible && Boolean(projectRoot), 150);
+  const { mounted, phase } = usePresence(visible && hasWorkspace, 150);
 
-  if (!mounted || !projectRoot) return null;
+  if (!mounted || !hasWorkspace) return null;
 
   const blindInject = (match: FuzzyFileMatch | undefined) => {
-    if (!match) return;
+    if (!match || !projectRoot) return;
     const absPath = `${projectRoot}/${match.relPath}`;
     if (injectPathToActivePane(match.relPath, absPath)) {
       showToast(t('toast.pathInjected', { path: match.relPath }), 'info');
@@ -150,6 +198,7 @@ export function QuickOpenModal() {
   };
 
   const openSearchPane = () => {
+    if (!projectRoot) return;
     setQuickOpenVisible(false);
     const ws = useWorkspaceStore.getState();
     if (ws.sidebarCollapsed) ws.toggleSidebar();
@@ -168,18 +217,40 @@ export function QuickOpenModal() {
     setQuickOpenVisible(false);
   };
 
-  const isPlainFileMode = !isHistoryMode && !isSearchMode && !isLineMode && !isSymbolMode;
+  const activateSshItem = (idx: number, openSftp: boolean) => {
+    const item = sshItems[idx];
+    if (!item) return;
+    setQuickOpenVisible(false);
+    if (item.kind === 'ssh') {
+      if (openSftp) {
+        void openSftpWindow(item.host.id, item.host.defaultRemoteDir).catch((err: unknown) =>
+          showToast(formatAppError(normalizeIpcError(err), t), 'error'),
+        );
+      } else {
+        openSshSession(item.host, 'tab');
+      }
+      return;
+    }
+    openDockerSession(item.container, 'tab');
+  };
+
+  const isPlainFileMode =
+    !isHistoryMode && !isSearchMode && !isLineMode && !isSymbolMode && !isSshMode;
   const totalItems = isHistoryMode
     ? 1 + historyMatches.length
     : isSearchMode
-      ? 1
-      : isLineMode
-        ? activePeekPath
-          ? 1
-          : 0
-        : isSymbolMode
-          ? filteredSymbols.length
-          : matches.length;
+      ? projectRoot
+        ? 1
+        : 0
+      : isSshMode
+        ? sshItems.length
+        : isLineMode
+          ? activePeekPath
+            ? 1
+            : 0
+          : isSymbolMode
+            ? filteredSymbols.length
+            : matches.length;
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Escape') {
@@ -203,6 +274,8 @@ export function QuickOpenModal() {
         openHistoryRow(activeIdx === 0 ? undefined : historyMatches[activeIdx - 1]);
       } else if (isSearchMode) {
         openSearchPane();
+      } else if (isSshMode) {
+        activateSshItem(activeIdx, e.metaKey || e.ctrlKey || e.shiftKey);
       } else if (isLineMode) {
         jumpToLine(targetLineNum);
       } else if (isSymbolMode) {
@@ -278,6 +351,56 @@ export function QuickOpenModal() {
                 );
               })}
             </>
+          ) : isSshMode ? (
+            sshItems.length === 0 ? (
+              <div className="px-4 py-6 text-center text-[12px] text-muted">
+                {t('quickOpen.sshEmpty')}
+              </div>
+            ) : (
+              sshItems.map((entry, idx) => (
+                <button
+                  key={entry.kind === 'ssh' ? entry.host.id : `docker:${entry.container.id}`}
+                  type="button"
+                  data-active={idx === activeIdx ? 'true' : 'false'}
+                  onMouseEnter={() => setActiveIdx(idx)}
+                  onClick={(e) => activateSshItem(idx, e.metaKey || e.ctrlKey || e.shiftKey)}
+                  className="skin-list-item flex h-[32px] w-full cursor-pointer items-center justify-between gap-2 rounded-skin-sm px-2.5 text-left text-[12px] text-secondary"
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    <SkinIcon
+                      name={entry.kind === 'ssh' ? 'remote-server' : 'docker-container'}
+                      size={14}
+                      packId={packId}
+                      className="shrink-0 text-accent-alt"
+                    />
+                    <span className="truncate font-medium text-primary">
+                      {entry.kind === 'ssh' ? entry.host.name : entry.container.name}
+                    </span>
+                    <span className="truncate font-mono text-[11px] text-muted">
+                      {entry.kind === 'ssh'
+                        ? resolveHostDisplayTarget(entry.host)
+                        : entry.container.image}
+                    </span>
+                    {entry.kind === 'ssh' && entry.host.envTag ? (
+                      <span
+                        className={
+                          entry.host.envTag === 'prod'
+                            ? 'rounded-[4px] bg-status-deleted/15 px-1 text-[10px] font-semibold text-status-deleted'
+                            : 'rounded-[4px] bg-hover px-1 text-[10px] text-muted'
+                        }
+                      >
+                        {entry.host.envTag.toUpperCase()}
+                      </span>
+                    ) : null}
+                  </div>
+                  {entry.kind === 'ssh' && idx === activeIdx ? (
+                    <span className="shrink-0 font-mono text-[10px] text-muted">
+                      {t('quickOpen.sshEnterHint')}
+                    </span>
+                  ) : null}
+                </button>
+              ))
+            )
           ) : isSearchMode ? (
             <button
               type="button"

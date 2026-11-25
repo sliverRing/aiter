@@ -149,4 +149,33 @@ export const workspaceActionIcons = {
       <rect x="10" y="9" width="3" height="1" fill="var(--accent-alt)" />
     </PixelFrame>
   ),
+  'remote-server': (p) => (
+    <PixelFrame {...p}>
+      <rect x="2" y="3" width="12" height="4" fillOpacity={0.3} />
+      <rect x="2" y="9" width="12" height="4" fillOpacity={0.3} />
+      <rect x="4" y="4" width="2" height="2" fill="var(--accent)" />
+      <rect x="4" y="10" width="2" height="2" fill="var(--accent-alt)" />
+      <rect x="8" y="5" width="4" height="1" />
+      <rect x="8" y="11" width="4" height="1" />
+    </PixelFrame>
+  ),
+  'docker-container': (p) => (
+    <PixelFrame {...p}>
+      <rect x="7" y="3" width="2" height="2" fill="var(--accent)" />
+      <rect x="4" y="6" width="2" height="2" />
+      <rect x="7" y="6" width="2" height="2" />
+      <rect x="10" y="6" width="2" height="2" />
+      <rect x="2" y="9" width="12" height="2" fill="var(--accent-alt)" />
+      <rect x="4" y="11" width="8" height="2" fill="var(--accent-alt)" />
+    </PixelFrame>
+  ),
+  'tunnel-link': (p) => (
+    <PixelFrame {...p}>
+      <rect x="2" y="9" width="2" height="4" />
+      <rect x="4" y="11" width="3" height="2" />
+      <rect x="12" y="3" width="2" height="4" fill="var(--accent)" />
+      <rect x="9" y="3" width="3" height="2" fill="var(--accent)" />
+      <rect x="6" y="7" width="4" height="2" fill="var(--accent-alt)" />
+    </PixelFrame>
+  ),
 } satisfies Record<string, SvgIconComponent>;

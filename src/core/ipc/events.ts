@@ -13,6 +13,7 @@ import type {
   PtyExitEvent,
   PtyOscCwdEvent,
   PtyStatusEvent,
+  RemoteSendToAiEvent,
 } from '@/core/contracts/generated';
 
 export type { UnlistenFn };
@@ -92,4 +93,16 @@ export async function onQuickTerminalShown(handler: () => void): Promise<Unliste
 
 export async function onLspRpcRecv(handler: (event: LspRpcRecvEvent) => void): Promise<UnlistenFn> {
   return getCurrentWindow().listen<LspRpcRecvEvent>('lsp-rpc-recv', (e) => handler(e.payload));
+}
+
+export async function onOpenSshHost(handler: (host: string) => void): Promise<UnlistenFn> {
+  return getCurrentWindow().listen<string>('open-ssh-host', (e) => handler(e.payload));
+}
+
+export async function onRemoteSendToLocalAi(
+  handler: (event: RemoteSendToAiEvent) => void,
+): Promise<UnlistenFn> {
+  return getCurrentWindow().listen<RemoteSendToAiEvent>('remote-send-to-local-ai', (e) =>
+    handler(e.payload),
+  );
 }

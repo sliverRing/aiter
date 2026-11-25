@@ -2,7 +2,7 @@ import { type MouseEvent as ReactMouseEvent, useMemo, useRef } from 'react';
 
 import type { GitHunkAction } from '@/core/contracts/generated';
 import { formatAppError, useI18n } from '@/core/i18n';
-import { normalizeIpcError } from '@/core/ipc';
+import { clipboardWriteText, normalizeIpcError, windowEmitRemoteSendToAi } from '@/core/ipc';
 import { useToastStore } from '@/core/toast';
 import { usePresence, useResizeDrag } from '@/design-system/primitives';
 import { useTreeStore } from '@/features/sidebar';
@@ -18,7 +18,10 @@ import { usePeekStore } from './store';
 export function GlassPeekPanel() {
   const { t } = useI18n();
   const trackResize = useResizeDrag();
+  const workspaceKind = useWorkspaceStore((s) => s.workspaceKind);
   const projectRoot = useWorkspaceStore((s) => s.projectRoot) ?? '';
+  const remoteHostName = useWorkspaceStore((s) => s.remoteHostName) ?? 'remote';
+  const isRemoteSftp = workspaceKind === 'remote-sftp';
   const requestConfirm = useWorkspaceStore((s) => s.requestConfirm);
   const gitEntries = useTreeStore((s) => s.gitEntries);
 
@@ -27,6 +30,7 @@ export function GlassPeekPanel() {
   const panes = useTerminalStore((s) => s.panes);
   const injectLineRefToTarget = useTerminalStore((s) => s.injectLineRefToTarget);
   const injectSnippetToTarget = useTerminalStore((s) => s.injectSnippetToTarget);
+  const countActiveTabBroadcastTargets = useTerminalStore((s) => s.countActiveTabBroadcastTargets);
   const showToast = useToastStore((s) => s.showToast);
 
   const isOpen = usePeekStore((s) => s.isOpen);
@@ -148,17 +152,26 @@ export function GlassPeekPanel() {
     });
   };
 
-  const finalizeInject = (count: number, kind: 'line' | 'snippet') => {
+  const finalizeInject = (
+    count: number,
+    kind: 'line' | 'snippet',
+    target: 'active' | 'all' | string,
+  ) => {
     if (count === 0) {
       showToast(t('draft.noRunningPane'), 'error');
       return;
     }
-    showToast(
-      kind === 'line'
-        ? t('peek.injectedLineToast', { count })
-        : t('peek.injectedSnippetToast', { count }),
-      'info',
-    );
+    const skippedSsh = target === 'all' ? countActiveTabBroadcastTargets().remoteSshRunning : 0;
+    if (skippedSsh > 0) {
+      showToast(t('draft.broadcastSkippedRemoteToast', { count, skipped: skippedSsh }), 'info');
+    } else {
+      showToast(
+        kind === 'line'
+          ? t('peek.injectedLineToast', { count })
+          : t('peek.injectedSnippetToast', { count }),
+        'info',
+      );
+    }
     if (presentation === 'overlay') close();
     window.dispatchEvent(new Event('aiter:focus-terminal'));
   };
@@ -173,7 +186,7 @@ export function GlassPeekPanel() {
       activeSelection.startLine,
       activeSelection.endLine,
     );
-    finalizeInject(count, 'line');
+    finalizeInject(count, 'line', target);
   };
 
   const handleSendSnippet = (target: 'active' | 'all' | string) => {
@@ -185,7 +198,25 @@ export function GlassPeekPanel() {
       activeSelection.endLine,
       activeSelection.text,
     );
-    finalizeInject(count, 'snippet');
+    finalizeInject(count, 'snippet', target);
+  };
+
+  const handleSendToLocalAi = async (tab: (typeof tabsState)[number]) => {
+    const textToSend =
+      activeSelection && tab.id === primaryTab?.id ? activeSelection.text : tab.draftContent;
+    if (!textToSend.trim()) return;
+    try {
+      const sent = await windowEmitRemoteSendToAi(remoteHostName, tab.relPath, textToSend);
+      if (sent) {
+        showToast(t('sftp.sentToLocalAiToast'), 'info');
+      } else {
+        await clipboardWriteText(textToSend);
+        showToast(t('sftp.noLocalAiCopiedToast'), 'info');
+      }
+    } catch {
+      await clipboardWriteText(textToSend).catch(() => {});
+      showToast(t('sftp.noLocalAiCopiedToast'), 'info');
+    }
   };
 
   const startPinnedResize = (e: ReactMouseEvent<HTMLElement>) => {
@@ -208,13 +239,15 @@ export function GlassPeekPanel() {
           isDirty={tab.isDirty}
           canSave={tabCanSave}
           saving={tab.saving}
-          hasGitChange={tabHasGitChange}
+          hasGitChange={!isRemoteSftp && tabHasGitChange}
+          isRemoteSftp={isRemoteSftp}
           viewMode={tab.viewMode}
           diffLayout={tab.diffLayout}
           diffScope={tab.diffScope}
           commitShortHash={tab.commitShortHash}
           markdownSplit={!isSecondary ? markdownSplit : undefined}
           onToggleMarkdownSplit={!isSecondary ? toggleMarkdownSplit : undefined}
+          onSendToLocalAi={isRemoteSftp ? () => void handleSendToLocalAi(tab) : undefined}
           secondaryTabOptions={isSecondary ? splitOptions : undefined}
           selectedSecondaryTabId={isSecondary ? tab.id : undefined}
           onSelectSecondaryTab={isSecondary ? (id) => setSecondaryTab(id) : undefined}
@@ -235,6 +268,7 @@ export function GlassPeekPanel() {
           commitShortHash={tab.commitShortHash}
           markdownSplit={!isSecondary ? markdownSplit : false}
           chunkState={tab.chunkState}
+          disableLsp={isRemoteSftp}
           wordWrap={wordWrap}
           formatting={formatting}
           loading={tab.loading}

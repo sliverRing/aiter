@@ -3,6 +3,7 @@ import { create } from 'zustand';
 import type {
   CliPreset,
   DetectResult,
+  DockerContainerInfo,
   EnvSummary,
   LayoutCommandEvent,
   LayoutDirection,
@@ -13,6 +14,7 @@ import type {
   PtyStatusEvent,
   SavedTabLayout,
   SessionCliKind,
+  SshHostConfig,
 } from '@/core/contracts/generated';
 import { translate, useI18nStore } from '@/core/i18n';
 import { ptyKill, ptyWrite, ptyWriteBatch, windowNotify } from '@/core/ipc';
@@ -47,8 +49,11 @@ import {
   canClosePaneInWorkspace,
   canCloseTabInWorkspace,
   captureLayoutSyncWithGhostTails,
+  createDockerLaunchSpec,
   createLaunchSpec,
+  createSshLaunchSpec,
   isPaneBusy,
+  isRemoteSshPane,
   nextUid,
   tryBuildAutoResumeLaunchSpec,
 } from './storeHelpers';
@@ -91,6 +96,14 @@ interface TerminalState {
     detectMap?: Record<string, DetectResult>,
   ) => void;
   initForScratch: (presets: CliPreset[], initialCwd: string) => void;
+  initForRemoteSftp: (host: SshHostConfig, remoteRoot: string) => void;
+  launchSshInPane: (paneId: string, host: SshHostConfig, remoteDirOverride?: string | null) => void;
+  openSshSession: (
+    host: SshHostConfig,
+    mode: 'tab' | 'split-right' | 'active',
+    remoteDirOverride?: string | null,
+  ) => void;
+  openDockerSession: (container: DockerContainerInfo, mode: 'tab' | 'active') => void;
   applyLayoutSnapshot: (layout: ProjectLastLayout) => void;
   reopenLastClosed: () => boolean;
   createTab: (preset?: CliPreset | null, detectResult?: DetectResult) => void;
@@ -178,6 +191,7 @@ interface TerminalState {
     absPath: string,
     startLine: number,
     endLine: number,
+    includeRemoteSsh?: boolean,
   ) => number;
   injectSnippetToTarget: (
     target: 'active' | 'all' | string,
@@ -185,9 +199,11 @@ interface TerminalState {
     startLine: number,
     endLine: number,
     code: string,
+    includeRemoteSsh?: boolean,
   ) => number;
+  countActiveTabBroadcastTargets: () => { localRunning: number; remoteSshRunning: number };
   sendBracketedTextToActivePane: (text: string) => boolean;
-  broadcastBracketedTextToActiveTab: (text: string) => number;
+  broadcastBracketedTextToActiveTab: (text: string, includeRemoteSsh?: boolean) => number;
 }
 
 function makeEmptyPane(
@@ -533,6 +549,153 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
       cachedPresets: presets,
       cachedDetectMap: {},
     });
+  },
+
+  initForRemoteSftp: (host, remoteRoot) => {
+    const oldPanes = Object.values(get().panes);
+    for (const p of oldPanes) {
+      if (p.ptyId) void ptyKill(p.ptyId);
+    }
+    const spec = createSshLaunchSpec(host, remoteRoot);
+    const pane = makeEmptyPane(spec.title, remoteRoot);
+    pane.mode = 'terminal';
+    pane.launchSpec = spec;
+    pane.status = 'running';
+    const tab: TerminalTab = {
+      id: nextUid('tab'),
+      title: spec.title,
+      root: { type: 'leaf', paneId: pane.id },
+      focusedPaneId: pane.id,
+      zoomedPaneId: null,
+      customTitle: false,
+    };
+    set({
+      tabs: [tab],
+      activeTabId: tab.id,
+      panes: { [pane.id]: pane },
+      closedStack: [],
+      workspaceProjectRoot: remoteRoot,
+    });
+  },
+
+  launchSshInPane: (paneId, host, remoteDirOverride) =>
+    set((state) => {
+      const existing = state.panes[paneId];
+      if (!existing) return state;
+      if (existing.ptyId) void ptyKill(existing.ptyId);
+      const spec = createSshLaunchSpec(host, remoteDirOverride);
+      return {
+        panes: {
+          ...state.panes,
+          [paneId]: {
+            ...existing,
+            mode: 'terminal',
+            ptyId: null,
+            title: spec.title,
+            presetId: null,
+            resumePresetId: null,
+            resumeFallbackReason: null,
+            launchSpec: spec,
+            status: 'running',
+            aiSessionId: null,
+            ghostTailLines: [],
+            activePorts: [],
+            exitInfo: null,
+            ptySpawnedAtMs: null,
+            unreadAttention: false,
+            lastNotice: null,
+          },
+        },
+        tabs: state.tabs.map((tab) =>
+          containsPane(tab.root, paneId) && !tab.customTitle && tab.focusedPaneId === paneId
+            ? { ...tab, title: spec.title }
+            : tab,
+        ),
+      };
+    }),
+
+  openSshSession: (host, mode, remoteDirOverride) => {
+    const { tabs, activeTabId, panes } = get();
+    const activeTab = tabs.find((t) => t.id === activeTabId) ?? null;
+    const focusedPane = activeTab ? panes[activeTab.focusedPaneId] : undefined;
+    if (mode === 'active' && focusedPane && focusedPane.mode !== 'terminal') {
+      get().launchSshInPane(focusedPane.id, host, remoteDirOverride);
+      return;
+    }
+    if (mode === 'split-right' && activeTab) {
+      const ok = get().splitPane(activeTab.focusedPaneId, 'horizontal');
+      if (ok) {
+        const nextTab = get().tabs.find((t) => t.id === activeTab.id);
+        if (nextTab) {
+          get().launchSshInPane(nextTab.focusedPaneId, host, remoteDirOverride);
+          return;
+        }
+      }
+    }
+    const spec = createSshLaunchSpec(host, remoteDirOverride);
+    const pane = makeEmptyPane(spec.title, null);
+    pane.mode = 'terminal';
+    pane.launchSpec = spec;
+    pane.status = 'running';
+    const tab: TerminalTab = {
+      id: nextUid('tab'),
+      title: spec.title,
+      root: { type: 'leaf', paneId: pane.id },
+      focusedPaneId: pane.id,
+      zoomedPaneId: null,
+      customTitle: false,
+    };
+    set((curr) => ({
+      tabs: [...curr.tabs, tab],
+      activeTabId: tab.id,
+      panes: { ...curr.panes, [pane.id]: pane },
+    }));
+  },
+
+  openDockerSession: (container, mode) => {
+    const { tabs, activeTabId, panes } = get();
+    const activeTab = tabs.find((t) => t.id === activeTabId) ?? null;
+    const focusedPane = activeTab ? panes[activeTab.focusedPaneId] : undefined;
+    const spec = createDockerLaunchSpec(container);
+    if (mode === 'active' && focusedPane && focusedPane.mode !== 'terminal') {
+      set((state) => ({
+        panes: {
+          ...state.panes,
+          [focusedPane.id]: {
+            ...focusedPane,
+            mode: 'terminal',
+            ptyId: null,
+            title: spec.title,
+            presetId: null,
+            launchSpec: spec,
+            status: 'running',
+            exitInfo: null,
+            ptySpawnedAtMs: null,
+          },
+        },
+        tabs: state.tabs.map((tab) =>
+          tab.id === activeTab?.id && !tab.customTitle ? { ...tab, title: spec.title } : tab,
+        ),
+      }));
+      return;
+    }
+    const pane = makeEmptyPane(spec.title, null);
+    pane.mode = 'terminal';
+    pane.launchSpec = spec;
+    pane.status = 'running';
+    const tab: TerminalTab = {
+      id: nextUid('tab'),
+      title: spec.title,
+      root: { type: 'leaf', paneId: pane.id },
+      focusedPaneId: pane.id,
+      zoomedPaneId: null,
+      customTitle: false,
+    };
+    set((curr) => ({
+      tabs: [...curr.tabs, tab],
+      activeTabId: tab.id,
+      panes: { ...curr.panes, [pane.id]: pane },
+    }));
   },
 
   applyLayoutSnapshot: (layout) => {
@@ -1111,6 +1274,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
             ...pane,
             ptyId,
             resumeFallbackReason: null,
+            exitInfo: null,
             ptySpawnedAtMs: Date.now(),
             title: pane.launchSpec?.title || title,
             status: pane.launchSpec?.command ? 'running' : 'idle',
@@ -1460,7 +1624,14 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     return get().injectPathToPane(activeTab.focusedPaneId, relPath, absPath);
   },
 
-  injectLineRefToTarget: (target, relPath, absPath, startLine, endLine) => {
+  injectLineRefToTarget: (
+    target,
+    relPath,
+    absPath,
+    startLine,
+    endLine,
+    includeRemoteSsh = false,
+  ) => {
     const activeTab = get().tabs.find((t) => t.id === get().activeTabId);
     const panesMap = get().panes;
     if (target === 'active' && useDraftStore.getState().open) {
@@ -1481,7 +1652,11 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
           : [target];
     const targetPanes = candidateIds
       .map((id) => panesMap[id])
-      .filter((p): p is PaneModel => Boolean(p && p.mode === 'terminal' && p.ptyId));
+      .filter(
+        (p): p is PaneModel =>
+          Boolean(p && p.mode === 'terminal' && p.ptyId) &&
+          (target !== 'all' || includeRemoteSsh || !isRemoteSshPane(p)),
+      );
     if (targetPanes.length === 0) return 0;
 
     const byPayload = new Map<string, string[]>();
@@ -1507,7 +1682,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     return targetPanes.length;
   },
 
-  injectSnippetToTarget: (target, relPath, startLine, endLine, code) => {
+  injectSnippetToTarget: (target, relPath, startLine, endLine, code, includeRemoteSsh = false) => {
     const formatted = formatCodeSnippet(relPath, startLine, endLine, code);
     if (target === 'active' && useDraftStore.getState().open) {
       useDraftStore.getState().insertIntoDraft(formatted);
@@ -1524,7 +1699,11 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
           : [target];
     const targetPanes = candidateIds
       .map((id) => panesMap[id])
-      .filter((p): p is PaneModel => Boolean(p && p.mode === 'terminal' && p.ptyId));
+      .filter(
+        (p): p is PaneModel =>
+          Boolean(p && p.mode === 'terminal' && p.ptyId) &&
+          (target !== 'all' || includeRemoteSsh || !isRemoteSshPane(p)),
+      );
     if (targetPanes.length === 0) return 0;
 
     const bytes = encoder.encode(wrapBracketedPaste(formatted));
@@ -1539,6 +1718,22 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
       get().focusPane(targetPanes[0].id);
     }
     return targetPanes.length;
+  },
+
+  countActiveTabBroadcastTargets: () => {
+    const activeTab = get().tabs.find((t) => t.id === get().activeTabId);
+    if (!activeTab) return { localRunning: 0, remoteSshRunning: 0 };
+    const panes = get().panes;
+    let localRunning = 0;
+    let remoteSshRunning = 0;
+    for (const id of collectLeafPaneIds(activeTab.root)) {
+      const p = panes[id];
+      if (p?.mode === 'terminal' && p.ptyId) {
+        if (isRemoteSshPane(p)) remoteSshRunning += 1;
+        else localRunning += 1;
+      }
+    }
+    return { localRunning, remoteSshRunning };
   },
 
   sendBracketedTextToActivePane: (text) => {
@@ -1559,14 +1754,14 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     return true;
   },
 
-  broadcastBracketedTextToActiveTab: (text) => {
+  broadcastBracketedTextToActiveTab: (text, includeRemoteSsh = false) => {
     const activeTab = get().tabs.find((t) => t.id === get().activeTabId);
     if (!activeTab) return 0;
     const panes = get().panes;
     const ptyIds: string[] = [];
     for (const id of collectLeafPaneIds(activeTab.root)) {
       const p = panes[id];
-      if (p?.mode === 'terminal' && p.ptyId) {
+      if (p?.mode === 'terminal' && p.ptyId && (includeRemoteSsh || !isRemoteSshPane(p))) {
         ptyIds.push(p.ptyId);
         get().markPaneUserInput(p.id);
       }

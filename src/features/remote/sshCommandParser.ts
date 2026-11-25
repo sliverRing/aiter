@@ -1,0 +1,177 @@
+import type { SshAuthMethod, SshHostConfig } from '@/core/contracts/generated';
+
+export interface ParsedSshCommand {
+  name?: string | undefined;
+  host: string;
+  port: number;
+  username: string;
+  authMethod?: SshAuthMethod | undefined;
+  privateKeyPath?: string | undefined;
+  jumpHostHint?: string | undefined;
+}
+
+function tokenizeShellArgs(raw: string): string[] {
+  const tokens: string[] = [];
+  let cur = '';
+  let quote: '"' | "'" | null = null;
+  let escaped = false;
+
+  for (const ch of raw.trim()) {
+    if (escaped) {
+      cur += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\' && quote !== "'") {
+      escaped = true;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      if (quote === ch) {
+        quote = null;
+      } else if (quote === null) {
+        quote = ch;
+      } else {
+        cur += ch;
+      }
+      continue;
+    }
+    if (!quote && /\s/.test(ch)) {
+      if (cur.length > 0) {
+        tokens.push(cur);
+        cur = '';
+      }
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur.length > 0) tokens.push(cur);
+  return tokens;
+}
+
+export function parseSshCommand(rawInput: string): ParsedSshCommand | null {
+  const tokens = tokenizeShellArgs(rawInput);
+  if (tokens.length === 0) return null;
+
+  let idx = 0;
+  if (tokens[0]?.toLowerCase() === 'ssh') {
+    idx = 1;
+  }
+
+  let port = 22;
+  let userFlag = '';
+  let privateKeyPath: string | undefined;
+  let jumpHostHint: string | undefined;
+  let targetToken = '';
+
+  const FLAGS_WITH_VALUE = new Set([
+    '-p',
+    '-i',
+    '-l',
+    '-J',
+    '-F',
+    '-o',
+    '-b',
+    '-c',
+    '-D',
+    '-L',
+    '-R',
+    '-W',
+  ]);
+
+  while (idx < tokens.length) {
+    const tok = tokens[idx];
+    if (!tok) {
+      idx += 1;
+      continue;
+    }
+    if (tok === '-p' && tokens[idx + 1]) {
+      const parsed = Number.parseInt(tokens[idx + 1] ?? '', 10);
+      if (Number.isFinite(parsed) && parsed > 0 && parsed <= 65535) port = parsed;
+      idx += 2;
+      continue;
+    }
+    if (tok.startsWith('-p') && tok.length > 2) {
+      const parsed = Number.parseInt(tok.slice(2), 10);
+      if (Number.isFinite(parsed) && parsed > 0 && parsed <= 65535) port = parsed;
+      idx += 1;
+      continue;
+    }
+    if (tok === '-l' && tokens[idx + 1]) {
+      userFlag = tokens[idx + 1] ?? '';
+      idx += 2;
+      continue;
+    }
+    if (tok === '-i' && tokens[idx + 1]) {
+      privateKeyPath = tokens[idx + 1];
+      idx += 2;
+      continue;
+    }
+    if (tok === '-J' && tokens[idx + 1]) {
+      jumpHostHint = tokens[idx + 1];
+      idx += 2;
+      continue;
+    }
+    if (FLAGS_WITH_VALUE.has(tok) && tokens[idx + 1]) {
+      idx += 2;
+      continue;
+    }
+    if (tok.startsWith('-')) {
+      idx += 1;
+      continue;
+    }
+    if (!targetToken) {
+      targetToken = tok;
+    }
+    idx += 1;
+  }
+
+  if (!targetToken) return null;
+
+  let parsedTarget = targetToken;
+  if (parsedTarget.startsWith('ssh://')) {
+    parsedTarget = parsedTarget.slice(6);
+  }
+  const slashIdx = parsedTarget.indexOf('/');
+  if (slashIdx >= 0) {
+    parsedTarget = parsedTarget.slice(0, slashIdx);
+  }
+
+  let username = userFlag;
+  let hostPart = parsedTarget;
+  const atIdx = parsedTarget.lastIndexOf('@');
+  if (atIdx > 0) {
+    username = parsedTarget.slice(0, atIdx);
+    hostPart = parsedTarget.slice(atIdx + 1);
+  }
+
+  const colonIdx = hostPart.lastIndexOf(':');
+  if (colonIdx > 0 && !hostPart.includes('[')) {
+    const maybePort = Number.parseInt(hostPart.slice(colonIdx + 1), 10);
+    if (Number.isFinite(maybePort) && maybePort > 0 && maybePort <= 65535) {
+      port = maybePort;
+      hostPart = hostPart.slice(0, colonIdx);
+    }
+  }
+  hostPart = hostPart.replace(/^\[|\]$/g, '').trim();
+  if (!hostPart) return null;
+
+  const authMethod: SshAuthMethod | undefined = privateKeyPath ? 'privateKey' : undefined;
+  return {
+    name: hostPart,
+    host: hostPart,
+    port,
+    username,
+    ...(authMethod ? { authMethod } : {}),
+    ...(privateKeyPath ? { privateKeyPath } : {}),
+    ...(jumpHostHint ? { jumpHostHint } : {}),
+  };
+}
+
+export function resolveHostDisplayTarget(
+  host: Pick<SshHostConfig, 'username' | 'host' | 'port'>,
+): string {
+  const userPrefix = host.username.trim() ? `${host.username.trim()}@` : '';
+  const portSuffix = host.port !== 22 ? `:${host.port}` : '';
+  return `${userPrefix}${host.host}${portSuffix}`;
+}

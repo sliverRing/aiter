@@ -62,6 +62,13 @@ export function PaneFrame({
   if (!pane) return null;
 
   const presetIcon = getPresetById(pane.presetId ?? pane.resumePresetId, customPresets)?.icon;
+  const headerIcon =
+    pane.launchSpec?.remoteKind === 'ssh'
+      ? 'remote-server'
+      : pane.launchSpec?.remoteKind === 'docker'
+        ? 'docker-container'
+        : (presetIcon ?? 'cli-shell');
+  const sshEnvTag = pane.launchSpec?.sshEnvTag ?? null;
   const relCwd = formatRelativeCwd(pane.liveCwd, workspaceRoot);
   const canZoom = paneCount > 1;
   const canClose = canClosePaneInWorkspace(tabs, panes, paneId);
@@ -142,6 +149,7 @@ export function PaneFrame({
         data-focused={isFocused ? 'true' : 'false'}
         className={[
           'skin-pane-header flex h-pane-header w-full shrink-0 items-center justify-between px-2.5 text-[11px] select-none transition-colors',
+          sshEnvTag === 'prod' ? 'border-t-2 border-t-status-deleted' : '',
           isFocused ? 'bg-drawer text-primary' : 'bg-sidebar/60 text-muted opacity-75',
         ].join(' ')}
       >
@@ -154,7 +162,7 @@ export function PaneFrame({
           >
             {paneIndex}
           </span>
-          <SkinIcon name={presetIcon ?? 'cli-shell'} size={14} packId={packId} />
+          <SkinIcon name={headerIcon} size={14} packId={packId} />
           <StatusDot status={pane.status} label={t(`terminal.status.${pane.status}`)} />
           <span
             data-tooltip={pane.mode === 'terminal' ? pane.title : undefined}
@@ -162,6 +170,22 @@ export function PaneFrame({
           >
             {pane.mode === 'launcher' ? t('launcher.newSessionTab') : pane.title}
           </span>
+          {sshEnvTag ? (
+            <span
+              className={[
+                'shrink-0 rounded-[4px] px-1 py-0.5 font-mono text-[9px] font-semibold',
+                sshEnvTag === 'prod'
+                  ? 'bg-status-deleted/15 text-status-deleted'
+                  : sshEnvTag === 'staging'
+                    ? 'bg-status-modified/15 text-status-modified'
+                    : 'bg-status-added/15 text-status-added',
+              ].join(' ')}
+            >
+              {t(
+                `terminal.sshEnv${sshEnvTag === 'prod' ? 'Prod' : sshEnvTag === 'staging' ? 'Staging' : 'Dev'}`,
+              )}
+            </span>
+          ) : null}
           {relCwd ? (
             <span
               data-tooltip={pane.liveCwd ?? undefined}

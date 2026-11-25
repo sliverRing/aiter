@@ -1,0 +1,433 @@
+use std::collections::HashMap;
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use uuid::Uuid;
+
+use crate::contracts::{SshTunnelAcquireRequest, SshTunnelInfo, SshTunnelStatus};
+use crate::error::{AppError, ErrorCode};
+use crate::services::ssh_service::{SshHostService, SshInvocationMode};
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TunnelKey {
+    pub host_id: String,
+    pub remote_host: String,
+    pub remote_port: u16,
+}
+
+impl TunnelKey {
+    #[must_use]
+    pub fn from_request(req: &SshTunnelAcquireRequest) -> Self {
+        Self {
+            host_id: req.host_id.trim().to_string(),
+            remote_host: req.remote_host.trim().to_string(),
+            remote_port: req.remote_port,
+        }
+    }
+}
+
+struct TunnelSlot {
+    tunnel_id: String,
+    key: TunnelKey,
+    local_port: u16,
+    ref_count: AtomicU32,
+    cancelled: AtomicBool,
+    reconnect_now: AtomicBool,
+    status: Mutex<SshTunnelStatus>,
+    last_error: Mutex<Option<String>>,
+    child: Mutex<Option<Child>>,
+}
+
+impl TunnelSlot {
+    fn snapshot(&self) -> SshTunnelInfo {
+        let status = self.status.lock().map_or(SshTunnelStatus::Error, |g| *g);
+        let last_error = self.last_error.lock().ok().and_then(|g| g.clone());
+        SshTunnelInfo {
+            tunnel_id: self.tunnel_id.clone(),
+            host_id: self.key.host_id.clone(),
+            remote_host: self.key.remote_host.clone(),
+            remote_port: self.key.remote_port,
+            local_host: "127.0.0.1".to_string(),
+            local_port: self.local_port,
+            ref_count: self.ref_count.load(Ordering::Acquire),
+            status,
+            last_error,
+        }
+    }
+
+    fn kill_child(&self) {
+        if let Ok(mut guard) = self.child.lock() {
+            if let Some(mut child) = guard.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+}
+
+pub struct SshTunnelManager {
+    ssh_service: Arc<SshHostService>,
+    slots: Arc<Mutex<HashMap<String, Arc<TunnelSlot>>>>,
+    key_index: Arc<Mutex<HashMap<TunnelKey, String>>>,
+}
+
+impl SshTunnelManager {
+    #[must_use]
+    pub fn new(ssh_service: Arc<SshHostService>) -> Self {
+        Self {
+            ssh_service,
+            slots: Arc::new(Mutex::new(HashMap::new())),
+            key_index: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    pub fn acquire(
+        &self,
+        req: &SshTunnelAcquireRequest,
+        path_env: Option<String>,
+    ) -> Result<SshTunnelInfo, AppError> {
+        let key = TunnelKey::from_request(req);
+        if key.host_id.is_empty() || key.remote_host.is_empty() || key.remote_port == 0 {
+            return Err(AppError::new(
+                ErrorCode::InvalidInput,
+                "Tunnel hostId, remoteHost and non-zero remotePort are required",
+            ));
+        }
+
+        if let Some(existing_id) = self
+            .key_index
+            .lock()
+            .ok()
+            .and_then(|idx| idx.get(&key).cloned())
+        {
+            if let Some(slot) = self
+                .slots
+                .lock()
+                .ok()
+                .and_then(|map| map.get(&existing_id).cloned())
+            {
+                if !slot.cancelled.load(Ordering::Acquire) {
+                    slot.ref_count.fetch_add(1, Ordering::AcqRel);
+                    return Ok(slot.snapshot());
+                }
+            }
+        }
+
+        let local_port = allocate_local_port(req.local_port)?;
+        let child = spawn_tunnel_process(&self.ssh_service, &key, local_port, path_env.as_deref())?;
+
+        let tunnel_id = format!("tun-{}", Uuid::new_v4().simple());
+        let slot = Arc::new(TunnelSlot {
+            tunnel_id: tunnel_id.clone(),
+            key: key.clone(),
+            local_port,
+            ref_count: AtomicU32::new(1),
+            cancelled: AtomicBool::new(false),
+            reconnect_now: AtomicBool::new(false),
+            status: Mutex::new(SshTunnelStatus::Active),
+            last_error: Mutex::new(None),
+            child: Mutex::new(Some(child)),
+        });
+
+        {
+            let mut idx = self
+                .key_index
+                .lock()
+                .map_err(|_| AppError::new(ErrorCode::TunnelError, "Tunnel index lock poisoned"))?;
+            let mut map = self.slots.lock().map_err(|_| {
+                AppError::new(ErrorCode::TunnelError, "Tunnel registry lock poisoned")
+            })?;
+            idx.insert(key, tunnel_id.clone());
+            map.insert(tunnel_id, Arc::clone(&slot));
+        }
+
+        spawn_tunnel_monitor(Arc::clone(&slot), Arc::clone(&self.ssh_service), path_env);
+
+        Ok(slot.snapshot())
+    }
+
+    pub fn release(&self, tunnel_id: &str) -> Result<bool, AppError> {
+        let slot = self
+            .slots
+            .lock()
+            .ok()
+            .and_then(|map| map.get(tunnel_id).cloned())
+            .ok_or_else(|| {
+                AppError::with_param(
+                    ErrorCode::TunnelError,
+                    "SSH tunnel not found",
+                    "tunnelId",
+                    tunnel_id,
+                )
+            })?;
+
+        let prev = slot.ref_count.fetch_sub(1, Ordering::AcqRel);
+        if prev <= 1 {
+            slot.ref_count.store(0, Ordering::Release);
+            slot.cancelled.store(true, Ordering::Release);
+            if let Ok(mut st) = slot.status.lock() {
+                *st = SshTunnelStatus::Closed;
+            }
+            slot.kill_child();
+            if let Ok(mut idx) = self.key_index.lock() {
+                idx.remove(&slot.key);
+            }
+            if let Ok(mut map) = self.slots.lock() {
+                map.remove(tunnel_id);
+            }
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    #[must_use]
+    pub fn list_status(&self) -> Vec<SshTunnelInfo> {
+        self.slots
+            .lock()
+            .ok()
+            .map(|map| map.values().map(|s| s.snapshot()).collect())
+            .unwrap_or_default()
+    }
+
+    #[must_use]
+    pub fn reconnect_for_host(&self, host_id: &str) -> Vec<SshTunnelInfo> {
+        let matching: Vec<Arc<TunnelSlot>> = self
+            .slots
+            .lock()
+            .ok()
+            .map(|map| {
+                map.values()
+                    .filter(|s| s.key.host_id == host_id && !s.cancelled.load(Ordering::Acquire))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        for slot in &matching {
+            slot.reconnect_now.store(true, Ordering::Release);
+            slot.kill_child();
+        }
+        matching.iter().map(|s| s.snapshot()).collect()
+    }
+
+    pub fn stop_all(&self) {
+        let all: Vec<Arc<TunnelSlot>> = self
+            .slots
+            .lock()
+            .ok()
+            .map(|mut map| {
+                let list: Vec<Arc<TunnelSlot>> = map.values().cloned().collect();
+                map.clear();
+                list
+            })
+            .unwrap_or_default();
+        if let Ok(mut idx) = self.key_index.lock() {
+            idx.clear();
+        }
+        for slot in all {
+            slot.cancelled.store(true, Ordering::Release);
+            if let Ok(mut st) = slot.status.lock() {
+                *st = SshTunnelStatus::Closed;
+            }
+            slot.kill_child();
+        }
+    }
+}
+
+pub fn allocate_local_port(preferred: Option<u16>) -> Result<u16, AppError> {
+    if let Some(port) = preferred.filter(|p| *p > 0) {
+        let listener = TcpListener::bind(("127.0.0.1", port)).map_err(|err| {
+            AppError::new(
+                ErrorCode::TunnelError,
+                format!("Preferred local port {port} is unavailable: {err}"),
+            )
+        })?;
+        drop(listener);
+        return Ok(port);
+    }
+    let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|err| {
+        AppError::new(
+            ErrorCode::TunnelError,
+            format!("Failed to bind local loopback port: {err}"),
+        )
+    })?;
+    let port = listener
+        .local_addr()
+        .map_err(|err| AppError::new(ErrorCode::TunnelError, err.to_string()))?
+        .port();
+    drop(listener);
+    Ok(port)
+}
+
+fn spawn_tunnel_process(
+    ssh_service: &SshHostService,
+    key: &TunnelKey,
+    local_port: u16,
+    path_env: Option<&str>,
+) -> Result<Child, AppError> {
+    let inv = ssh_service.build_invocation(
+        &key.host_id,
+        SshInvocationMode::ControlMasterProbe,
+        None,
+        None,
+        path_env,
+    )?;
+    let forward_spec = format!(
+        "127.0.0.1:{local_port}:{}:{}",
+        key.remote_host, key.remote_port
+    );
+    let mut cmd = Command::new(&inv.binary_path);
+    cmd.args(["-o", "ExitOnForwardFailure=yes", "-L", &forward_spec])
+        .args(&inv.args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    for (k, v) in &inv.extra_env {
+        cmd.env(k, v);
+    }
+
+    let mut child = cmd.spawn().map_err(|err| {
+        AppError::new(
+            ErrorCode::TunnelError,
+            format!("Failed to spawn SSH tunnel: {err}"),
+        )
+    })?;
+
+    let addr = SocketAddr::from(([127, 0, 0, 1], local_port));
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while Instant::now() < deadline {
+        if TcpStream::connect_timeout(&addr, Duration::from_millis(120)).is_ok() {
+            return Ok(child);
+        }
+        if let Ok(Some(status)) = child.try_wait() {
+            let output = child.wait_with_output().ok();
+            let stderr = output
+                .map(|o| String::from_utf8_lossy(&o.stderr).trim().to_string())
+                .unwrap_or_default();
+            return Err(AppError::new(
+                ErrorCode::TunnelError,
+                if stderr.is_empty() {
+                    format!("SSH tunnel exited early with status {status}")
+                } else {
+                    stderr
+                },
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(80));
+    }
+
+    let _ = child.kill();
+    let _ = child.wait();
+    Err(AppError::new(
+        ErrorCode::TunnelError,
+        "Timed out waiting for SSH port forward to bind",
+    ))
+}
+
+fn spawn_tunnel_monitor(
+    slot: Arc<TunnelSlot>,
+    ssh_service: Arc<SshHostService>,
+    path_env: Option<String>,
+) {
+    let _ = std::thread::Builder::new()
+        .name(format!("aiter-tun-{}", slot.local_port))
+        .spawn(move || {
+            let mut backoff_secs = 1_u64;
+            while !slot.cancelled.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(750));
+                if slot.cancelled.load(Ordering::Acquire)
+                    || slot.ref_count.load(Ordering::Acquire) == 0
+                {
+                    break;
+                }
+                let exited = slot
+                    .child
+                    .lock()
+                    .ok()
+                    .and_then(|mut g| g.as_mut().and_then(|c| c.try_wait().ok().flatten()))
+                    .is_some();
+                let no_child = slot.child.lock().ok().is_some_and(|g| g.is_none());
+                if !exited && !no_child {
+                    continue;
+                }
+                if slot.reconnect_now.swap(false, Ordering::AcqRel) {
+                    backoff_secs = 1;
+                } else {
+                    std::thread::sleep(Duration::from_secs(backoff_secs));
+                    backoff_secs = (backoff_secs * 2).min(8);
+                }
+                if slot.cancelled.load(Ordering::Acquire) {
+                    break;
+                }
+                if let Ok(mut st) = slot.status.lock() {
+                    *st = SshTunnelStatus::Reconnecting;
+                }
+                match spawn_tunnel_process(
+                    &ssh_service,
+                    &slot.key,
+                    slot.local_port,
+                    path_env.as_deref(),
+                ) {
+                    Ok(new_child) => {
+                        if let Ok(mut g) = slot.child.lock() {
+                            *g = Some(new_child);
+                        }
+                        if let Ok(mut st) = slot.status.lock() {
+                            *st = SshTunnelStatus::Active;
+                        }
+                        if let Ok(mut err) = slot.last_error.lock() {
+                            *err = None;
+                        }
+                        backoff_secs = 1;
+                    }
+                    Err(e) => {
+                        if let Ok(mut st) = slot.status.lock() {
+                            *st = SshTunnelStatus::Error;
+                        }
+                        if let Ok(mut err) = slot.last_error.lock() {
+                            *err = Some(e.message);
+                        }
+                    }
+                }
+            }
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::services::platform::secret_store::InMemorySecretStore;
+
+    #[test]
+    fn allocates_ephemeral_loopback_port_and_tracks_tunnel_keys() -> Result<(), AppError> {
+        let p1 = allocate_local_port(None)?;
+        let p2 = allocate_local_port(None)?;
+        assert!(p1 > 0);
+        assert!(p2 > 0);
+
+        let dir = std::env::temp_dir().join(format!("aiter_tun_test_{}", Uuid::new_v4()));
+        let svc = Arc::new(SshHostService::new(
+            dir.clone(),
+            Arc::new(InMemorySecretStore::default()),
+        ));
+        let mgr = SshTunnelManager::new(svc);
+        assert!(mgr
+            .acquire(
+                &SshTunnelAcquireRequest {
+                    host_id: String::new(),
+                    remote_host: "127.0.0.1".to_string(),
+                    remote_port: 5432,
+                    local_port: None,
+                },
+                None,
+            )
+            .is_err());
+        assert!(mgr.list_status().is_empty());
+        assert!(mgr.release("missing-tun").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+}

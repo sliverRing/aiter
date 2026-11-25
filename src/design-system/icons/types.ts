@@ -1,7 +1,7 @@
 import type { ComponentType } from 'react';
 
 export const SEMANTIC_ICON_IDS = [
-  // Workspace & Navigation (20)
+  // Workspace & Navigation (23)
   'project-folder',
   'sidebar-toggle',
   'tree-view',
@@ -26,6 +26,9 @@ export const SEMANTIC_ICON_IDS = [
   'eye-off',
   'pane-zoom',
   'pane-unzoom',
+  'remote-server',
+  'docker-container',
+  'tunnel-link',
   // File System (11)
   'folder-closed',
   'folder-open',

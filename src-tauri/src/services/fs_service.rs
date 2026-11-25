@@ -474,7 +474,7 @@ pub fn read_file_chunk(
     })
 }
 
-fn decode_chunk_utf8(buf: &[u8], raw_start: u64, byte_size: u64) -> (String, bool) {
+pub fn decode_chunk_utf8(buf: &[u8], raw_start: u64, byte_size: u64) -> (String, bool) {
     let lead_skip = if raw_start > 0 {
         buf.iter()
             .take(3)

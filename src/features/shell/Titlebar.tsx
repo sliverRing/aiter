@@ -5,6 +5,7 @@ import { openExternalUrl } from '@/core/ipc';
 import { getShortcutKeycaps } from '@/core/shortcuts/registry';
 import { SkinIcon } from '@/design-system/icons';
 import { IconButton, StatusDot } from '@/design-system/primitives';
+import { RemoteHostStatsBar, useRemoteStore } from '@/features/remote';
 import {
   aggregateTabStatus,
   canCloseTabInWorkspace,
@@ -19,7 +20,10 @@ export function Titlebar() {
   const { t } = useI18n();
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
 
+  const workspaceKind = useWorkspaceStore((s) => s.workspaceKind);
   const projectRoot = useWorkspaceStore((s) => s.projectRoot);
+  const showRemoteStats = useWorkspaceStore((s) => s.showRemoteStats);
+  const toggleShowRemoteStats = useWorkspaceStore((s) => s.toggleShowRemoteStats);
   const browseAndOpenProject = useWorkspaceStore((s) => s.browseAndOpenProject);
   const sidebarCollapsed = useWorkspaceStore((s) => s.sidebarCollapsed);
   const sidebarWidth = useWorkspaceStore((s) => s.sidebarWidth);
@@ -37,6 +41,8 @@ export function Titlebar() {
   const draftOpen = useDraftStore((s) => s.open);
 
   const tabs = useTerminalStore((s) => s.tabs);
+  const setRemoteManagerOpen = useRemoteStore((s) => s.setManagerOpen);
+  const remoteManagerOpen = useRemoteStore((s) => s.managerOpen);
   const activeTabId = useTerminalStore((s) => s.activeTabId);
   const panes = useTerminalStore((s) => s.panes);
   const createTab = useTerminalStore((s) => s.createTab);
@@ -273,6 +279,9 @@ export function Titlebar() {
       <div data-tauri-drag-region className="h-full min-w-[20px] flex-1" />
 
       <div data-tauri-drag-region="false" className="flex shrink-0 items-center gap-1">
+        {workspaceKind === 'remote-sftp' ? (
+          <RemoteHostStatsBar enabled={showRemoteStats} onToggle={toggleShowRemoteStats} />
+        ) : null}
         {livePorts.map((port) => (
           <button
             key={port}
@@ -308,6 +317,19 @@ export function Titlebar() {
           }}
         >
           <SkinIcon name="command-palette" size={14} packId={packId} />
+        </IconButton>
+        <IconButton
+          label={t('titlebar.sshManagerAria')}
+          shortcut={getShortcutKeycaps('workspace.sshManager')}
+          active={remoteManagerOpen}
+          onClick={() => {
+            setQuickOpenVisible(false);
+            setCommandPaletteVisible(false);
+            closeDraft();
+            setRemoteManagerOpen(true);
+          }}
+        >
+          <SkinIcon name="remote-server" size={14} packId={packId} />
         </IconButton>
         <div className="mx-0.5 h-3.5 w-[1px] bg-subtle" aria-hidden="true" />
         <IconButton

@@ -1,6 +1,7 @@
 pub mod cli_installer;
 pub mod hotkey;
 pub mod quick_terminal;
+pub mod secret_store;
 pub mod tray;
 
 use std::fmt::Write as _;
@@ -15,6 +16,7 @@ use crate::contracts::AppSettings;
 pub enum OpenTarget {
     Project(PathBuf),
     Scratch,
+    Ssh(String),
 }
 
 #[derive(Debug, Default)]
@@ -207,6 +209,19 @@ pub fn parse_open_url(raw: &str) -> Option<OpenTarget> {
     if trimmed == "aiter://scratch" || trimmed.starts_with("aiter://scratch?") {
         return Some(OpenTarget::Scratch);
     }
+    if let Some(rest) = trimmed.strip_prefix("aiter://ssh?") {
+        for pair in rest.split('&') {
+            if let Some(val) = pair.strip_prefix("host=") {
+                let decoded = percent_decode_utf8(&val.replace('+', "%20"))
+                    .trim()
+                    .to_string();
+                if !decoded.is_empty() {
+                    return Some(OpenTarget::Ssh(decoded));
+                }
+            }
+        }
+        return None;
+    }
     if let Some(rest) = trimmed.strip_prefix("aiter://open?") {
         for pair in rest.split('&') {
             if let Some(val) = pair.strip_prefix("path=") {
@@ -244,12 +259,22 @@ pub fn parse_open_url(raw: &str) -> Option<OpenTarget> {
 
 pub fn parse_cli_args(args: &[String]) -> Vec<OpenTarget> {
     let mut targets = Vec::new();
-    for arg in args.iter().skip(1) {
+    let mut iter = args.iter().skip(1);
+    while let Some(arg) = iter.next() {
         if arg.starts_with("-psn_") {
             continue;
         }
         if arg == "--scratch" || arg == "-s" {
             targets.push(OpenTarget::Scratch);
+            continue;
+        }
+        if arg == "ssh" {
+            if let Some(host) = iter.next() {
+                let trimmed = host.trim();
+                if !trimmed.is_empty() {
+                    targets.push(OpenTarget::Ssh(trimmed.to_string()));
+                }
+            }
             continue;
         }
         if let Some(target) = parse_open_url(arg) {
