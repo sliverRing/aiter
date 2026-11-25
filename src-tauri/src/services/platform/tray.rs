@@ -5,7 +5,9 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager};
 
+use crate::contracts::LocalePreference;
 use crate::error::{AppError, ErrorCode};
+use crate::services::platform::menu::{menu_strings, resolve_native_locale};
 use crate::services::platform::quick_terminal::{
     ensure_or_show_main_window, ensure_or_show_main_window_for_open, open_scratch_window,
     toggle_quick_terminal_from_tray, QUICK_TERMINAL_LABEL,
@@ -16,30 +18,16 @@ pub const TRAY_ID: &str = "aiter-tray";
 
 const TRAY_ICON_PNG: &[u8] = include_bytes!("../../../icons/tray-template.png");
 
-pub fn sync_tray(app: &AppHandle, enabled: bool) -> Result<(), AppError> {
-    if !enabled {
-        if let Some(existing) = app.tray_by_id(TRAY_ID) {
-            existing
-                .set_visible(false)
-                .map_err(|err| AppError::new(ErrorCode::InternalError, err.to_string()))?;
-        }
-        return Ok(());
-    }
-
-    if let Some(existing) = app.tray_by_id(TRAY_ID) {
-        existing
-            .set_visible(true)
-            .map_err(|err| AppError::new(ErrorCode::InternalError, err.to_string()))?;
-        return Ok(());
-    }
-
-    let icon = Image::from_bytes(TRAY_ICON_PNG)
-        .map_err(|err| AppError::new(ErrorCode::InternalError, err.to_string()))?;
+fn build_tray_menu(
+    app: &AppHandle,
+    locale: LocalePreference,
+) -> Result<Menu<tauri::Wry>, AppError> {
+    let s = menu_strings(resolve_native_locale(locale));
 
     let quick_item = MenuItem::with_id(
         app,
         "tray.quick-terminal",
-        "Toggle Quick Terminal",
+        s.tray_quick_terminal,
         true,
         None::<&str>,
     )
@@ -47,7 +35,7 @@ pub fn sync_tray(app: &AppHandle, enabled: bool) -> Result<(), AppError> {
     let scratch_item = MenuItem::with_id(
         app,
         "tray.new-scratch",
-        "New General Terminal (~)",
+        s.tray_new_scratch,
         true,
         None::<&str>,
     )
@@ -55,27 +43,21 @@ pub fn sync_tray(app: &AppHandle, enabled: bool) -> Result<(), AppError> {
     let open_item = MenuItem::with_id(
         app,
         "tray.open-project",
-        "Open Project...",
+        s.tray_open_project,
         true,
         None::<&str>,
     )
     .map_err(|err| AppError::new(ErrorCode::InternalError, err.to_string()))?;
-    let show_item = MenuItem::with_id(
-        app,
-        "tray.show-main",
-        "Show Aiter Window",
-        true,
-        None::<&str>,
-    )
-    .map_err(|err| AppError::new(ErrorCode::InternalError, err.to_string()))?;
-    let quit_item = MenuItem::with_id(app, "tray.quit", "Quit Aiter", true, None::<&str>)
+    let show_item = MenuItem::with_id(app, "tray.show-main", s.tray_show_main, true, None::<&str>)
+        .map_err(|err| AppError::new(ErrorCode::InternalError, err.to_string()))?;
+    let quit_item = MenuItem::with_id(app, "tray.quit", s.tray_quit, true, None::<&str>)
         .map_err(|err| AppError::new(ErrorCode::InternalError, err.to_string()))?;
     let sep_top = PredefinedMenuItem::separator(app)
         .map_err(|err| AppError::new(ErrorCode::InternalError, err.to_string()))?;
     let sep_bottom = PredefinedMenuItem::separator(app)
         .map_err(|err| AppError::new(ErrorCode::InternalError, err.to_string()))?;
 
-    let menu = Menu::with_items(
+    Menu::with_items(
         app,
         &[
             &quick_item,
@@ -87,7 +69,33 @@ pub fn sync_tray(app: &AppHandle, enabled: bool) -> Result<(), AppError> {
             &quit_item,
         ],
     )
-    .map_err(|err| AppError::new(ErrorCode::InternalError, err.to_string()))?;
+    .map_err(|err| AppError::new(ErrorCode::InternalError, err.to_string()))
+}
+
+pub fn sync_tray(app: &AppHandle, enabled: bool, locale: LocalePreference) -> Result<(), AppError> {
+    if !enabled {
+        if let Some(existing) = app.tray_by_id(TRAY_ID) {
+            existing
+                .set_visible(false)
+                .map_err(|err| AppError::new(ErrorCode::InternalError, err.to_string()))?;
+        }
+        return Ok(());
+    }
+
+    let menu = build_tray_menu(app, locale)?;
+
+    if let Some(existing) = app.tray_by_id(TRAY_ID) {
+        existing
+            .set_menu(Some(menu))
+            .map_err(|err| AppError::new(ErrorCode::InternalError, err.to_string()))?;
+        existing
+            .set_visible(true)
+            .map_err(|err| AppError::new(ErrorCode::InternalError, err.to_string()))?;
+        return Ok(());
+    }
+
+    let icon = Image::from_bytes(TRAY_ICON_PNG)
+        .map_err(|err| AppError::new(ErrorCode::InternalError, err.to_string()))?;
 
     let builder = TrayIconBuilder::with_id(TRAY_ID)
         .icon(icon)

@@ -17,6 +17,7 @@ import { useToastStore } from '@/core/toast';
 import { expandSnippetBody } from '@/core/utils';
 import { type SemanticIconId, SkinIcon } from '@/design-system/icons';
 import { Keycap, usePresence } from '@/design-system/primitives';
+import { useDatabaseStore } from '@/features/database';
 import { useHistoryStore } from '@/features/history';
 import { usePeekStore } from '@/features/peek';
 import { usePresetStore } from '@/features/presets';
@@ -494,15 +495,8 @@ export function CommandPaletteModal() {
       label: t('palette.cmdOpenProject'),
       search: 'open project folder window',
       icon: 'project-folder',
-      keycaps: getShortcutKeycaps('workspace.openProjectNewWindow'),
-      run: wrap(
-        () =>
-          void browseAndOpenProject(
-            !hasProject && useTerminalStore.getState().countBusyTotal() === 0
-              ? 'replace'
-              : 'new-window',
-          ),
-      ),
+      keycaps: getShortcutKeycaps('workspace.openProject'),
+      run: wrap(() => void browseAndOpenProject('new-window')),
     },
     {
       id: 'new-scratch-window',
@@ -584,6 +578,54 @@ export function CommandPaletteModal() {
       icon: 'remote-server',
       keycaps: getShortcutKeycaps('workspace.sshManager'),
       run: wrap(() => setRemoteManagerOpen(true, 'hosts')),
+    },
+    ...(hasProject
+      ? [
+          {
+            id: 'db-panel',
+            category: t('db.title'),
+            label: t('palette.cmdDbPanel'),
+            search: 'database schema sql sqlite postgres mysql redis',
+            icon: 'database' as SemanticIconId,
+            keycaps: getShortcutKeycaps('workspace.databasePanel'),
+            run: wrap(() => {
+              if (useWorkspaceStore.getState().sidebarCollapsed) toggleSidebar();
+              useTreeStore.getState().setActiveView('database');
+            }),
+          },
+        ]
+      : []),
+    {
+      id: 'db-new-connection',
+      category: t('db.title'),
+      label: t('palette.cmdDbNewConnection'),
+      search: 'database new connection postgres mysql sqlite redis uri import',
+      icon: 'database',
+      run: wrap(() => useDatabaseStore.getState().openConnectionModal(null, null)),
+    },
+    {
+      id: 'db-diff',
+      category: t('db.title'),
+      label: t('palette.cmdDbDiff'),
+      search: 'database schema diff migration compare',
+      icon: 'view-diff',
+      run: wrap(() => useDatabaseStore.getState().setDiffModalOpen(true)),
+    },
+    {
+      id: 'db-transfer',
+      category: t('db.title'),
+      label: t('palette.cmdDbTransfer'),
+      search: 'database export import csv jsonl sql dump',
+      icon: 'save',
+      run: wrap(() => useDatabaseStore.getState().openTransferModal(null)),
+    },
+    {
+      id: 'db-mcp',
+      category: t('db.title'),
+      label: t('palette.cmdDbMcp'),
+      search: 'database mcp aiter-mcp ai cli readonly bridge',
+      icon: 'tunnel-link',
+      run: wrap(() => useDatabaseStore.getState().setMcpModalOpen(true)),
     },
     ...hosts.flatMap((host) => [
       {

@@ -178,4 +178,45 @@ export const workspaceActionIcons = {
       <rect x="6" y="7" width="4" height="2" fill="var(--accent-alt)" />
     </PixelFrame>
   ),
+  database: (p) => (
+    <PixelFrame {...p}>
+      <rect x="3" y="3" width="10" height="2" fill="var(--accent)" />
+      <rect x="3" y="5" width="2" height="8" />
+      <rect x="11" y="5" width="2" height="8" />
+      <rect x="5" y="7" width="6" height="2" fill="var(--accent-alt)" />
+      <rect x="5" y="11" width="6" height="2" />
+    </PixelFrame>
+  ),
+  'db-table': (p) => (
+    <PixelFrame {...p}>
+      <rect x="2" y="3" width="12" height="2" fill="var(--accent)" />
+      <rect x="2" y="5" width="2" height="8" />
+      <rect x="6" y="5" width="2" height="8" />
+      <rect x="12" y="5" width="2" height="8" />
+      <rect x="4" y="11" width="8" height="2" />
+    </PixelFrame>
+  ),
+  'db-console': (p) => (
+    <PixelFrame {...p}>
+      <rect x="2" y="3" width="12" height="2" />
+      <rect x="2" y="11" width="12" height="2" />
+      <rect x="4" y="6" width="2" height="2" fill="var(--accent)" />
+      <rect x="6" y="8" width="2" height="2" fill="var(--accent)" />
+      <rect x="9" y="8" width="3" height="2" fill="var(--accent-alt)" />
+    </PixelFrame>
+  ),
+  'db-er': (p) => (
+    <PixelFrame {...p}>
+      <rect x="2" y="3" width="5" height="4" />
+      <rect x="9" y="9" width="5" height="4" fill="var(--accent-alt)" />
+      <rect x="7" y="4" width="2" height="6" fill="var(--accent)" />
+    </PixelFrame>
+  ),
+  'db-key': (p) => (
+    <PixelFrame {...p}>
+      <rect x="3" y="6" width="4" height="4" fill="var(--accent)" />
+      <rect x="7" y="7" width="7" height="2" fill="var(--accent-alt)" />
+      <rect x="11" y="9" width="2" height="2" />
+    </PixelFrame>
+  ),
 } satisfies Record<string, SvgIconComponent>;

@@ -1,5 +1,5 @@
 import type { CliIconId } from '@/core/contracts/generated';
-import { CLI_BRAND_LABELS, renderCliBrandPaths } from '../../cliBrands';
+import { renderCliBrandPaths } from '../../cliBrands';
 import type { SvgIconComponent } from '../../types';
 
 function makeNeonCliIcon(id: CliIconId): SvgIconComponent {
@@ -14,7 +14,6 @@ function makeNeonCliIcon(id: CliIconId): SvgIconComponent {
         className={className}
         aria-hidden="true"
       >
-        <title>{CLI_BRAND_LABELS[id]}</title>
         <path
           d="M2 6V2h4M18 2h4v4M2 18v4h4M18 22h4v-4"
           fill="none"

@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use super::HotExitState;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
@@ -20,6 +22,8 @@ pub struct PeekOpenFileEvent {
     pub line: Option<u32>,
     #[serde(default)]
     pub source_window_label: Option<String>,
+    #[serde(default)]
+    pub state: Option<HotExitState>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -50,4 +54,6 @@ pub struct PeekDetachedClosedEvent {
     pub window_label: String,
     pub rel_path: Option<String>,
     pub mode: Option<PeekViewMode>,
+    #[serde(default)]
+    pub state: Option<HotExitState>,
 }

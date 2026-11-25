@@ -66,6 +66,7 @@ fn transform_split_node(node: &SplitLayoutNode, keep_tail: bool) -> SplitLayoutN
             live_cwd,
             ai_session_id,
             ghost_tail_lines,
+            workbench_state: _,
         } => SplitLayoutNode::Leaf {
             preset_id: preset_id.clone(),
             title: title.clone(),
@@ -76,6 +77,7 @@ fn transform_split_node(node: &SplitLayoutNode, keep_tail: bool) -> SplitLayoutN
             } else {
                 Vec::new()
             },
+            workbench_state: None,
         },
         SplitLayoutNode::Split {
             direction,

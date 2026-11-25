@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::hash::BuildHasher;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -12,6 +13,27 @@ use crate::services::{
     },
 };
 
+pub(crate) fn git_command<S: BuildHasher>(
+    git_bin: &str,
+    cwd: &Path,
+    env_map: Option<&HashMap<String, String, S>>,
+) -> Command {
+    let mut cmd = Command::new(git_bin);
+    cmd.arg("-C").arg(cwd);
+    crate::services::env_probe::apply_env_map(&mut cmd, env_map);
+    cmd
+}
+
+pub(crate) fn path_env_from_map<S: BuildHasher>(
+    env_map: Option<&HashMap<String, String, S>>,
+) -> Option<&str> {
+    env_map.and_then(|m| m.get("PATH").map(String::as_str))
+}
+
+pub(crate) fn env_map_from_path(path_env: Option<&str>) -> Option<HashMap<String, String>> {
+    path_env.map(|p| HashMap::from([("PATH".to_string(), p.to_string())]))
+}
+
 pub(crate) fn resolve_git_bin(path_env: Option<&str>) -> String {
     path_env
         .and_then(|env_path| find_executable_in_path("git", env_path))
@@ -21,10 +43,12 @@ pub(crate) fn resolve_git_bin(path_env: Option<&str>) -> String {
         )
 }
 
-pub(crate) fn resolve_repo_prefix(git_bin: &str, canon_root: &Path) -> Option<String> {
-    let out = Command::new(git_bin)
-        .arg("-C")
-        .arg(canon_root)
+pub(crate) fn resolve_repo_prefix_with_env<S: BuildHasher>(
+    git_bin: &str,
+    canon_root: &Path,
+    env_map: Option<&HashMap<String, String, S>>,
+) -> Option<String> {
+    let out = git_command(git_bin, canon_root, env_map)
         .args(["rev-parse", "--is-inside-work-tree", "--show-prefix"])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -42,10 +66,12 @@ pub(crate) fn resolve_repo_prefix(git_bin: &str, canon_root: &Path) -> Option<St
     Some(raw_prefix)
 }
 
-pub(crate) fn resolve_repo_toplevel(git_bin: &str, canon_root: &Path) -> Option<PathBuf> {
-    let out = Command::new(git_bin)
-        .arg("-C")
-        .arg(canon_root)
+pub(crate) fn resolve_repo_toplevel_with_env<S: BuildHasher>(
+    git_bin: &str,
+    canon_root: &Path,
+    env_map: Option<&HashMap<String, String, S>>,
+) -> Option<PathBuf> {
+    let out = git_command(git_bin, canon_root, env_map)
         .args(["rev-parse", "--show-toplevel"])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -61,10 +87,12 @@ pub(crate) fn resolve_repo_toplevel(git_bin: &str, canon_root: &Path) -> Option<
     Some(PathBuf::from(raw))
 }
 
-pub(crate) fn has_head_commit(git_bin: &str, canon_root: &Path) -> bool {
-    Command::new(git_bin)
-        .arg("-C")
-        .arg(canon_root)
+pub(crate) fn has_head_commit_with_env<S: BuildHasher>(
+    git_bin: &str,
+    canon_root: &Path,
+    env_map: Option<&HashMap<String, String, S>>,
+) -> bool {
+    git_command(git_bin, canon_root, env_map)
         .args(["rev-parse", "--verify", "HEAD"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -73,10 +101,13 @@ pub(crate) fn has_head_commit(git_bin: &str, canon_root: &Path) -> bool {
         .is_ok_and(|s| s.success())
 }
 
-pub(crate) fn read_git_object(git_bin: &str, canon_root: &Path, spec: &str) -> Vec<u8> {
-    Command::new(git_bin)
-        .arg("-C")
-        .arg(canon_root)
+pub(crate) fn read_git_object_with_env<S: BuildHasher>(
+    git_bin: &str,
+    canon_root: &Path,
+    spec: &str,
+    env_map: Option<&HashMap<String, String, S>>,
+) -> Vec<u8> {
+    git_command(git_bin, canon_root, env_map)
         .args(["show", spec])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -191,10 +222,12 @@ fn classify_porcelain_pair(x: u8, y: u8) -> GitFileStatus {
     GitFileStatus::Modified
 }
 
-fn detect_upstream_divergence(git_bin: &str, canon_root: &Path) -> (Option<String>, u32, u32) {
-    let upstream_out = Command::new(git_bin)
-        .arg("-C")
-        .arg(canon_root)
+fn detect_upstream_divergence<S: BuildHasher>(
+    git_bin: &str,
+    canon_root: &Path,
+    env_map: Option<&HashMap<String, String, S>>,
+) -> (Option<String>, u32, u32) {
+    let upstream_out = git_command(git_bin, canon_root, env_map)
         .args(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -209,9 +242,7 @@ fn detect_upstream_divergence(git_bin: &str, canon_root: &Path) -> (Option<Strin
     if upstream.is_empty() {
         return (None, 0, 0);
     }
-    let count_out = Command::new(git_bin)
-        .arg("-C")
-        .arg(canon_root)
+    let count_out = git_command(git_bin, canon_root, env_map)
         .args(["rev-list", "--left-right", "--count", "HEAD...@{u}"])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -238,9 +269,18 @@ pub fn get_status_with_path(
     project_root: &str,
     path_env: Option<&str>,
 ) -> Result<GitStatusSnapshot, AppError> {
+    let env_map = env_map_from_path(path_env);
+    get_status_with_env(project_root, env_map.as_ref())
+}
+
+pub fn get_status_with_env<S: BuildHasher>(
+    project_root: &str,
+    env_map: Option<&HashMap<String, String, S>>,
+) -> Result<GitStatusSnapshot, AppError> {
     let (canon_root, _) = resolve_safe_path(project_root, "", true)?;
+    let path_env = path_env_from_map(env_map);
     let git_bin = resolve_git_bin(path_env);
-    let Some(repo_prefix) = resolve_repo_prefix(&git_bin, &canon_root) else {
+    let Some(repo_prefix) = resolve_repo_prefix_with_env(&git_bin, &canon_root, env_map) else {
         return Ok(GitStatusSnapshot {
             is_repo: false,
             branch: None,
@@ -253,9 +293,7 @@ pub fn get_status_with_path(
         });
     };
 
-    let output = Command::new(&git_bin)
-        .arg("-C")
-        .arg(&canon_root)
+    let output = git_command(&git_bin, &canon_root, env_map)
         .args([
             "-c",
             "core.quotepath=false",
@@ -283,7 +321,7 @@ pub fn get_status_with_path(
     }
 
     let parsed = parse_porcelain_z_detailed(&output.stdout, &repo_prefix);
-    let (upstream, ahead, behind) = detect_upstream_divergence(&git_bin, &canon_root);
+    let (upstream, ahead, behind) = detect_upstream_divergence(&git_bin, &canon_root, env_map);
 
     Ok(GitStatusSnapshot {
         is_repo: true,
@@ -309,10 +347,13 @@ pub fn diff_file_with_path(
     diff_file_with_scope(project_root, rel_path, GitDiffScope::Head, path_env)
 }
 
-fn is_tracked_in_index(git_bin: &str, canon_root: &Path, norm_rel: &str) -> bool {
-    Command::new(git_bin)
-        .arg("-C")
-        .arg(canon_root)
+fn is_tracked_in_index<S: BuildHasher>(
+    git_bin: &str,
+    canon_root: &Path,
+    norm_rel: &str,
+    env_map: Option<&HashMap<String, String, S>>,
+) -> bool {
+    git_command(git_bin, canon_root, env_map)
         .args(["ls-files", "--error-unmatch", "--", norm_rel])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -321,16 +362,15 @@ fn is_tracked_in_index(git_bin: &str, canon_root: &Path, norm_rel: &str) -> bool
         .is_ok_and(|s| s.success())
 }
 
-fn run_scoped_diff_patch(
+fn run_scoped_diff_patch<S: BuildHasher>(
     git_bin: &str,
     canon_root: &Path,
     norm_rel: &str,
     scope: GitDiffScope,
+    env_map: Option<&HashMap<String, String, S>>,
 ) -> String {
-    let mut cmd = Command::new(git_bin);
-    cmd.arg("-C")
-        .arg(canon_root)
-        .args(["-c", "core.quotepath=false", "diff"]);
+    let mut cmd = git_command(git_bin, canon_root, env_map);
+    cmd.args(["-c", "core.quotepath=false", "diff"]);
     match scope {
         GitDiffScope::Head => {
             cmd.arg("HEAD");
@@ -356,6 +396,16 @@ pub fn diff_file_with_scope(
     scope: GitDiffScope,
     path_env: Option<&str>,
 ) -> Result<GitDiffResult, AppError> {
+    let env_map = env_map_from_path(path_env);
+    diff_file_with_scope_and_env(project_root, rel_path, scope, env_map.as_ref())
+}
+
+pub fn diff_file_with_scope_and_env<S: BuildHasher>(
+    project_root: &str,
+    rel_path: &str,
+    scope: GitDiffScope,
+    env_map: Option<&HashMap<String, String, S>>,
+) -> Result<GitDiffResult, AppError> {
     if rel_path.trim().is_empty() {
         return Err(AppError::new(
             ErrorCode::InvalidInput,
@@ -369,10 +419,10 @@ pub fn diff_file_with_scope(
         .to_string_lossy()
         .replace('\\', "/");
 
-    let git_bin = resolve_git_bin(path_env);
-    let prefix = resolve_repo_prefix(&git_bin, &canon_root)
+    let git_bin = resolve_git_bin(path_env_from_map(env_map));
+    let prefix = resolve_repo_prefix_with_env(&git_bin, &canon_root, env_map)
         .ok_or_else(|| AppError::new(ErrorCode::GitError, "Project is not a git repository"))?;
-    let snap = get_status_with_path(project_root, path_env)?;
+    let snap = get_status_with_env(project_root, env_map)?;
     let status = match scope {
         GitDiffScope::Staged => snap.staged_entries.get(&norm_rel),
         GitDiffScope::Worktree => snap.unstaged_entries.get(&norm_rel),
@@ -388,10 +438,12 @@ pub fn diff_file_with_scope(
 
     let raw_orig = match scope {
         GitDiffScope::Head | GitDiffScope::Staged => {
-            read_git_object(&git_bin, &canon_root, &head_spec)
+            read_git_object_with_env(&git_bin, &canon_root, &head_spec, env_map)
         }
-        GitDiffScope::Worktree if is_tracked_in_index(&git_bin, &canon_root, &norm_rel) => {
-            read_git_object(&git_bin, &canon_root, &index_spec)
+        GitDiffScope::Worktree
+            if is_tracked_in_index(&git_bin, &canon_root, &norm_rel, env_map) =>
+        {
+            read_git_object_with_env(&git_bin, &canon_root, &index_spec, env_map)
         }
         GitDiffScope::Worktree => Vec::new(),
     };
@@ -404,7 +456,7 @@ pub fn diff_file_with_scope(
 
     let (raw_mod, mod_truncated) = match scope {
         GitDiffScope::Staged => {
-            let blob = read_git_object(&git_bin, &canon_root, &index_spec);
+            let blob = read_git_object_with_env(&git_bin, &canon_root, &index_spec, env_map);
             let truncated = blob.len() > max_bytes;
             let sliced = if truncated {
                 blob[..max_bytes].to_vec()
@@ -429,7 +481,7 @@ pub fn diff_file_with_scope(
     let unified_patch = if is_binary {
         String::new()
     } else {
-        run_scoped_diff_patch(&git_bin, &canon_root, &norm_rel, scope)
+        run_scoped_diff_patch(&git_bin, &canon_root, &norm_rel, scope, env_map)
     };
 
     Ok(GitDiffResult {
@@ -460,6 +512,15 @@ pub fn discard_file_with_path(
     rel_path: &str,
     path_env: Option<&str>,
 ) -> Result<(), AppError> {
+    let env_map = env_map_from_path(path_env);
+    discard_file_with_env(project_root, rel_path, env_map.as_ref())
+}
+
+pub fn discard_file_with_env<S: BuildHasher>(
+    project_root: &str,
+    rel_path: &str,
+    env_map: Option<&HashMap<String, String, S>>,
+) -> Result<(), AppError> {
     if rel_path.trim().is_empty() {
         return Err(AppError::new(
             ErrorCode::InvalidInput,
@@ -473,13 +534,11 @@ pub fn discard_file_with_path(
         .to_string_lossy()
         .replace('\\', "/");
 
-    let git_bin = resolve_git_bin(path_env);
-    let prefix = resolve_repo_prefix(&git_bin, &canon_root)
+    let git_bin = resolve_git_bin(path_env_from_map(env_map));
+    let prefix = resolve_repo_prefix_with_env(&git_bin, &canon_root, env_map)
         .ok_or_else(|| AppError::new(ErrorCode::GitError, "Project is not a git repository"))?;
     let head_spec = format!("HEAD:{prefix}{norm_rel}");
-    let in_head = Command::new(&git_bin)
-        .arg("-C")
-        .arg(&canon_root)
+    let in_head = git_command(&git_bin, &canon_root, env_map)
         .args(["cat-file", "-e", &head_spec])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -487,9 +546,7 @@ pub fn discard_file_with_path(
         .is_ok_and(|s| s.success());
 
     if in_head {
-        let out = Command::new(&git_bin)
-            .arg("-C")
-            .arg(&canon_root)
+        let out = git_command(&git_bin, &canon_root, env_map)
             .args(["checkout", "HEAD", "--", &norm_rel])
             .stdin(Stdio::null())
             .output()
@@ -508,23 +565,13 @@ pub fn discard_file_with_path(
         return Ok(());
     }
 
-    let has_head = Command::new(&git_bin)
-        .arg("-C")
-        .arg(&canon_root)
-        .args(["rev-parse", "--verify", "HEAD"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success());
+    let has_head = has_head_commit_with_env(&git_bin, &canon_root, env_map);
     let unstage_args: &[&str] = if has_head {
         &["reset", "HEAD", "--", &norm_rel]
     } else {
         &["rm", "--cached", "-f", "--", &norm_rel]
     };
-    let _ = Command::new(&git_bin)
-        .arg("-C")
-        .arg(&canon_root)
+    let _ = git_command(&git_bin, &canon_root, env_map)
         .args(unstage_args)
         .stdin(Stdio::null())
         .stderr(Stdio::null())

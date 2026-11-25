@@ -1,3 +1,5 @@
+export { getWorkbenchBridge, registerWorkbenchBridge } from './workbenchBridge';
+export type { WorkbenchBridge } from './workbenchBridge';
 export { DraftBoxModal } from './DraftBoxModal';
 export { PaneFrame } from './PaneFrame';
 export { QuickLauncher } from './QuickLauncher';
@@ -14,6 +16,7 @@ export {
   createDockerLaunchSpec,
   createSshLaunchSpec,
   isRemoteSshPane,
+  nextDefaultViewTitle,
   resolveSessionCliKind,
 } from './storeHelpers';
 export type { ClosedItem, PaneLaunchSpec, PaneModel, TerminalTab } from './storeHelpers';

@@ -1,11 +1,38 @@
 import type {
+  DbEnvTag,
+  DbFilterCondition,
+  DbSortSpec,
   FileReadResult,
   GitDiffResult,
   GitDiffScope,
+  HotExitDbTabEntry,
   HotExitState,
   PeekViewMode,
 } from '@/core/contracts/generated';
-import type { GlassTabKind, PeekPresentation } from './detachHelpers';
+import type { GlassTabKind, PeekDockSide, PeekPresentation } from './detachHelpers';
+
+type DbMetaForwarder = (tabId: string, patch: Partial<DbGlassTabMeta>) => void;
+let workbenchDbMetaForwarder: DbMetaForwarder | null = null;
+
+export function registerWorkbenchDbMetaForwarder(fn: DbMetaForwarder | null): void {
+  workbenchDbMetaForwarder = fn;
+}
+
+export function forwardDbMetaToWorkbench(tabId: string, patch: Partial<DbGlassTabMeta>): void {
+  workbenchDbMetaForwarder?.(tabId, patch);
+}
+
+export type DbGlassTabKind = 'db-table' | 'db-console' | 'db-redis' | 'db-designer' | 'db-er';
+
+export interface DbGlassTabMeta {
+  connectionId: string;
+  schemaName: string | null;
+  tableName: string | null;
+  draftSql: string;
+  initialFilters?: DbFilterCondition[] | undefined;
+  initialSort?: DbSortSpec | null | undefined;
+  envTag?: DbEnvTag | undefined;
+}
 
 export type PeekDiffLayout = 'unified' | 'split';
 
@@ -41,6 +68,7 @@ export interface GlassTabState {
   diskChangedWhileDirty: boolean;
   chunkState: LargeFileChunkState | null;
   pinned?: boolean | undefined;
+  dbMeta?: DbGlassTabMeta | undefined;
 }
 
 export interface ClosedGlassTab {
@@ -139,12 +167,30 @@ export function buildHotExitSnapshot(
   activeTabId: string | null,
   presentation: PeekPresentation,
   isOpen: boolean,
+  dockSide: PeekDockSide = 'right',
 ): HotExitState {
-  const persistable = tabs.filter((tab) => tab.commitHash === null);
-  const active = persistable.find((t) => t.id === activeTabId) ?? persistable[0] ?? null;
+  const persistable = tabs.filter((tab) => !tab.kind.startsWith('db-') && tab.commitHash === null);
+  const dbPersistable = tabs.filter((tab) => tab.kind.startsWith('db-') && tab.dbMeta);
+  const rawActive = tabs.find((t) => t.id === activeTabId) ?? null;
+  const dbIdx = rawActive ? dbPersistable.indexOf(rawActive) : -1;
+  const activeRelPath =
+    dbIdx >= 0
+      ? `db-idx:${dbIdx}`
+      : (persistable.find((t) => t.id === activeTabId)?.relPath ?? persistable[0]?.relPath ?? null);
+  const dbTabs: HotExitDbTabEntry[] = dbPersistable.map((tab) => ({
+    kind: tab.kind,
+    title: tab.title,
+    connectionId: tab.dbMeta?.connectionId ?? '',
+    schemaName: tab.dbMeta?.schemaName ?? null,
+    tableName: tab.dbMeta?.tableName ?? null,
+    draftSql: tab.dbMeta?.draftSql ?? '',
+    filtersJson: tab.dbMeta?.initialFilters ? JSON.stringify(tab.dbMeta.initialFilters) : null,
+    sortJson: tab.dbMeta?.initialSort ? JSON.stringify(tab.dbMeta.initialSort) : null,
+  }));
   return {
-    activeRelPath: active?.relPath ?? null,
+    activeRelPath,
     presentation,
+    dockSide,
     isOpen,
     tabs: persistable.map((tab) => ({
       relPath: tab.relPath,
@@ -154,5 +200,6 @@ export function buildHotExitSnapshot(
       isDirty: tab.isDirty,
       targetLine: tab.targetLine !== null && tab.targetLine >= 0 ? tab.targetLine : null,
     })),
+    dbTabs,
   };
 }

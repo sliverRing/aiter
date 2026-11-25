@@ -1,4 +1,4 @@
-import { type MouseEvent as ReactMouseEvent, useEffect, useRef } from 'react';
+import { type MouseEvent as ReactMouseEvent, Suspense, lazy, useEffect, useRef } from 'react';
 
 import { useI18n } from '@/core/i18n';
 import { useResizeDrag } from '@/design-system/primitives';
@@ -14,11 +14,16 @@ import {
 } from './splitTree';
 import { useTerminalStore } from './store';
 
+const LazyEmbeddedWorkbenchPane = lazy(() =>
+  import('@/features/peek').then((m) => ({ default: m.EmbeddedWorkbenchPane })),
+);
+
 export function SplitTreeView() {
   const { t } = useI18n();
   const rootRef = useRef<HTMLDivElement | null>(null);
   const trackResize = useResizeDrag();
   const tabs = useTerminalStore((s) => s.tabs);
+  const panes = useTerminalStore((s) => s.panes);
   const activeTabId = useTerminalStore((s) => s.activeTabId);
   const viewportSize = useTerminalStore((s) => s.viewportSize);
   const setViewportSize = useTerminalStore((s) => s.setViewportSize);
@@ -92,6 +97,8 @@ export function SplitTreeView() {
                   'vertical',
                   viewportSize,
                 );
+                const paneModel = panes[paneId];
+                const isWorkbench = paneModel?.mode === 'workbench';
                 return (
                   <div
                     key={paneId}
@@ -101,16 +108,33 @@ export function SplitTreeView() {
                     }
                     style={layout.hidden ? undefined : linearRectToStyle(layout.rect)}
                   >
-                    <PaneFrame
-                      paneId={paneId}
-                      paneIndex={idx + 1}
-                      paneCount={leafOrder.length}
-                      isZoomed={tab.zoomedPaneId === paneId}
-                      isFocused={isVisible && tab.focusedPaneId === paneId}
-                      isTabVisible={isVisible && !layout.hidden}
-                      splitRightCheck={splitRightCheck}
-                      splitDownCheck={splitDownCheck}
-                    />
+                    {isWorkbench ? (
+                      <Suspense
+                        fallback={
+                          <div className="panel-island flex h-full w-full items-center justify-center rounded-skin-md text-[12px] text-muted">
+                            {t('peek.loading')}
+                          </div>
+                        }
+                      >
+                        <LazyEmbeddedWorkbenchPane
+                          paneId={paneId}
+                          paneCount={leafOrder.length}
+                          isZoomed={tab.zoomedPaneId === paneId}
+                          isFocused={isVisible && tab.focusedPaneId === paneId}
+                        />
+                      </Suspense>
+                    ) : (
+                      <PaneFrame
+                        paneId={paneId}
+                        paneIndex={idx + 1}
+                        paneCount={leafOrder.length}
+                        isZoomed={tab.zoomedPaneId === paneId}
+                        isFocused={isVisible && tab.focusedPaneId === paneId}
+                        isTabVisible={isVisible && !layout.hidden}
+                        splitRightCheck={splitRightCheck}
+                        splitDownCheck={splitDownCheck}
+                      />
+                    )}
                   </div>
                 );
               })}

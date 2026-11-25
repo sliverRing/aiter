@@ -115,4 +115,35 @@ export const workspaceActionIcons = {
       <path d="m5.8 10.2 4.4-4.4" stroke="var(--accent-alt)" />
     </CrtFrame>
   ),
+  database: (p) => (
+    <CrtFrame {...p}>
+      <rect x="2.8" y="2.8" width="10.4" height="10.4" fill="var(--accent)" fillOpacity={0.08} />
+      <path d="M2.8 6.2h10.4M2.8 9.6h10.4" stroke="var(--accent-alt)" />
+    </CrtFrame>
+  ),
+  'db-table': (p) => (
+    <CrtFrame {...p}>
+      <rect x="2.4" y="2.8" width="11.2" height="10.4" />
+      <path d="M2.4 6.2h11.2M6.4 6.2v7" stroke="var(--accent-alt)" />
+    </CrtFrame>
+  ),
+  'db-console': (p) => (
+    <CrtFrame {...p}>
+      <rect x="2.4" y="2.8" width="11.2" height="10.4" />
+      <path d="m4.8 6.4 2.2 1.8-2.2 1.8M8.4 10h2.8" stroke="var(--accent-alt)" />
+    </CrtFrame>
+  ),
+  'db-er': (p) => (
+    <CrtFrame {...p}>
+      <rect x="2.4" y="3" width="4.4" height="3.6" />
+      <rect x="9.2" y="9.4" width="4.4" height="3.6" />
+      <path d="M6.8 4.8H8v6.4h1.2" stroke="var(--accent-alt)" />
+    </CrtFrame>
+  ),
+  'db-key': (p) => (
+    <CrtFrame {...p}>
+      <rect x="2.8" y="5.8" width="4.4" height="4.4" />
+      <path d="M7.2 8h6.2M11.6 8v2.2M13.2 8v1.6" stroke="var(--accent-alt)" />
+    </CrtFrame>
+  ),
 } satisfies Record<string, SvgIconComponent>;

@@ -261,6 +261,16 @@ impl SshHostService {
         host_id: &str,
         path_env: Option<&str>,
     ) -> Result<SshHostTestResult, AppError> {
+        let env_map = path_env.map(|p| HashMap::from([("PATH".to_string(), p.to_string())]));
+        self.test_host_with_env(host_id, env_map.as_ref())
+    }
+
+    pub fn test_host_with_env<S: std::hash::BuildHasher>(
+        &self,
+        host_id: &str,
+        env_map: Option<&HashMap<String, String, S>>,
+    ) -> Result<SshHostTestResult, AppError> {
+        let path_env = env_map.and_then(|m| m.get("PATH").map(String::as_str));
         let inv = self.build_invocation(
             host_id,
             SshInvocationMode::NonInteractiveCmd,
@@ -275,6 +285,7 @@ impl SshHostService {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        crate::services::env_probe::apply_env_map(&mut cmd, env_map);
         for (k, v) in &inv.extra_env {
             cmd.env(k, v);
         }

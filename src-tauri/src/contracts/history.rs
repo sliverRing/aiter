@@ -148,12 +148,30 @@ pub struct HotExitTabEntry {
     pub target_line: Option<u32>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct HotExitDbTabEntry {
+    pub kind: String,
+    pub title: String,
+    pub connection_id: String,
+    pub schema_name: Option<String>,
+    pub table_name: Option<String>,
+    pub draft_sql: String,
+    pub filters_json: Option<String>,
+    pub sort_json: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct HotExitState {
     pub active_rel_path: Option<String>,
     pub presentation: String,
+    #[serde(default)]
+    pub dock_side: Option<String>,
     pub is_open: bool,
     pub tabs: Vec<HotExitTabEntry>,
+    #[serde(default)]
+    pub db_tabs: Vec<HotExitDbTabEntry>,
 }

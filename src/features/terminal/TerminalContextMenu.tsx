@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 
 import { useI18n } from '@/core/i18n';
 import { type SemanticIconId, SkinIcon } from '@/design-system/icons';
@@ -176,12 +177,12 @@ export function TerminalContextMenu({
     ],
   ];
 
-  return (
+  const menuNode = (
     <div
       ref={menuRef}
       data-phase={phase}
       style={{ top: pos.y, left: pos.x }}
-      className="context-menu-pop glass-surface fixed z-50 min-w-[200px] rounded-skin-md p-1 text-[12px]"
+      className="context-menu-pop glass-surface fixed z-[100] min-w-[200px] rounded-skin-md p-1 text-[12px]"
     >
       {groups.map((group, groupIdx) => (
         <div key={group[0]?.id ?? groupIdx}>
@@ -205,12 +206,14 @@ export function TerminalContextMenu({
                     : 'cursor-pointer text-primary',
               ].join(' ')}
             >
-              <SkinIcon name={item.icon} size={14} packId={packId} />
-              <span>{item.label}</span>
+              <SkinIcon name={item.icon} size={14} packId={packId} className="shrink-0" />
+              <span className="whitespace-nowrap">{item.label}</span>
             </button>
           ))}
         </div>
       ))}
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(menuNode, document.body) : menuNode;
 }

@@ -4,6 +4,7 @@ import { readText, writeText } from '@tauri-apps/plugin-clipboard-manager';
 import { openUrl } from '@tauri-apps/plugin-opener';
 
 import type {
+  HotExitState,
   PeekDetachedClosedEvent,
   PeekInjectEvent,
   PeekViewMode,
@@ -82,6 +83,7 @@ export async function windowDetachPeek(
   mode: PeekViewMode,
   line: number | null,
   sourceWindowLabel: string,
+  initialState: HotExitState | null = null,
 ): Promise<string> {
   return invokeCommand<string>('window_detach_peek', {
     projectRoot,
@@ -89,6 +91,13 @@ export async function windowDetachPeek(
     mode,
     line,
     sourceWindowLabel,
+    initialState,
+  });
+}
+
+export async function windowTakePeekPayload(windowLabel: string): Promise<HotExitState | null> {
+  return invokeCommand<HotExitState | null>('window_take_peek_payload', {
+    windowLabel,
   });
 }
 

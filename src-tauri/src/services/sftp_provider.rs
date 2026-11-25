@@ -32,16 +32,21 @@ struct ControlSocketGuard {
     socket_path: PathBuf,
     ssh_service: Arc<SshHostService>,
     host_id: String,
+    env_map: Option<HashMap<String, String>>,
 }
 
 impl Drop for ControlSocketGuard {
     fn drop(&mut self) {
+        let path_env = self
+            .env_map
+            .as_ref()
+            .and_then(|m| m.get("PATH").map(String::as_str));
         if let Ok(inv) = self.ssh_service.build_invocation(
             &self.host_id,
             SshInvocationMode::NonInteractiveCmd,
             None,
             None,
-            None,
+            path_env,
         ) {
             let mut cmd = Command::new(&inv.binary_path);
             cmd.args(["-O", "exit", "-o"])
@@ -53,6 +58,10 @@ impl Drop for ControlSocketGuard {
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
+            crate::services::env_probe::apply_env_map(&mut cmd, self.env_map.as_ref());
+            for (k, v) in &inv.extra_env {
+                cmd.env(k, v);
+            }
             let _ = cmd.status();
         }
         let _ = fs::remove_file(&self.socket_path);
@@ -65,7 +74,7 @@ pub struct SftpFsProvider {
     ssh_service: Arc<SshHostService>,
     socket_guard: Arc<ControlSocketGuard>,
     last_seen_sig: Arc<Mutex<HashMap<String, String>>>,
-    path_env: Option<String>,
+    env_map: Option<HashMap<String, String>>,
 }
 
 impl SftpFsProvider {
@@ -76,6 +85,17 @@ impl SftpFsProvider {
         ssh_service: Arc<SshHostService>,
         path_env: Option<String>,
     ) -> Self {
+        let env_map = path_env.map(|p| HashMap::from([("PATH".to_string(), p)]));
+        Self::new_with_env(host_id, root, ssh_service, env_map)
+    }
+
+    #[must_use]
+    pub fn new_with_env(
+        host_id: String,
+        root: &str,
+        ssh_service: Arc<SshHostService>,
+        env_map: Option<HashMap<String, String>>,
+    ) -> Self {
         let normalized_root = normalize_remote_root(root);
         let socket_path =
             std::env::temp_dir().join(format!("aiter-sftp-{}.sock", Uuid::new_v4().simple()));
@@ -83,6 +103,7 @@ impl SftpFsProvider {
             socket_path,
             ssh_service: Arc::clone(&ssh_service),
             host_id: host_id.clone(),
+            env_map: env_map.clone(),
         });
         Self {
             host_id,
@@ -90,7 +111,7 @@ impl SftpFsProvider {
             ssh_service,
             socket_guard,
             last_seen_sig: Arc::new(Mutex::new(HashMap::new())),
-            path_env,
+            env_map,
         }
     }
 
@@ -102,8 +123,14 @@ impl SftpFsProvider {
             ssh_service: Arc::clone(&self.ssh_service),
             socket_guard: Arc::clone(&self.socket_guard),
             last_seen_sig: Arc::clone(&self.last_seen_sig),
-            path_env: self.path_env.clone(),
+            env_map: self.env_map.clone(),
         })
+    }
+
+    fn path_env(&self) -> Option<&str> {
+        self.env_map
+            .as_ref()
+            .and_then(|m| m.get("PATH").map(String::as_str))
     }
 
     #[must_use]
@@ -121,7 +148,7 @@ impl SftpFsProvider {
             SshInvocationMode::NonInteractiveCmd,
             Some(&self.socket_guard.socket_path),
             None,
-            self.path_env.as_deref(),
+            self.path_env(),
         )?;
         let mut cmd = Command::new(&inv.binary_path);
         cmd.args(&inv.args)
@@ -133,6 +160,7 @@ impl SftpFsProvider {
             })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        crate::services::env_probe::apply_env_map(&mut cmd, self.env_map.as_ref());
         for (k, v) in &inv.extra_env {
             cmd.env(k, v);
         }
@@ -205,9 +233,9 @@ impl SftpFsProvider {
             SshInvocationMode::NonInteractiveCmd,
             None,
             None,
-            self.path_env.as_deref(),
+            self.path_env(),
         )?;
-        let scp_bin = resolve_ssh_binary("scp", self.path_env.as_deref());
+        let scp_bin = resolve_ssh_binary("scp", self.path_env());
         let mut cmd = Command::new(scp_bin);
         cmd.args([
             "-q",
@@ -233,6 +261,7 @@ impl SftpFsProvider {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        crate::services::env_probe::apply_env_map(&mut cmd, self.env_map.as_ref());
         for (k, v) in &inv.extra_env {
             cmd.env(k, v);
         }
@@ -268,9 +297,9 @@ impl SftpFsProvider {
             SshInvocationMode::NonInteractiveCmd,
             None,
             None,
-            self.path_env.as_deref(),
+            self.path_env(),
         )?;
-        let scp_bin = resolve_ssh_binary("scp", self.path_env.as_deref());
+        let scp_bin = resolve_ssh_binary("scp", self.path_env());
         let mut cmd = Command::new(scp_bin);
         cmd.args([
             "-q",
@@ -296,6 +325,7 @@ impl SftpFsProvider {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        crate::services::env_probe::apply_env_map(&mut cmd, self.env_map.as_ref());
         for (k, v) in &inv.extra_env {
             cmd.env(k, v);
         }

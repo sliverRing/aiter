@@ -2,7 +2,6 @@ import type { NoParamMessageKey } from '@/core/i18n';
 
 export type ActionId =
   | 'workspace.openProject'
-  | 'workspace.openProjectNewWindow'
   | 'workspace.newScratch'
   | 'workspace.toggleSidebar'
   | 'workspace.quickOpen'
@@ -10,6 +9,7 @@ export type ActionId =
   | 'workspace.projectSearch'
   | 'workspace.historyCenter'
   | 'workspace.sshManager'
+  | 'workspace.databasePanel'
   | 'workspace.settings'
   | 'terminal.newTab'
   | 'terminal.reopenClosed'
@@ -64,13 +64,6 @@ export const ACTION_SHORTCUTS: Record<ActionId, ShortcutBinding> = {
     descriptionKey: 'titlebar.openProjectAria',
     scopes: GLOBAL_SCOPES,
   },
-  'workspace.openProjectNewWindow': {
-    id: 'workspace.openProjectNewWindow',
-    macKeycap: ['Cmd', 'Shift', 'O'],
-    winKeycap: ['Ctrl', 'Shift', 'O'],
-    descriptionKey: 'titlebar.newWindowAria',
-    scopes: GLOBAL_SCOPES,
-  },
   'workspace.newScratch': {
     id: 'workspace.newScratch',
     macKeycap: ['Cmd', 'Shift', 'N'],
@@ -118,6 +111,13 @@ export const ACTION_SHORTCUTS: Record<ActionId, ShortcutBinding> = {
     macKeycap: ['Cmd', 'Shift', 'S'],
     winKeycap: ['Ctrl', 'Shift', 'S'],
     descriptionKey: 'titlebar.sshManagerAria',
+    scopes: GLOBAL_SCOPES,
+  },
+  'workspace.databasePanel': {
+    id: 'workspace.databasePanel',
+    macKeycap: ['Cmd', 'Opt', 'B'],
+    winKeycap: ['Ctrl', 'Alt', 'B'],
+    descriptionKey: 'shortcuts.databasePanel',
     scopes: GLOBAL_SCOPES,
   },
   'workspace.settings': {

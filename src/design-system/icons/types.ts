@@ -29,6 +29,11 @@ export const SEMANTIC_ICON_IDS = [
   'remote-server',
   'docker-container',
   'tunnel-link',
+  'database',
+  'db-table',
+  'db-console',
+  'db-er',
+  'db-key',
   // File System (11)
   'folder-closed',
   'folder-open',

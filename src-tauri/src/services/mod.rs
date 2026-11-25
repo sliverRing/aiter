@@ -2,6 +2,7 @@ pub mod ansi;
 pub mod clipboard_service;
 pub mod config_io;
 pub mod config_service;
+pub mod db;
 pub mod docker_service;
 pub mod env_probe;
 pub mod fs_format;

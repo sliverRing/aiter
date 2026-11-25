@@ -1,10 +1,4 @@
-import {
-  type CSSProperties,
-  type MouseEvent as ReactMouseEvent,
-  useEffect,
-  useMemo,
-  useState,
-} from 'react';
+import { type MouseEvent as ReactMouseEvent, useEffect, useMemo, useState } from 'react';
 
 import type { DirEntryNode, GitFileStatus } from '@/core/contracts/generated';
 import { formatAppError, useI18n } from '@/core/i18n';
@@ -20,6 +14,7 @@ import {
 import { useToastStore } from '@/core/toast';
 import { SkinIcon } from '@/design-system/icons';
 import { useResizeDrag, useVirtualRows } from '@/design-system/primitives';
+import { DatabaseSidebarPane, useDatabaseStore } from '@/features/database';
 import { usePeekStore } from '@/features/peek';
 import { SearchSidebarPane } from '@/features/search';
 import { useTerminalStore } from '@/features/terminal';
@@ -27,6 +22,7 @@ import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
 import { GitBranchPopover } from './GitBranchPopover';
 import { GitChangesList } from './GitChangesList';
+import { SidebarViewTabs } from './SidebarViewTabs';
 import { type ContextMenuAction, type ContextMenuState, TreeContextMenu } from './TreeContextMenu';
 import { TreeRow } from './TreeRow';
 import { computeDirGitStatusMap } from './gitTreeHelpers';
@@ -123,6 +119,66 @@ export function FileSidebar() {
     setSelectedPath(node.relPath);
     if (node.isDir) {
       void toggleDir(node.relPath);
+      return;
+    }
+    if (!isRemoteSftp && /\.(?:sqlite|sqlite3|db|duckdb)$/i.test(node.name)) {
+      const absPath = `${projectRoot}/${node.relPath}`;
+      const engine = node.name.toLowerCase().endsWith('.duckdb') ? 'duckdb' : 'sqlite';
+      const dbStore = useDatabaseStore.getState();
+      const existing = dbStore.connections.find((c) => c.filePath === absPath);
+      void (async () => {
+        try {
+          const conn =
+            existing ??
+            (await dbStore.saveConnection({
+              config: {
+                id: '',
+                name: node.name,
+                engine,
+                envTag: 'dev',
+                host: null,
+                port: null,
+                database: null,
+                username: null,
+                filePath: absPath,
+                sslMode: 'disable',
+                sshHostId: null,
+                secretRefId: null,
+                tlsSecretRefId: null,
+                readOnly: false,
+                mcpReadonlyAllowed: false,
+                pinnedProjectRoots: [projectRoot],
+                redisDb: null,
+                extraParams: {},
+              },
+              password: null,
+              clearPassword: false,
+              tlsPassphrase: null,
+              clearTlsPassphrase: false,
+            }));
+          const tree = await dbStore.connectAndInspect(conn.id);
+          const firstTbl = tree?.schemas[0]?.tables[0];
+          usePeekStore.getState().openDbTab(
+            firstTbl
+              ? {
+                  kind: 'db-table',
+                  title: firstTbl.name,
+                  connectionId: conn.id,
+                  schemaName: firstTbl.schema,
+                  tableName: firstTbl.name,
+                  envTag: conn.envTag,
+                }
+              : {
+                  kind: 'db-console',
+                  title: `SQL · ${conn.name}`,
+                  connectionId: conn.id,
+                  envTag: conn.envTag,
+                },
+          );
+        } catch (err: unknown) {
+          showToast(formatAppError(normalizeIpcError(err), t), 'error');
+        }
+      })();
       return;
     }
     void usePeekStore.getState().openFile(node.relPath, { mode: 'code' });
@@ -378,76 +434,16 @@ export function FileSidebar() {
             </div>
           </div>
 
-          <div className="shrink-0 px-2 pb-1.5">
-            <div
-              className={[
-                'skin-segmented-track grid rounded-skin-sm bg-terminal/55 p-0.5',
-                isGitRepo ? 'grid-cols-3' : 'grid-cols-2',
-              ].join(' ')}
-            >
-              <span
-                aria-hidden="true"
-                data-index={String(
-                  activeView === 'tree'
-                    ? 0
-                    : activeView === 'changes'
-                      ? isGitRepo
-                        ? 1
-                        : 0
-                      : isGitRepo
-                        ? 2
-                        : 1,
-                )}
-                style={{ '--seg-count': isGitRepo ? 3 : 2 } as CSSProperties}
-                className="skin-segmented-thumb"
-              />
-              <button
-                type="button"
-                data-active={activeView === 'tree' ? 'true' : 'false'}
-                onClick={() => setActiveView('tree')}
-                className={[
-                  'skin-segmented-btn relative z-10 flex h-[22px] cursor-pointer items-center justify-center gap-1 rounded-[4px] px-1.5 text-[11px] font-medium transition-colors',
-                  activeView === 'tree' ? 'text-primary' : 'text-muted hover:text-primary',
-                ].join(' ')}
-              >
-                <SkinIcon name="tree-view" size={14} packId={packId} />
-                <span className="truncate">{t('sidebar.explorerTitle')}</span>
-              </button>
-              {isGitRepo ? (
-                <button
-                  type="button"
-                  data-active={activeView === 'changes' ? 'true' : 'false'}
-                  onClick={() => setActiveView('changes')}
-                  className={[
-                    'skin-segmented-btn relative z-10 flex h-[22px] cursor-pointer items-center justify-center gap-1 rounded-[4px] px-1.5 text-[11px] font-medium transition-colors',
-                    activeView === 'changes' ? 'text-primary' : 'text-muted hover:text-primary',
-                  ].join(' ')}
-                >
-                  <SkinIcon name="git-changes" size={14} packId={packId} />
-                  <span className="truncate">{t('sidebar.changesTab')}</span>
-                  {changeCount > 0 ? (
-                    <span className="rounded-full bg-surface/90 px-1 text-[10px] font-mono text-accent-alt tabular-nums-strict">
-                      {changeCount}
-                    </span>
-                  ) : null}
-                </button>
-              ) : null}
-              <button
-                type="button"
-                data-active={activeView === 'search' ? 'true' : 'false'}
-                onClick={() => setActiveView('search')}
-                className={[
-                  'skin-segmented-btn relative z-10 flex h-[22px] cursor-pointer items-center justify-center gap-1 rounded-[4px] px-1.5 text-[11px] font-medium transition-colors',
-                  activeView === 'search' ? 'text-primary' : 'text-muted hover:text-primary',
-                ].join(' ')}
-              >
-                <SkinIcon name="search" size={14} packId={packId} />
-                <span className="truncate">{t('sidebar.searchTab')}</span>
-              </button>
-            </div>
-          </div>
+          <SidebarViewTabs
+            activeView={activeView}
+            isGitRepo={isGitRepo}
+            changeCount={changeCount}
+            packId={packId}
+            t={t}
+            onChangeView={setActiveView}
+          />
 
-          {activeView !== 'search' ? (
+          {activeView !== 'search' && activeView !== 'database' ? (
             <div className="shrink-0 px-2 pb-1.5">
               <div className="skin-input flex h-[26px] items-center gap-1.5 px-2.5">
                 <SkinIcon name="search" size={14} packId={packId} className="shrink-0 text-muted" />
@@ -482,7 +478,9 @@ export function FileSidebar() {
             </div>
           ) : null}
 
-          {activeView !== 'search' && inlineAction?.kind === 'create' ? (
+          {activeView !== 'search' &&
+          activeView !== 'database' &&
+          inlineAction?.kind === 'create' ? (
             <div className="shrink-0 px-2 pb-1.5">
               <input
                 type="text"
@@ -525,6 +523,10 @@ export function FileSidebar() {
           {activeView === 'search' ? (
             <div key="search" className="panel-content-enter min-h-0 flex-1 overflow-hidden">
               <SearchSidebarPane />
+            </div>
+          ) : activeView === 'database' ? (
+            <div key="database" className="panel-content-enter min-h-0 flex-1 overflow-hidden">
+              <DatabaseSidebarPane />
             </div>
           ) : (
             <div

@@ -89,6 +89,15 @@ impl SshTunnelManager {
         req: &SshTunnelAcquireRequest,
         path_env: Option<String>,
     ) -> Result<SshTunnelInfo, AppError> {
+        let env_map = path_env.map(|p| HashMap::from([("PATH".to_string(), p)]));
+        self.acquire_with_env(req, env_map)
+    }
+
+    pub fn acquire_with_env(
+        &self,
+        req: &SshTunnelAcquireRequest,
+        env_map: Option<HashMap<String, String>>,
+    ) -> Result<SshTunnelInfo, AppError> {
         let key = TunnelKey::from_request(req);
         if key.host_id.is_empty() || key.remote_host.is_empty() || key.remote_port == 0 {
             return Err(AppError::new(
@@ -117,7 +126,7 @@ impl SshTunnelManager {
         }
 
         let local_port = allocate_local_port(req.local_port)?;
-        let child = spawn_tunnel_process(&self.ssh_service, &key, local_port, path_env.as_deref())?;
+        let child = spawn_tunnel_process(&self.ssh_service, &key, local_port, env_map.as_ref())?;
 
         let tunnel_id = format!("tun-{}", Uuid::new_v4().simple());
         let slot = Arc::new(TunnelSlot {
@@ -144,7 +153,7 @@ impl SshTunnelManager {
             map.insert(tunnel_id, Arc::clone(&slot));
         }
 
-        spawn_tunnel_monitor(Arc::clone(&slot), Arc::clone(&self.ssh_service), path_env);
+        spawn_tunnel_monitor(Arc::clone(&slot), Arc::clone(&self.ssh_service), env_map);
 
         Ok(slot.snapshot())
     }
@@ -266,8 +275,9 @@ fn spawn_tunnel_process(
     ssh_service: &SshHostService,
     key: &TunnelKey,
     local_port: u16,
-    path_env: Option<&str>,
+    env_map: Option<&HashMap<String, String>>,
 ) -> Result<Child, AppError> {
+    let path_env = env_map.and_then(|m| m.get("PATH").map(String::as_str));
     let inv = ssh_service.build_invocation(
         &key.host_id,
         SshInvocationMode::ControlMasterProbe,
@@ -285,6 +295,7 @@ fn spawn_tunnel_process(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
+    crate::services::env_probe::apply_env_map(&mut cmd, env_map);
     for (k, v) in &inv.extra_env {
         cmd.env(k, v);
     }
@@ -330,7 +341,7 @@ fn spawn_tunnel_process(
 fn spawn_tunnel_monitor(
     slot: Arc<TunnelSlot>,
     ssh_service: Arc<SshHostService>,
-    path_env: Option<String>,
+    env_map: Option<HashMap<String, String>>,
 ) {
     let _ = std::thread::Builder::new()
         .name(format!("aiter-tun-{}", slot.local_port))
@@ -369,7 +380,7 @@ fn spawn_tunnel_monitor(
                     &ssh_service,
                     &slot.key,
                     slot.local_port,
-                    path_env.as_deref(),
+                    env_map.as_ref(),
                 ) {
                     Ok(new_child) => {
                         if let Ok(mut g) = slot.child.lock() {

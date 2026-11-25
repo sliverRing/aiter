@@ -1,6 +1,42 @@
 export { clipboardSaveImage } from './clipboard';
 export { IpcClientError, normalizeIpcError } from './client';
 export {
+  dbApplyMutations,
+  dbConnect,
+  dbConnectionDelete,
+  dbConnectionsList,
+  dbConnectionSave,
+  dbConnectionTest,
+  dbDdlPreview,
+  dbDisconnect,
+  dbDiscoverProjectSources,
+  dbDriverInstall,
+  dbDriverStatus,
+  dbExportData,
+  dbImportCompetitorScan,
+  dbImportData,
+  dbMcpStatus,
+  dbParseUri,
+  dbPreviewMutations,
+  dbProdRelock,
+  dbProdUnlock,
+  dbQueryCancel,
+  dbQueryExec,
+  dbQueryHistoryDelete,
+  dbQueryHistorySearch,
+  dbQueryHistoryToggleFavorite,
+  dbRedisDelete,
+  dbRedisExec,
+  dbRedisGet,
+  dbRedisScan,
+  dbRedisUpdate,
+  dbSchemaDiff,
+  dbSchemaTree,
+  dbSessionStatus,
+  dbTablePage,
+  dbTransferCancel,
+} from './db';
+export {
   pickExecutableFile,
   pickExportTextPath,
   pickLocalDownloadPath,
@@ -29,6 +65,7 @@ export {
   onPtyStatus,
   onQuickTerminalShown,
   onRemoteSendToLocalAi,
+  onDbTransferProgress,
   onSettingsChanged,
 } from './events';
 export type { MenuOpenProjectMode, UnlistenFn } from './events';
@@ -161,4 +198,5 @@ export {
   windowEmitPeekInject,
   windowNotify,
   windowSetVibrancy,
+  windowTakePeekPayload,
 } from './window';

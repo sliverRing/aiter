@@ -27,7 +27,7 @@ export type InlineTreeAction =
   | { kind: 'create'; entryKind: FsEntryKind; parentDir: string }
   | { kind: 'rename'; node: DirEntryNode; parentDir: string };
 
-export type SidebarViewMode = 'tree' | 'changes' | 'search';
+export type SidebarViewMode = 'tree' | 'changes' | 'search' | 'database';
 
 const PULSE_TTL_MS = 30_000;
 let pulsePruneTimer: ReturnType<typeof setTimeout> | null = null;

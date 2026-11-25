@@ -40,7 +40,6 @@ export function SkinBrandEmblem({
           aria-hidden="true"
           className="relative z-10 text-primary"
         >
-          <title>Aiter Arcade</title>
           <path d="M5 4h22v24H5z" stroke="currentColor" strokeWidth="2" strokeLinejoin="miter" />
           <rect x="6" y="5" width="20" height="4" fill="var(--accent)" />
           <path d="M8 11.5h16" stroke="var(--accent-alt)" strokeWidth="2" />
@@ -63,7 +62,6 @@ export function SkinBrandEmblem({
           aria-hidden="true"
           className="relative z-10 text-primary"
         >
-          <title>Aiter Pixel</title>
           <rect x="1" y="1" width="14" height="1" fill="var(--accent-alt)" fillOpacity="0.65" />
           <rect x="1" y="14" width="14" height="1" fill="var(--accent-alt)" fillOpacity="0.65" />
           <rect x="1" y="2" width="1" height="12" fill="var(--accent-alt)" fillOpacity="0.65" />
@@ -88,7 +86,6 @@ export function SkinBrandEmblem({
           aria-hidden="true"
           className="relative z-10 text-primary"
         >
-          <title>Aiter Neon</title>
           <polygon
             points="7,3 25,3 29,7 29,25 25,29 7,29 3,25 3,7"
             stroke="var(--accent)"
@@ -114,7 +111,6 @@ export function SkinBrandEmblem({
           aria-hidden="true"
           className="relative z-10 text-primary"
         >
-          <title>Aiter CRT</title>
           <rect
             x="3.5"
             y="5"
@@ -145,7 +141,6 @@ export function SkinBrandEmblem({
           aria-hidden="true"
           className="relative z-10 text-primary"
         >
-          <title>Aiter Paper</title>
           <rect
             x="4"
             y="4"
@@ -190,7 +185,6 @@ export function SkinBrandEmblem({
           aria-hidden="true"
           className="relative z-10 text-primary"
         >
-          <title>Aiter</title>
           <path
             d="m7.5 10.5 6.5 5.5-6.5 5.5"
             stroke="currentColor"

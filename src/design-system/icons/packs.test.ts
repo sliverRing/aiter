@@ -1,7 +1,9 @@
+import { createElement } from 'react';
+import { renderToString } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 
 import { BUILTIN_SKINS } from '@/skins';
-import { ICON_PACKS, REGISTERED_ICON_PACK_IDS, SEMANTIC_ICON_IDS } from './index';
+import { ICON_PACKS, REGISTERED_ICON_PACK_IDS, SEMANTIC_ICON_IDS, SkinIcon } from './index';
 
 const EXPECTED_PACK_IDS = [
   'obsidian-pro',
@@ -20,7 +22,7 @@ describe('bespoke skin icon packs', () => {
   });
 
   it('implements every semantic icon ID across all registered packs', () => {
-    expect(SEMANTIC_ICON_IDS).toHaveLength(58);
+    expect(SEMANTIC_ICON_IDS).toHaveLength(63);
     for (const packId of EXPECTED_PACK_IDS) {
       const pack = ICON_PACKS[packId];
       expect(pack).toBeDefined();
@@ -34,6 +36,16 @@ describe('bespoke skin icon packs', () => {
   it('ensures every built-in skin maps to a registered icon pack', () => {
     for (const skin of BUILTIN_SKINS) {
       expect(REGISTERED_ICON_PACK_IDS).toContain(skin.icons.packId);
+    }
+  });
+
+  it('renders icons with aria-hidden and without native SVG <title> tooltips', () => {
+    for (const packId of EXPECTED_PACK_IDS) {
+      for (const name of ['sidebar-toggle', 'cli-claude'] as const) {
+        const html = renderToString(createElement(SkinIcon, { name, packId }));
+        expect(html).toContain('aria-hidden="true"');
+        expect(html).not.toContain('<title');
+      }
     }
   });
 });

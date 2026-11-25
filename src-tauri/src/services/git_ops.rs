@@ -1,7 +1,9 @@
+use std::collections::HashMap;
 use std::fs;
+use std::hash::BuildHasher;
 use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use crate::contracts::{
     GitBranchItem, GitBranchOverview, GitCommitFileEntry, GitCommitResult, GitDiffResult,
@@ -12,7 +14,9 @@ use crate::error::{AppError, ErrorCode};
 use crate::services::config_io::detect_git_branch_with_path;
 use crate::services::fs_service::{decode_text_bytes, resolve_safe_path, MAX_PEEK_READ_BYTES};
 use crate::services::git_service::{
-    has_head_commit, read_git_object, resolve_git_bin, resolve_repo_prefix, resolve_repo_toplevel,
+    env_map_from_path, git_command, has_head_commit_with_env, path_env_from_map,
+    read_git_object_with_env, resolve_git_bin, resolve_repo_prefix_with_env,
+    resolve_repo_toplevel_with_env,
 };
 
 fn git_err(out: &std::process::Output, fallback: &str) -> AppError {
@@ -28,13 +32,13 @@ fn git_err(out: &std::process::Output, fallback: &str) -> AppError {
     AppError::new(ErrorCode::GitError, msg)
 }
 
-fn require_repo_context(
+fn require_repo_context<S: BuildHasher>(
     project_root: &str,
-    path_env: Option<&str>,
+    env_map: Option<&HashMap<String, String, S>>,
 ) -> Result<(std::path::PathBuf, String, String), AppError> {
     let (canon_root, _) = resolve_safe_path(project_root, "", true)?;
-    let git_bin = resolve_git_bin(path_env);
-    let prefix = resolve_repo_prefix(&git_bin, &canon_root)
+    let git_bin = resolve_git_bin(path_env_from_map(env_map));
+    let prefix = resolve_repo_prefix_with_env(&git_bin, &canon_root, env_map)
         .ok_or_else(|| AppError::new(ErrorCode::GitError, "Project is not a git repository"))?;
     Ok((canon_root, git_bin, prefix))
 }
@@ -68,9 +72,17 @@ pub fn stage_files_with_path(
     rel_paths: &[String],
     path_env: Option<&str>,
 ) -> Result<(), AppError> {
-    let (canon_root, git_bin, _) = require_repo_context(project_root, path_env)?;
-    let mut cmd = Command::new(&git_bin);
-    cmd.arg("-C").arg(&canon_root);
+    let env_map = env_map_from_path(path_env);
+    stage_files_with_env(project_root, rel_paths, env_map.as_ref())
+}
+
+pub fn stage_files_with_env<S: BuildHasher>(
+    project_root: &str,
+    rel_paths: &[String],
+    env_map: Option<&HashMap<String, String, S>>,
+) -> Result<(), AppError> {
+    let (canon_root, git_bin, _) = require_repo_context(project_root, env_map)?;
+    let mut cmd = git_command(&git_bin, &canon_root, env_map);
     if rel_paths.is_empty() {
         cmd.args(["add", "-A", "--", "."]);
     } else {
@@ -92,10 +104,18 @@ pub fn unstage_files_with_path(
     rel_paths: &[String],
     path_env: Option<&str>,
 ) -> Result<(), AppError> {
-    let (canon_root, git_bin, _) = require_repo_context(project_root, path_env)?;
-    let has_head = has_head_commit(&git_bin, &canon_root);
-    let mut cmd = Command::new(&git_bin);
-    cmd.arg("-C").arg(&canon_root);
+    let env_map = env_map_from_path(path_env);
+    unstage_files_with_env(project_root, rel_paths, env_map.as_ref())
+}
+
+pub fn unstage_files_with_env<S: BuildHasher>(
+    project_root: &str,
+    rel_paths: &[String],
+    env_map: Option<&HashMap<String, String, S>>,
+) -> Result<(), AppError> {
+    let (canon_root, git_bin, _) = require_repo_context(project_root, env_map)?;
+    let has_head = has_head_commit_with_env(&git_bin, &canon_root, env_map);
+    let mut cmd = git_command(&git_bin, &canon_root, env_map);
     if has_head {
         cmd.args(["reset", "HEAD", "--"]);
     } else {
@@ -124,6 +144,17 @@ pub fn apply_hunk_with_path(
     action: GitHunkAction,
     path_env: Option<&str>,
 ) -> Result<(), AppError> {
+    let env_map = env_map_from_path(path_env);
+    apply_hunk_with_env(project_root, rel_path, patch, action, env_map.as_ref())
+}
+
+pub fn apply_hunk_with_env<S: BuildHasher>(
+    project_root: &str,
+    rel_path: &str,
+    patch: &str,
+    action: GitHunkAction,
+    env_map: Option<&HashMap<String, String, S>>,
+) -> Result<(), AppError> {
     if rel_path.trim().is_empty() || patch.trim().is_empty() {
         return Err(AppError::new(
             ErrorCode::InvalidInput,
@@ -131,8 +162,9 @@ pub fn apply_hunk_with_path(
         ));
     }
     let _ = resolve_safe_path(project_root, rel_path, false)?;
-    let (canon_root, git_bin, _) = require_repo_context(project_root, path_env)?;
-    let apply_root = resolve_repo_toplevel(&git_bin, &canon_root).unwrap_or(canon_root);
+    let (canon_root, git_bin, _) = require_repo_context(project_root, env_map)?;
+    let apply_root =
+        resolve_repo_toplevel_with_env(&git_bin, &canon_root, env_map).unwrap_or(canon_root);
 
     let args: &[&str] = match action {
         GitHunkAction::Stage => &[
@@ -159,9 +191,7 @@ pub fn apply_hunk_with_path(
         ],
     };
 
-    let mut child = Command::new(&git_bin)
-        .arg("-C")
-        .arg(&apply_root)
+    let mut child = git_command(&git_bin, &apply_root, env_map)
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -195,6 +225,16 @@ pub fn commit_with_path(
     amend: bool,
     path_env: Option<&str>,
 ) -> Result<GitCommitResult, AppError> {
+    let env_map = env_map_from_path(path_env);
+    commit_with_env(project_root, message, amend, env_map.as_ref())
+}
+
+pub fn commit_with_env<S: BuildHasher>(
+    project_root: &str,
+    message: &str,
+    amend: bool,
+    env_map: Option<&HashMap<String, String, S>>,
+) -> Result<GitCommitResult, AppError> {
     let trimmed = message.trim();
     if trimmed.is_empty() {
         return Err(AppError::new(
@@ -202,9 +242,9 @@ pub fn commit_with_path(
             "Commit message cannot be empty",
         ));
     }
-    let (canon_root, git_bin, _) = require_repo_context(project_root, path_env)?;
-    let mut cmd = Command::new(&git_bin);
-    cmd.arg("-C").arg(&canon_root).arg("commit");
+    let (canon_root, git_bin, _) = require_repo_context(project_root, env_map)?;
+    let mut cmd = git_command(&git_bin, &canon_root, env_map);
+    cmd.arg("commit");
     if amend {
         cmd.arg("--amend");
     }
@@ -217,9 +257,7 @@ pub fn commit_with_path(
         return Err(git_err(&out, "git commit failed"));
     }
 
-    let hash_out = Command::new(&git_bin)
-        .arg("-C")
-        .arg(&canon_root)
+    let hash_out = git_command(&git_bin, &canon_root, env_map)
         .args(["rev-parse", "--short", "HEAD"])
         .stdin(Stdio::null())
         .output()
@@ -246,15 +284,22 @@ pub fn sync_with_path(
     action: GitSyncAction,
     path_env: Option<&str>,
 ) -> Result<GitSyncResult, AppError> {
-    let (canon_root, git_bin, _) = require_repo_context(project_root, path_env)?;
+    let env_map = env_map_from_path(path_env);
+    sync_with_env(project_root, action, env_map.as_ref())
+}
+
+pub fn sync_with_env<S: BuildHasher>(
+    project_root: &str,
+    action: GitSyncAction,
+    env_map: Option<&HashMap<String, String, S>>,
+) -> Result<GitSyncResult, AppError> {
+    let (canon_root, git_bin, _) = require_repo_context(project_root, env_map)?;
     let args: &[&str] = match action {
         GitSyncAction::Pull => &["pull"],
         GitSyncAction::Push => &["push"],
         GitSyncAction::Fetch => &["fetch", "--prune"],
     };
-    let out = Command::new(&git_bin)
-        .arg("-C")
-        .arg(&canon_root)
+    let out = git_command(&git_bin, &canon_root, env_map)
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null())
@@ -274,12 +319,18 @@ pub fn list_branches_and_worktrees_with_path(
     project_root: &str,
     path_env: Option<&str>,
 ) -> Result<GitBranchOverview, AppError> {
-    let (canon_root, git_bin, _) = require_repo_context(project_root, path_env)?;
-    let current_branch = detect_git_branch_with_path(&canon_root, path_env);
+    let env_map = env_map_from_path(path_env);
+    list_branches_and_worktrees_with_env(project_root, env_map.as_ref())
+}
 
-    let branch_out = Command::new(&git_bin)
-        .arg("-C")
-        .arg(&canon_root)
+pub fn list_branches_and_worktrees_with_env<S: BuildHasher>(
+    project_root: &str,
+    env_map: Option<&HashMap<String, String, S>>,
+) -> Result<GitBranchOverview, AppError> {
+    let (canon_root, git_bin, _) = require_repo_context(project_root, env_map)?;
+    let current_branch = detect_git_branch_with_path(&canon_root, path_env_from_map(env_map));
+
+    let branch_out = git_command(&git_bin, &canon_root, env_map)
         .args([
             "for-each-ref",
             "--sort=-committerdate",
@@ -313,16 +364,14 @@ pub fn list_branches_and_worktrees_with_path(
         });
     }
 
-    let wt_out = Command::new(&git_bin)
-        .arg("-C")
-        .arg(&canon_root)
+    let wt_out = git_command(&git_bin, &canon_root, env_map)
         .args(["worktree", "list", "--porcelain"])
         .stdin(Stdio::null())
         .output()
         .ok()
         .filter(|o| o.status.success());
 
-    let toplevel = resolve_repo_toplevel(&git_bin, &canon_root)
+    let toplevel = resolve_repo_toplevel_with_env(&git_bin, &canon_root, env_map)
         .and_then(|p| fs::canonicalize(p).ok())
         .unwrap_or_else(|| canon_root.clone());
     let worktrees = wt_out
@@ -404,6 +453,16 @@ pub fn checkout_branch_with_path(
     create: bool,
     path_env: Option<&str>,
 ) -> Result<(), AppError> {
+    let env_map = env_map_from_path(path_env);
+    checkout_branch_with_env(project_root, branch, create, env_map.as_ref())
+}
+
+pub fn checkout_branch_with_env<S: BuildHasher>(
+    project_root: &str,
+    branch: &str,
+    create: bool,
+    env_map: Option<&HashMap<String, String, S>>,
+) -> Result<(), AppError> {
     let trimmed = branch.trim();
     if trimmed.is_empty() || trimmed.starts_with('-') || trimmed.chars().any(char::is_whitespace) {
         return Err(AppError::new(
@@ -411,9 +470,9 @@ pub fn checkout_branch_with_path(
             "Invalid branch name",
         ));
     }
-    let (canon_root, git_bin, _) = require_repo_context(project_root, path_env)?;
-    let mut cmd = Command::new(&git_bin);
-    cmd.arg("-C").arg(&canon_root).arg("checkout");
+    let (canon_root, git_bin, _) = require_repo_context(project_root, env_map)?;
+    let mut cmd = git_command(&git_bin, &canon_root, env_map);
+    cmd.arg("checkout");
     if create {
         cmd.arg("-b");
     }
@@ -432,10 +491,16 @@ pub fn list_stashes_with_path(
     project_root: &str,
     path_env: Option<&str>,
 ) -> Result<Vec<GitStashItem>, AppError> {
-    let (canon_root, git_bin, _) = require_repo_context(project_root, path_env)?;
-    let out = Command::new(&git_bin)
-        .arg("-C")
-        .arg(&canon_root)
+    let env_map = env_map_from_path(path_env);
+    list_stashes_with_env(project_root, env_map.as_ref())
+}
+
+pub fn list_stashes_with_env<S: BuildHasher>(
+    project_root: &str,
+    env_map: Option<&HashMap<String, String, S>>,
+) -> Result<Vec<GitStashItem>, AppError> {
+    let (canon_root, git_bin, _) = require_repo_context(project_root, env_map)?;
+    let out = git_command(&git_bin, &canon_root, env_map)
         .args(["stash", "list", "--format=%gd%x00%gs%x00%cr"])
         .stdin(Stdio::null())
         .output()
@@ -488,9 +553,28 @@ pub fn stash_action_with_path(
     include_untracked: bool,
     path_env: Option<&str>,
 ) -> Result<String, AppError> {
-    let (canon_root, git_bin, _) = require_repo_context(project_root, path_env)?;
-    let mut cmd = Command::new(&git_bin);
-    cmd.arg("-C").arg(&canon_root).arg("stash");
+    let env_map = env_map_from_path(path_env);
+    stash_action_with_env(
+        project_root,
+        action,
+        reference,
+        message,
+        include_untracked,
+        env_map.as_ref(),
+    )
+}
+
+pub fn stash_action_with_env<S: BuildHasher>(
+    project_root: &str,
+    action: GitStashAction,
+    reference: Option<&str>,
+    message: Option<&str>,
+    include_untracked: bool,
+    env_map: Option<&HashMap<String, String, S>>,
+) -> Result<String, AppError> {
+    let (canon_root, git_bin, _) = require_repo_context(project_root, env_map)?;
+    let mut cmd = git_command(&git_bin, &canon_root, env_map);
+    cmd.arg("stash");
     match action {
         GitStashAction::Save => {
             cmd.arg("push");
@@ -545,14 +629,21 @@ pub fn list_log_with_path(
     limit: u32,
     path_env: Option<&str>,
 ) -> Result<Vec<GitLogEntry>, AppError> {
-    let (canon_root, git_bin, repo_prefix) = require_repo_context(project_root, path_env)?;
-    if !has_head_commit(&git_bin, &canon_root) {
+    let env_map = env_map_from_path(path_env);
+    list_log_with_env(project_root, limit, env_map.as_ref())
+}
+
+pub fn list_log_with_env<S: BuildHasher>(
+    project_root: &str,
+    limit: u32,
+    env_map: Option<&HashMap<String, String, S>>,
+) -> Result<Vec<GitLogEntry>, AppError> {
+    let (canon_root, git_bin, repo_prefix) = require_repo_context(project_root, env_map)?;
+    if !has_head_commit_with_env(&git_bin, &canon_root, env_map) {
         return Ok(Vec::new());
     }
     let bounded = limit.clamp(1, 50);
-    let out = Command::new(&git_bin)
-        .arg("-C")
-        .arg(&canon_root)
+    let out = git_command(&git_bin, &canon_root, env_map)
         .args([
             "-c",
             "core.quotepath=false",
@@ -629,6 +720,16 @@ pub fn commit_file_diff_with_path(
     rel_path: &str,
     path_env: Option<&str>,
 ) -> Result<GitDiffResult, AppError> {
+    let env_map = env_map_from_path(path_env);
+    commit_file_diff_with_env(project_root, commit_hash, rel_path, env_map.as_ref())
+}
+
+pub fn commit_file_diff_with_env<S: BuildHasher>(
+    project_root: &str,
+    commit_hash: &str,
+    rel_path: &str,
+    env_map: Option<&HashMap<String, String, S>>,
+) -> Result<GitDiffResult, AppError> {
     let hash = commit_hash.trim();
     if !(4..=40).contains(&hash.len()) || !hash.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err(AppError::new(
@@ -648,14 +749,14 @@ pub fn commit_file_diff_with_path(
         .unwrap_or(&target_path)
         .to_string_lossy()
         .replace('\\', "/");
-    let git_bin = resolve_git_bin(path_env);
-    let prefix = resolve_repo_prefix(&git_bin, &canon_root)
+    let git_bin = resolve_git_bin(path_env_from_map(env_map));
+    let prefix = resolve_repo_prefix_with_env(&git_bin, &canon_root, env_map)
         .ok_or_else(|| AppError::new(ErrorCode::GitError, "Project is not a git repository"))?;
 
     let parent_spec = format!("{hash}^:{prefix}{norm_rel}");
     let target_spec = format!("{hash}:{prefix}{norm_rel}");
-    let raw_orig = read_git_object(&git_bin, &canon_root, &parent_spec);
-    let raw_mod = read_git_object(&git_bin, &canon_root, &target_spec);
+    let raw_orig = read_git_object_with_env(&git_bin, &canon_root, &parent_spec, env_map);
+    let raw_mod = read_git_object_with_env(&git_bin, &canon_root, &target_spec, env_map);
 
     let max_bytes = usize::try_from(MAX_PEEK_READ_BYTES).unwrap_or(2_097_152);
     let orig_trunc = raw_orig.len() > max_bytes;
@@ -686,9 +787,7 @@ pub fn commit_file_diff_with_path(
     let unified_patch = if is_binary {
         String::new()
     } else {
-        Command::new(&git_bin)
-            .arg("-C")
-            .arg(&canon_root)
+        git_command(&git_bin, &canon_root, env_map)
             .args([
                 "-c",
                 "core.quotepath=false",
@@ -899,6 +998,34 @@ mod tests {
             None,
         )?;
         assert!(dir.join("wip.txt").exists());
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn propagates_shell_env_map_to_git_subprocesses() -> Result<(), AppError> {
+        let dir = test_repo("env_prop");
+        let mut env_map = std::collections::HashMap::new();
+        env_map.insert("GIT_AUTHOR_NAME".to_string(), "Env Author".to_string());
+        env_map.insert(
+            "GIT_AUTHOR_EMAIL".to_string(),
+            "env-author@aiter.local".to_string(),
+        );
+        env_map.insert("GIT_COMMITTER_NAME".to_string(), "Env Author".to_string());
+        env_map.insert(
+            "GIT_COMMITTER_EMAIL".to_string(),
+            "env-author@aiter.local".to_string(),
+        );
+
+        let _ = fs::write(dir.join("probe.txt"), "ok\n");
+        let root = dir.to_string_lossy().to_string();
+        super::stage_files_with_env(&root, &["probe.txt".to_string()], Some(&env_map))?;
+        super::commit_with_env(&root, "chore: env test", false, Some(&env_map))?;
+
+        let log = super::list_log_with_env(&root, 5, Some(&env_map))?;
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].author, "Env Author");
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())

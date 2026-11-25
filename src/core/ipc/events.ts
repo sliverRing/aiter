@@ -3,6 +3,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 
 import type {
   AppSettings,
+  DbTransferProgressEvent,
   FsChangedEvent,
   GitStatusChangedEvent,
   LayoutCommandEvent,
@@ -103,6 +104,14 @@ export async function onRemoteSendToLocalAi(
   handler: (event: RemoteSendToAiEvent) => void,
 ): Promise<UnlistenFn> {
   return getCurrentWindow().listen<RemoteSendToAiEvent>('remote-send-to-local-ai', (e) =>
+    handler(e.payload),
+  );
+}
+
+export async function onDbTransferProgress(
+  handler: (event: DbTransferProgressEvent) => void,
+): Promise<UnlistenFn> {
+  return getCurrentWindow().listen<DbTransferProgressEvent>('db-transfer-progress', (e) =>
     handler(e.payload),
   );
 }

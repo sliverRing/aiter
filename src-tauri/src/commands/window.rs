@@ -9,8 +9,8 @@ use tauri::{
 };
 
 use crate::contracts::{
-    PeekDetachedClosedEvent, PeekInjectEvent, PeekOpenFileEvent, PeekViewMode, SkinMode,
-    VibrancyMaterial,
+    HotExitState, PeekDetachedClosedEvent, PeekInjectEvent, PeekOpenFileEvent, PeekViewMode,
+    SkinMode, VibrancyMaterial,
 };
 use crate::error::{AppError, ErrorCode};
 use crate::services::{
@@ -47,7 +47,40 @@ pub async fn window_notify(title: String, body: String) -> Result<(), AppError> 
     .map_err(|err| AppError::new(ErrorCode::InternalError, err.to_string()))?
 }
 
+fn normalize_detach_target(
+    project_root: &str,
+    rel_path: &str,
+) -> Result<(String, String, String), AppError> {
+    let (norm_root, norm_rel) = if project_root.trim().is_empty() {
+        (String::new(), rel_path.to_string())
+    } else if rel_path.trim().is_empty() || rel_path.starts_with("db:") {
+        let canon_root = std::fs::canonicalize(project_root)
+            .unwrap_or_else(|_| PathBuf::from(project_root))
+            .to_string_lossy()
+            .to_string();
+        (canon_root, rel_path.to_string())
+    } else {
+        let (canon_root, target) = resolve_safe_path(project_root, rel_path, false)?;
+        let root_str = canon_root.to_string_lossy().to_string();
+        let rel_str = target
+            .strip_prefix(&canon_root)
+            .unwrap_or(&target)
+            .to_string_lossy()
+            .replace('\\', "/");
+        (root_str, rel_str)
+    };
+    let label = if norm_root.is_empty() {
+        "peek-scratch".to_string()
+    } else {
+        let mut hasher = DefaultHasher::new();
+        norm_root.hash(&mut hasher);
+        format!("peek-{:x}", hasher.finish())
+    };
+    Ok((norm_root, norm_rel, label))
+}
+
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn window_detach_peek(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -56,18 +89,9 @@ pub async fn window_detach_peek(
     mode: PeekViewMode,
     line: Option<u32>,
     source_window_label: String,
+    initial_state: Option<HotExitState>,
 ) -> Result<String, AppError> {
-    let (canon_root, target) = resolve_safe_path(&project_root, &rel_path, false)?;
-    let norm_root = canon_root.to_string_lossy().to_string();
-    let norm_rel = target
-        .strip_prefix(&canon_root)
-        .unwrap_or(&target)
-        .to_string_lossy()
-        .replace('\\', "/");
-
-    let mut hasher = DefaultHasher::new();
-    norm_root.hash(&mut hasher);
-    let label = format!("peek-{:x}", hasher.finish());
+    let (norm_root, norm_rel, label) = normalize_detach_target(&project_root, &rel_path)?;
 
     state
         .window_registry
@@ -83,12 +107,17 @@ pub async fn window_detach_peek(
                 mode,
                 line,
                 source_window_label: Some(source_window_label),
+                state: initial_state,
             },
         );
         let _ = existing.show();
         let _ = existing.unminimize();
         let _ = existing.set_focus();
         return Ok(label);
+    }
+
+    if let Some(payload) = initial_state {
+        state.window_registry.set_peek_payload(&label, payload);
     }
 
     let mode_str = match mode {
@@ -104,9 +133,9 @@ pub async fn window_detach_peek(
         encode_query_val(&source_window_label),
     );
     let builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(PathBuf::from(url_str)))
-        .title(format!("{norm_rel} — Aiter"))
-        .inner_size(760.0, 680.0)
-        .min_inner_size(460.0, 360.0)
+        .title("Aiter")
+        .inner_size(920.0, 720.0)
+        .min_inner_size(480.0, 380.0)
         .transparent(true)
         .hidden_title(true)
         .title_bar_style(TitleBarStyle::Overlay)
@@ -135,6 +164,7 @@ pub async fn window_detach_peek(
                     window_label: peek_label.clone(),
                     rel_path: None,
                     mode: None,
+                    state: None,
                 },
             );
         }
@@ -143,6 +173,14 @@ pub async fn window_detach_peek(
     let win_chrome = win.clone();
     let _ = app.run_on_main_thread(move || configure_window_chrome(&win_chrome));
     Ok(label)
+}
+
+#[tauri::command]
+pub fn window_take_peek_payload(
+    state: State<'_, AppState>,
+    window_label: String,
+) -> Result<Option<HotExitState>, AppError> {
+    Ok(state.window_registry.take_peek_payload(&window_label))
 }
 
 #[tauri::command]

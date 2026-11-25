@@ -70,10 +70,30 @@ export function formatAppError(err: AppErrorPayload, t: TranslateFn = translate(
     SFTP_ERROR: () => t('error.SFTP_ERROR', { detail: err.message }),
     SECRET_STORE_ERROR: () => t('error.SECRET_STORE_ERROR', { detail: err.message }),
     TUNNEL_ERROR: () => t('error.TUNNEL_ERROR', { detail: err.message }),
+    DB_ERROR: () => t('error.DB_ERROR', { detail: err.message }),
+    DB_READ_ONLY_BLOCKED: () => t('error.DB_READ_ONLY_BLOCKED', { detail: err.message }),
+    DB_UNSAFE_QUERY_BLOCKED: () => t('error.DB_UNSAFE_QUERY_BLOCKED', { detail: err.message }),
+    DB_DRIVER_ERROR: () => t('error.DB_DRIVER_ERROR', { detail: err.message }),
     INTERNAL_ERROR: () => t('error.INTERNAL_ERROR', { detail: err.message }),
   };
-  return map[err.code]();
+  const base = map[err.code]();
+  if (
+    LOCAL_NETWORK_ERROR_CODES.has(err.code) &&
+    /no route to host|ehostunreach/i.test(err.message)
+  ) {
+    return `${base}${t('error.localNetworkHint')}`;
+  }
+  return base;
 }
+
+const LOCAL_NETWORK_ERROR_CODES = new Set<ErrorCode>([
+  'GIT_ERROR',
+  'SSH_ERROR',
+  'SFTP_ERROR',
+  'TUNNEL_ERROR',
+  'DB_ERROR',
+  'DB_DRIVER_ERROR',
+]);
 
 function findParam(err: AppErrorPayload, key: string): string | undefined {
   return err.params?.find(([k]) => k === key)?.[1];

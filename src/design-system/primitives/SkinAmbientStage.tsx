@@ -52,7 +52,6 @@ export function SkinAmbientStage({
             className="absolute top-2 left-2 text-accent opacity-65"
             aria-hidden="true"
           >
-            <title>Pixel corner</title>
             <rect x="0" y="0" width="8" height="2" fill="currentColor" />
             <rect x="0" y="2" width="2" height="6" fill="currentColor" />
             <rect x="4" y="4" width="2" height="2" fill="currentColor" />
@@ -65,7 +64,6 @@ export function SkinAmbientStage({
             className="absolute top-2 right-2 text-accent-alt opacity-65"
             aria-hidden="true"
           >
-            <title>Pixel corner</title>
             <rect x="0" y="0" width="8" height="2" fill="currentColor" />
             <rect x="6" y="2" width="2" height="6" fill="currentColor" />
             <rect x="2" y="4" width="2" height="2" fill="currentColor" />
@@ -78,7 +76,6 @@ export function SkinAmbientStage({
             className="absolute bottom-2 left-2 text-accent-alt opacity-65"
             aria-hidden="true"
           >
-            <title>Pixel corner</title>
             <rect x="0" y="0" width="2" height="6" fill="currentColor" />
             <rect x="0" y="6" width="8" height="2" fill="currentColor" />
             <rect x="4" y="2" width="2" height="2" fill="currentColor" />
@@ -91,7 +88,6 @@ export function SkinAmbientStage({
             className="absolute right-2 bottom-2 text-accent opacity-65"
             aria-hidden="true"
           >
-            <title>Pixel corner</title>
             <rect x="6" y="0" width="2" height="6" fill="currentColor" />
             <rect x="0" y="6" width="8" height="2" fill="currentColor" />
             <rect x="2" y="2" width="2" height="2" fill="currentColor" />
@@ -110,7 +106,6 @@ export function SkinAmbientStage({
             className="absolute top-2.5 left-2.5 opacity-55"
             aria-hidden="true"
           >
-            <title>HUD reticle</title>
             <path d="M1 12V3l2-2h9" stroke="var(--accent)" strokeWidth="1.25" />
           </svg>
           <svg
@@ -121,7 +116,6 @@ export function SkinAmbientStage({
             className="absolute top-2.5 right-2.5 opacity-55"
             aria-hidden="true"
           >
-            <title>HUD reticle</title>
             <path d="M1 1h10l2 2v9" stroke="var(--accent-alt)" strokeWidth="1.25" />
           </svg>
           <svg
@@ -132,7 +126,6 @@ export function SkinAmbientStage({
             className="absolute bottom-2.5 left-2.5 opacity-55"
             aria-hidden="true"
           >
-            <title>HUD reticle</title>
             <path d="M1 2v9l2 2h9" stroke="var(--accent-alt)" strokeWidth="1.25" />
           </svg>
         </>
@@ -147,7 +140,6 @@ export function SkinAmbientStage({
               fill="none"
               aria-hidden="true"
             >
-              <title>CRT oscilloscope grid</title>
               <line
                 x1="50%"
                 y1="10%"

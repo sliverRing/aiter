@@ -1,4 +1,7 @@
 pub mod clipboard;
+pub mod db;
+pub mod db_dba;
+pub mod db_query;
 pub mod env;
 pub mod fs;
 pub mod git;
@@ -15,6 +18,9 @@ pub mod settings;
 pub mod skin;
 
 pub use clipboard::*;
+pub use db::*;
+pub use db_dba::*;
+pub use db_query::*;
 pub use env::*;
 pub use fs::*;
 pub use git::*;
@@ -37,29 +43,42 @@ mod bindings {
     use crate::error::{AppErrorPayload, ErrorCode};
 
     use super::{
-        AiSessionDetail, AiSessionMessage, AiSessionSummary, AppSettings, CliIconId,
+        AiSessionDetail, AiSessionMessage, AiSessionSummary, AppSettings, CellMutation, CliIconId,
         CliInstallStatus, CliPreset, CommandHistoryEntry, ContentReplaceFileSummary,
         ContentReplaceRequest, ContentReplaceResult, ContentSearchFileGroup, ContentSearchMatch,
-        ContentSearchRequest, ContentSearchResult, DetectResult, DetectStatus, DirEntryNode,
-        DockerContainerInfo, DraftHistoryEntry, EnvProbeSource, EnvSummary, FileChunkReadResult,
-        FileReadResult, FinderActionStatus, FormatFileResult, FsChangedEvent, FsEntryKind,
-        FuzzyFileMatch, GitBranchItem, GitBranchOverview, GitCommitFileEntry, GitCommitResult,
-        GitDiffResult, GitDiffScope, GitFileStatus, GitHunkAction, GitLogEntry, GitStashAction,
-        GitStashItem, GitStatusChangedEvent, GitStatusSnapshot, GitSyncAction, GitSyncResult,
-        GitWorktreeItem, HistoryScope, HotExitState, HotExitTabEntry, ImagePreviewResult,
+        ContentSearchRequest, ContentSearchResult, DbCellType, DbCellValue, DbColumnMeta,
+        DbCompetitorApp, DbConnectionConfig, DbConnectionSaveRequest, DbConnectionTestResult,
+        DbDdlPreviewResult, DbDesignerColumn, DbDesignerForeignKey, DbDesignerIndex,
+        DbDiffChangeKind, DbDiscoveredSource, DbDriverStatusItem, DbDriverTier, DbEngine, DbEnvTag,
+        DbExportFormat, DbExportRequest, DbExportResult, DbFilterCondition, DbFilterOp,
+        DbForeignKeyMeta, DbImportFormat, DbImportRequest, DbImportResult,
+        DbImportedConnectionCandidate, DbIndexMeta, DbMcpStatus, DbMutationKind, DbMutationPreview,
+        DbParsedUri, DbQueryExecResult, DbQueryHistoryEntry, DbQueryRiskKind, DbRedisCommandResult,
+        DbRedisFieldEntry, DbRedisKeyDetail, DbRedisKeyEntry, DbRedisScanRequest,
+        DbRedisScanResult, DbRedisUpdateRequest, DbRedisValueType, DbRoutineMeta, DbSchemaDiffItem,
+        DbSchemaDiffRequest, DbSchemaDiffResult, DbSchemaNode, DbSchemaTree, DbSessionStatus,
+        DbSortSpec, DbSourceOrigin, DbSslMode, DbTableDesignSpec, DbTableMeta,
+        DbTransferEngineMode, DbTransferProgressEvent, DbTriggerMeta, DetectResult, DetectStatus,
+        DirEntryNode, DockerContainerInfo, DraftHistoryEntry, DriverCapabilities, EnvProbeSource,
+        EnvSummary, ExecOptions, FileChunkReadResult, FileReadResult, FinderActionStatus,
+        FormatFileResult, FsChangedEvent, FsEntryKind, FuzzyFileMatch, GitBranchItem,
+        GitBranchOverview, GitCommitFileEntry, GitCommitResult, GitDiffResult, GitDiffScope,
+        GitFileStatus, GitHunkAction, GitLogEntry, GitStashAction, GitStashItem,
+        GitStatusChangedEvent, GitStatusSnapshot, GitSyncAction, GitSyncResult, GitWorktreeItem,
+        HistoryScope, HotExitDbTabEntry, HotExitState, HotExitTabEntry, ImagePreviewResult,
         InstallRecipe, LayoutCommandEvent, LocalePreference, LspDetectItem, LspRpcRecvEvent,
-        LspServerId, LspStartResult, NamedLayoutTemplate, PaneStatus, PathRegisterPlan,
-        PathRegisterResult, PeekDetachedClosedEvent, PeekInjectEvent, PeekInjectKind,
-        PeekOpenFileEvent, PeekViewMode, PlatformStatus, PresetInstallRecipes, ProjectConfig,
-        ProjectConfigPatch, ProjectLastLayout, ProjectSummary, PromptSnippet, PtyExitEvent,
-        PtyOscCwdEvent, PtySpawnRequest, PtySpawnResponse, PtyStatusEvent, PtyTailResponse,
-        RemoteSendToAiEvent, SavedClipboardImage, SavedWindowEntry, SessionCliKind,
-        SftpTransferResult, SkinDefinition, SplitLayoutNode, SshAuthMethod, SshEnvTag,
-        SshHostConfig, SshHostSaveRequest, SshHostSource, SshHostStats, SshHostTestResult,
-        SshTunnelAcquireRequest, SshTunnelInfo, SshTunnelStatus, StartupBehavior,
-        TerminalCursorStyle, VibrancyMaterial, WindowBootContext, WindowOpenProjectResult,
-        WindowOpenRemoteSftpResult, WindowOpenScratchResult, WindowRestorePlan, WorkspaceKind,
-        WorkspaceSnapshotRecord,
+        LspServerId, LspStartResult, MutationReceipt, NamedLayoutTemplate, PaneStatus,
+        PathRegisterPlan, PathRegisterResult, PeekDetachedClosedEvent, PeekInjectEvent,
+        PeekInjectKind, PeekOpenFileEvent, PeekViewMode, PlatformStatus, PresetInstallRecipes,
+        ProjectConfig, ProjectConfigPatch, ProjectLastLayout, ProjectSummary, PromptSnippet,
+        PtyExitEvent, PtyOscCwdEvent, PtySpawnRequest, PtySpawnResponse, PtyStatusEvent,
+        PtyTailResponse, QueryColumnMeta, QueryResultSet, RemoteSendToAiEvent, SavedClipboardImage,
+        SavedWindowEntry, SessionCliKind, SftpTransferResult, SkinDefinition, SplitLayoutNode,
+        SshAuthMethod, SshEnvTag, SshHostConfig, SshHostSaveRequest, SshHostSource, SshHostStats,
+        SshHostTestResult, SshTunnelAcquireRequest, SshTunnelInfo, SshTunnelStatus,
+        StartupBehavior, TablePageRequest, TerminalCursorStyle, VibrancyMaterial,
+        WindowBootContext, WindowOpenProjectResult, WindowOpenRemoteSftpResult,
+        WindowOpenScratchResult, WindowRestorePlan, WorkspaceKind, WorkspaceSnapshotRecord,
     };
 
     #[test]
@@ -173,6 +192,72 @@ mod bindings {
         WindowOpenRemoteSftpResult::export_all(&cfg)?;
         SftpTransferResult::export_all(&cfg)?;
         RemoteSendToAiEvent::export_all(&cfg)?;
+        HotExitDbTabEntry::export_all(&cfg)?;
+        DbEngine::export_all(&cfg)?;
+        DbDriverTier::export_all(&cfg)?;
+        DbEnvTag::export_all(&cfg)?;
+        DbSslMode::export_all(&cfg)?;
+        DbFilterOp::export_all(&cfg)?;
+        DbMutationKind::export_all(&cfg)?;
+        DbExportFormat::export_all(&cfg)?;
+        DbImportFormat::export_all(&cfg)?;
+        DbSourceOrigin::export_all(&cfg)?;
+        DbCompetitorApp::export_all(&cfg)?;
+        DbCellType::export_all(&cfg)?;
+        DbRedisValueType::export_all(&cfg)?;
+        DbQueryRiskKind::export_all(&cfg)?;
+        DbDiffChangeKind::export_all(&cfg)?;
+        DbTransferEngineMode::export_all(&cfg)?;
+        DriverCapabilities::export_all(&cfg)?;
+        DbDriverStatusItem::export_all(&cfg)?;
+        DbConnectionConfig::export_all(&cfg)?;
+        DbConnectionSaveRequest::export_all(&cfg)?;
+        DbConnectionTestResult::export_all(&cfg)?;
+        DbParsedUri::export_all(&cfg)?;
+        DbDiscoveredSource::export_all(&cfg)?;
+        DbImportedConnectionCandidate::export_all(&cfg)?;
+        DbSessionStatus::export_all(&cfg)?;
+        DbColumnMeta::export_all(&cfg)?;
+        DbForeignKeyMeta::export_all(&cfg)?;
+        DbIndexMeta::export_all(&cfg)?;
+        DbTriggerMeta::export_all(&cfg)?;
+        DbRoutineMeta::export_all(&cfg)?;
+        DbTableMeta::export_all(&cfg)?;
+        DbSchemaNode::export_all(&cfg)?;
+        DbSchemaTree::export_all(&cfg)?;
+        DbFilterCondition::export_all(&cfg)?;
+        DbSortSpec::export_all(&cfg)?;
+        TablePageRequest::export_all(&cfg)?;
+        DbCellValue::export_all(&cfg)?;
+        QueryColumnMeta::export_all(&cfg)?;
+        QueryResultSet::export_all(&cfg)?;
+        ExecOptions::export_all(&cfg)?;
+        DbQueryExecResult::export_all(&cfg)?;
+        CellMutation::export_all(&cfg)?;
+        DbMutationPreview::export_all(&cfg)?;
+        MutationReceipt::export_all(&cfg)?;
+        DbQueryHistoryEntry::export_all(&cfg)?;
+        DbRedisScanRequest::export_all(&cfg)?;
+        DbRedisKeyEntry::export_all(&cfg)?;
+        DbRedisScanResult::export_all(&cfg)?;
+        DbRedisFieldEntry::export_all(&cfg)?;
+        DbRedisKeyDetail::export_all(&cfg)?;
+        DbRedisUpdateRequest::export_all(&cfg)?;
+        DbRedisCommandResult::export_all(&cfg)?;
+        DbDesignerColumn::export_all(&cfg)?;
+        DbDesignerIndex::export_all(&cfg)?;
+        DbDesignerForeignKey::export_all(&cfg)?;
+        DbTableDesignSpec::export_all(&cfg)?;
+        DbDdlPreviewResult::export_all(&cfg)?;
+        DbSchemaDiffRequest::export_all(&cfg)?;
+        DbSchemaDiffItem::export_all(&cfg)?;
+        DbSchemaDiffResult::export_all(&cfg)?;
+        DbExportRequest::export_all(&cfg)?;
+        DbExportResult::export_all(&cfg)?;
+        DbImportRequest::export_all(&cfg)?;
+        DbImportResult::export_all(&cfg)?;
+        DbTransferProgressEvent::export_all(&cfg)?;
+        DbMcpStatus::export_all(&cfg)?;
         Ok(())
     }
 }

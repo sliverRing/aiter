@@ -11,6 +11,7 @@ const ipcMocks = vi.hoisted(() => ({
   gitDiscardFile: vi.fn(),
   gitStatus: vi.fn(),
   windowDetachPeek: vi.fn(),
+  windowTakePeekPayload: vi.fn(),
   historyHotExitLoad: vi.fn(),
 }));
 
@@ -31,6 +32,7 @@ vi.mock('@/core/ipc', () => ({
   gitDiscardFile: ipcMocks.gitDiscardFile,
   gitStatus: ipcMocks.gitStatus,
   windowDetachPeek: ipcMocks.windowDetachPeek,
+  windowTakePeekPayload: ipcMocks.windowTakePeekPayload,
   historyHotExitLoad: ipcMocks.historyHotExitLoad,
   ptyKill: vi.fn(() => Promise.resolve()),
   ptyWrite: vi.fn(() => Promise.resolve()),
@@ -418,5 +420,111 @@ describe('usePeekStore', () => {
 
     usePeekStore.getState().closeTab(rightTab.id, true);
     expect(usePeekStore.getState().secondaryTabId).toBeNull();
+  });
+
+  it('detaches the entire multi-tab workspace cleanly and reattaches all remaining tabs', async () => {
+    ipcMocks.fsReadFile
+      .mockResolvedValueOnce({
+        relPath: 'src/a.ts',
+        content: 'const a = 1;\n',
+        encoding: 'utf-8',
+        isBinary: false,
+        byteSize: 13,
+        truncated: false,
+      })
+      .mockResolvedValueOnce({
+        relPath: 'docs/b.md',
+        content: '# B\n',
+        encoding: 'utf-8',
+        isBinary: false,
+        byteSize: 4,
+        truncated: false,
+      });
+
+    await usePeekStore.getState().openFile('src/a.ts');
+    await usePeekStore.getState().openFile('docs/b.md');
+    const tabB = usePeekStore.getState().tabs[1];
+    expect(tabB).toBeDefined();
+    if (tabB) {
+      usePeekStore.getState().updateTabDraft(tabB.id, '# B edited\n');
+    }
+
+    ipcMocks.windowDetachPeek.mockResolvedValueOnce('peek-123');
+    await usePeekStore.getState().detachToWindow();
+
+    expect(ipcMocks.windowDetachPeek).toHaveBeenCalledTimes(1);
+    const callArgs = ipcMocks.windowDetachPeek.mock.calls[0];
+    expect(callArgs?.[1]).toBe('docs/b.md');
+    expect(callArgs?.[5]).toMatchObject({
+      activeRelPath: 'docs/b.md',
+      tabs: [
+        expect.objectContaining({ relPath: 'src/a.ts', isDirty: false }),
+        expect.objectContaining({
+          relPath: 'docs/b.md',
+          draftContent: '# B edited\n',
+          isDirty: true,
+        }),
+      ],
+    });
+    expect(usePeekStore.getState().tabs).toHaveLength(0);
+    expect(usePeekStore.getState().isOpen).toBe(false);
+    expect(usePeekStore.getState().detachedWindowLabel).toBe('peek-123');
+
+    ipcMocks.fsReadFile
+      .mockResolvedValueOnce({
+        relPath: 'src/a.ts',
+        content: 'const a = 1;\n',
+        encoding: 'utf-8',
+        isBinary: false,
+        byteSize: 13,
+        truncated: false,
+      })
+      .mockResolvedValueOnce({
+        relPath: 'docs/b.md',
+        content: '# B\n',
+        encoding: 'utf-8',
+        isBinary: false,
+        byteSize: 4,
+        truncated: false,
+      });
+
+    await usePeekStore.getState().handleDetachedClosed({
+      windowLabel: 'peek-123',
+      relPath: 'src/a.ts',
+      mode: 'code',
+      state: {
+        activeRelPath: 'src/a.ts',
+        presentation: 'expanded',
+        dockSide: null,
+        isOpen: true,
+        tabs: [
+          {
+            relPath: 'src/a.ts',
+            viewMode: 'code',
+            draftContent: 'const a = 1;\n',
+            savedContent: 'const a = 1;\n',
+            isDirty: false,
+            targetLine: 5,
+          },
+          {
+            relPath: 'docs/b.md',
+            viewMode: 'preview',
+            draftContent: '# B edited\n',
+            savedContent: '# B\n',
+            isDirty: true,
+            targetLine: null,
+          },
+        ],
+        dbTabs: [],
+      },
+    });
+
+    const restored = usePeekStore.getState();
+    expect(restored.isOpen).toBe(true);
+    expect(restored.detachedWindowLabel).toBeNull();
+    expect(restored.tabs).toHaveLength(2);
+    expect(restored.relPath).toBe('src/a.ts');
+    expect(restored.tabs[1]?.draftContent).toBe('# B edited\n');
+    expect(restored.tabs[1]?.isDirty).toBe(true);
   });
 });

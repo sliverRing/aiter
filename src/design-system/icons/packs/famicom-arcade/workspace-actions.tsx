@@ -111,4 +111,38 @@ export const workspaceActionIcons = {
       <path d="m5.8 10.2 4.4-4.4" stroke="var(--accent)" />
     </ArcadeFrame>
   ),
+  database: (p) => (
+    <ArcadeFrame {...p}>
+      <path d="M2.8 3.2h10.4v2.6H2.8z" fill="currentColor" fillOpacity={0.18} />
+      <path d="M2.8 5.8v6.8L4.2 13.6h7.6l1.4-1V5.8" />
+      <path d="M2.8 9.2h10.4" stroke="var(--accent-alt)" />
+    </ArcadeFrame>
+  ),
+  'db-table': (p) => (
+    <ArcadeFrame {...p}>
+      <path d="M2.4 2.8h11.2v10.4H2.4z" />
+      <path d="M2.4 6h11.2" stroke="var(--accent-alt)" />
+      <path d="M6.4 6v7.2" />
+    </ArcadeFrame>
+  ),
+  'db-console': (p) => (
+    <ArcadeFrame {...p}>
+      <path d="M2.4 2.8h11.2v10.4H2.4z" />
+      <path d="m4.8 6.4 2 1.8-2 1.8" stroke="var(--accent)" />
+      <path d="M8.4 10h2.8" stroke="var(--accent-alt)" />
+    </ArcadeFrame>
+  ),
+  'db-er': (p) => (
+    <ArcadeFrame {...p}>
+      <path d="M2.4 3h4.4v3.6H2.4z" />
+      <path d="M9.2 9.4h4.4V13H9.2z" stroke="var(--accent-alt)" />
+      <path d="M6.8 4.8H8v6.4h1.2" stroke="var(--accent)" />
+    </ArcadeFrame>
+  ),
+  'db-key': (p) => (
+    <ArcadeFrame {...p}>
+      <path d="M2.8 6h4v4h-4z" stroke="var(--accent)" />
+      <path d="M6.8 8h6.6M11.4 8v2.2M13.2 8v1.6" stroke="var(--accent-alt)" />
+    </ArcadeFrame>
+  ),
 } satisfies Record<string, SvgIconComponent>;

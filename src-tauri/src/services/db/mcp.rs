@@ -1,0 +1,350 @@
+use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use serde_json::{json, Value};
+
+use crate::contracts::{DbConnectionConfig, DbEnvTag, ExecOptions};
+use crate::error::{AppError, ErrorCode};
+use crate::services::db::guard::is_write_sql;
+use crate::services::db::DbManager;
+use crate::services::platform::secret_store::default_secret_store;
+use crate::services::ssh_service::SshHostService;
+use crate::services::ssh_tunnel::SshTunnelManager;
+
+pub const MCP_MAX_ROWS: u32 = 200;
+pub const MCP_TIMEOUT_SECS: u32 = 10;
+
+pub fn authorize_mcp_connection(conn: &DbConnectionConfig) -> Result<(), AppError> {
+    if conn.env_tag == DbEnvTag::Prod {
+        return Err(AppError::new(
+            ErrorCode::DbReadOnlyBlocked,
+            "Production connections are hard-blocked from MCP access",
+        ));
+    }
+    if !conn.mcp_readonly_allowed {
+        return Err(AppError::new(
+            ErrorCode::DbReadOnlyBlocked,
+            "MCP read-only access is disabled for this connection",
+        ));
+    }
+    Ok(())
+}
+
+pub fn handle_mcp_request(mgr: &DbManager, line: &str) -> Option<Value> {
+    let req: Value = match serde_json::from_str(line) {
+        Ok(v) => v,
+        Err(e) => {
+            return Some(json!({
+                "jsonrpc": "2.0",
+                "id": Value::Null,
+                "error": { "code": -32700, "message": format!("Parse error: {e}") }
+            }));
+        }
+    };
+    let id = req.get("id").cloned();
+    let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+    let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
+
+    let req_id = id?;
+
+    let result: Result<Value, (i32, String)> = match method {
+        "initialize" => Ok(json!({
+            "protocolVersion": "2024-11-05",
+            "capabilities": { "tools": {} },
+            "serverInfo": { "name": "aiter-mcp", "version": env!("CARGO_PKG_VERSION") }
+        })),
+        "tools/list" => Ok(json!({
+            "tools": [
+                {
+                    "name": "db_list_connections",
+                    "description": "List local or tunneled non-production database connections explicitly authorized for read-only MCP inspection.",
+                    "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+                },
+                {
+                    "name": "db_schema_inspect",
+                    "description": "Inspect tables, columns, foreign keys and indexes for an authorized non-prod connection.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "connectionId": { "type": "string" },
+                            "schema": { "type": "string" }
+                        },
+                        "required": ["connectionId"]
+                    }
+                },
+                {
+                    "name": "db_query_readonly",
+                    "description": "Execute a read-only SQL query capped at 200 rows and 10s timeout on an authorized non-prod connection.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "connectionId": { "type": "string" },
+                            "sql": { "type": "string" },
+                            "maxRows": { "type": "integer", "minimum": 1, "maximum": 200 }
+                        },
+                        "required": ["connectionId", "sql"]
+                    }
+                },
+                {
+                    "name": "db_explain",
+                    "description": "Run EXPLAIN on a read-only SQL query for an authorized non-prod connection.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "connectionId": { "type": "string" },
+                            "sql": { "type": "string" }
+                        },
+                        "required": ["connectionId", "sql"]
+                    }
+                }
+            ]
+        })),
+        "tools/call" => call_mcp_tool(mgr, &params),
+        _ => Err((-32601, format!("Method not found: {method}"))),
+    };
+
+    Some(match result {
+        Ok(val) => json!({ "jsonrpc": "2.0", "id": req_id, "result": val }),
+        Err((code, message)) => {
+            json!({ "jsonrpc": "2.0", "id": req_id, "error": { "code": code, "message": message } })
+        }
+    })
+}
+
+fn call_mcp_tool(mgr: &DbManager, params: &Value) -> Result<Value, (i32, String)> {
+    let tool_name = params.get("name").and_then(Value::as_str).unwrap_or("");
+    let args = params
+        .get("arguments")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+
+    let payload = match tool_name {
+        "db_list_connections" => {
+            let list = mgr.list_connections().map_err(|e| (-32000, e.message))?;
+            let safe: Vec<Value> = list
+                .into_iter()
+                .filter(|c| authorize_mcp_connection(c).is_ok())
+                .map(|c| {
+                    json!({
+                        "id": c.id,
+                        "name": c.name,
+                        "engine": c.engine,
+                        "envTag": c.env_tag,
+                        "database": c.database,
+                    })
+                })
+                .collect();
+            json!(safe)
+        }
+        "db_schema_inspect" => {
+            let conn_id = args
+                .get("connectionId")
+                .and_then(Value::as_str)
+                .ok_or((-32602, "connectionId is required".to_string()))?;
+            let conn = mgr
+                .get_connection(conn_id)
+                .map_err(|e| (-32000, e.message))?;
+            authorize_mcp_connection(&conn).map_err(|e| (-32001, e.message))?;
+            let target = args.get("schema").and_then(Value::as_str);
+            let tree = mgr
+                .inspect_schema(conn_id, target, None)
+                .map_err(|e| (-32000, e.message))?;
+            serde_json::to_value(tree).map_err(|e| (-32000, e.to_string()))?
+        }
+        "db_query_readonly" | "db_explain" => {
+            let conn_id = args
+                .get("connectionId")
+                .and_then(Value::as_str)
+                .ok_or((-32602, "connectionId is required".to_string()))?;
+            let sql = args
+                .get("sql")
+                .and_then(Value::as_str)
+                .ok_or((-32602, "sql is required".to_string()))?;
+            let conn = mgr
+                .get_connection(conn_id)
+                .map_err(|e| (-32000, e.message))?;
+            authorize_mcp_connection(&conn).map_err(|e| (-32001, e.message))?;
+            if is_write_sql(sql) {
+                return Err((
+                    -32001,
+                    "Write SQL statements are blocked by aiter-mcp".to_string(),
+                ));
+            }
+            let max_rows = args
+                .get("maxRows")
+                .and_then(Value::as_u64)
+                .and_then(|n| u32::try_from(n).ok())
+                .map_or(MCP_MAX_ROWS, |n| n.clamp(1, MCP_MAX_ROWS));
+            let explain = tool_name == "db_explain";
+            let (res, _) = mgr
+                .execute_query(
+                    conn_id,
+                    &format!("mcp-{}", uuid::Uuid::new_v4().simple()),
+                    sql,
+                    &ExecOptions {
+                        confirm_unsafe: false,
+                        max_rows: Some(max_rows),
+                        timeout_secs: Some(MCP_TIMEOUT_SECS),
+                        explain,
+                    },
+                    None,
+                )
+                .map_err(|e| (-32000, e.message))?;
+            serde_json::to_value(res).map_err(|e| (-32000, e.to_string()))?
+        }
+        other => return Err((-32601, format!("Unknown read-only DB tool: {other}"))),
+    };
+
+    let text = serde_json::to_string_pretty(&payload).unwrap_or_default();
+    Ok(json!({
+        "content": [{ "type": "text", "text": text }]
+    }))
+}
+
+#[must_use]
+pub fn default_aiter_data_dir() -> PathBuf {
+    if let Ok(explicit) = std::env::var("AITER_DATA_DIR") {
+        if !explicit.trim().is_empty() {
+            return PathBuf::from(explicit);
+        }
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+    #[cfg(target_os = "macos")]
+    {
+        PathBuf::from(home).join("Library/Application Support/com.sliver.aiter.desktop")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        PathBuf::from(home).join(".local/share/com.sliver.aiter.desktop")
+    }
+}
+
+pub fn run_stdio_server(data_dir: PathBuf) -> Result<(), AppError> {
+    let secrets = default_secret_store();
+    let ssh = Arc::new(SshHostService::new(data_dir.clone(), Arc::clone(&secrets)));
+    let tunnels = Arc::new(SshTunnelManager::new(ssh));
+    let mgr = DbManager::new(data_dir, secrets, tunnels);
+
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+    for line_res in BufReader::new(stdin.lock()).lines() {
+        let line = line_res.map_err(|e| AppError::new(ErrorCode::InternalError, e.to_string()))?;
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(resp) = handle_mcp_request(&mgr, trimmed) {
+            let serialized = serde_json::to_string(&resp)
+                .map_err(|e| AppError::new(ErrorCode::InternalError, e.to_string()))?;
+            writeln!(out, "{serialized}")
+                .and_then(|()| out.flush())
+                .map_err(|e| AppError::new(ErrorCode::InternalError, e.to_string()))?;
+        }
+    }
+    mgr.disconnect_all();
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::fs;
+
+    use rusqlite::Connection;
+    use uuid::Uuid;
+
+    use super::*;
+    use crate::contracts::{DbConnectionSaveRequest, DbEngine, DbSslMode};
+    use crate::services::platform::secret_store::{InMemorySecretStore, SecretStore};
+
+    #[test]
+    fn enforces_four_security_fuses_on_mcp_bridge() -> Result<(), AppError> {
+        let dir = std::env::temp_dir().join(format!("aiter-mcp-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).map_err(|e| AppError::new(ErrorCode::FsError, e.to_string()))?;
+        let db_path = dir.join("dev.sqlite");
+        let conn = Connection::open(&db_path)
+            .map_err(|e| AppError::new(ErrorCode::DbError, e.to_string()))?;
+        conn.execute_batch("CREATE TABLE logs (id INTEGER PRIMARY KEY, msg TEXT); INSERT INTO logs VALUES (1, 'ok');")
+            .map_err(|e| AppError::new(ErrorCode::DbError, e.to_string()))?;
+
+        let secrets: Arc<dyn SecretStore> = Arc::new(InMemorySecretStore::default());
+        let ssh = Arc::new(SshHostService::new(dir.clone(), Arc::clone(&secrets)));
+        let tunnels = Arc::new(SshTunnelManager::new(ssh));
+        let mgr = DbManager::new(dir.clone(), secrets, tunnels);
+
+        // Save 3 connections: prod (forced denied), dev-unauth (denied), dev-auth (allowed)
+        let mk_req = |id: &str, env: DbEnvTag, allowed: bool| DbConnectionSaveRequest {
+            config: DbConnectionConfig {
+                id: id.to_string(),
+                name: id.to_string(),
+                engine: DbEngine::Sqlite,
+                env_tag: env,
+                host: None,
+                port: None,
+                database: None,
+                username: None,
+                file_path: Some(db_path.to_string_lossy().to_string()),
+                ssl_mode: DbSslMode::Disable,
+                ssh_host_id: None,
+                secret_ref_id: None,
+                tls_secret_ref_id: None,
+                read_only: false,
+                mcp_readonly_allowed: allowed,
+                pinned_project_roots: vec![],
+                redis_db: None,
+                extra_params: HashMap::new(),
+            },
+            password: None,
+            clear_password: false,
+            tls_passphrase: None,
+            clear_tls_passphrase: false,
+        };
+        mgr.save_connection(mk_req("prod-1", DbEnvTag::Prod, true))?;
+        mgr.save_connection(mk_req("dev-off", DbEnvTag::Dev, false))?;
+        mgr.save_connection(mk_req("dev-on", DbEnvTag::Dev, true))?;
+
+        let list_resp = handle_mcp_request(
+            &mgr,
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"db_list_connections","arguments":{}}}"#,
+        )
+        .ok_or_else(|| AppError::new(ErrorCode::InternalError, "missing resp"))?;
+        let text = list_resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or("");
+        assert!(text.contains("dev-on"));
+        assert!(!text.contains("prod-1"));
+        assert!(!text.contains("dev-off"));
+
+        // Prod direct access denied even if forced
+        let prod_resp = handle_mcp_request(
+            &mgr,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"db_query_readonly","arguments":{"connectionId":"prod-1","sql":"SELECT * FROM logs"}}}"#,
+        )
+        .ok_or_else(|| AppError::new(ErrorCode::InternalError, "missing resp"))?;
+        assert!(prod_resp["error"]["code"].as_i64().is_some());
+
+        // Write SQL blocked
+        let write_resp = handle_mcp_request(
+            &mgr,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"db_query_readonly","arguments":{"connectionId":"dev-on","sql":"DELETE FROM logs WHERE id=1"}}}"#,
+        )
+        .ok_or_else(|| AppError::new(ErrorCode::InternalError, "missing resp"))?;
+        assert!(write_resp["error"]["code"].as_i64().is_some());
+
+        // Authorized read-only query succeeds
+        let ok_resp = handle_mcp_request(
+            &mgr,
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"db_query_readonly","arguments":{"connectionId":"dev-on","sql":"SELECT * FROM logs"}}}"#,
+        )
+        .ok_or_else(|| AppError::new(ErrorCode::InternalError, "missing resp"))?;
+        let ok_text = ok_resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or("");
+        assert!(ok_text.contains("\"ok\""));
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+}

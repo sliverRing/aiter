@@ -1,4 +1,4 @@
-import type { LayoutDirection, SplitLayoutNode } from '@/core/contracts/generated';
+import type { HotExitState, LayoutDirection, SplitLayoutNode } from '@/core/contracts/generated';
 
 export const SPLIT_GUTTER_PX = 8;
 export const MIN_PANE_WIDTH_PX = 240;
@@ -32,6 +32,7 @@ export interface HydratedLeaf {
   liveCwd: string | null;
   aiSessionId: string | null;
   ghostTailLines: string[];
+  workbenchState: HotExitState | null;
 }
 
 export function collectLeafPaneIds(node: SplitNode): string[] {
@@ -50,22 +51,24 @@ export function splitLeaf(
   newPaneId: string,
   direction: LayoutDirection,
   splitId: string,
+  placement: 'before' | 'after' = 'after',
 ): SplitNode {
   if (node.type === 'leaf') {
     if (node.paneId !== targetPaneId) return node;
+    const inserted: SplitNode = { type: 'leaf', paneId: newPaneId };
     return {
       type: 'split',
       id: splitId,
       direction,
       ratio: 0.5,
-      first: node,
-      second: { type: 'leaf', paneId: newPaneId },
+      first: placement === 'before' ? inserted : node,
+      second: placement === 'before' ? node : inserted,
     };
   }
   return {
     ...node,
-    first: splitLeaf(node.first, targetPaneId, newPaneId, direction, splitId),
-    second: splitLeaf(node.second, targetPaneId, newPaneId, direction, splitId),
+    first: splitLeaf(node.first, targetPaneId, newPaneId, direction, splitId, placement),
+    second: splitLeaf(node.second, targetPaneId, newPaneId, direction, splitId, placement),
   };
 }
 
@@ -381,6 +384,7 @@ export interface SerializedPaneMeta {
   liveCwd?: string | null | undefined;
   aiSessionId?: string | null | undefined;
   ghostTailLines?: string[] | undefined;
+  workbenchState?: HotExitState | null | undefined;
 }
 
 export function serializeLayout(
@@ -396,6 +400,7 @@ export function serializeLayout(
       liveCwd: pane?.liveCwd ?? null,
       aiSessionId: pane?.aiSessionId ?? null,
       ghostTailLines: pane?.ghostTailLines ?? [],
+      workbenchState: pane?.workbenchState ?? null,
     };
   }
   return {
@@ -423,6 +428,7 @@ export function hydrateLayout(
           liveCwd: saved.liveCwd ?? null,
           aiSessionId: saved.aiSessionId ?? null,
           ghostTailLines: saved.ghostTailLines ?? [],
+          workbenchState: saved.workbenchState ?? null,
         },
       ],
     };

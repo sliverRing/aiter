@@ -1,5 +1,5 @@
 import type { CliIconId } from '@/core/contracts/generated';
-import { CLI_BRAND_LABELS, renderCliBrandPaths } from '../../cliBrands';
+import { renderCliBrandPaths } from '../../cliBrands';
 import type { SvgIconComponent } from '../../types';
 
 function makePaperCliIcon(id: CliIconId): SvgIconComponent {
@@ -14,7 +14,6 @@ function makePaperCliIcon(id: CliIconId): SvgIconComponent {
         className={className}
         aria-hidden="true"
       >
-        <title>{CLI_BRAND_LABELS[id]}</title>
         <circle
           cx="12"
           cy="12"

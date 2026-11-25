@@ -5,8 +5,9 @@ import { windowOpenScratch } from '@/core/ipc';
 import { isActionAllowedInScope, resolveActiveFocusScope } from '@/core/shortcuts/focusScope';
 import { isMacPlatform } from '@/core/shortcuts/registry';
 import { showToast } from '@/core/toast';
+import { useDatabaseStore } from '@/features/database';
 import { useHistoryStore } from '@/features/history';
-import { usePeekStore } from '@/features/peek';
+import { usePeekStore, useWorkbenchPanesStore } from '@/features/peek';
 import { usePresetStore } from '@/features/presets';
 import { useRemoteStore } from '@/features/remote';
 import { useSearchStore } from '@/features/search';
@@ -37,6 +38,10 @@ export function useGlobalShortcuts() {
           ws.quickOpenVisible ||
           ws.commandPaletteVisible ||
           ws.confirmRequest !== null ||
+          useDatabaseStore.getState().connectionModalOpen ||
+          useDatabaseStore.getState().diffModalOpen ||
+          useDatabaseStore.getState().transferModalOpen ||
+          useDatabaseStore.getState().mcpModalOpen ||
           useDraftStore.getState().open ||
           useHistoryStore.getState().open ||
           usePresetStore.getState().isPresetModalOpen();
@@ -81,6 +86,10 @@ export function useGlobalShortcuts() {
         ws.quickOpenVisible ||
         ws.commandPaletteVisible ||
         useRemoteStore.getState().managerOpen ||
+        useDatabaseStore.getState().connectionModalOpen ||
+        useDatabaseStore.getState().diffModalOpen ||
+        useDatabaseStore.getState().transferModalOpen ||
+        useDatabaseStore.getState().mcpModalOpen ||
         draft.open ||
         hist.open ||
         usePresetStore.getState().isPresetModalOpen();
@@ -126,6 +135,13 @@ export function useGlobalShortcuts() {
         ws.setSkinSwitcherOpen(false);
         if (ws.settingsOpen) ws.closeSettings();
         else ws.openSettings();
+        return;
+      }
+
+      if (hasProject && e.altKey && !e.shiftKey && (key === 'b' || e.code === 'KeyB')) {
+        e.preventDefault();
+        if (ws.sidebarCollapsed) ws.toggleSidebar();
+        useTreeStore.getState().setActiveView('database');
         return;
       }
 
@@ -202,7 +218,7 @@ export function useGlobalShortcuts() {
       if (key === 'o' && !e.altKey) {
         e.preventDefault();
         const mode =
-          ws.projectRoot === null && !e.shiftKey && term.countBusyTotal() === 0
+          ws.workspaceKind === 'welcome' && ws.projectRoot === null && term.countBusyTotal() === 0
             ? 'replace'
             : 'new-window';
         void ws.browseAndOpenProject(mode);
@@ -235,16 +251,24 @@ export function useGlobalShortcuts() {
           e.preventDefault();
           peek.toggleExpanded();
         }
-      } else if (
-        key === 's' &&
-        !e.shiftKey &&
-        !e.altKey &&
-        hasProject &&
-        peek.isOpen &&
-        peek.viewMode === 'code'
-      ) {
-        e.preventDefault();
-        void peek.saveFile();
+      } else if (key === 's' && !e.shiftKey && !e.altKey && hasProject) {
+        const embeddedPaneEl = (document.activeElement as HTMLElement | null)?.closest(
+          '[data-embedded-workbench-pane]',
+        );
+        const embeddedPaneId = embeddedPaneEl?.getAttribute('data-embedded-workbench-pane');
+        if (embeddedPaneId) {
+          const wbPane = useWorkbenchPanesStore.getState().panes[embeddedPaneId];
+          const wbTab = wbPane?.tabs.find((item) => item.id === wbPane.activeTabId);
+          if (wbTab && wbTab.viewMode === 'code') {
+            e.preventDefault();
+            void useWorkbenchPanesStore.getState().saveTabById(embeddedPaneId, wbTab.id);
+            return;
+          }
+        }
+        if (peek.isOpen && peek.viewMode === 'code') {
+          e.preventDefault();
+          void peek.saveFile();
+        }
       } else if (
         key === 'l' &&
         !e.altKey &&
@@ -366,6 +390,18 @@ export function useGlobalShortcuts() {
         e.preventDefault();
         window.dispatchEvent(new Event('aiter:terminal-copy-last-output'));
       } else if (key === 'w' && !e.shiftKey && !e.altKey) {
+        const embeddedPaneEl = (document.activeElement as HTMLElement | null)?.closest(
+          '[data-embedded-workbench-pane]',
+        );
+        const embeddedPaneId = embeddedPaneEl?.getAttribute('data-embedded-workbench-pane');
+        if (embeddedPaneId) {
+          const wbPane = useWorkbenchPanesStore.getState().panes[embeddedPaneId];
+          if (wbPane?.activeTabId) {
+            e.preventDefault();
+            useWorkbenchPanesStore.getState().closeTab(embeddedPaneId, wbPane.activeTabId);
+            return;
+          }
+        }
         if (
           (focusScope === 'editor' || peek.presentation === 'expanded') &&
           peek.isOpen &&

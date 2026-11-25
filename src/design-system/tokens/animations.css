@@ -181,6 +181,12 @@
     transform: translate3d(-18px, 0, 0);
   }
 
+  .peek-slide[data-side="bottom"][data-phase="entering"],
+  .peek-slide[data-side="bottom"][data-phase="exiting"] {
+    opacity: 0;
+    transform: translate3d(0, 18px, 0);
+  }
+
   .peek-slide[data-phase="entered"] {
     opacity: 1;
     transform: translate3d(0, 0, 0);
@@ -313,6 +319,12 @@
 
   .skin-segmented-thumb[data-index="3"] {
     transform: translateX(300%);
+  }
+
+  .skin-segmented-thumb-inline {
+    inset: 0;
+    width: 100%;
+    transform: none;
   }
 
   .sidebar-shell {

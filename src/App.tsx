@@ -43,8 +43,20 @@ import {
 import { showToast } from '@/core/toast';
 import { SkinAmbientStage, TooltipLayer } from '@/design-system/primitives';
 import { CommandPaletteModal, QuickOpenModal } from '@/features/command-palette';
+import {
+  DbConnectionModal,
+  DbMcpModal,
+  DbSchemaDiffModal,
+  DbTransferModal,
+  useDatabaseStore,
+} from '@/features/database';
 import { HistoryCenterModal, useHistoryStore } from '@/features/history';
-import { DetachedPeekView, GlassPeekPanel, usePeekStore } from '@/features/peek';
+import {
+  DetachedPeekView,
+  GlassPeekPanel,
+  usePeekStore,
+  useWorkbenchPanesStore,
+} from '@/features/peek';
 import { InstallRecipeModal, PathRegisterModal, usePresetStore } from '@/features/presets';
 import { SshManagerModal, useRemoteStore } from '@/features/remote';
 import { useSearchStore } from '@/features/search';
@@ -73,6 +85,8 @@ function WorkspaceApp() {
   const presetsLoaded = usePresetStore((s) => s.loaded);
   const chromeStyle = useSkinStore((s) => s.activeSkin.meta.chromeStyle);
   const fxEnabled = useSkinStore((s) => s.fxEnabled);
+  const peekPresentation = usePeekStore((s) => s.presentation);
+  const peekDockSide = usePeekStore((s) => s.dockSide);
   const scratchInitializedRef = useRef(false);
 
   useEffect(() => {
@@ -217,9 +231,9 @@ function WorkspaceApp() {
           window.history.replaceState({}, '', cleanedUrl.toString());
           const busy = useTerminalStore.getState().countBusyTotal();
           const openMode =
-            openProjectParam === 'new-window' || ws.projectRoot !== null || busy > 0
-              ? 'new-window'
-              : 'replace';
+            ws.workspaceKind === 'welcome' && ws.projectRoot === null && busy === 0
+              ? 'replace'
+              : 'new-window';
           void ws.browseAndOpenProject(openMode).catch((err: unknown) => {
             showToast(formatAppError(normalizeIpcError(err), translate()), 'error');
           });
@@ -275,6 +289,13 @@ function WorkspaceApp() {
       onFsChanged((evt) => {
         useTreeStore.getState().applyFsChanged(evt);
         void usePeekStore.getState().handleFsChanged(evt.modified, evt.removed);
+        void useWorkbenchPanesStore.getState().handleFsChanged(evt.modified, evt.removed);
+        const touchedDb = [...evt.modified, ...evt.created, ...evt.removed].some((p) =>
+          /\.(?:sqlite|sqlite3|db|duckdb)$/i.test(p),
+        );
+        if (touchedDb) {
+          void useDatabaseStore.getState().refreshAllConnectedSchemasSilent();
+        }
       }),
       onGitStatusChanged((evt) => useTreeStore.getState().applyGitStatusSnapshot(evt.snapshot)),
       onPeekDetachedClosed((evt) => {
@@ -352,13 +373,13 @@ function WorkspaceApp() {
         }
         showToast(translate()('sftp.sentToLocalAiToast'), 'info');
       }),
-      onMenuOpenProject((requestedMode) => {
+      onMenuOpenProject(() => {
         const ws = useWorkspaceStore.getState();
         const busy = useTerminalStore.getState().countBusyTotal();
         const mode =
-          requestedMode === 'new-window' || ws.projectRoot !== null || busy > 0
-            ? 'new-window'
-            : 'replace';
+          ws.workspaceKind === 'welcome' && ws.projectRoot === null && busy === 0
+            ? 'replace'
+            : 'new-window';
         void ws.browseAndOpenProject(mode).catch((err: unknown) => {
           showToast(formatAppError(normalizeIpcError(err), translate()), 'error');
         });
@@ -426,6 +447,7 @@ function WorkspaceApp() {
           if (returnToWelcome) {
             useTerminalStore.getState().resetWorkspace();
             usePeekStore.getState().reset();
+            useWorkbenchPanesStore.getState().reset();
             useTreeStore.getState().reset();
             useHistoryStore.getState().setOpen(false);
             useDraftStore.getState().closeDraft();
@@ -470,12 +492,14 @@ function WorkspaceApp() {
     const cfg = useWorkspaceStore.getState().projectConfig;
     if (!projectRoot || !cfg || !presetsLoaded) return;
     usePeekStore.getState().reset();
+    useWorkbenchPanesStore.getState().reset();
     useSearchStore.getState().reset(projectRoot);
     const allPresets = [...usePresetStore.getState().presets, ...cfg.customPresets];
     useTerminalStore
       .getState()
       .initForProject(cfg, allPresets, usePresetStore.getState().detectMap);
     void useTreeStore.getState().initProject(projectRoot);
+    void useDatabaseStore.getState().initForProject(projectRoot);
     void usePeekStore.getState().restoreHotExit(projectRoot);
   }, [projectRoot, presetsLoaded]);
 
@@ -487,6 +511,7 @@ function WorkspaceApp() {
     if (scratchInitializedRef.current) return;
     scratchInitializedRef.current = true;
     usePeekStore.getState().reset();
+    useWorkbenchPanesStore.getState().reset();
     const ws = useWorkspaceStore.getState();
     useTerminalStore
       .getState()
@@ -532,6 +557,18 @@ function WorkspaceApp() {
         void historyHotExitSave(projectRoot, hotExit).catch(() => {});
       }, 500);
     });
+    const unsubWorkbench = useWorkbenchPanesStore.subscribe(() => {
+      const state = useTerminalStore.getState();
+      if (state.tabs.length === 0) return;
+      const layout = buildLastLayout(state.tabs, state.activeTabId, state.panes);
+      const nextJson = JSON.stringify(layout);
+      if (nextJson === lastJson) return;
+      lastJson = nextJson;
+      if (timer !== null) clearTimeout(timer);
+      timer = setTimeout(() => {
+        void useWorkspaceStore.getState().persistLastLayout(layout);
+      }, 500);
+    });
     window.addEventListener('blur', flushWithGhost);
     window.addEventListener('beforeunload', flushWithGhost);
     return () => {
@@ -541,6 +578,7 @@ function WorkspaceApp() {
       window.removeEventListener('beforeunload', flushWithGhost);
       unsub();
       unsubPeek();
+      unsubWorkbench();
     };
   }, [projectRoot, workspaceKind]);
 
@@ -600,6 +638,10 @@ function WorkspaceApp() {
         <WelcomeView onOpenHistory={() => useHistoryStore.getState().setOpen(true, 'sessions')} />
         <HistoryCenterModal />
         <SshManagerModal onConnectSsh={handleConnectSsh} onExecDocker={handleExecDocker} />
+        <DbConnectionModal />
+        <DbSchemaDiffModal />
+        <DbTransferModal />
+        <DbMcpModal />
         <SettingsModal />
         <SkinSwitcherModal />
         <PathRegisterModal onToast={showToast} />
@@ -615,9 +657,19 @@ function WorkspaceApp() {
       <Titlebar />
       <div className="flex min-h-0 flex-1 overflow-hidden px-2 pb-2">
         {projectRoot ? <FileSidebar /> : null}
-        <main className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
+        <main
+          data-workspace-main="true"
+          className={[
+            'relative flex min-h-0 min-w-0 flex-1 overflow-hidden',
+            peekPresentation === 'pinned' && peekDockSide === 'left'
+              ? 'flex-row-reverse'
+              : peekPresentation === 'pinned' && peekDockSide === 'bottom'
+                ? 'flex-col'
+                : 'flex-row',
+          ].join(' ')}
+        >
           <SplitTreeView />
-          {projectRoot ? <GlassPeekPanel /> : null}
+          {projectRoot || workspaceKind === 'scratch-home' ? <GlassPeekPanel /> : null}
         </main>
       </div>
       {projectRoot || workspaceKind === 'scratch-home' ? <QuickOpenModal /> : null}
@@ -625,6 +677,10 @@ function WorkspaceApp() {
       <DraftBoxModal />
       <HistoryCenterModal />
       <SshManagerModal onConnectSsh={handleConnectSsh} onExecDocker={handleExecDocker} />
+      <DbConnectionModal />
+      <DbSchemaDiffModal />
+      <DbTransferModal />
+      <DbMcpModal />
       <SettingsModal />
       <SkinSwitcherModal />
       <PathRegisterModal onToast={showToast} />

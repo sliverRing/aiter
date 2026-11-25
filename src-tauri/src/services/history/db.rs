@@ -92,6 +92,28 @@ CREATE VIRTUAL TABLE IF NOT EXISTS ai_sessions_fts USING fts5(
   preview,
   cwd
 );
+
+CREATE TABLE IF NOT EXISTS db_query_history (
+  id TEXT PRIMARY KEY,
+  connection_id TEXT NOT NULL,
+  connection_name TEXT NOT NULL,
+  engine TEXT NOT NULL,
+  sql_text TEXT NOT NULL,
+  elapsed_ms INTEGER NOT NULL DEFAULT 0,
+  row_count INTEGER NOT NULL DEFAULT 0,
+  favorite INTEGER NOT NULL DEFAULT 0,
+  error_message TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_db_query_history_conn
+  ON db_query_history (connection_id, created_at DESC);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS db_query_history_fts USING fts5(
+  id UNINDEXED,
+  sql_text,
+  connection_name
+);
 ";
 
 pub fn map_sqlite_err(err: &rusqlite::Error) -> AppError {

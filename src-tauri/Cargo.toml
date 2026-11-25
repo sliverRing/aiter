@@ -4,6 +4,15 @@ version = "0.1.0"
 description = "Lightweight multi-CLI terminal workbench"
 authors = ["Aiter Contributors"]
 edition = "2021"
+default-run = "aiter"
+
+[[bin]]
+name = "aiter"
+path = "src/main.rs"
+
+[[bin]]
+name = "aiter-mcp"
+path = "src/bin/aiter_mcp.rs"
 
 [lib]
 name = "aiter_lib"
@@ -31,6 +40,12 @@ thiserror = "2"
 ts-rs = { version = "12", features = ["serde-compat"] }
 uuid = { version = "1", features = ["v4"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
+postgres = "0.19"
+postgres-native-tls = "0.5"
+native-tls = "0.2"
+mysql = { version = "25", default-features = false, features = ["minimal", "native-tls"] }
+redis = { version = "0.27", default-features = false, features = ["tls-native-tls"] }
+sha2 = "0.10"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

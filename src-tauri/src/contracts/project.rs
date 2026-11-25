@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use super::history::HotExitState;
 use super::{CliPreset, LayoutDirection};
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -20,6 +21,8 @@ pub enum SplitLayoutNode {
         ai_session_id: Option<String>,
         #[serde(default)]
         ghost_tail_lines: Vec<String>,
+        #[serde(default)]
+        workbench_state: Option<Box<HotExitState>>,
     },
     Split {
         direction: LayoutDirection,

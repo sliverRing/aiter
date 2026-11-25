@@ -15,7 +15,7 @@ describe('resolveReattachPlan', () => {
     const plan = resolveReattachPlan(
       'peek-abc',
       baseSnapshot,
-      { windowLabel: 'peek-abc', relPath: 'src/index.html', mode: 'diff' },
+      { windowLabel: 'peek-abc', relPath: 'src/index.html', mode: 'diff', state: null },
       '/repo/aiter',
     );
     expect(plan).toEqual({
@@ -31,7 +31,7 @@ describe('resolveReattachPlan', () => {
     const plan = resolveReattachPlan(
       'peek-abc',
       baseSnapshot,
-      { windowLabel: 'peek-abc', relPath: 'src/App.tsx', mode: 'code' },
+      { windowLabel: 'peek-abc', relPath: 'src/App.tsx', mode: 'code', state: null },
       '/repo/aiter',
     );
     expect(plan?.relPath).toBe('src/App.tsx');
@@ -42,7 +42,7 @@ describe('resolveReattachPlan', () => {
     const plan = resolveReattachPlan(
       'peek-abc',
       baseSnapshot,
-      { windowLabel: 'peek-abc', relPath: null, mode: null },
+      { windowLabel: 'peek-abc', relPath: null, mode: null, state: null },
       '/repo/aiter',
     );
     expect(plan).toEqual(baseSnapshot);
@@ -53,7 +53,7 @@ describe('resolveReattachPlan', () => {
       resolveReattachPlan(
         null,
         baseSnapshot,
-        { windowLabel: 'peek-abc', relPath: 'src/index.html', mode: 'code' },
+        { windowLabel: 'peek-abc', relPath: 'src/index.html', mode: 'code', state: null },
         '/repo/aiter',
       ),
     ).toBeNull();
@@ -61,7 +61,7 @@ describe('resolveReattachPlan', () => {
       resolveReattachPlan(
         'peek-abc',
         baseSnapshot,
-        { windowLabel: 'peek-other', relPath: 'src/index.html', mode: 'code' },
+        { windowLabel: 'peek-other', relPath: 'src/index.html', mode: 'code', state: null },
         '/repo/aiter',
       ),
     ).toBeNull();
@@ -69,7 +69,7 @@ describe('resolveReattachPlan', () => {
       resolveReattachPlan(
         'peek-abc',
         baseSnapshot,
-        { windowLabel: 'peek-abc', relPath: 'src/index.html', mode: 'code' },
+        { windowLabel: 'peek-abc', relPath: 'src/index.html', mode: 'code', state: null },
         '/repo/other',
       ),
     ).toBeNull();

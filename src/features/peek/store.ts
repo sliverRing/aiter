@@ -1,6 +1,9 @@
 import { create } from 'zustand';
 
 import type {
+  DbEnvTag,
+  DbFilterCondition,
+  DbSortSpec,
   FileReadResult,
   GitDiffResult,
   GitDiffScope,
@@ -27,6 +30,8 @@ import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
 import {
   type DetachedPeekSnapshot,
+  type FloatingRect,
+  type PeekDockSide,
   type PeekPresentation,
   resolveReattachPlan,
 } from './detachHelpers';
@@ -35,17 +40,33 @@ import { LARGE_FILE_CHUNK_BYTES, loadPeekPayload, toLargeFileChunkState } from '
 import { isBinaryImagePath } from './previewHelpers';
 import {
   type ClosedGlassTab,
+  type DbGlassTabKind,
+  type DbGlassTabMeta,
   EMPTY_ACTIVE_MIRROR,
   type GlassTabState,
   type LargeFileChunkState,
   type PeekDiffLayout,
   basenameOfPath,
   buildHotExitSnapshot,
+  forwardDbMetaToWorkbench,
   syncActiveTabMirror,
   updateTabById,
 } from './tabHelpers';
 
-export type { GlassTabKind, PeekPresentation } from './detachHelpers';
+export interface OpenDbTabRequest {
+  kind: DbGlassTabKind;
+  title: string;
+  connectionId: string;
+  schemaName?: string | null | undefined;
+  tableName?: string | null | undefined;
+  draftSql?: string | undefined;
+  initialFilters?: DbFilterCondition[] | undefined;
+  initialSort?: DbSortSpec | null | undefined;
+  envTag?: DbEnvTag | undefined;
+  forceNew?: boolean | undefined;
+}
+
+export type { FloatingRect, GlassTabKind, PeekDockSide, PeekPresentation } from './detachHelpers';
 export type { GlassTabState, PeekDiffLayout };
 
 export interface PeekSelection {
@@ -81,7 +102,10 @@ interface PeekState {
   detachedSnapshot: DetachedPeekSnapshot | null;
   presentation: PeekPresentation;
   lastCompactPresentation: 'overlay' | 'pinned';
+  dockSide: PeekDockSide;
   pinnedWidth: number;
+  pinnedHeight: number;
+  floatingRect: FloatingRect | null;
   wordWrap: boolean;
   formatting: boolean;
   tabs: GlassTabState[];
@@ -110,6 +134,8 @@ interface PeekState {
   activeSelection: PeekSelection | null;
   openFile: (relPath: string, opts?: OpenPeekOptions) => Promise<void>;
   openCommitDiff: (commitHash: string, shortHash: string, relPath: string) => Promise<void>;
+  openDbTab: (req: OpenDbTabRequest) => string;
+  updateDbTabMeta: (tabId: string, patch: Partial<DbGlassTabMeta>) => void;
   selectTab: (tabId: string) => void;
   selectTabByIndex: (oneBased: number) => void;
   reorderTab: (fromTabId: string, toTabId: string) => void;
@@ -120,6 +146,8 @@ interface PeekState {
   setDiffScope: (scope: GitDiffScope, tabId?: string) => Promise<void>;
   applyDiffHunk: (patch: string, action: GitHunkAction, tabId?: string) => Promise<void>;
   togglePinned: () => void;
+  setDockSide: (side: PeekDockSide) => void;
+  setFloatingMode: () => void;
   toggleExpanded: () => void;
   collapseExpandedOrClose: () => void;
   toggleSplitCompare: () => void;
@@ -127,6 +155,22 @@ interface PeekState {
   swapSplitTabs: () => void;
   toggleMarkdownSplit: () => void;
   setPinnedWidth: (width: number) => void;
+  setPinnedHeight: (height: number) => void;
+  setFloatingRect: (rect: FloatingRect | null) => void;
+  takeAllTabsForSplit: () => {
+    projectRoot: string;
+    tabs: GlassTabState[];
+    activeTabId: string | null;
+  } | null;
+  takeSingleTabForSplit: (tabId: string) => {
+    projectRoot: string;
+    tab: GlassTabState;
+  } | null;
+  adoptTabsFromSplit: (
+    projectRoot: string,
+    tabs: GlassTabState[],
+    activeTabId: string | null,
+  ) => void;
   toggleWordWrap: () => void;
   formatActiveFile: (tabId?: string) => Promise<void>;
   updateDraft: (content: string) => void;
@@ -145,6 +189,11 @@ interface PeekState {
   detachToWindow: (force?: boolean) => Promise<void>;
   handleDetachedClosed: (event: PeekDetachedClosedEvent) => Promise<void>;
   buildHotExitState: () => HotExitState;
+  hydrateFromHotExitState: (
+    projectRoot: string,
+    saved: HotExitState,
+    opts?: { open?: boolean; forcePresentation?: PeekPresentation },
+  ) => Promise<void>;
   restoreHotExit: (projectRoot: string) => Promise<void>;
   close: (force?: boolean) => void;
   reset: () => void;
@@ -157,7 +206,10 @@ export const usePeekStore = create<PeekState>((set, get) => ({
   detachedSnapshot: null,
   presentation: 'overlay',
   lastCompactPresentation: 'overlay',
+  dockSide: 'right',
   pinnedWidth: 520,
+  pinnedHeight: 340,
+  floatingRect: null,
   wordWrap: false,
   formatting: false,
   tabs: [],
@@ -198,6 +250,7 @@ export const usePeekStore = create<PeekState>((set, get) => ({
         requestedMode,
         requestedLine,
         sourceWindowLabel,
+        null,
       );
       set((s) => ({
         isOpen: false,
@@ -387,6 +440,113 @@ export const usePeekStore = create<PeekState>((set, get) => ({
         return { tabs: updated, ...syncActiveTabMirror(updated, s.activeTabId) };
       });
     }
+  },
+
+  openDbTab: (req) => {
+    const state = get();
+    const root = state.projectRoot ?? useWorkspaceStore.getState().projectRoot ?? 'scratch';
+    const key =
+      req.kind === 'db-console' && req.forceNew
+        ? `db:${req.connectionId}:${req.kind}:${++tabSeq}`
+        : `db:${req.connectionId}:${req.kind}:${req.schemaName ?? ''}:${req.tableName ?? 'default'}`;
+
+    const existing =
+      !req.forceNew && state.projectRoot === root
+        ? state.tabs.find((t) => t.relPath === key)
+        : undefined;
+
+    if (existing) {
+      const nextTabs =
+        req.initialFilters !== undefined ||
+        req.initialSort !== undefined ||
+        req.draftSql !== undefined
+          ? updateTabById(state.tabs, existing.id, (t) => ({
+              ...t,
+              dbMeta: {
+                connectionId: req.connectionId,
+                schemaName: req.schemaName ?? t.dbMeta?.schemaName ?? null,
+                tableName: req.tableName ?? t.dbMeta?.tableName ?? null,
+                draftSql: req.draftSql ?? t.dbMeta?.draftSql ?? '',
+                initialFilters: req.initialFilters ?? t.dbMeta?.initialFilters,
+                initialSort:
+                  req.initialSort !== undefined ? req.initialSort : t.dbMeta?.initialSort,
+                envTag: req.envTag ?? t.dbMeta?.envTag,
+              },
+            }))
+          : state.tabs;
+      const pres: PeekPresentation = state.presentation === 'pinned' ? 'pinned' : 'expanded';
+      set({
+        projectRoot: root,
+        isOpen: true,
+        presentation: pres,
+        tabs: nextTabs,
+        activeTabId: existing.id,
+        activeSelection: null,
+        ...syncActiveTabMirror(nextTabs, existing.id),
+      });
+      return existing.id;
+    }
+
+    const baseTabs = state.projectRoot === root ? state.tabs : [];
+    const newId = `glass-tab-${++tabSeq}`;
+    const newTab: GlassTabState = {
+      id: newId,
+      kind: req.kind,
+      title: req.title,
+      relPath: key,
+      viewMode: 'code',
+      diffLayout: 'unified',
+      diffScope: 'head',
+      commitHash: null,
+      commitShortHash: null,
+      targetLine: null,
+      jumpNonce: 0,
+      loading: false,
+      saving: false,
+      error: null,
+      fileData: null,
+      diffData: null,
+      draftContent: '',
+      savedContent: '',
+      isDirty: false,
+      diskChangedWhileDirty: false,
+      chunkState: null,
+      dbMeta: {
+        connectionId: req.connectionId,
+        schemaName: req.schemaName ?? null,
+        tableName: req.tableName ?? null,
+        draftSql: req.draftSql ?? '',
+        initialFilters: req.initialFilters,
+        initialSort: req.initialSort,
+        envTag: req.envTag,
+      },
+    };
+    const nextTabs = [...baseTabs, newTab];
+    const pres: PeekPresentation = state.presentation === 'pinned' ? 'pinned' : 'expanded';
+    set({
+      projectRoot: root,
+      isOpen: true,
+      presentation: pres,
+      lastCompactPresentation: state.presentation === 'pinned' ? 'pinned' : 'overlay',
+      tabs: nextTabs,
+      activeTabId: newId,
+      activeSelection: null,
+      ...syncActiveTabMirror(nextTabs, newId),
+    });
+    return newId;
+  },
+
+  updateDbTabMeta: (tabId, patch) => {
+    if (!get().tabs.some((t) => t.id === tabId)) {
+      forwardDbMetaToWorkbench(tabId, patch);
+      return;
+    }
+    set((s) => {
+      const updated = updateTabById(s.tabs, tabId, (t) =>
+        t.dbMeta ? { ...t, dbMeta: { ...t.dbMeta, ...patch } } : t,
+      );
+      return { tabs: updated };
+    });
   },
 
   selectTab: (tabId) =>
@@ -617,7 +777,25 @@ export const usePeekStore = create<PeekState>((set, get) => ({
   togglePinned: () =>
     set((s) => {
       const next = s.presentation === 'pinned' ? 'overlay' : 'pinned';
-      return { presentation: next, lastCompactPresentation: next };
+      return {
+        presentation: next,
+        lastCompactPresentation: next,
+        ...(next === 'pinned' ? { floatingRect: null } : {}),
+      };
+    }),
+
+  setDockSide: (dockSide) =>
+    set({
+      dockSide,
+      presentation: 'pinned',
+      lastCompactPresentation: 'pinned',
+      floatingRect: null,
+    }),
+
+  setFloatingMode: () =>
+    set({
+      presentation: 'overlay',
+      lastCompactPresentation: 'overlay',
     }),
 
   toggleExpanded: () =>
@@ -699,6 +877,99 @@ export const usePeekStore = create<PeekState>((set, get) => ({
   toggleMarkdownSplit: () => set((s) => ({ markdownSplit: !s.markdownSplit })),
 
   setPinnedWidth: (width) => set({ pinnedWidth: Math.min(900, Math.max(320, Math.round(width))) }),
+
+  setPinnedHeight: (height) =>
+    set({ pinnedHeight: Math.min(720, Math.max(200, Math.round(height))) }),
+
+  setFloatingRect: (floatingRect) => set({ floatingRect }),
+
+  takeAllTabsForSplit: () => {
+    const state = get();
+    if (state.tabs.length === 0) return null;
+    const projectRoot = state.projectRoot ?? useWorkspaceStore.getState().projectRoot ?? '';
+    const tabs = state.tabs;
+    const activeTabId = state.activeTabId;
+    set({
+      isOpen: false,
+      tabs: [],
+      activeTabId: null,
+      secondaryTabId: null,
+      floatingRect: null,
+      activeSelection: null,
+      ...EMPTY_ACTIVE_MIRROR,
+    });
+    return { projectRoot, tabs, activeTabId };
+  },
+
+  takeSingleTabForSplit: (tabId) => {
+    const state = get();
+    const target = state.tabs.find((t) => t.id === tabId);
+    if (!target) return null;
+    const projectRoot = state.projectRoot ?? useWorkspaceStore.getState().projectRoot ?? '';
+    const idx = state.tabs.findIndex((t) => t.id === tabId);
+    const remaining = state.tabs.filter((t) => t.id !== tabId);
+    if (remaining.length === 0) {
+      set({
+        isOpen: false,
+        tabs: [],
+        activeTabId: null,
+        secondaryTabId: null,
+        floatingRect: null,
+        activeSelection: null,
+        ...EMPTY_ACTIVE_MIRROR,
+      });
+    } else {
+      const nextActiveId =
+        state.activeTabId === tabId
+          ? (remaining[Math.min(idx, remaining.length - 1)]?.id ?? remaining[0]?.id ?? null)
+          : state.activeTabId;
+      const nextSecondaryId =
+        state.secondaryTabId === tabId || state.secondaryTabId === nextActiveId
+          ? null
+          : state.secondaryTabId;
+      set({
+        tabs: remaining,
+        activeTabId: nextActiveId,
+        secondaryTabId: nextSecondaryId,
+        activeSelection: null,
+        ...syncActiveTabMirror(remaining, nextActiveId),
+      });
+    }
+    return { projectRoot, tab: target };
+  },
+
+  adoptTabsFromSplit: (projectRoot, incomingTabs, incomingActiveTabId) => {
+    if (incomingTabs.length === 0) return;
+    set((s) => {
+      const baseTabs = s.projectRoot === projectRoot || !s.projectRoot ? s.tabs : [];
+      const merged = [...baseTabs];
+      for (const tab of incomingTabs) {
+        if (
+          !merged.some((existing) => existing.id === tab.id || existing.relPath === tab.relPath)
+        ) {
+          merged.push(tab);
+        }
+      }
+      const nextActive =
+        (incomingActiveTabId && merged.some((t) => t.id === incomingActiveTabId)
+          ? incomingActiveTabId
+          : null) ??
+        incomingTabs[0]?.id ??
+        merged[0]?.id ??
+        null;
+      return {
+        projectRoot: projectRoot || s.projectRoot,
+        isOpen: true,
+        presentation: 'overlay',
+        lastCompactPresentation: 'overlay',
+        tabs: merged,
+        activeTabId: nextActive,
+        secondaryTabId: null,
+        activeSelection: null,
+        ...syncActiveTabMirror(merged, nextActive),
+      };
+    });
+  },
 
   toggleWordWrap: () => set((s) => ({ wordWrap: !s.wordWrap })),
 
@@ -1081,64 +1352,75 @@ export const usePeekStore = create<PeekState>((set, get) => ({
 
   setActiveSelection: (activeSelection) => set({ activeSelection }),
 
-  detachToWindow: async (force = false) => {
+  detachToWindow: async () => {
     const state = get();
-    const root = state.projectRoot ?? useWorkspaceStore.getState().projectRoot;
-    const tab = state.tabs.find((t) => t.id === state.activeTabId);
-    if (!root || !tab) return;
-    if (tab.isDirty && !force) {
-      const t = translate();
-      useWorkspaceStore.getState().requestConfirm({
-        title: t('peek.unsavedTitle'),
-        body: t('peek.unsavedCloseBody', { path: tab.relPath }),
-        confirmLabel: t('confirm.dontSaveAction'),
-        onConfirm: () => {
-          void get().detachToWindow(true);
-        },
-      });
-      return;
-    }
+    if (state.tabs.length === 0) return;
+    const activeTab = state.tabs.find((t) => t.id === state.activeTabId) ?? state.tabs[0];
+    if (!activeTab) return;
+    const root = state.projectRoot ?? useWorkspaceStore.getState().projectRoot ?? '';
     const sourceWindowLabel = useWorkspaceStore.getState().windowLabel;
     const compactPres =
       state.presentation === 'expanded' ? state.lastCompactPresentation : state.presentation;
     const snapshot: DetachedPeekSnapshot = {
       projectRoot: root,
-      relPath: tab.relPath,
-      viewMode: tab.viewMode,
-      targetLine: tab.targetLine,
+      relPath: activeTab.relPath,
+      viewMode: activeTab.viewMode,
+      targetLine: activeTab.targetLine,
       presentation: compactPres,
     };
+    const fullState = buildHotExitSnapshot(
+      state.tabs,
+      state.activeTabId,
+      state.presentation,
+      true,
+      state.dockSide,
+    );
     const label = await windowDetachPeek(
       root,
-      tab.relPath,
-      tab.viewMode,
-      tab.targetLine,
+      activeTab.relPath,
+      activeTab.viewMode,
+      activeTab.targetLine,
       sourceWindowLabel,
+      fullState,
     );
-    const remaining = state.tabs.filter((t) => t.id !== tab.id);
-    const nextActiveId = remaining[0]?.id ?? null;
-    const nextSecondaryId =
-      state.secondaryTabId === tab.id || state.secondaryTabId === nextActiveId
-        ? null
-        : state.secondaryTabId;
+    if (root) {
+      for (const tab of state.tabs) {
+        if (!tab.kind.startsWith('db-') && tab.commitHash === null) {
+          lspClient.closeDocument(root, tab.relPath);
+        }
+      }
+    }
     set({
       detachedWindowLabel: label,
       detachedSnapshot: snapshot,
-      tabs: remaining,
-      activeTabId: nextActiveId,
-      secondaryTabId: nextSecondaryId,
-      isOpen: remaining.length > 0,
+      tabs: [],
+      activeTabId: null,
+      secondaryTabId: null,
+      isOpen: false,
       activeSelection: null,
-      ...syncActiveTabMirror(remaining, nextActiveId),
+      ...EMPTY_ACTIVE_MIRROR,
     });
   },
 
   handleDetachedClosed: async (event) => {
     const state = get();
     if (state.detachedWindowLabel !== event.windowLabel) return;
+    const snapshot = state.detachedSnapshot;
+    if (event.state) {
+      set({ detachedWindowLabel: null, detachedSnapshot: null });
+      const hasTabs = event.state.tabs.length > 0 || (event.state.dbTabs?.length ?? 0) > 0;
+      if (!hasTabs) return;
+      const currentRoot = useWorkspaceStore.getState().projectRoot ?? '';
+      if (!snapshot || (snapshot.projectRoot && snapshot.projectRoot !== currentRoot)) return;
+      await get().hydrateFromHotExitState(snapshot.projectRoot, event.state, {
+        open: true,
+        forcePresentation: snapshot.presentation,
+      });
+      return;
+    }
     const plan = resolveReattachPlan(
       state.detachedWindowLabel,
-      state.detachedSnapshot,
+      snapshot,
       event,
       useWorkspaceStore.getState().projectRoot,
     );
@@ -1155,15 +1437,21 @@ export const usePeekStore = create<PeekState>((set, get) => ({
 
   buildHotExitState: () => {
     const state = get();
-    return buildHotExitSnapshot(state.tabs, state.activeTabId, state.presentation, state.isOpen);
+    return buildHotExitSnapshot(
+      state.tabs,
+      state.activeTabId,
+      state.presentation,
+      state.isOpen,
+      state.dockSide,
+    );
   },
 
-  restoreHotExit: async (projectRoot) => {
+  hydrateFromHotExitState: async (projectRoot, saved, opts) => {
     const gen = resetGeneration;
-    const saved = await historyHotExitLoad(projectRoot).catch(() => null);
-    if (resetGeneration !== gen || !saved || saved.tabs.length === 0) return;
+    const savedDbTabs = saved.dbTabs ?? [];
+    if (saved.tabs.length === 0 && savedDbTabs.length === 0) return;
 
-    const hydrated: GlassTabState[] = saved.tabs.map((entry) => ({
+    const hydratedFiles: GlassTabState[] = saved.tabs.map((entry) => ({
       id: `glass-tab-${++tabSeq}`,
       kind: entry.viewMode === 'diff' ? 'diff' : entry.viewMode === 'preview' ? 'preview' : 'code',
       title: basenameOfPath(entry.relPath),
@@ -1175,7 +1463,7 @@ export const usePeekStore = create<PeekState>((set, get) => ({
       commitShortHash: null,
       targetLine: entry.targetLine,
       jumpNonce: entry.targetLine !== null ? 1 : 0,
-      loading: !entry.isDirty,
+      loading: true,
       saving: false,
       error: null,
       fileData: null,
@@ -1187,28 +1475,91 @@ export const usePeekStore = create<PeekState>((set, get) => ({
       chunkState: null,
     }));
 
+    const hydratedDb: GlassTabState[] = savedDbTabs.map((entry) => {
+      const kind = (
+        ['db-table', 'db-console', 'db-redis', 'db-designer', 'db-er'].includes(entry.kind)
+          ? entry.kind
+          : 'db-console'
+      ) as DbGlassTabKind;
+      let parsedFilters: DbFilterCondition[] | undefined;
+      let parsedSort: DbSortSpec | null | undefined;
+      try {
+        if (entry.filtersJson) parsedFilters = JSON.parse(entry.filtersJson) as DbFilterCondition[];
+        if (entry.sortJson) parsedSort = JSON.parse(entry.sortJson) as DbSortSpec;
+      } catch {
+        // ignore malformed saved filter json
+      }
+      return {
+        id: `glass-tab-${++tabSeq}`,
+        kind,
+        title: entry.title,
+        relPath: `db:${entry.connectionId}:${kind}:${entry.schemaName ?? ''}:${entry.tableName ?? tabSeq}`,
+        viewMode: 'code',
+        diffLayout: 'unified',
+        diffScope: 'head',
+        commitHash: null,
+        commitShortHash: null,
+        targetLine: null,
+        jumpNonce: 0,
+        loading: false,
+        saving: false,
+        error: null,
+        fileData: null,
+        diffData: null,
+        draftContent: '',
+        savedContent: '',
+        isDirty: false,
+        diskChangedWhileDirty: false,
+        chunkState: null,
+        dbMeta: {
+          connectionId: entry.connectionId,
+          schemaName: entry.schemaName,
+          tableName: entry.tableName,
+          draftSql: entry.draftSql,
+          initialFilters: parsedFilters,
+          initialSort: parsedSort,
+        },
+      };
+    });
+
+    const hydrated = [...hydratedFiles, ...hydratedDb];
+    const dbActiveIdx = saved.activeRelPath?.startsWith('db-idx:')
+      ? Number.parseInt(saved.activeRelPath.slice('db-idx:'.length), 10)
+      : -1;
     const activeTab =
-      hydrated.find((t) => t.relPath === saved.activeRelPath) ?? hydrated[0] ?? null;
+      (dbActiveIdx >= 0 ? hydratedDb[dbActiveIdx] : undefined) ??
+      hydratedFiles.find((t) => t.relPath === saved.activeRelPath) ??
+      hydrated[0] ??
+      null;
     const pres: PeekPresentation =
-      saved.presentation === 'expanded' || saved.presentation === 'pinned'
+      opts?.forcePresentation ??
+      (saved.presentation === 'expanded' || saved.presentation === 'pinned'
         ? saved.presentation
-        : 'overlay';
+        : 'overlay');
     const compact: 'overlay' | 'pinned' = pres === 'pinned' ? 'pinned' : 'overlay';
+    const nextDockSide: PeekDockSide =
+      saved.dockSide === 'left' || saved.dockSide === 'right' || saved.dockSide === 'bottom'
+        ? saved.dockSide
+        : 'right';
 
     set({
       projectRoot,
-      isOpen: saved.isOpen || hydrated.some((t) => t.isDirty),
+      isOpen:
+        opts?.open ??
+        (saved.isOpen || hydratedFiles.some((t) => t.isDirty) || hydratedDb.length > 0),
       presentation: pres,
       lastCompactPresentation: compact,
+      dockSide: nextDockSide,
       tabs: hydrated,
       activeTabId: activeTab?.id ?? null,
+      secondaryTabId: null,
       ...syncActiveTabMirror(hydrated, activeTab?.id ?? null),
     });
 
     await Promise.all(
-      hydrated.map(async (tab, index) => {
+      hydratedFiles.map(async (tab, index) => {
         const entry = saved.tabs[index];
-        if (!entry) return;
+        if (!entry || !projectRoot) return;
         const seq = nextLoadSeq(tab.id);
         try {
           const loaded = await loadPeekPayload(projectRoot, tab.relPath, tab.viewMode);
@@ -1245,6 +1596,13 @@ export const usePeekStore = create<PeekState>((set, get) => ({
         }
       }),
     );
+  },
+
+  restoreHotExit: async (projectRoot) => {
+    const gen = resetGeneration;
+    const saved = await historyHotExitLoad(projectRoot).catch(() => null);
+    if (resetGeneration !== gen || !saved) return;
+    await get().hydrateFromHotExitState(projectRoot, saved);
   },
 
   close: (force = false) => {
@@ -1285,6 +1643,8 @@ export const usePeekStore = create<PeekState>((set, get) => ({
       detachedSnapshot: null,
       presentation: 'overlay',
       lastCompactPresentation: 'overlay',
+      dockSide: 'right',
+      floatingRect: null,
       formatting: false,
       tabs: [],
       activeTabId: null,

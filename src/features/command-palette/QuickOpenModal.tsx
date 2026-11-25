@@ -1,11 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 
-import type { AiSessionSummary, FuzzyFileMatch } from '@/core/contracts/generated';
+import type { AiSessionSummary, DbEnvTag, FuzzyFileMatch } from '@/core/contracts/generated';
 import { formatAppError, useI18n } from '@/core/i18n';
-import { fsFuzzySearch, historyAiSessionsScan, normalizeIpcError } from '@/core/ipc';
+import {
+  dbQueryHistorySearch,
+  fsFuzzySearch,
+  historyAiSessionsScan,
+  normalizeIpcError,
+} from '@/core/ipc';
 import { useToastStore } from '@/core/toast';
 import { FileTypeIcon, SkinIcon } from '@/design-system/icons';
 import { Keycap, usePresence } from '@/design-system/primitives';
+import { useDatabaseStore } from '@/features/database';
 import { useHistoryStore } from '@/features/history';
 import { extractDocumentSymbols, usePeekStore } from '@/features/peek';
 import { resolveHostDisplayTarget, useRemoteStore } from '@/features/remote';
@@ -39,8 +45,15 @@ export function QuickOpenModal() {
   const [query, setQuery] = useState('');
   const [matches, setMatches] = useState<FuzzyFileMatch[]>([]);
   const [historyMatches, setHistoryMatches] = useState<AiSessionSummary[]>([]);
+  const [dbFavQueries, setDbFavQueries] = useState<
+    Array<{ id: string; connectionId: string; connectionName: string; sqlText: string }>
+  >([]);
   const [activeIdx, setActiveIdx] = useState(0);
   const listRef = useRef<HTMLDivElement | null>(null);
+
+  const dbConnections = useDatabaseStore((s) => s.connections);
+  const dbSchemas = useDatabaseStore((s) => s.schemas);
+  const openDbTab = usePeekStore((s) => s.openDbTab);
 
   const hasWorkspace = Boolean(projectRoot) || workspaceKind === 'scratch-home';
   const trimmedQuery = query.trimStart();
@@ -48,8 +61,10 @@ export function QuickOpenModal() {
   const isHistoryMode = trimmedQuery.toLowerCase().startsWith('h:');
   const isSearchMode = trimmedQuery.toLowerCase().startsWith('f:');
   const isSshMode = trimmedQuery.toLowerCase().startsWith('ssh:') || !projectRoot;
+  const isDbMode = trimmedQuery.startsWith('#');
   const isLineMode = trimmedQuery.startsWith(':');
   const isSymbolMode = trimmedQuery.startsWith('@');
+  const dbQuery = isDbMode ? trimmedQuery.slice(1).trim().toLowerCase() : '';
   const historyQuery = isHistoryMode ? trimmedQuery.slice(2).trim() : '';
   const searchQuery = isSearchMode ? trimmedQuery.slice(2).trim() : '';
   const sshQuery = trimmedQuery.toLowerCase().startsWith('ssh:')
@@ -112,7 +127,86 @@ export function QuickOpenModal() {
       void loadHosts();
       void loadDocker();
     }
-  }, [visible, hasWorkspace, isCommandHandoff, isSshMode, loadHosts, loadDocker]);
+    if (isDbMode) {
+      void useDatabaseStore.getState().loadConnections();
+      void dbQueryHistorySearch(dbQuery, null, true, 10).then(
+        (items) => setDbFavQueries(items),
+        () => {},
+      );
+    }
+  }, [
+    visible,
+    hasWorkspace,
+    isCommandHandoff,
+    isSshMode,
+    isDbMode,
+    dbQuery,
+    loadHosts,
+    loadDocker,
+  ]);
+
+  const dbItems = useMemo(() => {
+    if (!isDbMode) return [];
+    const list: Array<{
+      id: string;
+      kind: 'table' | 'connection' | 'favorite';
+      label: string;
+      detail: string;
+      connectionId: string;
+      schemaName?: string | null;
+      tableName?: string | null;
+      sqlText?: string;
+      envTag?: DbEnvTag;
+      isRedis?: boolean;
+    }> = [];
+    for (const conn of dbConnections) {
+      const tree = dbSchemas[conn.id];
+      if (tree) {
+        for (const sc of tree.schemas) {
+          for (const tbl of [...sc.tables, ...sc.views]) {
+            if (
+              !dbQuery ||
+              tbl.name.toLowerCase().includes(dbQuery) ||
+              conn.name.toLowerCase().includes(dbQuery)
+            ) {
+              list.push({
+                id: `tbl:${conn.id}:${sc.schemaName}:${tbl.name}`,
+                kind: 'table',
+                label: tbl.name,
+                detail: `${conn.name} · ${sc.schemaName}`,
+                connectionId: conn.id,
+                schemaName: sc.schemaName,
+                tableName: tbl.name,
+                envTag: conn.envTag,
+              });
+            }
+          }
+        }
+      }
+      if (!dbQuery || conn.name.toLowerCase().includes(dbQuery)) {
+        list.push({
+          id: `conn:${conn.id}`,
+          kind: 'connection',
+          label: conn.name,
+          detail: `${conn.engine.toUpperCase()} (${conn.envTag.toUpperCase()})`,
+          connectionId: conn.id,
+          envTag: conn.envTag,
+          isRedis: conn.engine === 'redis',
+        });
+      }
+    }
+    for (const fav of dbFavQueries) {
+      list.push({
+        id: `fav:${fav.id}`,
+        kind: 'favorite',
+        label: fav.sqlText.slice(0, 60),
+        detail: `${fav.connectionName} · ★`,
+        connectionId: fav.connectionId,
+        sqlText: fav.sqlText,
+      });
+    }
+    return list.slice(0, 35);
+  }, [isDbMode, dbQuery, dbConnections, dbSchemas, dbFavQueries]);
 
   useEffect(() => {
     if (!visible || !hasWorkspace || isCommandHandoff) return;
@@ -128,7 +222,14 @@ export function QuickOpenModal() {
         },
         () => {},
       );
-    } else if (isLineMode || isSymbolMode || isSearchMode || isSshMode || !projectRoot) {
+    } else if (
+      isLineMode ||
+      isSymbolMode ||
+      isSearchMode ||
+      isSshMode ||
+      isDbMode ||
+      !projectRoot
+    ) {
       setMatches([]);
       setHistoryMatches([]);
       setActiveIdx(0);
@@ -155,6 +256,7 @@ export function QuickOpenModal() {
     isSymbolMode,
     isSearchMode,
     isSshMode,
+    isDbMode,
     historyQuery,
   ]);
 
@@ -235,22 +337,56 @@ export function QuickOpenModal() {
   };
 
   const isPlainFileMode =
-    !isHistoryMode && !isSearchMode && !isLineMode && !isSymbolMode && !isSshMode;
+    !isHistoryMode && !isSearchMode && !isLineMode && !isSymbolMode && !isSshMode && !isDbMode;
   const totalItems = isHistoryMode
     ? 1 + historyMatches.length
     : isSearchMode
       ? projectRoot
         ? 1
         : 0
-      : isSshMode
-        ? sshItems.length
-        : isLineMode
-          ? activePeekPath
-            ? 1
-            : 0
-          : isSymbolMode
-            ? filteredSymbols.length
-            : matches.length;
+      : isDbMode
+        ? dbItems.length
+        : isSshMode
+          ? sshItems.length
+          : isLineMode
+            ? activePeekPath
+              ? 1
+              : 0
+            : isSymbolMode
+              ? filteredSymbols.length
+              : matches.length;
+
+  const activateDbItem = (idx: number) => {
+    const item = dbItems[idx];
+    if (!item) return;
+    setQuickOpenVisible(false);
+    if (item.kind === 'table' && item.tableName) {
+      openDbTab({
+        kind: 'db-table',
+        title: item.tableName,
+        connectionId: item.connectionId,
+        schemaName: item.schemaName,
+        tableName: item.tableName,
+        envTag: item.envTag,
+      });
+    } else if (item.kind === 'favorite') {
+      openDbTab({
+        kind: 'db-console',
+        title: `SQL · ${item.detail}`,
+        connectionId: item.connectionId,
+        draftSql: item.sqlText,
+        forceNew: true,
+      });
+    } else {
+      openDbTab({
+        kind: item.isRedis ? 'db-redis' : 'db-console',
+        title: item.isRedis ? `Redis · ${item.label}` : `SQL · ${item.label}`,
+        connectionId: item.connectionId,
+        envTag: item.envTag,
+        forceNew: !item.isRedis,
+      });
+    }
+  };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Escape') {
@@ -274,6 +410,8 @@ export function QuickOpenModal() {
         openHistoryRow(activeIdx === 0 ? undefined : historyMatches[activeIdx - 1]);
       } else if (isSearchMode) {
         openSearchPane();
+      } else if (isDbMode) {
+        activateDbItem(activeIdx);
       } else if (isSshMode) {
         activateSshItem(activeIdx, e.metaKey || e.ctrlKey || e.shiftKey);
       } else if (isLineMode) {
@@ -351,6 +489,44 @@ export function QuickOpenModal() {
                 );
               })}
             </>
+          ) : isDbMode ? (
+            dbItems.length === 0 ? (
+              <div className="px-4 py-6 text-center text-[12px] text-muted">
+                {t('quickOpen.dbEmpty')}
+              </div>
+            ) : (
+              dbItems.map((entry, idx) => (
+                <button
+                  key={entry.id}
+                  type="button"
+                  data-active={idx === activeIdx ? 'true' : 'false'}
+                  onMouseEnter={() => setActiveIdx(idx)}
+                  onClick={() => activateDbItem(idx)}
+                  className="skin-list-item flex h-[32px] w-full cursor-pointer items-center justify-between gap-2 rounded-skin-sm px-2.5 text-left text-[12px] text-secondary"
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    <SkinIcon
+                      name={
+                        entry.kind === 'table'
+                          ? 'db-table'
+                          : entry.isRedis
+                            ? 'db-key'
+                            : entry.kind === 'favorite'
+                              ? 'db-console'
+                              : 'database'
+                      }
+                      size={14}
+                      packId={packId}
+                      className="shrink-0 text-accent-alt"
+                    />
+                    <span className="truncate font-medium text-primary">{entry.label}</span>
+                    <span className="truncate font-mono text-[11px] text-muted">
+                      {entry.detail}
+                    </span>
+                  </div>
+                </button>
+              ))
+            )
           ) : isSshMode ? (
             sshItems.length === 0 ? (
               <div className="px-4 py-6 text-center text-[12px] text-muted">

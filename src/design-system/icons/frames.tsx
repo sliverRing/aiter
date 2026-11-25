@@ -27,7 +27,6 @@ export function ArcadeFrame({
       className={className}
       aria-hidden="true"
     >
-      <title>icon</title>
       {children}
     </svg>
   );
@@ -45,7 +44,6 @@ export function PixelFrame({ size = 16, className, children }: SkinFrameProps) {
       className={className}
       aria-hidden="true"
     >
-      <title>icon</title>
       {children}
     </svg>
   );
@@ -72,7 +70,6 @@ export function NeonFrame({
       className={className}
       aria-hidden="true"
     >
-      <title>icon</title>
       {children}
     </svg>
   );
@@ -99,7 +96,6 @@ export function CrtFrame({
       className={className}
       aria-hidden="true"
     >
-      <title>icon</title>
       {children}
     </svg>
   );
@@ -126,7 +122,6 @@ export function PaperFrame({
       className={className}
       aria-hidden="true"
     >
-      <title>icon</title>
       {children}
     </svg>
   );

@@ -16,6 +16,7 @@ fn sample_layout(preset: &str, extra_split: bool, tail: Vec<String>) -> ProjectL
         live_cwd: Some("/repo/app".to_string()),
         ai_session_id: Some("sess-1".to_string()),
         ghost_tail_lines: tail,
+        workbench_state: None,
     };
     let root = if extra_split {
         SplitLayoutNode::Split {
@@ -28,6 +29,7 @@ fn sample_layout(preset: &str, extra_split: bool, tail: Vec<String>) -> ProjectL
                 live_cwd: Some("/repo/app/src".to_string()),
                 ai_session_id: None,
                 ghost_tail_lines: vec![],
+                workbench_state: None,
             }),
         }
     } else {

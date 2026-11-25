@@ -153,4 +153,36 @@ export const workspaceActionIcons = {
       <path d="m6 10 4-4" />
     </GlassFrame>
   ),
+  database: (p) => (
+    <GlassFrame {...p}>
+      <ellipse cx="8" cy="4.2" rx="5.2" ry="2" fill="currentColor" fillOpacity={0.14} />
+      <path d="M2.8 4.2v7.6c0 1.1 2.3 2 5.2 2s5.2-.9 5.2-2V4.2" />
+      <path d="M2.8 8c0 1.1 2.3 2 5.2 2s5.2-.9 5.2-2" />
+    </GlassFrame>
+  ),
+  'db-table': (p) => (
+    <GlassFrame {...p}>
+      <rect x="2.4" y="2.8" width="11.2" height="10.4" rx="1.4" />
+      <path d="M2.4 6.2h11.2M6.4 6.2v7" />
+    </GlassFrame>
+  ),
+  'db-console': (p) => (
+    <GlassFrame {...p}>
+      <rect x="2.4" y="2.8" width="11.2" height="10.4" rx="1.4" />
+      <path d="m4.8 6.4 2.2 1.8-2.2 1.8M8.4 10h2.8" />
+    </GlassFrame>
+  ),
+  'db-er': (p) => (
+    <GlassFrame {...p}>
+      <rect x="2.4" y="3" width="4.4" height="3.6" rx="0.8" />
+      <rect x="9.2" y="9.4" width="4.4" height="3.6" rx="0.8" />
+      <path d="M6.8 4.8h1.2v6.4h1.2" />
+    </GlassFrame>
+  ),
+  'db-key': (p) => (
+    <GlassFrame {...p}>
+      <circle cx="5.4" cy="8" r="2.6" fill="currentColor" fillOpacity={0.14} />
+      <path d="M8 8h5.6M11.6 8v2.2M13.4 8v1.6" />
+    </GlassFrame>
+  ),
 } satisfies Record<string, SvgIconComponent>;

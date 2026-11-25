@@ -1,4 +1,4 @@
-import { type MouseEvent as ReactMouseEvent, useMemo, useRef } from 'react';
+import { type MouseEvent as ReactMouseEvent, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { GitHunkAction } from '@/core/contracts/generated';
 import { formatAppError, useI18n } from '@/core/i18n';
@@ -8,12 +8,15 @@ import { usePresence, useResizeDrag } from '@/design-system/primitives';
 import { useTreeStore } from '@/features/sidebar';
 import { collectLeafPaneIds, useTerminalStore } from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
-import { GlassPeekBody } from './GlassPeekBody';
-import { GlassPeekHeader } from './GlassPeekHeader';
 import { GlassPeekTabBar } from './GlassPeekTabBar';
+import { GlassTabContent } from './GlassTabContent';
 import type { FeedTargetPane } from './SelectionFeedCapsule';
+import { type DropZone, clampFloatingRect, detectDropZone } from './floatingLayout';
 import { computeSmartDodgePlacement } from './smartDodge';
-import { usePeekStore } from './store';
+import { type FloatingRect, usePeekStore } from './store';
+import { useWorkbenchPanesStore } from './workbenchPanesStore';
+
+type ResizeEdge = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
 
 export function GlassPeekPanel() {
   const { t } = useI18n();
@@ -35,7 +38,10 @@ export function GlassPeekPanel() {
 
   const isOpen = usePeekStore((s) => s.isOpen);
   const presentation = usePeekStore((s) => s.presentation);
+  const dockSide = usePeekStore((s) => s.dockSide);
   const pinnedWidth = usePeekStore((s) => s.pinnedWidth);
+  const pinnedHeight = usePeekStore((s) => s.pinnedHeight);
+  const floatingRect = usePeekStore((s) => s.floatingRect);
   const tabsState = usePeekStore((s) => s.tabs);
   const activePeekTabId = usePeekStore((s) => s.activeTabId);
   const secondaryTabId = usePeekStore((s) => s.secondaryTabId);
@@ -52,7 +58,8 @@ export function GlassPeekPanel() {
   const setDiffLayout = usePeekStore((s) => s.setDiffLayout);
   const setDiffScope = usePeekStore((s) => s.setDiffScope);
   const applyDiffHunk = usePeekStore((s) => s.applyDiffHunk);
-  const togglePinned = usePeekStore((s) => s.togglePinned);
+  const setDockSide = usePeekStore((s) => s.setDockSide);
+  const setFloatingMode = usePeekStore((s) => s.setFloatingMode);
   const toggleExpanded = usePeekStore((s) => s.toggleExpanded);
   const toggleSplitCompare = usePeekStore((s) => s.toggleSplitCompare);
   const setSecondaryTab = usePeekStore((s) => s.setSecondaryTab);
@@ -61,6 +68,9 @@ export function GlassPeekPanel() {
   const toggleWordWrap = usePeekStore((s) => s.toggleWordWrap);
   const formatActiveFile = usePeekStore((s) => s.formatActiveFile);
   const setPinnedWidth = usePeekStore((s) => s.setPinnedWidth);
+  const setPinnedHeight = usePeekStore((s) => s.setPinnedHeight);
+  const setFloatingRect = usePeekStore((s) => s.setFloatingRect);
+  const takeAllTabsForSplit = usePeekStore((s) => s.takeAllTabsForSplit);
   const updateTabDraft = usePeekStore((s) => s.updateTabDraft);
   const saveTabById = usePeekStore((s) => s.saveTabById);
   const loadFileChunk = usePeekStore((s) => s.loadFileChunk);
@@ -72,6 +82,29 @@ export function GlassPeekPanel() {
   const setActiveSelection = usePeekStore((s) => s.setActiveSelection);
   const detachToWindow = usePeekStore((s) => s.detachToWindow);
   const close = usePeekStore((s) => s.close);
+
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const [activeDropZone, setActiveDropZone] = useState<DropZone | null>(null);
+  const [draggingPanel, setDraggingPanel] = useState(false);
+  const [containerSize, setContainerSize] = useState<{ width: number; height: number } | null>(
+    null,
+  );
+
+  useEffect(() => {
+    const mainEl = document.querySelector<HTMLElement>('[data-workspace-main="true"]');
+    if (!mainEl) return;
+    const sync = () => {
+      const rect = mainEl.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setContainerSize({ width: rect.width, height: rect.height });
+      }
+    };
+    sync();
+    if (typeof ResizeObserver === 'undefined') return;
+    const obs = new ResizeObserver(sync);
+    obs.observe(mainEl);
+    return () => obs.disconnect();
+  }, []);
 
   const activeTab = tabs.find((tab) => tab.id === activeTabId);
   const dodge = useMemo(
@@ -91,7 +124,8 @@ export function GlassPeekPanel() {
       .filter((item): item is FeedTargetPane => item !== null);
   }, [activeTab, panes]);
 
-  const visible = isOpen && Boolean(relPath) && Boolean(projectRoot);
+  const visible =
+    isOpen && Boolean(relPath) && (Boolean(projectRoot) || workspaceKind === 'scratch-home');
   const { mounted, phase } = usePresence(visible, 170);
   const lastDockRef = useRef<'left' | 'right'>(dodge.dockSide);
   const lastPathRef = useRef<string | null>(relPath);
@@ -101,7 +135,7 @@ export function GlassPeekPanel() {
   }
   const activeRelPath = relPath ?? lastPathRef.current;
 
-  if (!mounted || !activeRelPath || !projectRoot) return null;
+  if (!mounted || !activeRelPath || (!projectRoot && workspaceKind !== 'scratch-home')) return null;
 
   const primaryTab = tabsState.find((tab) => tab.id === activePeekTabId) ?? tabsState[0] ?? null;
   const secondaryTab =
@@ -219,86 +253,197 @@ export function GlassPeekPanel() {
     }
   };
 
+  const measurePanelRelativeRect = (): {
+    mainEl: HTMLElement;
+    mainRect: DOMRect;
+    rel: FloatingRect;
+  } | null => {
+    const el = panelRef.current;
+    const mainEl = el?.closest('[data-workspace-main="true"]') as HTMLElement | null;
+    if (!el || !mainEl) return null;
+    const r = el.getBoundingClientRect();
+    const mr = mainEl.getBoundingClientRect();
+    return {
+      mainEl,
+      mainRect: mr,
+      rel: { x: r.left - mr.left, y: r.top - mr.top, width: r.width, height: r.height },
+    };
+  };
+
   const startPinnedResize = (e: ReactMouseEvent<HTMLElement>) => {
     if (e.button !== 0) return;
     e.preventDefault();
+    if (dockSide === 'bottom') {
+      const startY = e.clientY;
+      const initial = pinnedHeight;
+      trackResize('row-resize', (moveEvt) => setPinnedHeight(initial - (moveEvt.clientY - startY)));
+      return;
+    }
     const startX = e.clientX;
     const initial = pinnedWidth;
-    trackResize('col-resize', (moveEvt) => setPinnedWidth(initial - (moveEvt.clientX - startX)));
+    trackResize('col-resize', (moveEvt) => {
+      const delta = moveEvt.clientX - startX;
+      setPinnedWidth(dockSide === 'left' ? initial + delta : initial - delta);
+    });
   };
 
-  const renderPaneColumn = (tab: (typeof tabsState)[number], isSecondary: boolean) => {
-    const tabIsBinary =
-      tab.viewMode === 'diff' ? Boolean(tab.diffData?.isBinary) : Boolean(tab.fileData?.isBinary);
-    const tabCanSave = !tabIsBinary && !tab.fileData?.truncated;
-    const tabHasGitChange = Boolean(gitEntries[tab.relPath]);
-    return (
-      <div key={tab.id} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        <GlassPeekHeader
-          relPath={tab.relPath}
-          isDirty={tab.isDirty}
-          canSave={tabCanSave}
-          saving={tab.saving}
-          hasGitChange={!isRemoteSftp && tabHasGitChange}
-          isRemoteSftp={isRemoteSftp}
-          viewMode={tab.viewMode}
-          diffLayout={tab.diffLayout}
-          diffScope={tab.diffScope}
-          commitShortHash={tab.commitShortHash}
-          markdownSplit={!isSecondary ? markdownSplit : undefined}
-          onToggleMarkdownSplit={!isSecondary ? toggleMarkdownSplit : undefined}
-          onSendToLocalAi={isRemoteSftp ? () => void handleSendToLocalAi(tab) : undefined}
-          secondaryTabOptions={isSecondary ? splitOptions : undefined}
-          selectedSecondaryTabId={isSecondary ? tab.id : undefined}
-          onSelectSecondaryTab={isSecondary ? (id) => setSecondaryTab(id) : undefined}
-          onSwapSplit={isSecondary ? swapSplitTabs : undefined}
-          onCloseSplit={isSecondary ? () => setSecondaryTab(null) : undefined}
-          onSetViewMode={(mode) => void setViewMode(mode, tab.id)}
-          onSetDiffLayout={(layout) => setDiffLayout(layout, tab.id)}
-          onSetDiffScope={(scope) => void setDiffScope(scope, tab.id)}
-          onSave={() => void saveTabById(tab.id)}
-          onDiscard={() => handleDiscard(tab.id, tab.relPath)}
-        />
-        <GlassPeekBody
-          projectRoot={projectRoot}
-          relPath={tab.relPath}
-          viewMode={tab.viewMode}
-          diffLayout={tab.diffLayout}
-          diffScope={tab.diffScope}
-          commitShortHash={tab.commitShortHash}
-          markdownSplit={!isSecondary ? markdownSplit : false}
-          chunkState={tab.chunkState}
-          disableLsp={isRemoteSftp}
-          wordWrap={wordWrap}
-          formatting={formatting}
-          loading={tab.loading}
-          error={tab.error}
-          fileData={tab.fileData}
-          diffData={tab.diffData}
-          draftContent={tab.draftContent}
-          targetLine={tab.targetLine}
-          jumpNonce={tab.jumpNonce}
-          diskChangedWhileDirty={tab.diskChangedWhileDirty}
-          activeSelection={isSecondary ? null : activeSelection}
-          panes={feedPanes}
-          onDraftChange={(next) => updateTabDraft(tab.id, next)}
-          onSave={() => void saveTabById(tab.id)}
-          onToggleWordWrap={toggleWordWrap}
-          onFormatFile={() => void formatActiveFile(tab.id)}
-          onChunkNavigate={(dir) => void loadFileChunk(tab.id, dir)}
-          onToggleTailFollow={() => void toggleTailFollow(tab.id)}
-          onRefreshTail={() => void refreshTailTab(tab.id)}
-          onApplyHunk={(patch, action) => handleApplyHunk(tab.id, tab.relPath, patch, action)}
-          onSwitchDiffScope={(scope) => void setDiffScope(scope, tab.id)}
-          onReloadFromDisk={() => void reloadFromDisk(tab.id)}
-          onDismissConflict={() => dismissDiskConflict(tab.id)}
-          onSelectionChange={setActiveSelection}
-          onSendLineRef={handleSendLineRef}
-          onSendSnippet={handleSendSnippet}
-        />
-      </div>
-    );
+  const startFloatingResize = (edge: ResizeEdge, e: ReactMouseEvent<HTMLElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const measured = measurePanelRelativeRect();
+    if (!measured) return;
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const initial = measured.rel;
+    const bounds = { width: measured.mainRect.width, height: measured.mainRect.height };
+    const cursor = edge === 'n' || edge === 's' ? 'row-resize' : 'col-resize';
+    trackResize(cursor, (moveEvt) => {
+      const dx = moveEvt.clientX - startX;
+      const dy = moveEvt.clientY - startY;
+      let { x, y, width, height } = initial;
+      if (edge.includes('e')) width = initial.width + dx;
+      if (edge.includes('s')) height = initial.height + dy;
+      if (edge.includes('w')) {
+        const next = clampFloatingRect({ x, y, width: initial.width - dx, height }, bounds);
+        x = initial.x + (initial.width - next.width);
+        width = next.width;
+      }
+      if (edge.includes('n')) {
+        const next = clampFloatingRect({ x, y, width, height: initial.height - dy }, bounds);
+        y = initial.y + (initial.height - next.height);
+        height = next.height;
+      }
+      setFloatingRect(clampFloatingRect({ x, y, width, height }, bounds));
+    });
   };
+
+  const startPanelDrag = (e: ReactMouseEvent<HTMLElement>) => {
+    if (e.button !== 0 || presentation === 'expanded') return;
+    const measured = measurePanelRelativeRect();
+    if (!measured) return;
+    e.preventDefault();
+    const { mainEl, mainRect, rel: initialRel } = measured;
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const wasPinned = presentation === 'pinned';
+    let activated = false;
+    let latestZone: DropZone | null = null;
+    const prevSelect = document.body.style.userSelect;
+    document.body.style.userSelect = 'none';
+
+    const onMove = (moveEvt: MouseEvent) => {
+      const dx = moveEvt.clientX - startX;
+      const dy = moveEvt.clientY - startY;
+      if (!activated) {
+        if (Math.hypot(dx, dy) <= 5) return;
+        activated = true;
+        setDraggingPanel(true);
+        if (wasPinned) setFloatingMode();
+      }
+      const nextRect = clampFloatingRect(
+        {
+          x: initialRel.x + dx,
+          y: initialRel.y + dy,
+          width: initialRel.width,
+          height: initialRel.height,
+        },
+        { width: mainRect.width, height: mainRect.height },
+      );
+      setFloatingRect(nextRect);
+
+      const paneSlots = Array.from(mainEl.querySelectorAll<HTMLElement>('[data-pane-slot]'))
+        .map((el) => {
+          const paneId = el.dataset.paneSlot;
+          if (!paneId || el.offsetWidth <= 0 || el.offsetHeight <= 0) return null;
+          return { paneId, rect: el.getBoundingClientRect() };
+        })
+        .filter((item): item is { paneId: string; rect: DOMRect } => item !== null);
+      latestZone = detectDropZone(
+        { x: moveEvt.clientX, y: moveEvt.clientY },
+        mainEl.getBoundingClientRect(),
+        paneSlots,
+      );
+      setActiveDropZone(latestZone);
+    };
+
+    const cleanup = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('blur', cleanup);
+      document.body.style.userSelect = prevSelect;
+      setDraggingPanel(false);
+      setActiveDropZone(null);
+    };
+
+    const onUp = () => {
+      const zone = latestZone;
+      const didDrag = activated;
+      cleanup();
+      if (!didDrag || !zone) return;
+      if (zone.kind === 'dock') {
+        setDockSide(zone.side);
+        return;
+      }
+      const insertedId = useTerminalStore
+        .getState()
+        .insertWorkbenchPane(zone.targetPaneId, zone.side, primaryTab?.title);
+      if (!insertedId) {
+        showToast(t('peek.snapNoSpaceToast'), 'info');
+        return;
+      }
+      const taken = takeAllTabsForSplit();
+      if (taken) {
+        useWorkbenchPanesStore
+          .getState()
+          .mountPane(insertedId, taken.projectRoot, taken.tabs, taken.activeTabId);
+        showToast(t('peek.snapSuccessToast'), 'info');
+      }
+    };
+
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    window.addEventListener('blur', cleanup);
+  };
+
+  const renderPaneColumn = (tab: (typeof tabsState)[number], isSecondary: boolean) => (
+    <GlassTabContent
+      key={tab.id}
+      tab={tab}
+      isSecondary={isSecondary}
+      projectRoot={projectRoot}
+      isRemoteSftp={isRemoteSftp}
+      gitEntries={gitEntries}
+      markdownSplit={markdownSplit}
+      wordWrap={wordWrap}
+      formatting={formatting}
+      activeSelection={activeSelection}
+      feedPanes={feedPanes}
+      splitOptions={isSecondary ? splitOptions : undefined}
+      onToggleMarkdownSplit={!isSecondary ? toggleMarkdownSplit : undefined}
+      onSendToLocalAi={isRemoteSftp ? () => void handleSendToLocalAi(tab) : undefined}
+      onSelectSecondaryTab={isSecondary ? (id) => setSecondaryTab(id) : undefined}
+      onSwapSplit={isSecondary ? swapSplitTabs : undefined}
+      onCloseSplit={isSecondary ? () => setSecondaryTab(null) : undefined}
+      onSetViewMode={(mode) => void setViewMode(mode, tab.id)}
+      onSetDiffLayout={(layout) => setDiffLayout(layout, tab.id)}
+      onSetDiffScope={(scope) => void setDiffScope(scope, tab.id)}
+      onSave={() => void saveTabById(tab.id)}
+      onDiscard={() => handleDiscard(tab.id, tab.relPath)}
+      onDraftChange={(next) => updateTabDraft(tab.id, next)}
+      onToggleWordWrap={toggleWordWrap}
+      onFormatFile={() => void formatActiveFile(tab.id)}
+      onChunkNavigate={(dir) => void loadFileChunk(tab.id, dir)}
+      onToggleTailFollow={() => void toggleTailFollow(tab.id)}
+      onRefreshTail={() => void refreshTailTab(tab.id)}
+      onApplyHunk={(patch, action) => handleApplyHunk(tab.id, tab.relPath, patch, action)}
+      onReloadFromDisk={() => void reloadFromDisk(tab.id)}
+      onDismissConflict={() => dismissDiskConflict(tab.id)}
+      onSelectionChange={setActiveSelection}
+      onSendLineRef={handleSendLineRef}
+      onSendSnippet={handleSendSnippet}
+    />
+  );
 
   const panelInner = (
     <div
@@ -309,6 +454,7 @@ export function GlassPeekPanel() {
         tabs={tabsState}
         activeTabId={activePeekTabId}
         presentation={presentation}
+        dockSide={dockSide}
         onSelectTab={selectPeekTab}
         onCloseTab={(tabId) => closePeekTab(tabId)}
         onReorderTab={reorderPeekTab}
@@ -316,7 +462,10 @@ export function GlassPeekPanel() {
         splitCompareActive={Boolean(secondaryTab)}
         onToggleSplitCompare={toggleSplitCompare}
         onToggleExpand={toggleExpanded}
-        onTogglePin={togglePinned}
+        onSetDockSide={setDockSide}
+        onSetFloating={setFloatingMode}
+        onStartPanelDrag={presentation !== 'expanded' ? startPanelDrag : undefined}
+        onResetFloating={() => setFloatingRect(null)}
         onDetach={() => void detachToWindow()}
         onClose={() => close()}
       />
@@ -333,9 +482,32 @@ export function GlassPeekPanel() {
     </div>
   );
 
+  const dropPreviewOverlay = activeDropZone ? (
+    <div
+      style={{
+        left: `${activeDropZone.previewRect.x}px`,
+        top: `${activeDropZone.previewRect.y}px`,
+        width: `${activeDropZone.previewRect.width}px`,
+        height: `${activeDropZone.previewRect.height}px`,
+      }}
+      className="pointer-events-none absolute z-40 flex items-center justify-center rounded-skin-md border-2 border-accent-alt bg-accent/15 transition-all duration-100"
+    >
+      <span className="glass-pill rounded-skin-sm border border-accent-alt/60 bg-drawer/90 px-3 py-1 text-[11px] font-medium text-primary shadow-elevated">
+        {activeDropZone.kind === 'dock'
+          ? activeDropZone.side === 'left'
+            ? t('peek.dropDockLeft')
+            : activeDropZone.side === 'right'
+              ? t('peek.dropDockRight')
+              : t('peek.dropDockBottom')
+          : t('peek.dropSplitView')}
+      </span>
+    </div>
+  ) : null;
+
   if (presentation === 'expanded') {
     return (
       <div
+        ref={panelRef}
         data-side="expanded"
         data-phase={phase}
         className="peek-slide absolute inset-0 z-30 flex"
@@ -346,39 +518,114 @@ export function GlassPeekPanel() {
   }
 
   if (presentation === 'pinned') {
+    const isBottom = dockSide === 'bottom';
+    const isLeft = dockSide === 'left';
     return (
-      <div
-        data-side="right"
-        data-phase={phase}
-        style={{ width: `${pinnedWidth}px` }}
-        className="peek-slide relative ml-2 flex h-full shrink-0"
-      >
-        <hr
-          aria-orientation="vertical"
-          tabIndex={0}
-          onMouseDown={startPinnedResize}
-          className="-left-[8px] absolute top-0 z-10 m-0 flex h-full w-[8px] cursor-col-resize items-center justify-center border-0 bg-transparent after:h-10 after:w-[2px] after:rounded-full after:bg-accent-alt after:opacity-0 after:transition-opacity after:content-[''] hover:after:opacity-80"
-        />
-        {panelInner}
-      </div>
+      <>
+        {dropPreviewOverlay}
+        <div
+          ref={panelRef}
+          data-side={dockSide}
+          data-phase={phase}
+          style={isBottom ? { height: `${pinnedHeight}px` } : { width: `${pinnedWidth}px` }}
+          className={[
+            'peek-slide relative flex shrink-0',
+            isBottom ? 'mt-2 w-full' : isLeft ? 'mr-2 h-full' : 'ml-2 h-full',
+          ].join(' ')}
+        >
+          <hr
+            aria-orientation={isBottom ? 'horizontal' : 'vertical'}
+            tabIndex={0}
+            onMouseDown={startPinnedResize}
+            className={[
+              'absolute z-10 m-0 flex items-center justify-center border-0 bg-transparent after:rounded-full after:bg-accent-alt after:opacity-0 after:transition-opacity after:content-[""] hover:after:opacity-80',
+              isBottom
+                ? '-top-[8px] left-0 h-[8px] w-full cursor-row-resize after:h-[2px] after:w-10'
+                : isLeft
+                  ? '-right-[8px] top-0 h-full w-[8px] cursor-col-resize after:h-10 after:w-[2px]'
+                  : '-left-[8px] top-0 h-full w-[8px] cursor-col-resize after:h-10 after:w-[2px]',
+            ].join(' ')}
+          />
+          {panelInner}
+        </div>
+      </>
     );
   }
 
+  const clampedRect =
+    floatingRect && containerSize ? clampFloatingRect(floatingRect, containerSize) : floatingRect;
+
   return (
-    <div
-      data-side={lastDockRef.current}
-      data-phase={phase}
-      style={{
-        width: `${dodge.widthPercent}%`,
-        maxWidth: `${dodge.maxWidthPx}px`,
-        minWidth: `${dodge.minWidthPx}px`,
-      }}
-      className={[
-        'peek-slide absolute top-0 bottom-0 z-30 flex',
-        lastDockRef.current === 'left' ? 'left-0' : 'right-0',
-      ].join(' ')}
-    >
-      {panelInner}
-    </div>
+    <>
+      {dropPreviewOverlay}
+      <div
+        ref={panelRef}
+        data-side={lastDockRef.current}
+        data-phase={phase}
+        style={
+          clampedRect
+            ? {
+                left: `${clampedRect.x}px`,
+                top: `${clampedRect.y}px`,
+                width: `${clampedRect.width}px`,
+                height: `${clampedRect.height}px`,
+              }
+            : {
+                width: `${dodge.widthPercent}%`,
+                maxWidth: `${dodge.maxWidthPx}px`,
+                minWidth: `${dodge.minWidthPx}px`,
+              }
+        }
+        className={[
+          draggingPanel ? 'transition-none' : 'peek-slide',
+          'absolute z-30 flex',
+          clampedRect
+            ? ''
+            : `top-0 bottom-0 ${lastDockRef.current === 'left' ? 'left-0' : 'right-0'}`,
+        ].join(' ')}
+      >
+        {panelInner}
+        <div
+          role="presentation"
+          onMouseDown={(e) => startFloatingResize('n', e)}
+          className="-top-1 absolute right-2 left-2 h-2 cursor-row-resize"
+        />
+        <div
+          role="presentation"
+          onMouseDown={(e) => startFloatingResize('s', e)}
+          className="-bottom-1 absolute right-2 left-2 h-2 cursor-row-resize"
+        />
+        <div
+          role="presentation"
+          onMouseDown={(e) => startFloatingResize('w', e)}
+          className="-left-1 absolute top-2 bottom-2 w-2 cursor-col-resize"
+        />
+        <div
+          role="presentation"
+          onMouseDown={(e) => startFloatingResize('e', e)}
+          className="-right-1 absolute top-2 bottom-2 w-2 cursor-col-resize"
+        />
+        <div
+          role="presentation"
+          onMouseDown={(e) => startFloatingResize('nw', e)}
+          className="-top-1 -left-1 absolute h-3 w-3 cursor-nwse-resize"
+        />
+        <div
+          role="presentation"
+          onMouseDown={(e) => startFloatingResize('ne', e)}
+          className="-top-1 -right-1 absolute h-3 w-3 cursor-nesw-resize"
+        />
+        <div
+          role="presentation"
+          onMouseDown={(e) => startFloatingResize('sw', e)}
+          className="-bottom-1 -left-1 absolute h-3 w-3 cursor-nesw-resize"
+        />
+        <div
+          role="presentation"
+          onMouseDown={(e) => startFloatingResize('se', e)}
+          className="-right-1 -bottom-1 absolute h-3 w-3 cursor-nwse-resize"
+        />
+      </div>
+    </>
   );
 }

@@ -91,6 +91,7 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
             liveCwd: null,
             aiSessionId: null,
             ghostTailLines: [],
+            workbenchState: null,
           },
         },
         {
@@ -106,6 +107,7 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
             liveCwd: null,
             aiSessionId: null,
             ghostTailLines: [],
+            workbenchState: null,
           },
         },
       ],
@@ -445,6 +447,7 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
             liveCwd: '/repo/aiter/packages/core',
             aiSessionId: 'sess-xyz',
             ghostTailLines: ['prev line 1', 'prev line 2'],
+            workbenchState: null,
           },
         },
       ],
@@ -607,6 +610,7 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
               liveCwd: '/repo/aiter',
               aiSessionId: 'sess-codex-77',
               ghostTailLines: ['> done'],
+              workbenchState: null,
             },
             second: {
               type: 'leaf',
@@ -615,6 +619,7 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
               liveCwd: '/repo/aiter',
               aiSessionId: null,
               ghostTailLines: ['> legacy'],
+              workbenchState: null,
             },
           },
         },
@@ -631,6 +636,7 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
             liveCwd: '/repo/aiter/src',
             aiSessionId: 'sess-codex-88',
             ghostTailLines: [],
+            workbenchState: null,
           },
         },
         {
@@ -646,6 +652,7 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
             liveCwd: '/repo/aiter/src',
             aiSessionId: null,
             ghostTailLines: [],
+            workbenchState: null,
           },
         },
       ],
@@ -719,21 +726,47 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
     expect(normalExited?.status).toBe('exited');
   });
 
-  it('syncs session title in setPaneAiSessionId (respecting customTitle) and consumes pendingExactLaunch', () => {
+  it('updates pane session title without overwriting numbered view title and supports view rename/close others/workbench split', () => {
     const store = useTerminalStore.getState();
     store.initForProject(makeConfig([], null), [CODEX_PRESET]);
     const tab = useTerminalStore.getState().tabs[0];
     expect(tab).toBeDefined();
     if (!tab) return;
 
+    const initialViewTitle = tab.title;
     store.setPaneAiSessionId(tab.focusedPaneId, 'sess-99', '重构历史中心');
     expect(useTerminalStore.getState().panes[tab.focusedPaneId]?.title).toBe('重构历史中心');
-    expect(useTerminalStore.getState().tabs[0]?.title).toBe('重构历史中心');
+    expect(useTerminalStore.getState().tabs[0]?.title).toBe(initialViewTitle);
 
-    store.renameTab(tab.id, '我的固定标签');
+    store.renameTab(tab.id, '我的固定视图');
     store.setPaneAiSessionId(tab.focusedPaneId, 'sess-100', '新对话标题');
     expect(useTerminalStore.getState().panes[tab.focusedPaneId]?.title).toBe('新对话标题');
-    expect(useTerminalStore.getState().tabs[0]?.title).toBe('我的固定标签');
+    expect(useTerminalStore.getState().tabs[0]?.title).toBe('我的固定视图');
+
+    store.renameTab(tab.id, '  ');
+    expect(useTerminalStore.getState().tabs[0]?.customTitle).toBe(false);
+    expect(useTerminalStore.getState().tabs[0]?.title).toBe(initialViewTitle);
+
+    // Creating a second view yields an incremented numbered view title
+    store.createTab(null);
+    expect(useTerminalStore.getState().tabs).toHaveLength(2);
+    expect(useTerminalStore.getState().tabs[1]?.title).not.toBe(initialViewTitle);
+
+    // Close other views keeps only the chosen view
+    const secondViewId = useTerminalStore.getState().tabs[1]?.id ?? '';
+    store.closeOtherTabsForce(secondViewId);
+    expect(useTerminalStore.getState().tabs).toHaveLength(1);
+    expect(useTerminalStore.getState().activeTabId).toBe(secondViewId);
+
+    // Insert embedded workbench pane in all 4 directions without mutating view title
+    const rootPaneId = useTerminalStore.getState().tabs[0]?.focusedPaneId ?? '';
+    const wbRight = store.insertWorkbenchPane(rootPaneId, 'right', 'db.rs');
+    expect(wbRight).toBeTruthy();
+    expect(useTerminalStore.getState().panes[wbRight ?? '']?.mode).toBe('workbench');
+    const wbTop = store.insertWorkbenchPane(rootPaneId, 'top', 'top.rs');
+    const wbLeft = store.insertWorkbenchPane(rootPaneId, 'left', 'left.rs');
+    const wbBottom = store.insertWorkbenchPane(rootPaneId, 'bottom', 'bottom.rs');
+    expect(wbTop && wbLeft && wbBottom).toBeTruthy();
 
     store.setPendingExactLaunch({
       cliType: 'codex',
@@ -749,7 +782,7 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
     expect(launchedPane?.mode).toBe('terminal');
     expect(launchedPane?.aiSessionId).toBe('sess-welcome-1');
     expect(launchedPane?.title).toBe('从欢迎页续接的会话');
-    expect(afterBoot.tabs[0]?.title).toBe('从欢迎页续接的会话');
+    expect(afterBoot.tabs[0]?.customTitle).toBe(false);
   });
 
   it('skips remote SSH panes on broadcast by default unless explicitly included', () => {

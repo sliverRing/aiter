@@ -120,4 +120,41 @@ export const workspaceActionIcons = {
       <path d="m5.8 10.2 4.4-4.4" />
     </NeonFrame>
   ),
+  database: (p) => (
+    <NeonFrame {...p}>
+      <path
+        d="M3 4.2 4.4 2.6h7.2L13 4.2v7.6l-1.4 1.6H4.4L3 11.8z"
+        fill="var(--accent)"
+        fillOpacity={0.08}
+      />
+      <path d="M3 6.2h10M3 9.8h10" stroke="var(--accent-alt)" />
+    </NeonFrame>
+  ),
+  'db-table': (p) => (
+    <NeonFrame {...p}>
+      <path d="M2.4 2.8h11.2v10.4H2.4z" />
+      <path d="M2.4 6.2h11.2" stroke="var(--accent)" />
+      <path d="M6.4 6.2v7" stroke="var(--accent-alt)" />
+    </NeonFrame>
+  ),
+  'db-console': (p) => (
+    <NeonFrame {...p}>
+      <path d="M2.4 2.8h11.2v10.4H2.4z" />
+      <path d="m4.8 6.4 2.2 1.8-2.2 1.8" stroke="var(--accent)" />
+      <path d="M8.4 10h2.8" stroke="var(--accent-alt)" />
+    </NeonFrame>
+  ),
+  'db-er': (p) => (
+    <NeonFrame {...p}>
+      <path d="M2.4 3h4.4v3.6H2.4z" stroke="var(--accent)" />
+      <path d="M9.2 9.4h4.4V13H9.2z" stroke="var(--accent-alt)" />
+      <path d="M6.8 4.8H8v6.4h1.2" />
+    </NeonFrame>
+  ),
+  'db-key': (p) => (
+    <NeonFrame {...p}>
+      <circle cx="5.4" cy="8" r="2.6" stroke="var(--accent)" />
+      <path d="M8 8h5.6M11.6 8v2.2M13.4 8v1.6" stroke="var(--accent-alt)" />
+    </NeonFrame>
+  ),
 } satisfies Record<string, SvgIconComponent>;

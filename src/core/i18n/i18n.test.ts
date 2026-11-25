@@ -38,4 +38,36 @@ describe('i18n engine', () => {
     useI18nStore.getState().toggleLocale();
     expect(useI18nStore.getState().resolvedLocale).toBe('zh-CN');
   });
+
+  it('localizes GIT_ERROR cleanly and appends macOS Local Network hint on No route to host', () => {
+    const tZh = createTranslator('zh-CN');
+    const tEn = createTranslator('en-US');
+
+    const generic = formatAppError(
+      { code: 'GIT_ERROR', message: 'push rejected', params: null },
+      tZh,
+    );
+    expect(generic).toBe('Git 操作失败：push rejected');
+
+    const lanZh = formatAppError(
+      {
+        code: 'GIT_ERROR',
+        message: 'ssh: connect to host 10.168.80.211 port 22: No route to host',
+        params: null,
+      },
+      tZh,
+    );
+    expect(lanZh).toContain('Git 操作失败：');
+    expect(lanZh).toContain('本地网络');
+
+    const lanEn = formatAppError(
+      {
+        code: 'SSH_ERROR',
+        message: 'connect: No route to host',
+        params: null,
+      },
+      tEn,
+    );
+    expect(lanEn).toContain('Local Network');
+  });
 });

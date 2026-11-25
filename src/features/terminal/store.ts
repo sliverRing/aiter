@@ -54,9 +54,11 @@ import {
   createSshLaunchSpec,
   isPaneBusy,
   isRemoteSshPane,
+  nextDefaultViewTitle,
   nextUid,
   tryBuildAutoResumeLaunchSpec,
 } from './storeHelpers';
+import { getWorkbenchBridge } from './workbenchBridge';
 import { readPaneTailSync } from './xtermHelpers';
 
 const encoder = new TextEncoder();
@@ -116,6 +118,11 @@ interface TerminalState {
   focusPane: (paneId: string) => void;
   focusPaneByIndex: (oneBased: number) => void;
   splitPane: (paneId: string, direction: LayoutDirection) => boolean;
+  insertWorkbenchPane: (
+    targetPaneId: string,
+    side: 'left' | 'right' | 'top' | 'bottom',
+    initialTitle?: string,
+  ) => string | null;
   updateRatio: (
     tabId: string,
     splitId: string,
@@ -173,6 +180,7 @@ interface TerminalState {
   handleLayoutCommand: (event: LayoutCommandEvent) => void;
   closePaneForce: (paneId: string) => void;
   closeTabForce: (tabId: string) => void;
+  closeOtherTabsForce: (keepTabId: string) => void;
   diagnoseFailedCommand: (
     sourcePaneId: string,
     command: string,
@@ -204,6 +212,11 @@ interface TerminalState {
   countActiveTabBroadcastTargets: () => { localRunning: number; remoteSshRunning: number };
   sendBracketedTextToActivePane: (text: string) => boolean;
   broadcastBracketedTextToActiveTab: (text: string, includeRemoteSsh?: boolean) => number;
+  injectDraftToTarget: (
+    target: 'active' | 'all' | string,
+    text: string,
+    includeRemoteSsh?: boolean,
+  ) => number;
 }
 
 function makeEmptyPane(
@@ -288,13 +301,7 @@ function applyPresetLaunchToState(
         lastNotice: null,
       },
     },
-    tabs: state.tabs.map((tab) => {
-      const ids = collectLeafPaneIds(tab.root);
-      if (ids.length === 1 && ids[0] === paneId && !tab.customTitle) {
-        return { ...tab, title: resolvedTitle };
-      }
-      return tab;
-    }),
+    tabs: state.tabs,
   };
 }
 
@@ -304,6 +311,7 @@ function hydrateSavedTab(
   presets: readonly CliPreset[] = [],
   detectMap?: Record<string, DetectResult>,
   isActiveTab = true,
+  projectRoot: string | null = null,
 ): TerminalTab {
   const hydrated = hydrateLayout(st.root, () => nextUid('n'));
   for (const leaf of hydrated.leaves) {
@@ -311,7 +319,10 @@ function hydrateSavedTab(
     let mode: PaneModel['mode'] = 'launcher';
     let resumeFallbackReason: ResumeFallbackReason | null = null;
     let launchSpec: PaneLaunchSpec | null = null;
-    if (leaf.presetId) {
+    if (leaf.workbenchState) {
+      mode = 'workbench';
+      getWorkbenchBridge()?.hydratePane(leaf.paneId, projectRoot ?? '', leaf.workbenchState);
+    } else if (leaf.presetId) {
       const autoSpec = tryBuildAutoResumeLaunchSpec(
         {
           title: paneTitle,
@@ -379,6 +390,7 @@ function hydrateSavedLayout(
   layout: ProjectLastLayout,
   presets: readonly CliPreset[] = [],
   detectMap?: Record<string, DetectResult>,
+  projectRoot: string | null = null,
 ): {
   tabs: TerminalTab[];
   activeTabId: string | null;
@@ -390,7 +402,7 @@ function hydrateSavedLayout(
   let matchedActiveId: string | null = null;
   const tabs: TerminalTab[] = layout.tabs.map((st, idx) => {
     const isActiveTab = idx === activeIndex;
-    const tab = hydrateSavedTab(st, panes, presets, detectMap, isActiveTab);
+    const tab = hydrateSavedTab(st, panes, presets, detectMap, isActiveTab, projectRoot);
     if (isActiveTab && !matchedActiveId) {
       matchedActiveId = tab.id;
     }
@@ -431,6 +443,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     for (const p of Object.values(get().panes)) {
       if (p.ptyId) void ptyKill(p.ptyId);
     }
+    getWorkbenchBridge()?.resetAll();
     set({
       tabs: [],
       activeTabId: null,
@@ -446,10 +459,11 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     for (const p of oldPanes) {
       if (p.ptyId) void ptyKill(p.ptyId);
     }
+    getWorkbenchBridge()?.resetAll();
 
     const savedTabs = config.lastLayout?.tabs ?? [];
     if (config.lastLayout && savedTabs.length > 0) {
-      const restored = hydrateSavedLayout(config.lastLayout, presets, detectMap);
+      const restored = hydrateSavedLayout(config.lastLayout, presets, detectMap, config.path);
       set({
         tabs: restored.tabs,
         activeTabId: restored.activeTabId,
@@ -475,7 +489,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
       panes[pane.id] = pane;
       const tab: TerminalTab = {
         id: nextUid('tab'),
-        title: pane.title,
+        title: nextDefaultViewTitle([]),
         root: { type: 'leaf', paneId: pane.id },
         focusedPaneId: pane.id,
         zoomedPaneId: null,
@@ -513,6 +527,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     for (const p of oldPanes) {
       if (p.ptyId) void ptyKill(p.ptyId);
     }
+    getWorkbenchBridge()?.resetAll();
     const shellPreset = presets.find((p) => p.id === 'shell') ?? null;
     const launchSpec = shellPreset
       ? createLaunchSpec(shellPreset, false)
@@ -534,7 +549,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     pane.launchSpec = launchSpec;
     const tab: TerminalTab = {
       id: nextUid('tab'),
-      title: '~',
+      title: nextDefaultViewTitle([]),
       root: { type: 'leaf', paneId: pane.id },
       focusedPaneId: pane.id,
       zoomedPaneId: null,
@@ -556,6 +571,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     for (const p of oldPanes) {
       if (p.ptyId) void ptyKill(p.ptyId);
     }
+    getWorkbenchBridge()?.resetAll();
     const spec = createSshLaunchSpec(host, remoteRoot);
     const pane = makeEmptyPane(spec.title, remoteRoot);
     pane.mode = 'terminal';
@@ -563,7 +579,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     pane.status = 'running';
     const tab: TerminalTab = {
       id: nextUid('tab'),
-      title: spec.title,
+      title: nextDefaultViewTitle([]),
       root: { type: 'leaf', paneId: pane.id },
       focusedPaneId: pane.id,
       zoomedPaneId: null,
@@ -606,11 +622,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
             lastNotice: null,
           },
         },
-        tabs: state.tabs.map((tab) =>
-          containsPane(tab.root, paneId) && !tab.customTitle && tab.focusedPaneId === paneId
-            ? { ...tab, title: spec.title }
-            : tab,
-        ),
+        tabs: state.tabs,
       };
     }),
 
@@ -618,7 +630,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     const { tabs, activeTabId, panes } = get();
     const activeTab = tabs.find((t) => t.id === activeTabId) ?? null;
     const focusedPane = activeTab ? panes[activeTab.focusedPaneId] : undefined;
-    if (mode === 'active' && focusedPane && focusedPane.mode !== 'terminal') {
+    if (mode === 'active' && focusedPane && focusedPane.mode === 'launcher') {
       get().launchSshInPane(focusedPane.id, host, remoteDirOverride);
       return;
     }
@@ -637,19 +649,21 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     pane.mode = 'terminal';
     pane.launchSpec = spec;
     pane.status = 'running';
-    const tab: TerminalTab = {
-      id: nextUid('tab'),
-      title: spec.title,
-      root: { type: 'leaf', paneId: pane.id },
-      focusedPaneId: pane.id,
-      zoomedPaneId: null,
-      customTitle: false,
-    };
-    set((curr) => ({
-      tabs: [...curr.tabs, tab],
-      activeTabId: tab.id,
-      panes: { ...curr.panes, [pane.id]: pane },
-    }));
+    set((curr) => {
+      const tab: TerminalTab = {
+        id: nextUid('tab'),
+        title: nextDefaultViewTitle(curr.tabs),
+        root: { type: 'leaf', paneId: pane.id },
+        focusedPaneId: pane.id,
+        zoomedPaneId: null,
+        customTitle: false,
+      };
+      return {
+        tabs: [...curr.tabs, tab],
+        activeTabId: tab.id,
+        panes: { ...curr.panes, [pane.id]: pane },
+      };
+    });
   },
 
   openDockerSession: (container, mode) => {
@@ -657,7 +671,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     const activeTab = tabs.find((t) => t.id === activeTabId) ?? null;
     const focusedPane = activeTab ? panes[activeTab.focusedPaneId] : undefined;
     const spec = createDockerLaunchSpec(container);
-    if (mode === 'active' && focusedPane && focusedPane.mode !== 'terminal') {
+    if (mode === 'active' && focusedPane && focusedPane.mode === 'launcher') {
       set((state) => ({
         panes: {
           ...state.panes,
@@ -673,9 +687,6 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
             ptySpawnedAtMs: null,
           },
         },
-        tabs: state.tabs.map((tab) =>
-          tab.id === activeTab?.id && !tab.customTitle ? { ...tab, title: spec.title } : tab,
-        ),
       }));
       return;
     }
@@ -683,19 +694,21 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     pane.mode = 'terminal';
     pane.launchSpec = spec;
     pane.status = 'running';
-    const tab: TerminalTab = {
-      id: nextUid('tab'),
-      title: spec.title,
-      root: { type: 'leaf', paneId: pane.id },
-      focusedPaneId: pane.id,
-      zoomedPaneId: null,
-      customTitle: false,
-    };
-    set((curr) => ({
-      tabs: [...curr.tabs, tab],
-      activeTabId: tab.id,
-      panes: { ...curr.panes, [pane.id]: pane },
-    }));
+    set((curr) => {
+      const tab: TerminalTab = {
+        id: nextUid('tab'),
+        title: nextDefaultViewTitle(curr.tabs),
+        root: { type: 'leaf', paneId: pane.id },
+        focusedPaneId: pane.id,
+        zoomedPaneId: null,
+        customTitle: false,
+      };
+      return {
+        tabs: [...curr.tabs, tab],
+        activeTabId: tab.id,
+        panes: { ...curr.panes, [pane.id]: pane },
+      };
+    });
   },
 
   applyLayoutSnapshot: (layout) => {
@@ -703,8 +716,14 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     for (const p of Object.values(get().panes)) {
       if (p.ptyId) void ptyKill(p.ptyId);
     }
-    const { cachedPresets, cachedDetectMap } = get();
-    const restored = hydrateSavedLayout(layout, cachedPresets, cachedDetectMap);
+    getWorkbenchBridge()?.resetAll();
+    const { cachedPresets, cachedDetectMap, workspaceProjectRoot } = get();
+    const restored = hydrateSavedLayout(
+      layout,
+      cachedPresets,
+      cachedDetectMap,
+      workspaceProjectRoot,
+    );
     set({
       tabs: restored.tabs,
       activeTabId: restored.activeTabId,
@@ -713,7 +732,15 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
   },
 
   reopenLastClosed: () => {
-    const { closedStack, tabs, panes, viewportSize, cachedPresets, cachedDetectMap } = get();
+    const {
+      closedStack,
+      tabs,
+      panes,
+      viewportSize,
+      cachedPresets,
+      cachedDetectMap,
+      workspaceProjectRoot,
+    } = get();
     const top = closedStack[closedStack.length - 1];
     if (!top) return false;
     const nextStack = closedStack.slice(0, -1);
@@ -726,6 +753,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
         cachedPresets,
         cachedDetectMap,
         true,
+        workspaceProjectRoot,
       );
       const nextTabs = [...tabs];
       const insertAt = Math.min(Math.max(0, top.tabIndex), nextTabs.length);
@@ -807,7 +835,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
 
     const newTab: TerminalTab = {
       id: nextUid('tab'),
-      title: restoredPane.title,
+      title: nextDefaultViewTitle(tabs),
       root: { type: 'leaf', paneId: restoredPane.id },
       focusedPaneId: restoredPane.id,
       zoomedPaneId: null,
@@ -836,19 +864,21 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
       pane.launchSpec = createLaunchSpec(preset, false, detectResult);
       pane.status = preset.command ? 'running' : 'idle';
     }
-    const tab: TerminalTab = {
-      id: nextUid('tab'),
-      title: pane.title,
-      root: { type: 'leaf', paneId: pane.id },
-      focusedPaneId: pane.id,
-      zoomedPaneId: null,
-      customTitle: false,
-    };
-    set((state) => ({
-      tabs: [...state.tabs, tab],
-      activeTabId: tab.id,
-      panes: { ...state.panes, [pane.id]: pane },
-    }));
+    set((state) => {
+      const tab: TerminalTab = {
+        id: nextUid('tab'),
+        title: nextDefaultViewTitle(state.tabs),
+        root: { type: 'leaf', paneId: pane.id },
+        focusedPaneId: pane.id,
+        zoomedPaneId: null,
+        customTitle: false,
+      };
+      return {
+        tabs: [...state.tabs, tab],
+        activeTabId: tab.id,
+        panes: { ...state.panes, [pane.id]: pane },
+      };
+    });
   },
 
   selectTab: (tabId) =>
@@ -912,7 +942,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
         if (trimmed.length > 0) {
           return { ...tab, title: trimmed, customTitle: true };
         }
-        const fallback = state.panes[tab.focusedPaneId]?.title ?? tab.title;
+        const fallback = nextDefaultViewTitle(state.tabs.filter((t) => t.id !== tabId));
         return { ...tab, title: fallback, customTitle: false };
       }),
     })),
@@ -1015,6 +1045,44 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     return true;
   },
 
+  insertWorkbenchPane: (targetPaneId, side, initialTitle) => {
+    const state = get();
+    const targetTab = state.tabs.find((tab) => containsPane(tab.root, targetPaneId));
+    if (!targetTab) return null;
+    const direction: LayoutDirection =
+      side === 'left' || side === 'right' ? 'horizontal' : 'vertical';
+    const placement = side === 'left' || side === 'top' ? 'before' : 'after';
+    const check = canSplitPaneInTree(targetTab.root, targetPaneId, direction, state.viewportSize);
+    if (!check.allowed) {
+      return null;
+    }
+    const newPane: PaneModel = {
+      ...makeEmptyPane(initialTitle || translate()('workbench.paneTitle'), null),
+      mode: 'workbench',
+      status: 'idle',
+    };
+    set((curr) => ({
+      panes: { ...curr.panes, [newPane.id]: newPane },
+      tabs: curr.tabs.map((tab) => {
+        if (tab.id !== targetTab.id) return tab;
+        return {
+          ...tab,
+          root: splitLeaf(
+            tab.root,
+            targetPaneId,
+            newPane.id,
+            direction,
+            nextUid('split'),
+            placement,
+          ),
+          focusedPaneId: newPane.id,
+          zoomedPaneId: null,
+        };
+      }),
+    }));
+    return newPane.id;
+  },
+
   updateRatio: (tabId, splitId, ratio, bounds) =>
     set((state) => ({
       tabs: state.tabs.map((tab) =>
@@ -1110,15 +1178,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
           ...state.panes,
           [paneId]: { ...pane, aiSessionId: sessionId, title: nextTitle },
         },
-        tabs: titleChanged
-          ? state.tabs.map((tab) => {
-              const ids = collectLeafPaneIds(tab.root);
-              if (ids.length === 1 && ids[0] === paneId && !tab.customTitle) {
-                return { ...tab, title: nextTitle };
-              }
-              return tab;
-            })
-          : state.tabs,
+        tabs: state.tabs,
       };
     }),
 
@@ -1166,13 +1226,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
             lastNotice: null,
           },
         },
-        tabs: state.tabs.map((tab) => {
-          const ids = collectLeafPaneIds(tab.root);
-          if (ids.length === 1 && ids[0] === paneId && !tab.customTitle) {
-            return { ...tab, title };
-          }
-          return tab;
-        }),
+        tabs: state.tabs,
       };
     }),
 
@@ -1469,7 +1523,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     const target = panes[paneId];
     const ownerTab = tabs.find((t) => collectLeafPaneIds(t.root).includes(paneId));
     let nextClosedStack = closedStack;
-    if (target && target.mode !== 'launcher' && ownerTab) {
+    if (target && target.mode !== 'launcher' && target.mode !== 'workbench' && ownerTab) {
       const syncTail = target.mode === 'terminal' ? readPaneTailSync(paneId, 200) : [];
       const closedEntry: ClosedItem = {
         kind: 'pane',
@@ -1481,6 +1535,9 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
         ghostTailLines: syncTail.length > 0 ? syncTail : target.ghostTailLines,
       };
       nextClosedStack = [...closedStack, closedEntry].slice(-MAX_CLOSED_STACK);
+    }
+    if (target?.mode === 'workbench') {
+      getWorkbenchBridge()?.removePanes([paneId]);
     }
     if (target?.ptyId) void ptyKill(target.ptyId);
     const nextPanes = { ...panes };
@@ -1514,7 +1571,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
       nextPanes[fallback.id] = fallback;
       const freshTab: TerminalTab = {
         id: nextUid('tab'),
-        title: fallback.title,
+        title: nextDefaultViewTitle([]),
         root: { type: 'leaf', paneId: fallback.id },
         focusedPaneId: fallback.id,
         zoomedPaneId: null,
@@ -1559,11 +1616,16 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
       }
     }
 
+    const workbenchIds: string[] = [];
     const nextPanes = { ...get().panes };
     for (const id of ids) {
       const p = nextPanes[id];
       if (p?.ptyId) void ptyKill(p.ptyId);
+      if (p?.mode === 'workbench') workbenchIds.push(id);
       delete nextPanes[id];
+    }
+    if (workbenchIds.length > 0) {
+      getWorkbenchBridge()?.removePanes(workbenchIds);
     }
     const remaining = get().tabs.filter((t) => t.id !== tabId);
     if (remaining.length === 0) {
@@ -1571,7 +1633,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
       nextPanes[fallback.id] = fallback;
       const freshTab: TerminalTab = {
         id: nextUid('tab'),
-        title: fallback.title,
+        title: nextDefaultViewTitle([]),
         root: { type: 'leaf', paneId: fallback.id },
         focusedPaneId: fallback.id,
         zoomedPaneId: null,
@@ -1591,6 +1653,31 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
       activeTabId: nextActive,
       panes: nextPanes,
       closedStack: nextClosedStack,
+    });
+  },
+
+  closeOtherTabsForce: (keepTabId) => {
+    const { tabs, panes } = get();
+    const keep = tabs.find((t) => t.id === keepTabId);
+    if (!keep) return;
+    const workbenchIds: string[] = [];
+    const nextPanes = { ...panes };
+    for (const tab of tabs) {
+      if (tab.id === keepTabId) continue;
+      for (const id of collectLeafPaneIds(tab.root)) {
+        const p = nextPanes[id];
+        if (p?.ptyId) void ptyKill(p.ptyId);
+        if (p?.mode === 'workbench') workbenchIds.push(id);
+        delete nextPanes[id];
+      }
+    }
+    if (workbenchIds.length > 0) {
+      getWorkbenchBridge()?.removePanes(workbenchIds);
+    }
+    set({
+      tabs: [keep],
+      activeTabId: keepTabId,
+      panes: nextPanes,
     });
   },
 
@@ -1769,6 +1856,22 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     if (ptyIds.length === 0) return 0;
     void ptyWriteBatch(ptyIds, encoder.encode(wrapBracketedPaste(text)));
     return ptyIds.length;
+  },
+
+  injectDraftToTarget: (target, text, includeRemoteSsh = false) => {
+    if (target === 'all') {
+      return get().broadcastBracketedTextToActiveTab(text, includeRemoteSsh);
+    }
+    if (target === 'active') {
+      return get().sendBracketedTextToActivePane(text) ? 1 : 0;
+    }
+    const pane = get().panes[target];
+    if (pane?.mode === 'terminal' && pane.ptyId) {
+      void ptyWrite(pane.ptyId, encoder.encode(wrapBracketedPaste(text)));
+      get().markPaneUserInput(pane.id);
+      return 1;
+    }
+    return 0;
   },
 
   diagnoseFailedCommand: (sourcePaneId, command, exitCode, output, cwd) => {

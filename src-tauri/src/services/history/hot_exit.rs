@@ -33,7 +33,8 @@ pub fn save_hot_exit(
     }
     let path = hot_exit_file_path(data_dir, project_root);
     let has_dirty = state.tabs.iter().any(|t| t.is_dirty);
-    if state.tabs.is_empty() || (!state.is_open && !has_dirty) {
+    let has_any_tab = !state.tabs.is_empty() || !state.db_tabs.is_empty();
+    if !has_any_tab || (!state.is_open && !has_dirty && state.db_tabs.is_empty()) {
         if path.is_file() {
             let _ = fs::remove_file(&path);
         }
@@ -85,6 +86,7 @@ mod tests {
         let state = HotExitState {
             active_rel_path: Some("src/main.ts".to_string()),
             presentation: "expanded".to_string(),
+            dock_side: None,
             is_open: true,
             tabs: vec![HotExitTabEntry {
                 rel_path: "src/main.ts".to_string(),
@@ -94,6 +96,7 @@ mod tests {
                 is_dirty: true,
                 target_line: Some(10),
             }],
+            db_tabs: vec![],
         };
 
         assert!(save_hot_exit(&dir, "/repo/demo", &state).is_ok());
@@ -107,6 +110,7 @@ mod tests {
         let clean_closed = HotExitState {
             active_rel_path: None,
             presentation: "overlay".to_string(),
+            dock_side: None,
             is_open: false,
             tabs: vec![HotExitTabEntry {
                 rel_path: "src/main.ts".to_string(),
@@ -116,6 +120,7 @@ mod tests {
                 is_dirty: false,
                 target_line: None,
             }],
+            db_tabs: vec![],
         };
         assert!(save_hot_exit(&dir, "/repo/demo", &clean_closed).is_ok());
         assert!(matches!(load_hot_exit(&dir, "/repo/demo"), Ok(None)));

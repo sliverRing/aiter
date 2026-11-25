@@ -3,7 +3,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::contracts::DockerContainerInfo;
-use crate::services::env_probe::find_executable_in_path;
+use crate::services::env_probe::{apply_env_map, find_executable_in_path};
 
 pub fn list_running_containers<S: std::hash::BuildHasher>(
     env_map: &HashMap<String, String, S>,
@@ -25,9 +25,7 @@ pub fn list_running_containers<S: std::hash::BuildHasher>(
     .stdin(Stdio::null())
     .stdout(Stdio::piped())
     .stderr(Stdio::null());
-    if let Some(path) = path_env {
-        cmd.env("PATH", path);
-    }
+    apply_env_map(&mut cmd, Some(env_map));
 
     let Ok(mut child) = cmd.spawn() else {
         return Vec::new();

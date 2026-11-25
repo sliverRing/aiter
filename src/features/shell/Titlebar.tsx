@@ -1,4 +1,5 @@
-import { useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 
 import { useI18n } from '@/core/i18n';
 import { openExternalUrl } from '@/core/ipc';
@@ -51,12 +52,72 @@ export function Titlebar() {
   const reorderTab = useTerminalStore((s) => s.reorderTab);
   const countBusyInTab = useTerminalStore((s) => s.countBusyInTab);
   const closeTabForce = useTerminalStore((s) => s.closeTabForce);
+  const closeOtherTabsForce = useTerminalStore((s) => s.closeOtherTabsForce);
 
   const [editingTabId, setEditingTabId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const renameActionRef = useRef<'idle' | 'committed' | 'cancelled'>('idle');
   const [draggingTabId, setDraggingTabId] = useState<string | null>(null);
   const [dragOverTabId, setDragOverTabId] = useState<string | null>(null);
+  const [viewMenu, setViewMenu] = useState<{ tabId: string; x: number; y: number } | null>(null);
+  const [viewMenuPos, setViewMenuPos] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const viewMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useLayoutEffect(() => {
+    if (!viewMenu) return;
+    const el = viewMenuRef.current;
+    const w = el?.offsetWidth || 168;
+    const h = el?.offsetHeight || 110;
+    setViewMenuPos({
+      x: Math.max(8, Math.min(viewMenu.x, window.innerWidth - w - 8)),
+      y: Math.max(8, Math.min(viewMenu.y, window.innerHeight - h - 8)),
+    });
+  }, [viewMenu]);
+
+  useEffect(() => {
+    if (!viewMenu) return;
+    const closeMenu = () => setViewMenu(null);
+    const onMouseDown = (e: MouseEvent) => {
+      if (viewMenuRef.current && !viewMenuRef.current.contains(e.target as Node)) closeMenu();
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeMenu();
+      }
+    };
+    window.addEventListener('mousedown', onMouseDown, true);
+    window.addEventListener('blur', closeMenu);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('mousedown', onMouseDown, true);
+      window.removeEventListener('blur', closeMenu);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [viewMenu]);
+
+  const startRenameTab = (tabId: string, currentTitle: string) => {
+    selectTab(tabId);
+    renameActionRef.current = 'idle';
+    setEditingTabId(tabId);
+    setRenameDraft(currentTitle);
+  };
+
+  const handleCloseOtherViews = (keepTabId: string) => {
+    const busy = tabs
+      .filter((t) => t.id !== keepTabId)
+      .reduce((acc, t) => acc + countBusyInTab(t.id), 0);
+    if (busy === 0) {
+      closeOtherTabsForce(keepTabId);
+      return;
+    }
+    requestConfirm({
+      title: t('confirm.closeTitle'),
+      body: t('confirm.closeOtherViewsBody', { count: busy }),
+      onConfirm: () => closeOtherTabsForce(keepTabId),
+    });
+  };
 
   const livePorts = Array.from(
     new Set(Object.values(panes).flatMap((pane) => pane.activePorts)),
@@ -101,11 +162,7 @@ export function Titlebar() {
             <IconButton
               label={t('titlebar.openProjectAria')}
               shortcut={getShortcutKeycaps('workspace.openProject')}
-              onClick={() => {
-                const mode =
-                  useTerminalStore.getState().countBusyTotal() === 0 ? 'replace' : 'new-window';
-                void browseAndOpenProject(mode);
-              }}
+              onClick={() => void browseAndOpenProject('new-window')}
             >
               <SkinIcon name="project-folder" size={14} packId={packId} />
             </IconButton>
@@ -123,12 +180,7 @@ export function Titlebar() {
           const status = aggregateTabStatus(tab, panes);
           const leafIds = collectLeafPaneIds(tab.root);
           const hasUnread = leafIds.some((id) => panes[id]?.unreadAttention);
-          const isSingleLauncher =
-            leafIds.length === 1 &&
-            leafIds[0] !== undefined &&
-            panes[leafIds[0]]?.mode === 'launcher';
-          const tabLabel =
-            isSingleLauncher && !tab.customTitle ? t('launcher.newSessionTab') : tab.title;
+          const tabLabel = tab.title;
           const canClose = canCloseTabInWorkspace(tabs, panes, tab.id);
           const isEditing = editingTabId === tab.id;
           const isDropTarget = dragOverTabId === tab.id && draggingTabId !== tab.id;
@@ -199,6 +251,7 @@ export function Titlebar() {
                     // biome-ignore lint/a11y/noAutofocus: inline tab rename focuses immediately on double-click
                     autoFocus
                     value={renameDraft}
+                    onFocus={(e) => e.currentTarget.select()}
                     onChange={(e) => setRenameDraft(e.target.value)}
                     onBlur={commitRename}
                     onKeyDown={(e) => {
@@ -223,10 +276,13 @@ export function Titlebar() {
                   onDoubleClick={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
+                    startRenameTab(tab.id, tab.title);
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
                     selectTab(tab.id);
-                    renameActionRef.current = 'idle';
-                    setEditingTabId(tab.id);
-                    setRenameDraft(isSingleLauncher && !tab.customTitle ? '' : tab.title);
+                    setViewMenu({ tabId: tab.id, x: e.clientX, y: e.clientY });
                   }}
                   onAuxClick={(e) => {
                     if (e.button === 1 && canClose) {
@@ -354,6 +410,60 @@ export function Titlebar() {
           <SkinIcon name="settings" size={14} packId={packId} />
         </IconButton>
       </div>
+      {viewMenu
+        ? (() => {
+            const targetTab = tabs.find((item) => item.id === viewMenu.tabId);
+            if (!targetTab) return null;
+            const canCloseTarget = canCloseTabInWorkspace(tabs, panes, targetTab.id);
+            const canCloseOthers = tabs.length > 1;
+            return createPortal(
+              <div
+                ref={viewMenuRef}
+                role="menu"
+                style={{ left: `${viewMenuPos.x}px`, top: `${viewMenuPos.y}px` }}
+                className="skin-popover glass-drawer fixed z-[120] min-w-[164px] rounded-skin-md border border-subtle p-1 text-[11px] shadow-elevated select-none"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setViewMenu(null);
+                    startRenameTab(targetTab.id, targetTab.title);
+                  }}
+                  className="flex w-full cursor-pointer items-center rounded-skin-sm px-2.5 py-1.5 text-left text-primary transition-colors hover:bg-hover"
+                >
+                  {t('titlebar.menuRenameView')}
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={!canCloseTarget}
+                  onClick={() => {
+                    setViewMenu(null);
+                    handleCloseTab(targetTab.id);
+                  }}
+                  className="flex w-full cursor-pointer items-center rounded-skin-sm px-2.5 py-1.5 text-left text-primary transition-colors hover:bg-hover disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  {t('titlebar.menuCloseView')}
+                </button>
+                <div className="my-1 h-px bg-subtle" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={!canCloseOthers}
+                  onClick={() => {
+                    setViewMenu(null);
+                    handleCloseOtherViews(targetTab.id);
+                  }}
+                  className="flex w-full cursor-pointer items-center rounded-skin-sm px-2.5 py-1.5 text-left text-primary transition-colors hover:bg-hover disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  {t('titlebar.menuCloseOtherViews')}
+                </button>
+              </div>,
+              document.body,
+            );
+          })()
+        : null}
     </header>
   );
 }

@@ -1,7 +1,7 @@
 import { useId } from 'react';
 
 import type { CliIconId } from '@/core/contracts/generated';
-import { CLI_BRAND_LABELS, renderCliBrandPaths } from './cliBrands';
+import { renderCliBrandPaths } from './cliBrands';
 
 const SIZE_MAP = {
   sm: { tile: 26, glyph: 15 },
@@ -48,7 +48,6 @@ export function CliBrandEmblem({
         aria-hidden="true"
         className="relative z-10"
       >
-        <title>{CLI_BRAND_LABELS[icon]}</title>
         <defs>
           <linearGradient id={gradId} x1="0%" y1="0%" x2="100%" y2="100%">
             <stop offset="0%" style={{ stopColor: 'var(--cli-brand-stop-start)' }} />

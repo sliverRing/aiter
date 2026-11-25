@@ -52,8 +52,8 @@ pub async fn ssh_host_test(
     let svc = Arc::clone(&state.ssh_service);
     let env_svc = state.env_service.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let path_env = env_svc.get_or_probe().env_map.get("PATH").cloned();
-        svc.test_host(&host_id, path_env.as_deref())
+        let env_map = env_svc.get_or_probe().env_map;
+        svc.test_host_with_env(&host_id, Some(&env_map))
     })
     .await
     .map_err(|err| AppError::new(ErrorCode::SshError, err.to_string()))?
@@ -116,12 +116,12 @@ pub async fn window_open_remote_sftp(
     }
 
     let label = format!("sftp-{}", Uuid::new_v4().simple());
-    let path_env = env_svc.get_or_probe().env_map.get("PATH").cloned();
-    let provider = Arc::new(SftpFsProvider::new(
+    let env_map = env_svc.get_or_probe().env_map;
+    let provider = Arc::new(SftpFsProvider::new_with_env(
         host.id.clone(),
         &resolved_root,
         Arc::clone(&state.ssh_service),
-        path_env,
+        Some(env_map),
     ));
     state
         .window_registry
@@ -268,8 +268,8 @@ pub async fn ssh_tunnel_acquire(
     let mgr = Arc::clone(&state.ssh_tunnel_manager);
     let env_svc = state.env_service.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let path_env = env_svc.get_or_probe().env_map.get("PATH").cloned();
-        mgr.acquire(&req, path_env)
+        let env_map = env_svc.get_or_probe().env_map;
+        mgr.acquire_with_env(&req, Some(env_map))
     })
     .await
     .map_err(|err| AppError::new(ErrorCode::TunnelError, err.to_string()))?

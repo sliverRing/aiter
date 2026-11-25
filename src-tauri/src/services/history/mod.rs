@@ -5,15 +5,16 @@ use chrono::Utc;
 use rusqlite::Connection;
 
 use crate::contracts::{
-    AiSessionDetail, AiSessionSummary, CommandHistoryEntry, DraftHistoryEntry, HistoryScope,
-    HotExitState, NamedLayoutTemplate, ProjectLastLayout, SavedWindowEntry, SessionCliKind,
-    WindowRestorePlan, WorkspaceSnapshotRecord,
+    AiSessionDetail, AiSessionSummary, CommandHistoryEntry, DbEngine, DbQueryHistoryEntry,
+    DraftHistoryEntry, HistoryScope, HotExitState, NamedLayoutTemplate, ProjectLastLayout,
+    SavedWindowEntry, SessionCliKind, WindowRestorePlan, WorkspaceSnapshotRecord,
 };
 use crate::error::{AppError, ErrorCode};
 
 pub mod ai_parsers;
 pub mod ai_scanner;
 pub mod db;
+pub mod db_history;
 pub mod hot_exit;
 pub mod omni_history;
 pub mod redact;
@@ -241,5 +242,50 @@ impl HistoryService {
 
     pub fn clear_hot_exit(&self, project_root: &str) -> Result<(), AppError> {
         hot_exit::clear_hot_exit(&self.data_dir, project_root)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_db_query(
+        &self,
+        connection_id: &str,
+        connection_name: &str,
+        engine: DbEngine,
+        sql_text: &str,
+        elapsed_ms: u64,
+        row_count: u64,
+        error_message: Option<&str>,
+    ) -> Result<Option<DbQueryHistoryEntry>, AppError> {
+        let conn = self.lock_conn()?;
+        db_history::record_db_query(
+            &conn,
+            connection_id,
+            connection_name,
+            engine,
+            sql_text,
+            elapsed_ms,
+            row_count,
+            error_message,
+        )
+    }
+
+    pub fn search_db_queries(
+        &self,
+        query: &str,
+        connection_id: Option<&str>,
+        favorites_only: bool,
+        limit: u32,
+    ) -> Result<Vec<DbQueryHistoryEntry>, AppError> {
+        let conn = self.lock_conn()?;
+        db_history::search_db_queries(&conn, query, connection_id, favorites_only, limit)
+    }
+
+    pub fn toggle_favorite_db_query(&self, id: &str) -> Result<bool, AppError> {
+        let conn = self.lock_conn()?;
+        db_history::toggle_favorite_db_query(&conn, id)
+    }
+
+    pub fn delete_db_query(&self, id: &str) -> Result<(), AppError> {
+        let conn = self.lock_conn()?;
+        db_history::delete_db_query(&conn, id)
     }
 }

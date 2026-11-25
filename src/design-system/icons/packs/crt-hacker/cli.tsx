@@ -1,5 +1,5 @@
 import type { CliIconId } from '@/core/contracts/generated';
-import { CLI_BRAND_LABELS, renderCliBrandPaths } from '../../cliBrands';
+import { renderCliBrandPaths } from '../../cliBrands';
 import type { SvgIconComponent } from '../../types';
 
 function makeCrtCliIcon(id: CliIconId): SvgIconComponent {
@@ -14,7 +14,6 @@ function makeCrtCliIcon(id: CliIconId): SvgIconComponent {
         className={className}
         aria-hidden="true"
       >
-        <title>{CLI_BRAND_LABELS[id]}</title>
         <path
           d="M4.5 3H2v18h2.5M19.5 3H22v18h-2.5"
           fill="none"

@@ -27,7 +27,6 @@ export function GlassFrame({
       className={className}
       aria-hidden="true"
     >
-      <title>icon</title>
       {children}
     </svg>
   );

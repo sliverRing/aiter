@@ -29,6 +29,10 @@ pub enum ErrorCode {
     SftpError,
     SecretStoreError,
     TunnelError,
+    DbError,
+    DbReadOnlyBlocked,
+    DbUnsafeQueryBlocked,
+    DbDriverError,
     InternalError,
 }
 

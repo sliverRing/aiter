@@ -1,11 +1,11 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::{Emitter, Manager, RunEvent, WindowEvent};
 
 use crate::contracts::{SavedWindowEntry, WorkspaceKind};
 use crate::services::config_service::ConfigService;
+use crate::services::db::DbManager;
 use crate::services::env_probe::EnvService;
 use crate::services::fs_watcher::FsWatcherManager;
 use crate::services::history::HistoryService;
@@ -24,51 +24,19 @@ pub mod contracts;
 pub mod error;
 pub mod services;
 
-fn install_app_menu(app: &tauri::App) -> tauri::Result<()> {
-    let menu = Menu::default(app.handle())?;
-    if let Some(file_submenu) = menu
-        .items()?
-        .into_iter()
-        .filter_map(|item| item.as_submenu().cloned())
-        .find(|sub| sub.text().ok().as_deref() == Some("File"))
-    {
-        let open_item = MenuItem::with_id(
-            app,
-            "file.open-project",
-            "Open Project...",
-            true,
-            Some("CmdOrCtrl+O"),
-        )?;
-        let open_new_win_item = MenuItem::with_id(
-            app,
-            "file.open-project-new-window",
-            "Open Project in New Window...",
-            true,
-            Some("CmdOrCtrl+Shift+O"),
-        )?;
-        let new_scratch_item = MenuItem::with_id(
-            app,
-            "file.new-scratch-terminal",
-            "New General Terminal (~)",
-            true,
-            Some("CmdOrCtrl+Shift+N"),
-        )?;
-        let separator = PredefinedMenuItem::separator(app)?;
-        file_submenu.prepend_items(&[
-            &open_item,
-            &open_new_win_item,
-            &new_scratch_item,
-            &separator,
-        ])?;
+pub(crate) mod lib_helpers {
+    use std::path::PathBuf;
+
+    pub fn resolved_home_dir() -> PathBuf {
+        std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map_or_else(|| PathBuf::from("/"), PathBuf::from)
     }
-    app.set_menu(menu)?;
-    Ok(())
 }
 
 pub fn handle_menu_event_id(id: &str) -> Option<&'static str> {
     match id {
         "file.open-project" => Some("auto"),
-        "file.open-project-new-window" => Some("new-window"),
         _ => None,
     }
 }
@@ -114,6 +82,7 @@ pub struct AppState {
     pub lsp_manager: Arc<LspManager>,
     pub ssh_service: Arc<SshHostService>,
     pub ssh_tunnel_manager: Arc<SshTunnelManager>,
+    pub db_manager: Arc<DbManager>,
     pub window_registry: WindowRegistry,
     pub app_quitting: AtomicBool,
     pub platform: PlatformState,
@@ -211,6 +180,7 @@ fn handle_app_run_event(app_handle: &tauri::AppHandle, event: &RunEvent) {
             }
             state.pty_manager.kill_all();
             state.lsp_manager.stop_all();
+            state.db_manager.disconnect_all();
             state.ssh_tunnel_manager.stop_all();
         }
         #[cfg(target_os = "macos")]
@@ -268,15 +238,24 @@ fn setup_app(
     env_service: EnvService,
     pty_manager: Arc<dyn PtyManager>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    install_app_menu(app)?;
     let data_dir = app.path().app_data_dir()?;
     let config_service = ConfigService::new(data_dir.clone());
     let history_service = HistoryService::new(data_dir.clone())?;
     let saved_settings = config_service.get_settings().unwrap_or_default();
+    platform::menu::sync_app_menu(app.handle(), saved_settings.locale)?;
     let platform_state = PlatformState::from_settings(&saved_settings);
     let lsp_manager = Arc::new(LspManager::new(saved_settings.lsp_idle_timeout_secs));
-    let ssh_service = Arc::new(SshHostService::new(data_dir, default_secret_store()));
+    let secret_store = default_secret_store();
+    let ssh_service = Arc::new(SshHostService::new(
+        data_dir.clone(),
+        Arc::clone(&secret_store),
+    ));
     let ssh_tunnel_manager = Arc::new(SshTunnelManager::new(Arc::clone(&ssh_service)));
+    let db_manager = Arc::new(DbManager::new(
+        data_dir,
+        secret_store,
+        Arc::clone(&ssh_tunnel_manager),
+    ));
     let raw_args: Vec<String> = std::env::args().collect();
     let cli_targets = platform::parse_cli_args(&raw_args);
     if !cli_targets.is_empty() {
@@ -297,11 +276,16 @@ fn setup_app(
         lsp_manager,
         ssh_service,
         ssh_tunnel_manager,
+        db_manager,
         window_registry: WindowRegistry::new_with_main(),
         app_quitting: AtomicBool::new(false),
         platform: platform_state,
     });
-    let _ = platform::tray::sync_tray(app.handle(), saved_settings.tray_enabled);
+    let _ = platform::tray::sync_tray(
+        app.handle(),
+        saved_settings.tray_enabled,
+        saved_settings.locale,
+    );
     let _ = platform::hotkey::sync_quick_terminal_hotkey(
         app.handle(),
         saved_settings.quick_terminal_enabled,
@@ -348,6 +332,7 @@ pub fn run() {
             commands::window::window_set_vibrancy,
             commands::window::window_notify,
             commands::window::window_detach_peek,
+            commands::window::window_take_peek_payload,
             commands::window::window_emit_peek_inject,
             commands::window::window_emit_peek_closed,
             commands::fs::fs_read_dir,
@@ -449,6 +434,40 @@ pub fn run() {
             commands::remote::ssh_tunnel_release,
             commands::remote::ssh_tunnel_status,
             commands::remote::ssh_tunnel_reconnect_host,
+            commands::db::db_connections_list,
+            commands::db::db_connection_save,
+            commands::db::db_connection_delete,
+            commands::db::db_connection_test,
+            commands::db::db_parse_uri,
+            commands::db::db_discover_project_sources,
+            commands::db::db_import_competitor_scan,
+            commands::db::db_driver_status,
+            commands::db::db_driver_install,
+            commands::db::db_connect,
+            commands::db::db_disconnect,
+            commands::db::db_session_status,
+            commands::db::db_prod_unlock,
+            commands::db::db_prod_relock,
+            commands::db::db_schema_tree,
+            commands::db::db_table_page,
+            commands::db::db_query_exec,
+            commands::db::db_query_cancel,
+            commands::db::db_preview_mutations,
+            commands::db::db_apply_mutations,
+            commands::db::db_redis_scan,
+            commands::db::db_redis_get,
+            commands::db::db_redis_update,
+            commands::db::db_redis_delete,
+            commands::db::db_redis_exec,
+            commands::db::db_query_history_search,
+            commands::db::db_query_history_toggle_favorite,
+            commands::db::db_query_history_delete,
+            commands::db::db_ddl_preview,
+            commands::db::db_schema_diff,
+            commands::db::db_export_data,
+            commands::db::db_import_data,
+            commands::db::db_transfer_cancel,
+            commands::db::db_mcp_status,
         ])
         .on_menu_event(|app, event| handle_menu_event(app, &event))
         .on_window_event(|window, event| {

@@ -10,8 +10,10 @@ import type {
   SshEnvTag,
   SshHostConfig,
 } from '@/core/contracts/generated';
+import { translate } from '@/core/i18n';
 import { ptyReadTail } from '@/core/ipc';
 import { type SplitNode, collectLeafPaneIds, serializeLayout } from './splitTree';
+import { getWorkbenchBridge } from './workbenchBridge';
 import { readPaneTailSync } from './xtermHelpers';
 
 export const MAX_CLOSED_STACK = 20;
@@ -32,7 +34,7 @@ export type ClosedItem =
       savedTab: SavedTabLayout;
     };
 
-export type PaneMode = 'resume-skeleton' | 'launcher' | 'terminal';
+export type PaneMode = 'resume-skeleton' | 'launcher' | 'terminal' | 'workbench';
 
 export type ResumeFallbackReason =
   | 'pending-tab'
@@ -348,11 +350,46 @@ export function canClosePaneInWorkspace(
   return panes[paneId]?.mode !== 'launcher';
 }
 
+export function nextDefaultViewTitle(existingTabs: readonly Pick<TerminalTab, 'title'>[]): string {
+  const usedTitles = new Set<string>();
+  const usedIndices = new Set<number>();
+  for (const tab of existingTabs) {
+    const trimmed = tab.title.trim();
+    if (!trimmed) continue;
+    usedTitles.add(trimmed.toLowerCase());
+    const match = trimmed.match(/^(?:视图|view)\s+(\d+)$/i);
+    if (match?.[1]) {
+      const parsed = Number.parseInt(match[1], 10);
+      if (parsed > 0) usedIndices.add(parsed);
+    }
+  }
+  const t = translate();
+  let index = 1;
+  while (index < 1000) {
+    const candidate = t('titlebar.defaultViewTitle', { index });
+    if (!usedIndices.has(index) && !usedTitles.has(candidate.trim().toLowerCase())) {
+      return candidate;
+    }
+    index += 1;
+  }
+  return t('titlebar.defaultViewTitle', { index });
+}
+
 export function buildLastLayout(
   tabs: TerminalTab[],
   activeTabId: string | null,
   panes: Record<string, PaneModel>,
 ): ProjectLastLayout {
+  const bridge = getWorkbenchBridge();
+  const serializedPanes = Object.fromEntries(
+    Object.entries(panes).map(([id, pane]) => [
+      id,
+      {
+        ...pane,
+        workbenchState: pane.mode === 'workbench' ? (bridge?.serializePane(id) ?? null) : null,
+      },
+    ]),
+  );
   return {
     activeTabId,
     tabs: tabs.map((tab) => {
@@ -362,7 +399,7 @@ export function buildLastLayout(
       return {
         id: tab.id,
         title: tab.title,
-        root: serializeLayout(tab.root, panes),
+        root: serializeLayout(tab.root, serializedPanes),
         customTitle: tab.customTitle,
         focusedLeafIndex: focusIdx >= 0 ? focusIdx : null,
         zoomedLeafIndex: zoomIdx >= 0 ? zoomIdx : null,

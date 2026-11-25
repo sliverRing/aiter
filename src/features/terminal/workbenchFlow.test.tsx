@@ -308,6 +308,7 @@ const SAVED_CONFIG: ProjectConfig = {
           liveCwd: null,
           aiSessionId: null,
           ghostTailLines: [],
+          workbenchState: null,
         },
       },
     ],
@@ -368,9 +369,9 @@ describe('workbench tab switching and toast render flows', () => {
     const activeTabBlock = titlebarHtml.match(
       /data-active="true" class="tab-enter[^"]*skin-tab[\s\S]*?<\/div>/,
     )?.[0];
-    expect(activeTabBlock).toContain('新会话');
+    expect(activeTabBlock).toContain('视图 1');
     expect(activeTabBlock).not.toContain('Codex');
-    expect(titlebarHtml.match(/aria-label="关闭标签页"/g)).toHaveLength(2);
+    expect(titlebarHtml.match(/aria-label="关闭视图"/g)).toHaveLength(2);
     expect(treeHtml).toContain('class="tab-stage-enter flex h-full w-full"');
     expect(treeHtml).toContain('class="hidden h-full w-full"');
     expect(treeHtml).toContain('新建会话');
@@ -386,7 +387,7 @@ describe('workbench tab switching and toast render flows', () => {
       1,
     );
     expect(closedTitlebar).toContain('Codex');
-    expect(closedTitlebar).not.toContain('新会话');
+    expect(closedTitlebar).not.toContain('视图 1');
     expect(closedTree).toContain('Codex');
     expect(closedTree).not.toContain('新建会话');
 

@@ -1,5 +1,6 @@
 pub mod cli_installer;
 pub mod hotkey;
+pub mod menu;
 pub mod quick_terminal;
 pub mod secret_store;
 pub mod tray;

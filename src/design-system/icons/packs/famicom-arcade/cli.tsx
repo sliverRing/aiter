@@ -1,5 +1,5 @@
 import type { CliIconId } from '@/core/contracts/generated';
-import { CLI_BRAND_LABELS, renderCliBrandPaths } from '../../cliBrands';
+import { renderCliBrandPaths } from '../../cliBrands';
 import type { SvgIconComponent } from '../../types';
 
 function makeArcadeCliIcon(id: CliIconId): SvgIconComponent {
@@ -14,7 +14,6 @@ function makeArcadeCliIcon(id: CliIconId): SvgIconComponent {
         className={className}
         aria-hidden="true"
       >
-        <title>{CLI_BRAND_LABELS[id]}</title>
         <rect x="3" y="2" width="18" height="2" fill="var(--accent-alt)" opacity={0.75} />
         <g transform="translate(2.4 3.2) scale(0.8)">{renderCliBrandPaths(id)}</g>
       </svg>

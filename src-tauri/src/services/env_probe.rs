@@ -492,6 +492,15 @@ fn is_executable(path: &Path) -> bool {
     path.is_file()
 }
 
+pub fn apply_env_map<S: std::hash::BuildHasher>(
+    cmd: &mut Command,
+    env_map: Option<&HashMap<String, String, S>>,
+) {
+    if let Some(map) = env_map {
+        cmd.envs(map);
+    }
+}
+
 #[cfg(test)]
 #[path = "env_probe_tests.rs"]
 mod tests;

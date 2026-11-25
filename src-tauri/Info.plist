@@ -30,5 +30,7 @@
       </array>
     </dict>
   </array>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>Aiter needs local network access to connect to Git repositories, SSH/SFTP hosts, and databases on your local network.</string>
 </dict>
 </plist>

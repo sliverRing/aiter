@@ -2,6 +2,15 @@ import type { PeekDetachedClosedEvent, PeekViewMode } from '@/core/contracts/gen
 
 export type PeekPresentation = 'overlay' | 'pinned' | 'expanded';
 
+export type PeekDockSide = 'left' | 'right' | 'bottom';
+
+export interface FloatingRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export type GlassTabKind =
   | 'code'
   | 'diff'
