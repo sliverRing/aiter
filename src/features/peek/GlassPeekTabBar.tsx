@@ -15,6 +15,9 @@ export interface GlassPeekTabBarProps {
   onSelectTab: (tabId: string) => void;
   onCloseTab: (tabId: string) => void;
   onReorderTab: (fromTabId: string, toTabId: string) => void;
+  canSplitCompare?: boolean | undefined;
+  splitCompareActive?: boolean | undefined;
+  onToggleSplitCompare?: (() => void) | undefined;
   onToggleExpand?: (() => void) | undefined;
   onTogglePin?: (() => void) | undefined;
   onDetach?: (() => void) | undefined;
@@ -36,6 +39,9 @@ export function GlassPeekTabBar({
   onSelectTab,
   onCloseTab,
   onReorderTab,
+  canSplitCompare = false,
+  splitCompareActive = false,
+  onToggleSplitCompare,
   onToggleExpand,
   onTogglePin,
   onDetach,
@@ -148,8 +154,23 @@ export function GlassPeekTabBar({
         })}
       </div>
 
-      {onToggleExpand || onTogglePin || onDetach || onClose ? (
+      {onToggleSplitCompare || onToggleExpand || onTogglePin || onDetach || onClose ? (
         <div className="flex shrink-0 items-center gap-1">
+          {onToggleSplitCompare && canSplitCompare ? (
+            <button
+              type="button"
+              onClick={onToggleSplitCompare}
+              aria-label={t('peek.splitCompareAria')}
+              data-tooltip={t('peek.splitCompareAria')}
+              className={[
+                'cursor-pointer rounded-[4px] p-1 transition-colors hover:bg-hover',
+                splitCompareActive ? 'bg-active text-accent-alt' : 'text-muted hover:text-primary',
+              ].join(' ')}
+            >
+              <SkinIcon name="split-horizontal" size={14} packId={packId} />
+            </button>
+          ) : null}
+
           {onToggleExpand ? (
             <button
               type="button"

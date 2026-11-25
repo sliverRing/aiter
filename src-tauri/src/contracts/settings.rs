@@ -56,6 +56,10 @@ pub struct AppSettings {
     pub quick_terminal_hide_on_blur: bool,
     pub quick_terminal_width: u32,
     pub quick_terminal_height: u32,
+    pub format_on_save: bool,
+    pub editor_vim_mode: bool,
+    pub lsp_enabled: bool,
+    pub lsp_idle_timeout_secs: u32,
 }
 
 impl Default for AppSettings {
@@ -80,6 +84,10 @@ impl Default for AppSettings {
             quick_terminal_hide_on_blur: true,
             quick_terminal_width: 860,
             quick_terminal_height: 460,
+            format_on_save: false,
+            editor_vim_mode: false,
+            lsp_enabled: true,
+            lsp_idle_timeout_secs: 300,
         }
     }
 }

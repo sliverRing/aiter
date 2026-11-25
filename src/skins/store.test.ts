@@ -36,6 +36,10 @@ const BASE_SETTINGS: AppSettings = {
   quickTerminalHideOnBlur: true,
   quickTerminalWidth: 860,
   quickTerminalHeight: 460,
+  formatOnSave: false,
+  editorVimMode: false,
+  lspEnabled: true,
+  lspIdleTimeoutSecs: 300,
 };
 
 describe('useSkinStore preview echo protection and terminal clamps', () => {

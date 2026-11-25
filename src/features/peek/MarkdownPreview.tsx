@@ -5,6 +5,7 @@ import { clipboardWriteText, openExternalUrl } from '@/core/ipc';
 import { useToastStore } from '@/core/toast';
 import { SkinIcon } from '@/design-system/icons';
 import { useSkinStore } from '@/skins';
+import { MermaidDiagram } from './MermaidDiagram';
 
 export interface MarkdownPreviewProps {
   relPath: string;
@@ -160,7 +161,12 @@ export function MarkdownPreview({ relPath, content, onOpenRelPath }: MarkdownPre
         i += 1;
       }
       i += 1;
-      blocks.push(<CodeFenceBlock key={blockKey} lang={lang} code={codeLines.join('\n')} />);
+      const codeBody = codeLines.join('\n');
+      if (lang.toLowerCase() === 'mermaid') {
+        blocks.push(<MermaidDiagram key={blockKey} code={codeBody} />);
+      } else {
+        blocks.push(<CodeFenceBlock key={blockKey} lang={lang} code={codeBody} />);
+      }
       continue;
     }
 

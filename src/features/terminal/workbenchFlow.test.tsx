@@ -163,6 +163,24 @@ vi.mock('@/core/ipc', () => ({
     Promise.resolve({ relPath: 'logo.png', mimeType: 'image/png', dataUrl: '', byteSize: 0 }),
   ),
   fsFormatFile: vi.fn(() => Promise.resolve({ formatted: '', formatter: 'biome', changed: false })),
+  fsReadFileChunk: vi.fn(() =>
+    Promise.resolve({
+      relPath: '',
+      content: '',
+      encoding: 'utf-8',
+      isBinary: false,
+      byteSize: 0,
+      startOffset: 0,
+      endOffset: 0,
+      hasPrev: false,
+      hasNext: false,
+    }),
+  ),
+  lspDetect: vi.fn(() => Promise.resolve([])),
+  lspStart: vi.fn(() => Promise.reject(new Error('not available'))),
+  lspRpcSend: vi.fn(() => Promise.resolve()),
+  lspStop: vi.fn(() => Promise.resolve()),
+  onLspRpcRecv: vi.fn(() => Promise.resolve(() => {})),
   normalizeIpcError: vi.fn((err: unknown) => ({
     code: 'INTERNAL_ERROR',
     message: String(err),
@@ -720,6 +738,7 @@ describe('workbench tab switching and toast render flows', () => {
           savedContent: 'clean',
           isDirty: true,
           diskChangedWhileDirty: false,
+          chunkState: null,
         },
         {
           id: 't-2',
@@ -742,6 +761,7 @@ describe('workbench tab switching and toast render flows', () => {
           savedContent: 'clean',
           isDirty: false,
           diskChangedWhileDirty: false,
+          chunkState: null,
         },
       ],
     });
@@ -881,6 +901,7 @@ describe('workbench tab switching and toast render flows', () => {
           savedContent: '# Hello Glass Preview',
           isDirty: false,
           diskChangedWhileDirty: false,
+          chunkState: null,
         },
       ],
     });
@@ -968,6 +989,7 @@ describe('workbench tab switching and toast render flows', () => {
           savedContent: 'const a = 2;\n',
           isDirty: false,
           diskChangedWhileDirty: false,
+          chunkState: null,
         },
       ],
     });

@@ -6,5 +6,6 @@ export type { GlassTabKind, PeekPresentation } from './detachHelpers';
 export type { GlassTabState } from './tabHelpers';
 export { usePeekStore } from './store';
 export type { PeekSelection } from './store';
+export { lspClient } from './lspClient';
 export { extractDocumentSymbols } from './symbolOutline';
 export type { DocumentSymbol, DocumentSymbolKind } from './symbolOutline';

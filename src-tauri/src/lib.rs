@@ -9,6 +9,7 @@ use crate::services::config_service::ConfigService;
 use crate::services::env_probe::EnvService;
 use crate::services::fs_watcher::FsWatcherManager;
 use crate::services::history::HistoryService;
+use crate::services::lsp_manager::LspManager;
 use crate::services::platform::{self, OpenTarget, PlatformState};
 use crate::services::pty_service::{PortablePtyManager, PtyManager};
 use crate::services::window_chrome::configure_window_chrome;
@@ -106,6 +107,7 @@ pub struct AppState {
     pub config_service: ConfigService,
     pub history_service: HistoryService,
     pub fs_watcher: FsWatcherManager,
+    pub lsp_manager: Arc<LspManager>,
     pub window_registry: WindowRegistry,
     pub app_quitting: AtomicBool,
     pub platform: PlatformState,
@@ -169,7 +171,12 @@ fn cleanup_window_resources(window: &tauri::Window) {
         sync_live_window_session(window.app_handle());
     }
     let pty_mgr = Arc::clone(&state.pty_manager);
-    tauri::async_runtime::spawn_blocking(move || pty_mgr.kill_by_window(&label));
+    let lsp_mgr = Arc::clone(&state.lsp_manager);
+    let label_for_lsp = label.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        pty_mgr.kill_by_window(&label);
+        lsp_mgr.detach_window(&label_for_lsp);
+    });
 }
 
 fn handle_app_run_event(app_handle: &tauri::AppHandle, event: &RunEvent) {
@@ -188,6 +195,7 @@ fn handle_app_run_event(app_handle: &tauri::AppHandle, event: &RunEvent) {
                 let _ = state.history_service.save_window_session(entries, true);
             }
             state.pty_manager.kill_all();
+            state.lsp_manager.stop_all();
         }
         #[cfg(target_os = "macos")]
         RunEvent::Opened { urls } => {
@@ -243,6 +251,7 @@ fn setup_app(
     let history_service = HistoryService::new(data_dir)?;
     let saved_settings = config_service.get_settings().unwrap_or_default();
     let platform_state = PlatformState::from_settings(&saved_settings);
+    let lsp_manager = Arc::new(LspManager::new(saved_settings.lsp_idle_timeout_secs));
     let raw_args: Vec<String> = std::env::args().collect();
     let cli_targets = platform::parse_cli_args(&raw_args);
     if !cli_targets.is_empty() {
@@ -260,6 +269,7 @@ fn setup_app(
         config_service,
         history_service,
         fs_watcher: FsWatcherManager::default(),
+        lsp_manager,
         window_registry: WindowRegistry::new_with_main(),
         app_quitting: AtomicBool::new(false),
         platform: platform_state,
@@ -320,11 +330,16 @@ pub fn run() {
             commands::fs::fs_trash_entry,
             commands::fs::fs_reveal_in_os,
             commands::fs::fs_read_file,
+            commands::fs::fs_read_file_chunk,
             commands::fs::fs_write_file,
             commands::fs::fs_search_content,
             commands::fs::fs_replace_content,
             commands::fs::fs_read_image_preview,
             commands::fs::fs_format_file,
+            commands::lsp::lsp_detect,
+            commands::lsp::lsp_start,
+            commands::lsp::lsp_rpc_send,
+            commands::lsp::lsp_stop,
             commands::git::git_status,
             commands::git::git_diff_file,
             commands::git::git_discard_file,

@@ -13,6 +13,7 @@ pub mod git_ops;
 pub mod git_service;
 pub mod history;
 pub mod install_recipes;
+pub mod lsp_manager;
 pub mod notify_service;
 pub mod path_register;
 pub mod platform;

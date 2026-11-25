@@ -4,6 +4,7 @@ pub mod fs;
 pub mod git;
 pub mod history;
 pub mod layout;
+pub mod lsp;
 pub mod peek;
 pub mod platform;
 pub mod preset;
@@ -18,6 +19,7 @@ pub use fs::*;
 pub use git::*;
 pub use history::*;
 pub use layout::*;
+pub use lsp::*;
 pub use peek::*;
 pub use platform::*;
 pub use preset::*;
@@ -37,21 +39,21 @@ mod bindings {
         CliInstallStatus, CliPreset, CommandHistoryEntry, ContentReplaceFileSummary,
         ContentReplaceRequest, ContentReplaceResult, ContentSearchFileGroup, ContentSearchMatch,
         ContentSearchRequest, ContentSearchResult, DetectResult, DetectStatus, DirEntryNode,
-        DraftHistoryEntry, EnvProbeSource, EnvSummary, FileReadResult, FinderActionStatus,
-        FormatFileResult, FsChangedEvent, FsEntryKind, FuzzyFileMatch, GitBranchItem,
-        GitBranchOverview, GitCommitFileEntry, GitCommitResult, GitDiffResult, GitDiffScope,
-        GitFileStatus, GitHunkAction, GitLogEntry, GitStashAction, GitStashItem,
+        DraftHistoryEntry, EnvProbeSource, EnvSummary, FileChunkReadResult, FileReadResult,
+        FinderActionStatus, FormatFileResult, FsChangedEvent, FsEntryKind, FuzzyFileMatch,
+        GitBranchItem, GitBranchOverview, GitCommitFileEntry, GitCommitResult, GitDiffResult,
+        GitDiffScope, GitFileStatus, GitHunkAction, GitLogEntry, GitStashAction, GitStashItem,
         GitStatusChangedEvent, GitStatusSnapshot, GitSyncAction, GitSyncResult, GitWorktreeItem,
         HistoryScope, HotExitState, HotExitTabEntry, ImagePreviewResult, InstallRecipe,
-        LayoutCommandEvent, LocalePreference, NamedLayoutTemplate, PaneStatus, PathRegisterPlan,
-        PathRegisterResult, PeekDetachedClosedEvent, PeekInjectEvent, PeekInjectKind,
-        PeekOpenFileEvent, PeekViewMode, PlatformStatus, PresetInstallRecipes, ProjectConfig,
-        ProjectConfigPatch, ProjectLastLayout, ProjectSummary, PromptSnippet, PtyExitEvent,
-        PtyOscCwdEvent, PtySpawnRequest, PtySpawnResponse, PtyStatusEvent, PtyTailResponse,
-        SavedClipboardImage, SavedWindowEntry, SessionCliKind, SkinDefinition, SplitLayoutNode,
-        StartupBehavior, TerminalCursorStyle, VibrancyMaterial, WindowBootContext,
-        WindowOpenProjectResult, WindowOpenScratchResult, WindowRestorePlan, WorkspaceKind,
-        WorkspaceSnapshotRecord,
+        LayoutCommandEvent, LocalePreference, LspDetectItem, LspRpcRecvEvent, LspServerId,
+        LspStartResult, NamedLayoutTemplate, PaneStatus, PathRegisterPlan, PathRegisterResult,
+        PeekDetachedClosedEvent, PeekInjectEvent, PeekInjectKind, PeekOpenFileEvent, PeekViewMode,
+        PlatformStatus, PresetInstallRecipes, ProjectConfig, ProjectConfigPatch, ProjectLastLayout,
+        ProjectSummary, PromptSnippet, PtyExitEvent, PtyOscCwdEvent, PtySpawnRequest,
+        PtySpawnResponse, PtyStatusEvent, PtyTailResponse, SavedClipboardImage, SavedWindowEntry,
+        SessionCliKind, SkinDefinition, SplitLayoutNode, StartupBehavior, TerminalCursorStyle,
+        VibrancyMaterial, WindowBootContext, WindowOpenProjectResult, WindowOpenScratchResult,
+        WindowRestorePlan, WorkspaceKind, WorkspaceSnapshotRecord,
     };
 
     #[test]
@@ -74,6 +76,7 @@ mod bindings {
         DirEntryNode::export_all(&cfg)?;
         FuzzyFileMatch::export_all(&cfg)?;
         FileReadResult::export_all(&cfg)?;
+        FileChunkReadResult::export_all(&cfg)?;
         FsChangedEvent::export_all(&cfg)?;
         ContentSearchRequest::export_all(&cfg)?;
         ContentSearchMatch::export_all(&cfg)?;
@@ -145,6 +148,10 @@ mod bindings {
         PeekInjectKind::export_all(&cfg)?;
         PeekInjectEvent::export_all(&cfg)?;
         PeekDetachedClosedEvent::export_all(&cfg)?;
+        LspServerId::export_all(&cfg)?;
+        LspDetectItem::export_all(&cfg)?;
+        LspStartResult::export_all(&cfg)?;
+        LspRpcRecvEvent::export_all(&cfg)?;
         Ok(())
     }
 }

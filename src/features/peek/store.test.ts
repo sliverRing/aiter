@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const ipcMocks = vi.hoisted(() => ({
   fsReadFile: vi.fn(),
+  fsReadFileChunk: vi.fn(),
+  fsFormatFile: vi.fn(),
   fsWriteFile: vi.fn(),
   gitApplyHunk: vi.fn(),
   gitCommitDiff: vi.fn(),
@@ -15,7 +17,14 @@ const ipcMocks = vi.hoisted(() => ({
 vi.mock('@/core/ipc', () => ({
   getCurrentWindowLabel: () => 'main',
   fsReadFile: ipcMocks.fsReadFile,
+  fsReadFileChunk: ipcMocks.fsReadFileChunk,
+  fsFormatFile: ipcMocks.fsFormatFile,
   fsWriteFile: ipcMocks.fsWriteFile,
+  lspDetect: vi.fn(() => Promise.resolve([])),
+  lspStart: vi.fn(() => Promise.reject(new Error('not available'))),
+  lspRpcSend: vi.fn(() => Promise.resolve()),
+  lspStop: vi.fn(() => Promise.resolve()),
+  onLspRpcRecv: vi.fn(() => Promise.resolve(() => {})),
   gitApplyHunk: ipcMocks.gitApplyHunk,
   gitCommitDiff: ipcMocks.gitCommitDiff,
   gitDiffFile: ipcMocks.gitDiffFile,
@@ -66,6 +75,7 @@ vi.mock('@/features/sidebar', () => ({
 }));
 
 import { useWorkspaceStore } from '@/features/workspace';
+import { useSkinStore } from '@/skins';
 import { usePeekStore } from './store';
 
 describe('usePeekStore', () => {
@@ -300,5 +310,113 @@ describe('usePeekStore', () => {
     const hotExit = usePeekStore.getState().buildHotExitState();
     expect(hotExit.tabs).toHaveLength(1);
     expect(hotExit.tabs[0]?.relPath).toBe('src/d.ts');
+  });
+
+  it('supports dual-file split compare, format-on-save, markdown split, and large-file chunk tailing', async () => {
+    ipcMocks.fsReadFile
+      .mockResolvedValueOnce({
+        relPath: 'src/left.ts',
+        content: 'const  a=1;\n',
+        encoding: 'utf-8',
+        isBinary: false,
+        byteSize: 12,
+        truncated: false,
+      })
+      .mockResolvedValueOnce({
+        relPath: 'src/right.md',
+        content: '# Doc\n',
+        encoding: 'utf-8',
+        isBinary: false,
+        byteSize: 6,
+        truncated: false,
+      });
+
+    await usePeekStore.getState().openFile('src/left.ts');
+    await usePeekStore.getState().openFile('src/right.md');
+    const [leftTab, rightTab] = usePeekStore.getState().tabs;
+    expect(leftTab).toBeDefined();
+    expect(rightTab).toBeDefined();
+    if (!leftTab || !rightTab) return;
+
+    usePeekStore.getState().toggleSplitCompare();
+    expect(usePeekStore.getState().presentation).toBe('expanded');
+    expect(usePeekStore.getState().secondaryTabId).toBe(leftTab.id);
+
+    usePeekStore.getState().swapSplitTabs();
+    expect(usePeekStore.getState().activeTabId).toBe(leftTab.id);
+    expect(usePeekStore.getState().secondaryTabId).toBe(rightTab.id);
+
+    usePeekStore.getState().toggleMarkdownSplit();
+    expect(usePeekStore.getState().markdownSplit).toBe(true);
+
+    // Format-on-save formats draft before write, then falls back cleanly when formatter unavailable
+    useSkinStore.setState({ formatOnSave: true });
+    usePeekStore.getState().updateTabDraft(leftTab.id, 'const  a=2;\n');
+    ipcMocks.fsFormatFile.mockResolvedValueOnce({
+      formatted: 'const a = 2;\n',
+      formatter: 'biome',
+      changed: true,
+    });
+    ipcMocks.fsWriteFile.mockResolvedValueOnce(undefined);
+    const okFormatted = await usePeekStore.getState().saveTabById(leftTab.id);
+    expect(okFormatted).toBe(true);
+    expect(ipcMocks.fsWriteFile).toHaveBeenCalledWith(
+      '/repo/aiter',
+      'src/left.ts',
+      'const a = 2;\n',
+    );
+
+    usePeekStore.getState().updateTabDraft(rightTab.id, '# Updated\n');
+    ipcMocks.fsFormatFile.mockRejectedValueOnce(new Error('No local formatter found'));
+    ipcMocks.fsWriteFile.mockResolvedValueOnce(undefined);
+    const okFallback = await usePeekStore.getState().saveTabById(rightTab.id);
+    expect(okFallback).toBe(true);
+    expect(ipcMocks.fsWriteFile).toHaveBeenCalledWith('/repo/aiter', 'src/right.md', '# Updated\n');
+    useSkinStore.setState({ formatOnSave: false });
+
+    // Large file >2MB loads chunk state cleanly and supports pagination + tail follow
+    ipcMocks.fsReadFile.mockResolvedValueOnce({
+      relPath: 'logs/app.log',
+      content: 'truncated-head',
+      encoding: 'utf-8',
+      isBinary: false,
+      byteSize: 4_000_000,
+      truncated: true,
+    });
+    ipcMocks.fsReadFileChunk.mockResolvedValueOnce({
+      relPath: 'logs/app.log',
+      content: 'line 1\nline 2\n',
+      encoding: 'utf-8',
+      isBinary: false,
+      byteSize: 4_000_000,
+      startOffset: 0,
+      endOffset: 262_144,
+      hasPrev: false,
+      hasNext: true,
+    });
+    await usePeekStore.getState().openFile('logs/app.log');
+    const logTab = usePeekStore.getState().tabs.find((t) => t.relPath === 'logs/app.log');
+    expect(logTab?.chunkState?.hasNext).toBe(true);
+
+    if (logTab) {
+      ipcMocks.fsReadFileChunk.mockResolvedValueOnce({
+        relPath: 'logs/app.log',
+        content: 'tail line 1\ntail line 2\n',
+        encoding: 'utf-8',
+        isBinary: false,
+        byteSize: 4_000_500,
+        startOffset: 3_738_356,
+        endOffset: 4_000_500,
+        hasPrev: true,
+        hasNext: false,
+      });
+      await usePeekStore.getState().toggleTailFollow(logTab.id);
+      const afterTail = usePeekStore.getState();
+      expect(afterTail.chunkState?.tailFollow).toBe(true);
+      expect(afterTail.draftContent).toContain('tail line 2');
+    }
+
+    usePeekStore.getState().closeTab(rightTab.id, true);
+    expect(usePeekStore.getState().secondaryTabId).toBeNull();
   });
 });

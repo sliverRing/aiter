@@ -82,6 +82,7 @@ impl ConfigService {
         normalized.terminal_scrollback = normalized.terminal_scrollback.clamp(1_000, 50_000);
         normalized.quick_terminal_width = normalized.quick_terminal_width.clamp(520, 1600);
         normalized.quick_terminal_height = normalized.quick_terminal_height.clamp(260, 1000);
+        normalized.lsp_idle_timeout_secs = normalized.lsp_idle_timeout_secs.clamp(60, 3600);
         if normalized.quick_terminal_hotkey.trim().is_empty() {
             normalized.quick_terminal_hotkey = "Alt+Space".to_string();
         } else {

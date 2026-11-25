@@ -24,6 +24,7 @@ pub enum ErrorCode {
     TrashFailed,
     ClipboardError,
     GitError,
+    LspError,
     InternalError,
 }
 

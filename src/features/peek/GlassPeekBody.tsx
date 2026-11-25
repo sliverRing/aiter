@@ -1,4 +1,4 @@
-import { Suspense, lazy, useMemo, useState } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 
 import type {
   FileReadResult,
@@ -8,6 +8,7 @@ import type {
   PeekViewMode,
 } from '@/core/contracts/generated';
 import { useI18n } from '@/core/i18n';
+import { useSkinStore } from '@/skins';
 import type { EditorCursorInfo } from './CodeMirrorEditor';
 import { ImagePreview } from './ImagePreview';
 import { MarkdownPreview } from './MarkdownPreview';
@@ -15,11 +16,19 @@ import { type FeedTargetPane, SelectionFeedCapsule } from './SelectionFeedCapsul
 import { StructuredPreview } from './StructuredPreview';
 import { detectIndentationLabel, detectLanguageLabel } from './cmLanguages';
 import { parseUnifiedPatchHunks } from './diffHunks';
+import type { LspUiStatus } from './lspClient';
 import { resolvePreviewKind } from './previewHelpers';
 import { type PeekDiffLayout, type PeekSelection, usePeekStore } from './store';
+import type { LargeFileChunkState } from './tabHelpers';
 
 const LazyCodeMirrorEditor = lazy(() => import('./CodeMirrorEditor'));
 const LazyCodeMirrorDiffView = lazy(() => import('./CodeMirrorDiffView'));
+
+function formatByteLabel(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${bytes} B`;
+}
 
 export interface GlassPeekBodyProps {
   projectRoot: string;
@@ -28,6 +37,8 @@ export interface GlassPeekBodyProps {
   diffLayout: PeekDiffLayout;
   diffScope?: GitDiffScope | undefined;
   commitShortHash?: string | null | undefined;
+  markdownSplit?: boolean | undefined;
+  chunkState?: LargeFileChunkState | null | undefined;
   wordWrap: boolean;
   formatting: boolean;
   loading: boolean;
@@ -44,6 +55,9 @@ export interface GlassPeekBodyProps {
   onSave: () => void;
   onToggleWordWrap: () => void;
   onFormatFile: () => void;
+  onChunkNavigate?: ((direction: 'head' | 'prev' | 'next' | 'tail') => void) | undefined;
+  onToggleTailFollow?: (() => void) | undefined;
+  onRefreshTail?: (() => void) | undefined;
   onApplyHunk?: ((patch: string, action: GitHunkAction) => void) | undefined;
   onSwitchDiffScope?: ((scope: GitDiffScope) => void) | undefined;
   onReloadFromDisk: () => void;
@@ -60,6 +74,8 @@ export function GlassPeekBody({
   diffLayout,
   diffScope = 'head',
   commitShortHash = null,
+  markdownSplit = false,
+  chunkState = null,
   wordWrap,
   formatting,
   loading,
@@ -76,6 +92,9 @@ export function GlassPeekBody({
   onSave,
   onToggleWordWrap,
   onFormatFile,
+  onChunkNavigate,
+  onToggleTailFollow,
+  onRefreshTail,
   onApplyHunk,
   onSwitchDiffScope,
   onReloadFromDisk,
@@ -85,10 +104,25 @@ export function GlassPeekBody({
   onSendSnippet,
 }: GlassPeekBodyProps) {
   const { t } = useI18n();
+  const vimMode = useSkinStore((s) => s.editorVimMode);
+  const lspEnabled = useSkinStore((s) => s.lspEnabled);
+  const [lspStatus, setLspStatus] = useState<LspUiStatus>({ state: 'off' });
+  const [debouncedMd, setDebouncedMd] = useState(draftContent);
   const [cursorState, setCursorState] = useState<{ relPath: string; info: EditorCursorInfo }>({
     relPath,
     info: { line: 1, col: 1, selectionChars: 0, totalLines: 1 },
   });
+
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedMd(draftContent), 120);
+    return () => clearTimeout(timer);
+  }, [draftContent]);
+
+  useEffect(() => {
+    if (!chunkState?.tailFollow || !onRefreshTail) return;
+    const timer = setInterval(() => onRefreshTail(), 1500);
+    return () => clearInterval(timer);
+  }, [chunkState?.tailFollow, onRefreshTail]);
   const [hunkState, setHunkState] = useState<{
     relPath: string;
     scope: GitDiffScope;
@@ -151,7 +185,67 @@ export function GlassPeekBody({
         </div>
       ) : null}
 
-      {viewMode === 'code' && fileData?.truncated ? (
+      {viewMode === 'code' && chunkState ? (
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-subtle bg-surface/65 px-3 py-1 text-[11px] text-status-waiting select-none">
+          <span className="font-mono">
+            {t('peek.largeFileRange', {
+              start: formatByteLabel(chunkState.startOffset),
+              end: formatByteLabel(chunkState.endOffset),
+              total: formatByteLabel(chunkState.byteSize),
+            })}
+          </span>
+          {onChunkNavigate ? (
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                disabled={!chunkState.hasPrev}
+                onClick={() => onChunkNavigate('head')}
+                className="h-[20px] cursor-pointer rounded-[4px] bg-terminal/55 px-1.5 text-[10.5px] text-secondary hover:bg-hover hover:text-primary disabled:cursor-default disabled:opacity-40"
+              >
+                {t('peek.chunkHead')}
+              </button>
+              <button
+                type="button"
+                disabled={!chunkState.hasPrev}
+                onClick={() => onChunkNavigate('prev')}
+                className="h-[20px] cursor-pointer rounded-[4px] bg-terminal/55 px-1.5 text-[10.5px] text-secondary hover:bg-hover hover:text-primary disabled:cursor-default disabled:opacity-40"
+              >
+                {t('peek.chunkPrev')}
+              </button>
+              <button
+                type="button"
+                disabled={!chunkState.hasNext}
+                onClick={() => onChunkNavigate('next')}
+                className="h-[20px] cursor-pointer rounded-[4px] bg-terminal/55 px-1.5 text-[10.5px] text-secondary hover:bg-hover hover:text-primary disabled:cursor-default disabled:opacity-40"
+              >
+                {t('peek.chunkNext')}
+              </button>
+              <button
+                type="button"
+                disabled={!chunkState.hasNext}
+                onClick={() => onChunkNavigate('tail')}
+                className="h-[20px] cursor-pointer rounded-[4px] bg-terminal/55 px-1.5 text-[10.5px] text-secondary hover:bg-hover hover:text-primary disabled:cursor-default disabled:opacity-40"
+              >
+                {t('peek.chunkTail')}
+              </button>
+              {onToggleTailFollow ? (
+                <button
+                  type="button"
+                  onClick={onToggleTailFollow}
+                  className={[
+                    'h-[20px] cursor-pointer rounded-[4px] px-2 text-[10.5px] font-medium transition-colors',
+                    chunkState.tailFollow
+                      ? 'bg-active text-accent-alt'
+                      : 'bg-terminal/55 text-secondary hover:bg-hover hover:text-primary',
+                  ].join(' ')}
+                >
+                  {chunkState.tailFollow ? t('peek.tailFollowing') : t('peek.tailFollow')}
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      ) : viewMode === 'code' && fileData?.truncated ? (
         <div className="shrink-0 border-b border-subtle bg-surface/65 px-3 py-1 text-[11px] text-status-waiting">
           {t('peek.truncatedNotice')}
         </div>
@@ -279,13 +373,45 @@ export function GlassPeekBody({
                 onSelectionChange={onSelectionChange}
               />
             ) : isRichPreview && previewKind === 'markdown' ? (
-              <MarkdownPreview
-                relPath={relPath}
-                content={draftContent}
-                onOpenRelPath={(targetPath) =>
-                  void usePeekStore.getState().openFile(targetPath, { mode: 'preview' })
-                }
-              />
+              markdownSplit ? (
+                <div className="grid h-full min-h-0 grid-cols-2 divide-x divide-subtle overflow-hidden">
+                  <LazyCodeMirrorEditor
+                    projectRoot={projectRoot}
+                    relPath={relPath}
+                    content={draftContent}
+                    readOnly={readOnly}
+                    wordWrap={wordWrap}
+                    vimMode={vimMode}
+                    lspEnabled={lspEnabled}
+                    targetLine={targetLine}
+                    jumpNonce={jumpNonce}
+                    onChange={onDraftChange}
+                    onSave={onSave}
+                    onToggleWordWrap={onToggleWordWrap}
+                    onSelectionChange={onSelectionChange}
+                    onCursorChange={(info) => setCursorState({ relPath, info })}
+                    onGoToDefinition={(targetPath, line) =>
+                      void usePeekStore.getState().openFile(targetPath, { mode: 'code', line })
+                    }
+                    onLspStatusChange={setLspStatus}
+                  />
+                  <MarkdownPreview
+                    relPath={relPath}
+                    content={debouncedMd}
+                    onOpenRelPath={(targetPath) =>
+                      void usePeekStore.getState().openFile(targetPath, { mode: 'preview' })
+                    }
+                  />
+                </div>
+              ) : (
+                <MarkdownPreview
+                  relPath={relPath}
+                  content={draftContent}
+                  onOpenRelPath={(targetPath) =>
+                    void usePeekStore.getState().openFile(targetPath, { mode: 'preview' })
+                  }
+                />
+              )
             ) : isRichPreview && (previewKind === 'image' || previewKind === 'svg') ? (
               <ImagePreview
                 projectRoot={projectRoot}
@@ -298,10 +424,13 @@ export function GlassPeekBody({
               <StructuredPreview kind={previewKind} relPath={relPath} content={draftContent} />
             ) : (
               <LazyCodeMirrorEditor
+                projectRoot={projectRoot}
                 relPath={relPath}
                 content={draftContent}
                 readOnly={readOnly}
                 wordWrap={wordWrap}
+                vimMode={vimMode}
+                lspEnabled={lspEnabled}
                 targetLine={targetLine}
                 jumpNonce={jumpNonce}
                 onChange={onDraftChange}
@@ -309,6 +438,10 @@ export function GlassPeekBody({
                 onToggleWordWrap={onToggleWordWrap}
                 onSelectionChange={onSelectionChange}
                 onCursorChange={(info) => setCursorState({ relPath, info })}
+                onGoToDefinition={(targetPath, line) =>
+                  void usePeekStore.getState().openFile(targetPath, { mode: 'code', line })
+                }
+                onLspStatusChange={setLspStatus}
               />
             )}
           </Suspense>
@@ -334,6 +467,20 @@ export function GlassPeekBody({
                 : ''}
             </span>
             <span>{langLabel}</span>
+            {vimMode ? (
+              <span className="rounded-[3px] bg-active/70 px-1 font-semibold text-accent-alt">
+                {t('peek.statusVim')}
+              </span>
+            ) : null}
+            {lspStatus.state === 'ready' ? (
+              <span className="text-accent-alt">
+                {t('peek.statusLspReady', { lang: lspStatus.languageLabel })}
+              </span>
+            ) : lspStatus.state === 'starting' ? (
+              <span>{t('peek.statusLspStarting')}</span>
+            ) : lspEnabled && !readOnly ? (
+              <span>{t('peek.statusLspOff')}</span>
+            ) : null}
           </div>
           <div className="flex items-center gap-2.5">
             <span className="font-mono">

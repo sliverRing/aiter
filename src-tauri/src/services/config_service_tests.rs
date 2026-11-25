@@ -129,6 +129,10 @@ fn reads_default_settings_and_persists_updates() -> Result<(), AppError> {
         quick_terminal_hide_on_blur: false,
         quick_terminal_width: 960,
         quick_terminal_height: 520,
+        format_on_save: true,
+        editor_vim_mode: true,
+        lsp_enabled: false,
+        lsp_idle_timeout_secs: 600,
     };
     svc.save_settings(&updated)?;
 

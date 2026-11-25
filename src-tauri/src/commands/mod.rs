@@ -3,6 +3,7 @@ pub mod env;
 pub mod fs;
 pub mod git;
 pub mod history;
+pub mod lsp;
 pub mod platform;
 pub mod preset;
 pub mod project;

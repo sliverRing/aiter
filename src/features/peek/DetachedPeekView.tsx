@@ -34,6 +34,9 @@ export function DetachedPeekView() {
   const projectRoot = usePeekStore((s) => s.projectRoot);
   const viewMode = usePeekStore((s) => s.viewMode);
   const diffLayout = usePeekStore((s) => s.diffLayout);
+  const markdownSplit = usePeekStore((s) => s.markdownSplit);
+  const chunkState = usePeekStore((s) => s.chunkState);
+  const activeTabId = usePeekStore((s) => s.activeTabId);
   const targetLine = usePeekStore((s) => s.targetLine);
   const jumpNonce = usePeekStore((s) => s.jumpNonce);
   const loading = usePeekStore((s) => s.loading);
@@ -50,6 +53,10 @@ export function DetachedPeekView() {
 
   const setViewMode = usePeekStore((s) => s.setViewMode);
   const setDiffLayout = usePeekStore((s) => s.setDiffLayout);
+  const toggleMarkdownSplit = usePeekStore((s) => s.toggleMarkdownSplit);
+  const loadFileChunk = usePeekStore((s) => s.loadFileChunk);
+  const toggleTailFollow = usePeekStore((s) => s.toggleTailFollow);
+  const refreshTailTab = usePeekStore((s) => s.refreshTailTab);
   const toggleWordWrap = usePeekStore((s) => s.toggleWordWrap);
   const formatActiveFile = usePeekStore((s) => s.formatActiveFile);
   const updateDraft = usePeekStore((s) => s.updateDraft);
@@ -196,6 +203,8 @@ export function DetachedPeekView() {
             hasGitChange={viewMode === 'diff' || Boolean(diffData)}
             viewMode={viewMode}
             diffLayout={diffLayout}
+            markdownSplit={markdownSplit}
+            onToggleMarkdownSplit={toggleMarkdownSplit}
             onSetViewMode={(mode) => void setViewMode(mode)}
             onSetDiffLayout={setDiffLayout}
             onSave={() => void saveFile()}
@@ -213,6 +222,8 @@ export function DetachedPeekView() {
             relPath={relPath}
             viewMode={viewMode}
             diffLayout={diffLayout}
+            markdownSplit={markdownSplit}
+            chunkState={chunkState}
             wordWrap={wordWrap}
             formatting={formatting}
             loading={loading}
@@ -229,6 +240,11 @@ export function DetachedPeekView() {
             onSave={() => void saveFile()}
             onToggleWordWrap={toggleWordWrap}
             onFormatFile={() => void formatActiveFile()}
+            onChunkNavigate={
+              activeTabId ? (dir) => void loadFileChunk(activeTabId, dir) : undefined
+            }
+            onToggleTailFollow={activeTabId ? () => void toggleTailFollow(activeTabId) : undefined}
+            onRefreshTail={activeTabId ? () => void refreshTailTab(activeTabId) : undefined}
             onReloadFromDisk={() => void reloadFromDisk()}
             onDismissConflict={dismissDiskConflict}
             onSelectionChange={setActiveSelection}

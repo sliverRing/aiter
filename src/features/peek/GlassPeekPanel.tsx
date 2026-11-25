@@ -34,23 +34,11 @@ export function GlassPeekPanel() {
   const pinnedWidth = usePeekStore((s) => s.pinnedWidth);
   const tabsState = usePeekStore((s) => s.tabs);
   const activePeekTabId = usePeekStore((s) => s.activeTabId);
+  const secondaryTabId = usePeekStore((s) => s.secondaryTabId);
+  const markdownSplit = usePeekStore((s) => s.markdownSplit);
   const relPath = usePeekStore((s) => s.relPath);
-  const viewMode = usePeekStore((s) => s.viewMode);
-  const diffLayout = usePeekStore((s) => s.diffLayout);
-  const diffScope = usePeekStore((s) => s.diffScope);
-  const commitShortHash = usePeekStore((s) => s.commitShortHash);
-  const targetLine = usePeekStore((s) => s.targetLine);
-  const jumpNonce = usePeekStore((s) => s.jumpNonce);
-  const loading = usePeekStore((s) => s.loading);
-  const saving = usePeekStore((s) => s.saving);
-  const error = usePeekStore((s) => s.error);
-  const fileData = usePeekStore((s) => s.fileData);
-  const diffData = usePeekStore((s) => s.diffData);
-  const draftContent = usePeekStore((s) => s.draftContent);
-  const isDirty = usePeekStore((s) => s.isDirty);
   const wordWrap = usePeekStore((s) => s.wordWrap);
   const formatting = usePeekStore((s) => s.formatting);
-  const diskChangedWhileDirty = usePeekStore((s) => s.diskChangedWhileDirty);
   const activeSelection = usePeekStore((s) => s.activeSelection);
 
   const selectPeekTab = usePeekStore((s) => s.selectTab);
@@ -62,11 +50,18 @@ export function GlassPeekPanel() {
   const applyDiffHunk = usePeekStore((s) => s.applyDiffHunk);
   const togglePinned = usePeekStore((s) => s.togglePinned);
   const toggleExpanded = usePeekStore((s) => s.toggleExpanded);
+  const toggleSplitCompare = usePeekStore((s) => s.toggleSplitCompare);
+  const setSecondaryTab = usePeekStore((s) => s.setSecondaryTab);
+  const swapSplitTabs = usePeekStore((s) => s.swapSplitTabs);
+  const toggleMarkdownSplit = usePeekStore((s) => s.toggleMarkdownSplit);
   const toggleWordWrap = usePeekStore((s) => s.toggleWordWrap);
   const formatActiveFile = usePeekStore((s) => s.formatActiveFile);
   const setPinnedWidth = usePeekStore((s) => s.setPinnedWidth);
-  const updateDraft = usePeekStore((s) => s.updateDraft);
-  const saveFile = usePeekStore((s) => s.saveFile);
+  const updateTabDraft = usePeekStore((s) => s.updateTabDraft);
+  const saveTabById = usePeekStore((s) => s.saveTabById);
+  const loadFileChunk = usePeekStore((s) => s.loadFileChunk);
+  const toggleTailFollow = usePeekStore((s) => s.toggleTailFollow);
+  const refreshTailTab = usePeekStore((s) => s.refreshTailTab);
   const discardCurrentFile = usePeekStore((s) => s.discardCurrentFile);
   const reloadFromDisk = usePeekStore((s) => s.reloadFromDisk);
   const dismissDiskConflict = usePeekStore((s) => s.dismissDiskConflict);
@@ -104,20 +99,30 @@ export function GlassPeekPanel() {
 
   if (!mounted || !activeRelPath || !projectRoot) return null;
 
-  const isBinary = viewMode === 'diff' ? Boolean(diffData?.isBinary) : Boolean(fileData?.isBinary);
-  const canSave = !isBinary && !fileData?.truncated;
-  const hasGitChange = Boolean(gitEntries[activeRelPath]);
+  const primaryTab = tabsState.find((tab) => tab.id === activePeekTabId) ?? tabsState[0] ?? null;
+  const secondaryTab =
+    presentation === 'expanded' && secondaryTabId && secondaryTabId !== primaryTab?.id
+      ? (tabsState.find((tab) => tab.id === secondaryTabId) ?? null)
+      : null;
+  const splitOptions = tabsState
+    .filter((tab) => tab.id !== primaryTab?.id)
+    .map((tab) => ({ id: tab.id, title: tab.title, relPath: tab.relPath }));
 
-  const handleApplyHunk = (patch: string, action: GitHunkAction) => {
+  const handleApplyHunk = (
+    tabId: string,
+    tabRelPath: string,
+    patch: string,
+    action: GitHunkAction,
+  ) => {
     const run = () => {
-      void applyDiffHunk(patch, action).catch((err: unknown) =>
+      void applyDiffHunk(patch, action, tabId).catch((err: unknown) =>
         showToast(formatAppError(normalizeIpcError(err), t), 'error'),
       );
     };
     if (action === 'discard') {
       requestConfirm({
         title: t('peek.hunkDiscardConfirmTitle'),
-        body: t('peek.hunkDiscardConfirmBody', { path: activeRelPath }),
+        body: t('peek.hunkDiscardConfirmBody', { path: tabRelPath }),
         confirmLabel: t('confirm.discardAction'),
         onConfirm: run,
       });
@@ -126,17 +131,17 @@ export function GlassPeekPanel() {
     run();
   };
 
-  const handleDiscard = () => {
-    const status = gitEntries[activeRelPath] ?? 'modified';
+  const handleDiscard = (tabId: string, tabRelPath: string) => {
+    const status = gitEntries[tabRelPath] ?? 'modified';
     const isUntracked = status === 'untracked' || status === 'added';
     requestConfirm({
       title: t('peek.discardConfirmTitle'),
       body: isUntracked
-        ? t('peek.discardUntrackedBody', { path: activeRelPath })
-        : t('peek.discardTrackedBody', { path: activeRelPath }),
+        ? t('peek.discardUntrackedBody', { path: tabRelPath })
+        : t('peek.discardTrackedBody', { path: tabRelPath }),
       confirmLabel: t('confirm.discardAction'),
       onConfirm: () => {
-        void discardCurrentFile().catch((err: unknown) =>
+        void discardCurrentFile(tabId).catch((err: unknown) =>
           showToast(formatAppError(normalizeIpcError(err), t), 'error'),
         );
       },
@@ -191,6 +196,76 @@ export function GlassPeekPanel() {
     trackResize('col-resize', (moveEvt) => setPinnedWidth(initial - (moveEvt.clientX - startX)));
   };
 
+  const renderPaneColumn = (tab: (typeof tabsState)[number], isSecondary: boolean) => {
+    const tabIsBinary =
+      tab.viewMode === 'diff' ? Boolean(tab.diffData?.isBinary) : Boolean(tab.fileData?.isBinary);
+    const tabCanSave = !tabIsBinary && !tab.fileData?.truncated;
+    const tabHasGitChange = Boolean(gitEntries[tab.relPath]);
+    return (
+      <div key={tab.id} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        <GlassPeekHeader
+          relPath={tab.relPath}
+          isDirty={tab.isDirty}
+          canSave={tabCanSave}
+          saving={tab.saving}
+          hasGitChange={tabHasGitChange}
+          viewMode={tab.viewMode}
+          diffLayout={tab.diffLayout}
+          diffScope={tab.diffScope}
+          commitShortHash={tab.commitShortHash}
+          markdownSplit={!isSecondary ? markdownSplit : undefined}
+          onToggleMarkdownSplit={!isSecondary ? toggleMarkdownSplit : undefined}
+          secondaryTabOptions={isSecondary ? splitOptions : undefined}
+          selectedSecondaryTabId={isSecondary ? tab.id : undefined}
+          onSelectSecondaryTab={isSecondary ? (id) => setSecondaryTab(id) : undefined}
+          onSwapSplit={isSecondary ? swapSplitTabs : undefined}
+          onCloseSplit={isSecondary ? () => setSecondaryTab(null) : undefined}
+          onSetViewMode={(mode) => void setViewMode(mode, tab.id)}
+          onSetDiffLayout={(layout) => setDiffLayout(layout, tab.id)}
+          onSetDiffScope={(scope) => void setDiffScope(scope, tab.id)}
+          onSave={() => void saveTabById(tab.id)}
+          onDiscard={() => handleDiscard(tab.id, tab.relPath)}
+        />
+        <GlassPeekBody
+          projectRoot={projectRoot}
+          relPath={tab.relPath}
+          viewMode={tab.viewMode}
+          diffLayout={tab.diffLayout}
+          diffScope={tab.diffScope}
+          commitShortHash={tab.commitShortHash}
+          markdownSplit={!isSecondary ? markdownSplit : false}
+          chunkState={tab.chunkState}
+          wordWrap={wordWrap}
+          formatting={formatting}
+          loading={tab.loading}
+          error={tab.error}
+          fileData={tab.fileData}
+          diffData={tab.diffData}
+          draftContent={tab.draftContent}
+          targetLine={tab.targetLine}
+          jumpNonce={tab.jumpNonce}
+          diskChangedWhileDirty={tab.diskChangedWhileDirty}
+          activeSelection={isSecondary ? null : activeSelection}
+          panes={feedPanes}
+          onDraftChange={(next) => updateTabDraft(tab.id, next)}
+          onSave={() => void saveTabById(tab.id)}
+          onToggleWordWrap={toggleWordWrap}
+          onFormatFile={() => void formatActiveFile(tab.id)}
+          onChunkNavigate={(dir) => void loadFileChunk(tab.id, dir)}
+          onToggleTailFollow={() => void toggleTailFollow(tab.id)}
+          onRefreshTail={() => void refreshTailTab(tab.id)}
+          onApplyHunk={(patch, action) => handleApplyHunk(tab.id, tab.relPath, patch, action)}
+          onSwitchDiffScope={(scope) => void setDiffScope(scope, tab.id)}
+          onReloadFromDisk={() => void reloadFromDisk(tab.id)}
+          onDismissConflict={() => dismissDiskConflict(tab.id)}
+          onSelectionChange={setActiveSelection}
+          onSendLineRef={handleSendLineRef}
+          onSendSnippet={handleSendSnippet}
+        />
+      </div>
+    );
+  };
+
   const panelInner = (
     <div
       data-focus-scope="editor"
@@ -203,58 +278,24 @@ export function GlassPeekPanel() {
         onSelectTab={selectPeekTab}
         onCloseTab={(tabId) => closePeekTab(tabId)}
         onReorderTab={reorderPeekTab}
+        canSplitCompare={tabsState.length >= 2}
+        splitCompareActive={Boolean(secondaryTab)}
+        onToggleSplitCompare={toggleSplitCompare}
         onToggleExpand={toggleExpanded}
         onTogglePin={togglePinned}
         onDetach={() => void detachToWindow()}
         onClose={() => close()}
       />
-      <GlassPeekHeader
-        relPath={activeRelPath}
-        isDirty={isDirty}
-        canSave={canSave}
-        saving={saving}
-        hasGitChange={hasGitChange}
-        viewMode={viewMode}
-        diffLayout={diffLayout}
-        diffScope={diffScope}
-        commitShortHash={commitShortHash}
-        onSetViewMode={(mode) => void setViewMode(mode)}
-        onSetDiffLayout={setDiffLayout}
-        onSetDiffScope={(scope) => void setDiffScope(scope)}
-        onSave={() => void saveFile()}
-        onDiscard={handleDiscard}
-      />
-      <GlassPeekBody
-        projectRoot={projectRoot}
-        relPath={activeRelPath}
-        viewMode={viewMode}
-        diffLayout={diffLayout}
-        diffScope={diffScope}
-        commitShortHash={commitShortHash}
-        wordWrap={wordWrap}
-        formatting={formatting}
-        loading={loading}
-        error={error}
-        fileData={fileData}
-        diffData={diffData}
-        draftContent={draftContent}
-        targetLine={targetLine}
-        jumpNonce={jumpNonce}
-        diskChangedWhileDirty={diskChangedWhileDirty}
-        activeSelection={activeSelection}
-        panes={feedPanes}
-        onDraftChange={updateDraft}
-        onSave={() => void saveFile()}
-        onToggleWordWrap={toggleWordWrap}
-        onFormatFile={() => void formatActiveFile()}
-        onApplyHunk={handleApplyHunk}
-        onSwitchDiffScope={(scope) => void setDiffScope(scope)}
-        onReloadFromDisk={() => void reloadFromDisk()}
-        onDismissConflict={dismissDiskConflict}
-        onSelectionChange={setActiveSelection}
-        onSendLineRef={handleSendLineRef}
-        onSendSnippet={handleSendSnippet}
-      />
+      {primaryTab ? (
+        secondaryTab ? (
+          <div className="flex min-h-0 flex-1 divide-x divide-subtle overflow-hidden">
+            {renderPaneColumn(primaryTab, false)}
+            {renderPaneColumn(secondaryTab, true)}
+          </div>
+        ) : (
+          renderPaneColumn(primaryTab, false)
+        )
+      ) : null}
     </div>
   );
 

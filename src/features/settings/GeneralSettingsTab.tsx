@@ -4,6 +4,7 @@ import type { LocalePreference, TerminalCursorStyle } from '@/core/contracts/gen
 import { useI18n } from '@/core/i18n';
 import { SkinIcon } from '@/design-system/icons';
 import { Switch } from '@/design-system/primitives';
+import { lspClient } from '@/features/peek';
 import { usePresetStore } from '@/features/presets';
 import { useTerminalStore } from '@/features/terminal';
 import { DEFAULT_TERMINAL_FONT_SIZE, useSkinStore } from '@/skins';
@@ -45,6 +46,14 @@ export function GeneralSettingsTab() {
   const setTerminalCursorBlink = useSkinStore((s) => s.setTerminalCursorBlink);
   const setCopyOnSelect = useSkinStore((s) => s.setCopyOnSelect);
   const setInheritPaneCwd = useSkinStore((s) => s.setInheritPaneCwd);
+  const formatOnSave = useSkinStore((s) => s.formatOnSave);
+  const editorVimMode = useSkinStore((s) => s.editorVimMode);
+  const lspEnabled = useSkinStore((s) => s.lspEnabled);
+  const lspIdleTimeoutSecs = useSkinStore((s) => s.lspIdleTimeoutSecs);
+  const setFormatOnSave = useSkinStore((s) => s.setFormatOnSave);
+  const setEditorVimMode = useSkinStore((s) => s.setEditorVimMode);
+  const setLspEnabled = useSkinStore((s) => s.setLspEnabled);
+  const setLspIdleTimeoutSecs = useSkinStore((s) => s.setLspIdleTimeoutSecs);
   const saveCurrentSettings = useSkinStore((s) => s.saveCurrentSettings);
 
   const envSummary = useTerminalStore((s) => s.envSummary);
@@ -289,6 +298,66 @@ export function GeneralSettingsTab() {
               label={t('settings.general.inheritCwdLabel')}
             />
           </div>
+        </div>
+      </section>
+
+      <section className="space-y-1.5">
+        <h3 className="px-0.5 text-[11px] font-semibold text-muted">
+          {t('settings.editor.sectionTitle')}
+        </h3>
+        <div className="skin-card-section divide-y divide-subtle/45 overflow-hidden">
+          <div className="flex items-center justify-between gap-3 px-4 py-3">
+            <span className="text-secondary">{t('settings.editor.formatOnSaveLabel')}</span>
+            <Switch
+              checked={formatOnSave}
+              onCheckedChange={setFormatOnSave}
+              label={t('settings.editor.formatOnSaveLabel')}
+            />
+          </div>
+          <div className="flex items-center justify-between gap-3 px-4 py-3">
+            <span className="text-secondary">{t('settings.editor.vimModeLabel')}</span>
+            <Switch
+              checked={editorVimMode}
+              onCheckedChange={setEditorVimMode}
+              label={t('settings.editor.vimModeLabel')}
+            />
+          </div>
+          <div className="flex items-center justify-between gap-3 px-4 py-3">
+            <span className="text-secondary">{t('settings.editor.lspEnabledLabel')}</span>
+            <Switch
+              checked={lspEnabled}
+              onCheckedChange={(checked) => {
+                setLspEnabled(checked);
+                if (!checked) lspClient.shutdownAll();
+              }}
+              label={t('settings.editor.lspEnabledLabel')}
+            />
+          </div>
+          {lspEnabled ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+              <span className="text-secondary">{t('settings.editor.lspIdleTimeoutLabel')}</span>
+              <div className="flex items-center gap-1">
+                {([120, 300, 600, 1800] as const).map((secs) => {
+                  const active = lspIdleTimeoutSecs === secs;
+                  return (
+                    <button
+                      key={secs}
+                      type="button"
+                      onClick={() => setLspIdleTimeoutSecs(secs)}
+                      className={[
+                        'glass-pill cursor-pointer rounded-skin-sm px-2 py-0.5 font-mono text-[11px] tabular-nums-strict',
+                        active
+                          ? 'border-strong bg-active font-medium text-primary'
+                          : 'text-secondary',
+                      ].join(' ')}
+                    >
+                      {secs / 60}m
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
         </div>
       </section>
 

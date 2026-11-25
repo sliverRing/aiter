@@ -67,6 +67,52 @@ export function buildCodemirrorTheme(skin: SkinDefinition, monoFont: string | nu
       '.cm-insertedLine': {
         backgroundColor: ed.diffAddedBg,
       },
+      '.cm-tooltip': {
+        backgroundColor: 'var(--bg-surface)',
+        color: 'var(--text-primary)',
+        border: '1px solid var(--border-subtle)',
+        borderRadius: 'var(--radius-sm)',
+        boxShadow: 'var(--shadow-md)',
+      },
+      '.cm-tooltip-autocomplete > ul': {
+        fontFamily: resolvedFont,
+        fontSize: '11.5px',
+      },
+      '.cm-tooltip-autocomplete > ul > li[aria-selected]': {
+        backgroundColor: 'var(--bg-active)',
+        color: 'var(--text-primary)',
+      },
+      '.cm-aiter-hover-card': {
+        maxWidth: '460px',
+        maxHeight: '220px',
+        overflowY: 'auto',
+        padding: '6px 9px',
+        fontFamily: resolvedFont,
+        fontSize: '11.5px',
+        lineHeight: '1.45',
+        whiteSpace: 'pre-wrap',
+        color: 'var(--text-primary)',
+      },
+      '.cm-lintRange-error': {
+        textDecoration: 'underline wavy var(--status-deleted)',
+      },
+      '.cm-lintRange-warning': {
+        textDecoration: 'underline wavy var(--status-waiting)',
+      },
+      '.cm-lintRange-info': {
+        textDecoration: 'underline dotted var(--accent-alt)',
+      },
+      '.cm-diagnostic': {
+        padding: '4px 8px',
+        fontFamily: resolvedFont,
+        fontSize: '11.5px',
+      },
+      '.cm-diagnostic-error': {
+        borderLeft: '3px solid var(--status-deleted)',
+      },
+      '.cm-diagnostic-warning': {
+        borderLeft: '3px solid var(--status-waiting)',
+      },
     },
     { dark: skin.meta.mode === 'dark' },
   );

@@ -18,9 +18,15 @@ import { useEffect, useRef } from 'react';
 
 import { useSkinStore } from '@/skins';
 import { loadLanguageExtension } from './cmLanguages';
+import { buildLspAndCompletionExtensions } from './cmLspExtension';
 import { buildCodemirrorTheme } from './cmTheme';
+import type { LspUiStatus } from './lspClient';
 import { extractPeekSelection } from './selectionHelpers';
 import type { PeekSelection } from './store';
+
+const vimSaveHandlers = new WeakMap<EditorView, () => void>();
+let lastFocusedSaveHandler: (() => void) | null = null;
+let vimExRegistered = false;
 
 const setFlashLineEffect = StateEffect.define<number | null>();
 
@@ -77,10 +83,13 @@ function readCursorInfo(state: EditorState): EditorCursorInfo {
 }
 
 export interface CodeMirrorEditorProps {
+  projectRoot?: string | undefined;
   relPath: string;
   content: string;
   readOnly: boolean;
   wordWrap?: boolean | undefined;
+  vimMode?: boolean | undefined;
+  lspEnabled?: boolean | undefined;
   targetLine: number | null;
   jumpNonce: number;
   onChange: (next: string) => void;
@@ -88,13 +97,18 @@ export interface CodeMirrorEditorProps {
   onToggleWordWrap?: (() => void) | undefined;
   onSelectionChange: (selection: PeekSelection | null) => void;
   onCursorChange?: ((info: EditorCursorInfo) => void) | undefined;
+  onGoToDefinition?: ((relPath: string, line: number) => void) | undefined;
+  onLspStatusChange?: ((status: LspUiStatus) => void) | undefined;
 }
 
 export function CodeMirrorEditor({
+  projectRoot,
   relPath,
   content,
   readOnly,
   wordWrap = false,
+  vimMode = false,
+  lspEnabled = true,
   targetLine,
   jumpNonce,
   onChange,
@@ -102,6 +116,8 @@ export function CodeMirrorEditor({
   onToggleWordWrap,
   onSelectionChange,
   onCursorChange,
+  onGoToDefinition,
+  onLspStatusChange,
 }: CodeMirrorEditorProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
@@ -110,6 +126,8 @@ export function CodeMirrorEditor({
     lang: new Compartment(),
     readOnly: new Compartment(),
     wrap: new Compartment(),
+    vim: new Compartment(),
+    lsp: new Compartment(),
   });
   const callbacksRef = useRef({
     onChange,
@@ -117,8 +135,18 @@ export function CodeMirrorEditor({
     onToggleWordWrap,
     onSelectionChange,
     onCursorChange,
+    onGoToDefinition,
+    onLspStatusChange,
   });
-  callbacksRef.current = { onChange, onSave, onToggleWordWrap, onSelectionChange, onCursorChange };
+  callbacksRef.current = {
+    onChange,
+    onSave,
+    onToggleWordWrap,
+    onSelectionChange,
+    onCursorChange,
+    onGoToDefinition,
+    onLspStatusChange,
+  };
   const applyingExternalRef = useRef(false);
   const lastJumpedKeyRef = useRef<string | null>(null);
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -131,12 +159,13 @@ export function CodeMirrorEditor({
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
-    const { theme, lang, readOnly: readOnlyComp, wrap } = compsRef.current;
+    const { theme, lang, readOnly: readOnlyComp, wrap, vim, lsp } = compsRef.current;
     const skinState = useSkinStore.getState();
 
     const state = EditorState.create({
       doc: content,
       extensions: [
+        vim.of([]),
         lineNumbers(),
         highlightActiveLineGutter(),
         highlightActiveLine(),
@@ -176,7 +205,11 @@ export function CodeMirrorEditor({
         lang.of([]),
         readOnlyComp.of(EditorState.readOnly.of(readOnly)),
         wrap.of(wordWrap ? EditorView.lineWrapping : []),
+        lsp.of([]),
         EditorView.updateListener.of((update) => {
+          if (update.focusChanged && update.view.hasFocus) {
+            lastFocusedSaveHandler = () => callbacksRef.current.onSave();
+          }
           if (update.docChanged && !applyingExternalRef.current) {
             callbacksRef.current.onChange(update.state.doc.toString());
           }
@@ -190,6 +223,8 @@ export function CodeMirrorEditor({
 
     const view = new EditorView({ state, parent: host });
     viewRef.current = view;
+    vimSaveHandlers.set(view, () => callbacksRef.current.onSave());
+    lastFocusedSaveHandler = () => callbacksRef.current.onSave();
     callbacksRef.current.onCursorChange?.(readCursorInfo(view.state));
 
     return () => {
@@ -250,6 +285,54 @@ export function CodeMirrorEditor({
       cancelled = true;
     };
   }, [relPath]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    if (!vimMode) {
+      view.dispatch({ effects: compsRef.current.vim.reconfigure([]) });
+      return;
+    }
+    let cancelled = false;
+    void import('@replit/codemirror-vim').then(({ Vim, vim }) => {
+      if (cancelled || !viewRef.current) return;
+      if (!vimExRegistered) {
+        vimExRegistered = true;
+        Vim.defineEx('write', 'w', (cm) => {
+          const cm6 = (cm as unknown as { cm6?: EditorView }).cm6;
+          if (cm6) {
+            vimSaveHandlers.get(cm6)?.();
+          } else {
+            lastFocusedSaveHandler?.();
+          }
+        });
+      }
+      viewRef.current.dispatch({
+        effects: compsRef.current.vim.reconfigure(vim({ status: false })),
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [vimMode]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    view.dispatch({
+      effects: compsRef.current.lsp.reconfigure(
+        buildLspAndCompletionExtensions({
+          projectRoot,
+          relPath,
+          readOnly,
+          lspEnabled,
+          onGoToDefinition: (targetPath, line) =>
+            callbacksRef.current.onGoToDefinition?.(targetPath, line),
+          onLspStatusChange: (st) => callbacksRef.current.onLspStatusChange?.(st),
+        }),
+      ),
+    });
+  }, [projectRoot, relPath, readOnly, lspEnabled]);
 
   const hasContent = content.length > 0;
   useEffect(() => {

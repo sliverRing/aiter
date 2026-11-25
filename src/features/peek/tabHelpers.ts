@@ -9,6 +9,15 @@ import type { GlassTabKind, PeekPresentation } from './detachHelpers';
 
 export type PeekDiffLayout = 'unified' | 'split';
 
+export interface LargeFileChunkState {
+  byteSize: number;
+  startOffset: number;
+  endOffset: number;
+  hasPrev: boolean;
+  hasNext: boolean;
+  tailFollow: boolean;
+}
+
 export interface GlassTabState {
   id: string;
   kind: GlassTabKind;
@@ -30,6 +39,7 @@ export interface GlassTabState {
   savedContent: string;
   isDirty: boolean;
   diskChangedWhileDirty: boolean;
+  chunkState: LargeFileChunkState | null;
   pinned?: boolean | undefined;
 }
 
@@ -57,6 +67,7 @@ export interface ActiveTabMirror {
   savedContent: string;
   isDirty: boolean;
   diskChangedWhileDirty: boolean;
+  chunkState: LargeFileChunkState | null;
 }
 
 export const EMPTY_ACTIVE_MIRROR: ActiveTabMirror = {
@@ -77,6 +88,7 @@ export const EMPTY_ACTIVE_MIRROR: ActiveTabMirror = {
   savedContent: '',
   isDirty: false,
   diskChangedWhileDirty: false,
+  chunkState: null,
 };
 
 export function basenameOfPath(relPath: string): string {
@@ -107,6 +119,7 @@ export function syncActiveTabMirror(
     savedContent: active.savedContent,
     isDirty: active.isDirty,
     diskChangedWhileDirty: active.diskChangedWhileDirty,
+    chunkState: active.chunkState,
   };
 }
 

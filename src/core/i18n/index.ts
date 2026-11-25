@@ -65,6 +65,7 @@ export function formatAppError(err: AppErrorPayload, t: TranslateFn = translate(
     TRASH_FAILED: () => t('error.TRASH_FAILED', { detail: err.message }),
     CLIPBOARD_ERROR: () => t('error.CLIPBOARD_ERROR', { detail: err.message }),
     GIT_ERROR: () => t('error.GIT_ERROR', { detail: err.message }),
+    LSP_ERROR: () => t('error.LSP_ERROR', { detail: err.message }),
     INTERNAL_ERROR: () => t('error.INTERNAL_ERROR', { detail: err.message }),
   };
   return map[err.code]();

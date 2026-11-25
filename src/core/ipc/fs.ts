@@ -4,6 +4,7 @@ import type {
   ContentSearchRequest,
   ContentSearchResult,
   DirEntryNode,
+  FileChunkReadResult,
   FileReadResult,
   FormatFileResult,
   FsEntryKind,
@@ -66,6 +67,20 @@ export async function fsRevealInOs(projectRoot: string, relPath: string): Promis
 
 export async function fsReadFile(projectRoot: string, relPath: string): Promise<FileReadResult> {
   return invokeCommand<FileReadResult>('fs_read_file', { projectRoot, relPath });
+}
+
+export async function fsReadFileChunk(
+  projectRoot: string,
+  relPath: string,
+  opts?: { offset?: number; maxBytes?: number; fromEnd?: boolean },
+): Promise<FileChunkReadResult> {
+  return invokeCommand<FileChunkReadResult>('fs_read_file_chunk', {
+    projectRoot,
+    relPath,
+    offset: opts?.offset ?? null,
+    maxBytes: opts?.maxBytes ?? null,
+    fromEnd: opts?.fromEnd ?? false,
+  });
 }
 
 export async function fsWriteFile(

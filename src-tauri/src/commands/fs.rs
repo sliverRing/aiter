@@ -4,8 +4,8 @@ use tauri::{State, Window};
 
 use crate::contracts::{
     ContentReplaceRequest, ContentReplaceResult, ContentSearchRequest, ContentSearchResult,
-    DirEntryNode, FileReadResult, FormatFileResult, FsEntryKind, FuzzyFileMatch,
-    ImagePreviewResult,
+    DirEntryNode, FileChunkReadResult, FileReadResult, FormatFileResult, FsEntryKind,
+    FuzzyFileMatch, ImagePreviewResult,
 };
 use crate::error::{AppError, ErrorCode};
 use crate::services::fs_format;
@@ -124,6 +124,26 @@ pub async fn fs_read_file(
     tauri::async_runtime::spawn_blocking(move || provider.read_file(&rel_path))
         .await
         .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?
+}
+
+#[tauri::command]
+pub async fn fs_read_file_chunk(
+    window: Window,
+    state: State<'_, AppState>,
+    project_root: String,
+    rel_path: String,
+    offset: Option<u64>,
+    max_bytes: Option<u32>,
+    from_end: bool,
+) -> Result<FileChunkReadResult, AppError> {
+    let provider = state
+        .window_registry
+        .resolve_fs_provider(Some(window.label()), &project_root)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        provider.read_file_chunk(&rel_path, offset, max_bytes, from_end)
+    })
+    .await
+    .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?
 }
 
 #[tauri::command]

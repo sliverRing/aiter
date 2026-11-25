@@ -6,6 +6,7 @@ import type {
   FsChangedEvent,
   GitStatusChangedEvent,
   LayoutCommandEvent,
+  LspRpcRecvEvent,
   PeekDetachedClosedEvent,
   PeekInjectEvent,
   PeekOpenFileEvent,
@@ -87,4 +88,8 @@ export async function onSettingsChanged(
 
 export async function onQuickTerminalShown(handler: () => void): Promise<UnlistenFn> {
   return getCurrentWindow().listen('quick-terminal-shown', () => handler());
+}
+
+export async function onLspRpcRecv(handler: (event: LspRpcRecvEvent) => void): Promise<UnlistenFn> {
+  return getCurrentWindow().listen<LspRpcRecvEvent>('lsp-rpc-recv', (e) => handler(e.payload));
 }

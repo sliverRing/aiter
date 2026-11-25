@@ -35,6 +35,9 @@ pub async fn settings_save(
     };
 
     state.platform.apply_settings_cache(&normalized);
+    state
+        .lsp_manager
+        .set_idle_timeout_secs(normalized.lsp_idle_timeout_secs);
     let tray_res = platform::tray::sync_tray(&app, normalized.tray_enabled);
     let hotkey_res = platform::hotkey::sync_quick_terminal_hotkey(
         &app,

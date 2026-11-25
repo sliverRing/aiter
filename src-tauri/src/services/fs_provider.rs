@@ -2,7 +2,8 @@ use std::path::PathBuf;
 
 use crate::contracts::{
     ContentReplaceRequest, ContentReplaceResult, ContentSearchRequest, ContentSearchResult,
-    DirEntryNode, FileReadResult, FsEntryKind, FuzzyFileMatch, ImagePreviewResult,
+    DirEntryNode, FileChunkReadResult, FileReadResult, FsEntryKind, FuzzyFileMatch,
+    ImagePreviewResult,
 };
 use crate::error::AppError;
 use crate::services::{fs_format, fs_search, fs_service};
@@ -21,6 +22,14 @@ pub trait WorkspaceFsProvider: Send + Sync {
     fn trash_entry(&self, rel_path: &str) -> Result<(), AppError>;
 
     fn read_file(&self, rel_path: &str) -> Result<FileReadResult, AppError>;
+
+    fn read_file_chunk(
+        &self,
+        rel_path: &str,
+        offset: Option<u64>,
+        max_bytes: Option<u32>,
+        from_end: bool,
+    ) -> Result<FileChunkReadResult, AppError>;
 
     fn write_file(&self, rel_path: &str, content: &str) -> Result<(), AppError>;
 
@@ -75,6 +84,16 @@ impl WorkspaceFsProvider for LocalFsProvider {
 
     fn read_file(&self, rel_path: &str) -> Result<FileReadResult, AppError> {
         fs_service::read_file(&self.root, rel_path)
+    }
+
+    fn read_file_chunk(
+        &self,
+        rel_path: &str,
+        offset: Option<u64>,
+        max_bytes: Option<u32>,
+        from_end: bool,
+    ) -> Result<FileChunkReadResult, AppError> {
+        fs_service::read_file_chunk(&self.root, rel_path, offset, max_bytes, from_end)
     }
 
     fn write_file(&self, rel_path: &str, content: &str) -> Result<(), AppError> {

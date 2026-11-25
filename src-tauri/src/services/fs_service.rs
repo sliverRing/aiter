@@ -1,17 +1,22 @@
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 
 use ignore::WalkBuilder;
 
-use crate::contracts::{DirEntryNode, FileReadResult, FsEntryKind, FuzzyFileMatch};
+use crate::contracts::{
+    DirEntryNode, FileChunkReadResult, FileReadResult, FsEntryKind, FuzzyFileMatch,
+};
 use crate::error::{AppError, ErrorCode};
 use crate::services::fs_fuzzy::{make_fuzzy_match, score_fuzzy_path};
 
 const MAX_FUZZY_FILES: usize = 50_000;
 pub const MAX_PEEK_READ_BYTES: u64 = 2 * 1024 * 1024;
+pub const DEFAULT_CHUNK_READ_BYTES: u32 = 256 * 1024;
+pub const MIN_CHUNK_READ_BYTES: u32 = 16 * 1024;
+pub const MAX_CHUNK_READ_BYTES: u32 = 1024 * 1024;
 
 pub fn resolve_safe_path(
     project_root: &str,
@@ -367,6 +372,135 @@ pub fn read_file(project_root: &str, rel_path: &str) -> Result<FileReadResult, A
         byte_size,
         truncated,
     })
+}
+
+pub fn read_file_chunk(
+    project_root: &str,
+    rel_path: &str,
+    offset: Option<u64>,
+    max_bytes: Option<u32>,
+    from_end: bool,
+) -> Result<FileChunkReadResult, AppError> {
+    if rel_path.trim().is_empty() {
+        return Err(AppError::new(
+            ErrorCode::InvalidInput,
+            "File path cannot be empty",
+        ));
+    }
+    let (canon_root, target) = resolve_safe_path(project_root, rel_path, true)?;
+    if target.is_dir() {
+        return Err(AppError::new(
+            ErrorCode::InvalidInput,
+            "Target path is a directory",
+        ));
+    }
+    let norm_rel = target
+        .strip_prefix(&canon_root)
+        .unwrap_or(&target)
+        .to_string_lossy()
+        .replace('\\', "/");
+    let meta =
+        fs::metadata(&target).map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?;
+    let byte_size = meta.len();
+    let chunk_len = u64::from(
+        max_bytes
+            .unwrap_or(DEFAULT_CHUNK_READ_BYTES)
+            .clamp(MIN_CHUNK_READ_BYTES, MAX_CHUNK_READ_BYTES),
+    );
+    let raw_start = if from_end {
+        byte_size.saturating_sub(chunk_len)
+    } else {
+        offset.unwrap_or(0).min(byte_size)
+    };
+    let mut file =
+        File::open(&target).map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?;
+    file.seek(SeekFrom::Start(raw_start))
+        .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?;
+    let mut buf = Vec::new();
+    file.take(chunk_len)
+        .read_to_end(&mut buf)
+        .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?;
+
+    let probe_len = buf.len().min(8192);
+    if buf[..probe_len].contains(&0) {
+        return Ok(FileChunkReadResult {
+            rel_path: norm_rel,
+            content: String::new(),
+            encoding: "binary".to_string(),
+            is_binary: true,
+            byte_size,
+            start_offset: raw_start,
+            end_offset: raw_start,
+            has_prev: raw_start > 0,
+            has_next: false,
+        });
+    }
+
+    let (content, is_binary) = decode_chunk_utf8(&buf, raw_start, byte_size);
+    if is_binary {
+        return Ok(FileChunkReadResult {
+            rel_path: norm_rel,
+            content: String::new(),
+            encoding: "binary".to_string(),
+            is_binary: true,
+            byte_size,
+            start_offset: raw_start,
+            end_offset: raw_start,
+            has_prev: raw_start > 0,
+            has_next: false,
+        });
+    }
+
+    let lead_skip = if raw_start > 0 {
+        buf.iter()
+            .take(3)
+            .take_while(|b| (*b & 0xC0) == 0x80)
+            .count()
+    } else {
+        0
+    };
+    let start_offset = raw_start + u64::try_from(lead_skip).unwrap_or(0);
+    let end_offset = start_offset + u64::try_from(content.len()).unwrap_or(0);
+    Ok(FileChunkReadResult {
+        rel_path: norm_rel,
+        content,
+        encoding: "utf-8".to_string(),
+        is_binary: false,
+        byte_size,
+        start_offset,
+        end_offset,
+        has_prev: start_offset > 0,
+        has_next: end_offset < byte_size,
+    })
+}
+
+fn decode_chunk_utf8(buf: &[u8], raw_start: u64, byte_size: u64) -> (String, bool) {
+    let lead_skip = if raw_start > 0 {
+        buf.iter()
+            .take(3)
+            .take_while(|b| (*b & 0xC0) == 0x80)
+            .count()
+    } else {
+        0
+    };
+    let trimmed = &buf[lead_skip..];
+    match std::str::from_utf8(trimmed) {
+        Ok(text) => (text.to_string(), false),
+        Err(err) => {
+            if err.error_len().is_none() {
+                if let Ok(prefix) = std::str::from_utf8(&trimmed[..err.valid_up_to()]) {
+                    return (prefix.to_string(), false);
+                }
+                return (String::new(), true);
+            }
+            if raw_start > 0 || raw_start + u64::try_from(buf.len()).unwrap_or(0) < byte_size {
+                let safe = &trimmed[..err.valid_up_to()];
+                (String::from_utf8_lossy(safe).to_string(), false)
+            } else {
+                (String::new(), true)
+            }
+        }
+    }
 }
 
 pub fn write_file(project_root: &str, rel_path: &str, content: &str) -> Result<(), AppError> {

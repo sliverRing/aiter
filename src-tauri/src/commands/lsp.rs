@@ -1,0 +1,69 @@
+#![allow(clippy::needless_pass_by_value)]
+
+use std::sync::Arc;
+
+use tauri::{AppHandle, Emitter, State, Window};
+
+use crate::contracts::{LspDetectItem, LspServerId, LspStartResult};
+use crate::error::AppError;
+use crate::services::lsp_manager::LspEventSink;
+use crate::AppState;
+
+#[tauri::command]
+pub async fn lsp_detect(
+    state: State<'_, AppState>,
+    project_root: String,
+) -> Result<Vec<LspDetectItem>, AppError> {
+    let env_service = state.env_service.clone();
+    let lsp = Arc::clone(&state.lsp_manager);
+    tauri::async_runtime::spawn_blocking(move || {
+        let resolved_env = env_service.get_or_probe();
+        lsp.detect(&project_root, &resolved_env)
+    })
+    .await
+    .map_err(|err| AppError::new(crate::error::ErrorCode::LspError, err.to_string()))?
+}
+
+#[tauri::command]
+pub async fn lsp_start(
+    app: AppHandle,
+    window: Window,
+    state: State<'_, AppState>,
+    project_root: String,
+    server_id: LspServerId,
+) -> Result<LspStartResult, AppError> {
+    let window_label = window.label().to_string();
+    let env_service = state.env_service.clone();
+    let lsp = Arc::clone(&state.lsp_manager);
+    let sink: LspEventSink = Arc::new(move |evt, labels| {
+        for lbl in labels {
+            let _ = app.emit_to(&lbl, "lsp-rpc-recv", &evt);
+        }
+    });
+    tauri::async_runtime::spawn_blocking(move || {
+        let resolved_env = env_service.get_or_probe();
+        lsp.start(&project_root, server_id, &window_label, &resolved_env, sink)
+    })
+    .await
+    .map_err(|err| AppError::new(crate::error::ErrorCode::LspError, err.to_string()))?
+}
+
+#[tauri::command]
+pub async fn lsp_rpc_send(
+    state: State<'_, AppState>,
+    session_id: String,
+    message: String,
+) -> Result<(), AppError> {
+    let lsp = Arc::clone(&state.lsp_manager);
+    tauri::async_runtime::spawn_blocking(move || lsp.send_rpc(&session_id, &message))
+        .await
+        .map_err(|err| AppError::new(crate::error::ErrorCode::LspError, err.to_string()))?
+}
+
+#[tauri::command]
+pub async fn lsp_stop(state: State<'_, AppState>, session_id: String) -> Result<(), AppError> {
+    let lsp = Arc::clone(&state.lsp_manager);
+    tauri::async_runtime::spawn_blocking(move || lsp.stop(&session_id))
+        .await
+        .map_err(|err| AppError::new(crate::error::ErrorCode::LspError, err.to_string()))?
+}

@@ -17,6 +17,13 @@ export interface GlassPeekHeaderProps {
   diffLayout: PeekDiffLayout;
   diffScope?: GitDiffScope | undefined;
   commitShortHash?: string | null | undefined;
+  markdownSplit?: boolean | undefined;
+  onToggleMarkdownSplit?: (() => void) | undefined;
+  secondaryTabOptions?: ReadonlyArray<{ id: string; title: string; relPath: string }> | undefined;
+  selectedSecondaryTabId?: string | undefined;
+  onSelectSecondaryTab?: ((tabId: string) => void) | undefined;
+  onSwapSplit?: (() => void) | undefined;
+  onCloseSplit?: (() => void) | undefined;
   onSetViewMode: (mode: PeekViewMode) => void;
   onSetDiffLayout: (layout: PeekDiffLayout) => void;
   onSetDiffScope?: ((scope: GitDiffScope) => void) | undefined;
@@ -34,6 +41,13 @@ export function GlassPeekHeader({
   diffLayout,
   diffScope = 'head',
   commitShortHash = null,
+  markdownSplit = false,
+  onToggleMarkdownSplit,
+  secondaryTabOptions,
+  selectedSecondaryTabId,
+  onSelectSecondaryTab,
+  onSwapSplit,
+  onCloseSplit,
   onSetViewMode,
   onSetDiffLayout,
   onSetDiffScope,
@@ -109,6 +123,22 @@ export function GlassPeekHeader({
                 <span>{t('peek.modePreview')}</span>
               </button>
             ) : null}
+            {previewKind === 'markdown' && onToggleMarkdownSplit ? (
+              <button
+                type="button"
+                onClick={onToggleMarkdownSplit}
+                data-tooltip={t('peek.mdSplitAria')}
+                className={[
+                  'inline-flex h-[20px] cursor-pointer items-center gap-1 rounded-[4px] px-1.5 font-medium transition-colors',
+                  markdownSplit && viewMode === 'preview'
+                    ? 'bg-active text-accent-alt'
+                    : 'text-muted hover:text-primary',
+                ].join(' ')}
+              >
+                <SkinIcon name="split-horizontal" size={14} packId={packId} />
+                <span>{t('peek.mdSplitLabel')}</span>
+              </button>
+            ) : null}
             <button
               type="button"
               onClick={() => onSetViewMode('diff')}
@@ -180,6 +210,45 @@ export function GlassPeekHeader({
           >
             <SkinIcon name="discard" size={14} packId={packId} />
           </button>
+        ) : null}
+
+        {secondaryTabOptions && onSelectSecondaryTab ? (
+          <div className="ml-1 flex items-center gap-1 border-l border-subtle pl-1.5">
+            <select
+              aria-label={t('peek.splitCompareSelectPlaceholder')}
+              value={selectedSecondaryTabId ?? ''}
+              onChange={(e) => onSelectSecondaryTab(e.target.value)}
+              className="skin-input h-[22px] max-w-[130px] cursor-pointer px-1.5 text-[10.5px] text-primary outline-none"
+            >
+              {secondaryTabOptions.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.title}
+                </option>
+              ))}
+            </select>
+            {onSwapSplit ? (
+              <button
+                type="button"
+                onClick={onSwapSplit}
+                aria-label={t('peek.splitCompareSwapAria')}
+                data-tooltip={t('peek.splitCompareSwapAria')}
+                className="cursor-pointer rounded-[4px] p-1 text-muted hover:bg-hover hover:text-primary"
+              >
+                <SkinIcon name="split-horizontal" size={14} packId={packId} />
+              </button>
+            ) : null}
+            {onCloseSplit ? (
+              <button
+                type="button"
+                onClick={onCloseSplit}
+                aria-label={t('peek.splitCompareCloseAria')}
+                data-tooltip={t('peek.splitCompareCloseAria')}
+                className="cursor-pointer rounded-[4px] p-1 text-muted hover:bg-hover hover:text-primary"
+              >
+                <SkinIcon name="close" size={14} packId={packId} />
+              </button>
+            ) : null}
+          </div>
         ) : null}
       </div>
     </div>

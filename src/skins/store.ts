@@ -18,6 +18,7 @@ export const DEFAULT_TERMINAL_SCROLLBACK = 10_000;
 export const DEFAULT_QUICK_TERMINAL_HOTKEY = 'Alt+Space';
 export const DEFAULT_QUICK_TERMINAL_WIDTH = 860;
 export const DEFAULT_QUICK_TERMINAL_HEIGHT = 460;
+export const DEFAULT_LSP_IDLE_TIMEOUT_SECS = 300;
 
 interface SkinState {
   activeSkin: SkinDefinition;
@@ -40,6 +41,10 @@ interface SkinState {
   quickTerminalHideOnBlur: boolean;
   quickTerminalWidth: number;
   quickTerminalHeight: number;
+  formatOnSave: boolean;
+  editorVimMode: boolean;
+  lspEnabled: boolean;
+  lspIdleTimeoutSecs: number;
   hydrateFromSettings: (settings: AppSettings) => Promise<void>;
   setSkin: (skin: SkinDefinition) => Promise<void>;
   setSkinById: (skinId: string) => Promise<void>;
@@ -64,6 +69,10 @@ interface SkinState {
   setQuickTerminalHotkey: (hotkey: string) => Promise<void>;
   setQuickTerminalHideOnBlur: (hide: boolean) => void;
   setQuickTerminalSize: (width: number, height: number) => void;
+  setFormatOnSave: (enabled: boolean) => void;
+  setEditorVimMode: (enabled: boolean) => void;
+  setLspEnabled: (enabled: boolean) => void;
+  setLspIdleTimeoutSecs: (secs: number) => void;
   saveCurrentSettings: () => void;
 }
 
@@ -91,6 +100,11 @@ function clampQuickHeight(height: number): number {
   return Math.min(1000, Math.max(260, Math.round(height)));
 }
 
+function clampLspIdleTimeout(secs: number): number {
+  if (!Number.isFinite(secs)) return DEFAULT_LSP_IDLE_TIMEOUT_SECS;
+  return Math.min(3600, Math.max(60, Math.round(secs)));
+}
+
 function buildSettingsSnapshot(state: SkinState): AppSettings {
   const skinToPersist = state.isPreviewing ? state.committedSkin : state.activeSkin;
   return {
@@ -113,6 +127,10 @@ function buildSettingsSnapshot(state: SkinState): AppSettings {
     quickTerminalHideOnBlur: state.quickTerminalHideOnBlur,
     quickTerminalWidth: state.quickTerminalWidth,
     quickTerminalHeight: state.quickTerminalHeight,
+    formatOnSave: state.formatOnSave,
+    editorVimMode: state.editorVimMode,
+    lspEnabled: state.lspEnabled,
+    lspIdleTimeoutSecs: state.lspIdleTimeoutSecs,
   };
 }
 
@@ -145,6 +163,10 @@ export const useSkinStore = create<SkinState>((set, get) => ({
   quickTerminalHideOnBlur: true,
   quickTerminalWidth: DEFAULT_QUICK_TERMINAL_WIDTH,
   quickTerminalHeight: DEFAULT_QUICK_TERMINAL_HEIGHT,
+  formatOnSave: false,
+  editorVimMode: false,
+  lspEnabled: true,
+  lspIdleTimeoutSecs: DEFAULT_LSP_IDLE_TIMEOUT_SECS,
 
   hydrateFromSettings: async (settings) => {
     const skin = findSkinById(settings.skinId);
@@ -183,6 +205,12 @@ export const useSkinStore = create<SkinState>((set, get) => ({
       ),
       quickTerminalHeight: clampQuickHeight(
         settings.quickTerminalHeight ?? DEFAULT_QUICK_TERMINAL_HEIGHT,
+      ),
+      formatOnSave: settings.formatOnSave ?? false,
+      editorVimMode: settings.editorVimMode ?? false,
+      lspEnabled: settings.lspEnabled ?? true,
+      lspIdleTimeoutSecs: clampLspIdleTimeout(
+        settings.lspIdleTimeoutSecs ?? DEFAULT_LSP_IDLE_TIMEOUT_SECS,
       ),
     });
     await applySkin(
@@ -330,6 +358,26 @@ export const useSkinStore = create<SkinState>((set, get) => ({
       quickTerminalWidth: clampQuickWidth(width),
       quickTerminalHeight: clampQuickHeight(height),
     });
+    void persistSnapshot(get());
+  },
+
+  setFormatOnSave: (formatOnSave) => {
+    set({ formatOnSave });
+    void persistSnapshot(get());
+  },
+
+  setEditorVimMode: (editorVimMode) => {
+    set({ editorVimMode });
+    void persistSnapshot(get());
+  },
+
+  setLspEnabled: (lspEnabled) => {
+    set({ lspEnabled });
+    void persistSnapshot(get());
+  },
+
+  setLspIdleTimeoutSecs: (secs) => {
+    set({ lspIdleTimeoutSecs: clampLspIdleTimeout(secs) });
     void persistSnapshot(get());
   },
 

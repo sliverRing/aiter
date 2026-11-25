@@ -5,8 +5,8 @@ use crate::contracts::FsEntryKind;
 use crate::error::{AppError, ErrorCode};
 
 use super::{
-    create_entry, fuzzy_search, read_dir, read_file, rename_entry, resolve_safe_path, write_file,
-    MAX_PEEK_READ_BYTES,
+    create_entry, fuzzy_search, read_dir, read_file, read_file_chunk, rename_entry,
+    resolve_safe_path, write_file, MAX_PEEK_READ_BYTES,
 };
 
 fn temp_test_dir(name: &str) -> PathBuf {
@@ -149,5 +149,41 @@ fn rejects_dangling_symlink_escape_while_allowing_internal_symlink() -> Result<(
 
     let _ = fs::remove_dir_all(&root);
     let _ = fs::remove_dir_all(&outside);
+    Ok(())
+}
+
+#[test]
+fn reads_large_file_chunks_head_mid_tail_and_utf8_boundaries() -> Result<(), AppError> {
+    let root = temp_test_dir("chunks");
+    let root_str = root.to_string_lossy();
+
+    let payload = "alpha-中文字界线-omega-".repeat(2500);
+    write_file(&root_str, "logs/app.log", &payload)?;
+    let total = u64::try_from(payload.len()).unwrap_or(0);
+
+    let head = read_file_chunk(&root_str, "logs/app.log", Some(0), Some(16_384), false)?;
+    assert_eq!(head.start_offset, 0);
+    assert!(head.end_offset <= 16_384);
+    assert!(!head.has_prev);
+    assert!(head.has_next);
+    assert_eq!(head.byte_size, total);
+    assert!(head.content.starts_with("alpha-"));
+
+    // Start at an unaligned offset right inside a multi-byte UTF-8 sequence
+    let mid = read_file_chunk(&root_str, "logs/app.log", Some(7), Some(16_384), false)?;
+    assert!(mid.has_prev);
+    assert!(mid.has_next);
+    assert!(mid.start_offset >= 7 && mid.start_offset <= 10);
+
+    let tail = read_file_chunk(&root_str, "logs/app.log", None, Some(16_384), true)?;
+    assert!(tail.has_prev);
+    assert!(!tail.has_next);
+    assert_eq!(tail.end_offset, total);
+    assert!(tail.content.ends_with("-omega-"));
+
+    let err_escape = read_file_chunk(&root_str, "../etc/passwd", Some(0), None, false).err();
+    assert_eq!(err_escape.map(|e| e.code), Some(ErrorCode::PathOutOfBounds));
+
+    let _ = fs::remove_dir_all(&root);
     Ok(())
 }

@@ -147,3 +147,21 @@ pub struct FormatFileResult {
     pub formatter: String,
     pub changed: bool,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct FileChunkReadResult {
+    pub rel_path: String,
+    pub content: String,
+    pub encoding: String,
+    pub is_binary: bool,
+    #[ts(type = "number")]
+    pub byte_size: u64,
+    #[ts(type = "number")]
+    pub start_offset: u64,
+    #[ts(type = "number")]
+    pub end_offset: u64,
+    pub has_prev: bool,
+    pub has_next: bool,
+}

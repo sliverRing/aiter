@@ -11,6 +11,7 @@ export {
   onFsChanged,
   onGitStatusChanged,
   onLayoutCommand,
+  onLspRpcRecv,
   onMenuOpenProject,
   onOpenProjectPath,
   onPeekDetachedClosed,
@@ -29,6 +30,7 @@ export {
   fsFuzzySearch,
   fsReadDir,
   fsReadFile,
+  fsReadFileChunk,
   fsReadImagePreview,
   fsRenameEntry,
   fsReplaceContent,
@@ -78,6 +80,7 @@ export {
   historyWindowsRestorePlan,
   historyWindowsSave,
 } from './history';
+export { lspDetect, lspRpcSend, lspStart, lspStop } from './lsp';
 export {
   platformGetStatus,
   platformInstallCli,
