@@ -1,4 +1,10 @@
-import { type MouseEvent as ReactMouseEvent, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  type CSSProperties,
+  type MouseEvent as ReactMouseEvent,
+  useEffect,
+  useMemo,
+  useState,
+} from 'react';
 
 import type { DirEntryNode, GitFileStatus } from '@/core/contracts/generated';
 import { formatAppError, useI18n } from '@/core/i18n';
@@ -7,9 +13,11 @@ import { useToastStore } from '@/core/toast';
 import { SkinIcon } from '@/design-system/icons';
 import { useResizeDrag, useVirtualRows } from '@/design-system/primitives';
 import { usePeekStore } from '@/features/peek';
+import { SearchSidebarPane } from '@/features/search';
 import { useTerminalStore } from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
+import { GitBranchPopover } from './GitBranchPopover';
 import { GitChangesList } from './GitChangesList';
 import { type ContextMenuAction, type ContextMenuState, TreeContextMenu } from './TreeContextMenu';
 import { TreeRow } from './TreeRow';
@@ -18,10 +26,12 @@ import { flattenTreeRows, useTreeStore } from './store';
 
 export function FileSidebar() {
   const { t } = useI18n();
-  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null);
   const trackResize = useResizeDrag();
   const [menu, setMenu] = useState<ContextMenuState | null>(null);
   const [createInput, setCreateInput] = useState('');
+  const [branchPopoverOpen, setBranchPopoverOpen] = useState(false);
+  const activeSkinId = useSkinStore((s) => s.activeSkin.meta.id);
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
 
   const projectRoot = useWorkspaceStore((s) => s.projectRoot) ?? '';
@@ -45,6 +55,10 @@ export function FileSidebar() {
   const isGitRepo = useTreeStore((s) => s.isGitRepo);
   const gitBranchState = useTreeStore((s) => s.gitBranch);
   const gitEntries = useTreeStore((s) => s.gitEntries);
+  const gitStagedEntries = useTreeStore((s) => s.gitStagedEntries);
+  const gitUnstagedEntries = useTreeStore((s) => s.gitUnstagedEntries);
+  const gitAhead = useTreeStore((s) => s.gitAhead);
+  const gitBehind = useTreeStore((s) => s.gitBehind);
   const recentPulseByPath = useTreeStore((s) => s.recentPulseByPath);
   const toggleDir = useTreeStore((s) => s.toggleDir);
   const toggleShowIgnored = useTreeStore((s) => s.toggleShowIgnored);
@@ -68,7 +82,12 @@ export function FileSidebar() {
   const dirGitStatus = useMemo(() => computeDirGitStatusMap(gitEntries), [gitEntries]);
   const changeCount = Object.keys(gitEntries).length;
   const gitBranch = gitBranchState ?? configBranch;
-  const range = useVirtualRows(scrollRef, flatRows.length, 28);
+  const range = useVirtualRows(
+    scrollEl,
+    flatRows.length,
+    28,
+    `${activeSkinId}:${activeView}:${sidebarCollapsed ? '0' : '1'}`,
+  );
   const visibleSlice = flatRows.slice(range.startIndex, range.endIndex);
 
   useEffect(() => {
@@ -268,81 +287,111 @@ export function FileSidebar() {
             </div>
           </div>
 
-          {isGitRepo ? (
-            <div className="shrink-0 px-2 pb-1.5">
-              <div className="skin-segmented-track grid grid-cols-2 rounded-skin-sm bg-terminal/55 p-0.5">
-                <span
-                  aria-hidden="true"
-                  data-index={activeView === 'changes' ? '1' : '0'}
-                  className="skin-segmented-thumb"
-                />
-                <button
-                  type="button"
-                  data-active={activeView === 'tree' ? 'true' : 'false'}
-                  onClick={() => setActiveView('tree')}
-                  className={[
-                    'skin-segmented-btn relative z-10 flex h-[22px] cursor-pointer items-center justify-center gap-1.5 rounded-[4px] px-2 text-[11px] font-medium transition-colors',
-                    activeView === 'tree' ? 'text-primary' : 'text-muted hover:text-primary',
-                  ].join(' ')}
-                >
-                  <SkinIcon name="tree-view" size={14} packId={packId} />
-                  <span className="truncate">{t('sidebar.explorerTitle')}</span>
-                </button>
+          <div className="shrink-0 px-2 pb-1.5">
+            <div
+              className={[
+                'skin-segmented-track grid rounded-skin-sm bg-terminal/55 p-0.5',
+                isGitRepo ? 'grid-cols-3' : 'grid-cols-2',
+              ].join(' ')}
+            >
+              <span
+                aria-hidden="true"
+                data-index={String(
+                  activeView === 'tree'
+                    ? 0
+                    : activeView === 'changes'
+                      ? isGitRepo
+                        ? 1
+                        : 0
+                      : isGitRepo
+                        ? 2
+                        : 1,
+                )}
+                style={{ '--seg-count': isGitRepo ? 3 : 2 } as CSSProperties}
+                className="skin-segmented-thumb"
+              />
+              <button
+                type="button"
+                data-active={activeView === 'tree' ? 'true' : 'false'}
+                onClick={() => setActiveView('tree')}
+                className={[
+                  'skin-segmented-btn relative z-10 flex h-[22px] cursor-pointer items-center justify-center gap-1 rounded-[4px] px-1.5 text-[11px] font-medium transition-colors',
+                  activeView === 'tree' ? 'text-primary' : 'text-muted hover:text-primary',
+                ].join(' ')}
+              >
+                <SkinIcon name="tree-view" size={14} packId={packId} />
+                <span className="truncate">{t('sidebar.explorerTitle')}</span>
+              </button>
+              {isGitRepo ? (
                 <button
                   type="button"
                   data-active={activeView === 'changes' ? 'true' : 'false'}
                   onClick={() => setActiveView('changes')}
                   className={[
-                    'skin-segmented-btn relative z-10 flex h-[22px] cursor-pointer items-center justify-center gap-1.5 rounded-[4px] px-2 text-[11px] font-medium transition-colors',
+                    'skin-segmented-btn relative z-10 flex h-[22px] cursor-pointer items-center justify-center gap-1 rounded-[4px] px-1.5 text-[11px] font-medium transition-colors',
                     activeView === 'changes' ? 'text-primary' : 'text-muted hover:text-primary',
                   ].join(' ')}
                 >
                   <SkinIcon name="git-changes" size={14} packId={packId} />
                   <span className="truncate">{t('sidebar.changesTab')}</span>
                   {changeCount > 0 ? (
-                    <span className="rounded-full bg-surface/90 px-1.5 text-[10px] font-mono text-accent-alt tabular-nums-strict">
+                    <span className="rounded-full bg-surface/90 px-1 text-[10px] font-mono text-accent-alt tabular-nums-strict">
                       {changeCount}
                     </span>
                   ) : null}
                 </button>
+              ) : null}
+              <button
+                type="button"
+                data-active={activeView === 'search' ? 'true' : 'false'}
+                onClick={() => setActiveView('search')}
+                className={[
+                  'skin-segmented-btn relative z-10 flex h-[22px] cursor-pointer items-center justify-center gap-1 rounded-[4px] px-1.5 text-[11px] font-medium transition-colors',
+                  activeView === 'search' ? 'text-primary' : 'text-muted hover:text-primary',
+                ].join(' ')}
+              >
+                <SkinIcon name="search" size={14} packId={packId} />
+                <span className="truncate">{t('sidebar.searchTab')}</span>
+              </button>
+            </div>
+          </div>
+
+          {activeView !== 'search' ? (
+            <div className="shrink-0 px-2 pb-1.5">
+              <div className="skin-input flex h-[26px] items-center gap-1.5 px-2.5">
+                <SkinIcon name="search" size={14} packId={packId} className="shrink-0 text-muted" />
+                <input
+                  type="text"
+                  value={filterQuery}
+                  onChange={(e) => setFilterQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                    if (e.key === 'Escape') {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      if (filterQuery) setFilterQuery('');
+                      e.currentTarget.blur();
+                    }
+                  }}
+                  placeholder={t('sidebar.filterPlaceholder')}
+                  className="w-full min-w-0 bg-transparent text-[11px] text-primary placeholder:text-muted outline-none"
+                />
+                {filterQuery ? (
+                  <button
+                    type="button"
+                    aria-label={t('terminal.searchCloseAria')}
+                    data-tooltip={t('terminal.searchCloseAria')}
+                    onClick={() => setFilterQuery('')}
+                    className="cursor-pointer rounded-[3px] p-0.5 text-muted transition-colors hover:bg-hover hover:text-primary"
+                  >
+                    <SkinIcon name="close" size={14} packId={packId} />
+                  </button>
+                ) : null}
               </div>
             </div>
           ) : null}
 
-          <div className="shrink-0 px-2 pb-1.5">
-            <div className="skin-input flex h-[26px] items-center gap-1.5 px-2.5">
-              <SkinIcon name="search" size={14} packId={packId} className="shrink-0 text-muted" />
-              <input
-                type="text"
-                value={filterQuery}
-                onChange={(e) => setFilterQuery(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                  if (e.key === 'Escape') {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    if (filterQuery) setFilterQuery('');
-                    e.currentTarget.blur();
-                  }
-                }}
-                placeholder={t('sidebar.filterPlaceholder')}
-                className="w-full min-w-0 bg-transparent text-[11px] text-primary placeholder:text-muted outline-none"
-              />
-              {filterQuery ? (
-                <button
-                  type="button"
-                  aria-label={t('terminal.searchCloseAria')}
-                  data-tooltip={t('terminal.searchCloseAria')}
-                  onClick={() => setFilterQuery('')}
-                  className="cursor-pointer rounded-[3px] p-0.5 text-muted transition-colors hover:bg-hover hover:text-primary"
-                >
-                  <SkinIcon name="close" size={14} packId={packId} />
-                </button>
-              ) : null}
-            </div>
-          </div>
-
-          {inlineAction?.kind === 'create' ? (
+          {activeView !== 'search' && inlineAction?.kind === 'create' ? (
             <div className="shrink-0 px-2 pb-1.5">
               <input
                 type="text"
@@ -382,107 +431,158 @@ export function FileSidebar() {
             </div>
           ) : null}
 
-          <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden pb-1.5">
-            <div key={activeView} className="panel-content-enter h-full">
-              {activeView === 'changes' && isGitRepo ? (
-                <GitChangesList
-                  projectRoot={projectRoot}
-                  entries={gitEntries}
-                  pulseMap={recentPulseByPath}
-                  filterQuery={filterQuery}
-                  selectedPath={selectedPath}
-                  onSelectChange={(relPath) => {
-                    setSelectedPath(relPath);
-                    void usePeekStore.getState().openFile(relPath, { mode: 'diff' });
-                  }}
-                  onOpenCode={(relPath) => {
-                    setSelectedPath(relPath);
-                    void usePeekStore.getState().openFile(relPath, { mode: 'code' });
-                  }}
-                  onSendToTerminal={(relPath) => {
-                    const absPath = `${projectRoot}/${relPath}`;
-                    if (injectPathToActivePane(relPath, absPath)) {
-                      showToast(t('toast.pathInjected', { path: relPath }), 'info');
-                    }
-                  }}
-                  onDiscard={(relPath, status) => confirmDiscardFile(relPath, status)}
-                />
-              ) : flatRows.length === 0 ? (
-                <div className="px-3 py-6 text-center text-[11px] text-muted">
-                  {filterQuery.trim()
-                    ? t('sidebar.emptyFilter', { query: filterQuery.trim() })
-                    : t('sidebar.emptyDir')}
-                </div>
-              ) : (
-                <div style={{ height: `${range.totalHeight}px` }} className="relative w-full">
-                  <div style={{ transform: `translateY(${range.offsetTop}px)` }}>
-                    {visibleSlice.map((row) => {
-                      const gitSt = row.node.isDir
-                        ? dirGitStatus[row.node.relPath]
-                        : gitEntries[row.node.relPath];
-                      const pulsing = (recentPulseByPath[row.node.relPath] ?? 0) > Date.now();
-                      return (
-                        <TreeRow
-                          key={row.node.relPath}
-                          row={row}
-                          projectRoot={projectRoot}
-                          selected={selectedPath === row.node.relPath}
-                          isRenaming={
-                            inlineAction?.kind === 'rename' &&
-                            inlineAction.node.relPath === row.node.relPath
-                          }
-                          gitStatus={gitSt}
-                          pulsing={pulsing}
-                          onSelect={handleSelectRow}
-                          onContextMenu={(e, node) => {
-                            e.preventDefault();
-                            setSelectedPath(node.relPath);
-                            setMenu({ x: e.clientX, y: e.clientY, node });
-                          }}
-                          onSubmitRename={(newName) => {
-                            if (inlineAction?.kind === 'rename') {
-                              void renameEntry(
-                                inlineAction.node.relPath,
-                                inlineAction.parentDir,
-                                newName,
-                              ).catch((err: unknown) =>
-                                showToast(formatAppError(normalizeIpcError(err), t), 'error'),
-                              );
-                            }
-                          }}
-                          onCancelRename={() => startInlineAction(null)}
-                        />
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
+          {activeView === 'search' ? (
+            <div key="search" className="panel-content-enter min-h-0 flex-1 overflow-hidden">
+              <SearchSidebarPane />
             </div>
-          </div>
+          ) : (
+            <div
+              ref={setScrollEl}
+              className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden pb-1.5"
+            >
+              <div key={activeView} className="panel-content-enter min-h-full">
+                {activeView === 'changes' && isGitRepo ? (
+                  <GitChangesList
+                    projectRoot={projectRoot}
+                    entries={gitEntries}
+                    stagedEntries={gitStagedEntries}
+                    unstagedEntries={gitUnstagedEntries}
+                    ahead={gitAhead}
+                    behind={gitBehind}
+                    pulseMap={recentPulseByPath}
+                    filterQuery={filterQuery}
+                    selectedPath={selectedPath}
+                    onSelectChange={(relPath, scope) => {
+                      setSelectedPath(relPath);
+                      void usePeekStore
+                        .getState()
+                        .openFile(relPath, { mode: 'diff', diffScope: scope });
+                    }}
+                    onOpenCode={(relPath) => {
+                      setSelectedPath(relPath);
+                      void usePeekStore.getState().openFile(relPath, { mode: 'code' });
+                    }}
+                    onSendToTerminal={(relPath) => {
+                      const absPath = `${projectRoot}/${relPath}`;
+                      if (injectPathToActivePane(relPath, absPath)) {
+                        showToast(t('toast.pathInjected', { path: relPath }), 'info');
+                      }
+                    }}
+                    onDiscard={(relPath, status) => confirmDiscardFile(relPath, status)}
+                    onMutated={() => {
+                      void refreshGitStatus();
+                      void refreshAllExpanded();
+                    }}
+                  />
+                ) : flatRows.length === 0 ? (
+                  <div className="px-3 py-6 text-center text-[11px] text-muted">
+                    {filterQuery.trim()
+                      ? t('sidebar.emptyFilter', { query: filterQuery.trim() })
+                      : t('sidebar.emptyDir')}
+                  </div>
+                ) : (
+                  <div style={{ height: `${range.totalHeight}px` }} className="relative w-full">
+                    <div style={{ transform: `translateY(${range.offsetTop}px)` }}>
+                      {visibleSlice.map((row) => {
+                        const gitSt = row.node.isDir
+                          ? dirGitStatus[row.node.relPath]
+                          : gitEntries[row.node.relPath];
+                        const pulsing = (recentPulseByPath[row.node.relPath] ?? 0) > Date.now();
+                        return (
+                          <TreeRow
+                            key={row.node.relPath}
+                            row={row}
+                            projectRoot={projectRoot}
+                            selected={selectedPath === row.node.relPath}
+                            isRenaming={
+                              inlineAction?.kind === 'rename' &&
+                              inlineAction.node.relPath === row.node.relPath
+                            }
+                            gitStatus={gitSt}
+                            pulsing={pulsing}
+                            onSelect={handleSelectRow}
+                            onContextMenu={(e, node) => {
+                              e.preventDefault();
+                              setSelectedPath(node.relPath);
+                              setMenu({ x: e.clientX, y: e.clientY, node });
+                            }}
+                            onSubmitRename={(newName) => {
+                              if (inlineAction?.kind === 'rename') {
+                                void renameEntry(
+                                  inlineAction.node.relPath,
+                                  inlineAction.parentDir,
+                                  newName,
+                                ).catch((err: unknown) =>
+                                  showToast(formatAppError(normalizeIpcError(err), t), 'error'),
+                                );
+                              }
+                            }}
+                            onCancelRename={() => startInlineAction(null)}
+                          />
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
 
           {gitBranch ? (
-            <div className="shrink-0 border-t border-subtle px-2 py-1.5">
-              <button
-                type="button"
-                data-tooltip={t('sidebar.copyBranchTitle', { branch: gitBranch })}
-                data-tooltip-side="top"
-                aria-label={t('sidebar.copyBranchTitle', { branch: gitBranch })}
-                onClick={() =>
-                  void clipboardWriteText(gitBranch).then(
-                    () => showToast(t('toast.branchCopied', { branch: gitBranch }), 'info'),
-                    () => showToast(t('toast.clipboardFailed'), 'error'),
-                  )
-                }
-                className="group flex h-[24px] w-full cursor-pointer items-center gap-1.5 rounded-skin-sm px-1.5 text-left text-[11px] text-secondary transition-colors hover:bg-hover hover:text-primary"
-              >
-                <SkinIcon
-                  name="git-changes"
-                  size={14}
-                  packId={packId}
-                  className="shrink-0 text-muted transition-colors group-hover:text-accent-alt"
+            <div className="relative shrink-0 border-t border-subtle px-2 py-1.5">
+              {branchPopoverOpen && isGitRepo ? (
+                <GitBranchPopover
+                  projectRoot={projectRoot}
+                  currentBranch={gitBranch}
+                  onClose={() => setBranchPopoverOpen(false)}
+                  onBranchChanged={() => {
+                    void refreshGitStatus();
+                    void refreshAllExpanded();
+                  }}
                 />
-                <span className="min-w-0 flex-1 truncate font-mono text-[11px]">{gitBranch}</span>
-              </button>
+              ) : null}
+              <div className="flex h-[24px] items-center gap-1">
+                <button
+                  type="button"
+                  data-tooltip={t('git.branchPopoverTitle')}
+                  data-tooltip-side="top"
+                  onClick={() => isGitRepo && setBranchPopoverOpen((v) => !v)}
+                  className="group flex h-full min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-skin-sm px-1.5 text-left text-[11px] text-secondary transition-colors hover:bg-hover hover:text-primary"
+                >
+                  <SkinIcon
+                    name="git-changes"
+                    size={14}
+                    packId={packId}
+                    className="shrink-0 text-muted transition-colors group-hover:text-accent-alt"
+                  />
+                  <span className="min-w-0 flex-1 truncate font-mono text-[11px]">{gitBranch}</span>
+                  {gitAhead > 0 ? (
+                    <span className="shrink-0 font-mono text-[10px] text-accent-alt tabular-nums-strict">
+                      ↑{gitAhead}
+                    </span>
+                  ) : null}
+                  {gitBehind > 0 ? (
+                    <span className="shrink-0 font-mono text-[10px] text-status-modified tabular-nums-strict">
+                      ↓{gitBehind}
+                    </span>
+                  ) : null}
+                </button>
+                <button
+                  type="button"
+                  aria-label={t('sidebar.copyBranchTitle', { branch: gitBranch })}
+                  data-tooltip={t('sidebar.copyBranchTitle', { branch: gitBranch })}
+                  data-tooltip-side="top"
+                  onClick={() =>
+                    void clipboardWriteText(gitBranch).then(
+                      () => showToast(t('toast.branchCopied', { branch: gitBranch }), 'info'),
+                      () => showToast(t('toast.clipboardFailed'), 'error'),
+                    )
+                  }
+                  className="cursor-pointer rounded-[4px] p-1 text-muted hover:bg-hover hover:text-primary"
+                >
+                  <SkinIcon name="copy-path" size={14} packId={packId} />
+                </button>
+              </div>
             </div>
           ) : null}
         </aside>

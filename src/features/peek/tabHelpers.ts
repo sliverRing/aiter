@@ -1,6 +1,7 @@
 import type {
   FileReadResult,
   GitDiffResult,
+  GitDiffScope,
   HotExitState,
   PeekViewMode,
 } from '@/core/contracts/generated';
@@ -15,6 +16,9 @@ export interface GlassTabState {
   relPath: string;
   viewMode: PeekViewMode;
   diffLayout: PeekDiffLayout;
+  diffScope: GitDiffScope;
+  commitHash: string | null;
+  commitShortHash: string | null;
   targetLine: number | null;
   jumpNonce: number;
   loading: boolean;
@@ -39,6 +43,9 @@ export interface ActiveTabMirror {
   relPath: string | null;
   viewMode: PeekViewMode;
   diffLayout: PeekDiffLayout;
+  diffScope: GitDiffScope;
+  commitHash: string | null;
+  commitShortHash: string | null;
   targetLine: number | null;
   jumpNonce: number;
   loading: boolean;
@@ -56,6 +63,9 @@ export const EMPTY_ACTIVE_MIRROR: ActiveTabMirror = {
   relPath: null,
   viewMode: 'code',
   diffLayout: 'unified',
+  diffScope: 'head',
+  commitHash: null,
+  commitShortHash: null,
   targetLine: null,
   jumpNonce: 0,
   loading: false,
@@ -83,6 +93,9 @@ export function syncActiveTabMirror(
     relPath: active.relPath,
     viewMode: active.viewMode,
     diffLayout: active.diffLayout,
+    diffScope: active.diffScope,
+    commitHash: active.commitHash,
+    commitShortHash: active.commitShortHash,
     targetLine: active.targetLine,
     jumpNonce: active.jumpNonce,
     loading: active.loading,
@@ -114,12 +127,13 @@ export function buildHotExitSnapshot(
   presentation: PeekPresentation,
   isOpen: boolean,
 ): HotExitState {
-  const active = tabs.find((t) => t.id === activeTabId) ?? tabs[0] ?? null;
+  const persistable = tabs.filter((tab) => tab.commitHash === null);
+  const active = persistable.find((t) => t.id === activeTabId) ?? persistable[0] ?? null;
   return {
     activeRelPath: active?.relPath ?? null,
     presentation,
     isOpen,
-    tabs: tabs.map((tab) => ({
+    tabs: persistable.map((tab) => ({
       relPath: tab.relPath,
       viewMode: tab.viewMode,
       draftContent: tab.draftContent,

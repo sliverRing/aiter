@@ -27,7 +27,7 @@ export type InlineTreeAction =
   | { kind: 'create'; entryKind: FsEntryKind; parentDir: string }
   | { kind: 'rename'; node: DirEntryNode; parentDir: string };
 
-export type SidebarViewMode = 'tree' | 'changes';
+export type SidebarViewMode = 'tree' | 'changes' | 'search';
 
 const PULSE_TTL_MS = 30_000;
 let pulsePruneTimer: ReturnType<typeof setTimeout> | null = null;
@@ -44,6 +44,11 @@ interface TreeState {
   isGitRepo: boolean;
   gitBranch: string | null;
   gitEntries: Record<string, GitFileStatus>;
+  gitStagedEntries: Record<string, GitFileStatus>;
+  gitUnstagedEntries: Record<string, GitFileStatus>;
+  gitAhead: number;
+  gitBehind: number;
+  gitUpstream: string | null;
   recentPulseByPath: Record<string, number>;
   initProject: (projectRoot: string) => Promise<void>;
   reset: () => void;
@@ -137,6 +142,11 @@ export const useTreeStore = create<TreeState>((set, get) => ({
   isGitRepo: false,
   gitBranch: null,
   gitEntries: {},
+  gitStagedEntries: {},
+  gitUnstagedEntries: {},
+  gitAhead: 0,
+  gitBehind: 0,
+  gitUpstream: null,
   recentPulseByPath: {},
 
   initProject: async (projectRoot) => {
@@ -154,6 +164,11 @@ export const useTreeStore = create<TreeState>((set, get) => ({
       isGitRepo: false,
       gitBranch: null,
       gitEntries: {},
+      gitStagedEntries: {},
+      gitUnstagedEntries: {},
+      gitAhead: 0,
+      gitBehind: 0,
+      gitUpstream: null,
       recentPulseByPath: {},
     });
     await get().loadDir('');
@@ -166,7 +181,7 @@ export const useTreeStore = create<TreeState>((set, get) => ({
 
   setActiveView: (activeView) =>
     set((state) => ({
-      activeView: state.isGitRepo ? activeView : 'tree',
+      activeView: activeView === 'changes' && !state.isGitRepo ? 'tree' : activeView,
     })),
 
   refreshGitStatus: async () => {
@@ -186,6 +201,11 @@ export const useTreeStore = create<TreeState>((set, get) => ({
       isGitRepo: snapshot.isRepo,
       gitBranch: snapshot.isRepo ? snapshot.branch : null,
       gitEntries: snapshot.isRepo ? snapshot.entries : {},
+      gitStagedEntries: snapshot.isRepo ? (snapshot.stagedEntries ?? {}) : {},
+      gitUnstagedEntries: snapshot.isRepo ? (snapshot.unstagedEntries ?? {}) : {},
+      gitAhead: snapshot.isRepo ? (snapshot.ahead ?? 0) : 0,
+      gitBehind: snapshot.isRepo ? (snapshot.behind ?? 0) : 0,
+      gitUpstream: snapshot.isRepo ? (snapshot.upstream ?? null) : null,
       activeView: snapshot.isRepo ? state.activeView : 'tree',
     })),
 
@@ -334,6 +354,11 @@ export const useTreeStore = create<TreeState>((set, get) => ({
       isGitRepo: false,
       gitBranch: null,
       gitEntries: {},
+      gitStagedEntries: {},
+      gitUnstagedEntries: {},
+      gitAhead: 0,
+      gitBehind: 0,
+      gitUpstream: null,
       recentPulseByPath: {},
     });
   },

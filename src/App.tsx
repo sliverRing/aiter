@@ -36,6 +36,7 @@ import { CommandPaletteModal, QuickOpenModal } from '@/features/command-palette'
 import { HistoryCenterModal, useHistoryStore } from '@/features/history';
 import { DetachedPeekView, GlassPeekPanel, usePeekStore } from '@/features/peek';
 import { InstallRecipeModal, PathRegisterModal, usePresetStore } from '@/features/presets';
+import { useSearchStore } from '@/features/search';
 import { SettingsModal, SkinSwitcherModal } from '@/features/settings';
 import { Titlebar, ToastOverlay, useGlobalShortcuts } from '@/features/shell';
 import { FileSidebar, useTreeStore } from '@/features/sidebar';
@@ -322,6 +323,7 @@ function WorkspaceApp() {
     const cfg = useWorkspaceStore.getState().projectConfig;
     if (!projectRoot || !cfg || !presetsLoaded) return;
     usePeekStore.getState().reset();
+    useSearchStore.getState().reset(projectRoot);
     const allPresets = [...usePresetStore.getState().presets, ...cfg.customPresets];
     useTerminalStore
       .getState()

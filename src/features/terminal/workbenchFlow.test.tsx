@@ -113,7 +113,56 @@ vi.mock('@/core/ipc', () => ({
   settingsGet: vi.fn(() => Promise.resolve(null)),
   settingsSave: vi.fn(() => Promise.resolve()),
   clipboardSaveImage: vi.fn(() => Promise.resolve(null)),
-  gitStatus: vi.fn(() => Promise.resolve({ isRepo: false, branch: null, entries: {} })),
+  gitStatus: vi.fn(() =>
+    Promise.resolve({
+      isRepo: false,
+      branch: null,
+      entries: {},
+      stagedEntries: {},
+      unstagedEntries: {},
+      ahead: 0,
+      behind: 0,
+      upstream: null,
+    }),
+  ),
+  gitStageFiles: vi.fn(() => Promise.resolve()),
+  gitUnstageFiles: vi.fn(() => Promise.resolve()),
+  gitApplyHunk: vi.fn(() => Promise.resolve()),
+  gitCommit: vi.fn(() => Promise.resolve({ hash: 'abc1234', summary: 'test commit' })),
+  gitSync: vi.fn(() => Promise.resolve({ action: 'fetch', summary: 'up to date' })),
+  gitBranches: vi.fn(() => Promise.resolve({ currentBranch: 'main', branches: [], worktrees: [] })),
+  gitCheckout: vi.fn(() => Promise.resolve()),
+  gitStashList: vi.fn(() => Promise.resolve([])),
+  gitStashAction: vi.fn(() => Promise.resolve('')),
+  gitLog: vi.fn(() => Promise.resolve([])),
+  gitCommitDiff: vi.fn(() =>
+    Promise.resolve({
+      relPath: '',
+      originalContent: '',
+      modifiedContent: '',
+      unifiedPatch: '',
+      status: 'modified',
+      isBinary: false,
+      scope: 'head',
+    }),
+  ),
+  fsSearchContent: vi.fn(() =>
+    Promise.resolve({
+      groups: [],
+      totalMatches: 0,
+      totalFiles: 0,
+      truncated: false,
+      skippedLargeFiles: 0,
+    }),
+  ),
+  fsReplaceContent: vi.fn(() =>
+    Promise.resolve({ files: [], totalReplacements: 0, totalFiles: 0, dryRun: true }),
+  ),
+  fsFuzzySearch: vi.fn(() => Promise.resolve([])),
+  fsReadImagePreview: vi.fn(() =>
+    Promise.resolve({ relPath: 'logo.png', mimeType: 'image/png', dataUrl: '', byteSize: 0 }),
+  ),
+  fsFormatFile: vi.fn(() => Promise.resolve({ formatted: '', formatter: 'biome', changed: false })),
   normalizeIpcError: vi.fn((err: unknown) => ({
     code: 'INTERNAL_ERROR',
     message: String(err),
@@ -160,10 +209,12 @@ import type { CliPreset, ProjectConfig } from '@/core/contracts/generated';
 import { createTranslator, formatAppError, useI18nStore } from '@/core/i18n';
 import { useToastStore } from '@/core/toast';
 import { HistoryCenterModal, useHistoryStore } from '@/features/history';
-import { GlassPeekPanel, usePeekStore } from '@/features/peek';
+import { GlassPeekPanel, MarkdownPreview, StructuredPreview, usePeekStore } from '@/features/peek';
 import { usePresetStore } from '@/features/presets';
+import { SearchSidebarPane, useSearchStore } from '@/features/search';
 import { SettingsModal } from '@/features/settings';
 import { Titlebar, ToastOverlay } from '@/features/shell';
+import { FileSidebar, GitChangesList, useTreeStore } from '@/features/sidebar';
 import {
   DraftBoxModal,
   QuickTerminalView,
@@ -655,6 +706,9 @@ describe('workbench tab switching and toast render flows', () => {
           relPath: 'src/a.ts',
           viewMode: 'code',
           diffLayout: 'unified',
+          diffScope: 'head',
+          commitHash: null,
+          commitShortHash: null,
           targetLine: null,
           jumpNonce: 0,
           loading: true,
@@ -674,6 +728,9 @@ describe('workbench tab switching and toast render flows', () => {
           relPath: 'src/b.ts',
           viewMode: 'code',
           diffLayout: 'unified',
+          diffScope: 'head',
+          commitHash: null,
+          commitShortHash: null,
           targetLine: null,
           jumpNonce: 0,
           loading: false,
@@ -727,5 +784,244 @@ describe('workbench tab switching and toast render flows', () => {
     expect(afterCloseHtml).toContain(`data-pane-slot="${thirdPaneId}"`);
     expect(afterCloseHtml).not.toContain(`data-pane-slot="${secondPaneId}"`);
     expect(afterCloseHtml.match(/aria-orientation=/g)).toHaveLength(1);
+  });
+
+  it('renders SearchSidebarPane with highlighted match lines and truncated summary', () => {
+    useWorkspaceStore.setState({ projectRoot: '/repo/aiter', workspaceKind: 'local-project' });
+    useSearchStore.setState({
+      projectRoot: '/repo/aiter',
+      query: 'hello',
+      replacement: 'world',
+      showReplace: true,
+      loading: false,
+      error: null,
+      result: {
+        groups: [
+          {
+            relPath: 'src/greet.ts',
+            matches: [
+              {
+                lineNumber: 12,
+                column: 14,
+                matchLength: 5,
+                lineText: 'export const helloWorld = true;',
+              },
+            ],
+          },
+        ],
+        totalMatches: 1,
+        totalFiles: 1,
+        truncated: false,
+        skippedLargeFiles: 0,
+      },
+    });
+
+    const html = renderToString(<SearchSidebarPane />);
+    expect(html).toContain('src/greet.ts');
+    expect(html).toContain('<mark');
+    expect(html).toContain('hello');
+    expect(html).toContain('1 处结果 · 1 个文件');
+    expect(html).toContain('全部替换');
+  });
+
+  it('renders MarkdownPreview, StructuredPreview, and GlassPeekPanel preview mode without dangerouslySetInnerHTML', () => {
+    const mdHtml = renderToString(
+      <MarkdownPreview
+        relPath="README.md"
+        content={'# Title\n\n- [x] Done with `code`\n\n```ts\nconst x = 1;\n```'}
+      />,
+    );
+    expect(mdHtml).toContain('Title');
+    expect(mdHtml).toContain('[✓]');
+    expect(mdHtml).toContain('const x = 1;');
+
+    const csvHtml = renderToString(
+      <StructuredPreview kind="csv" relPath="users.csv" content={'name,role\nAlice,admin'} />,
+    );
+    expect(csvHtml).toContain('1 行 · 2 列');
+    expect(csvHtml).toContain('Alice');
+
+    useWorkspaceStore.setState({ projectRoot: '/repo/aiter', workspaceKind: 'local-project' });
+    usePeekStore.setState({
+      projectRoot: '/repo/aiter',
+      isOpen: true,
+      presentation: 'overlay',
+      activeTabId: 't-md',
+      relPath: 'README.md',
+      viewMode: 'preview',
+      loading: false,
+      error: null,
+      draftContent: '# Hello Glass Preview',
+      tabs: [
+        {
+          id: 't-md',
+          kind: 'preview',
+          title: 'README.md',
+          relPath: 'README.md',
+          viewMode: 'preview',
+          diffLayout: 'unified',
+          diffScope: 'head',
+          commitHash: null,
+          commitShortHash: null,
+          targetLine: null,
+          jumpNonce: 0,
+          loading: false,
+          saving: false,
+          error: null,
+          fileData: {
+            relPath: 'README.md',
+            content: '# Hello Glass Preview',
+            encoding: 'utf-8',
+            isBinary: false,
+            byteSize: 21,
+            truncated: false,
+          },
+          diffData: null,
+          draftContent: '# Hello Glass Preview',
+          savedContent: '# Hello Glass Preview',
+          isDirty: false,
+          diskChangedWhileDirty: false,
+        },
+      ],
+    });
+    const peekPreviewHtml = renderToString(<GlassPeekPanel />);
+    expect(peekPreviewHtml).toContain('Hello Glass Preview');
+    expect(peekPreviewHtml).toContain('预览');
+  });
+
+  it('renders dual-zone GitChangesList and GlassPeekPanel hunk controls & commit diff badge', () => {
+    const changesHtml = renderToString(
+      <GitChangesList
+        projectRoot="/repo/aiter"
+        entries={{ 'src/a.ts': 'modified', 'README.md': 'modified' }}
+        stagedEntries={{ 'src/a.ts': 'modified' }}
+        unstagedEntries={{ 'README.md': 'modified' }}
+        ahead={2}
+        behind={1}
+        pulseMap={{}}
+        filterQuery=""
+        selectedPath="src/a.ts"
+        onSelectChange={vi.fn()}
+        onOpenCode={vi.fn()}
+        onSendToTerminal={vi.fn()}
+        onDiscard={vi.fn()}
+      />,
+    );
+    expect(changesHtml).toContain('已暂存');
+    expect(changesHtml).toContain('更改');
+    expect(changesHtml).toMatch(/↑(?:<!-- -->)?2/);
+    expect(changesHtml).toMatch(/↓(?:<!-- -->)?1/);
+    expect(changesHtml).toContain('贮藏 (Stash)');
+    expect(changesHtml).toContain('最近提交');
+
+    useWorkspaceStore.setState({ projectRoot: '/repo/aiter', workspaceKind: 'local-project' });
+    usePeekStore.setState({
+      projectRoot: '/repo/aiter',
+      isOpen: true,
+      presentation: 'overlay',
+      activeTabId: 't-hunk',
+      relPath: 'src/a.ts',
+      viewMode: 'diff',
+      diffScope: 'worktree',
+      commitHash: null,
+      commitShortHash: null,
+      loading: false,
+      error: null,
+      diffData: {
+        relPath: 'src/a.ts',
+        originalContent: 'const a = 1;\n',
+        modifiedContent: 'const a = 2;\n',
+        unifiedPatch:
+          'diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-const a = 1;\n+const a = 2;\n',
+        status: 'modified',
+        isBinary: false,
+        scope: 'worktree',
+      },
+      tabs: [
+        {
+          id: 't-hunk',
+          kind: 'diff',
+          title: 'a.ts',
+          relPath: 'src/a.ts',
+          viewMode: 'diff',
+          diffLayout: 'unified',
+          diffScope: 'worktree',
+          commitHash: null,
+          commitShortHash: null,
+          targetLine: null,
+          jumpNonce: 0,
+          loading: false,
+          saving: false,
+          error: null,
+          fileData: null,
+          diffData: {
+            relPath: 'src/a.ts',
+            originalContent: 'const a = 1;\n',
+            modifiedContent: 'const a = 2;\n',
+            unifiedPatch:
+              'diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-const a = 1;\n+const a = 2;\n',
+            status: 'modified',
+            isBinary: false,
+            scope: 'worktree',
+          },
+          draftContent: 'const a = 2;\n',
+          savedContent: 'const a = 2;\n',
+          isDirty: false,
+          diskChangedWhileDirty: false,
+        },
+      ],
+    });
+    const hunkHtml = renderToString(<GlassPeekPanel />);
+    expect(hunkHtml).toContain('暂存此块');
+    expect(hunkHtml).toContain('丢弃此块');
+    expect(hunkHtml).toMatch(/#(?:<!-- -->)?1/);
+
+    usePeekStore.setState({
+      commitHash: 'abc123456789',
+      commitShortHash: 'abc1234',
+      tabs: [
+        {
+          ...(usePeekStore.getState().tabs[0] as NonNullable<
+            ReturnType<typeof usePeekStore.getState>['tabs'][0]
+          >),
+          commitHash: 'abc123456789',
+          commitShortHash: 'abc1234',
+          diffScope: 'head',
+        },
+      ],
+    });
+    const commitHtml = renderToString(<GlassPeekPanel />);
+    expect(commitHtml).toMatch(/@(?:<!-- -->)?abc1234/);
+    expect(commitHtml).not.toContain('暂存此块');
+  });
+
+  it('renders full visible directory tree rows without clamping to 7 rows', () => {
+    useWorkspaceStore.setState({
+      projectRoot: '/repo/aiter',
+      workspaceKind: 'local-project',
+      sidebarCollapsed: false,
+      sidebarWidth: 260,
+    });
+    const nodes = Array.from({ length: 16 }, (_, idx) => ({
+      name: `file-${idx + 1}.ts`,
+      relPath: `file-${idx + 1}.ts`,
+      isDir: false,
+      isIgnored: false,
+    }));
+    useTreeStore.setState({
+      projectRoot: '/repo/aiter',
+      activeView: 'tree',
+      childrenByDir: { '': nodes },
+      expandedDirs: {},
+      filterQuery: '',
+      isGitRepo: true,
+      gitBranch: 'main',
+      gitEntries: {},
+    });
+    const sidebarHtml = renderToString(<FileSidebar />);
+    expect(sidebarHtml).toContain('file-1.ts');
+    expect(sidebarHtml).toContain('file-12.ts');
+    expect(sidebarHtml).toContain('file-16.ts');
+    expect(sidebarHtml).toContain('min-h-full');
   });
 });

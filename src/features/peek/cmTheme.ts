@@ -45,6 +45,19 @@ export function buildCodemirrorTheme(skin: SkinDefinition, monoFont: string | nu
         backgroundColor: ed.lineHighlight,
         color: 'var(--text-primary)',
       },
+      '.cm-foldGutter .cm-gutterElement': {
+        padding: '0 3px',
+        color: 'var(--text-muted)',
+        cursor: 'pointer',
+      },
+      '.cm-foldPlaceholder': {
+        backgroundColor: 'var(--bg-hover)',
+        color: 'var(--text-muted)',
+        border: '1px solid var(--border-subtle)',
+        borderRadius: '4px',
+        padding: '0 4px',
+        margin: '0 2px',
+      },
       '.cm-changedLine': {
         backgroundColor: ed.diffAddedBg,
       },

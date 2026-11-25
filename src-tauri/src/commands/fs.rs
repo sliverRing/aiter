@@ -2,8 +2,13 @@
 
 use tauri::{State, Window};
 
-use crate::contracts::{DirEntryNode, FileReadResult, FsEntryKind, FuzzyFileMatch};
+use crate::contracts::{
+    ContentReplaceRequest, ContentReplaceResult, ContentSearchRequest, ContentSearchResult,
+    DirEntryNode, FileReadResult, FormatFileResult, FsEntryKind, FuzzyFileMatch,
+    ImagePreviewResult,
+};
 use crate::error::{AppError, ErrorCode};
+use crate::services::fs_format;
 use crate::AppState;
 
 #[tauri::command]
@@ -135,4 +140,70 @@ pub async fn fs_write_file(
     tauri::async_runtime::spawn_blocking(move || provider.write_file(&rel_path, &content))
         .await
         .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?
+}
+
+#[tauri::command]
+pub async fn fs_search_content(
+    window: Window,
+    state: State<'_, AppState>,
+    project_root: String,
+    req: ContentSearchRequest,
+) -> Result<ContentSearchResult, AppError> {
+    let provider = state
+        .window_registry
+        .resolve_fs_provider(Some(window.label()), &project_root)?;
+    tauri::async_runtime::spawn_blocking(move || provider.search_content(&req))
+        .await
+        .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?
+}
+
+#[tauri::command]
+pub async fn fs_replace_content(
+    window: Window,
+    state: State<'_, AppState>,
+    project_root: String,
+    req: ContentReplaceRequest,
+) -> Result<ContentReplaceResult, AppError> {
+    let provider = state
+        .window_registry
+        .resolve_fs_provider(Some(window.label()), &project_root)?;
+    tauri::async_runtime::spawn_blocking(move || provider.replace_content(&req))
+        .await
+        .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?
+}
+
+#[tauri::command]
+pub async fn fs_read_image_preview(
+    window: Window,
+    state: State<'_, AppState>,
+    project_root: String,
+    rel_path: String,
+) -> Result<ImagePreviewResult, AppError> {
+    let provider = state
+        .window_registry
+        .resolve_fs_provider(Some(window.label()), &project_root)?;
+    tauri::async_runtime::spawn_blocking(move || provider.read_image_preview(&rel_path))
+        .await
+        .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?
+}
+
+#[tauri::command]
+pub async fn fs_format_file(
+    window: Window,
+    state: State<'_, AppState>,
+    project_root: String,
+    rel_path: String,
+    content: String,
+) -> Result<FormatFileResult, AppError> {
+    let provider = state
+        .window_registry
+        .resolve_fs_provider(Some(window.label()), &project_root)?;
+    let root = provider.root().to_string();
+    let env_service = state.env_service.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let resolved_env = env_service.get_or_probe();
+        fs_format::format_file_content(&root, &rel_path, &content, &resolved_env)
+    })
+    .await
+    .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?
 }

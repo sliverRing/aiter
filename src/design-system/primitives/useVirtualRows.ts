@@ -1,10 +1,19 @@
-import { type RefObject, useCallback, useEffect, useState } from 'react';
+import { type RefObject, useEffect, useState } from 'react';
 
 export interface VirtualRange {
   startIndex: number;
   endIndex: number;
   totalHeight: number;
   offsetTop: number;
+}
+
+export type VirtualScrollTarget = HTMLElement | null | RefObject<HTMLElement | null>;
+
+export function resolveNextViewportHeight(prevHeight: number, measuredHeight: number): number {
+  if (!Number.isFinite(measuredHeight) || measuredHeight <= 0) {
+    return prevHeight;
+  }
+  return measuredHeight;
 }
 
 export function computeVirtualRange(
@@ -30,36 +39,61 @@ export function computeVirtualRange(
   };
 }
 
+function resolveScrollElement(container: VirtualScrollTarget): HTMLElement | null {
+  if (!container) return null;
+  if (typeof HTMLElement !== 'undefined' && container instanceof HTMLElement) {
+    return container;
+  }
+  if ('current' in container) {
+    return container.current;
+  }
+  return null;
+}
+
 export function useVirtualRows(
-  containerRef: RefObject<HTMLElement | null>,
+  container: VirtualScrollTarget,
   totalCount: number,
   rowHeight = 28,
+  remeasureKey?: string | number | undefined,
 ): VirtualRange {
   const [scrollTop, setScrollTop] = useState(0);
-  const [viewportHeight, setViewportHeight] = useState(480);
-
-  const measure = useCallback(() => {
-    const el = containerRef.current;
-    if (!el) return;
-    setScrollTop(el.scrollTop);
-    setViewportHeight(el.clientHeight);
-  }, [containerRef]);
+  const [viewportHeight, setViewportHeight] = useState(640);
+  const el = resolveScrollElement(container);
 
   useEffect(() => {
-    const el = containerRef.current;
     if (!el) return;
-    measure();
+    const syncViewport = () => {
+      setScrollTop(el.scrollTop);
+      setViewportHeight((prev) => resolveNextViewportHeight(prev, el.clientHeight));
+    };
 
-    const onScroll = () => setScrollTop(el.scrollTop);
+    if (remeasureKey !== undefined) {
+      syncViewport();
+    } else {
+      syncViewport();
+    }
+    const rafId = requestAnimationFrame(syncViewport);
+    const settleTimer = setTimeout(syncViewport, 280);
+
+    const onScroll = () => {
+      setScrollTop(el.scrollTop);
+      setViewportHeight((prev) => resolveNextViewportHeight(prev, el.clientHeight));
+    };
     el.addEventListener('scroll', onScroll, { passive: true });
-    const observer = new ResizeObserver(() => setViewportHeight(el.clientHeight));
+    const observer = new ResizeObserver(() => {
+      setViewportHeight((prev) => resolveNextViewportHeight(prev, el.clientHeight));
+    });
     observer.observe(el);
+    window.addEventListener('resize', syncViewport);
 
     return () => {
+      cancelAnimationFrame(rafId);
+      clearTimeout(settleTimer);
       el.removeEventListener('scroll', onScroll);
       observer.disconnect();
+      window.removeEventListener('resize', syncViewport);
     };
-  }, [containerRef, measure]);
+  }, [el, remeasureKey]);
 
   return computeVirtualRange(scrollTop, viewportHeight, totalCount, rowHeight);
 }

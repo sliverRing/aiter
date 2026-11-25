@@ -34,17 +34,22 @@ mod bindings {
 
     use super::{
         AiSessionDetail, AiSessionMessage, AiSessionSummary, AppSettings, CliIconId,
-        CliInstallStatus, CliPreset, CommandHistoryEntry, DetectResult, DetectStatus, DirEntryNode,
+        CliInstallStatus, CliPreset, CommandHistoryEntry, ContentReplaceFileSummary,
+        ContentReplaceRequest, ContentReplaceResult, ContentSearchFileGroup, ContentSearchMatch,
+        ContentSearchRequest, ContentSearchResult, DetectResult, DetectStatus, DirEntryNode,
         DraftHistoryEntry, EnvProbeSource, EnvSummary, FileReadResult, FinderActionStatus,
-        FsChangedEvent, FsEntryKind, FuzzyFileMatch, GitDiffResult, GitFileStatus,
-        GitStatusChangedEvent, GitStatusSnapshot, HistoryScope, HotExitState, HotExitTabEntry,
-        InstallRecipe, LayoutCommandEvent, LocalePreference, NamedLayoutTemplate, PaneStatus,
-        PathRegisterPlan, PathRegisterResult, PeekDetachedClosedEvent, PeekInjectEvent,
-        PeekInjectKind, PeekOpenFileEvent, PeekViewMode, PlatformStatus, PresetInstallRecipes,
-        ProjectConfig, ProjectConfigPatch, ProjectLastLayout, ProjectSummary, PromptSnippet,
-        PtyExitEvent, PtyOscCwdEvent, PtySpawnRequest, PtySpawnResponse, PtyStatusEvent,
-        PtyTailResponse, SavedClipboardImage, SavedWindowEntry, SessionCliKind, SkinDefinition,
-        SplitLayoutNode, StartupBehavior, TerminalCursorStyle, VibrancyMaterial, WindowBootContext,
+        FormatFileResult, FsChangedEvent, FsEntryKind, FuzzyFileMatch, GitBranchItem,
+        GitBranchOverview, GitCommitFileEntry, GitCommitResult, GitDiffResult, GitDiffScope,
+        GitFileStatus, GitHunkAction, GitLogEntry, GitStashAction, GitStashItem,
+        GitStatusChangedEvent, GitStatusSnapshot, GitSyncAction, GitSyncResult, GitWorktreeItem,
+        HistoryScope, HotExitState, HotExitTabEntry, ImagePreviewResult, InstallRecipe,
+        LayoutCommandEvent, LocalePreference, NamedLayoutTemplate, PaneStatus, PathRegisterPlan,
+        PathRegisterResult, PeekDetachedClosedEvent, PeekInjectEvent, PeekInjectKind,
+        PeekOpenFileEvent, PeekViewMode, PlatformStatus, PresetInstallRecipes, ProjectConfig,
+        ProjectConfigPatch, ProjectLastLayout, ProjectSummary, PromptSnippet, PtyExitEvent,
+        PtyOscCwdEvent, PtySpawnRequest, PtySpawnResponse, PtyStatusEvent, PtyTailResponse,
+        SavedClipboardImage, SavedWindowEntry, SessionCliKind, SkinDefinition, SplitLayoutNode,
+        StartupBehavior, TerminalCursorStyle, VibrancyMaterial, WindowBootContext,
         WindowOpenProjectResult, WindowOpenScratchResult, WindowRestorePlan, WorkspaceKind,
         WorkspaceSnapshotRecord,
     };
@@ -70,6 +75,15 @@ mod bindings {
         FuzzyFileMatch::export_all(&cfg)?;
         FileReadResult::export_all(&cfg)?;
         FsChangedEvent::export_all(&cfg)?;
+        ContentSearchRequest::export_all(&cfg)?;
+        ContentSearchMatch::export_all(&cfg)?;
+        ContentSearchFileGroup::export_all(&cfg)?;
+        ContentSearchResult::export_all(&cfg)?;
+        ContentReplaceRequest::export_all(&cfg)?;
+        ContentReplaceFileSummary::export_all(&cfg)?;
+        ContentReplaceResult::export_all(&cfg)?;
+        ImagePreviewResult::export_all(&cfg)?;
+        FormatFileResult::export_all(&cfg)?;
         LayoutCommandEvent::export_all(&cfg)?;
         LocalePreference::export_all(&cfg)?;
         TerminalCursorStyle::export_all(&cfg)?;
@@ -111,9 +125,21 @@ mod bindings {
         SkinDefinition::export_all(&cfg)?;
         SavedClipboardImage::export_all(&cfg)?;
         GitFileStatus::export_all(&cfg)?;
+        GitDiffScope::export_all(&cfg)?;
         GitStatusSnapshot::export_all(&cfg)?;
         GitDiffResult::export_all(&cfg)?;
         GitStatusChangedEvent::export_all(&cfg)?;
+        GitHunkAction::export_all(&cfg)?;
+        GitSyncAction::export_all(&cfg)?;
+        GitSyncResult::export_all(&cfg)?;
+        GitCommitResult::export_all(&cfg)?;
+        GitBranchItem::export_all(&cfg)?;
+        GitWorktreeItem::export_all(&cfg)?;
+        GitBranchOverview::export_all(&cfg)?;
+        GitStashAction::export_all(&cfg)?;
+        GitStashItem::export_all(&cfg)?;
+        GitCommitFileEntry::export_all(&cfg)?;
+        GitLogEntry::export_all(&cfg)?;
         PeekViewMode::export_all(&cfg)?;
         PeekOpenFileEvent::export_all(&cfg)?;
         PeekInjectKind::export_all(&cfg)?;

@@ -7,6 +7,7 @@ export type ActionId =
   | 'workspace.toggleSidebar'
   | 'workspace.quickOpen'
   | 'workspace.commandPalette'
+  | 'workspace.projectSearch'
   | 'workspace.historyCenter'
   | 'workspace.settings'
   | 'terminal.newTab'
@@ -95,6 +96,13 @@ export const ACTION_SHORTCUTS: Record<ActionId, ShortcutBinding> = {
     macKeycap: ['Cmd', 'K'],
     winKeycap: ['Ctrl', 'K'],
     descriptionKey: 'titlebar.commandPaletteAria',
+    scopes: GLOBAL_SCOPES,
+  },
+  'workspace.projectSearch': {
+    id: 'workspace.projectSearch',
+    macKeycap: ['Cmd', 'Shift', 'F'],
+    winKeycap: ['Ctrl', 'Alt', 'F'],
+    descriptionKey: 'shortcuts.projectSearch',
     scopes: GLOBAL_SCOPES,
   },
   'workspace.historyCenter': {

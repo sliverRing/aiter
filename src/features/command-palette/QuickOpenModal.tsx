@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 import type { AiSessionSummary, FuzzyFileMatch } from '@/core/contracts/generated';
 import { useI18n } from '@/core/i18n';
@@ -7,7 +7,9 @@ import { useToastStore } from '@/core/toast';
 import { FileTypeIcon, SkinIcon } from '@/design-system/icons';
 import { Keycap, usePresence } from '@/design-system/primitives';
 import { useHistoryStore } from '@/features/history';
-import { usePeekStore } from '@/features/peek';
+import { extractDocumentSymbols, usePeekStore } from '@/features/peek';
+import { useSearchStore } from '@/features/search';
+import { useTreeStore } from '@/features/sidebar';
 import { useTerminalStore } from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
@@ -18,6 +20,9 @@ export function QuickOpenModal() {
   const projectRoot = useWorkspaceStore((s) => s.projectRoot);
   const visible = useWorkspaceStore((s) => s.quickOpenVisible);
   const setQuickOpenVisible = useWorkspaceStore((s) => s.setQuickOpenVisible);
+  const peekIsOpen = usePeekStore((s) => s.isOpen);
+  const peekRelPath = usePeekStore((s) => s.relPath);
+  const peekDraftContent = usePeekStore((s) => s.draftContent);
 
   const injectPathToActivePane = useTerminalStore((s) => s.injectPathToActivePane);
   const showToast = useToastStore((s) => s.showToast);
@@ -28,11 +33,43 @@ export function QuickOpenModal() {
   const [activeIdx, setActiveIdx] = useState(0);
   const listRef = useRef<HTMLDivElement | null>(null);
 
-  const isHistoryMode = query.trimStart().toLowerCase().startsWith('h:');
-  const historyQuery = isHistoryMode ? query.trimStart().slice(2).trim() : '';
+  const trimmedQuery = query.trimStart();
+  const isCommandHandoff = trimmedQuery.startsWith('>');
+  const isHistoryMode = trimmedQuery.toLowerCase().startsWith('h:');
+  const isSearchMode = trimmedQuery.toLowerCase().startsWith('f:');
+  const isLineMode = trimmedQuery.startsWith(':');
+  const isSymbolMode = trimmedQuery.startsWith('@');
+  const historyQuery = isHistoryMode ? trimmedQuery.slice(2).trim() : '';
+  const searchQuery = isSearchMode ? trimmedQuery.slice(2).trim() : '';
+  const symbolQuery = isSymbolMode ? trimmedQuery.slice(1).trim().toLowerCase() : '';
+  const rawLineNum = isLineMode ? Number.parseInt(trimmedQuery.slice(1).trim(), 10) : Number.NaN;
+  const targetLineNum = Number.isFinite(rawLineNum) && rawLineNum > 0 ? rawLineNum : null;
+  const activePeekPath = peekIsOpen && peekRelPath ? peekRelPath : null;
+
+  const allSymbols = useMemo(
+    () => (activePeekPath ? extractDocumentSymbols(peekDraftContent, activePeekPath) : []),
+    [activePeekPath, peekDraftContent],
+  );
+  const filteredSymbols = useMemo(() => {
+    if (!isSymbolMode) return [];
+    if (!symbolQuery) return allSymbols.slice(0, 40);
+    return allSymbols
+      .filter(
+        (sym) =>
+          sym.name.toLowerCase().includes(symbolQuery) ||
+          (sym.detail?.toLowerCase().includes(symbolQuery) ?? false),
+      )
+      .slice(0, 40);
+  }, [isSymbolMode, symbolQuery, allSymbols]);
 
   useEffect(() => {
-    if (!visible || !projectRoot) return;
+    if (!visible || !isCommandHandoff) return;
+    setQuickOpenVisible(false);
+    useWorkspaceStore.getState().setCommandPaletteVisible(true);
+  }, [visible, isCommandHandoff, setQuickOpenVisible]);
+
+  useEffect(() => {
+    if (!visible || !projectRoot || isCommandHandoff) return;
     let cancelled = false;
     if (isHistoryMode) {
       setMatches([]);
@@ -45,6 +82,10 @@ export function QuickOpenModal() {
         },
         () => {},
       );
+    } else if (isLineMode || isSymbolMode || isSearchMode) {
+      setMatches([]);
+      setHistoryMatches([]);
+      setActiveIdx(0);
     } else {
       setHistoryMatches([]);
       void fsFuzzySearch(projectRoot, query, 40).then((items) => {
@@ -57,7 +98,17 @@ export function QuickOpenModal() {
     return () => {
       cancelled = true;
     };
-  }, [visible, projectRoot, query, isHistoryMode, historyQuery]);
+  }, [
+    visible,
+    projectRoot,
+    query,
+    isCommandHandoff,
+    isHistoryMode,
+    isLineMode,
+    isSymbolMode,
+    isSearchMode,
+    historyQuery,
+  ]);
 
   useEffect(() => {
     if (!visible) setQuery('');
@@ -98,7 +149,37 @@ export function QuickOpenModal() {
     }
   };
 
-  const totalItems = isHistoryMode ? 1 + historyMatches.length : matches.length;
+  const openSearchPane = () => {
+    setQuickOpenVisible(false);
+    const ws = useWorkspaceStore.getState();
+    if (ws.sidebarCollapsed) ws.toggleSidebar();
+    useTreeStore.getState().setActiveView('search');
+    const searchStore = useSearchStore.getState();
+    searchStore.setQuery(searchQuery);
+    if (searchQuery) {
+      void searchStore.runSearch(projectRoot);
+    }
+    searchStore.requestFocus();
+  };
+
+  const jumpToLine = (line: number | null) => {
+    if (!activePeekPath || !line) return;
+    void usePeekStore.getState().openFile(activePeekPath, { mode: 'code', line });
+    setQuickOpenVisible(false);
+  };
+
+  const isPlainFileMode = !isHistoryMode && !isSearchMode && !isLineMode && !isSymbolMode;
+  const totalItems = isHistoryMode
+    ? 1 + historyMatches.length
+    : isSearchMode
+      ? 1
+      : isLineMode
+        ? activePeekPath
+          ? 1
+          : 0
+        : isSymbolMode
+          ? filteredSymbols.length
+          : matches.length;
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Escape') {
@@ -111,7 +192,7 @@ export function QuickOpenModal() {
       e.preventDefault();
       setActiveIdx((i) => (totalItems > 0 ? (i - 1 + totalItems) % totalItems : 0));
     } else if (
-      !isHistoryMode &&
+      isPlainFileMode &&
       (e.key === 'Tab' || (e.key === 'Enter' && (e.metaKey || e.ctrlKey)))
     ) {
       e.preventDefault();
@@ -120,6 +201,13 @@ export function QuickOpenModal() {
       e.preventDefault();
       if (isHistoryMode) {
         openHistoryRow(activeIdx === 0 ? undefined : historyMatches[activeIdx - 1]);
+      } else if (isSearchMode) {
+        openSearchPane();
+      } else if (isLineMode) {
+        jumpToLine(targetLineNum);
+      } else if (isSymbolMode) {
+        const chosenSym = filteredSymbols[activeIdx];
+        if (chosenSym) jumpToLine(chosenSym.line);
       } else {
         openInPeek(matches[activeIdx]);
       }
@@ -190,6 +278,70 @@ export function QuickOpenModal() {
                 );
               })}
             </>
+          ) : isSearchMode ? (
+            <button
+              type="button"
+              data-active="true"
+              onClick={openSearchPane}
+              className="skin-list-item flex h-[32px] w-full cursor-pointer items-center justify-between gap-2 rounded-skin-sm px-2.5 text-left text-[12px] text-accent-alt"
+            >
+              <span className="truncate font-medium">
+                {t('quickOpen.projectSearchRow', { query: searchQuery || '*' })}
+              </span>
+              <Keycap keys={['Enter']} />
+            </button>
+          ) : isLineMode ? (
+            !activePeekPath ? (
+              <div className="px-4 py-6 text-center text-[12px] text-muted">
+                {t('quickOpen.noOpenFileForPrefix')}
+              </div>
+            ) : (
+              <button
+                type="button"
+                data-active="true"
+                disabled={!targetLineNum}
+                onClick={() => jumpToLine(targetLineNum)}
+                className="skin-list-item flex h-[32px] w-full cursor-pointer items-center justify-between gap-2 rounded-skin-sm px-2.5 text-left text-[12px] text-primary disabled:opacity-50"
+              >
+                <span className="truncate font-medium">
+                  {targetLineNum
+                    ? t('quickOpen.gotoLineRow', { line: targetLineNum, path: activePeekPath })
+                    : t('quickOpen.gotoLineHint', { path: activePeekPath })}
+                </span>
+                {targetLineNum ? <Keycap keys={['Enter']} /> : null}
+              </button>
+            )
+          ) : isSymbolMode ? (
+            !activePeekPath ? (
+              <div className="px-4 py-6 text-center text-[12px] text-muted">
+                {t('quickOpen.noOpenFileForPrefix')}
+              </div>
+            ) : filteredSymbols.length === 0 ? (
+              <div className="px-4 py-6 text-center text-[12px] text-muted">
+                {t('quickOpen.emptySymbols')}
+              </div>
+            ) : (
+              filteredSymbols.map((sym, idx) => (
+                <button
+                  key={`${sym.line}:${sym.kind}:${sym.name}`}
+                  type="button"
+                  data-active={idx === activeIdx ? 'true' : 'false'}
+                  onMouseEnter={() => setActiveIdx(idx)}
+                  onClick={() => jumpToLine(sym.line)}
+                  className="skin-list-item flex h-[32px] w-full cursor-pointer items-center justify-between gap-2 rounded-skin-sm px-2.5 text-left text-[12px] text-secondary"
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span className="shrink-0 rounded-[4px] bg-hover px-1.5 py-0.5 font-mono text-[10px] text-accent-alt">
+                      {sym.detail ?? sym.kind}
+                    </span>
+                    <span className="truncate font-medium text-primary">{sym.name}</span>
+                  </div>
+                  <span className="shrink-0 font-mono text-[11px] text-muted tabular-nums-strict">
+                    :{sym.line}
+                  </span>
+                </button>
+              ))
+            )
           ) : matches.length === 0 ? (
             <div className="px-4 py-6 text-center text-[12px] text-muted">
               {t('quickOpen.empty')}
@@ -219,13 +371,16 @@ export function QuickOpenModal() {
           )}
         </div>
 
-        <div className="flex items-center gap-4 border-t border-subtle px-3 py-1.5 text-[11px] text-muted">
-          <span className="inline-flex items-center gap-1.5">
-            <Keycap keys={['Enter']} /> {t('quickOpen.hintPeek')}
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <Keycap keys={['Tab']} /> {t('quickOpen.hintInject')}
-          </span>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-subtle px-3 py-1.5 text-[11px] text-muted">
+          <div className="flex items-center gap-4">
+            <span className="inline-flex items-center gap-1.5">
+              <Keycap keys={['Enter']} /> {t('quickOpen.hintPeek')}
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <Keycap keys={['Tab']} /> {t('quickOpen.hintInject')}
+            </span>
+          </div>
+          <span className="font-mono text-[10px]">{t('quickOpen.prefixHints')}</span>
         </div>
       </div>
     </div>

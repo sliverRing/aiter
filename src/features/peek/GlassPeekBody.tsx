@@ -1,17 +1,35 @@
-import { Suspense, lazy } from 'react';
+import { Suspense, lazy, useMemo, useState } from 'react';
 
-import type { FileReadResult, GitDiffResult, PeekViewMode } from '@/core/contracts/generated';
+import type {
+  FileReadResult,
+  GitDiffResult,
+  GitDiffScope,
+  GitHunkAction,
+  PeekViewMode,
+} from '@/core/contracts/generated';
 import { useI18n } from '@/core/i18n';
+import type { EditorCursorInfo } from './CodeMirrorEditor';
+import { ImagePreview } from './ImagePreview';
+import { MarkdownPreview } from './MarkdownPreview';
 import { type FeedTargetPane, SelectionFeedCapsule } from './SelectionFeedCapsule';
-import type { PeekDiffLayout, PeekSelection } from './store';
+import { StructuredPreview } from './StructuredPreview';
+import { detectIndentationLabel, detectLanguageLabel } from './cmLanguages';
+import { parseUnifiedPatchHunks } from './diffHunks';
+import { resolvePreviewKind } from './previewHelpers';
+import { type PeekDiffLayout, type PeekSelection, usePeekStore } from './store';
 
 const LazyCodeMirrorEditor = lazy(() => import('./CodeMirrorEditor'));
 const LazyCodeMirrorDiffView = lazy(() => import('./CodeMirrorDiffView'));
 
 export interface GlassPeekBodyProps {
+  projectRoot: string;
   relPath: string;
   viewMode: PeekViewMode;
   diffLayout: PeekDiffLayout;
+  diffScope?: GitDiffScope | undefined;
+  commitShortHash?: string | null | undefined;
+  wordWrap: boolean;
+  formatting: boolean;
   loading: boolean;
   error: string | null;
   fileData: FileReadResult | null;
@@ -24,6 +42,10 @@ export interface GlassPeekBodyProps {
   panes: FeedTargetPane[];
   onDraftChange: (next: string) => void;
   onSave: () => void;
+  onToggleWordWrap: () => void;
+  onFormatFile: () => void;
+  onApplyHunk?: ((patch: string, action: GitHunkAction) => void) | undefined;
+  onSwitchDiffScope?: ((scope: GitDiffScope) => void) | undefined;
   onReloadFromDisk: () => void;
   onDismissConflict: () => void;
   onSelectionChange: (selection: PeekSelection | null) => void;
@@ -32,9 +54,14 @@ export interface GlassPeekBodyProps {
 }
 
 export function GlassPeekBody({
+  projectRoot,
   relPath,
   viewMode,
   diffLayout,
+  diffScope = 'head',
+  commitShortHash = null,
+  wordWrap,
+  formatting,
   loading,
   error,
   fileData,
@@ -47,6 +74,10 @@ export function GlassPeekBody({
   panes,
   onDraftChange,
   onSave,
+  onToggleWordWrap,
+  onFormatFile,
+  onApplyHunk,
+  onSwitchDiffScope,
   onReloadFromDisk,
   onDismissConflict,
   onSelectionChange,
@@ -54,8 +85,47 @@ export function GlassPeekBody({
   onSendSnippet,
 }: GlassPeekBodyProps) {
   const { t } = useI18n();
-  const isBinary = viewMode === 'diff' ? Boolean(diffData?.isBinary) : Boolean(fileData?.isBinary);
+  const [cursorState, setCursorState] = useState<{ relPath: string; info: EditorCursorInfo }>({
+    relPath,
+    info: { line: 1, col: 1, selectionChars: 0, totalLines: 1 },
+  });
+  const [hunkState, setHunkState] = useState<{
+    relPath: string;
+    scope: GitDiffScope;
+    index: number;
+    focusLine: number | null;
+    focusNonce: number;
+  }>({ relPath, scope: diffScope, index: 0, focusLine: null, focusNonce: 0 });
+  const cursorInfo =
+    cursorState.relPath === relPath
+      ? cursorState.info
+      : { line: 1, col: 1, selectionChars: 0, totalLines: 1 };
+
+  const hunks = useMemo(
+    () => (viewMode === 'diff' && diffData ? parseUnifiedPatchHunks(diffData.unifiedPatch) : []),
+    [viewMode, diffData],
+  );
+  const selectedHunkIdx =
+    hunkState.relPath === relPath && hunkState.scope === diffScope
+      ? Math.min(hunkState.index, Math.max(0, hunks.length - 1))
+      : 0;
+  const activeHunk = hunks[selectedHunkIdx] ?? null;
+  const diffFocusLine =
+    hunkState.relPath === relPath && hunkState.scope === diffScope ? hunkState.focusLine : null;
+  const diffFocusNonce =
+    hunkState.relPath === relPath && hunkState.scope === diffScope ? hunkState.focusNonce : 0;
+
+  const previewKind = resolvePreviewKind(relPath);
+  const isRichPreview = viewMode === 'preview' && previewKind !== null;
+  const isBinary =
+    viewMode === 'diff'
+      ? Boolean(diffData?.isBinary)
+      : isRichPreview
+        ? false
+        : Boolean(fileData?.isBinary);
   const readOnly = Boolean(fileData?.truncated) || isBinary;
+  const langLabel = useMemo(() => detectLanguageLabel(relPath), [relPath]);
+  const indent = useMemo(() => detectIndentationLabel(draftContent), [draftContent]);
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -87,6 +157,96 @@ export function GlassPeekBody({
         </div>
       ) : null}
 
+      {viewMode === 'diff' &&
+      !commitShortHash &&
+      !loading &&
+      !error &&
+      !isBinary &&
+      diffData &&
+      hunks.length > 0 ? (
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-subtle bg-sidebar/45 px-2.5 py-1 text-[11px] select-none">
+          <div className="flex min-w-0 flex-wrap items-center gap-1">
+            {hunks.map((hunk) => (
+              <button
+                key={`${hunk.index}-${hunk.header}`}
+                type="button"
+                onClick={() =>
+                  setHunkState((prev) => ({
+                    relPath,
+                    scope: diffScope,
+                    index: hunk.index,
+                    focusLine: hunk.newStart,
+                    focusNonce: prev.focusNonce + 1,
+                  }))
+                }
+                className={[
+                  'inline-flex h-[20px] cursor-pointer items-center gap-1 rounded-[4px] px-1.5 font-mono text-[10px] transition-colors',
+                  selectedHunkIdx === hunk.index
+                    ? 'bg-active font-semibold text-primary'
+                    : 'bg-terminal/45 text-muted hover:bg-hover hover:text-primary',
+                ].join(' ')}
+              >
+                <span>#{hunk.index + 1}</span>
+                {hunk.addedLines > 0 ? (
+                  <span className="text-status-added">+{hunk.addedLines}</span>
+                ) : null}
+                {hunk.removedLines > 0 ? (
+                  <span className="text-status-deleted">-{hunk.removedLines}</span>
+                ) : null}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1">
+            {diffScope === 'worktree' && activeHunk && onApplyHunk ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onApplyHunk(activeHunk.patch, 'stage')}
+                  className="h-[20px] cursor-pointer rounded-[4px] bg-active px-2 text-[10.5px] font-medium text-status-added hover:bg-hover"
+                >
+                  {t('peek.hunkStage')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onApplyHunk(activeHunk.patch, 'discard')}
+                  className="h-[20px] cursor-pointer rounded-[4px] px-2 text-[10.5px] font-medium text-status-deleted hover:bg-hover"
+                >
+                  {t('peek.hunkDiscard')}
+                </button>
+              </>
+            ) : null}
+            {diffScope === 'staged' && activeHunk && onApplyHunk ? (
+              <button
+                type="button"
+                onClick={() => onApplyHunk(activeHunk.patch, 'unstage')}
+                className="h-[20px] cursor-pointer rounded-[4px] bg-active px-2 text-[10.5px] font-medium text-status-modified hover:bg-hover"
+              >
+                {t('peek.hunkUnstage')}
+              </button>
+            ) : null}
+            {diffScope === 'head' && onSwitchDiffScope ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onSwitchDiffScope('worktree')}
+                  className="h-[20px] cursor-pointer rounded-[4px] px-1.5 text-[10.5px] text-secondary hover:bg-hover hover:text-primary"
+                >
+                  {t('peek.hunkSwitchWorktree')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSwitchDiffScope('staged')}
+                  className="h-[20px] cursor-pointer rounded-[4px] px-1.5 text-[10.5px] text-secondary hover:bg-hover hover:text-primary"
+                >
+                  {t('peek.hunkSwitchStaged')}
+                </button>
+              </>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
       <div className="relative min-h-0 flex-1 overflow-hidden">
         {loading ? (
           <div className="flex h-full items-center justify-center text-[12px] text-muted">
@@ -114,24 +274,47 @@ export function GlassPeekBody({
                 originalContent={diffData.originalContent}
                 modifiedContent={diffData.modifiedContent}
                 diffLayout={diffLayout}
+                focusLine={diffFocusLine}
+                focusNonce={diffFocusNonce}
                 onSelectionChange={onSelectionChange}
               />
+            ) : isRichPreview && previewKind === 'markdown' ? (
+              <MarkdownPreview
+                relPath={relPath}
+                content={draftContent}
+                onOpenRelPath={(targetPath) =>
+                  void usePeekStore.getState().openFile(targetPath, { mode: 'preview' })
+                }
+              />
+            ) : isRichPreview && (previewKind === 'image' || previewKind === 'svg') ? (
+              <ImagePreview
+                projectRoot={projectRoot}
+                relPath={relPath}
+                kind={previewKind}
+                svgContent={draftContent}
+                svgByteSize={fileData?.byteSize}
+              />
+            ) : isRichPreview && (previewKind === 'csv' || previewKind === 'json') ? (
+              <StructuredPreview kind={previewKind} relPath={relPath} content={draftContent} />
             ) : (
               <LazyCodeMirrorEditor
                 relPath={relPath}
                 content={draftContent}
                 readOnly={readOnly}
+                wordWrap={wordWrap}
                 targetLine={targetLine}
                 jumpNonce={jumpNonce}
                 onChange={onDraftChange}
                 onSave={onSave}
+                onToggleWordWrap={onToggleWordWrap}
                 onSelectionChange={onSelectionChange}
+                onCursorChange={(info) => setCursorState({ relPath, info })}
               />
             )}
           </Suspense>
         )}
 
-        {activeSelection && !loading && !error && !isBinary ? (
+        {activeSelection && !loading && !error && !isBinary && !isRichPreview ? (
           <SelectionFeedCapsule
             selection={activeSelection}
             panes={panes}
@@ -140,6 +323,49 @@ export function GlassPeekBody({
           />
         ) : null}
       </div>
+
+      {viewMode === 'code' && !loading && !error && !isBinary ? (
+        <div className="flex h-[24px] shrink-0 items-center justify-between gap-2 border-t border-subtle bg-sidebar/55 px-3 text-[10.5px] text-muted select-none">
+          <div className="flex items-center gap-3 font-mono tabular-nums-strict">
+            <span>
+              {t('peek.statusCursor', { line: cursorInfo.line, col: cursorInfo.col })}
+              {cursorInfo.selectionChars > 0
+                ? ` (${t('peek.statusSelection', { count: cursorInfo.selectionChars })})`
+                : ''}
+            </span>
+            <span>{langLabel}</span>
+          </div>
+          <div className="flex items-center gap-2.5">
+            <span className="font-mono">
+              {indent.kind === 'tab'
+                ? t('peek.statusIndentTabs', { size: indent.size })
+                : t('peek.statusIndentSpaces', { size: indent.size })}
+            </span>
+            <span className="font-mono">{fileData?.encoding?.toUpperCase() || 'UTF-8'}</span>
+            <button
+              type="button"
+              onClick={onToggleWordWrap}
+              data-tooltip="Alt+Z"
+              className={[
+                'cursor-pointer rounded-[4px] px-1.5 py-0.5 transition-colors',
+                wordWrap ? 'bg-active text-accent-alt' : 'hover:bg-hover hover:text-primary',
+              ].join(' ')}
+            >
+              {t('peek.statusWrap')}
+            </button>
+            {!readOnly ? (
+              <button
+                type="button"
+                disabled={formatting}
+                onClick={onFormatFile}
+                className="cursor-pointer rounded-[4px] px-1.5 py-0.5 text-secondary transition-colors hover:bg-hover hover:text-primary disabled:opacity-50"
+              >
+                {formatting ? t('peek.formatting') : t('peek.formatButton')}
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

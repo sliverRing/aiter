@@ -35,7 +35,16 @@ describe('useTreeStore and flattenTreeRows', () => {
     vi.useFakeTimers();
     vi.clearAllMocks();
     ipcMocks.fsReadDir.mockResolvedValue([]);
-    ipcMocks.gitStatus.mockResolvedValue({ isRepo: false, branch: null, entries: {} });
+    ipcMocks.gitStatus.mockResolvedValue({
+      isRepo: false,
+      branch: null,
+      entries: {},
+      stagedEntries: {},
+      unstagedEntries: {},
+      ahead: 0,
+      behind: 0,
+      upstream: null,
+    });
     useTreeStore.setState({
       projectRoot: '/repo/aiter',
       activeView: 'tree',
@@ -48,6 +57,11 @@ describe('useTreeStore and flattenTreeRows', () => {
       isGitRepo: false,
       gitBranch: null,
       gitEntries: {},
+      gitStagedEntries: {},
+      gitUnstagedEntries: {},
+      gitAhead: 0,
+      gitBehind: 0,
+      gitUpstream: null,
       recentPulseByPath: {},
     });
   });
@@ -72,9 +86,19 @@ describe('useTreeStore and flattenTreeRows', () => {
       isRepo: true,
       branch: 'main',
       entries: { 'src/App.tsx': 'modified' },
+      stagedEntries: { 'src/App.tsx': 'modified' },
+      unstagedEntries: { 'README.md': 'modified' },
+      ahead: 2,
+      behind: 1,
+      upstream: 'origin/main',
     });
     expect(useTreeStore.getState().isGitRepo).toBe(true);
     expect(useTreeStore.getState().gitBranch).toBe('main');
+    expect(useTreeStore.getState().gitStagedEntries).toEqual({ 'src/App.tsx': 'modified' });
+    expect(useTreeStore.getState().gitUnstagedEntries).toEqual({ 'README.md': 'modified' });
+    expect(useTreeStore.getState().gitAhead).toBe(2);
+    expect(useTreeStore.getState().gitBehind).toBe(1);
+    expect(useTreeStore.getState().gitUpstream).toBe('origin/main');
     useTreeStore.getState().setActiveView('changes');
     expect(useTreeStore.getState().activeView).toBe('changes');
 
@@ -90,7 +114,16 @@ describe('useTreeStore and flattenTreeRows', () => {
     vi.advanceTimersByTime(31_000);
     expect(useTreeStore.getState().recentPulseByPath).toEqual({});
 
-    useTreeStore.getState().applyGitStatusSnapshot({ isRepo: false, branch: null, entries: {} });
+    useTreeStore.getState().applyGitStatusSnapshot({
+      isRepo: false,
+      branch: null,
+      entries: {},
+      stagedEntries: {},
+      unstagedEntries: {},
+      ahead: 0,
+      behind: 0,
+      upstream: null,
+    });
     expect(useTreeStore.getState().activeView).toBe('tree');
   });
 

@@ -18,5 +18,9 @@ export type { TooltipSide } from './TooltipLayer';
 export { createPresenceController, resolvePresenceSnapshot, usePresence } from './usePresence';
 export type { PresencePhase, PresenceSnapshot } from './usePresence';
 export { useResizeDrag } from './useResizeDrag';
-export { computeVirtualRange, useVirtualRows } from './useVirtualRows';
-export type { VirtualRange } from './useVirtualRows';
+export {
+  computeVirtualRange,
+  resolveNextViewportHeight,
+  useVirtualRows,
+} from './useVirtualRows';
+export type { VirtualRange, VirtualScrollTarget } from './useVirtualRows';

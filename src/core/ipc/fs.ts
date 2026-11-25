@@ -1,8 +1,14 @@
 import type {
+  ContentReplaceRequest,
+  ContentReplaceResult,
+  ContentSearchRequest,
+  ContentSearchResult,
   DirEntryNode,
   FileReadResult,
+  FormatFileResult,
   FsEntryKind,
   FuzzyFileMatch,
+  ImagePreviewResult,
 } from '@/core/contracts/generated';
 import { invokeCommand } from './client';
 
@@ -68,4 +74,33 @@ export async function fsWriteFile(
   content: string,
 ): Promise<void> {
   await invokeCommand<void>('fs_write_file', { projectRoot, relPath, content });
+}
+
+export async function fsSearchContent(
+  projectRoot: string,
+  req: ContentSearchRequest,
+): Promise<ContentSearchResult> {
+  return invokeCommand<ContentSearchResult>('fs_search_content', { projectRoot, req });
+}
+
+export async function fsReplaceContent(
+  projectRoot: string,
+  req: ContentReplaceRequest,
+): Promise<ContentReplaceResult> {
+  return invokeCommand<ContentReplaceResult>('fs_replace_content', { projectRoot, req });
+}
+
+export async function fsReadImagePreview(
+  projectRoot: string,
+  relPath: string,
+): Promise<ImagePreviewResult> {
+  return invokeCommand<ImagePreviewResult>('fs_read_image_preview', { projectRoot, relPath });
+}
+
+export async function fsFormatFile(
+  projectRoot: string,
+  relPath: string,
+  content: string,
+): Promise<FormatFileResult> {
+  return invokeCommand<FormatFileResult>('fs_format_file', { projectRoot, relPath, content });
 }

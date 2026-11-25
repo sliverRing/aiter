@@ -8,6 +8,8 @@ import { showToast } from '@/core/toast';
 import { useHistoryStore } from '@/features/history';
 import { usePeekStore } from '@/features/peek';
 import { usePresetStore } from '@/features/presets';
+import { useSearchStore } from '@/features/search';
+import { useTreeStore } from '@/features/sidebar';
 import { canClosePaneInWorkspace, useDraftStore, useTerminalStore } from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
@@ -152,6 +154,24 @@ export function useGlobalShortcuts() {
         ws.setCommandPaletteVisible(false);
         draft.closeDraft();
         ws.setQuickOpenVisible(!ws.quickOpenVisible);
+        return;
+      }
+
+      if (
+        hasProject &&
+        key === 'f' &&
+        (isMac ? e.shiftKey && !e.altKey : !e.shiftKey && e.altKey)
+      ) {
+        e.preventDefault();
+        ws.closeSettings();
+        ws.setSkinSwitcherOpen(false);
+        ws.setQuickOpenVisible(false);
+        ws.setCommandPaletteVisible(false);
+        draft.closeDraft();
+        hist.setOpen(false);
+        if (ws.sidebarCollapsed) ws.toggleSidebar();
+        useTreeStore.getState().setActiveView('search');
+        useSearchStore.getState().requestFocus();
         return;
       }
 

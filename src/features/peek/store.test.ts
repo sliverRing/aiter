@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const ipcMocks = vi.hoisted(() => ({
   fsReadFile: vi.fn(),
   fsWriteFile: vi.fn(),
+  gitApplyHunk: vi.fn(),
+  gitCommitDiff: vi.fn(),
   gitDiffFile: vi.fn(),
   gitDiscardFile: vi.fn(),
   gitStatus: vi.fn(),
@@ -14,6 +16,8 @@ vi.mock('@/core/ipc', () => ({
   getCurrentWindowLabel: () => 'main',
   fsReadFile: ipcMocks.fsReadFile,
   fsWriteFile: ipcMocks.fsWriteFile,
+  gitApplyHunk: ipcMocks.gitApplyHunk,
+  gitCommitDiff: ipcMocks.gitCommitDiff,
   gitDiffFile: ipcMocks.gitDiffFile,
   gitDiscardFile: ipcMocks.gitDiscardFile,
   gitStatus: ipcMocks.gitStatus,
@@ -69,7 +73,16 @@ describe('usePeekStore', () => {
     vi.clearAllMocks();
     usePeekStore.getState().reset();
     useWorkspaceStore.setState({ projectRoot: '/repo/aiter', confirmRequest: null });
-    ipcMocks.gitStatus.mockResolvedValue({ isRepo: false, branch: null, entries: {} });
+    ipcMocks.gitStatus.mockResolvedValue({
+      isRepo: false,
+      branch: null,
+      entries: {},
+      stagedEntries: {},
+      unstagedEntries: {},
+      ahead: 0,
+      behind: 0,
+      upstream: null,
+    });
   });
 
   it('opens file, tracks dirty edits, saves, and toggles pinned mode', async () => {
@@ -237,5 +250,55 @@ describe('usePeekStore', () => {
     expect(restored.draftContent).toBe('unsaved draft\n');
     expect(restored.isDirty).toBe(true);
     expect(restored.diskChangedWhileDirty).toBe(true);
+  });
+
+  it('supports scoped diff, hunk actions, and read-only commit diffs excluded from Hot Exit', async () => {
+    ipcMocks.gitDiffFile.mockResolvedValueOnce({
+      relPath: 'src/d.ts',
+      originalContent: 'old\n',
+      modifiedContent: 'new\n',
+      unifiedPatch: '@@ -1 +1 @@\n-old\n+new\n',
+      status: 'modified',
+      isBinary: false,
+      scope: 'worktree',
+    });
+    await usePeekStore.getState().openFile('src/d.ts', { mode: 'diff', diffScope: 'worktree' });
+    expect(ipcMocks.gitDiffFile).toHaveBeenCalledWith('/repo/aiter', 'src/d.ts', 'worktree');
+    expect(usePeekStore.getState().diffScope).toBe('worktree');
+
+    ipcMocks.gitApplyHunk.mockResolvedValueOnce(undefined);
+    ipcMocks.gitDiffFile.mockResolvedValueOnce({
+      relPath: 'src/d.ts',
+      originalContent: 'new\n',
+      modifiedContent: 'new\n',
+      unifiedPatch: '',
+      status: 'modified',
+      isBinary: false,
+      scope: 'worktree',
+    });
+    await usePeekStore.getState().applyDiffHunk('patch-body', 'stage');
+    expect(ipcMocks.gitApplyHunk).toHaveBeenCalledWith(
+      '/repo/aiter',
+      'src/d.ts',
+      'patch-body',
+      'stage',
+    );
+
+    ipcMocks.gitCommitDiff.mockResolvedValueOnce({
+      relPath: 'src/d.ts',
+      originalContent: 'v0\n',
+      modifiedContent: 'v1\n',
+      unifiedPatch: '@@ -1 +1 @@\n-v0\n+v1\n',
+      status: 'modified',
+      isBinary: false,
+      scope: 'head',
+    });
+    await usePeekStore.getState().openCommitDiff('deadbeef1234', 'deadbee', 'src/d.ts');
+    expect(usePeekStore.getState().tabs).toHaveLength(2);
+    expect(usePeekStore.getState().commitShortHash).toBe('deadbee');
+
+    const hotExit = usePeekStore.getState().buildHotExitState();
+    expect(hotExit.tabs).toHaveLength(1);
+    expect(hotExit.tabs[0]?.relPath).toBe('src/d.ts');
   });
 });

@@ -25,15 +25,34 @@ export {
 export type { MenuOpenProjectMode, UnlistenFn } from './events';
 export {
   fsCreateEntry,
+  fsFormatFile,
   fsFuzzySearch,
   fsReadDir,
   fsReadFile,
+  fsReadImagePreview,
   fsRenameEntry,
+  fsReplaceContent,
   fsRevealInOs,
+  fsSearchContent,
   fsTrashEntry,
   fsWriteFile,
 } from './fs';
-export { gitDiffFile, gitDiscardFile, gitStatus } from './git';
+export {
+  gitApplyHunk,
+  gitBranches,
+  gitCheckout,
+  gitCommit,
+  gitCommitDiff,
+  gitDiffFile,
+  gitDiscardFile,
+  gitLog,
+  gitStageFiles,
+  gitStashAction,
+  gitStashList,
+  gitStatus,
+  gitSync,
+  gitUnstageFiles,
+} from './git';
 export {
   historyAiSessionBindLatest,
   historyAiSessionRead,

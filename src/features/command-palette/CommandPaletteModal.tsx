@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 
-import { useI18n } from '@/core/i18n';
+import { formatAppError, useI18n } from '@/core/i18n';
 import {
   destroyCurrentWindow,
   gitStatus,
+  gitSync,
   historyHotExitSave,
+  normalizeIpcError,
   platformQuickTerminalToggle,
   windowCloseCheckReturnWelcome,
   windowCloseCleanup,
@@ -18,6 +20,7 @@ import { Keycap, usePresence } from '@/design-system/primitives';
 import { useHistoryStore } from '@/features/history';
 import { usePeekStore } from '@/features/peek';
 import { usePresetStore } from '@/features/presets';
+import { useSearchStore } from '@/features/search';
 import { useTreeStore } from '@/features/sidebar';
 import { captureLayoutWithGhostTails, useDraftStore, useTerminalStore } from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
@@ -75,6 +78,7 @@ export function CommandPaletteModal() {
   const [activeIdx, setActiveIdx] = useState(0);
   const listRef = useRef<HTMLDivElement | null>(null);
   const peekOpen = usePeekStore((s) => s.isOpen);
+  const isGitRepo = useTreeStore((s) => s.isGitRepo);
 
   useEffect(() => {
     if (!visible) setQuery('');
@@ -345,6 +349,19 @@ export function CommandPaletteModal() {
             run: wrap(() => toggleSidebar()),
           },
           {
+            id: 'project-search',
+            category: t('palette.catWorkspace'),
+            label: t('palette.cmdProjectSearch'),
+            search: 'search replace content ripgrep find project files',
+            icon: 'search' as SemanticIconId,
+            keycaps: getShortcutKeycaps('workspace.projectSearch'),
+            run: wrap(() => {
+              if (useWorkspaceStore.getState().sidebarCollapsed) toggleSidebar();
+              useTreeStore.getState().setActiveView('search');
+              useSearchStore.getState().requestFocus();
+            }),
+          },
+          {
             id: 'toggle-git-changes',
             category: t('palette.catWorkspace'),
             label: t('palette.cmdToggleChanges'),
@@ -396,6 +413,28 @@ export function CommandPaletteModal() {
             }),
           },
           {
+            id: 'format-file',
+            category: t('palette.catWorkspace'),
+            label: t('palette.cmdFormatFile'),
+            search: 'format code biome prettier rustfmt gofmt ruff',
+            icon: 'view-code' as SemanticIconId,
+            run: wrap(() => {
+              const peek = usePeekStore.getState();
+              if (peek.isOpen) void peek.formatActiveFile();
+            }),
+          },
+          {
+            id: 'toggle-word-wrap',
+            category: t('palette.catWorkspace'),
+            label: t('palette.cmdToggleWordWrap'),
+            search: 'word wrap line wrap editor',
+            icon: 'view-code' as SemanticIconId,
+            run: wrap(() => {
+              const peek = usePeekStore.getState();
+              if (peek.isOpen) peek.toggleWordWrap();
+            }),
+          },
+          {
             id: 'peek-detach',
             category: t('palette.catWorkspace'),
             label: t('palette.cmdPeekDetach'),
@@ -407,6 +446,34 @@ export function CommandPaletteModal() {
             }),
           },
         ]
+      : []),
+    ...(hasProject && isGitRepo
+      ? (['pull', 'push', 'fetch'] as const).map((action) => ({
+          id: `git-${action}`,
+          category: t('palette.catWorkspace'),
+          label: t(
+            action === 'pull'
+              ? 'palette.cmdGitPull'
+              : action === 'push'
+                ? 'palette.cmdGitPush'
+                : 'palette.cmdGitFetch',
+          ),
+          search: `git ${action} sync remote`,
+          icon: 'git-changes' as SemanticIconId,
+          run: wrap(() => {
+            if (!projectRoot) return;
+            void gitSync(projectRoot, action).then(
+              (res) => {
+                showToast(
+                  t('git.syncSuccessToast', { summary: res.summary || action.toUpperCase() }),
+                  'info',
+                );
+                void useTreeStore.getState().refreshGitStatus();
+              },
+              (err: unknown) => showToast(formatAppError(normalizeIpcError(err), t), 'error'),
+            );
+          }),
+        }))
       : []),
     {
       id: 'open-project',

@@ -1,5 +1,11 @@
-import type { FileReadResult, GitDiffResult, PeekViewMode } from '@/core/contracts/generated';
+import type {
+  FileReadResult,
+  GitDiffResult,
+  GitDiffScope,
+  PeekViewMode,
+} from '@/core/contracts/generated';
 import { fsReadFile, gitDiffFile } from '@/core/ipc';
+import { isBinaryImagePath } from './previewHelpers';
 
 export interface LoadedPeekPayload {
   fileData: FileReadResult | null;
@@ -11,13 +17,21 @@ export async function loadPeekPayload(
   projectRoot: string,
   relPath: string,
   mode: PeekViewMode,
+  diffScope: GitDiffScope = 'head',
 ): Promise<LoadedPeekPayload> {
   if (mode === 'diff') {
-    const diffData = await gitDiffFile(projectRoot, relPath);
+    const diffData = await gitDiffFile(projectRoot, relPath, diffScope);
     return {
       fileData: null,
       diffData,
       content: diffData.modifiedContent,
+    };
+  }
+  if (mode === 'preview' && isBinaryImagePath(relPath)) {
+    return {
+      fileData: null,
+      diffData: null,
+      content: '',
     };
   }
   const fileData = await fsReadFile(projectRoot, relPath);

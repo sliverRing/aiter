@@ -1,8 +1,8 @@
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use crate::contracts::{GitDiffResult, GitFileStatus, GitStatusSnapshot};
+use crate::contracts::{GitDiffResult, GitDiffScope, GitFileStatus, GitStatusSnapshot};
 use crate::error::{AppError, ErrorCode};
 use crate::services::{
     config_io::detect_git_branch_with_path,
@@ -12,7 +12,7 @@ use crate::services::{
     },
 };
 
-fn resolve_git_bin(path_env: Option<&str>) -> String {
+pub(crate) fn resolve_git_bin(path_env: Option<&str>) -> String {
     path_env
         .and_then(|env_path| find_executable_in_path("git", env_path))
         .map_or_else(
@@ -21,7 +21,7 @@ fn resolve_git_bin(path_env: Option<&str>) -> String {
         )
 }
 
-fn resolve_repo_prefix(git_bin: &str, canon_root: &Path) -> Option<String> {
+pub(crate) fn resolve_repo_prefix(git_bin: &str, canon_root: &Path) -> Option<String> {
     let out = Command::new(git_bin)
         .arg("-C")
         .arg(canon_root)
@@ -42,6 +42,57 @@ fn resolve_repo_prefix(git_bin: &str, canon_root: &Path) -> Option<String> {
     Some(raw_prefix)
 }
 
+pub(crate) fn resolve_repo_toplevel(git_bin: &str, canon_root: &Path) -> Option<PathBuf> {
+    let out = Command::new(git_bin)
+        .arg("-C")
+        .arg(canon_root)
+        .args(["rev-parse", "--show-toplevel"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if raw.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(raw))
+}
+
+pub(crate) fn has_head_commit(git_bin: &str, canon_root: &Path) -> bool {
+    Command::new(git_bin)
+        .arg("-C")
+        .arg(canon_root)
+        .args(["rev-parse", "--verify", "HEAD"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+pub(crate) fn read_git_object(git_bin: &str, canon_root: &Path, spec: &str) -> Vec<u8> {
+    Command::new(git_bin)
+        .arg("-C")
+        .arg(canon_root)
+        .args(["show", spec])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| out.stdout)
+        .unwrap_or_default()
+}
+
+pub struct ParsedPorcelainStatus {
+    pub entries: HashMap<String, GitFileStatus>,
+    pub staged: HashMap<String, GitFileStatus>,
+    pub unstaged: HashMap<String, GitFileStatus>,
+}
+
 pub fn parse_porcelain_z(raw: &[u8]) -> HashMap<String, GitFileStatus> {
     parse_porcelain_z_with_prefix(raw, "")
 }
@@ -50,7 +101,13 @@ pub fn parse_porcelain_z_with_prefix(
     raw: &[u8],
     repo_prefix: &str,
 ) -> HashMap<String, GitFileStatus> {
+    parse_porcelain_z_detailed(raw, repo_prefix).entries
+}
+
+pub fn parse_porcelain_z_detailed(raw: &[u8], repo_prefix: &str) -> ParsedPorcelainStatus {
     let mut entries = HashMap::new();
+    let mut staged = HashMap::new();
+    let mut unstaged = HashMap::new();
     let parts: Vec<&[u8]> = raw.split(|&b| b == 0).collect();
     let mut idx = 0_usize;
 
@@ -77,17 +134,49 @@ pub fn parse_porcelain_z_with_prefix(
         if path.is_empty() {
             continue;
         }
-        entries.insert(path, classify_porcelain_pair(x, y));
+        entries.insert(path.clone(), classify_porcelain_pair(x, y));
+
+        if x == b'?' && y == b'?' {
+            unstaged.insert(path, GitFileStatus::Untracked);
+            continue;
+        }
+        if is_conflicted_pair(x, y) {
+            unstaged.insert(path, GitFileStatus::Conflicted);
+            continue;
+        }
+        if !matches!(x, b' ' | b'?' | b'!') {
+            staged.insert(path.clone(), classify_single_porcelain_char(x));
+        }
+        if !matches!(y, b' ' | b'?' | b'!') {
+            unstaged.insert(path, classify_single_porcelain_char(y));
+        }
     }
 
-    entries
+    ParsedPorcelainStatus {
+        entries,
+        staged,
+        unstaged,
+    }
+}
+
+fn is_conflicted_pair(x: u8, y: u8) -> bool {
+    x == b'U' || y == b'U' || (x == b'A' && y == b'A') || (x == b'D' && y == b'D')
+}
+
+fn classify_single_porcelain_char(ch: u8) -> GitFileStatus {
+    match ch {
+        b'D' => GitFileStatus::Deleted,
+        b'A' => GitFileStatus::Added,
+        b'R' | b'C' => GitFileStatus::Renamed,
+        _ => GitFileStatus::Modified,
+    }
 }
 
 fn classify_porcelain_pair(x: u8, y: u8) -> GitFileStatus {
     if x == b'?' && y == b'?' {
         return GitFileStatus::Untracked;
     }
-    if x == b'U' || y == b'U' || (x == b'A' && y == b'A') || (x == b'D' && y == b'D') {
+    if is_conflicted_pair(x, y) {
         return GitFileStatus::Conflicted;
     }
     if x == b'D' || y == b'D' {
@@ -100,6 +189,45 @@ fn classify_porcelain_pair(x: u8, y: u8) -> GitFileStatus {
         return GitFileStatus::Renamed;
     }
     GitFileStatus::Modified
+}
+
+fn detect_upstream_divergence(git_bin: &str, canon_root: &Path) -> (Option<String>, u32, u32) {
+    let upstream_out = Command::new(git_bin)
+        .arg("-C")
+        .arg(canon_root)
+        .args(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok();
+    let Some(upstream_out) = upstream_out.filter(|o| o.status.success()) else {
+        return (None, 0, 0);
+    };
+    let upstream = String::from_utf8_lossy(&upstream_out.stdout)
+        .trim()
+        .to_string();
+    if upstream.is_empty() {
+        return (None, 0, 0);
+    }
+    let count_out = Command::new(git_bin)
+        .arg("-C")
+        .arg(canon_root)
+        .args(["rev-list", "--left-right", "--count", "HEAD...@{u}"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success());
+    let (ahead, behind) = count_out
+        .and_then(|o| {
+            let text = String::from_utf8_lossy(&o.stdout);
+            let mut parts = text.split_whitespace();
+            let a = parts.next()?.parse::<u32>().ok()?;
+            let b = parts.next()?.parse::<u32>().ok()?;
+            Some((a, b))
+        })
+        .unwrap_or((0, 0));
+    (Some(upstream), ahead, behind)
 }
 
 pub fn get_status(project_root: &str) -> Result<GitStatusSnapshot, AppError> {
@@ -117,6 +245,11 @@ pub fn get_status_with_path(
             is_repo: false,
             branch: None,
             entries: HashMap::new(),
+            staged_entries: HashMap::new(),
+            unstaged_entries: HashMap::new(),
+            ahead: 0,
+            behind: 0,
+            upstream: None,
         });
     };
 
@@ -149,25 +282,19 @@ pub fn get_status_with_path(
         ));
     }
 
+    let parsed = parse_porcelain_z_detailed(&output.stdout, &repo_prefix);
+    let (upstream, ahead, behind) = detect_upstream_divergence(&git_bin, &canon_root);
+
     Ok(GitStatusSnapshot {
         is_repo: true,
         branch: detect_git_branch_with_path(&canon_root, path_env),
-        entries: parse_porcelain_z_with_prefix(&output.stdout, &repo_prefix),
+        entries: parsed.entries,
+        staged_entries: parsed.staged,
+        unstaged_entries: parsed.unstaged,
+        ahead,
+        behind,
+        upstream,
     })
-}
-
-fn read_head_blob(git_bin: &str, canon_root: &Path, head_spec: &str) -> Vec<u8> {
-    Command::new(git_bin)
-        .arg("-C")
-        .arg(canon_root)
-        .args(["show", head_spec])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()
-        .filter(|out| out.status.success())
-        .map(|out| out.stdout)
-        .unwrap_or_default()
 }
 
 pub fn diff_file(project_root: &str, rel_path: &str) -> Result<GitDiffResult, AppError> {
@@ -177,6 +304,56 @@ pub fn diff_file(project_root: &str, rel_path: &str) -> Result<GitDiffResult, Ap
 pub fn diff_file_with_path(
     project_root: &str,
     rel_path: &str,
+    path_env: Option<&str>,
+) -> Result<GitDiffResult, AppError> {
+    diff_file_with_scope(project_root, rel_path, GitDiffScope::Head, path_env)
+}
+
+fn is_tracked_in_index(git_bin: &str, canon_root: &Path, norm_rel: &str) -> bool {
+    Command::new(git_bin)
+        .arg("-C")
+        .arg(canon_root)
+        .args(["ls-files", "--error-unmatch", "--", norm_rel])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn run_scoped_diff_patch(
+    git_bin: &str,
+    canon_root: &Path,
+    norm_rel: &str,
+    scope: GitDiffScope,
+) -> String {
+    let mut cmd = Command::new(git_bin);
+    cmd.arg("-C")
+        .arg(canon_root)
+        .args(["-c", "core.quotepath=false", "diff"]);
+    match scope {
+        GitDiffScope::Head => {
+            cmd.arg("HEAD");
+        }
+        GitDiffScope::Staged => {
+            cmd.arg("--cached");
+        }
+        GitDiffScope::Worktree => {}
+    }
+    cmd.args(["--", norm_rel])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| String::from_utf8_lossy(&out.stdout).to_string())
+        .unwrap_or_default()
+}
+
+pub fn diff_file_with_scope(
+    project_root: &str,
+    rel_path: &str,
+    scope: GitDiffScope,
     path_env: Option<&str>,
 ) -> Result<GitDiffResult, AppError> {
     if rel_path.trim().is_empty() {
@@ -196,15 +373,28 @@ pub fn diff_file_with_path(
     let prefix = resolve_repo_prefix(&git_bin, &canon_root)
         .ok_or_else(|| AppError::new(ErrorCode::GitError, "Project is not a git repository"))?;
     let snap = get_status_with_path(project_root, path_env)?;
-    let status = snap
-        .entries
-        .get(&norm_rel)
-        .copied()
-        .unwrap_or(GitFileStatus::Modified);
+    let status = match scope {
+        GitDiffScope::Staged => snap.staged_entries.get(&norm_rel),
+        GitDiffScope::Worktree => snap.unstaged_entries.get(&norm_rel),
+        GitDiffScope::Head => snap.entries.get(&norm_rel),
+    }
+    .or_else(|| snap.entries.get(&norm_rel))
+    .copied()
+    .unwrap_or(GitFileStatus::Modified);
 
     let head_spec = format!("HEAD:{prefix}{norm_rel}");
-    let raw_orig = read_head_blob(&git_bin, &canon_root, &head_spec);
+    let index_spec = format!(":0:{prefix}{norm_rel}");
     let max_bytes = usize::try_from(MAX_PEEK_READ_BYTES).unwrap_or(2_097_152);
+
+    let raw_orig = match scope {
+        GitDiffScope::Head | GitDiffScope::Staged => {
+            read_git_object(&git_bin, &canon_root, &head_spec)
+        }
+        GitDiffScope::Worktree if is_tracked_in_index(&git_bin, &canon_root, &norm_rel) => {
+            read_git_object(&git_bin, &canon_root, &index_spec)
+        }
+        GitDiffScope::Worktree => Vec::new(),
+    };
     let orig_truncated = raw_orig.len() > max_bytes;
     let orig_slice = if orig_truncated {
         &raw_orig[..max_bytes]
@@ -212,37 +402,34 @@ pub fn diff_file_with_path(
         &raw_orig
     };
 
-    let (raw_mod, _, mod_truncated) = if target_path.is_file() {
-        read_bounded_file(&target_path)?
-    } else {
-        (Vec::new(), 0, false)
+    let (raw_mod, mod_truncated) = match scope {
+        GitDiffScope::Staged => {
+            let blob = read_git_object(&git_bin, &canon_root, &index_spec);
+            let truncated = blob.len() > max_bytes;
+            let sliced = if truncated {
+                blob[..max_bytes].to_vec()
+            } else {
+                blob
+            };
+            (sliced, truncated)
+        }
+        GitDiffScope::Head | GitDiffScope::Worktree => {
+            if target_path.is_file() {
+                let (bytes, _, truncated) = read_bounded_file(&target_path)?;
+                (bytes, truncated)
+            } else {
+                (Vec::new(), false)
+            }
+        }
     };
 
     let (original_content, orig_bin) = decode_text_bytes(orig_slice, orig_truncated);
     let (modified_content, mod_bin) = decode_text_bytes(&raw_mod, mod_truncated);
     let is_binary = orig_bin || mod_bin;
-
     let unified_patch = if is_binary {
         String::new()
     } else {
-        Command::new(&git_bin)
-            .arg("-C")
-            .arg(&canon_root)
-            .args([
-                "-c",
-                "core.quotepath=false",
-                "diff",
-                "HEAD",
-                "--",
-                &norm_rel,
-            ])
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .ok()
-            .filter(|out| out.status.success())
-            .map(|out| String::from_utf8_lossy(&out.stdout).to_string())
-            .unwrap_or_default()
+        run_scoped_diff_patch(&git_bin, &canon_root, &norm_rel, scope)
     };
 
     Ok(GitDiffResult {
@@ -260,6 +447,7 @@ pub fn diff_file_with_path(
         unified_patch,
         status,
         is_binary,
+        scope,
     })
 }
 

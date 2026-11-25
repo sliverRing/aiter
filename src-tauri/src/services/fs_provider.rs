@@ -1,8 +1,11 @@
 use std::path::PathBuf;
 
-use crate::contracts::{DirEntryNode, FileReadResult, FsEntryKind, FuzzyFileMatch};
+use crate::contracts::{
+    ContentReplaceRequest, ContentReplaceResult, ContentSearchRequest, ContentSearchResult,
+    DirEntryNode, FileReadResult, FsEntryKind, FuzzyFileMatch, ImagePreviewResult,
+};
 use crate::error::AppError;
-use crate::services::fs_service;
+use crate::services::{fs_format, fs_search, fs_service};
 
 pub trait WorkspaceFsProvider: Send + Sync {
     fn root(&self) -> &str;
@@ -20,6 +23,15 @@ pub trait WorkspaceFsProvider: Send + Sync {
     fn read_file(&self, rel_path: &str) -> Result<FileReadResult, AppError>;
 
     fn write_file(&self, rel_path: &str, content: &str) -> Result<(), AppError>;
+
+    fn search_content(&self, req: &ContentSearchRequest) -> Result<ContentSearchResult, AppError>;
+
+    fn replace_content(
+        &self,
+        req: &ContentReplaceRequest,
+    ) -> Result<ContentReplaceResult, AppError>;
+
+    fn read_image_preview(&self, rel_path: &str) -> Result<ImagePreviewResult, AppError>;
 
     fn resolve_local_path(&self, rel_path: &str, must_exist: bool) -> Result<PathBuf, AppError>;
 }
@@ -67,6 +79,21 @@ impl WorkspaceFsProvider for LocalFsProvider {
 
     fn write_file(&self, rel_path: &str, content: &str) -> Result<(), AppError> {
         fs_service::write_file(&self.root, rel_path, content)
+    }
+
+    fn search_content(&self, req: &ContentSearchRequest) -> Result<ContentSearchResult, AppError> {
+        fs_search::search_content(&self.root, req)
+    }
+
+    fn replace_content(
+        &self,
+        req: &ContentReplaceRequest,
+    ) -> Result<ContentReplaceResult, AppError> {
+        fs_search::replace_content(&self.root, req)
+    }
+
+    fn read_image_preview(&self, rel_path: &str) -> Result<ImagePreviewResult, AppError> {
+        fs_format::read_image_preview(&self.root, rel_path)
     }
 
     fn resolve_local_path(&self, rel_path: &str, must_exist: bool) -> Result<PathBuf, AppError> {

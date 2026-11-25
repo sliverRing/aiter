@@ -1,6 +1,10 @@
 export { DetachedPeekView } from './DetachedPeekView';
 export { GlassPeekPanel } from './GlassPeekPanel';
+export { MarkdownPreview } from './MarkdownPreview';
+export { StructuredPreview } from './StructuredPreview';
 export type { GlassTabKind, PeekPresentation } from './detachHelpers';
 export type { GlassTabState } from './tabHelpers';
 export { usePeekStore } from './store';
 export type { PeekSelection } from './store';
+export { extractDocumentSymbols } from './symbolOutline';
+export type { DocumentSymbol, DocumentSymbolKind } from './symbolOutline';

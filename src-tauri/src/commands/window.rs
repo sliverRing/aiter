@@ -94,6 +94,7 @@ pub async fn window_detach_peek(
     let mode_str = match mode {
         PeekViewMode::Code => "code",
         PeekViewMode::Diff => "diff",
+        PeekViewMode::Preview => "preview",
     };
     let line_part = line.map_or_else(String::new, |ln| format!("&line={ln}"));
     let url_str = format!(

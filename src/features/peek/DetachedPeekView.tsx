@@ -43,11 +43,15 @@ export function DetachedPeekView() {
   const diffData = usePeekStore((s) => s.diffData);
   const draftContent = usePeekStore((s) => s.draftContent);
   const isDirty = usePeekStore((s) => s.isDirty);
+  const wordWrap = usePeekStore((s) => s.wordWrap);
+  const formatting = usePeekStore((s) => s.formatting);
   const diskChangedWhileDirty = usePeekStore((s) => s.diskChangedWhileDirty);
   const activeSelection = usePeekStore((s) => s.activeSelection);
 
   const setViewMode = usePeekStore((s) => s.setViewMode);
   const setDiffLayout = usePeekStore((s) => s.setDiffLayout);
+  const toggleWordWrap = usePeekStore((s) => s.toggleWordWrap);
+  const formatActiveFile = usePeekStore((s) => s.formatActiveFile);
   const updateDraft = usePeekStore((s) => s.updateDraft);
   const saveFile = usePeekStore((s) => s.saveFile);
   const discardCurrentFile = usePeekStore((s) => s.discardCurrentFile);
@@ -74,7 +78,12 @@ export function DetachedPeekView() {
     const search = new URLSearchParams(window.location.search);
     const initProject = search.get('project');
     const initFile = search.get('file');
-    const initMode: PeekViewMode = search.get('mode') === 'diff' ? 'diff' : 'code';
+    const initMode: PeekViewMode =
+      search.get('mode') === 'preview'
+        ? 'preview'
+        : search.get('mode') === 'diff'
+          ? 'diff'
+          : 'code';
     const rawLine = search.get('line');
     const initLine = rawLine ? Number.parseInt(rawLine, 10) : null;
     if (initProject && initFile) {
@@ -187,7 +196,6 @@ export function DetachedPeekView() {
             hasGitChange={viewMode === 'diff' || Boolean(diffData)}
             viewMode={viewMode}
             diffLayout={diffLayout}
-            detached
             onSetViewMode={(mode) => void setViewMode(mode)}
             onSetDiffLayout={setDiffLayout}
             onSave={() => void saveFile()}
@@ -201,9 +209,12 @@ export function DetachedPeekView() {
             }
           />
           <GlassPeekBody
+            projectRoot={projectRoot}
             relPath={relPath}
             viewMode={viewMode}
             diffLayout={diffLayout}
+            wordWrap={wordWrap}
+            formatting={formatting}
             loading={loading}
             error={error}
             fileData={fileData}
@@ -216,6 +227,8 @@ export function DetachedPeekView() {
             panes={[]}
             onDraftChange={updateDraft}
             onSave={() => void saveFile()}
+            onToggleWordWrap={toggleWordWrap}
+            onFormatFile={() => void formatActiveFile()}
             onReloadFromDisk={() => void reloadFromDisk()}
             onDismissConflict={dismissDiskConflict}
             onSelectionChange={setActiveSelection}

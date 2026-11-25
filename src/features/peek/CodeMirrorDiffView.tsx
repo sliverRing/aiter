@@ -14,6 +14,8 @@ export interface CodeMirrorDiffViewProps {
   originalContent: string;
   modifiedContent: string;
   diffLayout: PeekDiffLayout;
+  focusLine?: number | null | undefined;
+  focusNonce?: number | undefined;
   onSelectionChange: (selection: PeekSelection | null) => void;
 }
 
@@ -22,9 +24,12 @@ export function CodeMirrorDiffView({
   originalContent,
   modifiedContent,
   diffLayout,
+  focusLine = null,
+  focusNonce = 0,
   onSelectionChange,
 }: CodeMirrorDiffViewProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
+  const targetViewRef = useRef<EditorView | null>(null);
   const onSelRef = useRef(onSelectionChange);
   onSelRef.current = onSelectionChange;
   const [langExt, setLangExt] = useState<Extension>([]);
@@ -68,7 +73,11 @@ export function CodeMirrorDiffView({
         highlightChanges: true,
         gutter: true,
       });
-      return () => merge.destroy();
+      targetViewRef.current = merge.b;
+      return () => {
+        targetViewRef.current = null;
+        merge.destroy();
+      };
     }
 
     const view = new EditorView({
@@ -87,8 +96,20 @@ export function CodeMirrorDiffView({
       }),
       parent: host,
     });
-    return () => view.destroy();
+    targetViewRef.current = view;
+    return () => {
+      targetViewRef.current = null;
+      view.destroy();
+    };
   }, [originalContent, modifiedContent, diffLayout, activeSkin, monoFont, langExt]);
+
+  useEffect(() => {
+    const view = targetViewRef.current;
+    if (!view || !focusLine || focusLine < 1 || focusNonce <= 0) return;
+    const clamped = Math.min(focusLine, view.state.doc.lines);
+    const pos = view.state.doc.line(clamped).from;
+    view.dispatch({ effects: EditorView.scrollIntoView(pos, { y: 'center' }) });
+  }, [focusLine, focusNonce]);
 
   return <div ref={hostRef} className="peek-cm-host" />;
 }

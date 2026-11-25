@@ -7,6 +7,7 @@ use ts_rs::TS;
 pub enum PeekViewMode {
     Code,
     Diff,
+    Preview,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

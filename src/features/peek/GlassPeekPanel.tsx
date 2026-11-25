@@ -1,5 +1,6 @@
 import { type MouseEvent as ReactMouseEvent, useMemo, useRef } from 'react';
 
+import type { GitHunkAction } from '@/core/contracts/generated';
 import { formatAppError, useI18n } from '@/core/i18n';
 import { normalizeIpcError } from '@/core/ipc';
 import { useToastStore } from '@/core/toast';
@@ -36,6 +37,8 @@ export function GlassPeekPanel() {
   const relPath = usePeekStore((s) => s.relPath);
   const viewMode = usePeekStore((s) => s.viewMode);
   const diffLayout = usePeekStore((s) => s.diffLayout);
+  const diffScope = usePeekStore((s) => s.diffScope);
+  const commitShortHash = usePeekStore((s) => s.commitShortHash);
   const targetLine = usePeekStore((s) => s.targetLine);
   const jumpNonce = usePeekStore((s) => s.jumpNonce);
   const loading = usePeekStore((s) => s.loading);
@@ -45,6 +48,8 @@ export function GlassPeekPanel() {
   const diffData = usePeekStore((s) => s.diffData);
   const draftContent = usePeekStore((s) => s.draftContent);
   const isDirty = usePeekStore((s) => s.isDirty);
+  const wordWrap = usePeekStore((s) => s.wordWrap);
+  const formatting = usePeekStore((s) => s.formatting);
   const diskChangedWhileDirty = usePeekStore((s) => s.diskChangedWhileDirty);
   const activeSelection = usePeekStore((s) => s.activeSelection);
 
@@ -53,8 +58,12 @@ export function GlassPeekPanel() {
   const reorderPeekTab = usePeekStore((s) => s.reorderTab);
   const setViewMode = usePeekStore((s) => s.setViewMode);
   const setDiffLayout = usePeekStore((s) => s.setDiffLayout);
+  const setDiffScope = usePeekStore((s) => s.setDiffScope);
+  const applyDiffHunk = usePeekStore((s) => s.applyDiffHunk);
   const togglePinned = usePeekStore((s) => s.togglePinned);
   const toggleExpanded = usePeekStore((s) => s.toggleExpanded);
+  const toggleWordWrap = usePeekStore((s) => s.toggleWordWrap);
+  const formatActiveFile = usePeekStore((s) => s.formatActiveFile);
   const setPinnedWidth = usePeekStore((s) => s.setPinnedWidth);
   const updateDraft = usePeekStore((s) => s.updateDraft);
   const saveFile = usePeekStore((s) => s.saveFile);
@@ -98,6 +107,24 @@ export function GlassPeekPanel() {
   const isBinary = viewMode === 'diff' ? Boolean(diffData?.isBinary) : Boolean(fileData?.isBinary);
   const canSave = !isBinary && !fileData?.truncated;
   const hasGitChange = Boolean(gitEntries[activeRelPath]);
+
+  const handleApplyHunk = (patch: string, action: GitHunkAction) => {
+    const run = () => {
+      void applyDiffHunk(patch, action).catch((err: unknown) =>
+        showToast(formatAppError(normalizeIpcError(err), t), 'error'),
+      );
+    };
+    if (action === 'discard') {
+      requestConfirm({
+        title: t('peek.hunkDiscardConfirmTitle'),
+        body: t('peek.hunkDiscardConfirmBody', { path: activeRelPath }),
+        confirmLabel: t('confirm.discardAction'),
+        onConfirm: run,
+      });
+      return;
+    }
+    run();
+  };
 
   const handleDiscard = () => {
     const status = gitEntries[activeRelPath] ?? 'modified';
@@ -172,9 +199,14 @@ export function GlassPeekPanel() {
       <GlassPeekTabBar
         tabs={tabsState}
         activeTabId={activePeekTabId}
+        presentation={presentation}
         onSelectTab={selectPeekTab}
         onCloseTab={(tabId) => closePeekTab(tabId)}
         onReorderTab={reorderPeekTab}
+        onToggleExpand={toggleExpanded}
+        onTogglePin={togglePinned}
+        onDetach={() => void detachToWindow()}
+        onClose={() => close()}
       />
       <GlassPeekHeader
         relPath={activeRelPath}
@@ -184,20 +216,23 @@ export function GlassPeekPanel() {
         hasGitChange={hasGitChange}
         viewMode={viewMode}
         diffLayout={diffLayout}
-        presentation={presentation}
+        diffScope={diffScope}
+        commitShortHash={commitShortHash}
         onSetViewMode={(mode) => void setViewMode(mode)}
         onSetDiffLayout={setDiffLayout}
+        onSetDiffScope={(scope) => void setDiffScope(scope)}
         onSave={() => void saveFile()}
         onDiscard={handleDiscard}
-        onTogglePin={togglePinned}
-        onToggleExpand={toggleExpanded}
-        onDetach={() => void detachToWindow()}
-        onClose={() => close()}
       />
       <GlassPeekBody
+        projectRoot={projectRoot}
         relPath={activeRelPath}
         viewMode={viewMode}
         diffLayout={diffLayout}
+        diffScope={diffScope}
+        commitShortHash={commitShortHash}
+        wordWrap={wordWrap}
+        formatting={formatting}
         loading={loading}
         error={error}
         fileData={fileData}
@@ -210,6 +245,10 @@ export function GlassPeekPanel() {
         panes={feedPanes}
         onDraftChange={updateDraft}
         onSave={() => void saveFile()}
+        onToggleWordWrap={toggleWordWrap}
+        onFormatFile={() => void formatActiveFile()}
+        onApplyHunk={handleApplyHunk}
+        onSwitchDiffScope={(scope) => void setDiffScope(scope)}
         onReloadFromDisk={() => void reloadFromDisk()}
         onDismissConflict={dismissDiskConflict}
         onSelectionChange={setActiveSelection}

@@ -295,7 +295,7 @@
     top: 2px;
     bottom: 2px;
     left: 2px;
-    width: calc(50% - 2px);
+    width: calc((100% - 4px) / var(--seg-count, 2));
     background: var(--bg-active);
     border-radius: calc(var(--radius-sm) - 2px);
     transition: transform 200ms var(--ease-tactile), background var(--duration-fast)
@@ -305,6 +305,14 @@
 
   .skin-segmented-thumb[data-index="1"] {
     transform: translateX(100%);
+  }
+
+  .skin-segmented-thumb[data-index="2"] {
+    transform: translateX(200%);
+  }
+
+  .skin-segmented-thumb[data-index="3"] {
+    transform: translateX(300%);
   }
 
   .sidebar-shell {
