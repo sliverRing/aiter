@@ -1,0 +1,121 @@
+<div align="center">
+
+<img src="./docs/assets/hero-banner.svg" alt="Aiter — Multi-Pane CLI Terminal Workbench" width="100%" />
+
+<br />
+
+**[Official Downloads (aiter.3c3it.com)](https://aiter.3c3it.com/)** · **[English](./README.md)** · **[简体中文](./README.zh-CN.md)** · **[Documentation Hub](./docs/README.md)**
+
+[![Download](https://img.shields.io/badge/Download-aiter.3c3it.com-38bdf8?style=flat-square)](https://aiter.3c3it.com/)
+[![Stack](https://img.shields.io/badge/Core-Tauri_v2_%2B_Rust-f97316?style=flat-square)](./src-tauri)
+[![UI](https://img.shields.io/badge/UI-React_19_%2B_xterm_WebGL-61dafb?style=flat-square)](./src)
+[![Privacy](https://img.shields.io/badge/AI_SDK-Zero_Built--in-10b981?style=flat-square)](#core-principles)
+[![License](https://img.shields.io/badge/License-Source--Available-a855f7?style=flat-square)](./LICENSE)
+
+</div>
+
+---
+
+## What is Aiter
+
+When you run three CLI coding agents side by side (Claude Code, Codex CLI, Aider), two local dev servers, an SSH session, and a couple of database queries, plain terminal emulators leave you juggling blind windows while full IDEs bury you in heavy plugins and forced cloud accounts.
+
+**Aiter** is a native desktop multi-pane CLI workbench built with **Rust + Tauri v2**. It puts **split terminals, quick code inspection & Git staging, SSH/SFTP, and a database client** inside one fast window designed around command-line workflows.
+
+### Core Principles
+
+- **Zero Built-in AI, No Accounts, Zero Telemetry**: Aiter ships no LLM SDK, asks for no API keys, sells no tokens, and makes zero background telemetry calls. Run whatever CLI tools you already use in your shell; your configs, credentials, and session history stay 100% on your machine.
+- **Terminal-First, Inspect Code Without Switching Windows**: Click a file in the sidebar, click a stack-trace path, or run `aiter ctl peek src/main.rs:42` to open code or Git diffs right in the Glass Peek panel (CodeMirror 6), then send selected line references straight into the active terminal formatted for that CLI.
+- **Native Footprint & Clean Process Lifecycle**: Built on `portable-pty` with process-group (`PGID`) isolation so closing a pane or window never leaves orphan child processes behind. WebGL-backed `xterm.js` keeps heavy log output responsive.
+
+---
+
+## What's Inside
+
+| Module | What You Can Do Out of the Box |
+| :--- | :--- |
+| **Multi-Pane Terminal** | Free horizontal/vertical splits, single-pane zoom (`Cmd+Shift+Enter`), multi-pane broadcast input, multi-line draft composer (`Cmd+E`), direct clipboard screenshot paste into CLIs, OSC 133 command-block jumps, and idle/approval attention alerts. |
+| **CLI Presets & Session Resume** | First-class presets for **Claude Code**, **Codex CLI**, **Antigravity CLI**, **Aider**, **OpenCode**, and your default shell, plus custom CLI presets with per-tool file/line injection templates and one-click resume for local Claude / Codex sessions. |
+| **Glass Code Peek & Git** | Project file tree, fuzzy file open (`Cmd+P`), workspace search & replace (`Cmd+Shift+F`), on-demand local LSP attach, file/hunk Git staging, branch & worktree switching, and instant **Git Checkpoints** before risky edits. |
+| **SSH / SFTP / Containers** | Remote host manager (passwords & key passphrases stored in OS Keychain), dedicated SFTP file browser with upload/download, local SSH port-forwarding tunnels, and one-click shell attachment to running local Docker containers. |
+| **Database Workbench** | Native drivers for **PostgreSQL, MySQL, SQLite, and Redis** (plus optional sidecar drivers for DuckDB, ClickHouse, MongoDB, and SQL Server), auto-discovery from `.env` / `docker-compose.yml`, paginated table filtering, SQL mutation preview, production write locks, and a read-only non-prod `aiter-mcp` stdio server. |
+| **7 Skins × 6 Icon Packs** | Built-in `Obsidian Pro`, `Obsidian Day`, `Famicom Arcade`, `Retro Pixel`, `Cyber Neon`, `CRT Hacker`, and `Warm Paper` themes, with native macOS vibrancy, solid opaque fallback, and custom image/video backgrounds. |
+| **OS-Level Entry Points** | Global hotkey drop-down **Quick Terminal**, system tray menu, macOS Finder "Open in Aiter" Quick Action, and the `aiter` command-line launcher. |
+
+---
+
+## Download & Install
+
+Grab the latest installer for **macOS (Apple Silicon & Intel)**, **Windows (x64)**, or **Linux (AppImage / Deb)** from the official download page:
+
+👉 **[https://aiter.3c3it.com/](https://aiter.3c3it.com/)**
+
+Once installed, enable the `aiter` CLI launcher in **Settings → General** to drive Aiter from any shell:
+
+```sh
+aiter .                              # Open the current directory in Aiter
+aiter --scratch                      # Open a project-free scratch terminal window
+aiter ssh prod-web                   # Open and connect to a saved SSH host
+aiter ctl peek src/lib.rs:120        # Open file at line 120 in the active Aiter window
+aiter ctl diff src/lib.rs            # Open the Git diff for a file in Glass Peek
+aiter ctl split --preset claude      # Split the current pane and launch a CLI preset
+aiter ctl notify "Build finished"    # Trigger an Aiter notification from a long script
+```
+
+---
+
+## Essential Shortcuts
+
+| Action | macOS | Windows / Linux |
+| :--- | :--- | :--- |
+| Command Palette / Quick Open File | `Cmd + K` / `Cmd + P` | `Ctrl + K` / `Ctrl + P` |
+| Project-Wide Content Search | `Cmd + Shift + F` | `Ctrl + Alt + F` |
+| New Tab / Reopen Closed Tab | `Cmd + T` / `Cmd + Shift + T` | `Ctrl + T` / `Ctrl + Shift + T` |
+| Split Right / Split Down | `Cmd + D` / `Cmd + Shift + D` | `Ctrl + Shift + D` / `Ctrl + Alt + D` |
+| Zoom / Unzoom Active Pane | `Cmd + Shift + Enter` | `Ctrl + Shift + Enter` |
+| Open Multi-Line Draft Box / Send | `Cmd + E` / `Cmd + Enter` | `Ctrl + E` / `Ctrl + Enter` |
+| Send Line Reference to Terminal | `Cmd + L` | `Ctrl + L` |
+| Send Code Snippet to Terminal | `Cmd + Shift + L` | `Ctrl + Shift + L` |
+| SSH Manager / Database / History | `Cmd + Shift + S` / `Cmd + Opt + B` / `Cmd + Shift + H` | `Ctrl + Shift + S` / `Ctrl + Alt + B` / `Ctrl + Shift + H` |
+| Switch Skin / Glass / Language | `Cmd + Opt + T` / `Cmd + Opt + G` / `Cmd + Opt + L` | `Ctrl + Alt + T` / `Ctrl + Alt + G` / `Ctrl + Alt + L` |
+
+---
+
+## Architecture at a Glance
+
+<div align="center">
+  <img src="./docs/assets/architecture-overview.svg" alt="Aiter Architecture Overview" width="100%" />
+</div>
+
+---
+
+## Build from Source
+
+Prerequisites: **Node.js >= 22**, **pnpm 9**, and **Rust stable** (macOS >= 12.0; Linux requires `webkit2gtk-4.1` dev packages).
+
+```sh
+pnpm install            # Install frontend dependencies
+pnpm tauri dev          # Launch dev workbench (Vite HMR + Rust live rebuild)
+pnpm verify             # Run all 9 quality gates (contracts, arch, types, tests, clippy)
+pnpm build:app          # Build and sign the native desktop bundle
+```
+
+---
+
+## Documentation (`docs/`)
+
+Every guide is maintained in both English and Simplified Chinese. Start at the **[Documentation Hub](./docs/README.md)**:
+
+- **User Guide**: [English](./docs/en/user-guide.md) · [简体中文](./docs/zh-CN/user-guide.md) — Daily workflows, `aiter ctl` automation, SSH tunnels, database write guards, and `aiter-mcp`.
+- **Architecture**: [English](./docs/en/architecture.md) · [简体中文](./docs/zh-CN/architecture.md) — Frontend/Rust layering, the 5 Single Sources of Truth (SSOT), PTY process-group cleanup, and security model.
+- **Design & Skin System**: [English](./docs/en/design-system.md) · [简体中文](./docs/zh-CN/design-system.md) — 7 built-in skins, semantic CSS tokens, 6 compile-time verified SVG icon packs, and glass/opaque modes.
+- **Development & Build**: [English](./docs/en/development.md) · [简体中文](./docs/zh-CN/development.md) — `ts-rs` contract codegen, the 9-stage `pnpm verify` pipeline, testing notes, and packaging.
+
+---
+
+## License (Source-Available)
+
+Aiter is released under the **[Aiter Source-Available License](./LICENSE)**:
+
+- **Free to Use & Modify**: Any individual, team, or organization may **download, use, inspect, and modify** the source code free of charge for personal or internal team/company use.
+- **No Redistribution Without Commercial License**: **Redistributing** Aiter or modified/rebranded builds to third parties (in source, binary, pre-installed bundle, or hosted SaaS form) is strictly prohibited without a written commercial license from the copyright holder.

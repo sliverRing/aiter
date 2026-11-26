@@ -74,7 +74,7 @@ export function SplitTreeView() {
   };
 
   return (
-    <div ref={rootRef} className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
+    <div ref={rootRef} className="relative z-10 min-h-0 min-w-0 flex-1 overflow-hidden">
       {tabs.map((tab) => {
         const isVisible = tab.id === activeTabId;
         const leafOrder = collectLeafPaneIds(tab.root);

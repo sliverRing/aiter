@@ -32,6 +32,48 @@ pub enum StartupBehavior {
     ScratchHome,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "kebab-case")]
+#[ts(export)]
+pub enum BackgroundMediaKind {
+    #[default]
+    Image,
+    Video,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "kebab-case")]
+#[ts(export)]
+pub enum BackgroundCoverage {
+    Workspace,
+    ExceptWorkspace,
+    #[default]
+    Full,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "kebab-case")]
+#[ts(export)]
+pub enum BackgroundFit {
+    #[default]
+    Cover,
+    Contain,
+    Fill,
+    Center,
+    Tile,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct BackgroundMediaMeta {
+    pub path: String,
+    pub file_name: String,
+    pub kind: BackgroundMediaKind,
+    pub mime_type: String,
+    pub size_bytes: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 #[ts(export)]
@@ -61,6 +103,15 @@ pub struct AppSettings {
     pub lsp_enabled: bool,
     pub lsp_idle_timeout_secs: u32,
     pub allow_scrollback_clear: bool,
+    pub mac_option_is_meta: bool,
+    pub terminal_min_contrast: f64,
+    pub background_enabled: bool,
+    pub background_path: Option<String>,
+    pub background_kind: BackgroundMediaKind,
+    pub background_coverage: BackgroundCoverage,
+    pub background_fit: BackgroundFit,
+    pub background_blur_px: f64,
+    pub background_opacity: f64,
 }
 
 impl Default for AppSettings {
@@ -90,6 +141,15 @@ impl Default for AppSettings {
             lsp_enabled: true,
             lsp_idle_timeout_secs: 300,
             allow_scrollback_clear: false,
+            mac_option_is_meta: true,
+            terminal_min_contrast: 1.0,
+            background_enabled: false,
+            background_path: None,
+            background_kind: BackgroundMediaKind::Image,
+            background_coverage: BackgroundCoverage::Full,
+            background_fit: BackgroundFit::Cover,
+            background_blur_px: 0.0,
+            background_opacity: 0.28,
         }
     }
 }

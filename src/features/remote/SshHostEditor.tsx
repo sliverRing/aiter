@@ -1,22 +1,38 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import type { SshAuthMethod, SshEnvTag, SshHostConfig } from '@/core/contracts/generated';
 import { formatAppError, useI18n } from '@/core/i18n';
 import { normalizeIpcError, pickExecutableFile } from '@/core/ipc';
+import { isImeComposing } from '@/core/shortcuts/ime';
 import { useToastStore } from '@/core/toast';
-import { Select } from '@/design-system/primitives';
+import { SkinIcon } from '@/design-system/icons';
+import { SegmentedControl, Select } from '@/design-system/primitives';
+import { useSkinStore } from '@/skins';
 import { parseSshCommand } from './sshCommandParser';
 import { useRemoteStore } from './store';
 
+export interface SshHostEditorState {
+  canSubmit: boolean;
+  saving: boolean;
+}
+
 export interface SshHostEditorProps {
+  formId: string;
   initial: SshHostConfig;
   allHosts: SshHostConfig[];
   onSaved: (saved: SshHostConfig) => void;
-  onCancel: () => void;
+  onStateChange?: ((state: SshHostEditorState) => void) | undefined;
 }
 
-export function SshHostEditor({ initial, allHosts, onSaved, onCancel }: SshHostEditorProps) {
+export function SshHostEditor({
+  formId,
+  initial,
+  allHosts,
+  onSaved,
+  onStateChange,
+}: SshHostEditorProps) {
   const { t } = useI18n();
+  const packId = useSkinStore((s) => s.activeSkin.icons.packId);
   const saveHost = useRemoteStore((s) => s.saveHost);
   const showToast = useToastStore((s) => s.showToast);
 
@@ -102,236 +118,233 @@ export function SshHostEditor({ initial, allHosts, onSaved, onCancel }: SshHostE
   };
 
   const jumpCandidates = allHosts.filter((h) => h.id !== initial.id);
+  const canSubmit = host.trim().length > 0;
+
+  useEffect(() => {
+    onStateChange?.({ canSubmit, saving });
+  }, [canSubmit, onStateChange, saving]);
 
   return (
-    <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3 p-4 text-[12px]">
-      <div className="flex items-center justify-between">
-        <h3 className="font-display text-[13px] font-semibold text-primary">
-          {initial.id ? t('remote.editHostTitle') : t('remote.newHostTitle')}
-        </h3>
+    <form
+      id={formId}
+      onSubmit={(e) => void handleSubmit(e)}
+      className="mx-auto max-w-[640px] space-y-4 px-5 py-4 text-[12px]"
+    >
+      <div className="skin-card-section flex items-center gap-2 p-2">
+        <SkinIcon name="cli-shell" size={14} packId={packId} className="ml-1 shrink-0 text-muted" />
+        <input
+          type="text"
+          value={cliPaste}
+          onChange={(e) => setCliPaste(e.target.value)}
+          onKeyDown={(e) => {
+            if (!isImeComposing(e) && e.key === 'Enter') {
+              e.preventDefault();
+              handleParseCli();
+            }
+          }}
+          placeholder={t('remote.pasteCliPlaceholder')}
+          className="skin-input h-[30px] min-w-0 flex-1 px-2.5 font-mono text-[11px] text-primary placeholder:text-muted outline-none"
+        />
         <button
           type="button"
-          onClick={onCancel}
-          className="cursor-pointer rounded-skin-sm px-2 py-1 text-[11px] text-muted hover:bg-hover hover:text-primary"
+          onClick={handleParseCli}
+          className="skin-btn-secondary h-[30px] shrink-0 cursor-pointer px-3 text-[11px] font-medium"
         >
-          {t('confirm.cancel')}
+          {t('remote.parseCliBtn')}
         </button>
       </div>
 
-      <div className="rounded-skin-md border border-subtle bg-terminal/55 p-2.5">
-        <div className="mb-1 text-[11px] font-medium text-secondary">
-          {t('remote.pasteCliLabel')}
-        </div>
-        <div className="flex items-center gap-2">
-          <input
-            type="text"
-            value={cliPaste}
-            onChange={(e) => setCliPaste(e.target.value)}
-            placeholder={t('remote.pasteCliPlaceholder')}
-            className="skin-input min-w-0 flex-1 px-2.5 py-1.5 font-mono text-[11px] text-primary placeholder:text-muted outline-none"
-          />
-          <button
-            type="button"
-            onClick={handleParseCli}
-            className="glass-pill cursor-pointer rounded-skin-sm px-2.5 py-1.5 text-[11px] font-medium text-accent-alt hover:text-primary"
-          >
-            {t('remote.parseCliBtn')}
-          </button>
-        </div>
-      </div>
+      <section className="space-y-1.5">
+        <h3 className="px-0.5 text-[11px] font-semibold text-muted">{t('remote.sectionBasic')}</h3>
+        <div className="skin-card-section space-y-3 p-3.5">
+          <div className="grid grid-cols-2 gap-3">
+            <label className="space-y-1">
+              <span className="block text-[11px] text-secondary">{t('remote.fieldName')}</span>
+              <input
+                type="text"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder={t('remote.namePlaceholder')}
+                className="skin-input h-[30px] w-full px-2.5 text-[12px] text-primary placeholder:text-muted outline-none"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="block text-[11px] text-secondary">{t('remote.fieldGroup')}</span>
+              <input
+                type="text"
+                value={group}
+                onChange={(e) => setGroup(e.target.value)}
+                placeholder={t('remote.groupPlaceholder')}
+                className="skin-input h-[30px] w-full px-2.5 text-[12px] text-primary placeholder:text-muted outline-none"
+              />
+            </label>
+          </div>
 
-      <div className="grid grid-cols-2 gap-2.5">
-        <label className="space-y-1">
-          <span className="block text-[11px] text-secondary">{t('remote.fieldName')}</span>
-          <input
-            type="text"
-            required
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            className="skin-input w-full px-2.5 py-1.5 text-[12px] text-primary outline-none"
-          />
-        </label>
-        <label className="space-y-1">
-          <span className="block text-[11px] text-secondary">{t('remote.fieldGroup')}</span>
-          <input
-            type="text"
-            value={group}
-            onChange={(e) => setGroup(e.target.value)}
-            className="skin-input w-full px-2.5 py-1.5 text-[12px] text-primary outline-none"
-          />
-        </label>
-        <label className="space-y-1">
-          <span className="block text-[11px] text-secondary">{t('remote.fieldHost')}</span>
-          <input
-            type="text"
-            required
-            value={host}
-            onChange={(e) => setHost(e.target.value)}
-            className="skin-input w-full px-2.5 py-1.5 font-mono text-[12px] text-primary outline-none"
-          />
-        </label>
-        <div className="grid grid-cols-2 gap-2">
-          <label className="space-y-1">
-            <span className="block text-[11px] text-secondary">{t('remote.fieldUser')}</span>
-            <input
-              type="text"
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-              className="skin-input w-full px-2.5 py-1.5 font-mono text-[12px] text-primary outline-none"
-            />
-          </label>
-          <label className="space-y-1">
-            <span className="block text-[11px] text-secondary">{t('remote.fieldPort')}</span>
-            <input
-              type="number"
-              min={1}
-              max={65535}
-              value={port}
-              onChange={(e) => setPort(e.target.value)}
-              className="skin-input w-full px-2.5 py-1.5 font-mono text-[12px] text-primary outline-none tabular-nums-strict"
-            />
-          </label>
-        </div>
-        <div className="space-y-1">
-          <span className="block text-[11px] text-secondary">{t('remote.fieldAuthMethod')}</span>
-          <Select
-            value={authMethod}
-            onChange={(val) => setAuthMethod(val as SshAuthMethod)}
-            ariaLabel={t('remote.fieldAuthMethod')}
-            className="w-full"
-            options={[
-              { value: 'agent', label: t('remote.authAgent') },
-              { value: 'privateKey', label: t('remote.authPrivateKey') },
-              { value: 'password', label: t('remote.authPassword') },
-            ]}
-          />
-        </div>
-        <div className="space-y-1">
-          <span className="block text-[11px] text-secondary">{t('remote.fieldEnvTag')}</span>
-          <Select
-            value={envTag}
-            onChange={(val) => setEnvTag(val as SshEnvTag | '')}
-            ariaLabel={t('remote.fieldEnvTag')}
-            className="w-full"
-            options={[
-              { value: '', label: t('remote.envNone') },
-              { value: 'dev', label: 'DEV' },
-              { value: 'staging', label: 'STAGING' },
-              { value: 'prod', label: 'PROD' },
-            ]}
-          />
-        </div>
-      </div>
+          <div className="grid grid-cols-12 gap-2.5">
+            <label className="col-span-6 space-y-1">
+              <span className="block text-[11px] text-secondary">{t('remote.fieldHost')}</span>
+              <input
+                type="text"
+                required
+                value={host}
+                onChange={(e) => setHost(e.target.value)}
+                placeholder={t('remote.hostPlaceholder')}
+                className="skin-input h-[30px] w-full px-2.5 font-mono text-[11.5px] text-primary placeholder:text-muted outline-none"
+              />
+            </label>
+            <label className="col-span-4 space-y-1">
+              <span className="block text-[11px] text-secondary">{t('remote.fieldUser')}</span>
+              <input
+                type="text"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                placeholder="root"
+                className="skin-input h-[30px] w-full px-2.5 font-mono text-[11.5px] text-primary placeholder:text-muted outline-none"
+              />
+            </label>
+            <label className="col-span-2 space-y-1">
+              <span className="block text-[11px] text-secondary">{t('remote.fieldPort')}</span>
+              <input
+                type="text"
+                inputMode="numeric"
+                value={port}
+                onChange={(e) => setPort(e.target.value.replace(/[^\d]/g, ''))}
+                placeholder="22"
+                className="skin-input h-[30px] w-full px-2.5 font-mono text-[11.5px] text-primary placeholder:text-muted outline-none tabular-nums-strict"
+              />
+            </label>
+          </div>
 
-      {authMethod === 'privateKey' ? (
-        <div className="space-y-1">
-          <span className="block text-[11px] text-secondary">
-            {t('remote.fieldPrivateKeyPath')}
-          </span>
-          <div className="flex items-center gap-2">
-            <input
-              type="text"
-              value={privateKeyPath}
-              onChange={(e) => setPrivateKeyPath(e.target.value)}
-              placeholder="~/.ssh/id_ed25519"
-              className="skin-input min-w-0 flex-1 px-2.5 py-1.5 font-mono text-[12px] text-primary outline-none"
+          <div className="flex items-center justify-between gap-3 pt-0.5">
+            <span className="text-[11.5px] text-secondary">{t('remote.fieldEnvTag')}</span>
+            <SegmentedControl
+              value={envTag}
+              onChange={(val) => setEnvTag(val as SshEnvTag | '')}
+              ariaLabel={t('remote.fieldEnvTag')}
+              options={[
+                { id: '', label: t('remote.envNone') },
+                { id: 'dev', label: 'DEV' },
+                { id: 'staging', label: 'STAGING' },
+                { id: 'prod', label: 'PROD' },
+              ]}
             />
-            <button
-              type="button"
-              onClick={() => void handleBrowseKey()}
-              className="glass-pill cursor-pointer rounded-skin-sm px-2.5 py-1.5 text-[11px] text-secondary hover:text-primary"
-            >
-              {t('remote.browseKeyBtn')}
-            </button>
           </div>
         </div>
-      ) : null}
+      </section>
 
-      {authMethod !== 'agent' ? (
-        <div className="space-y-1">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] text-secondary">{t('remote.fieldSecret')}</span>
-            {hasSavedSecret && !clearSecret ? (
-              <div className="flex items-center gap-1.5">
-                <span className="rounded-[4px] bg-status-added/15 px-1.5 py-0.5 text-[10px] font-medium text-status-added">
-                  {t('remote.secretSavedBadge')}
-                </span>
+      <section className="space-y-1.5">
+        <h3 className="px-0.5 text-[11px] font-semibold text-muted">{t('remote.sectionAuth')}</h3>
+        <div className="skin-card-section space-y-3 p-3.5">
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-[11.5px] text-secondary">{t('remote.fieldAuthMethod')}</span>
+            <SegmentedControl
+              value={authMethod}
+              onChange={(val) => setAuthMethod(val as SshAuthMethod)}
+              ariaLabel={t('remote.fieldAuthMethod')}
+              options={[
+                { id: 'agent', label: t('remote.authAgentShort') },
+                { id: 'privateKey', label: t('remote.authPrivateKey') },
+                { id: 'password', label: t('remote.authPasswordShort') },
+              ]}
+            />
+          </div>
+
+          {authMethod === 'privateKey' ? (
+            <div className="space-y-1">
+              <span className="block text-[11px] text-secondary">
+                {t('remote.fieldPrivateKeyPath')}
+              </span>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={privateKeyPath}
+                  onChange={(e) => setPrivateKeyPath(e.target.value)}
+                  placeholder="~/.ssh/id_ed25519"
+                  className="skin-input h-[30px] min-w-0 flex-1 px-2.5 font-mono text-[11.5px] text-primary placeholder:text-muted outline-none"
+                />
                 <button
                   type="button"
-                  onClick={() => {
-                    setClearSecret(true);
-                    setHasSavedSecret(false);
-                    setSecretInput('');
-                  }}
-                  className="cursor-pointer text-[10px] text-status-deleted hover:underline"
+                  onClick={() => void handleBrowseKey()}
+                  className="skin-btn-secondary h-[30px] shrink-0 cursor-pointer px-3 text-[11px] font-medium"
                 >
-                  {t('remote.clearSecretBtn')}
+                  {t('remote.browseKeyBtn')}
                 </button>
               </div>
-            ) : null}
+            </div>
+          ) : null}
+
+          {authMethod !== 'agent' ? (
+            <div className="space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] text-secondary">{t('remote.fieldSecret')}</span>
+                {hasSavedSecret && !clearSecret ? (
+                  <div className="flex items-center gap-1.5">
+                    <span className="rounded-[4px] bg-status-added/15 px-1.5 py-0.5 text-[10px] font-medium text-status-added">
+                      {t('remote.secretSavedBadge')}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setClearSecret(true);
+                        setHasSavedSecret(false);
+                        setSecretInput('');
+                      }}
+                      className="cursor-pointer text-[10px] text-status-deleted hover:underline"
+                    >
+                      {t('remote.clearSecretBtn')}
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+              <input
+                type="password"
+                value={secretInput}
+                onChange={(e) => {
+                  setSecretInput(e.target.value);
+                  if (e.target.value) setClearSecret(false);
+                }}
+                placeholder={
+                  hasSavedSecret && !clearSecret
+                    ? t('remote.secretPlaceholderSaved')
+                    : t('remote.secretPlaceholderNew')
+                }
+                className="skin-input h-[30px] w-full px-2.5 text-[12px] text-primary placeholder:text-muted outline-none"
+              />
+            </div>
+          ) : null}
+
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1">
+              <span className="block text-[11px] text-secondary">{t('remote.fieldJumpHost')}</span>
+              <Select
+                value={jumpHostId}
+                onChange={setJumpHostId}
+                ariaLabel={t('remote.fieldJumpHost')}
+                className="w-full"
+                options={[
+                  { value: '', label: t('remote.jumpHostNone') },
+                  ...jumpCandidates.map((cand) => ({
+                    value: cand.id,
+                    label: `${cand.name} (${cand.host})`,
+                  })),
+                ]}
+              />
+            </div>
+            <label className="space-y-1">
+              <span className="block text-[11px] text-secondary">
+                {t('remote.fieldDefaultDir')}
+              </span>
+              <input
+                type="text"
+                value={defaultRemoteDir}
+                onChange={(e) => setDefaultRemoteDir(e.target.value)}
+                placeholder="/srv/app"
+                className="skin-input h-[30px] w-full px-2.5 font-mono text-[11.5px] text-primary placeholder:text-muted outline-none"
+              />
+            </label>
           </div>
-          <input
-            type="password"
-            value={secretInput}
-            onChange={(e) => {
-              setSecretInput(e.target.value);
-              if (e.target.value) setClearSecret(false);
-            }}
-            placeholder={
-              hasSavedSecret && !clearSecret
-                ? t('remote.secretPlaceholderSaved')
-                : t('remote.secretPlaceholderNew')
-            }
-            className="skin-input w-full px-2.5 py-1.5 text-[12px] text-primary placeholder:text-muted outline-none"
-          />
         </div>
-      ) : null}
-
-      <div className="grid grid-cols-2 gap-2.5">
-        <div className="space-y-1">
-          <span className="block text-[11px] text-secondary">{t('remote.fieldJumpHost')}</span>
-          <Select
-            value={jumpHostId}
-            onChange={setJumpHostId}
-            ariaLabel={t('remote.fieldJumpHost')}
-            className="w-full"
-            options={[
-              { value: '', label: t('remote.jumpHostNone') },
-              ...jumpCandidates.map((cand) => ({
-                value: cand.id,
-                label: `${cand.name} (${cand.host})`,
-              })),
-            ]}
-          />
-        </div>
-        <label className="space-y-1">
-          <span className="block text-[11px] text-secondary">{t('remote.fieldDefaultDir')}</span>
-          <input
-            type="text"
-            value={defaultRemoteDir}
-            onChange={(e) => setDefaultRemoteDir(e.target.value)}
-            placeholder="/srv/app"
-            className="skin-input w-full px-2.5 py-1.5 font-mono text-[12px] text-primary outline-none"
-          />
-        </label>
-      </div>
-
-      <div className="flex justify-end gap-2 pt-2">
-        <button
-          type="button"
-          onClick={onCancel}
-          className="cursor-pointer rounded-skin-sm px-3 py-1.5 text-[12px] text-secondary hover:bg-hover hover:text-primary"
-        >
-          {t('confirm.cancel')}
-        </button>
-        <button
-          type="submit"
-          disabled={saving || !host.trim()}
-          className="skin-btn-primary cursor-pointer px-3.5 py-1.5 text-[12px] font-medium disabled:opacity-50"
-        >
-          {saving ? t('remote.savingBtn') : t('remote.saveBtn')}
-        </button>
-      </div>
+      </section>
     </form>
   );
 }

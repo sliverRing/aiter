@@ -1,0 +1,88 @@
+# Aiter User Guide
+
+> **[简体中文](../zh-CN/user-guide.md)** | **English** · **[Back to Docs Hub](../README.md)** · **[Official Downloads](https://aiter.3c3it.com/)**
+
+A practical walkthrough of Aiter's daily features, shortcuts, and CLI commands.
+
+---
+
+## 1. Installation & OS Entry Points
+
+1. Download the installer for your OS from **[https://aiter.3c3it.com/](https://aiter.3c3it.com/)** (macOS `.dmg`, Windows `.exe`, Linux `.AppImage` / `.deb`).
+2. Open `Settings (Cmd+, / Ctrl+,) → General` to enable optional OS integrations:
+   - **`aiter` CLI Launcher**: Installs the `aiter` shell wrapper into `/opt/homebrew/bin`, `/usr/local/bin`, or `~/.local/bin`.
+   - **Quick Terminal**: Binds a global hotkey for a drop-down scratch terminal that can be summoned over any desktop space or promoted into a full workspace window.
+   - **Finder Quick Action (macOS)**: Adds an `Open in Aiter` right-click action on folders in Finder.
+
+### `aiter` CLI Quick Reference
+
+```sh
+aiter                                # Focus or launch Aiter
+aiter ~/projects/my-app              # Open a directory in a project window
+aiter --scratch                      # Open a project-free scratch terminal window
+aiter ssh my-server                  # Open and connect to a saved SSH host
+aiter ctl peek src/main.rs:88        # Open a file at line 88 in the active Glass Peek panel
+aiter ctl diff src/main.rs           # Open the Git diff for a file in Glass Peek
+aiter ctl split --direction vertical --preset claude --worktree feat/auth
+                                     # Split into a new Git worktree and start Claude Code
+aiter ctl status                     # Inspect active window/pane bridge status
+aiter ctl notify --title "CI" "Pass" # Send a desktop/in-app notification from a script
+```
+
+---
+
+## 2. Multi-Pane Terminal & CLI Presets
+
+### Splits, Broadcast Input & Draft Composer
+
+- **Splits & Zoom**: Press `Cmd+D` to split right, `Cmd+Shift+D` to split down, drag dividers to resize, and press `Cmd+Shift+Enter` to zoom the focused pane full-window (press again to restore).
+- **Broadcast Input**: Toggle the broadcast button in the titlebar to type into multiple terminal panes inside the active tab simultaneously.
+- **Multi-Line Draft Box (`Cmd+E`)**: Compose long multi-line prompts or shell commands without worrying about an accidental `Enter` firing prematurely. Press `Cmd+Enter` to dispatch, and retrieve past drafts anytime in `History Center (Cmd+Shift+H)`.
+- **Direct Screenshot Paste**: When an image is on your system clipboard, pasting into a terminal pane saves a temporary image file and inserts the path formatted for the active CLI preset.
+
+### CLI Presets & Local Session Resume
+
+Every new pane can launch **Claude Code**, **Codex CLI**, **Antigravity CLI**, **Aider**, **OpenCode**, **Default Shell**, or your own custom CLI preset:
+
+- Each preset defines its own binary, launch arguments, file-reference template (e.g., `@{{relPath}}`), line-range template (e.g., `@{{relPath}}:{{startLine}}-{{endLine}}`), and newline escape sequence.
+- Open `History Center (Cmd+Shift+H)` to scan local Claude Code and Codex CLI conversation histories on disk and resume any previous session in one click.
+
+---
+
+## 3. Glass Code Peek & Git Checkpoints
+
+### Fast Code Inspection & Context Injection
+
+- Toggle the left sidebar (`Cmd+B`) between the **File Tree** and **Git Changes**; press `Cmd+P` for fuzzy file jump, or `Cmd+Shift+F` for project-wide regex/case-sensitive search and replace.
+- The Glass Peek editor (CodeMirror 6) can dock left, right, bottom, float, or detach into a secondary monitor window. If language servers (`typescript-language-server`, `rust-analyzer`, `pyright`, `gopls`, `clangd`, etc.) are installed on your machine, Aiter attaches them on demand and stops idle servers automatically.
+- Select lines in Glass Peek and send context directly to the focused terminal:
+  - `Cmd+L` (`Ctrl+L`): Inserts a formatted file + line-range reference (`@path/to/file:10-25`).
+  - `Cmd+Shift+L` (`Ctrl+Shift+L`): Inserts the selected code snippet itself.
+
+### Git Staging, Worktrees & Checkpoints
+
+- Stage/unstage whole files or individual diff hunks, commit, sync, manage stashes, switch branches, and create or remove Git worktrees.
+- **Git Checkpoints**: Before letting a CLI tool perform a sweeping refactor, snapshot the working tree with one click. Preview checkpoint diffs and roll back cleanly at any time without polluting your commit graph.
+
+---
+
+## 4. Remote SSH / SFTP & Containers
+
+Press `Cmd+Shift+S` (`Ctrl+Shift+S`) to open the Remote Manager:
+
+- **SSH Hosts & Keychain Storage**: Connect via SSH keys or passwords; passwords and private-key passphrases are stored in your OS Keychain rather than plaintext config files.
+- **Dedicated SFTP Workspace**: Open a remote SFTP window to browse remote directories, inspect host resource stats, and upload/download files alongside an SSH terminal.
+- **Local Port-Forwarding Tunnels**: Start, monitor, and reconnect SSH local port tunnels so local browsers or database clients can reach private remote endpoints.
+- **Docker Container Shell**: Lists running local Docker containers and opens an interactive shell inside any container in a single click.
+
+---
+
+## 5. Database Workbench & Read-Only `aiter-mcp`
+
+Press `Cmd+Opt+B` (`Ctrl+Alt+B`) to open the Database Workbench:
+
+- **Supported Engines**: Built-in native drivers for **PostgreSQL, MySQL, SQLite, and Redis**, plus optional sidecar support for **DuckDB, ClickHouse, MongoDB, and SQL Server**.
+- **Zero-Setup Auto-Discovery**: Automatically detects database credentials and local DB files from project `.env` files, `docker-compose.yml`, and `.sqlite`/`.db` files; also supports URI parsing and SSH tunnel routing.
+- **Safe Editing & Transfers**: Inspect table schemas, paginate and filter rows, preview generated `INSERT`/`UPDATE`/`DELETE` SQL statements before applying mutations, diff schemas, and import/export SQL, CSV, or JSONL.
+- **Production Write Lock**: Connections tagged `Prod` block mutating queries by default until explicitly unlocked for the current session.
+- **Read-Only `aiter-mcp` Server**: Ships a standalone `aiter-mcp` stdio binary for external MCP-compatible tools. `Prod` connections are hard-blocked in code; explicitly opted-in non-prod connections are restricted to schema inspection, `EXPLAIN`, and read-only queries capped at 200 rows and a 10-second timeout.

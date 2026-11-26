@@ -1,4 +1,9 @@
-import type { DbCellValue, DbTableMeta, QueryColumnMeta } from '@/core/contracts/generated';
+import type {
+  DbCellValue,
+  DbColumnMeta,
+  DbTableMeta,
+  QueryColumnMeta,
+} from '@/core/contracts/generated';
 
 const SENSITIVE_COLUMN_RE =
   /(?:^|_)(?:phone|mobile|tel|email|mail|pass|password|pwd|token|secret|api_key|apikey|access_key|private_key|id_card|idcard|ssn|passport|bank_card|card_no|cvv|salt|auth)(?:$|_)/i;
@@ -22,6 +27,18 @@ export function maskSensitiveValue(colName: string, raw: string | null): string 
 }
 
 export type CopyRowFormat = 'json' | 'csv' | 'markdown' | 'sql' | 'tsv' | 'ai-masked';
+
+export function formatCellCopyText(cell: DbCellValue | undefined): string {
+  if (!cell || cell.isNull) return 'NULL';
+  return cell.text ?? '';
+}
+
+export function formatColumnValues(
+  colIdx: number,
+  rows: readonly (readonly DbCellValue[])[],
+): string {
+  return rows.map((row) => formatCellCopyText(row[colIdx])).join('\n');
+}
 
 export function formatRowsAs(
   format: CopyRowFormat,
@@ -97,13 +114,119 @@ export function formatRowsAs(
     .join('\n');
 }
 
+export interface ColumnTooltipLabels {
+  formatType: (typeDesc: string) => string;
+  formatComment: (comment: string) => string;
+  formatFk: (target: string) => string;
+  nullable: string;
+  notNull: string;
+  primaryKey: string;
+}
+
+export function resolveColumnTypeBadge(dataType = ''): string {
+  const lower = dataType.toLowerCase();
+  if (!lower) return 'Aa';
+  if (lower.includes('bool')) return 'T/F';
+  if (lower.includes('json')) return '{}';
+  if (lower.includes('uuid')) return 'ID';
+  if (lower.includes('byte') || lower.includes('blob') || lower.includes('binary')) return 'BIN';
+  if (lower.includes('timestamp') || lower.includes('date') || lower.includes('time')) return 'TS';
+  if (
+    lower.includes('int') ||
+    lower.includes('serial') ||
+    lower.includes('numeric') ||
+    lower.includes('decimal') ||
+    lower.includes('float') ||
+    lower.includes('double') ||
+    lower.includes('real')
+  ) {
+    return '#';
+  }
+  return 'Aa';
+}
+
+export function isNumericColumnType(dataType = ''): boolean {
+  return resolveColumnTypeBadge(dataType) === '#';
+}
+
+export function computeDefaultColumnWidth(
+  colName: string,
+  dataType = '',
+  isPrimaryKey = false,
+): number {
+  const lowerName = colName.toLowerCase();
+  const lowerType = dataType.toLowerCase();
+  const namePx = Math.ceil(colName.length * 7.8) + (isPrimaryKey ? 52 : 42);
+  if (lowerName === 'id' && (lowerType.includes('int') || lowerType.includes('serial'))) {
+    return Math.max(88, namePx);
+  }
+  const valueFloor =
+    lowerType.includes('timestamp') ||
+    lowerType.includes('datetime') ||
+    lowerName.endsWith('_at') ||
+    lowerName.endsWith('_time')
+      ? 176
+      : lowerType.includes('uuid')
+        ? 224
+        : 128;
+  return Math.min(300, Math.max(valueFloor, namePx));
+}
+
+export function computeAutoFitColumnWidth(
+  colName: string,
+  dataType: string,
+  isPrimaryKey: boolean,
+  sampleValues: readonly (string | null | undefined)[],
+): number {
+  const badgeExtra = isPrimaryKey ? 24 : resolveColumnTypeBadge(dataType).length * 6 + 10;
+  const base = Math.ceil(colName.length * 7.8) + badgeExtra + 28;
+  let maxChars = 0;
+  for (const val of sampleValues) {
+    if (!val) continue;
+    const oneLine = val.replace(/\s+/g, ' ');
+    if (oneLine.length > maxChars) maxChars = oneLine.length;
+  }
+  const contentPx = Math.ceil(Math.min(maxChars, 56) * 7.2) + 26;
+  return Math.min(440, Math.max(84, base, contentPx));
+}
+
+export function buildColumnHeaderTooltip(
+  col: QueryColumnMeta,
+  tableCol: DbColumnMeta | undefined,
+  labels: ColumnTooltipLabels,
+): string {
+  const lines: string[] = [col.isPrimaryKey ? `${col.name}  [${labels.primaryKey}]` : col.name];
+  const effectiveType = (tableCol?.dataType || col.dataType || '').trim();
+  const effectiveNullable = tableCol ? tableCol.nullable : col.nullable;
+  const typeMeta = [
+    effectiveType,
+    effectiveNullable === true
+      ? labels.nullable
+      : effectiveNullable === false
+        ? labels.notNull
+        : '',
+  ].filter(Boolean);
+  if (typeMeta.length > 0) {
+    lines.push(labels.formatType(typeMeta.join(' · ')));
+  }
+  const effectiveComment = (tableCol?.comment ?? col.comment ?? '').trim();
+  if (effectiveComment) {
+    lines.push(labels.formatComment(effectiveComment));
+  }
+  if (col.fkTargetTable) {
+    lines.push(labels.formatFk(`${col.fkTargetTable}.${col.fkTargetColumn ?? 'id'}`));
+  }
+  return lines.join('\n');
+}
+
 export function buildTableDdlSnippet(table: DbTableMeta): string {
   if (table.ddl?.trim()) return table.ddl.trim();
   const cols = table.columns.map((c) => {
     const nn = c.nullable ? '' : ' NOT NULL';
     const pk = c.isPrimaryKey ? ' PRIMARY KEY' : '';
     const def = c.defaultValue ? ` DEFAULT ${c.defaultValue}` : '';
-    return `  ${c.name} ${c.dataType}${nn}${pk}${def}`;
+    const cmt = c.comment?.trim() ? ` /* ${c.comment.trim().replace(/\*\//g, '* /')} */` : '';
+    return `  ${c.name} ${c.dataType}${nn}${pk}${def}${cmt}`;
   });
   for (const fk of table.foreignKeys) {
     cols.push(
@@ -120,19 +243,26 @@ export function buildTableDdlSnippet(table: DbTableMeta): string {
 }
 
 export function formatTimestampDual(raw: string): { local: string; utc: string } | null {
-  const num = Number(raw.trim());
-  if (!Number.isFinite(num) || num <= 0) return null;
-  // Detect seconds (~1e9..1e10) vs milliseconds (~1e12..1e13)
-  let ms = num;
-  if (num >= 1_000_000_000 && num < 100_000_000_000) {
-    ms = num * 1000;
-  } else if (num < 1_000_000_000_000 || num > 9_999_999_999_999) {
-    return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const num = Number(trimmed);
+  if (Number.isFinite(num) && num > 0) {
+    let ms = num;
+    if (num >= 1_000_000_000 && num < 100_000_000_000) {
+      ms = num * 1000;
+    } else if (num < 1_000_000_000_000 || num > 9_999_999_999_999) {
+      return null;
+    }
+    const d = new Date(ms);
+    if (Number.isNaN(d.getTime())) return null;
+    return { local: d.toLocaleString(), utc: d.toISOString() };
   }
-  const d = new Date(ms);
-  if (Number.isNaN(d.getTime())) return null;
-  return {
-    local: d.toLocaleString(),
-    utc: d.toISOString(),
-  };
+  if (/^\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}/.test(trimmed)) {
+    const parsed = Date.parse(trimmed.includes('T') ? trimmed : trimmed.replace(' ', 'T'));
+    if (!Number.isNaN(parsed)) {
+      const d = new Date(parsed);
+      return { local: d.toLocaleString(), utc: d.toISOString() };
+    }
+  }
+  return null;
 }

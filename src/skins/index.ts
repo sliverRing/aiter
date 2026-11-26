@@ -14,9 +14,13 @@ export {
 } from './presets/registry';
 export type { SkinFamily } from './presets/registry';
 export {
+  TERMINAL_LIGHT_MIN_CONTRAST_RATIO,
   TERMINAL_MIN_CONTRAST_RATIO,
+  buildExtendedAnsiPalette,
   buildXtermSearchDecorations,
   buildXtermTheme,
+  getAnsiPaletteColor,
+  resolveEffectiveMinContrast,
 } from './terminalTheme';
 export {
   DEFAULT_QUICK_TERMINAL_HEIGHT,

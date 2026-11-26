@@ -368,84 +368,91 @@ export function GlassPeekBody({
               </div>
             }
           >
-            {viewMode === 'diff' && diffData ? (
-              <LazyCodeMirrorDiffView
-                relPath={relPath}
-                originalContent={diffData.originalContent}
-                modifiedContent={diffData.modifiedContent}
-                diffLayout={diffLayout}
-                focusLine={diffFocusLine}
-                focusNonce={diffFocusNonce}
-                onSelectionChange={onSelectionChange}
-              />
-            ) : isRichPreview && previewKind === 'markdown' ? (
-              markdownSplit ? (
-                <div className="grid h-full min-h-0 grid-cols-2 divide-x divide-subtle overflow-hidden">
-                  <LazyCodeMirrorEditor
-                    projectRoot={projectRoot}
-                    relPath={relPath}
-                    content={draftContent}
-                    readOnly={readOnly}
-                    wordWrap={wordWrap}
-                    vimMode={vimMode}
-                    lspEnabled={lspEnabled}
-                    targetLine={targetLine}
-                    jumpNonce={jumpNonce}
-                    onChange={onDraftChange}
-                    onSave={onSave}
-                    onToggleWordWrap={onToggleWordWrap}
-                    onSelectionChange={onSelectionChange}
-                    onCursorChange={(info) => setCursorState({ relPath, info })}
-                    onGoToDefinition={(targetPath, line) =>
-                      onOpenRelPath?.(targetPath, { mode: 'code', line })
-                    }
-                    onLspStatusChange={setLspStatus}
-                  />
+            <div
+              key={`${viewMode}:${markdownSplit ? 'split' : 'single'}`}
+              className="panel-content-enter h-full w-full overflow-hidden"
+            >
+              {viewMode === 'diff' && diffData ? (
+                <LazyCodeMirrorDiffView
+                  relPath={relPath}
+                  originalContent={diffData.originalContent}
+                  modifiedContent={diffData.modifiedContent}
+                  diffLayout={diffLayout}
+                  focusLine={diffFocusLine}
+                  focusNonce={diffFocusNonce}
+                  onSelectionChange={onSelectionChange}
+                />
+              ) : isRichPreview && previewKind === 'markdown' ? (
+                markdownSplit ? (
+                  <div className="grid h-full min-h-0 grid-cols-2 divide-x divide-subtle overflow-hidden">
+                    <LazyCodeMirrorEditor
+                      projectRoot={projectRoot}
+                      relPath={relPath}
+                      content={draftContent}
+                      readOnly={readOnly}
+                      wordWrap={wordWrap}
+                      vimMode={vimMode}
+                      lspEnabled={lspEnabled}
+                      targetLine={targetLine}
+                      jumpNonce={jumpNonce}
+                      onChange={onDraftChange}
+                      onSave={onSave}
+                      onToggleWordWrap={onToggleWordWrap}
+                      onSelectionChange={onSelectionChange}
+                      onCursorChange={(info) => setCursorState({ relPath, info })}
+                      onGoToDefinition={(targetPath, line) =>
+                        onOpenRelPath?.(targetPath, { mode: 'code', line })
+                      }
+                      onLspStatusChange={setLspStatus}
+                    />
+                    <MarkdownPreview
+                      relPath={relPath}
+                      content={debouncedMd}
+                      onOpenRelPath={(targetPath) =>
+                        onOpenRelPath?.(targetPath, { mode: 'preview' })
+                      }
+                    />
+                  </div>
+                ) : (
                   <MarkdownPreview
                     relPath={relPath}
-                    content={debouncedMd}
+                    content={draftContent}
                     onOpenRelPath={(targetPath) => onOpenRelPath?.(targetPath, { mode: 'preview' })}
                   />
-                </div>
+                )
+              ) : isRichPreview && (previewKind === 'image' || previewKind === 'svg') ? (
+                <ImagePreview
+                  projectRoot={projectRoot}
+                  relPath={relPath}
+                  kind={previewKind}
+                  svgContent={draftContent}
+                  svgByteSize={fileData?.byteSize}
+                />
+              ) : isRichPreview && (previewKind === 'csv' || previewKind === 'json') ? (
+                <StructuredPreview kind={previewKind} relPath={relPath} content={draftContent} />
               ) : (
-                <MarkdownPreview
+                <LazyCodeMirrorEditor
+                  projectRoot={projectRoot}
                   relPath={relPath}
                   content={draftContent}
-                  onOpenRelPath={(targetPath) => onOpenRelPath?.(targetPath, { mode: 'preview' })}
+                  readOnly={readOnly}
+                  wordWrap={wordWrap}
+                  vimMode={vimMode}
+                  lspEnabled={lspEnabled}
+                  targetLine={targetLine}
+                  jumpNonce={jumpNonce}
+                  onChange={onDraftChange}
+                  onSave={onSave}
+                  onToggleWordWrap={onToggleWordWrap}
+                  onSelectionChange={onSelectionChange}
+                  onCursorChange={(info) => setCursorState({ relPath, info })}
+                  onGoToDefinition={(targetPath, line) =>
+                    onOpenRelPath?.(targetPath, { mode: 'code', line })
+                  }
+                  onLspStatusChange={setLspStatus}
                 />
-              )
-            ) : isRichPreview && (previewKind === 'image' || previewKind === 'svg') ? (
-              <ImagePreview
-                projectRoot={projectRoot}
-                relPath={relPath}
-                kind={previewKind}
-                svgContent={draftContent}
-                svgByteSize={fileData?.byteSize}
-              />
-            ) : isRichPreview && (previewKind === 'csv' || previewKind === 'json') ? (
-              <StructuredPreview kind={previewKind} relPath={relPath} content={draftContent} />
-            ) : (
-              <LazyCodeMirrorEditor
-                projectRoot={projectRoot}
-                relPath={relPath}
-                content={draftContent}
-                readOnly={readOnly}
-                wordWrap={wordWrap}
-                vimMode={vimMode}
-                lspEnabled={lspEnabled}
-                targetLine={targetLine}
-                jumpNonce={jumpNonce}
-                onChange={onDraftChange}
-                onSave={onSave}
-                onToggleWordWrap={onToggleWordWrap}
-                onSelectionChange={onSelectionChange}
-                onCursorChange={(info) => setCursorState({ relPath, info })}
-                onGoToDefinition={(targetPath, line) =>
-                  onOpenRelPath?.(targetPath, { mode: 'code', line })
-                }
-                onLspStatusChange={setLspStatus}
-              />
-            )}
+              )}
+            </div>
           </Suspense>
         )}
 

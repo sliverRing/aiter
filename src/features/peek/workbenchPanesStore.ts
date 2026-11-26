@@ -644,7 +644,12 @@ export const useWorkbenchPanesStore = create<WorkbenchPanesState>((set, get) => 
       const next = { ...s.panes };
       let changed = false;
       for (const [paneId, pane] of Object.entries(s.panes)) {
-        if (!pane.tabs.some((t) => t.id === tabId)) continue;
+        const target = pane.tabs.find((t) => t.id === tabId);
+        if (!target?.dbMeta) continue;
+        const unchanged = (Object.keys(patch) as Array<keyof DbGlassTabMeta>).every(
+          (k) => target.dbMeta?.[k] === patch[k],
+        );
+        if (unchanged) continue;
         changed = true;
         next[paneId] = {
           ...pane,

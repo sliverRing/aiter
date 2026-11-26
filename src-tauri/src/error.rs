@@ -35,6 +35,8 @@ pub enum ErrorCode {
     DbDriverError,
     Timeout,
     AuthFailed,
+    BackgroundMediaTooLarge,
+    BackgroundMediaUnsupported,
     InternalError,
 }
 

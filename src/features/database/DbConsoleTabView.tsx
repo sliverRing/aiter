@@ -2,7 +2,14 @@ import { type CompletionContext, autocompletion } from '@codemirror/autocomplete
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import { Compartment, EditorState } from '@codemirror/state';
 import { EditorView, keymap, lineNumbers } from '@codemirror/view';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  type MouseEvent as ReactMouseEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 
 import type {
   DbConnectionConfig,
@@ -19,6 +26,7 @@ import {
   normalizeIpcError,
 } from '@/core/ipc';
 import { copyWithToast } from '@/core/utils';
+import { usePresence, useResizeDrag } from '@/design-system/primitives';
 import {
   type DbGlassTabMeta,
   buildCodemirrorTheme,
@@ -29,6 +37,7 @@ import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
 import { DbFeedMenu } from './DbFeedMenu';
 import { DbProdBanner } from './DbProdBanner';
+import { DbReadonlyGrid } from './DbReadonlyGrid';
 import { buildTableDdlSnippet, formatRowsAs } from './privacyMask';
 import { useDatabaseStore } from './store';
 
@@ -52,9 +61,21 @@ function getStableKey(obj: object): string {
 
 export function DbConsoleTabView({ tabId, connection, meta, onUpdateMeta }: DbConsoleTabViewProps) {
   const { t } = useI18n();
+  const trackResize = useResizeDrag();
   const requestConfirm = useWorkspaceStore((s) => s.requestConfirm);
   const activeSkin = useSkinStore((s) => s.activeSkin);
   const monoFont = useSkinStore((s) => s.monoFont);
+  const [editorHeight, setEditorHeight] = useState(220);
+
+  const startEditorResize = (e: ReactMouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const startY = e.clientY;
+    const startH = editorHeight;
+    trackResize('row-resize', (ev) => {
+      setEditorHeight(Math.min(520, Math.max(110, startH + (ev.clientY - startY))));
+    });
+  };
 
   const session = useDatabaseStore((s) => s.sessions[connection.id]);
   const schemaTree = useDatabaseStore((s) => s.schemas[connection.id]);
@@ -74,6 +95,7 @@ export function DbConsoleTabView({ tabId, connection, meta, onUpdateMeta }: DbCo
   const [activeResultIdx, setActiveResultIdx] = useState(0);
 
   const [historyOpen, setHistoryOpen] = useState(false);
+  const { mounted: historyMounted, phase: historyPhase } = usePresence(historyOpen, 160);
   const [historyQuery, setHistoryQuery] = useState('');
   const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [historyItems, setHistoryItems] = useState<DbQueryHistoryEntry[]>([]);
@@ -323,12 +345,27 @@ export function DbConsoleTabView({ tabId, connection, meta, onUpdateMeta }: DbCo
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
           <div
             ref={hostRef}
-            className="h-[42%] min-h-[140px] shrink-0 overflow-hidden border-b border-subtle"
+            style={{ height: `${editorHeight}px` }}
+            className="shrink-0 overflow-hidden bg-terminal/75"
+          />
+          <div
+            role="presentation"
+            onMouseDown={startEditorResize}
+            className="relative h-[5px] shrink-0 cursor-row-resize border-y border-subtle bg-sidebar/50 hover:bg-accent/35"
           />
 
           {errorMsg ? (
-            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-subtle bg-status-deleted/12 px-3 py-2 font-mono text-[11px] text-status-deleted">
-              <span className="min-w-0 flex-1 break-all">{errorMsg}</span>
+            <div className="flex max-h-[56px] shrink-0 items-start justify-between gap-2 border-b border-subtle bg-status-deleted/12 px-3 py-1.5 font-mono text-[11px] text-status-deleted">
+              <span className="max-h-[40px] min-w-0 flex-1 overflow-y-auto break-words">
+                {errorMsg}
+              </span>
+              <button
+                type="button"
+                onClick={() => setErrorMsg(null)}
+                className="shrink-0 cursor-pointer rounded-[3px] px-1 text-muted hover:bg-hover hover:text-primary"
+              >
+                ×
+              </button>
             </div>
           ) : null}
 
@@ -393,55 +430,30 @@ export function DbConsoleTabView({ tabId, connection, meta, onUpdateMeta }: DbCo
                     {execResult.explainPlanJson}
                   </pre>
                 ) : currentRs ? (
-                  <div className="flex-1 overflow-auto">
-                    <table className="min-w-full border-collapse font-mono text-[11.5px]">
-                      <thead className="sticky top-0 bg-sidebar/95">
-                        <tr className="border-b border-strong text-left text-primary">
-                          {currentRs.columns.map((c) => (
-                            <th
-                              key={c.name}
-                              className="border-r border-subtle px-2.5 py-1.5 font-semibold"
-                            >
-                              {c.name}
-                            </th>
-                          ))}
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {currentRs.rows.map((row) => (
-                          <tr
-                            key={getStableKey(row)}
-                            className="border-b border-subtle hover:bg-hover/45"
-                          >
-                            {row.map((cell) => (
-                              <td
-                                key={getStableKey(cell)}
-                                className="max-w-[280px] truncate border-r border-subtle px-2.5 py-1 text-primary"
-                              >
-                                {cell.isNull ? (
-                                  <span className="italic text-muted">NULL</span>
-                                ) : (
-                                  cell.text
-                                )}
-                              </td>
-                            ))}
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                  <div
+                    key={activeResultIdx}
+                    className="panel-content-enter flex min-h-0 flex-1 flex-col overflow-hidden"
+                  >
+                    <DbReadonlyGrid resultSet={currentRs} exportName="query_result" />
                   </div>
                 ) : null}
               </>
             ) : (
-              <div className="flex flex-1 items-center justify-center text-[11.5px] text-muted">
-                ⌘+Enter
+              <div className="flex flex-1 flex-col items-center justify-center gap-1.5 text-[11.5px] text-muted">
+                <span className="rounded-skin-sm border border-subtle bg-surface/65 px-2 py-0.5 font-mono text-[11px] text-secondary">
+                  ⌘ + Enter
+                </span>
+                <span>{t('db.runSelectionBtn')}</span>
               </div>
             )}
           </div>
         </div>
 
-        {historyOpen ? (
-          <div className="flex w-[260px] shrink-0 flex-col border-l border-subtle bg-sidebar/55 p-2 text-[11px]">
+        {historyMounted ? (
+          <div
+            data-phase={historyPhase}
+            className="drawer-slide-right flex w-[260px] shrink-0 flex-col border-l border-subtle bg-sidebar/55 p-2 text-[11px]"
+          >
             <div className="mb-1.5 flex items-center gap-1">
               <input
                 type="text"

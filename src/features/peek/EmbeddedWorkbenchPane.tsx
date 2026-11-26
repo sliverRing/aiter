@@ -1,8 +1,11 @@
+import { useEffect } from 'react';
+
 import { useI18n } from '@/core/i18n';
 import { useTerminalStore } from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
 import { GlassPeekTabBar } from './GlassPeekTabBar';
 import { GlassTabContent } from './GlassTabContent';
+import { setActiveWorkbenchSurface } from './useActiveWorkbenchTab';
 import { useWorkbenchTabActions } from './useWorkbenchTabActions';
 import { useWorkbenchPanesStore } from './workbenchPanesStore';
 
@@ -61,6 +64,12 @@ export function EmbeddedWorkbenchPane({
     ? (wbPane.tabs.find((tab) => tab.id === wbPane.activeTabId) ?? wbPane.tabs[0] ?? null)
     : null;
 
+  useEffect(() => {
+    if (isFocused && wbPane?.activeTabId) {
+      setActiveWorkbenchSurface('workbench');
+    }
+  }, [isFocused, wbPane?.activeTabId]);
+
   const {
     gitEntries,
     feedPanes,
@@ -108,6 +117,7 @@ export function EmbeddedWorkbenchPane({
       data-embedded-workbench-pane={paneId}
       data-focus-scope="editor"
       data-focused={isFocused ? 'true' : 'false'}
+      onMouseDownCapture={() => setActiveWorkbenchSurface('workbench')}
       onMouseDown={() => focusPane(paneId)}
       className="panel-island flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-skin-md bg-drawer transition-colors"
     >

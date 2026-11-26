@@ -47,10 +47,10 @@ export function SegmentedControl<T extends string = string>({
     >
       <span
         aria-hidden="true"
-        className="skin-segmented-thumb pointer-events-none absolute top-0.5 bottom-0.5 left-0.5 rounded-skin-sm transition-transform duration-150"
+        className="skin-segmented-thumb pointer-events-none absolute top-0.5 bottom-0.5 left-0.5 rounded-skin-sm"
         style={{
           width: `calc((100% - 4px) / ${count})`,
-          transform: `translateX(calc(${activeIdx} * 100%))`,
+          transform: `translate3d(calc(${activeIdx} * 100%), 0, 0)`,
         }}
       />
       {options.map((opt) => {

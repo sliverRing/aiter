@@ -4,6 +4,7 @@ import { SkinIcon } from '@/design-system/icons';
 import { Keycap, Switch } from '@/design-system/primitives';
 import { useWorkspaceStore } from '@/features/workspace';
 import { SKIN_FAMILIES, useSkinStore } from '@/skins';
+import { BackgroundSettingsSection } from './BackgroundSettingsSection';
 import { SkinPreviewCard } from './SkinPreviewCard';
 
 export function AppearanceSettingsTab() {
@@ -84,6 +85,8 @@ export function AppearanceSettingsTab() {
           />
         </div>
       </div>
+
+      <BackgroundSettingsSection />
     </div>
   );
 }

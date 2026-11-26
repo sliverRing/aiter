@@ -41,6 +41,15 @@ const BASE_SETTINGS: AppSettings = {
   lspEnabled: true,
   lspIdleTimeoutSecs: 300,
   allowScrollbackClear: false,
+  macOptionIsMeta: true,
+  terminalMinContrast: 1,
+  backgroundEnabled: false,
+  backgroundPath: null,
+  backgroundKind: 'image',
+  backgroundCoverage: 'full',
+  backgroundFit: 'cover',
+  backgroundBlurPx: 0,
+  backgroundOpacity: 0.28,
 };
 
 describe('useSkinStore preview echo protection and terminal clamps', () => {
@@ -88,5 +97,13 @@ describe('useSkinStore preview echo protection and terminal clamps', () => {
     expect(useSkinStore.getState().terminalScrollback).toBe(50_000);
     useSkinStore.getState().setTerminalScrollback(50);
     expect(useSkinStore.getState().terminalScrollback).toBe(1_000);
+
+    useSkinStore.getState().setTerminalMinContrast(0.2);
+    expect(useSkinStore.getState().terminalMinContrast).toBe(1);
+    useSkinStore.getState().setTerminalMinContrast(9.5);
+    expect(useSkinStore.getState().terminalMinContrast).toBe(7);
+
+    useSkinStore.getState().setMacOptionIsMeta(false);
+    expect(useSkinStore.getState().macOptionIsMeta).toBe(false);
   });
 });

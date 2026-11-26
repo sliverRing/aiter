@@ -37,6 +37,7 @@ export {
   dbTransferCancel,
 } from './db';
 export {
+  pickBackgroundMediaFile,
   pickExecutableFile,
   pickExportTextPath,
   pickLocalDownloadPath,
@@ -194,7 +195,12 @@ export {
   windowEmitRemoteSendToAi,
   windowOpenRemoteSftp,
 } from './remote';
-export { settingsGet, settingsSave } from './settings';
+export {
+  settingsGet,
+  settingsInspectBackgroundMedia,
+  settingsReadBackgroundBytes,
+  settingsSave,
+} from './settings';
 export { snippetsList, snippetsSave } from './snippet';
 export {
   clipboardReadText,

@@ -1,3 +1,5 @@
+import { useEffect } from 'react';
+
 import type { DbGlassTabKind, DbGlassTabMeta } from '@/features/peek';
 import { DbConsoleTabView } from './DbConsoleTabView';
 import { DbDesignerTabView } from './DbDesignerTabView';
@@ -20,6 +22,13 @@ export function DatabaseGlassTabView({
   onUpdateMeta,
 }: DatabaseGlassTabViewProps) {
   const connection = useDatabaseStore((s) => s.connections.find((c) => c.id === meta.connectionId));
+  const loadConnections = useDatabaseStore((s) => s.loadConnections);
+
+  useEffect(() => {
+    if (!connection) {
+      void loadConnections();
+    }
+  }, [connection, loadConnections]);
 
   if (!connection) {
     return (
@@ -29,33 +38,41 @@ export function DatabaseGlassTabView({
     );
   }
 
-  if (kind === 'db-table') {
-    return (
-      <DbTableTabView
-        key={tabId}
-        tabId={tabId}
-        connection={connection}
-        meta={meta}
-        onUpdateMeta={onUpdateMeta}
-      />
-    );
-  }
-  if (kind === 'db-console') {
-    return (
-      <DbConsoleTabView
-        key={tabId}
-        tabId={tabId}
-        connection={connection}
-        meta={meta}
-        onUpdateMeta={onUpdateMeta}
-      />
-    );
-  }
-  if (kind === 'db-redis') {
-    return <DbRedisTabView key={tabId} connection={connection} />;
-  }
-  if (kind === 'db-designer') {
-    return <DbDesignerTabView key={tabId} connection={connection} meta={meta} />;
-  }
-  return <DbErTabView key={tabId} connection={connection} />;
+  const content = (() => {
+    if (kind === 'db-table') {
+      return (
+        <DbTableTabView
+          key={tabId}
+          tabId={tabId}
+          connection={connection}
+          meta={meta}
+          onUpdateMeta={onUpdateMeta}
+        />
+      );
+    }
+    if (kind === 'db-console') {
+      return (
+        <DbConsoleTabView
+          key={tabId}
+          tabId={tabId}
+          connection={connection}
+          meta={meta}
+          onUpdateMeta={onUpdateMeta}
+        />
+      );
+    }
+    if (kind === 'db-redis') {
+      return <DbRedisTabView key={tabId} connection={connection} />;
+    }
+    if (kind === 'db-designer') {
+      return <DbDesignerTabView key={tabId} connection={connection} meta={meta} />;
+    }
+    return <DbErTabView key={tabId} connection={connection} />;
+  })();
+
+  return (
+    <div className="db-grid-shell flex h-full min-h-0 flex-1 flex-col overflow-hidden">
+      {content}
+    </div>
+  );
 }

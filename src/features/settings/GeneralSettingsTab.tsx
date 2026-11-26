@@ -41,6 +41,8 @@ export function GeneralSettingsTab() {
   const copyOnSelect = useSkinStore((s) => s.copyOnSelect);
   const inheritPaneCwd = useSkinStore((s) => s.inheritPaneCwd);
   const allowScrollbackClear = useSkinStore((s) => s.allowScrollbackClear);
+  const macOptionIsMeta = useSkinStore((s) => s.macOptionIsMeta);
+  const terminalMinContrast = useSkinStore((s) => s.terminalMinContrast);
   const stepTerminalFontSize = useSkinStore((s) => s.stepTerminalFontSize);
   const resetTerminalFontSize = useSkinStore((s) => s.resetTerminalFontSize);
   const setTerminalLineHeight = useSkinStore((s) => s.setTerminalLineHeight);
@@ -50,6 +52,8 @@ export function GeneralSettingsTab() {
   const setCopyOnSelect = useSkinStore((s) => s.setCopyOnSelect);
   const setInheritPaneCwd = useSkinStore((s) => s.setInheritPaneCwd);
   const setAllowScrollbackClear = useSkinStore((s) => s.setAllowScrollbackClear);
+  const setMacOptionIsMeta = useSkinStore((s) => s.setMacOptionIsMeta);
+  const setTerminalMinContrast = useSkinStore((s) => s.setTerminalMinContrast);
   const formatOnSave = useSkinStore((s) => s.formatOnSave);
   const editorVimMode = useSkinStore((s) => s.editorVimMode);
   const lspEnabled = useSkinStore((s) => s.lspEnabled);
@@ -291,6 +295,45 @@ export function GeneralSettingsTab() {
               checked={inheritPaneCwd}
               onCheckedChange={setInheritPaneCwd}
               label={t('settings.general.inheritCwdLabel')}
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+            <span className="text-secondary">{t('settings.general.minContrastLabel')}</span>
+            <div className="flex items-center gap-1">
+              {(
+                [
+                  { value: 1, labelKey: 'settings.general.minContrastFaithful' },
+                  { value: 3, labelKey: 'settings.general.minContrastBalanced' },
+                  { value: 4.5, labelKey: 'settings.general.minContrastHigh' },
+                ] as const
+              ).map((opt) => {
+                const active = Math.abs(terminalMinContrast - opt.value) < 0.1;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => setTerminalMinContrast(opt.value)}
+                    className={[
+                      'glass-pill cursor-pointer rounded-skin-sm px-2.5 py-0.5 text-[11px]',
+                      active
+                        ? 'border-strong bg-active font-medium text-primary'
+                        : 'text-secondary',
+                    ].join(' ')}
+                  >
+                    {t(opt.labelKey)}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between gap-3 px-4 py-3">
+            <span className="text-secondary">{t('settings.general.macOptionIsMetaLabel')}</span>
+            <Switch
+              checked={macOptionIsMeta}
+              onCheckedChange={setMacOptionIsMeta}
+              label={t('settings.general.macOptionIsMetaLabel')}
             />
           </div>
 

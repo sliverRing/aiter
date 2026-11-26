@@ -1,0 +1,49 @@
+# Aiter Design & Skin System
+
+> **[简体中文](../zh-CN/design-system.md)** | **English** · **[Back to Docs Hub](../README.md)**
+
+Rather than wrapping a generic UI component kit, Aiter uses a custom semantic token and icon architecture built for **long terminal sessions, distinct visual personalities, and instant switching between translucent glass and opaque solid surfaces**.
+
+---
+
+## 1. Seven Built-in Skins (6 Theme Families)
+
+Press `Cmd+Opt+T` (`Ctrl+Alt+T`) to switch skins live without restarting the window. Terminal 16-color ANSI palettes and CodeMirror syntax highlighting update in lockstep:
+
+| Skin ID | Name | Polarity | Visual Character & Best Use Case |
+| :--- | :--- | :--- | :--- |
+| `obsidian-pro` | **Obsidian Pro** | Dark | Default deep-obsidian workspace with crisp cyan accents, tuned for long coding and log-tailing sessions. |
+| `obsidian-day` | **Obsidian Day** | Light | Low-glare daylight counterpart in the Obsidian family for bright rooms and daytime work. |
+| `famicom-arcade` | **Famicom Arcade** | Light / Warm | Tactile classic console aesthetic with bold borders and distinct keycap contrast. |
+| `retro-pixel` | **Retro Pixel** | Dark | 8-bit pixel terminal look paired with the `Silkscreen` pixel font and crisp-edge rendering. |
+| `cyber-neon` | **Cyber Neon** | Dark | High-contrast electric cyan and magenta accents paired with geometric `Oxanium` typography. |
+| `crt-hacker` | **CRT Hacker** | Dark | Phosphor green/amber cathode-ray terminal vibe paired with `Share Tech Mono`. |
+| `warm-paper` | **Warm Paper** | Light | Warm editorial paper palette paired with `Newsreader` serif headers for low-fatigue reading. |
+
+---
+
+## 2. Semantic CSS Tokens & Zero Hardcoded Colors
+
+To guarantee that every modal, data grid, diff hunk, and split divider stays legible across all 7 skins:
+
+- **Semantic Token Layer Only**: Primitives and feature views consume semantic CSS custom properties from `src/design-system/tokens/` (surface elevation, border weight, foreground hierarchy, status accents), while skin-specific textures stay scoped inside `@layer skins`.
+- **Enforced in CI**: `pnpm arch:verify` scans `src/` on every check and fails immediately if any feature or primitive introduces raw `#hex`, `rgb()`, `hsl()`, `oklch()`, or Tailwind color-scale classes like `bg-slate-900`.
+
+---
+
+## 3. Native Vibrancy, Solid Fallback & Custom Media Stage
+
+- **Native Glass Vibrancy**: Combines OS-level `window-vibrancy` on macOS with layered translucent surfaces for subtle desktop depth.
+- **One-Key Solid Fallback (`Cmd+Opt+G` / `Ctrl+Alt+G`)**: When a busy desktop wallpaper gets in the way—or when you simply prefer solid dark/light surfaces—toggling `data-glass="off"` switches every panel, sidebar, and terminal background to opaque high-contrast surfaces immediately.
+- **Custom Image & Video Backgrounds**: Load a local image or looping video onto the background stage with independent controls for fit mode, opacity, blur radius, and panel coverage, backed by Rust-side media validation.
+
+---
+
+## 4. Six Compile-Time Verified SVG Icon Packs
+
+A pixel skin or CRT skin looks wrong if it still renders generic rounded outline icons. Aiter ships **6 dedicated custom SVG icon packs** (`obsidian-pro`, `famicom-arcade`, `retro-pixel`, `cyber-neon`, `crt-hacker`, `warm-paper`):
+
+- **72+ Semantic Icon IDs** cover workspace navigation, file types, Git actions, dock positions, CLI brand emblems, and remote/database status indicators.
+- `IconPack` is typed as `Record<SemanticIconId, SvgIconComponent>`, so adding a new icon ID requires implementing it across all 6 packs before `tsc --noEmit` will compile.
+- Pixel themes automatically switch SVG rendering to `shapeRendering="crispEdges"`, while smooth vector themes use `geometricPrecision`.
+- System emojis and third-party icon libraries (`lucide-react`, `@heroicons`, etc.) are blocked across source files to keep visuals sharp and identical on macOS, Windows, and Linux.

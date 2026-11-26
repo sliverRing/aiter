@@ -335,6 +335,7 @@ const SAVED_CONFIG: ProjectConfig = {
           type: 'leaf',
           presetId: 'codex',
           title: 'Codex',
+          customTitle: false,
           liveCwd: null,
           aiSessionId: null,
           ghostTailLines: [],

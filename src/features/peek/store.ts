@@ -582,6 +582,12 @@ export const usePeekStore = create<PeekState>((set, get) => ({
       return;
     }
     set((s) => {
+      const target = s.tabs.find((t) => t.id === tabId);
+      if (!target?.dbMeta) return s;
+      const unchanged = (Object.keys(patch) as Array<keyof DbGlassTabMeta>).every(
+        (k) => target.dbMeta?.[k] === patch[k],
+      );
+      if (unchanged) return s;
       const updated = updateTabById(s.tabs, tabId, (t) =>
         t.dbMeta ? { ...t, dbMeta: { ...t.dbMeta, ...patch } } : t,
       );

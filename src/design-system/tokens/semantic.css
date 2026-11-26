@@ -44,6 +44,7 @@
     /* Day/night calibrated surface & interactive tokens (overridden per skin) */
     --surface-card: rgb(var(--rgb-bg-surface) / 0.78);
     --surface-card-hover: rgb(52 60 76 / 0.92);
+    --surface-input: rgb(var(--rgb-bg-terminal) / 0.52);
     --surface-pill: rgb(var(--rgb-bg-surface) / 0.72);
     --surface-pill-hover: rgb(52 60 76 / 0.92);
     --surface-hover-row: rgba(255, 255, 255, 0.065);
@@ -105,12 +106,20 @@
     --font-badge: var(--font-display);
     --font-mono: "JetBrains Mono", "SF Mono", "Maple Mono", ui-monospace, Menlo, monospace;
 
-    --syntax-keyword: #81a1c1;
-    --syntax-string: #a3be8c;
-    --syntax-number: #b48ead;
-    --syntax-function: #88c0d0;
-    --syntax-type: #ebcb8b;
-    --syntax-comment: #687387;
+    --syntax-keyword: #bb9af7;
+    --syntax-control: #f07178;
+    --syntax-string: #9ece6a;
+    --syntax-regexp: #89ddff;
+    --syntax-number: #ff9e64;
+    --syntax-constant: #ff9e64;
+    --syntax-function: #7aa2f7;
+    --syntax-macro: #7dcfff;
+    --syntax-type: #e5c07b;
+    --syntax-tag: #f07178;
+    --syntax-property: #73daca;
+    --syntax-variable: #d8e2f2;
+    --syntax-operator: #89ddff;
+    --syntax-comment: #68758e;
 
     --fx-scanline-opacity: 0;
   }
@@ -124,6 +133,7 @@
     --opacity-surface: 1;
     --surface-card: var(--bg-surface);
     --surface-card-hover: var(--bg-surface);
+    --surface-input: var(--bg-terminal);
     --surface-pill: var(--bg-surface);
     --surface-pill-hover: var(--bg-active);
     --btn-secondary-bg: var(--bg-surface);
@@ -137,6 +147,7 @@
     --opacity-active: 0.14;
     --surface-card: rgba(255, 255, 255, 0.92);
     --surface-card-hover: #ffffff;
+    --surface-input: rgba(255, 255, 255, 0.9);
     --surface-pill: rgba(255, 255, 255, 0.86);
     --surface-pill-hover: #ffffff;
     --surface-hover-row: rgba(15, 23, 42, 0.055);

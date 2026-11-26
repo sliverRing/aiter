@@ -76,6 +76,9 @@ export function formatAppError(err: AppErrorPayload, t: TranslateFn = translate(
     DB_DRIVER_ERROR: () => t('error.DB_DRIVER_ERROR', { detail: err.message }),
     TIMEOUT: () => t('error.TIMEOUT', { detail: err.message }),
     AUTH_FAILED: () => t('error.AUTH_FAILED', { detail: err.message }),
+    BACKGROUND_MEDIA_TOO_LARGE: () =>
+      t('error.BACKGROUND_MEDIA_TOO_LARGE', { maxMb: findParam(err, 'maxMb') || '40' }),
+    BACKGROUND_MEDIA_UNSUPPORTED: () => t('error.BACKGROUND_MEDIA_UNSUPPORTED'),
     INTERNAL_ERROR: () => t('error.INTERNAL_ERROR', { detail: err.message }),
   };
   const base = map[err.code]();

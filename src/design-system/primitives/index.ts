@@ -2,6 +2,8 @@ export { Checkbox } from './Checkbox';
 export type { CheckboxProps } from './Checkbox';
 export { CodeSnippetBlock } from './CodeSnippetBlock';
 export type { CodeSnippetBlockProps } from './CodeSnippetBlock';
+export { CustomBackgroundStage } from './CustomBackgroundStage';
+export type { CustomBackgroundStageProps } from './CustomBackgroundStage';
 export {
   FloatingMenu,
   clampPopoverCoords,
@@ -20,6 +22,8 @@ export { Select } from './Select';
 export type { SelectOption, SelectProps } from './Select';
 export { SkinAmbientStage } from './SkinAmbientStage';
 export type { SkinAmbientStageProps } from './SkinAmbientStage';
+export { Slider } from './Slider';
+export type { SliderProps } from './Slider';
 export { StatusDot } from './StatusDot';
 export type { StatusDotProps } from './StatusDot';
 export { Switch } from './Switch';

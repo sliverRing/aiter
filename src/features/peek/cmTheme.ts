@@ -18,7 +18,7 @@ export function buildCodemirrorTheme(skin: SkinDefinition, monoFont: string | nu
       },
       '.cm-scroller': {
         fontFamily: resolvedFont,
-        lineHeight: '1.55',
+        lineHeight: '1.58',
       },
       '.cm-content': {
         caretColor: 'var(--accent-alt)',
@@ -29,8 +29,26 @@ export function buildCodemirrorTheme(skin: SkinDefinition, monoFont: string | nu
         borderLeftColor: 'var(--accent-alt)',
         borderLeftWidth: '2px',
       },
-      '&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection': {
-        backgroundColor: 'var(--bg-active)',
+      '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection':
+        {
+          backgroundColor: `${ed.selectionBg} !important`,
+        },
+      '.cm-selectionMatch': {
+        backgroundColor: ed.selectionMatchBg,
+        borderRadius: '2px',
+        outline: '1px solid var(--border-subtle)',
+      },
+      '&.cm-focused .cm-matchingBracket': {
+        backgroundColor: ed.selectionMatchBg,
+        color: 'var(--text-primary)',
+        outline: '1px solid var(--accent-alt)',
+        borderRadius: '2px',
+      },
+      '&.cm-focused .cm-nonmatchingBracket': {
+        backgroundColor: ed.diffRemovedBg,
+        color: 'var(--status-deleted)',
+        outline: '1px solid var(--status-deleted)',
+        borderRadius: '2px',
       },
       '.cm-activeLine': {
         backgroundColor: ed.lineHighlight,
@@ -58,14 +76,65 @@ export function buildCodemirrorTheme(skin: SkinDefinition, monoFont: string | nu
         padding: '0 4px',
         margin: '0 2px',
       },
-      '.cm-changedLine': {
+      '.cm-changedLine, .cm-insertedLine': {
         backgroundColor: ed.diffAddedBg,
       },
       '.cm-deletedChunk': {
         backgroundColor: ed.diffRemovedBg,
+        borderLeft: '2px solid var(--status-deleted)',
       },
-      '.cm-insertedLine': {
-        backgroundColor: ed.diffAddedBg,
+      '.cm-changedLine .cm-changedText, .cm-insertedLine .cm-changedText': {
+        backgroundColor: ed.diffAddedTextBg,
+        borderRadius: '2px',
+      },
+      '.cm-deletedChunk .cm-changedText, .cm-a .cm-changedText': {
+        backgroundColor: ed.diffRemovedTextBg,
+        borderRadius: '2px',
+      },
+      '.cm-panels': {
+        backgroundColor: 'var(--bg-surface)',
+        color: 'var(--text-primary)',
+        borderBottom: '1px solid var(--border-subtle)',
+      },
+      '.cm-search': {
+        padding: '5px 10px',
+        fontFamily: 'var(--font-ui)',
+        fontSize: '11.5px',
+      },
+      '.cm-textfield': {
+        backgroundColor: 'var(--bg-terminal)',
+        color: 'var(--text-primary)',
+        border: '1px solid var(--border-subtle)',
+        borderRadius: 'var(--radius-sm)',
+        padding: '2px 7px',
+        fontSize: '11.5px',
+        outline: 'none',
+      },
+      '.cm-textfield:focus': {
+        borderColor: 'var(--accent)',
+      },
+      '.cm-panel button, .cm-button': {
+        backgroundImage: 'none',
+        backgroundColor: 'var(--btn-secondary-bg)',
+        color: 'var(--text-secondary)',
+        border: '1px solid var(--border-subtle)',
+        borderRadius: 'var(--radius-sm)',
+        padding: '2px 8px',
+        fontSize: '11px',
+        cursor: 'pointer',
+      },
+      '.cm-panel button:hover, .cm-button:hover': {
+        backgroundColor: 'var(--btn-secondary-hover)',
+        color: 'var(--text-primary)',
+      },
+      '.cm-searchMatch': {
+        backgroundColor: ed.selectionMatchBg,
+        outline: '1px solid var(--accent-alt)',
+        borderRadius: '2px',
+      },
+      '.cm-searchMatch.cm-searchMatch-selected': {
+        backgroundColor: ed.selectionBg,
+        outline: '1px solid var(--accent)',
       },
       '.cm-tooltip': {
         backgroundColor: 'var(--bg-surface)',
@@ -118,24 +187,117 @@ export function buildCodemirrorTheme(skin: SkinDefinition, monoFont: string | nu
   );
 
   const highlightStyle = HighlightStyle.define([
-    { tag: [tags.keyword, tags.operatorKeyword, tags.modifier], color: ed.keyword },
-    { tag: [tags.string, tags.special(tags.string), tags.regexp], color: ed.string },
-    { tag: [tags.number, tags.bool, tags.null, tags.atom], color: ed.number },
+    { tag: [tags.controlKeyword], color: ed.controlKeyword },
     {
-      tag: [tags.function(tags.variableName), tags.function(tags.propertyName)],
+      tag: [
+        tags.keyword,
+        tags.definitionKeyword,
+        tags.moduleKeyword,
+        tags.operatorKeyword,
+        tags.modifier,
+      ],
+      color: ed.keyword,
+    },
+    {
+      tag: [
+        tags.self,
+        tags.bool,
+        tags.null,
+        tags.atom,
+        tags.constant(tags.variableName),
+        tags.standard(tags.variableName),
+      ],
+      color: ed.constant,
+    },
+    { tag: [tags.number, tags.integer, tags.float, tags.unit], color: ed.number },
+    { tag: [tags.string, tags.docString, tags.character], color: ed.string },
+    {
+      tag: [tags.regexp, tags.escape, tags.special(tags.string), tags.special(tags.brace)],
+      color: ed.regexp,
+    },
+    {
+      tag: [
+        tags.function(tags.variableName),
+        tags.function(tags.propertyName),
+        tags.function(tags.definition(tags.variableName)),
+        tags.function(tags.definition(tags.propertyName)),
+      ],
       color: ed.function,
     },
     {
-      tag: [tags.typeName, tags.className, tags.namespace, tags.tagName],
-      color: ed.type,
+      tag: [tags.macroName, tags.annotation, tags.meta, tags.processingInstruction],
+      color: ed.macroName,
     },
     {
-      tag: [tags.comment, tags.lineComment, tags.blockComment],
+      tag: [
+        tags.typeName,
+        tags.className,
+        tags.namespace,
+        tags.labelName,
+        tags.definition(tags.typeName),
+      ],
+      color: ed.type,
+    },
+    { tag: [tags.tagName, tags.standard(tags.tagName)], color: ed.tag },
+    {
+      tag: [tags.propertyName, tags.attributeName, tags.definition(tags.propertyName)],
+      color: ed.property,
+    },
+    { tag: [tags.variableName, tags.definition(tags.variableName)], color: ed.variable },
+    {
+      tag: [
+        tags.operator,
+        tags.compareOperator,
+        tags.logicOperator,
+        tags.arithmeticOperator,
+        tags.bitwiseOperator,
+        tags.updateOperator,
+        tags.derefOperator,
+        tags.typeOperator,
+      ],
+      color: ed.operator,
+    },
+    {
+      tag: [
+        tags.punctuation,
+        tags.separator,
+        tags.bracket,
+        tags.paren,
+        tags.squareBracket,
+        tags.brace,
+        tags.angleBracket,
+      ],
+      color: 'var(--text-secondary)',
+    },
+    {
+      tag: [tags.comment, tags.lineComment, tags.blockComment, tags.docComment],
       color: ed.comment,
       fontStyle: 'italic',
     },
-    { tag: [tags.propertyName, tags.attributeName], color: 'var(--accent-alt)' },
-    { tag: [tags.punctuation, tags.bracket], color: 'var(--text-secondary)' },
+    {
+      tag: [tags.heading, tags.heading1, tags.heading2, tags.heading3],
+      color: ed.keyword,
+      fontWeight: '600',
+    },
+    {
+      tag: [tags.heading4, tags.heading5, tags.heading6],
+      color: ed.function,
+      fontWeight: '600',
+    },
+    { tag: [tags.emphasis], color: ed.variable, fontStyle: 'italic' },
+    { tag: [tags.strong], color: ed.constant, fontWeight: '700' },
+    { tag: [tags.strikethrough], color: 'var(--text-muted)', textDecoration: 'line-through' },
+    { tag: [tags.link, tags.url], color: ed.function, textDecoration: 'underline' },
+    { tag: [tags.monospace], color: ed.string },
+    { tag: [tags.quote], color: ed.comment, fontStyle: 'italic' },
+    { tag: [tags.inserted], color: 'var(--status-added)' },
+    { tag: [tags.deleted], color: 'var(--status-deleted)' },
+    { tag: [tags.changed], color: 'var(--status-modified)' },
+    {
+      tag: [tags.invalid],
+      color: 'var(--status-deleted)',
+      textDecoration: 'underline wavy var(--status-deleted)',
+    },
   ]);
 
   return [uiTheme, syntaxHighlighting(highlightStyle)];

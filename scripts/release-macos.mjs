@@ -100,3 +100,9 @@ for (const dmgName of dmgFiles) {
   console.log(`==> Artifact ready: ${dmgPath}`);
   console.log(`==> SHA256: ${digest}`);
 }
+
+const websiteSync = path.join(ROOT_DIR, 'official-website', 'sync-releases.mjs');
+if (fs.existsSync(websiteSync)) {
+  console.log('==> Syncing notarized DMG into official-website/downloads/...');
+  run(process.execPath, [websiteSync]);
+}

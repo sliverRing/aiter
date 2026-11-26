@@ -3,6 +3,7 @@ name = "aiter"
 version = "0.1.0"
 description = "Lightweight multi-CLI terminal workbench"
 authors = ["Aiter Contributors"]
+license-file = "../LICENSE"
 edition = "2021"
 default-run = "aiter"
 

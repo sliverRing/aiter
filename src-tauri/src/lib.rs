@@ -397,6 +397,8 @@ pub fn run() {
             commands::snippet::snippets_save,
             commands::settings::settings_get,
             commands::settings::settings_save,
+            commands::settings::settings_inspect_background_media,
+            commands::settings::settings_read_background_bytes,
             commands::project::project_list_recent,
             commands::project::project_get_config,
             commands::project::project_save_config,

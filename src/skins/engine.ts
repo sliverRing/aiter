@@ -1,4 +1,4 @@
-import type { SkinDefinition } from '@/core/contracts/generated';
+import type { BackgroundCoverage, SkinDefinition } from '@/core/contracts/generated';
 import { windowSetVibrancy } from '@/core/ipc';
 
 export interface SkinProjectionOptions {
@@ -78,10 +78,18 @@ export function projectSkinToCssVars(
     '--font-badge': fontBadge,
     '--font-mono': monoFont?.trim() || skin.typography.monoFontFallback,
     '--syntax-keyword': skin.editor.keyword,
+    '--syntax-control': skin.editor.controlKeyword,
     '--syntax-string': skin.editor.string,
+    '--syntax-regexp': skin.editor.regexp,
     '--syntax-number': skin.editor.number,
+    '--syntax-constant': skin.editor.constant,
     '--syntax-function': skin.editor.function,
+    '--syntax-macro': skin.editor.macroName,
     '--syntax-type': skin.editor.type,
+    '--syntax-tag': skin.editor.tag,
+    '--syntax-property': skin.editor.property,
+    '--syntax-variable': skin.editor.variable,
+    '--syntax-operator': skin.editor.operator,
     '--syntax-comment': skin.editor.comment,
     '--fx-scanline-opacity': String(scanlineOpacity),
   };
@@ -165,5 +173,19 @@ export async function applySkin(
     await windowSetVibrancy(windowLabel, skin.glass.vibrancyMaterial, glassEnabled, skin.meta.mode);
   } catch {
     // Non-fatal in headless tests or unsupported compositors; CSS solid fallback already applies.
+  }
+}
+
+export function syncCustomBackgroundDom(
+  enabled: boolean,
+  hasMedia: boolean,
+  coverage: BackgroundCoverage,
+): void {
+  if (typeof document === 'undefined') return;
+  const root = document.documentElement;
+  if (enabled && hasMedia) {
+    root.setAttribute('data-custom-bg', coverage);
+  } else {
+    root.removeAttribute('data-custom-bg');
   }
 }

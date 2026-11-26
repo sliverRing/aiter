@@ -322,33 +322,100 @@ impl SshHostService {
         }
         let stdout = String::from_utf8_lossy(&timed.stdout).trim().to_string();
         let stderr = String::from_utf8_lossy(&timed.stderr).trim().to_string();
-        if timed.status.is_some_and(|s| s.success()) {
-            let banner = stdout
-                .split("__AITER_SSH_OK__:")
-                .nth(1)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string);
-            return Ok(SshHostTestResult {
-                ok: true,
-                latency_ms,
-                message: banner.clone().unwrap_or_else(|| "Connected".to_string()),
-                server_banner: banner,
-            });
-        }
+        let exit_ok = timed.status.is_some_and(|s| s.success());
+        let exit_code = timed.status.and_then(|s| s.code());
+        let (ok, message, server_banner) =
+            classify_ssh_probe_output(exit_ok, exit_code, &stdout, &stderr);
         Ok(SshHostTestResult {
-            ok: false,
+            ok,
             latency_ms,
-            message: if stderr.is_empty() {
-                format!(
-                    "SSH exited with code {}",
-                    timed.status.and_then(|s| s.code()).unwrap_or(-1)
-                )
-            } else {
-                stderr
-            },
-            server_banner: None,
+            message,
+            server_banner,
         })
+    }
+}
+
+fn classify_ssh_probe_output(
+    exit_ok: bool,
+    exit_code: Option<i32>,
+    stdout: &str,
+    stderr: &str,
+) -> (bool, String, Option<String>) {
+    if let Some(raw_banner) = stdout.split("__AITER_SSH_OK__:").nth(1) {
+        let banner = Some(raw_banner.trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        return (
+            true,
+            banner.clone().unwrap_or_else(|| "Connected".to_string()),
+            banner,
+        );
+    }
+    if exit_ok {
+        return (true, "Connected".to_string(), None);
+    }
+
+    let combined_lower = format!("{stdout}\n{stderr}").to_ascii_lowercase();
+    let is_auth_rejected = combined_lower.contains("permission denied")
+        || combined_lower.contains("authentication failed")
+        || combined_lower.contains("publickey,password");
+    let is_git_shell_authenticated = !is_auth_rejected
+        && (combined_lower.contains("successfully authenticated")
+            || combined_lower.contains("welcome to gitlab")
+            || combined_lower.contains("welcome to gitee")
+            || combined_lower.contains("you appear to be using ssh to clone")
+            || combined_lower.contains("interactive git shell is not enabled")
+            || combined_lower.contains("does not provide shell access")
+            || combined_lower.contains("git-shell")
+            || combined_lower.contains("disallowed command"));
+    if is_git_shell_authenticated {
+        return (true, "Git SSH".to_string(), Some("Git SSH".to_string()));
+    }
+
+    (
+        false,
+        sanitize_ssh_error_message(stderr, stdout, exit_code),
+        None,
+    )
+}
+
+fn sanitize_ssh_error_message(stderr: &str, stdout: &str, exit_code: Option<i32>) -> String {
+    let source = if stderr.trim().is_empty() {
+        stdout
+    } else {
+        stderr
+    };
+    let meaningful_line = source
+        .lines()
+        .map(str::trim)
+        .filter(|line| {
+            !line.is_empty()
+                && !line.starts_with("Warning: Permanently added")
+                && !line.starts_with("** WARNING:")
+        })
+        .find(|line| !line.contains("__AITER_SSH_OK__"))
+        .or_else(|| {
+            source
+                .lines()
+                .map(str::trim)
+                .find(|line| !line.is_empty() && !line.starts_with("Warning: Permanently added"))
+        });
+
+    let Some(raw_line) = meaningful_line else {
+        return format!("SSH exited with code {}", exit_code.unwrap_or(-1));
+    };
+
+    let cleaned = if raw_line.contains("__AITER_SSH_OK__") {
+        "Remote host rejected shell probe command".to_string()
+    } else {
+        raw_line.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+
+    if cleaned.chars().count() > 140 {
+        let truncated: String = cleaned.chars().take(139).collect();
+        format!("{truncated}…")
+    } else {
+        cleaned
     }
 }
 
@@ -937,5 +1004,31 @@ Host bastion
             .is_err());
         let _ = fs::remove_dir_all(&dir);
         Ok(())
+    }
+
+    #[test]
+    fn classifies_git_hosting_ssh_banners_and_strips_internal_probe_tokens() {
+        let gitee_err = "Invaild command: 'printf '__AITER_SSH_OK__:%s' \"$(uname -srm 2>/dev/null || echo remote)\"' You appear to be using ssh to clone a git:// URL.";
+        let (ok_gitee, msg_gitee, banner_gitee) =
+            classify_ssh_probe_output(false, Some(128), "", gitee_err);
+        assert!(ok_gitee);
+        assert_eq!(msg_gitee, "Git SSH");
+        assert_eq!(banner_gitee.as_deref(), Some("Git SSH"));
+
+        let gh_err =
+            "Hi dev! You've successfully authenticated, but GitHub does not provide shell access.";
+        let (ok_gh, _, banner_gh) = classify_ssh_probe_output(false, Some(1), "", gh_err);
+        assert!(ok_gh);
+        assert_eq!(banner_gh.as_deref(), Some("Git SSH"));
+
+        let denied = "Warning: Permanently added '10.0.0.8' (ED25519) to the list of known hosts.\nPermission denied (publickey).";
+        let (ok_denied, msg_denied, _) = classify_ssh_probe_output(false, Some(255), "", denied);
+        assert!(!ok_denied);
+        assert_eq!(msg_denied, "Permission denied (publickey).");
+
+        let leaked = "custom-shell: unknown cmd printf '__AITER_SSH_OK__:%s'";
+        let (ok_leak, msg_leak, _) = classify_ssh_probe_output(false, Some(1), "", leaked);
+        assert!(!ok_leak);
+        assert!(!msg_leak.contains("__AITER_SSH_OK__"));
     }
 }

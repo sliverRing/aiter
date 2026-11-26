@@ -1,4 +1,4 @@
-import { type DragEvent, useState } from 'react';
+import { type DragEvent, useEffect, useRef, useState } from 'react';
 
 import { formatAppError, useI18n } from '@/core/i18n';
 import {
@@ -65,7 +65,19 @@ export function PaneFrame({
   const closePaneForce = useTerminalStore((s) => s.closePaneForce);
   const injectPathToPane = useTerminalStore((s) => s.injectPathToPane);
   const setPaneCheckpoint = useTerminalStore((s) => s.setPaneCheckpoint);
+  const renamePane = useTerminalStore((s) => s.renamePane);
+  const isEditingTitle = useTerminalStore((s) => s.editingPaneId === paneId);
+  const setEditingPaneId = useTerminalStore((s) => s.setEditingPaneId);
   const showToast = useToastStore((s) => s.showToast);
+  const [titleDraft, setTitleDraft] = useState('');
+  const renameActionRef = useRef<'idle' | 'committed' | 'cancelled'>('idle');
+
+  useEffect(() => {
+    if (isEditingTitle && pane) {
+      renameActionRef.current = 'idle';
+      setTitleDraft(pane.title);
+    }
+  }, [isEditingTitle, pane]);
 
   const windowLabel = useWorkspaceStore((s) => s.windowLabel);
   const projectRoot = useWorkspaceStore((s) => s.projectRoot) ?? '';
@@ -298,13 +310,73 @@ export function PaneFrame({
           </span>
           <SkinIcon name={headerIcon} size={14} packId={packId} />
           <StatusDot status={pane.status} label={t(`terminal.status.${pane.status}`)} />
-          <span
-            data-tooltip={pane.mode === 'terminal' ? pane.title : undefined}
-            className="truncate font-display font-medium"
-          >
-            {pane.mode === 'launcher' ? t('launcher.newSessionTab') : pane.title}
-          </span>
-          {pane.mode === 'terminal' && pane.oscTitle && pane.oscTitle !== pane.title ? (
+          {isEditingTitle && pane.mode !== 'launcher' ? (
+            <input
+              type="text"
+              // biome-ignore lint/a11y/noAutofocus: inline pane rename focuses immediately on double-click or context menu
+              autoFocus
+              value={titleDraft}
+              onFocus={(e) => e.currentTarget.select()}
+              onChange={(e) => setTitleDraft(e.target.value)}
+              onMouseDown={(e) => e.stopPropagation()}
+              onBlur={() => {
+                if (renameActionRef.current !== 'idle') return;
+                renameActionRef.current = 'committed';
+                renamePane(paneId, titleDraft);
+                setEditingPaneId(null);
+                requestAnimationFrame(() =>
+                  window.dispatchEvent(new Event('aiter:focus-terminal')),
+                );
+              }}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  renameActionRef.current = 'committed';
+                  renamePane(paneId, titleDraft);
+                  setEditingPaneId(null);
+                  requestAnimationFrame(() =>
+                    window.dispatchEvent(new Event('aiter:focus-terminal')),
+                  );
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  renameActionRef.current = 'cancelled';
+                  setEditingPaneId(null);
+                  requestAnimationFrame(() =>
+                    window.dispatchEvent(new Event('aiter:focus-terminal')),
+                  );
+                }
+              }}
+              placeholder={t('pane.renamePlaceholder')}
+              className="skin-input h-[20px] w-[150px] px-1.5 font-display text-[11px] font-medium text-primary outline-none"
+            />
+          ) : (
+            <span
+              data-tooltip={
+                pane.mode === 'launcher'
+                  ? undefined
+                  : `${pane.title} · ${t('pane.renameDoubleClickHint')}`
+              }
+              onDoubleClick={(e) => {
+                if (pane.mode === 'launcher') return;
+                e.preventDefault();
+                e.stopPropagation();
+                focusPane(paneId);
+                setEditingPaneId(paneId);
+              }}
+              className={[
+                'truncate font-display font-medium',
+                pane.mode !== 'launcher' ? 'cursor-text' : '',
+              ].join(' ')}
+            >
+              {pane.mode === 'launcher' ? t('launcher.newSessionTab') : pane.title}
+            </span>
+          )}
+          {!isEditingTitle &&
+          pane.mode === 'terminal' &&
+          pane.oscTitle &&
+          pane.oscTitle !== pane.title ? (
             <span
               data-tooltip={pane.oscTitle}
               className="hidden max-w-[180px] truncate text-[10px] text-muted md:inline"

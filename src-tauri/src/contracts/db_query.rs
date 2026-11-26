@@ -150,6 +150,10 @@ pub struct QueryColumnMeta {
     pub fk_target_schema: Option<String>,
     pub fk_target_table: Option<String>,
     pub fk_target_column: Option<String>,
+    #[serde(default)]
+    pub nullable: Option<bool>,
+    #[serde(default)]
+    pub comment: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

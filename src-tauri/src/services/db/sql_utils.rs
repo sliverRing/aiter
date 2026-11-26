@@ -558,20 +558,19 @@ pub fn enrich_columns_with_table_meta(
     col_names
         .iter()
         .map(|(name, dtype)| {
-            let is_pk = table_meta.is_some_and(|tm| {
-                tm.columns
-                    .iter()
-                    .any(|c| c.name == *name && c.is_primary_key)
-            });
+            let col_meta = table_meta.and_then(|tm| tm.columns.iter().find(|c| c.name == *name));
+            let is_pk = col_meta.is_some_and(|c| c.is_primary_key);
             let fk =
                 table_meta.and_then(|tm| tm.foreign_keys.iter().find(|fk| fk.column_name == *name));
             QueryColumnMeta {
                 name: name.clone(),
-                data_type: dtype.clone(),
+                data_type: col_meta.map_or_else(|| dtype.clone(), |c| c.data_type.clone()),
                 is_primary_key: is_pk,
                 fk_target_schema: fk.and_then(|f| f.ref_schema.clone()),
                 fk_target_table: fk.map(|f| f.ref_table.clone()),
                 fk_target_column: fk.map(|f| f.ref_column.clone()),
+                nullable: col_meta.map(|c| c.nullable),
+                comment: col_meta.and_then(|c| c.comment.clone()),
             }
         })
         .collect()

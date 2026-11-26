@@ -1,0 +1,88 @@
+# Aiter 使用指南
+
+> **简体中文** | **[English](../en/user-guide.md)** · **[返回文档中心](../README.md)** · **[官网下载](https://aiter.3c3it.com/)**
+
+本文整理 Aiter 日常高频功能的上手用法，不讲概念，直接给操作路径与命令。
+
+---
+
+## 1. 安装与系统入口
+
+1. 前往 **[https://aiter.3c3it.com/](https://aiter.3c3it.com/)** 下载对应系统安装包（macOS `.dmg`、Windows `.exe`、Linux `.AppImage` / `.deb`）。
+2. 打开 `设置 (Cmd+, / Ctrl+,) → 通用`，可按需开启三个系统入口：
+   - **安装 `aiter` 命令行工具**：自动注册到 `/opt/homebrew/bin`、`/usr/local/bin` 或 `~/.local/bin`。
+   - **全局下拉终端（Quick Terminal）**：绑定全局热键，在任意桌面空间一键滑出临时终端，也可一键升级为独立工作窗口。
+   - **Finder 快速操作（macOS）**：右键任意文件夹直接选择 `Open in Aiter`。
+
+### `aiter` 命令行速查
+
+```sh
+aiter                                # 唤起 Aiter 主窗口
+aiter ~/projects/my-app              # 在项目窗口中打开指定目录
+aiter --scratch                      # 打开不绑定目录的临时终端窗口
+aiter ssh my-server                  # 直接连接已保存的 SSH 主机
+aiter ctl peek src/main.rs:88        # 在当前窗口右侧速览面板打开文件并定位到 88 行
+aiter ctl diff src/main.rs           # 在速览面板直接查看该文件的 Git Diff
+aiter ctl split --direction vertical --preset claude --worktree feat/auth
+                                     # 基于新 Git Worktree 纵向分屏并启动 Claude Code
+aiter ctl status                     # 查看当前窗口与面板连接状态
+aiter ctl notify --title "CI" "通过"  # 向 Aiter 发送任务完成通知
+```
+
+---
+
+## 2. 多屏终端与 CLI 预设
+
+### 分屏、标签与广播输入
+
+- **分屏**：`Cmd+D` 向右分屏，`Cmd+Shift+D` 向下分屏；拖拽分割线调整比例；`Cmd+Shift+Enter` 将当前面板临时放大占满工作区，再按一次还原。
+- **广播输入**：点击标题栏广播图标后，键盘输入会同步发往当前标签内的多个终端面板（适合多节点或多环境同时跑同一条检查命令）。
+- **多行草稿箱（`Cmd+E`）**：写长 Prompt 或复杂多行 Shell 命令时不怕误按回车直接发出；写完按 `Cmd+Enter` 一次性发往当前面板，历史草稿可在 `历史中心 (Cmd+Shift+H)` 找回。
+- **截图直贴**：系统剪贴板里有截图时，直接在终端粘贴即可自动落盘临时图片并按当前 CLI 支持的引用格式填入路径。
+
+### CLI 预设与历史会话续接
+
+新建面板时可直接选择内置预设：**Claude Code**、**Codex CLI**、**Antigravity CLI**、**Aider**、**OpenCode** 或 **Default Shell**，也可以在设置中添加自定义 CLI：
+
+- 每个预设可单独配置启动参数、文件引用模板（如 `@{{relPath}}`）、行号区间模板（如 `@{{relPath}}:{{startLine}}-{{endLine}}`）以及换行转义序列。
+- 打开 `历史中心 (Cmd+Shift+H)`，Aiter 会直接扫描本机 Claude Code 与 Codex CLI 的历史对话记录，选中后即可带着上下文继续上次会话。
+
+---
+
+## 3. Glass 代码工作面与 Git 检查点
+
+### 看代码与发引用
+
+- 左侧边栏（`Cmd+B`）可在**文件树**与**Git 变更**之间切换；`Cmd+P` 按文件名模糊跳转，`Cmd+Shift+F` 全仓正则/大小写搜索与批量替换。
+- 打开文件后，Glass 面板支持停靠在左侧、右侧、底部、悬浮，或拆出为独立副屏窗口；若本机已安装对应语言服务器（`typescript-language-server`、`rust-analyzer`、`pyright`、`gopls`、`clangd` 等），会按需挂载诊断与跳转能力，空闲超时自动回收。
+- 在编辑器中选中几行代码：
+  - 按 `Cmd+L`（`Ctrl+L`）：把 `@path/to/file:10-25` 发进当前焦点终端。
+  - 按 `Cmd+Shift+L`（`Ctrl+Shift+L`）：把选中的代码片段内容发进当前终端。
+
+### Git 日常操作与 Checkpoint
+
+- 支持文件级 Stage / Unstage、Diff 视图内单块（Hunk）暂存或丢弃、提交、同步、Stash 管理、分支切换及 Git Worktree 创建/清理。
+- **Git Checkpoint（检查点）**：让 CLI 大改代码前，可在侧边栏一键打一个本地检查点；改坏了随时预览差异并一键恢复工作区，无需手动污染正式提交历史。
+
+---
+
+## 4. 远程 SSH / SFTP 与容器
+
+按 `Cmd+Shift+S`（`Ctrl+Shift+S`）打开远程管理器：
+
+- **SSH 主机与凭据安全**：支持密钥与密码登录，敏感密码与私钥口令直接存入系统原生钥匙串（macOS Keychain 等），不落明文配置文件。
+- **远程 SFTP 工作窗**：除了直接开 SSH 终端，还能打开独立的 SFTP 远程窗口，像浏览本地项目一样浏览远程目录、查看服务器负载、拖拽上传下载文件。
+- **本地端口转发隧道**：一键建立与重连 SSH 本地转发隧道，方便本地浏览器或数据库面板直连内网服务。
+- **Docker 容器直连**：自动列出本机运行中的容器，点击即可直接开一个进入该容器内部的终端分屏。
+
+---
+
+## 5. 数据库面板与只读 `aiter-mcp`
+
+按 `Cmd+Opt+B`（`Ctrl+Alt+B`）打开数据库面板：
+
+- **支持引擎**：内置直连 **PostgreSQL、MySQL、SQLite、Redis**；另支持通过本地驱动扩展 **DuckDB、ClickHouse、MongoDB、SQL Server**。
+- **自动发现连接**：打开项目后自动扫描 `.env`、`docker-compose.yml` 及项目内 `.sqlite` / `.db` 文件，省去手填连接串；也支持直接粘贴数据库 URI 解析或经由 SSH 隧道连接。
+- **数据浏览与改写预览**：表结构查看、分页筛选、单元格编辑前先生成待执行 SQL 预览（`Preview Mutations`），确认无误后再提交；支持 SQL / CSV / JSONL 导入导出与库表结构对比（Schema Diff）。
+- **生产库写锁保护**：标记为 `Prod`（生产）的连接默认锁定写操作，执行变更语句前必须显式临时解锁，防止手滑误删改线上数据。
+- **只读 `aiter-mcp` 服务**：内置独立的 `aiter-mcp`（stdio 协议），仅对**显式勾选允许且非 `Prod` 环境**的连接开放表结构查询、`EXPLAIN` 与最多 200 行 / 10 秒超时的只读查询，生产库在协议层硬拦截。

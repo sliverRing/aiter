@@ -2,13 +2,16 @@ import { create } from 'zustand';
 
 import type {
   AppSettings,
+  BackgroundCoverage,
+  BackgroundFit,
+  BackgroundMediaKind,
   SkinDefinition,
   StartupBehavior,
   TerminalCursorStyle,
 } from '@/core/contracts/generated';
 import { useI18nStore } from '@/core/i18n';
 import { getCurrentWindowLabel, settingsSave } from '@/core/ipc';
-import { applySkin } from './engine';
+import { applySkin, syncCustomBackgroundDom } from './engine';
 import { obsidianProSkin } from './presets/obsidian-pro';
 import { findSkinById } from './presets/registry';
 
@@ -46,6 +49,15 @@ interface SkinState {
   lspEnabled: boolean;
   lspIdleTimeoutSecs: number;
   allowScrollbackClear: boolean;
+  macOptionIsMeta: boolean;
+  terminalMinContrast: number;
+  backgroundEnabled: boolean;
+  backgroundPath: string | null;
+  backgroundKind: BackgroundMediaKind;
+  backgroundCoverage: BackgroundCoverage;
+  backgroundFit: BackgroundFit;
+  backgroundBlurPx: number;
+  backgroundOpacity: number;
   hydrateFromSettings: (settings: AppSettings) => Promise<void>;
   setSkin: (skin: SkinDefinition) => Promise<void>;
   setSkinById: (skinId: string) => Promise<void>;
@@ -75,6 +87,15 @@ interface SkinState {
   setLspEnabled: (enabled: boolean) => void;
   setLspIdleTimeoutSecs: (secs: number) => void;
   setAllowScrollbackClear: (allow: boolean) => void;
+  setMacOptionIsMeta: (enabled: boolean) => void;
+  setTerminalMinContrast: (ratio: number) => void;
+  setBackgroundEnabled: (enabled: boolean) => void;
+  setBackgroundMedia: (path: string, kind: BackgroundMediaKind) => void;
+  clearBackgroundMedia: () => void;
+  setBackgroundCoverage: (coverage: BackgroundCoverage) => void;
+  setBackgroundFit: (fit: BackgroundFit) => void;
+  setBackgroundBlurPx: (blurPx: number) => void;
+  setBackgroundOpacity: (opacity: number) => void;
   saveCurrentSettings: () => void;
 }
 
@@ -107,6 +128,21 @@ function clampLspIdleTimeout(secs: number): number {
   return Math.min(3600, Math.max(60, Math.round(secs)));
 }
 
+function clampMinContrast(ratio: number): number {
+  if (!Number.isFinite(ratio)) return 1;
+  return Math.round(Math.min(7, Math.max(1, ratio)) * 10) / 10;
+}
+
+function clampBgBlur(px: number): number {
+  if (!Number.isFinite(px)) return 0;
+  return Math.round(Math.min(40, Math.max(0, px)));
+}
+
+function clampBgOpacity(opacity: number): number {
+  if (!Number.isFinite(opacity)) return 0.28;
+  return Math.round(Math.min(1, Math.max(0.05, opacity)) * 100) / 100;
+}
+
 function buildSettingsSnapshot(state: SkinState): AppSettings {
   const skinToPersist = state.isPreviewing ? state.committedSkin : state.activeSkin;
   return {
@@ -134,11 +170,34 @@ function buildSettingsSnapshot(state: SkinState): AppSettings {
     lspEnabled: state.lspEnabled,
     lspIdleTimeoutSecs: state.lspIdleTimeoutSecs,
     allowScrollbackClear: state.allowScrollbackClear,
+    macOptionIsMeta: state.macOptionIsMeta,
+    terminalMinContrast: state.terminalMinContrast,
+    backgroundEnabled: state.backgroundEnabled,
+    backgroundPath: state.backgroundPath,
+    backgroundKind: state.backgroundKind,
+    backgroundCoverage: state.backgroundCoverage,
+    backgroundFit: state.backgroundFit,
+    backgroundBlurPx: state.backgroundBlurPx,
+    backgroundOpacity: state.backgroundOpacity,
   };
 }
 
+let sliderPersistTimer: ReturnType<typeof setTimeout> | null = null;
+
 function persistSnapshot(state: SkinState): Promise<void> {
+  if (sliderPersistTimer !== null) {
+    clearTimeout(sliderPersistTimer);
+    sliderPersistTimer = null;
+  }
   return settingsSave(buildSettingsSnapshot(state)).catch(() => {});
+}
+
+function persistSnapshotDebounced(getState: () => SkinState): void {
+  if (sliderPersistTimer !== null) clearTimeout(sliderPersistTimer);
+  sliderPersistTimer = setTimeout(() => {
+    sliderPersistTimer = null;
+    void settingsSave(buildSettingsSnapshot(getState())).catch(() => {});
+  }, 180);
 }
 
 function persistSnapshotStrict(state: SkinState): Promise<void> {
@@ -171,6 +230,15 @@ export const useSkinStore = create<SkinState>((set, get) => ({
   lspEnabled: true,
   lspIdleTimeoutSecs: DEFAULT_LSP_IDLE_TIMEOUT_SECS,
   allowScrollbackClear: false,
+  macOptionIsMeta: true,
+  terminalMinContrast: 1,
+  backgroundEnabled: false,
+  backgroundPath: null,
+  backgroundKind: 'image',
+  backgroundCoverage: 'full',
+  backgroundFit: 'cover',
+  backgroundBlurPx: 0,
+  backgroundOpacity: 0.28,
 
   hydrateFromSettings: async (settings) => {
     const skin = findSkinById(settings.skinId);
@@ -181,6 +249,9 @@ export const useSkinStore = create<SkinState>((set, get) => ({
     const hotkey = settings.quickTerminalHotkey?.trim()
       ? settings.quickTerminalHotkey.trim()
       : DEFAULT_QUICK_TERMINAL_HOTKEY;
+    const bgEnabled = settings.backgroundEnabled ?? false;
+    const bgPath = settings.backgroundPath?.trim() ? settings.backgroundPath.trim() : null;
+    const bgCoverage = settings.backgroundCoverage ?? 'full';
     set({
       activeSkin: effectiveActiveSkin,
       committedSkin: skin,
@@ -217,7 +288,17 @@ export const useSkinStore = create<SkinState>((set, get) => ({
         settings.lspIdleTimeoutSecs ?? DEFAULT_LSP_IDLE_TIMEOUT_SECS,
       ),
       allowScrollbackClear: settings.allowScrollbackClear ?? false,
+      macOptionIsMeta: settings.macOptionIsMeta ?? true,
+      terminalMinContrast: clampMinContrast(settings.terminalMinContrast ?? 1),
+      backgroundEnabled: bgEnabled,
+      backgroundPath: bgPath,
+      backgroundKind: settings.backgroundKind ?? 'image',
+      backgroundCoverage: bgCoverage,
+      backgroundFit: settings.backgroundFit ?? 'cover',
+      backgroundBlurPx: clampBgBlur(settings.backgroundBlurPx ?? 0),
+      backgroundOpacity: clampBgOpacity(settings.backgroundOpacity ?? 0.28),
     });
+    syncCustomBackgroundDom(bgEnabled, Boolean(bgPath), bgCoverage);
     await applySkin(
       effectiveActiveSkin,
       settings.glassEnabled,
@@ -389,6 +470,60 @@ export const useSkinStore = create<SkinState>((set, get) => ({
   setAllowScrollbackClear: (allowScrollbackClear) => {
     set({ allowScrollbackClear });
     void persistSnapshot(get());
+  },
+
+  setMacOptionIsMeta: (macOptionIsMeta) => {
+    set({ macOptionIsMeta });
+    void persistSnapshot(get());
+  },
+
+  setTerminalMinContrast: (ratio) => {
+    set({ terminalMinContrast: clampMinContrast(ratio) });
+    void persistSnapshot(get());
+  },
+
+  setBackgroundEnabled: (backgroundEnabled) => {
+    set({ backgroundEnabled });
+    const s = get();
+    syncCustomBackgroundDom(s.backgroundEnabled, Boolean(s.backgroundPath), s.backgroundCoverage);
+    void persistSnapshot(s);
+  },
+
+  setBackgroundMedia: (rawPath, backgroundKind) => {
+    const backgroundPath = rawPath.trim() || null;
+    set({ backgroundPath, backgroundKind, backgroundEnabled: Boolean(backgroundPath) });
+    const s = get();
+    syncCustomBackgroundDom(s.backgroundEnabled, Boolean(s.backgroundPath), s.backgroundCoverage);
+    void persistSnapshot(s);
+  },
+
+  clearBackgroundMedia: () => {
+    set({ backgroundPath: null });
+    const s = get();
+    syncCustomBackgroundDom(s.backgroundEnabled, false, s.backgroundCoverage);
+    void persistSnapshot(s);
+  },
+
+  setBackgroundCoverage: (backgroundCoverage) => {
+    set({ backgroundCoverage });
+    const s = get();
+    syncCustomBackgroundDom(s.backgroundEnabled, Boolean(s.backgroundPath), s.backgroundCoverage);
+    void persistSnapshot(s);
+  },
+
+  setBackgroundFit: (backgroundFit) => {
+    set({ backgroundFit });
+    void persistSnapshot(get());
+  },
+
+  setBackgroundBlurPx: (px) => {
+    set({ backgroundBlurPx: clampBgBlur(px) });
+    persistSnapshotDebounced(get);
+  },
+
+  setBackgroundOpacity: (opacity) => {
+    set({ backgroundOpacity: clampBgOpacity(opacity) });
+    persistSnapshotDebounced(get);
   },
 
   saveCurrentSettings: () => {

@@ -2,7 +2,11 @@ import { describe, expect, it } from 'vitest';
 
 import type { DbCellValue, DbTableMeta, QueryColumnMeta } from '@/core/contracts/generated';
 import {
+  buildColumnHeaderTooltip,
   buildTableDdlSnippet,
+  computeDefaultColumnWidth,
+  formatCellCopyText,
+  formatColumnValues,
   formatRowsAs,
   formatTimestampDual,
   isSensitiveColumnName,
@@ -31,6 +35,8 @@ describe('database privacy masking and formatting helpers', () => {
         fkTargetSchema: null,
         fkTargetTable: null,
         fkTargetColumn: null,
+        nullable: false,
+        comment: null,
       },
       {
         name: 'email',
@@ -39,6 +45,8 @@ describe('database privacy masking and formatting helpers', () => {
         fkTargetSchema: null,
         fkTargetTable: null,
         fkTargetColumn: null,
+        nullable: true,
+        comment: '用户邮箱',
       },
     ];
     const rows: DbCellValue[][] = [
@@ -88,5 +96,47 @@ describe('database privacy masking and formatting helpers', () => {
       estimatedRows: null,
     };
     expect(buildTableDdlSnippet(tbl)).toContain('CREATE TABLE orders');
+  });
+
+  it('formats cell copy text and column value lists cleanly', () => {
+    expect(formatCellCopyText({ cellType: 'null', text: null, isNull: true })).toBe('NULL');
+    expect(formatCellCopyText({ cellType: 'text', text: 'east-zone', isNull: false })).toBe(
+      'east-zone',
+    );
+    const rows: DbCellValue[][] = [
+      [
+        { cellType: 'int', text: '5', isNull: false },
+        { cellType: 'text', text: 'east', isNull: false },
+      ],
+      [
+        { cellType: 'int', text: '6', isNull: false },
+        { cellType: 'null', text: null, isNull: true },
+      ],
+    ];
+    expect(formatColumnValues(1, rows)).toBe('east\nNULL');
+
+    const tip = buildColumnHeaderTooltip(
+      {
+        name: 'pile_number',
+        dataType: 'character varying(64)',
+        isPrimaryKey: false,
+        fkTargetSchema: null,
+        fkTargetTable: null,
+        fkTargetColumn: null,
+        nullable: true,
+        comment: '区域桩号编号',
+      },
+      undefined,
+      {
+        formatType: (tp) => `类型: ${tp}`,
+        formatComment: (cm) => `注释: ${cm}`,
+        formatFk: (tg) => `外键: ${tg}`,
+        nullable: '可空',
+        notNull: '非空',
+        primaryKey: '主键',
+      },
+    );
+    expect(tip).toBe('pile_number\n类型: character varying(64) · 可空\n注释: 区域桩号编号');
+    expect(computeDefaultColumnWidth('total_designed_length', 'numeric')).toBeGreaterThan(180);
   });
 });

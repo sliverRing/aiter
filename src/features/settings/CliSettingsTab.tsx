@@ -8,7 +8,7 @@ import { useToastStore } from '@/core/toast';
 import { CliBrandEmblem, SkinIcon } from '@/design-system/icons';
 import { Select, Switch } from '@/design-system/primitives';
 import { usePresetStore } from '@/features/presets';
-import { useDraftStore } from '@/features/terminal';
+import { useDraftStore, useTerminalStore } from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
 
@@ -83,6 +83,7 @@ export function CliSettingsTab() {
   const isWorkspaceActive = projectRoot !== null || workspaceKind === 'scratch-home';
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [triggerDrafts, setTriggerDrafts] = useState<Record<string, string>>({});
+  const [titleDrafts, setTitleDrafts] = useState<Record<string, string>>({});
 
   const sortedPresets = [...presets].sort((a, b) => a.order - b.order);
   const installedPresets = sortedPresets.filter(
@@ -242,6 +243,50 @@ export function CliSettingsTab() {
 
                 {expanded ? (
                   <div className="-mx-4 mt-3 -mb-3 space-y-3 border-t border-subtle/40 bg-sidebar/40 px-4 py-3">
+                    {preset.id !== 'shell' ? (
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="text-[11px] text-secondary">
+                          {t('settings.cli.paneTitleLabel')}
+                        </span>
+                        <input
+                          type="text"
+                          value={titleDrafts[preset.id] ?? preset.shortLabel}
+                          onChange={(e) =>
+                            setTitleDrafts((prev) => ({
+                              ...prev,
+                              [preset.id]: e.target.value,
+                            }))
+                          }
+                          onBlur={() => {
+                            const raw = (titleDrafts[preset.id] ?? preset.shortLabel).trim();
+                            const nextLabel = raw || preset.name;
+                            setTitleDrafts((prev) => {
+                              const copy = { ...prev };
+                              delete copy[preset.id];
+                              return copy;
+                            });
+                            if (nextLabel !== preset.shortLabel) {
+                              updatePreset(preset, { shortLabel: nextLabel });
+                              useTerminalStore
+                                .getState()
+                                .syncPresetDefaultTitle(preset.id, nextLabel, [
+                                  preset.shortLabel,
+                                  preset.name,
+                                ]);
+                            }
+                          }}
+                          onKeyDown={(e) => {
+                            if (!isImeComposing(e) && e.key === 'Enter') {
+                              e.preventDefault();
+                              e.currentTarget.blur();
+                            }
+                          }}
+                          placeholder={t('settings.cli.paneTitlePlaceholder')}
+                          className="skin-input h-[28px] w-[180px] px-2.5 text-[11px] text-primary placeholder:text-muted outline-none"
+                        />
+                      </div>
+                    ) : null}
+
                     {preset.id !== 'shell' ? (
                       <div className="flex items-center justify-between gap-3">
                         <div className="min-w-0 flex-1">

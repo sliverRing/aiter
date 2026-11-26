@@ -51,3 +51,18 @@ export async function pickLocalDownloadPath(
   });
   return typeof result === 'string' && result.length > 0 ? result : null;
 }
+
+export async function pickBackgroundMediaFile(title?: string): Promise<string | null> {
+  const result = await open({
+    directory: false,
+    multiple: false,
+    filters: [
+      {
+        name: 'Images & Videos',
+        extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'avif', 'mp4', 'webm', 'mov', 'm4v'],
+      },
+    ],
+    ...(title !== undefined ? { title } : {}),
+  });
+  return typeof result === 'string' && result.length > 0 ? result : null;
+}

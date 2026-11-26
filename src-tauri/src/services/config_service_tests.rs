@@ -100,6 +100,7 @@ fn lists_builtin_snippets_and_persists_updates() -> Result<(), AppError> {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn reads_default_settings_and_persists_updates() -> Result<(), AppError> {
     let cfg_dir = temp_dir("settings");
     let svc = ConfigService::new(cfg_dir.clone());
@@ -134,10 +135,32 @@ fn reads_default_settings_and_persists_updates() -> Result<(), AppError> {
         lsp_enabled: false,
         lsp_idle_timeout_secs: 600,
         allow_scrollback_clear: false,
+        mac_option_is_meta: false,
+        terminal_min_contrast: 3.0,
+        background_enabled: true,
+        background_path: Some("/tmp/wallpaper.mp4".to_string()),
+        background_kind: crate::contracts::BackgroundMediaKind::Video,
+        background_coverage: crate::contracts::BackgroundCoverage::Workspace,
+        background_fit: crate::contracts::BackgroundFit::Cover,
+        background_blur_px: 8.0,
+        background_opacity: 0.35,
     };
     svc.save_settings(&updated)?;
 
     let reloaded = svc.get_settings()?;
+    assert!(reloaded.background_enabled);
+    assert_eq!(
+        reloaded.background_path.as_deref(),
+        Some("/tmp/wallpaper.mp4")
+    );
+    assert_eq!(
+        reloaded.background_coverage,
+        crate::contracts::BackgroundCoverage::Workspace
+    );
+    assert!((reloaded.background_blur_px - 8.0).abs() < 0.01);
+    assert!((reloaded.background_opacity - 0.35).abs() < 0.01);
+    assert!(!reloaded.mac_option_is_meta);
+    assert!((reloaded.terminal_min_contrast - 3.0).abs() < 0.01);
     assert_eq!(reloaded.skin_id, "warm-paper");
     assert_eq!(reloaded.locale, LocalePreference::EnUs);
     assert!(!reloaded.glass_enabled);

@@ -39,7 +39,12 @@ import {
 import { usePeekStore } from '@/features/peek';
 import { usePresetStore } from '@/features/presets';
 import { useWorkspaceStore } from '@/features/workspace';
-import { TERMINAL_MIN_CONTRAST_RATIO, buildXtermTheme, useSkinStore } from '@/skins';
+import {
+  buildXtermTheme,
+  getAnsiPaletteColor,
+  resolveEffectiveMinContrast,
+  useSkinStore,
+} from '@/skins';
 import { PaneSearchBar } from './PaneSearchBar';
 import {
   type TerminalContextAction,
@@ -54,6 +59,7 @@ import {
   resolveNextPromptJump,
 } from './commandBlocks';
 import { attachImeInputGuard } from './imeInputGuard';
+import { createPromptTitleTracker } from './promptTitleTracker';
 import { useTerminalStore } from './store';
 import {
   type PaneLaunchSpec,
@@ -166,6 +172,8 @@ export function XtermPane({
   isTabVisibleRef.current = isTabVisible;
   const prevTabVisibleRef = useRef(isTabVisible);
   const initialCwdRef = useRef(initialCwd);
+  const isQuickTerminalRef = useRef(isQuickTerminal);
+  isQuickTerminalRef.current = isQuickTerminal;
 
   const activeSkin = useSkinStore((s) => s.activeSkin);
   const committedSkin = useSkinStore((s) => s.committedSkin);
@@ -178,6 +186,15 @@ export function XtermPane({
   const terminalScrollback = useSkinStore((s) => s.terminalScrollback);
   const terminalCursorStyle = useSkinStore((s) => s.terminalCursorStyle);
   const terminalCursorBlink = useSkinStore((s) => s.terminalCursorBlink);
+  const macOptionIsMeta = useSkinStore((s) => s.macOptionIsMeta);
+  const terminalMinContrast = useSkinStore((s) => s.terminalMinContrast);
+  const customWorkspaceBg = useSkinStore(
+    (s) =>
+      !isQuickTerminal &&
+      s.backgroundEnabled &&
+      Boolean(s.backgroundPath) &&
+      (s.backgroundCoverage === 'full' || s.backgroundCoverage === 'workspace'),
+  );
 
   const exitInfo = useTerminalStore((s) => s.panes[paneId]?.exitInfo ?? null);
   const clearNonce = useTerminalStore((s) => s.panes[paneId]?.clearNonce ?? 0);
@@ -281,13 +298,21 @@ export function XtermPane({
       },
     };
 
+    const initialCustomWorkspaceBg =
+      !isQuickTerminalRef.current &&
+      initialState.backgroundEnabled &&
+      Boolean(initialState.backgroundPath) &&
+      (initialState.backgroundCoverage === 'full' ||
+        initialState.backgroundCoverage === 'workspace');
+
     const term = new Terminal({
       allowProposedApi: true,
       scrollback: initialState.terminalScrollback,
       cursorBlink: initialState.terminalCursorBlink,
       cursorStyle: initialState.terminalCursorStyle,
-      allowTransparency: false,
+      allowTransparency: true,
       drawBoldTextInBrightColors: false,
+      macOptionIsMeta: initialState.macOptionIsMeta,
       macOptionClickForcesSelection: true,
       linkHandler: createOsc8LinkHandler(linkRoutingOpts),
       windowOptions: {
@@ -297,9 +322,12 @@ export function XtermPane({
       },
       fontSize: initialState.terminalFontSize,
       lineHeight: initialState.terminalLineHeight,
-      minimumContrastRatio: TERMINAL_MIN_CONTRAST_RATIO,
+      minimumContrastRatio: resolveEffectiveMinContrast(
+        initialSkin.meta.mode,
+        initialState.terminalMinContrast,
+      ),
       fontFamily: initialState.monoFont?.trim() || initialSkin.typography.monoFontFallback,
-      theme: buildXtermTheme(initialSkin),
+      theme: buildXtermTheme(initialSkin, initialCustomWorkspaceBg),
     });
     const fitAddon = new FitAddon();
     const searchAddon = new SearchAddon();
@@ -315,7 +343,7 @@ export function XtermPane({
     if (host.clientWidth > 0 && host.clientHeight > 0) {
       fitAddon.fit();
     }
-    if (isTabVisibleRef.current) {
+    if (isTabVisibleRef.current && !initialCustomWorkspaceBg) {
       attachPaneWebglAddon(paneId, term, webglRef);
     }
 
@@ -333,11 +361,23 @@ export function XtermPane({
         pane && pane.mode === 'terminal' && pane.status !== 'exited' && pane.ptyId === activePtyId,
       );
     };
+    const shouldTrackPromptTitle = Boolean(
+      launchSpec.presetId && launchSpec.presetId !== 'shell' && !cliKind && !launchSpec.remoteKind,
+    );
+    const promptTitleTracker = shouldTrackPromptTitle
+      ? createPromptTitleTracker((summary) => {
+          if (!disposed) {
+            useTerminalStore.getState().setPanePromptTitle(paneId, summary);
+          }
+        })
+      : null;
+
     const writeUserInput = (input: string) => {
       if (!isLivePty() || !activePtyId) return;
       const targetPtyId = activePtyId;
       lastPromptJumpLineRef.current = null;
       useTerminalStore.getState().markPaneUserInput(paneId);
+      promptTitleTracker?.feed(input);
       if (
         cliKind !== null &&
         (input.includes('\r') || input.includes('\n')) &&
@@ -383,7 +423,7 @@ export function XtermPane({
       terminal: term,
       appVersion: AITER_APP_VERSION,
       getColors: () => {
-        const skin = useSkinStore.getState().committedSkin;
+        const skin = useSkinStore.getState().activeSkin;
         return {
           mode: skin.meta.mode,
           foreground: skin.terminal.foreground,
@@ -391,6 +431,7 @@ export function XtermPane({
           cursor: skin.terminal.cursor,
         };
       },
+      getAnsiColor: (index) => getAnsiPaletteColor(useSkinStore.getState().activeSkin, index),
       onWriteReply: writeProtocolReply,
       onColorSchemeModeChange: (enabled) => {
         if (!disposed) setColorSchemeSubscribed(enabled);
@@ -495,6 +536,8 @@ export function XtermPane({
         isMac,
         newlineSequence: launchSpec.newlineSequence,
         kittyFlags: protocolController.getKittyKeyboardFlags(),
+        modifyOtherKeysLevel: protocolController.getModifyOtherKeysLevel(),
+        macOptionIsMeta: useSkinStore.getState().macOptionIsMeta,
       });
       if (action.type === 'xterm') return true;
       if (action.type === 'passthrough') return false;
@@ -735,9 +778,11 @@ export function XtermPane({
       return;
     }
     fitAndResizeRef.current?.();
-    attachPaneWebglAddon(paneId, term, webglRef);
+    if (!customWorkspaceBg) {
+      attachPaneWebglAddon(paneId, term, webglRef);
+    }
     term.refresh(0, Math.max(0, term.rows - 1));
-  }, [paneId, isTabVisible]);
+  }, [customWorkspaceBg, paneId, isTabVisible]);
 
   useEffect(() => {
     if (!isTabVisible || !isFocused) return;
@@ -809,8 +854,18 @@ export function XtermPane({
     }
     const term = termRef.current;
     if (!term) return;
-    term.options.theme = buildXtermTheme(activeSkin);
-    term.options.minimumContrastRatio = TERMINAL_MIN_CONTRAST_RATIO;
+    if (customWorkspaceBg && webglRef.current) {
+      releaseWebgl(paneId);
+      webglRef.current = null;
+    } else if (!customWorkspaceBg && isTabVisibleRef.current && !webglRef.current) {
+      attachPaneWebglAddon(paneId, term, webglRef);
+    }
+    term.options.theme = buildXtermTheme(activeSkin, customWorkspaceBg);
+    term.options.minimumContrastRatio = resolveEffectiveMinContrast(
+      activeSkin.meta.mode,
+      terminalMinContrast,
+    );
+    term.options.macOptionIsMeta = macOptionIsMeta;
     term.options.fontFamily = monoFont?.trim() || activeSkin.typography.monoFontFallback;
     term.options.fontSize = terminalFontSize;
     term.options.lineHeight = terminalLineHeight;
@@ -822,12 +877,16 @@ export function XtermPane({
     term.refresh(0, Math.max(0, term.rows - 1));
   }, [
     activeSkin,
+    customWorkspaceBg,
     monoFont,
+    paneId,
     terminalFontSize,
     terminalLineHeight,
     terminalScrollback,
     terminalCursorStyle,
     terminalCursorBlink,
+    macOptionIsMeta,
+    terminalMinContrast,
   ]);
 
   useEffect(() => {
@@ -949,6 +1008,12 @@ export function XtermPane({
       case 'export':
         void handleExportBuffer();
         break;
+      case 'rename-pane':
+        if (!isQuickTerminal) {
+          termState.focusPane(paneId);
+          termState.setEditingPaneId(paneId);
+        }
+        break;
       case 'split-right':
         if (!isQuickTerminal) splitPane(paneId, 'horizontal');
         break;
@@ -985,6 +1050,7 @@ export function XtermPane({
     if (
       action !== 'find' &&
       action !== 'export' &&
+      action !== 'rename-pane' &&
       action !== 'close' &&
       action !== 'restart' &&
       action !== 'resume'
@@ -1145,6 +1211,7 @@ export function XtermPane({
         hasLastOutput={hasCompletedBlock}
         canZoom={canZoom}
         isZoomed={isZoomed}
+        canRename={!isQuickTerminal}
         canSplit={!isQuickTerminal}
         canSplitRight={canSplitRight}
         canSplitDown={canSplitDown}

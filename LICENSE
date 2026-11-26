@@ -1,21 +1,84 @@
-MIT License
+Aiter Source-Available License
+Version 1.0 — Copyright (c) 2026 Aiter Contributors. All rights reserved.
 
-Copyright (c) 2026 Aiter Contributors
+================================================================================
+Plain-Language Summary / 简明条款说明（仅供参考，以正式条款为准）
+--------------------------------------------------------------------------------
+- ALLOWED (允许): Any individual, team, or company may download, use, read, and
+  modify this software free of charge for personal or internal team/company use.
+  任何个人、团队或企业均可免费使用、阅读和修改本软件（含个人日常开发与团队内部使用）。
+- FORBIDDEN WITHOUT COMMERCIAL LICENSE (未获商业授权严禁): You may NOT
+  redistribute, republish, resell, sublicense, or host this software (or any
+  modified/rebranded version of it) to third parties in source or binary form.
+  未经著作权人书面商业授权，严禁以任何形式（源码、安装包、改名换皮版、预装镜像或对外托管服务）
+  向第三方二次分发、再发布、转售或分许可本软件。
+================================================================================
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+1. Definitions
+   - "Licensor" means the copyright owner(s) of Aiter.
+   - "Software" means the Aiter source code, binaries, design assets, icons, and
+     accompanying documentation in this repository.
+   - "Internal Use" means running or modifying the Software by an individual for
+     personal use, or within an organization solely for use by its own employees
+     and contractors, without making the Software available to external parties.
+   - "Redistribution" means distributing, publishing, sublicensing, selling,
+     renting, bundling, mirroring for public download, or providing the Software
+     (in original or modified form, source or compiled binary) to any third party.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+2. Grant of Rights (Free Use & Modification)
+   Subject to the restrictions in Section 3, Licensor grants you a worldwide,
+   royalty-free, non-exclusive, non-transferable license to:
+   (a) download, install, and run the Software for personal or Internal Use; and
+   (b) view, fork privately, and modify the Software solely for personal or
+       Internal Use.
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+3. Prohibition on Redistribution (Commercial Authorization Required)
+   Without a separate written Commercial License Agreement signed by Licensor,
+   you SHALL NOT:
+   (a) redistribute, publish, upload for public download, sell, or sublicense the
+       Software or any derivative/modified work in source or binary form;
+   (b) rebrand, white-label, or package the Software into any hardware, installer
+       bundle, or commercial/free product distributed to third parties;
+   (c) offer the Software (or substantial portions of it) as a hosted, managed,
+       or SaaS product to third parties; or
+   (d) remove or alter any copyright, trademark, or license notices in the Software.
+
+4. Ownership & Contributions
+   Licensor retains all right, title, and interest in and to the Software. Unless
+   otherwise agreed in writing, any pull request, patch, or feedback voluntarily
+   submitted to Licensor may be included in the Software under Licensor's full
+   copyright and licensing discretion (including commercial licensing).
+
+5. Termination
+   Any breach of Section 3 automatically and immediately terminates the rights
+   granted to you under this License.
+
+6. Disclaimer of Warranty & Limitation of Liability
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+   LICENSOR OR AUTHORS BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY,
+   WHETHER IN AN ACTION OF CONTRACT, TORT, OR OTHERWISE, ARISING FROM, OUT OF,
+   OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+--------------------------------------------------------------------------------
+中文正式条款（与英文条款具同等效力）
+--------------------------------------------------------------------------------
+1. 免费使用与修改授权
+   在遵守第 2 条限制的前提下，著作权人授予任何个人、团队或组织一项全球性、免版税、非排他、
+   不可转让的许可：允许出于个人使用或团队/组织内部自用之目的，免费下载、安装、运行、阅读及
+   在本地或私有仓库中修改本软件。
+
+2. 禁止二次分发（须获商业授权）
+   未经著作权人另行签署书面商业授权协议，任何个人或组织均不得：
+   (a) 以源代码、编译产物、安装包或容器镜像等任何形式，向任何第三方分发、公开发布、转售、
+       出租或分许可本软件及其修改版/衍生品；
+   (b) 对本软件进行改名、换皮（White-label）或预装集成后向外部用户分发（无论收费或免费）；
+   (c) 将本软件作为对外托管服务或商业产品的组成部分提供给第三方；
+   (d) 移除、遮挡或篡改本软件中的版权声明、品牌标识或许可文本。
+   如需二次分发、OEM 预装或商业合作授权，请联系项目维护者获取商业许可。
+
+3. 免责声明
+   本软件按“原样（AS IS）”提供，不附带任何明示或暗示的担保（包括但不限于适销性、特定用途适用性
+   及不侵权担保）。在任何情况下，著作权人或贡献者均不对因使用或无法使用本软件而产生的任何直接或
+   间接损失承担责任。

@@ -1,11 +1,21 @@
 import { StreamLanguage, type StreamParser, type StringStream } from '@codemirror/language';
 
-function buildWordParser(options: {
+interface WordParserOptions {
   keywords: ReadonlySet<string>;
+  controlKeywords?: ReadonlySet<string> | undefined;
+  types?: ReadonlySet<string> | undefined;
+  constants?: ReadonlySet<string> | undefined;
   lineComments: readonly string[];
   hasBlockComment?: boolean | undefined;
   dollarVars?: boolean | undefined;
-}): StreamParser<{ inComment: boolean }> {
+  envAssignments?: boolean | undefined;
+  pascalCaseTypes?: boolean | undefined;
+  annotations?: boolean | undefined;
+}
+
+const COMMON_CONSTANTS = new Set(['true', 'false', 'null', 'nil', 'none', 'iota']);
+
+function buildWordParser(options: WordParserOptions): StreamParser<{ inComment: boolean }> {
   return {
     startState: () => ({ inComment: false }),
     token(stream: StringStream, state) {
@@ -31,6 +41,18 @@ function buildWordParser(options: {
         return 'comment';
       }
 
+      if (options.annotations && stream.match(/^@[A-Za-z_][A-Za-z0-9_.]*/)) {
+        return 'meta';
+      }
+
+      if (
+        options.envAssignments &&
+        stream.sol() &&
+        stream.match(/^[A-Za-z_][A-Za-z0-9_]*(?=\s*=)/)
+      ) {
+        return 'propertyName';
+      }
+
       const ch = stream.peek();
       if (ch === '"' || ch === "'" || ch === '`') {
         const quote = stream.next();
@@ -50,21 +72,49 @@ function buildWordParser(options: {
 
       if (options.dollarVars && ch === '$') {
         stream.next();
-        stream.eatWhile(/[A-Za-z0-9_{}]/);
-        return 'variableName';
+        if (!stream.match(/^\{[^}]*\}/)) {
+          stream.eatWhile(/[A-Za-z0-9_?@#*$!-]/);
+        }
+        return 'special.brace';
       }
 
-      if (stream.match(/^(?:0x[0-9a-fA-F_]+|\d+(?:\.\d+)?)/)) {
+      if (stream.match(/^(?:0x[0-9a-fA-F_]+|0b[01_]+|\d[\d_]*(?:\.[\d_]+)?(?:[eE][+-]?\d+)?)/)) {
         return 'number';
+      }
+
+      if (stream.match(/^(?:->|=>|::|!=|==|<=|>=|&&|\|\||<<|>>|[+\-*/%&|^~<>!=?])/)) {
+        return 'operator';
       }
 
       if (stream.match(/^[A-Za-z_][A-Za-z0-9_-]*/)) {
         const word = stream.current();
         const lower = word.toLowerCase();
+        if (
+          options.constants?.has(word) ||
+          options.constants?.has(lower) ||
+          COMMON_CONSTANTS.has(lower)
+        ) {
+          return 'atom';
+        }
+        if (options.controlKeywords?.has(word) || options.controlKeywords?.has(lower)) {
+          return 'controlKeyword';
+        }
         if (options.keywords.has(word) || options.keywords.has(lower)) {
           return 'keyword';
         }
-        return null;
+        if (options.types?.has(word) || options.types?.has(lower)) {
+          return 'typeName';
+        }
+        if (/^[A-Z][A-Z0-9_]{2,}$/.test(word)) {
+          return 'atom';
+        }
+        if (options.pascalCaseTypes && /^[A-Z][A-Za-z0-9_]*$/.test(word)) {
+          return 'typeName';
+        }
+        if (stream.match(/^\s*\(/, false)) {
+          return 'variableName.function';
+        }
+        return 'variableName';
       }
 
       stream.next();
@@ -78,7 +128,6 @@ export const sqlLanguage = StreamLanguage.define(
     keywords: new Set([
       'select',
       'from',
-      'where',
       'insert',
       'into',
       'values',
@@ -91,23 +140,16 @@ export const sqlLanguage = StreamLanguage.define(
       'table',
       'index',
       'view',
-      'join',
-      'left',
-      'right',
-      'inner',
-      'outer',
       'on',
       'group',
       'by',
       'order',
-      'having',
       'limit',
       'offset',
       'as',
       'and',
       'or',
       'not',
-      'null',
       'is',
       'in',
       'exists',
@@ -116,12 +158,57 @@ export const sqlLanguage = StreamLanguage.define(
       'with',
       'primary',
       'key',
+      'foreign',
       'references',
       'begin',
       'commit',
       'rollback',
-      'true',
-      'false',
+      'explain',
+      'analyze',
+      'returning',
+      'asc',
+      'desc',
+    ]),
+    controlKeywords: new Set([
+      'where',
+      'join',
+      'left',
+      'right',
+      'inner',
+      'outer',
+      'having',
+      'case',
+      'when',
+      'then',
+      'else',
+      'end',
+    ]),
+    types: new Set([
+      'int',
+      'integer',
+      'bigint',
+      'smallint',
+      'serial',
+      'bigserial',
+      'text',
+      'varchar',
+      'char',
+      'boolean',
+      'bool',
+      'numeric',
+      'decimal',
+      'real',
+      'float',
+      'double',
+      'date',
+      'time',
+      'timestamp',
+      'timestamptz',
+      'json',
+      'jsonb',
+      'uuid',
+      'bytea',
+      'blob',
     ]),
     lineComments: ['--'],
     hasBlockComment: true,
@@ -131,6 +218,20 @@ export const sqlLanguage = StreamLanguage.define(
 export const shellLanguage = StreamLanguage.define(
   buildWordParser({
     keywords: new Set([
+      'function',
+      'export',
+      'local',
+      'readonly',
+      'set',
+      'unset',
+      'source',
+      'echo',
+      'printf',
+      'alias',
+      'declare',
+      'typeset',
+    ]),
+    controlKeywords: new Set([
       'if',
       'then',
       'else',
@@ -144,22 +245,14 @@ export const shellLanguage = StreamLanguage.define(
       'until',
       'case',
       'esac',
-      'function',
-      'export',
-      'local',
-      'readonly',
       'return',
       'exit',
-      'set',
-      'unset',
-      'source',
-      'echo',
-      'printf',
-      'true',
-      'false',
+      'break',
+      'continue',
     ]),
     lineComments: ['#'],
     dollarVars: true,
+    envAssignments: true,
   }),
 );
 
@@ -216,10 +309,17 @@ export const cLikeLanguage = StreamLanguage.define(
       'let',
       'fun',
       'def',
-      'void',
-      'int',
-      'bool',
-      'string',
+      'go',
+      'chan',
+      'query',
+      'mutation',
+      'subscription',
+      'fragment',
+      'schema',
+      'scalar',
+      'input',
+    ]),
+    controlKeywords: new Set([
       'return',
       'if',
       'else',
@@ -230,24 +330,43 @@ export const cLikeLanguage = StreamLanguage.define(
       'break',
       'continue',
       'defer',
-      'go',
-      'chan',
       'select',
       'range',
-      'query',
-      'mutation',
-      'subscription',
-      'fragment',
-      'schema',
-      'scalar',
-      'input',
-      'true',
-      'false',
-      'nil',
-      'null',
+      'try',
+      'catch',
+      'throw',
+    ]),
+    types: new Set([
+      'void',
+      'int',
+      'int8',
+      'int16',
+      'int32',
+      'int64',
+      'uint',
+      'uint8',
+      'uint16',
+      'uint32',
+      'uint64',
+      'uintptr',
+      'float',
+      'float32',
+      'float64',
+      'double',
+      'bool',
+      'boolean',
+      'string',
+      'byte',
+      'rune',
+      'char',
+      'size_t',
+      'error',
+      'any',
     ]),
     lineComments: ['//', '#'],
     hasBlockComment: true,
+    pascalCaseTypes: true,
+    annotations: true,
   }),
 );
 

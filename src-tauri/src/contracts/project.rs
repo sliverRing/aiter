@@ -16,6 +16,8 @@ pub enum SplitLayoutNode {
         preset_id: Option<String>,
         title: Option<String>,
         #[serde(default)]
+        custom_title: bool,
+        #[serde(default)]
         live_cwd: Option<String>,
         #[serde(default)]
         ai_session_id: Option<String>,

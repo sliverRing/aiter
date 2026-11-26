@@ -80,6 +80,8 @@ export interface TerminalKeymapOptions {
   isMac: boolean;
   newlineSequence: string;
   kittyFlags?: number | undefined;
+  modifyOtherKeysLevel?: number | undefined;
+  macOptionIsMeta?: boolean | undefined;
 }
 
 export type TerminalKeyAction =
@@ -96,6 +98,16 @@ function computeKittyModifier(event: TerminalKeyEventLike): number {
   return mask === 0 ? 1 : mask + 1;
 }
 
+const CODE_TO_KITTY_PUNCT: Readonly<Record<string, number>> = {
+  Semicolon: 59,
+  Period: 46,
+  Comma: 44,
+  Slash: 47,
+  Quote: 39,
+  BracketLeft: 91,
+  BracketRight: 93,
+};
+
 function encodeKittyKey(event: TerminalKeyEventLike): string | null {
   const mod = computeKittyModifier(event);
   if (event.key === 'Enter' || event.code === 'Enter') {
@@ -107,13 +119,81 @@ function encodeKittyKey(event: TerminalKeyEventLike): string | null {
   if (event.key === 'Escape' || event.code === 'Escape') {
     return mod > 1 ? `\x1b[27;${mod}u` : '\x1b[27u';
   }
-  if (event.ctrlKey && !event.altKey && !event.metaKey) {
+  if ((event.key === 'Backspace' || event.code === 'Backspace') && mod > 1) {
+    return `\x1b[127;${mod}u`;
+  }
+  if ((event.key === ' ' || event.code === 'Space') && mod > 1) {
+    return `\x1b[32;${mod}u`;
+  }
+  if (event.ctrlKey && !event.metaKey) {
     if (event.key === 'i' || event.key === 'I' || event.code === 'KeyI') {
       return `\x1b[105;${mod}u`;
     }
     if (event.key === 'm' || event.key === 'M' || event.code === 'KeyM') {
       return `\x1b[109;${mod}u`;
     }
+    if (event.shiftKey && !event.altKey && event.code && /^Key[A-Z]$/.test(event.code)) {
+      const cp = event.code.charCodeAt(3) + 32;
+      return `\x1b[${cp};${mod}u`;
+    }
+    const punctCp = event.code ? CODE_TO_KITTY_PUNCT[event.code] : undefined;
+    if (punctCp !== undefined && (event.shiftKey || event.altKey || punctCp !== 91)) {
+      return `\x1b[${punctCp};${mod}u`;
+    }
+  }
+  return null;
+}
+
+function encodeModifyOtherKey(event: TerminalKeyEventLike): string | null {
+  const mod = computeKittyModifier(event);
+  if (mod <= 1) return null;
+  if (event.key === 'Enter' || event.code === 'Enter') {
+    return `\x1b[27;${mod};13~`;
+  }
+  if (event.key === 'Tab' || event.code === 'Tab') {
+    return `\x1b[27;${mod};9~`;
+  }
+  if (event.ctrlKey && !event.metaKey) {
+    const punctCp = event.code ? CODE_TO_KITTY_PUNCT[event.code] : undefined;
+    if (punctCp !== undefined && punctCp !== 91 && punctCp !== 93) {
+      return `\x1b[27;${mod};${punctCp}~`;
+    }
+  }
+  return null;
+}
+
+const MAC_OPTION_PUNCT_MAP: Readonly<Record<string, [string, string]>> = {
+  Period: ['.', '>'],
+  Comma: [',', '<'],
+  Slash: ['/', '?'],
+  Semicolon: [';', ':'],
+  Minus: ['-', '_'],
+  Equal: ['=', '+'],
+  BracketLeft: ['[', '{'],
+  BracketRight: [']', '}'],
+  Backquote: ['`', '~'],
+};
+
+function encodeMacOptionKey(event: TerminalKeyEventLike, macOptionIsMeta: boolean): string | null {
+  if (!event.shiftKey) {
+    if (event.key === 'ArrowLeft' || event.code === 'ArrowLeft') return '\x1bb';
+    if (event.key === 'ArrowRight' || event.code === 'ArrowRight') return '\x1bf';
+    if (event.key === 'Backspace' || event.code === 'Backspace') return '\x1b\x7f';
+    if (event.key === 'Delete' || event.code === 'Delete') return '\x1bd';
+  }
+  if (!macOptionIsMeta) return null;
+  if (event.key === 'Enter' || event.code === 'Enter') return '\x1b\r';
+  const code = event.code ?? '';
+  if (/^Key[A-Z]$/.test(code)) {
+    const ch = code.slice(3);
+    return `\x1b${event.shiftKey ? ch : ch.toLowerCase()}`;
+  }
+  if (/^Digit[0-9]$/.test(code) && !event.shiftKey) {
+    return `\x1b${code.slice(5)}`;
+  }
+  const punct = MAC_OPTION_PUNCT_MAP[code];
+  if (punct) {
+    return `\x1b${event.shiftKey ? punct[1] : punct[0]}`;
   }
   return null;
 }
@@ -134,6 +214,9 @@ export function resolveTerminalKeyEvent(
     return { type: 'xterm' };
   }
 
+  const kittyActive = Boolean((options.kittyFlags ?? 0) & 1);
+  const modifyOtherLevel = options.modifyOtherKeysLevel ?? 0;
+
   if (
     event.key === 'Enter' &&
     event.shiftKey &&
@@ -141,6 +224,12 @@ export function resolveTerminalKeyEvent(
     !event.ctrlKey &&
     !event.altKey
   ) {
+    if (kittyActive) {
+      return { type: 'write', data: '\x1b[13;2u', clearTextarea: true };
+    }
+    if (modifyOtherLevel >= 1 && options.newlineSequence === '\\n') {
+      return { type: 'write', data: '\x1b[27;2;13~', clearTextarea: true };
+    }
     return {
       type: 'write',
       data: decodeEscapeSequence(options.newlineSequence),
@@ -148,26 +237,32 @@ export function resolveTerminalKeyEvent(
     };
   }
 
-  if (event.ctrlKey && !event.metaKey && !event.altKey) {
+  if (event.ctrlKey && !event.metaKey) {
     if (
       !options.isMac &&
+      !event.altKey &&
       event.shiftKey &&
       (event.key.toLowerCase() === 'c' || event.code === 'KeyC')
     ) {
       return { type: 'copy-selection' };
     }
-    if ((event.shiftKey && event.code === 'Digit6') || event.key === '^') {
-      return { type: 'write', data: '\x1e' };
+    if (!event.altKey) {
+      if ((event.shiftKey && event.code === 'Digit6') || event.key === '^') {
+        return { type: 'write', data: '\x1e' };
+      }
+      if ((event.shiftKey && event.code === 'Minus') || event.key === '_') {
+        return { type: 'write', data: '\x1f' };
+      }
+      if ((event.shiftKey && event.code === 'Digit2') || event.key === '@') {
+        return { type: 'write', data: '\x00' };
+      }
     }
-    if ((event.shiftKey && event.code === 'Minus') || event.key === '_') {
-      return { type: 'write', data: '\x1f' };
-    }
-    if ((event.shiftKey && event.code === 'Digit2') || event.key === '@') {
-      return { type: 'write', data: '\x00' };
-    }
-    if ((options.kittyFlags ?? 0) & 1) {
+    if (kittyActive) {
       const kitty = encodeKittyKey(event);
       if (kitty) return { type: 'write', data: kitty };
+    } else if (modifyOtherLevel >= 1) {
+      const modOther = encodeModifyOtherKey(event);
+      if (modOther) return { type: 'write', data: modOther };
     }
     return { type: 'xterm' };
   }
@@ -184,10 +279,19 @@ export function resolveTerminalKeyEvent(
     }
   }
 
-  if (!event.metaKey || event.ctrlKey) {
-    if (!event.metaKey && (options.kittyFlags ?? 0) & 1) {
+  if (!event.metaKey) {
+    if (kittyActive) {
       const kitty = encodeKittyKey(event);
       if (kitty) return { type: 'write', data: kitty };
+    } else if (modifyOtherLevel >= 1) {
+      const modOther = encodeModifyOtherKey(event);
+      if (modOther) return { type: 'write', data: modOther };
+    }
+    if (options.isMac && event.altKey) {
+      const optSeq = encodeMacOptionKey(event, options.macOptionIsMeta ?? false);
+      if (optSeq) {
+        return { type: 'write', data: optSeq, clearTextarea: true };
+      }
     }
     return { type: 'xterm' };
   }

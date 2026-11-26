@@ -280,7 +280,7 @@ export function DbTransferModal() {
         </div>
 
         {direction === 'export' && format === 'sql' ? (
-          <div className="skin-card-section flex items-center justify-between gap-3 px-3.5 py-2.5">
+          <div className="panel-content-enter skin-card-section flex items-center justify-between gap-3 px-3.5 py-2.5">
             <span className="text-[12px] text-primary">{t('db.transferIncludeDdl')}</span>
             <Switch
               checked={includeDdl}
@@ -291,7 +291,7 @@ export function DbTransferModal() {
         ) : null}
 
         {direction === 'import' && format !== 'sql' ? (
-          <div className="skin-card-section flex items-center justify-between gap-3 px-3.5 py-2.5">
+          <div className="panel-content-enter skin-card-section flex items-center justify-between gap-3 px-3.5 py-2.5">
             <span className="text-[12px] text-primary">{t('db.transferTruncateBefore')}</span>
             <Switch
               checked={truncateBefore}

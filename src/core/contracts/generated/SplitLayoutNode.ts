@@ -2,4 +2,4 @@
 import type { HotExitState } from "./HotExitState";
 import type { LayoutDirection } from "./LayoutDirection";
 
-export type SplitLayoutNode = { "type": "leaf", presetId: string | null, title: string | null, liveCwd: string | null, aiSessionId: string | null, ghostTailLines: Array<string>, workbenchState: HotExitState | null, } | { "type": "split", direction: LayoutDirection, ratio: number, first: SplitLayoutNode, second: SplitLayoutNode, };
+export type SplitLayoutNode = { "type": "leaf", presetId: string | null, title: string | null, customTitle: boolean, liveCwd: string | null, aiSessionId: string | null, ghostTailLines: Array<string>, workbenchState: HotExitState | null, } | { "type": "split", direction: LayoutDirection, ratio: number, first: SplitLayoutNode, second: SplitLayoutNode, };

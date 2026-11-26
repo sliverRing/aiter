@@ -21,6 +21,7 @@ export function makeEmptyPane(
     mode: 'launcher',
     ptyId: null,
     title,
+    customTitle: false,
     presetId: null,
     resumePresetId: null,
     resumeFallbackReason: null,

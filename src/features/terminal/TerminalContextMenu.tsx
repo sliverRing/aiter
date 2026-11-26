@@ -19,6 +19,7 @@ export type TerminalContextAction =
   | 'copy-last-output'
   | 'clear'
   | 'export'
+  | 'rename-pane'
   | 'split-right'
   | 'split-down'
   | 'toggle-zoom'
@@ -32,6 +33,7 @@ export interface TerminalContextMenuProps {
   hasLastOutput: boolean;
   canZoom: boolean;
   isZoomed: boolean;
+  canRename?: boolean | undefined;
   canSplit?: boolean | undefined;
   canSplitRight?: boolean | undefined;
   canSplitDown?: boolean | undefined;
@@ -47,6 +49,7 @@ export function TerminalContextMenu({
   hasLastOutput,
   canZoom,
   isZoomed,
+  canRename = true,
   canSplit = true,
   canSplitRight = canSplit,
   canSplitDown = canSplit,
@@ -128,6 +131,15 @@ export function TerminalContextMenu({
       { id: 'export', label: t('terminal.menu.export'), icon: 'save' },
     ],
     [
+      ...(canRename
+        ? [
+            {
+              id: 'rename-pane' as const,
+              label: t('terminal.menu.rename'),
+              icon: 'draft-box' as const,
+            },
+          ]
+        : []),
       ...(canSplit
         ? [
             {

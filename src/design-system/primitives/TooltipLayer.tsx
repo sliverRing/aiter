@@ -271,6 +271,9 @@ export function TooltipLayer() {
   const snapshot = active ?? lastEntryRef.current;
   if (!mounted || !snapshot) return null;
 
+  const lines = snapshot.text.split('\n').filter((line) => line.length > 0);
+  const isMultiLine = lines.length > 1;
+
   return (
     <div
       ref={tipRef}
@@ -278,9 +281,29 @@ export function TooltipLayer() {
       data-phase={phase}
       data-side={placement.side}
       style={{ top: placement.top, left: placement.left }}
-      className="skin-tooltip pointer-events-none fixed z-[var(--z-tooltip)] flex w-max max-w-[260px] flex-col items-center gap-1 px-2.5 py-1.5 text-center text-[11px] font-medium leading-snug text-primary"
+      className={[
+        'skin-tooltip pointer-events-none fixed z-[var(--z-tooltip)] flex w-max flex-col px-2.5 py-1.5 text-[11px] leading-snug text-primary',
+        isMultiLine
+          ? 'max-w-[340px] items-start gap-0.5 text-left'
+          : 'max-w-[260px] items-center gap-1 text-center font-medium',
+      ].join(' ')}
     >
-      <span className="max-w-full break-words">{snapshot.text}</span>
+      {isMultiLine ? (
+        lines.map((line, idx) => (
+          <span
+            key={`${idx}-${line}`}
+            className={
+              idx === 0
+                ? 'max-w-full break-words font-mono font-semibold text-primary'
+                : 'max-w-full break-words text-[10.5px] text-secondary'
+            }
+          >
+            {line}
+          </span>
+        ))
+      ) : (
+        <span className="max-w-full break-words">{snapshot.text}</span>
+      )}
       {snapshot.keys.length > 0 ? <Keycap keys={snapshot.keys} className="shrink-0" /> : null}
     </div>
   );

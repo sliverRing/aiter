@@ -82,6 +82,7 @@ fn transform_split_node(node: &SplitLayoutNode, keep_tail: bool) -> SplitLayoutN
         SplitLayoutNode::Leaf {
             preset_id,
             title,
+            custom_title,
             live_cwd,
             ai_session_id,
             ghost_tail_lines,
@@ -89,6 +90,7 @@ fn transform_split_node(node: &SplitLayoutNode, keep_tail: bool) -> SplitLayoutN
         } => SplitLayoutNode::Leaf {
             preset_id: preset_id.clone(),
             title: title.clone(),
+            custom_title: *custom_title,
             live_cwd: live_cwd.clone(),
             ai_session_id: ai_session_id.clone(),
             ghost_tail_lines: if keep_tail {

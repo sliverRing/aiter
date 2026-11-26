@@ -150,4 +150,35 @@ describe('skin engine & store', () => {
       }
     }
   });
+
+  it('maintains readable contrast across all 14 CodeMirror syntax tokens on drawer surfaces', () => {
+    const syntaxKeys = [
+      'keyword',
+      'controlKeyword',
+      'string',
+      'regexp',
+      'number',
+      'constant',
+      'function',
+      'macroName',
+      'type',
+      'tag',
+      'property',
+      'variable',
+      'operator',
+    ] as const;
+
+    for (const skin of BUILTIN_SKINS) {
+      for (const key of syntaxKeys) {
+        expect(
+          contrastRatio(skin.editor[key], skin.tokens.bgDrawer),
+          `${skin.meta.id}.editor.${key}`,
+        ).toBeGreaterThanOrEqual(4.2);
+      }
+      expect(
+        contrastRatio(skin.editor.comment, skin.tokens.bgDrawer),
+        `${skin.meta.id}.editor.comment`,
+      ).toBeGreaterThanOrEqual(3);
+    }
+  });
 });

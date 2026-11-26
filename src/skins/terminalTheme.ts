@@ -3,7 +3,24 @@ import type { ITheme } from '@xterm/xterm';
 import type { SkinDefinition } from '@/core/contracts/generated';
 import { hexToRgbChannels } from './engine';
 
-export const TERMINAL_MIN_CONTRAST_RATIO = 4.5;
+export const TERMINAL_MIN_CONTRAST_RATIO = 1;
+export const TERMINAL_LIGHT_MIN_CONTRAST_RATIO = 5.6;
+
+/**
+ * Computes the effective `@xterm/xterm` minimum contrast ratio.
+ * Dark skins default to `1` so TrueColor CLI shading stays faithful; light skins
+ * enforce at least `5.6:1` so hardcoded dark-mode CLI palettes (pale `#E2E8F0`
+ * text on light backgrounds or dark `#1D4ED8` text on dark code pills) stay legible.
+ */
+export function resolveEffectiveMinContrast(
+  mode: SkinDefinition['meta']['mode'],
+  configuredRatio: number,
+): number {
+  const safe = Number.isFinite(configuredRatio)
+    ? Math.max(TERMINAL_MIN_CONTRAST_RATIO, configuredRatio)
+    : TERMINAL_MIN_CONTRAST_RATIO;
+  return mode === 'light' ? Math.max(TERMINAL_LIGHT_MIN_CONTRAST_RATIO, safe) : safe;
+}
 
 const CUBE_LEVELS = [0, 95, 135, 175, 215, 255] as const;
 
@@ -34,12 +51,10 @@ function formatHexTriplet(rgb: RgbTriplet): string {
   return `${String.fromCharCode(35)}${toByte(rgb[0])}${toByte(rgb[1])}${toByte(rgb[2])}`;
 }
 
-export function buildXtermTheme(skin: SkinDefinition): ITheme {
+export function buildExtendedAnsiPalette(skin: SkinDefinition): string[] {
   const sidebarRgb = parseHexTriplet(skin.tokens.bgSidebar);
   const accentRgb = parseHexTriplet(skin.tokens.accent);
-  const tintAnchor = mixTriplet(sidebarRgb, accentRgb, 0.24);
-  const selectionInactiveBackground = `${formatHexTriplet(accentRgb)}24`;
-
+  const surfaceAnchor = mixTriplet(sidebarRgb, accentRgb, 0.16);
   const extendedAnsi: string[] = [];
 
   for (let rIdx = 0; rIdx < 6; rIdx++) {
@@ -50,7 +65,7 @@ export function buildXtermTheme(skin: SkinDefinition): ITheme {
           CUBE_LEVELS[gIdx] ?? 0,
           CUBE_LEVELS[bIdx] ?? 0,
         ];
-        extendedAnsi.push(formatHexTriplet(mixTriplet(base, tintAnchor, 0.06)));
+        extendedAnsi.push(formatHexTriplet(mixTriplet(base, surfaceAnchor, 0.03)));
       }
     }
   }
@@ -58,13 +73,51 @@ export function buildXtermTheme(skin: SkinDefinition): ITheme {
   for (let step = 0; step < 24; step++) {
     const level = 8 + step * 10;
     const base: RgbTriplet = [level, level, level];
-    extendedAnsi.push(formatHexTriplet(mixTriplet(base, tintAnchor, 0.12)));
+    extendedAnsi.push(formatHexTriplet(mixTriplet(base, surfaceAnchor, 0.06)));
   }
+
+  return extendedAnsi;
+}
+
+const ANSI_16_KEYS = [
+  'black',
+  'red',
+  'green',
+  'yellow',
+  'blue',
+  'magenta',
+  'cyan',
+  'white',
+  'brightBlack',
+  'brightRed',
+  'brightGreen',
+  'brightYellow',
+  'brightBlue',
+  'brightMagenta',
+  'brightCyan',
+  'brightWhite',
+] as const;
+
+export function getAnsiPaletteColor(skin: SkinDefinition, index: number): string | null {
+  if (!Number.isInteger(index) || index < 0 || index > 255) return null;
+  if (index < 16) {
+    const key = ANSI_16_KEYS[index];
+    return key ? skin.terminal[key] : null;
+  }
+  const ext = buildExtendedAnsiPalette(skin);
+  return ext[index - 16] ?? null;
+}
+
+export function buildXtermTheme(skin: SkinDefinition, transparentBg = false): ITheme {
+  const accentRgb = parseHexTriplet(skin.tokens.accent);
+  const termBgRgb = parseHexTriplet(skin.terminal.background);
+  const selectionInactiveBackground = `${formatHexTriplet(accentRgb)}24`;
 
   return {
     ...skin.terminal,
+    background: transparentBg ? `${formatHexTriplet(termBgRgb)}00` : skin.terminal.background,
     selectionInactiveBackground,
-    extendedAnsi,
+    extendedAnsi: buildExtendedAnsiPalette(skin),
   };
 }
 

@@ -466,7 +466,7 @@ export function DbConnectionModal() {
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                     placeholder={isFileEngine ? 'local.sqlite' : `${engine}@localhost`}
-                    className="skin-input h-[28px] w-full px-2.5 text-[12px] text-primary placeholder:text-muted outline-none"
+                    className="skin-input h-[30px] w-full px-2.5 text-[12px] text-primary placeholder:text-muted outline-none"
                   />
                 </label>
               </div>

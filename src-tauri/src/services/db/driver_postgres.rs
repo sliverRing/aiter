@@ -381,10 +381,23 @@ fn fetch_pg_table_meta(client: &mut Client, schema: &str, table: &str, kind: &st
         .collect();
 
     if let Ok(rows) = client.query(
-        "SELECT column_name, data_type, is_nullable, column_default
-         FROM information_schema.columns
-         WHERE table_schema = $1 AND table_name = $2
-         ORDER BY ordinal_position",
+        "SELECT c.column_name,
+                COALESCE(pg_catalog.format_type(att.atttypid, att.atttypmod), c.data_type) AS full_type,
+                c.is_nullable,
+                c.column_default,
+                pg_catalog.col_description(cls.oid, c.ordinal_position) AS col_comment
+         FROM information_schema.columns c
+         LEFT JOIN pg_catalog.pg_namespace n
+           ON n.nspname = c.table_schema
+         LEFT JOIN pg_catalog.pg_class cls
+           ON cls.relnamespace = n.oid AND cls.relname = c.table_name
+         LEFT JOIN pg_catalog.pg_attribute att
+           ON att.attrelid = cls.oid
+          AND att.attname = c.column_name
+          AND att.attnum > 0
+          AND NOT att.attisdropped
+         WHERE c.table_schema = $1 AND c.table_name = $2
+         ORDER BY c.ordinal_position",
         &[&schema, &table],
     ) {
         for r in rows {
@@ -392,6 +405,12 @@ fn fetch_pg_table_meta(client: &mut Client, schema: &str, table: &str, kind: &st
             let data_type: String = r.try_get(1).unwrap_or_default();
             let nullable_str: String = r.try_get(2).unwrap_or_else(|_| "YES".to_string());
             let default_value: Option<String> = r.try_get(3).ok().flatten();
+            let comment: Option<String> = r
+                .try_get::<_, Option<String>>(4)
+                .ok()
+                .flatten()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
             let is_auto = default_value
                 .as_deref()
                 .is_some_and(|d| d.contains("nextval("));
@@ -402,7 +421,7 @@ fn fetch_pg_table_meta(client: &mut Client, schema: &str, table: &str, kind: &st
                 nullable: nullable_str == "YES",
                 is_auto_increment: is_auto,
                 default_value,
-                comment: None,
+                comment,
             });
         }
     }

@@ -78,6 +78,7 @@ export interface PaneModel {
   mode: PaneMode;
   ptyId: string | null;
   title: string;
+  customTitle?: boolean | undefined;
   presetId: string | null;
   resumePresetId: string | null;
   resumeFallbackReason: ResumeFallbackReason | null;

@@ -207,7 +207,10 @@ export function DbRedisTabView({ connection }: DbRedisTabViewProps) {
 
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
           {detail ? (
-            <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-3">
+            <div
+              key={detail.key}
+              className="panel-content-enter flex min-h-0 flex-1 flex-col overflow-hidden p-3"
+            >
               <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b border-subtle pb-2 text-[11px]">
                 <div className="flex items-center gap-2 font-mono">
                   <SkinIcon name="db-key" size={14} packId={packId} className="text-accent-alt" />

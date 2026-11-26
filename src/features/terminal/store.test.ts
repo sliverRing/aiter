@@ -95,6 +95,7 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
             type: 'leaf',
             presetId: 'codex',
             title: 'Codex',
+            customTitle: false,
             liveCwd: null,
             aiSessionId: null,
             ghostTailLines: [],
@@ -111,6 +112,7 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
             type: 'leaf',
             presetId: null,
             title: 'Dup',
+            customTitle: false,
             liveCwd: null,
             aiSessionId: null,
             ghostTailLines: [],
@@ -451,6 +453,7 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
             type: 'leaf',
             presetId: 'codex',
             title: 'Codex',
+            customTitle: false,
             liveCwd: '/repo/aiter/packages/core',
             aiSessionId: 'sess-xyz',
             ghostTailLines: ['prev line 1', 'prev line 2'],
@@ -614,6 +617,7 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
               type: 'leaf',
               presetId: 'codex',
               title: '重构历史中心',
+              customTitle: false,
               liveCwd: '/repo/aiter',
               aiSessionId: 'sess-codex-77',
               ghostTailLines: ['> done'],
@@ -623,6 +627,7 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
               type: 'leaf',
               presetId: 'codex',
               title: 'Codex',
+              customTitle: false,
               liveCwd: '/repo/aiter',
               aiSessionId: null,
               ghostTailLines: ['> legacy'],
@@ -640,6 +645,7 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
             type: 'leaf',
             presetId: 'codex',
             title: '后台分析',
+            customTitle: false,
             liveCwd: '/repo/aiter/src',
             aiSessionId: 'sess-codex-88',
             ghostTailLines: [],
@@ -656,6 +662,7 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
             type: 'leaf',
             presetId: 'shell',
             title: 'Shell',
+            customTitle: false,
             liveCwd: '/repo/aiter/src',
             aiSessionId: null,
             ghostTailLines: [],
@@ -936,5 +943,51 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
 
     expect(useTerminalStore.getState().jumpNextAttention()).toBe(true);
     expect(useTerminalStore.getState().activeTabId).toBe(tab2.id);
+  });
+
+  it('supports prompt/OSC auto-title, manual renamePane persistence, and preset default title sync for Antigravity panes', () => {
+    const agyPreset = {
+      ...CODEX_PRESET,
+      id: 'antigravity',
+      name: 'Antigravity CLI',
+      shortLabel: 'Antigravity',
+      icon: 'cli-antigravity' as const,
+      command: 'agy',
+      args: [],
+      resumeArgs: ['--continue'],
+    };
+    const store = useTerminalStore.getState();
+    store.initForProject(makeConfig([], null), [agyPreset]);
+    const tab = useTerminalStore.getState().tabs[0];
+    if (!tab) return;
+    const paneId = tab.focusedPaneId;
+    store.launchPanePreset(paneId, agyPreset, false);
+    store.setPanePty(paneId, 'pty-agy-1', 'Antigravity');
+    expect(useTerminalStore.getState().panes[paneId]?.title).toBe('Antigravity');
+
+    // Generic OSC title does not overwrite preset title, while preset default title sync updates it
+    store.setPaneOscTitle(paneId, 'Antigravity');
+    expect(useTerminalStore.getState().panes[paneId]?.title).toBe('Antigravity');
+    store.syncPresetDefaultTitle('antigravity', 'AGY', ['Antigravity', 'Antigravity CLI']);
+    expect(useTerminalStore.getState().panes[paneId]?.title).toBe('AGY');
+
+    // First submitted prompt updates non-custom Antigravity pane title
+    store.setPanePromptTitle(paneId, '查看下"dev-doc/安全审计报告与最终技术架构方案.md"');
+    expect(useTerminalStore.getState().panes[paneId]?.title).toBe(
+      '查看下"dev-doc/安全审计报告与最终技术架构方案.md"',
+    );
+
+    // Manual renamePane locks customTitle across OSC/session updates and layout round-trip
+    store.renamePane(paneId, '合约审计终端');
+    expect(useTerminalStore.getState().panes[paneId]?.title).toBe('合约审计终端');
+    expect(useTerminalStore.getState().panes[paneId]?.customTitle).toBe(true);
+    store.setPaneOscTitle(paneId, 'Other dynamic title');
+    store.setPaneAiSessionId(paneId, 'sess-lock', 'Auto title should not override');
+    expect(useTerminalStore.getState().panes[paneId]?.title).toBe('合约审计终端');
+
+    // Clearing renamePane restores the current preset shortLabel
+    store.renamePane(paneId, '   ');
+    expect(useTerminalStore.getState().panes[paneId]?.customTitle).toBe(false);
+    expect(useTerminalStore.getState().panes[paneId]?.title).toBe('AGY');
   });
 });

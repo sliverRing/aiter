@@ -58,7 +58,7 @@ function checkBrandHygiene() {
     for (const v of forbiddenCliViolations) console.error(`  - ${v}`);
     process.exit(1);
   }
-  console.log('[1/8] Brand & forbidden-CLI hygiene verified (zero aicli/gemini leftovers).');
+  console.log('[1/9] Brand & forbidden-CLI hygiene verified (zero aicli/gemini leftovers).');
 }
 
 function runStep(label, cmd, args, extraEnv = {}) {
@@ -82,27 +82,28 @@ checkBrandHygiene();
 
 fs.rmSync(tmpContracts, { recursive: true, force: true });
 runStep(
-  '[2/8] Export Rust SSOT contracts',
+  '[2/9] Export Rust SSOT contracts',
   'cargo',
   ['test', ...cargoManifest, 'export_bindings', '--', '--nocapture'],
   { TS_RS_EXPORT_DIR: tmpContracts },
 );
-runStep('[2/8] Compare TS contracts', process.execPath, [
+runStep('[2/9] Compare TS contracts', process.execPath, [
   path.join(ROOT_DIR, 'scripts', 'gen-contracts.mjs'),
   '--compare',
   tmpContracts,
 ]);
-runStep('[3/8] i18n dictionary parity', process.execPath, [
+runStep('[3/9] i18n dictionary parity', process.execPath, [
   path.join(ROOT_DIR, 'scripts', 'check-i18n.mjs'),
 ]);
-runStep('[4/8] Architecture boundaries', process.execPath, [
+runStep('[4/9] Architecture boundaries', process.execPath, [
   path.join(ROOT_DIR, 'scripts', 'check-architecture.mjs'),
 ]);
-runStep('[5/8] TypeScript check', bin('tsc'), ['--noEmit']);
-runStep('[6/8] Biome lint & format', bin('biome'), ['check', '.']);
-runStep('[7/8] Frontend unit & regression tests', bin('vitest'), ['run']);
-runStep('[8/8] Rust fmt check', 'cargo', ['fmt', ...cargoManifest, '--check']);
-runStep('[8/8] Rust clippy check', 'cargo', [
+runStep('[5/9] TypeScript check', bin('tsc'), ['--noEmit']);
+runStep('[6/9] Biome lint & format', bin('biome'), ['check', '.']);
+runStep('[7/9] Frontend unit & DOM mount lifecycle tests', bin('vitest'), ['run']);
+runStep('[8/9] Production bundle & Rollup chunk-cycle gate', bin('vite'), ['build']);
+runStep('[9/9] Rust fmt check', 'cargo', ['fmt', ...cargoManifest, '--check']);
+runStep('[9/9] Rust clippy check', 'cargo', [
   'clippy',
   ...cargoManifest,
   '--all-targets',
@@ -110,6 +111,6 @@ runStep('[8/8] Rust clippy check', 'cargo', [
   '-D',
   'warnings',
 ]);
-runStep('[8/8] Rust unit & integration tests', 'cargo', ['test', ...cargoManifest]);
+runStep('[9/9] Rust unit & integration tests', 'cargo', ['test', ...cargoManifest]);
 
-console.log('\nAll 8 verification gates passed.');
+console.log('\nAll 9 verification gates passed.');

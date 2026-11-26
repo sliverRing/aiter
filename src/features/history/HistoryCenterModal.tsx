@@ -177,70 +177,75 @@ export function HistoryCenterModal() {
           ) : null}
         </div>
 
-        {activeTab === 'sessions' ? (
-          <AiSessionsPane
-            packId={packId}
-            hasProject={Boolean(projectRoot)}
-            isWelcomeMode={isWelcomeMode}
-            scope={effectiveScope}
-            cliFilter={cliFilter}
-            sessions={aiSessions}
-            selectedId={selectedSessionId}
-            detail={selectedSessionDetail}
-            loading={loading}
-            error={error}
-            detailLoading={detailLoading}
-            detailError={detailError}
-            onChangeScope={setScope}
-            onChangeCli={setCliFilter}
-            onSelectSession={(id) => void selectSession(id)}
-            onTogglePin={(id) => void togglePinSession(id)}
-            onRetryList={triggerReload}
-            onRetryDetail={() => void selectSession(selectedSessionId)}
-            onCloseModal={() => setOpen(false)}
-          />
-        ) : activeTab === 'commands' ? (
-          <CommandHistoryPane
-            packId={packId}
-            commands={commands}
-            failedOnly={failedOnly}
-            loading={loading}
-            error={error}
-            onRetry={triggerReload}
-            onToggleFailedOnly={setFailedOnly}
-            onDelete={(id) => void deleteCommand(id)}
-            onCloseModal={() => setOpen(false)}
-          />
-        ) : activeTab === 'drafts' ? (
-          <DraftHistoryPane
-            packId={packId}
-            drafts={drafts}
-            loading={loading}
-            error={error}
-            onRetry={triggerReload}
-            onDelete={(id) => void deleteDraft(id)}
-            onCloseModal={() => setOpen(false)}
-          />
-        ) : (
-          <SnapshotsTemplatesPane
-            packId={packId}
-            projectRoot={projectRoot}
-            snapshots={snapshots}
-            templates={templates}
-            query={searchQuery}
-            loading={loading}
-            error={error}
-            onRetry={triggerReload}
-            onSaveSnapshot={(layout, label) =>
-              projectRoot ? saveSnapshot(projectRoot, layout, label) : Promise.resolve()
-            }
-            onTogglePinSnapshot={togglePinSnapshot}
-            onDeleteSnapshot={deleteSnapshot}
-            onSaveTemplate={(name, layout) => saveTemplate(name, layout, projectRoot)}
-            onDeleteTemplate={deleteTemplate}
-            onCloseModal={() => setOpen(false)}
-          />
-        )}
+        <div
+          key={activeTab}
+          className="panel-content-enter flex min-h-0 flex-1 flex-col overflow-hidden"
+        >
+          {activeTab === 'sessions' ? (
+            <AiSessionsPane
+              packId={packId}
+              hasProject={Boolean(projectRoot)}
+              isWelcomeMode={isWelcomeMode}
+              scope={effectiveScope}
+              cliFilter={cliFilter}
+              sessions={aiSessions}
+              selectedId={selectedSessionId}
+              detail={selectedSessionDetail}
+              loading={loading}
+              error={error}
+              detailLoading={detailLoading}
+              detailError={detailError}
+              onChangeScope={setScope}
+              onChangeCli={setCliFilter}
+              onSelectSession={(id) => void selectSession(id)}
+              onTogglePin={(id) => void togglePinSession(id)}
+              onRetryList={triggerReload}
+              onRetryDetail={() => void selectSession(selectedSessionId)}
+              onCloseModal={() => setOpen(false)}
+            />
+          ) : activeTab === 'commands' ? (
+            <CommandHistoryPane
+              packId={packId}
+              commands={commands}
+              failedOnly={failedOnly}
+              loading={loading}
+              error={error}
+              onRetry={triggerReload}
+              onToggleFailedOnly={setFailedOnly}
+              onDelete={(id) => void deleteCommand(id)}
+              onCloseModal={() => setOpen(false)}
+            />
+          ) : activeTab === 'drafts' ? (
+            <DraftHistoryPane
+              packId={packId}
+              drafts={drafts}
+              loading={loading}
+              error={error}
+              onRetry={triggerReload}
+              onDelete={(id) => void deleteDraft(id)}
+              onCloseModal={() => setOpen(false)}
+            />
+          ) : (
+            <SnapshotsTemplatesPane
+              packId={packId}
+              projectRoot={projectRoot}
+              snapshots={snapshots}
+              templates={templates}
+              query={searchQuery}
+              loading={loading}
+              error={error}
+              onRetry={triggerReload}
+              onSaveSnapshot={(layout, label) =>
+                projectRoot ? saveSnapshot(projectRoot, layout, label) : Promise.resolve()
+              }
+              onTogglePinSnapshot={togglePinSnapshot}
+              onDeleteSnapshot={deleteSnapshot}
+              onSaveTemplate={(name, layout) => saveTemplate(name, layout, projectRoot)}
+              onDeleteTemplate={deleteTemplate}
+              onCloseModal={() => setOpen(false)}
+            />
+          )}
+        </div>
       </div>
     </ModalShell>
   );

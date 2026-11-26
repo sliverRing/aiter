@@ -162,7 +162,7 @@ export function GlassPeekTabBar({
                 setDragOverId(null);
               }}
               className={[
-                'skin-tab group/gtab flex h-[22px] max-w-[180px] shrink-0 items-center gap-1 rounded-skin-sm px-2 text-[11px] transition-colors',
+                'tab-enter skin-tab group/gtab flex h-[22px] max-w-[180px] shrink-0 items-center gap-1 rounded-skin-sm px-2 text-[11px]',
                 active
                   ? 'border border-transparent font-medium text-primary'
                   : 'border border-transparent text-secondary hover:bg-hover/70 hover:text-primary',

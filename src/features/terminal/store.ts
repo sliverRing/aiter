@@ -114,6 +114,8 @@ interface TerminalState {
   pendingExactLaunch: PendingExactSessionLaunch | null;
   cachedPresets: CliPreset[];
   cachedDetectMap: Record<string, DetectResult>;
+  editingPaneId: string | null;
+  setEditingPaneId: (paneId: string | null) => void;
   setEnvSummary: (summary: EnvSummary) => void;
   setViewportSize: (size: SplitViewportSize) => void;
   setPendingExactLaunch: (req: PendingExactSessionLaunch | null) => void;
@@ -143,6 +145,9 @@ interface TerminalState {
   selectTabByIndex: (oneBased: number) => void;
   cycleTab: (delta: -1 | 1) => void;
   renameTab: (tabId: string, title: string) => void;
+  renamePane: (paneId: string, title: string) => void;
+  setPanePromptTitle: (paneId: string, title: string) => void;
+  syncPresetDefaultTitle: (presetId: string, nextTitle: string, prevTitles: string[]) => void;
   reorderTab: (fromTabId: string, toTabId: string) => void;
   toggleZoomPane: (paneId?: string) => void;
   focusPane: (paneId: string) => void;
@@ -282,13 +287,14 @@ function applyPresetLaunchToState(
         worktreeBranch: resolvedWorktreeBranch,
       }
     : baseSpec;
-  const preserveSkeletonTitle =
-    resume &&
-    existing.mode === 'resume-skeleton' &&
-    Boolean(existing.title.trim()) &&
-    existing.title !== preset.name &&
-    existing.title !== preset.shortLabel;
-  const resolvedTitle = preserveSkeletonTitle ? existing.title : spec.title;
+  const preserveCustomOrSkeletonTitle =
+    Boolean(existing.customTitle && existing.title.trim()) ||
+    (resume &&
+      existing.mode === 'resume-skeleton' &&
+      Boolean(existing.title.trim()) &&
+      existing.title !== preset.name &&
+      existing.title !== preset.shortLabel);
+  const resolvedTitle = preserveCustomOrSkeletonTitle ? existing.title : spec.title;
   return {
     panes: {
       ...state.panes,
@@ -299,7 +305,8 @@ function applyPresetLaunchToState(
         presetId: preset.id,
         resumeFallbackReason: null,
         title: resolvedTitle,
-        launchSpec: spec,
+        customTitle: Boolean(existing.customTitle && existing.title.trim()),
+        launchSpec: preserveCustomOrSkeletonTitle ? { ...spec, title: resolvedTitle } : spec,
         liveCwd: resolvedWorktreeRoot ?? existing.liveCwd,
         worktreeRoot: resolvedWorktreeRoot,
         worktreeBranch: resolvedWorktreeBranch,
@@ -365,6 +372,7 @@ function hydrateSavedTab(
       mode,
       ptyId: null,
       title: paneTitle,
+      customTitle: leaf.customTitle,
       presetId: leaf.presetId,
       resumePresetId: leaf.presetId,
       resumeFallbackReason,
@@ -449,6 +457,8 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
   pendingExactLaunch: null,
   cachedPresets: [],
   cachedDetectMap: {},
+  editingPaneId: null,
+  setEditingPaneId: (editingPaneId) => set({ editingPaneId }),
   setEnvSummary: (envSummary) => set({ envSummary }),
   setViewportSize: (size) => {
     const width = Math.max(0, Math.round(size.width));
@@ -971,6 +981,92 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
       }),
     })),
 
+  renamePane: (paneId, rawTitle) =>
+    set((state) => {
+      const pane = state.panes[paneId];
+      if (!pane) return state;
+      const trimmed = rawTitle.trim().slice(0, 120);
+      if (trimmed.length > 0) {
+        return {
+          panes: {
+            ...state.panes,
+            [paneId]: {
+              ...pane,
+              title: trimmed,
+              customTitle: true,
+              launchSpec: pane.launchSpec ? { ...pane.launchSpec, title: trimmed } : null,
+            },
+          },
+        };
+      }
+      const preset = pane.presetId
+        ? state.cachedPresets.find((item) => item.id === pane.presetId)
+        : undefined;
+      const fallback =
+        preset?.shortLabel ||
+        preset?.name ||
+        pane.launchSpec?.sshHostName ||
+        translate()('terminal.newPaneTitle');
+      return {
+        panes: {
+          ...state.panes,
+          [paneId]: {
+            ...pane,
+            title: fallback,
+            customTitle: false,
+            launchSpec: pane.launchSpec ? { ...pane.launchSpec, title: fallback } : null,
+          },
+        },
+      };
+    }),
+
+  setPanePromptTitle: (paneId, rawTitle) =>
+    set((state) => {
+      const pane = state.panes[paneId];
+      if (!pane || pane.customTitle || pane.aiSessionId) return state;
+      const clean = rawTitle.trim().slice(0, 80);
+      if (!clean || clean === pane.title) return state;
+      const preset = pane.presetId
+        ? state.cachedPresets.find((item) => item.id === pane.presetId)
+        : undefined;
+      const isDefaultTitle =
+        pane.title === pane.launchSpec?.title ||
+        pane.title === preset?.shortLabel ||
+        pane.title === preset?.name;
+      if (!isDefaultTitle) return state;
+      return {
+        panes: {
+          ...state.panes,
+          [paneId]: { ...pane, title: clean },
+        },
+      };
+    }),
+
+  syncPresetDefaultTitle: (presetId, nextTitle, prevTitles) =>
+    set((state) => {
+      const cleanNext = nextTitle.trim();
+      if (!cleanNext) return state;
+      const prevSet = new Set(prevTitles.map((item) => item.trim()).filter(Boolean));
+      let changed = false;
+      const nextPanes: Record<string, PaneModel> = { ...state.panes };
+      for (const [id, pane] of Object.entries(state.panes)) {
+        if (pane.presetId !== presetId || pane.customTitle) continue;
+        if (!prevSet.has(pane.title.trim())) continue;
+        changed = true;
+        nextPanes[id] = {
+          ...pane,
+          title: cleanNext,
+          launchSpec: pane.launchSpec ? { ...pane.launchSpec, title: cleanNext } : null,
+        };
+      }
+      const nextPresets = state.cachedPresets.map((item) =>
+        item.id === presetId ? { ...item, shortLabel: cleanNext } : item,
+      );
+      return changed
+        ? { panes: nextPanes, cachedPresets: nextPresets }
+        : { cachedPresets: nextPresets };
+    }),
+
   reorderTab: (fromTabId, toTabId) =>
     set((state) => {
       if (fromTabId === toTabId) return state;
@@ -1134,9 +1230,10 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
       const pane = state.panes[paneId];
       if (!pane) return state;
       const cleanTitle = sessionTitle?.trim() ? sessionTitle.trim() : null;
-      const titleChanged = cleanTitle !== null && cleanTitle !== pane.title;
+      const allowAutoTitle = !pane.customTitle && cleanTitle !== null;
+      const titleChanged = allowAutoTitle && cleanTitle !== pane.title;
       if (pane.aiSessionId === sessionId && !titleChanged) return state;
-      const nextTitle = cleanTitle ?? pane.title;
+      const nextTitle = allowAutoTitle ? cleanTitle : pane.title;
       return {
         panes: {
           ...state.panes,
@@ -1285,6 +1382,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     set((state) => {
       const pane = state.panes[paneId];
       if (!pane) return state;
+      const resolvedTitle = pane.customTitle ? pane.title : pane.launchSpec?.title || title;
       return {
         panes: {
           ...state.panes,
@@ -1294,7 +1392,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
             resumeFallbackReason: null,
             exitInfo: null,
             ptySpawnedAtMs: Date.now(),
-            title: pane.launchSpec?.title || title,
+            title: resolvedTitle,
             status: pane.launchSpec?.command ? 'running' : 'idle',
             liveCwd: pane.liveCwd ?? resolvedCwd ?? pane.initialCwd,
           },
@@ -1319,11 +1417,39 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
       const pane = state.panes[paneId];
       if (!pane) return state;
       const clean = rawTitle.trim().slice(0, 120) || null;
-      if (pane.oscTitle === clean) return state;
+      let nextPaneTitle = pane.title;
+      if (
+        clean &&
+        !pane.customTitle &&
+        !pane.aiSessionId &&
+        pane.presetId &&
+        pane.presetId !== 'shell'
+      ) {
+        const stripped = clean.replace(/^[^\p{L}\p{N}/~"'([{（【《「『]+/u, '').trim();
+        const lower = stripped.toLowerCase();
+        const preset = state.cachedPresets.find((item) => item.id === pane.presetId);
+        const isGeneric =
+          !stripped ||
+          stripped.startsWith('~/') ||
+          stripped.startsWith('/') ||
+          lower === 'zsh' ||
+          lower === '-zsh' ||
+          lower === 'bash' ||
+          lower === 'fish' ||
+          lower === 'agy' ||
+          lower === pane.presetId.toLowerCase() ||
+          lower === preset?.name.toLowerCase() ||
+          lower === preset?.shortLabel.toLowerCase() ||
+          lower === preset?.command.toLowerCase();
+        if (!isGeneric) {
+          nextPaneTitle = stripped;
+        }
+      }
+      if (pane.oscTitle === clean && nextPaneTitle === pane.title) return state;
       return {
         panes: {
           ...state.panes,
-          [paneId]: { ...pane, oscTitle: clean },
+          [paneId]: { ...pane, oscTitle: clean, title: nextPaneTitle },
         },
       };
     }),

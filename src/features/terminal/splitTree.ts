@@ -29,6 +29,7 @@ export interface HydratedLeaf {
   paneId: string;
   presetId: string | null;
   title: string | null;
+  customTitle: boolean;
   liveCwd: string | null;
   aiSessionId: string | null;
   ghostTailLines: string[];
@@ -381,6 +382,7 @@ export function updateSplitRatio(
 export interface SerializedPaneMeta {
   presetId: string | null;
   title: string;
+  customTitle?: boolean | undefined;
   liveCwd?: string | null | undefined;
   aiSessionId?: string | null | undefined;
   ghostTailLines?: string[] | undefined;
@@ -397,6 +399,7 @@ export function serializeLayout(
       type: 'leaf',
       presetId: pane?.presetId ?? null,
       title: pane?.title ?? null,
+      customTitle: Boolean(pane?.customTitle),
       liveCwd: pane?.liveCwd ?? null,
       aiSessionId: pane?.aiSessionId ?? null,
       ghostTailLines: pane?.ghostTailLines ?? [],
@@ -425,6 +428,7 @@ export function hydrateLayout(
           paneId,
           presetId: saved.presetId,
           title: saved.title,
+          customTitle: Boolean(saved.customTitle),
           liveCwd: saved.liveCwd ?? null,
           aiSessionId: saved.aiSessionId ?? null,
           ghostTailLines: saved.ghostTailLines ?? [],

@@ -41,7 +41,7 @@ import {
   windowOpenScratch,
 } from '@/core/ipc';
 import { showToast } from '@/core/toast';
-import { SkinAmbientStage, TooltipLayer } from '@/design-system/primitives';
+import { CustomBackgroundStage, SkinAmbientStage, TooltipLayer } from '@/design-system/primitives';
 import { CommandPaletteModal, QuickOpenModal } from '@/features/command-palette';
 import {
   DbConnectionModal,
@@ -661,10 +661,11 @@ function WorkspaceApp() {
   }
 
   return (
-    <div className="app-shell relative flex h-screen w-screen flex-col overflow-hidden">
+    <div className="app-shell workspace-enter relative flex h-screen w-screen flex-col overflow-hidden">
+      <CustomBackgroundStage slot="shell" />
       <SkinAmbientStage variant="workspace" chromeStyle={chromeStyle} fxEnabled={fxEnabled} />
       <Titlebar />
-      <div className="flex min-h-0 flex-1 overflow-hidden px-2 pb-2">
+      <div className="relative z-10 flex min-h-0 flex-1 overflow-hidden px-2 pb-2">
         {projectRoot || workspaceKind === 'scratch-home' ? <FileSidebar /> : null}
         <main
           data-workspace-main="true"
@@ -677,6 +678,7 @@ function WorkspaceApp() {
                 : 'flex-row',
           ].join(' ')}
         >
+          <CustomBackgroundStage slot="workspace" />
           <SplitTreeView />
           {projectRoot || workspaceKind === 'scratch-home' ? <GlassPeekPanel /> : null}
         </main>

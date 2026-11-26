@@ -30,4 +30,5 @@ export { collectLeafPaneIds, containsPane } from './splitTree';
 export type { SplitNode } from './splitTree';
 export { useTerminalStore } from './store';
 export type { PendingExactSessionLaunch } from './store';
+export { createPromptTitleTracker, summarizePromptForTitle } from './promptTitleTracker';
 export { XtermPane } from './XtermPane';

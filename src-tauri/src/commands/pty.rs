@@ -82,7 +82,7 @@ pub async fn pty_spawn(
         }
         let ssh_host_id = req.ssh_host_id.clone().filter(|s| !s.trim().is_empty());
         let preset_name = req.preset_id.as_deref().unwrap_or("").trim();
-        if ssh_host_id.is_none() && preset_name != "agy" {
+        if ssh_host_id.is_none() && preset_name != "agy" && preset_name != "antigravity" {
             if let (Some(url), Some(tok)) = (bridge_url, bridge_token) {
                 env_map
                     .entry("AITER_IDE_BRIDGE_URL".to_string())

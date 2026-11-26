@@ -1,5 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import { useEffect, useRef, useState } from 'react';
 
 import type {
   DbConnectionConfig,
@@ -10,8 +9,8 @@ import { formatAppError, useI18n } from '@/core/i18n';
 import { clipboardWriteText, normalizeIpcError } from '@/core/ipc';
 import { useToastStore } from '@/core/toast';
 import { SkinIcon } from '@/design-system/icons';
-import { clampPopoverCoords, useDismissiblePopover } from '@/design-system/primitives';
-import { usePeekStore } from '@/features/peek';
+import { FloatingMenu } from '@/design-system/primitives';
+import { useActiveWorkbenchTab, usePeekStore } from '@/features/peek';
 import { useTerminalStore } from '@/features/terminal';
 import { useSkinStore } from '@/skins';
 import { buildTableDdlSnippet } from './privacyMask';
@@ -23,6 +22,14 @@ interface ContextMenuTarget {
   conn: DbConnectionConfig;
   schemaName: string | null;
   table: DbTableMeta | null;
+}
+
+function useRefMenu(menu: ContextMenuTarget | null): ContextMenuTarget | null {
+  const [cached, setCached] = useState<ContextMenuTarget | null>(menu);
+  if (menu && menu !== cached) {
+    setCached(menu);
+  }
+  return menu ?? cached;
 }
 
 export function DatabaseSidebarPane() {
@@ -47,28 +54,42 @@ export function DatabaseSidebarPane() {
   const setMcpModalOpen = useDatabaseStore((s) => s.setMcpModalOpen);
 
   const openDbTab = usePeekStore((s) => s.openDbTab);
+  const activeTab = useActiveWorkbenchTab();
+  const activeDbMeta = activeTab?.kind.startsWith('db-') ? (activeTab.dbMeta ?? null) : null;
+  const activeDbSyncKey = activeDbMeta
+    ? `${activeTab?.id ?? ''}:${activeDbMeta.connectionId}:${activeDbMeta.schemaName ?? ''}:${activeDbMeta.tableName ?? ''}:${activeTab?.kind ?? ''}`
+    : '';
+  const hasActiveConnSchema = Boolean(activeDbMeta && schemas[activeDbMeta.connectionId]);
   const injectDraftToTarget = useTerminalStore((s) => s.injectDraftToTarget);
 
+  const listRef = useRef<HTMLDivElement | null>(null);
   const [expandedConns, setExpandedConns] = useState<Record<string, boolean>>({});
   const [expandedSchemas, setExpandedSchemas] = useState<Record<string, boolean>>({});
   const [filterText, setFilterText] = useState('');
   const [menu, setMenu] = useState<ContextMenuTarget | null>(null);
-  const menuRef = useRef<HTMLDivElement | null>(null);
-  const [menuPos, setMenuPos] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const lastMenuRef = useRefMenu(menu);
 
   useEffect(() => {
     void loadConnections();
   }, [loadConnections]);
 
-  useLayoutEffect(() => {
-    if (!menu) return;
-    const width = menuRef.current?.offsetWidth || 196;
-    const height = menuRef.current?.offsetHeight || 260;
-    const coords = clampPopoverCoords(menu.x, menu.y, width, height);
-    setMenuPos({ x: coords.left, y: coords.top });
-  }, [menu]);
-
-  useDismissiblePopover(Boolean(menu), () => setMenu(null), menuRef);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: sync expand + scroll whenever active DB tab or its schema tree becomes ready
+  useEffect(() => {
+    if (!activeDbMeta) return;
+    const connId = activeDbMeta.connectionId;
+    setExpandedConns((prev) => (prev[connId] ? prev : { ...prev, [connId]: true }));
+    if (activeDbMeta.schemaName) {
+      const scKey = `${connId}:${activeDbMeta.schemaName}`;
+      setExpandedSchemas((prev) => (prev[scKey] === true ? prev : { ...prev, [scKey]: true }));
+    }
+    const raf = requestAnimationFrame(() => {
+      const activeEl = listRef.current?.querySelector<HTMLElement>('[data-db-tree-active="true"]');
+      if (activeEl && typeof activeEl.scrollIntoView === 'function') {
+        activeEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [activeDbSyncKey, hasActiveConnSchema]);
 
   const sortedConnections = [...connections].sort((a, b) => {
     const ap = projectRoot && a.pinnedProjectRoots.includes(projectRoot) ? 0 : 1;
@@ -198,7 +219,7 @@ export function DatabaseSidebarPane() {
         </div>
       </div>
 
-      <div className="min-h-0 flex-1 space-y-1 overflow-y-auto px-1.5 pb-2">
+      <div ref={listRef} className="min-h-0 flex-1 space-y-1 overflow-y-auto px-1.5 pb-2">
         {discoveredSources.length > 0 ? (
           <div className="mb-1.5 rounded-skin-sm border border-subtle bg-terminal/45 p-1.5">
             <div className="mb-1 flex items-center justify-between px-1 text-[10px] font-medium text-accent-alt">
@@ -240,16 +261,29 @@ export function DatabaseSidebarPane() {
             const isLoading = Boolean(loadingSchemas[conn.id]);
             const tree = schemas[conn.id];
             const isPinned = Boolean(projectRoot && conn.pinnedProjectRoots.includes(projectRoot));
+            const isConnDirectlyActive =
+              (activeTab?.kind === 'db-console' || activeTab?.kind === 'db-er') &&
+              activeDbMeta?.connectionId === conn.id;
+            const hasActiveChild = activeDbMeta?.connectionId === conn.id;
 
             return (
               <div key={conn.id} className="rounded-skin-sm">
                 <div
+                  data-db-tree-active={isConnDirectlyActive ? 'true' : undefined}
+                  data-selected={isConnDirectlyActive ? 'true' : 'false'}
                   onContextMenu={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
                     setMenu({ x: e.clientX, y: e.clientY, conn, schemaName: null, table: null });
                   }}
-                  className="group flex h-tree-row items-center gap-1 rounded-skin-sm px-1.5 text-[12px] hover:bg-hover"
+                  className={[
+                    'skin-tree-row group flex h-tree-row items-center gap-1 rounded-skin-sm px-1.5 text-[12px]',
+                    isConnDirectlyActive
+                      ? 'bg-active text-primary'
+                      : hasActiveChild
+                        ? 'bg-active/25 text-primary hover:bg-hover'
+                        : 'hover:bg-hover',
+                  ].join(' ')}
                 >
                   <button
                     type="button"
@@ -257,24 +291,39 @@ export function DatabaseSidebarPane() {
                     className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left"
                   >
                     <SkinIcon
-                      name={isExpanded ? 'chevron-down' : 'chevron-right'}
+                      name="chevron-right"
                       size={14}
                       packId={packId}
-                      className="shrink-0 text-muted"
+                      className={[
+                        'shrink-0 text-muted transition-transform duration-150',
+                        isExpanded ? 'rotate-90' : 'rotate-0',
+                      ].join(' ')}
                     />
-                    <SkinIcon
-                      name="database"
-                      size={14}
-                      packId={packId}
-                      className={
-                        isConnected ? 'shrink-0 text-status-added' : 'shrink-0 text-accent-alt'
-                      }
-                    />
+                    <span className="relative flex shrink-0 items-center">
+                      <SkinIcon
+                        name="database"
+                        size={14}
+                        packId={packId}
+                        className={
+                          isConnected ? 'shrink-0 text-status-added' : 'shrink-0 text-accent-alt'
+                        }
+                      />
+                      {isConnected ? (
+                        <span className="-right-0.5 -bottom-0.5 absolute h-1.5 w-1.5 rounded-full bg-status-added ring-1 ring-sidebar" />
+                      ) : null}
+                    </span>
                     <span className="truncate font-medium text-primary">{conn.name}</span>
+                    <span className="shrink-0 font-mono text-[9.5px] uppercase text-muted">
+                      {conn.engine === 'postgres'
+                        ? 'PG'
+                        : conn.engine === 'sqlite'
+                          ? 'SQLite'
+                          : conn.engine}
+                    </span>
                   </button>
                   <span
                     className={[
-                      'shrink-0 rounded-skin-sm px-1 py-0.5 font-mono text-[10px] font-semibold uppercase',
+                      'shrink-0 rounded-skin-sm px-1 py-0.5 font-mono text-[9.5px] font-semibold uppercase',
                       conn.envTag === 'prod'
                         ? 'bg-status-deleted/15 text-status-deleted'
                         : conn.envTag === 'staging'
@@ -291,6 +340,24 @@ export function DatabaseSidebarPane() {
                       packId={packId}
                       className="shrink-0 text-accent-alt"
                     />
+                  ) : null}
+                  {conn.engine !== 'redis' ? (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openDbTab({
+                          kind: 'db-er',
+                          title: `ER · ${conn.name}`,
+                          connectionId: conn.id,
+                          envTag: conn.envTag,
+                        });
+                      }}
+                      data-tooltip={t('db.openEr')}
+                      className="cursor-pointer rounded-[3px] p-0.5 text-muted opacity-0 transition-opacity hover:bg-active hover:text-primary group-hover:opacity-100"
+                    >
+                      <SkinIcon name="db-er" size={14} packId={packId} />
+                    </button>
                   ) : null}
                   <button
                     type="button"
@@ -324,323 +391,377 @@ export function DatabaseSidebarPane() {
                   </button>
                 </div>
 
-                {isExpanded ? (
-                  <div className="ml-3 border-l border-subtle pl-1.5">
-                    {isLoading ? (
-                      <div className="px-2 py-1 text-[10.5px] text-muted">{t('peek.loading')}</div>
-                    ) : conn.engine === 'redis' ? (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          openDbTab({
-                            kind: 'db-redis',
-                            title: `Redis · ${conn.name}`,
-                            connectionId: conn.id,
-                            envTag: conn.envTag,
-                          })
-                        }
-                        className="flex w-full cursor-pointer items-center gap-1.5 rounded-[4px] px-2 py-1 text-left text-[11px] text-accent-alt hover:bg-hover"
-                      >
-                        <SkinIcon name="db-key" size={14} packId={packId} />
-                        <span>{t('db.openRedis')}</span>
-                      </button>
-                    ) : tree ? (
-                      tree.schemas.map((sc) => {
-                        const scKey = `${conn.id}:${sc.schemaName}`;
-                        const scOpen = expandedSchemas[scKey] ?? tree.schemas.length === 1;
-                        const items = [...sc.tables, ...sc.views].filter(
-                          (item) => !q || item.name.toLowerCase().includes(q),
-                        );
-                        return (
-                          <div key={sc.schemaName}>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setExpandedSchemas((prev) => ({ ...prev, [scKey]: !scOpen }))
-                              }
-                              className="flex w-full cursor-pointer items-center gap-1 rounded-[4px] px-1 py-0.5 text-left text-[10.5px] font-medium text-secondary hover:bg-hover"
-                            >
-                              <SkinIcon
-                                name={scOpen ? 'chevron-down' : 'chevron-right'}
-                                size={14}
-                                packId={packId}
-                                className="shrink-0 text-muted"
-                              />
-                              <span className="truncate">{sc.schemaName}</span>
-                              <span className="ml-auto font-mono text-[9.5px] text-muted">
-                                {items.length}
-                              </span>
-                            </button>
+                <div
+                  className={['accordion-grid', !isExpanded ? 'pointer-events-none' : ''].join(' ')}
+                  data-open={isExpanded ? 'true' : 'false'}
+                  aria-hidden={!isExpanded}
+                >
+                  <div>
+                    <div className="ml-3 border-l border-subtle pl-1.5">
+                      {isLoading ? (
+                        <div className="px-2 py-1 text-[10.5px] text-muted">
+                          {t('peek.loading')}
+                        </div>
+                      ) : conn.engine === 'redis' ? (
+                        <button
+                          type="button"
+                          data-db-tree-active={
+                            activeTab?.kind === 'db-redis' && activeDbMeta?.connectionId === conn.id
+                              ? 'true'
+                              : undefined
+                          }
+                          data-selected={
+                            activeTab?.kind === 'db-redis' && activeDbMeta?.connectionId === conn.id
+                              ? 'true'
+                              : 'false'
+                          }
+                          onClick={() =>
+                            openDbTab({
+                              kind: 'db-redis',
+                              title: `Redis · ${conn.name}`,
+                              connectionId: conn.id,
+                              envTag: conn.envTag,
+                            })
+                          }
+                          className={[
+                            'skin-tree-row flex w-full cursor-pointer items-center gap-1.5 rounded-[4px] px-2 py-1 text-left text-[11px]',
+                            activeTab?.kind === 'db-redis' && activeDbMeta?.connectionId === conn.id
+                              ? 'bg-active font-medium text-primary'
+                              : 'text-accent-alt hover:bg-hover',
+                          ].join(' ')}
+                        >
+                          <SkinIcon name="db-key" size={14} packId={packId} />
+                          <span>{t('db.openRedis')}</span>
+                        </button>
+                      ) : tree ? (
+                        tree.schemas.map((sc) => {
+                          const scKey = `${conn.id}:${sc.schemaName}`;
+                          const scOpen = expandedSchemas[scKey] ?? tree.schemas.length === 1;
+                          const items = [...sc.tables, ...sc.views].filter(
+                            (item) => !q || item.name.toLowerCase().includes(q),
+                          );
+                          return (
+                            <div key={sc.schemaName}>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedSchemas((prev) => ({ ...prev, [scKey]: !scOpen }))
+                                }
+                                className="flex w-full cursor-pointer items-center gap-1 rounded-[4px] px-1 py-0.5 text-left text-[10.5px] font-medium text-secondary hover:bg-hover"
+                              >
+                                <SkinIcon
+                                  name="chevron-right"
+                                  size={14}
+                                  packId={packId}
+                                  className={[
+                                    'shrink-0 text-muted transition-transform duration-150',
+                                    scOpen ? 'rotate-90' : 'rotate-0',
+                                  ].join(' ')}
+                                />
+                                <span className="truncate">{sc.schemaName}</span>
+                                <span className="ml-auto font-mono text-[9.5px] text-muted">
+                                  {items.length}
+                                </span>
+                              </button>
 
-                            {scOpen ? (
-                              <div className="ml-2.5 space-y-0.5">
-                                {items.map((tbl) => (
-                                  <button
-                                    key={`${tbl.kind}:${tbl.name}`}
-                                    type="button"
-                                    onClick={() =>
-                                      openDbTab({
-                                        kind: 'db-table',
-                                        title: tbl.name,
-                                        connectionId: conn.id,
-                                        schemaName: sc.schemaName,
-                                        tableName: tbl.name,
-                                        envTag: conn.envTag,
-                                      })
-                                    }
-                                    onContextMenu={(e) => {
-                                      e.preventDefault();
-                                      e.stopPropagation();
-                                      setMenu({
-                                        x: e.clientX,
-                                        y: e.clientY,
-                                        conn,
-                                        schemaName: sc.schemaName,
-                                        table: tbl,
-                                      });
-                                    }}
-                                    className="flex h-tree-row w-full cursor-pointer items-center gap-1.5 rounded-skin-sm px-1.5 text-left text-[12px] text-secondary hover:bg-hover hover:text-primary"
-                                  >
-                                    <SkinIcon
-                                      name={tbl.kind === 'view' ? 'eye' : 'db-table'}
-                                      size={14}
-                                      packId={packId}
-                                      className="shrink-0 text-muted"
-                                    />
-                                    <span className="truncate">{tbl.name}</span>
-                                  </button>
-                                ))}
+                              <div
+                                className={[
+                                  'accordion-grid',
+                                  !scOpen ? 'pointer-events-none' : '',
+                                ].join(' ')}
+                                data-open={scOpen ? 'true' : 'false'}
+                                aria-hidden={!scOpen}
+                              >
+                                <div>
+                                  <div className="ml-2.5 space-y-0.5">
+                                    {items.map((tbl) => {
+                                      const isTableActive =
+                                        (activeTab?.kind === 'db-table' ||
+                                          activeTab?.kind === 'db-designer') &&
+                                        activeDbMeta?.connectionId === conn.id &&
+                                        activeDbMeta?.tableName === tbl.name &&
+                                        (!activeDbMeta.schemaName ||
+                                          activeDbMeta.schemaName === sc.schemaName);
+                                      return (
+                                        <button
+                                          key={`${tbl.kind}:${tbl.name}`}
+                                          type="button"
+                                          data-db-tree-table={`${conn.id}:${sc.schemaName}:${tbl.name}`}
+                                          data-db-tree-active={isTableActive ? 'true' : undefined}
+                                          data-selected={isTableActive ? 'true' : 'false'}
+                                          onClick={() =>
+                                            openDbTab({
+                                              kind: 'db-table',
+                                              title: tbl.name,
+                                              connectionId: conn.id,
+                                              schemaName: sc.schemaName,
+                                              tableName: tbl.name,
+                                              envTag: conn.envTag,
+                                            })
+                                          }
+                                          onContextMenu={(e) => {
+                                            e.preventDefault();
+                                            e.stopPropagation();
+                                            setMenu({
+                                              x: e.clientX,
+                                              y: e.clientY,
+                                              conn,
+                                              schemaName: sc.schemaName,
+                                              table: tbl,
+                                            });
+                                          }}
+                                          className={[
+                                            'skin-tree-row group/tbl flex h-tree-row w-full cursor-pointer items-center gap-1.5 rounded-skin-sm px-1.5 text-left text-[12px]',
+                                            isTableActive
+                                              ? 'bg-active font-medium text-primary'
+                                              : 'text-secondary hover:bg-hover hover:text-primary',
+                                          ].join(' ')}
+                                        >
+                                          <SkinIcon
+                                            name={tbl.kind === 'view' ? 'eye' : 'db-table'}
+                                            size={14}
+                                            packId={packId}
+                                            className={
+                                              isTableActive
+                                                ? 'shrink-0 text-accent-alt'
+                                                : 'shrink-0 text-muted'
+                                            }
+                                          />
+                                          <span className="min-w-0 flex-1 truncate">
+                                            {tbl.name}
+                                          </span>
+                                          <span className="shrink-0 font-mono text-[9.5px] text-muted opacity-0 transition-opacity group-hover/tbl:opacity-100">
+                                            {tbl.columns.length}c
+                                          </span>
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
                               </div>
-                            ) : null}
-                          </div>
-                        );
-                      })
-                    ) : null}
+                            </div>
+                          );
+                        })
+                      ) : null}
+                    </div>
                   </div>
-                ) : null}
+                </div>
               </div>
             );
           })
         )}
       </div>
 
-      {menu
-        ? (() => {
-            const menuNode = (
-              <div
-                ref={menuRef}
-                style={{ left: `${menuPos.x}px`, top: `${menuPos.y}px` }}
-                onMouseDown={(e) => e.stopPropagation()}
-                className="glass-surface skin-modal fixed z-[var(--z-popover)] min-w-[190px] rounded-skin-sm border border-strong p-1 text-[11px] shadow-xl"
+      <FloatingMenu
+        open={menu !== null}
+        onClose={() => setMenu(null)}
+        position={lastMenuRef ? { left: lastMenuRef.x, top: lastMenuRef.y } : null}
+        minWidth={190}
+      >
+        {lastMenuRef ? (
+          lastMenuRef.table ? (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  const tbl = lastMenuRef.table;
+                  if (tbl) {
+                    openDbTab({
+                      kind: 'db-table',
+                      title: tbl.name,
+                      connectionId: lastMenuRef.conn.id,
+                      schemaName: lastMenuRef.schemaName,
+                      tableName: tbl.name,
+                      envTag: lastMenuRef.conn.envTag,
+                    });
+                  }
+                  setMenu(null);
+                }}
+                className="flex w-full cursor-pointer items-center gap-2 rounded-[4px] px-2 py-1 text-left text-primary hover:bg-hover"
               >
-                {menu.table ? (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const tbl = menu.table;
-                        if (tbl) {
-                          openDbTab({
-                            kind: 'db-table',
-                            title: tbl.name,
-                            connectionId: menu.conn.id,
-                            schemaName: menu.schemaName,
-                            tableName: tbl.name,
-                            envTag: menu.conn.envTag,
-                          });
-                        }
-                        setMenu(null);
-                      }}
-                      className="flex w-full cursor-pointer items-center gap-2 rounded-[4px] px-2 py-1 text-left text-primary hover:bg-hover"
-                    >
-                      {t('db.openTable')}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const tbl = menu.table;
-                        if (tbl) {
-                          openDbTab({
-                            kind: 'db-console',
-                            title: `DDL · ${tbl.name}`,
-                            connectionId: menu.conn.id,
-                            schemaName: menu.schemaName,
-                            draftSql: buildTableDdlSnippet(tbl),
-                            envTag: menu.conn.envTag,
-                            forceNew: true,
-                          });
-                        }
-                        setMenu(null);
-                      }}
-                      className="flex w-full cursor-pointer items-center gap-2 rounded-[4px] px-2 py-1 text-left text-secondary hover:bg-hover hover:text-primary"
-                    >
-                      {t('db.viewDdl')}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const tbl = menu.table;
-                        if (tbl) {
-                          openDbTab({
-                            kind: 'db-designer',
-                            title: `Design · ${tbl.name}`,
-                            connectionId: menu.conn.id,
-                            schemaName: menu.schemaName,
-                            tableName: tbl.name,
-                            envTag: menu.conn.envTag,
-                          });
-                        }
-                        setMenu(null);
-                      }}
-                      className="flex w-full cursor-pointer items-center gap-2 rounded-[4px] px-2 py-1 text-left text-secondary hover:bg-hover hover:text-primary"
-                    >
-                      {t('db.openDesigner')}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (menu.table) void clipboardWriteText(menu.table.name);
-                        setMenu(null);
-                      }}
-                      className="flex w-full cursor-pointer items-center gap-2 rounded-[4px] px-2 py-1 text-left text-secondary hover:bg-hover hover:text-primary"
-                    >
-                      {t('db.copyTableName')}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (menu.table) {
-                          const cols = menu.table.columns.map((c) => c.name).join(', ');
-                          void clipboardWriteText(cols);
-                        }
-                        setMenu(null);
-                      }}
-                      className="flex w-full cursor-pointer items-center gap-2 rounded-[4px] px-2 py-1 text-left text-secondary hover:bg-hover hover:text-primary"
-                    >
-                      {t('db.copyColumns')}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (menu.table)
-                          void feedTextToAi(
-                            `-- Table DDL (${menu.conn.name})\n${buildTableDdlSnippet(menu.table)}`,
-                          );
-                        setMenu(null);
-                      }}
-                      className="mt-0.5 flex w-full cursor-pointer items-center gap-2 border-t border-subtle rounded-[4px] px-2 pt-1.5 pb-1 text-left font-medium text-accent-alt hover:bg-hover"
-                    >
-                      {t('db.feedDdlToAi')}
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        openDbTab({
-                          kind: menu.conn.engine === 'redis' ? 'db-redis' : 'db-console',
-                          title:
-                            menu.conn.engine === 'redis'
-                              ? `Redis · ${menu.conn.name}`
-                              : `SQL · ${menu.conn.name}`,
-                          connectionId: menu.conn.id,
-                          envTag: menu.conn.envTag,
-                          forceNew: menu.conn.engine !== 'redis',
-                        });
-                        setMenu(null);
-                      }}
-                      className="flex w-full cursor-pointer items-center gap-2 rounded-[4px] px-2 py-1 text-left text-primary hover:bg-hover"
-                    >
-                      {menu.conn.engine === 'redis' ? t('db.openRedis') : t('db.newConsole')}
-                    </button>
-                    {menu.conn.engine !== 'redis' ? (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            openDbTab({
-                              kind: 'db-designer',
-                              title: `New Table · ${menu.conn.name}`,
-                              connectionId: menu.conn.id,
-                              envTag: menu.conn.envTag,
-                            });
-                            setMenu(null);
-                          }}
-                          className="flex w-full cursor-pointer items-center gap-2 rounded-[4px] px-2 py-1 text-left text-secondary hover:bg-hover hover:text-primary"
-                        >
-                          {t('db.openDesigner')}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            openDbTab({
-                              kind: 'db-er',
-                              title: `ER · ${menu.conn.name}`,
-                              connectionId: menu.conn.id,
-                              envTag: menu.conn.envTag,
-                            });
-                            setMenu(null);
-                          }}
-                          className="flex w-full cursor-pointer items-center gap-2 rounded-[4px] px-2 py-1 text-left text-secondary hover:bg-hover hover:text-primary"
-                        >
-                          {t('db.openEr')}
-                        </button>
-                      </>
-                    ) : null}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void connectAndInspect(menu.conn.id);
-                        setMenu(null);
-                      }}
-                      className="flex w-full cursor-pointer items-center gap-2 rounded-[4px] px-2 py-1 text-left text-secondary hover:bg-hover hover:text-primary"
-                    >
-                      {t('db.refreshSchema')}
-                    </button>
-                    {projectRoot ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          void togglePinToProject(menu.conn, projectRoot);
-                          setMenu(null);
-                        }}
-                        className="flex w-full cursor-pointer items-center gap-2 rounded-[4px] px-2 py-1 text-left text-secondary hover:bg-hover hover:text-primary"
-                      >
-                        {t('db.pinToggle')}
-                      </button>
-                    ) : null}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        openConnectionModal(menu.conn, null);
-                        setMenu(null);
-                      }}
-                      className="flex w-full cursor-pointer items-center gap-2 rounded-[4px] px-2 py-1 text-left text-secondary hover:bg-hover hover:text-primary"
-                    >
-                      {t('db.editConnection')}
-                    </button>
-                    {sessions[menu.conn.id]?.connected ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          void disconnectConnection(menu.conn.id);
-                          setMenu(null);
-                        }}
-                        className="flex w-full cursor-pointer items-center gap-2 rounded-[4px] px-2 py-1 text-left text-status-deleted hover:bg-hover"
-                      >
-                        {t('db.disconnectAction')}
-                      </button>
-                    ) : null}
-                  </>
-                )}
-              </div>
-            );
-            return typeof document !== 'undefined'
-              ? createPortal(menuNode, document.body)
-              : menuNode;
-          })()
-        : null}
+                {t('db.openTable')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const tbl = lastMenuRef.table;
+                  if (tbl) {
+                    openDbTab({
+                      kind: 'db-console',
+                      title: `DDL · ${tbl.name}`,
+                      connectionId: lastMenuRef.conn.id,
+                      schemaName: lastMenuRef.schemaName,
+                      draftSql: buildTableDdlSnippet(tbl),
+                      envTag: lastMenuRef.conn.envTag,
+                      forceNew: true,
+                    });
+                  }
+                  setMenu(null);
+                }}
+                className="flex w-full cursor-pointer items-center gap-2 rounded-[4px] px-2 py-1 text-left text-secondary hover:bg-hover hover:text-primary"
+              >
+                {t('db.viewDdl')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const tbl = lastMenuRef.table;
+                  if (tbl) {
+                    openDbTab({
+                      kind: 'db-designer',
+                      title: `Design · ${tbl.name}`,
+                      connectionId: lastMenuRef.conn.id,
+                      schemaName: lastMenuRef.schemaName,
+                      tableName: tbl.name,
+                      envTag: lastMenuRef.conn.envTag,
+                    });
+                  }
+                  setMenu(null);
+                }}
+                className="flex w-full cursor-pointer items-center gap-2 rounded-[4px] px-2 py-1 text-left text-secondary hover:bg-hover hover:text-primary"
+              >
+                {t('db.openDesigner')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (lastMenuRef.table) void clipboardWriteText(lastMenuRef.table.name);
+                  setMenu(null);
+                }}
+                className="flex w-full cursor-pointer items-center gap-2 rounded-[4px] px-2 py-1 text-left text-secondary hover:bg-hover hover:text-primary"
+              >
+                {t('db.copyTableName')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (lastMenuRef.table) {
+                    const cols = lastMenuRef.table.columns.map((c) => c.name).join(', ');
+                    void clipboardWriteText(cols);
+                  }
+                  setMenu(null);
+                }}
+                className="flex w-full cursor-pointer items-center gap-2 rounded-[4px] px-2 py-1 text-left text-secondary hover:bg-hover hover:text-primary"
+              >
+                {t('db.copyColumns')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (lastMenuRef.table)
+                    void feedTextToAi(
+                      `-- Table DDL (${lastMenuRef.conn.name})\n${buildTableDdlSnippet(lastMenuRef.table)}`,
+                    );
+                  setMenu(null);
+                }}
+                className="mt-0.5 flex w-full cursor-pointer items-center gap-2 rounded-[4px] border-t border-subtle px-2 pt-1.5 pb-1 text-left font-medium text-accent-alt hover:bg-hover"
+              >
+                {t('db.feedDdlToAi')}
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  openDbTab({
+                    kind: lastMenuRef.conn.engine === 'redis' ? 'db-redis' : 'db-console',
+                    title:
+                      lastMenuRef.conn.engine === 'redis'
+                        ? `Redis · ${lastMenuRef.conn.name}`
+                        : `SQL · ${lastMenuRef.conn.name}`,
+                    connectionId: lastMenuRef.conn.id,
+                    envTag: lastMenuRef.conn.envTag,
+                    forceNew: lastMenuRef.conn.engine !== 'redis',
+                  });
+                  setMenu(null);
+                }}
+                className="flex w-full cursor-pointer items-center gap-2 rounded-[4px] px-2 py-1 text-left text-primary hover:bg-hover"
+              >
+                {lastMenuRef.conn.engine === 'redis' ? t('db.openRedis') : t('db.newConsole')}
+              </button>
+              {lastMenuRef.conn.engine !== 'redis' ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      openDbTab({
+                        kind: 'db-designer',
+                        title: `New Table · ${lastMenuRef.conn.name}`,
+                        connectionId: lastMenuRef.conn.id,
+                        envTag: lastMenuRef.conn.envTag,
+                      });
+                      setMenu(null);
+                    }}
+                    className="flex w-full cursor-pointer items-center gap-2 rounded-[4px] px-2 py-1 text-left text-secondary hover:bg-hover hover:text-primary"
+                  >
+                    {t('db.openDesigner')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      openDbTab({
+                        kind: 'db-er',
+                        title: `ER · ${lastMenuRef.conn.name}`,
+                        connectionId: lastMenuRef.conn.id,
+                        envTag: lastMenuRef.conn.envTag,
+                      });
+                      setMenu(null);
+                    }}
+                    className="flex w-full cursor-pointer items-center gap-2 rounded-[4px] px-2 py-1 text-left text-secondary hover:bg-hover hover:text-primary"
+                  >
+                    {t('db.openEr')}
+                  </button>
+                </>
+              ) : null}
+              <button
+                type="button"
+                onClick={() => {
+                  void connectAndInspect(lastMenuRef.conn.id);
+                  setMenu(null);
+                }}
+                className="flex w-full cursor-pointer items-center gap-2 rounded-[4px] px-2 py-1 text-left text-secondary hover:bg-hover hover:text-primary"
+              >
+                {t('db.refreshSchema')}
+              </button>
+              {projectRoot ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void togglePinToProject(lastMenuRef.conn, projectRoot);
+                    setMenu(null);
+                  }}
+                  className="flex w-full cursor-pointer items-center gap-2 rounded-[4px] px-2 py-1 text-left text-secondary hover:bg-hover hover:text-primary"
+                >
+                  {t('db.pinToggle')}
+                </button>
+              ) : null}
+              <button
+                type="button"
+                onClick={() => {
+                  openConnectionModal(lastMenuRef.conn, null);
+                  setMenu(null);
+                }}
+                className="flex w-full cursor-pointer items-center gap-2 rounded-[4px] px-2 py-1 text-left text-secondary hover:bg-hover hover:text-primary"
+              >
+                {t('db.editConnection')}
+              </button>
+              {sessions[lastMenuRef.conn.id]?.connected ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void disconnectConnection(lastMenuRef.conn.id);
+                    setMenu(null);
+                  }}
+                  className="flex w-full cursor-pointer items-center gap-2 rounded-[4px] px-2 py-1 text-left text-status-deleted hover:bg-hover"
+                >
+                  {t('db.disconnectAction')}
+                </button>
+              ) : null}
+            </>
+          )
+        ) : null}
+      </FloatingMenu>
     </div>
   );
 }

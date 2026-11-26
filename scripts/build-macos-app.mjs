@@ -52,9 +52,18 @@ function resolveSigningIdentity() {
   return extract('Developer ID Application:') ?? extract('Apple Development:') ?? '-';
 }
 
-const tauriBin = path.join(ROOT_DIR, 'node_modules', '.bin', 'tauri');
-console.log('==> Building Aiter.app bundle...');
-run(tauriBin, ['build', '--bundles', 'app']);
+const args = new Set(process.argv.slice(2));
+const packExistingOnly = args.has('--pack-existing');
+const skipDmg = args.has('--no-dmg');
+
+if (!packExistingOnly) {
+  const tauriBin = path.join(ROOT_DIR, 'node_modules', '.bin', 'tauri');
+  console.log('==> Building Aiter.app bundle...');
+  run(tauriBin, ['build', '--bundles', 'app']);
+} else if (!fs.existsSync(APP_PATH)) {
+  console.error(`Missing existing app bundle at ${APP_PATH}`);
+  process.exit(1);
+}
 
 if (process.platform !== 'darwin') {
   console.log('Non-macOS host detected; skipping codesign.');
@@ -94,3 +103,39 @@ const summary = `${info.stdout ?? ''}${info.stderr ?? ''}`
   )
   .join('\n');
 console.log(summary);
+
+if (!skipDmg) {
+  const tauriConf = JSON.parse(
+    fs.readFileSync(path.join(ROOT_DIR, 'src-tauri', 'tauri.conf.json'), 'utf8'),
+  );
+  const version = tauriConf.version ?? '0.1.0';
+  const archLabel = process.arch === 'arm64' ? 'aarch64' : 'x64';
+  const dmgDir = path.join(ROOT_DIR, 'src-tauri', 'target', 'release', 'bundle', 'dmg');
+  const stageDir = path.join(dmgDir, '.dmg-stage');
+  const dmgPath = path.join(dmgDir, `Aiter_${version}_${archLabel}.dmg`);
+
+  fs.rmSync(stageDir, { recursive: true, force: true });
+  fs.mkdirSync(stageDir, { recursive: true });
+  run('cp', ['-R', APP_PATH, path.join(stageDir, 'Aiter.app')]);
+  fs.symlinkSync('/Applications', path.join(stageDir, 'Applications'));
+
+  console.log(`==> Packaging signed DMG: ${path.relative(ROOT_DIR, dmgPath)}...`);
+  run('hdiutil', [
+    'create',
+    '-volname',
+    'Aiter',
+    '-srcfolder',
+    stageDir,
+    '-ov',
+    '-format',
+    'UDZO',
+    dmgPath,
+  ]);
+  fs.rmSync(stageDir, { recursive: true, force: true });
+
+  const websiteSync = path.join(ROOT_DIR, 'official-website', 'sync-releases.mjs');
+  if (fs.existsSync(websiteSync)) {
+    console.log('==> Syncing DMG into official-website/downloads/...');
+    run(process.execPath, [websiteSync]);
+  }
+}

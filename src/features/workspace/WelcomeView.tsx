@@ -4,7 +4,12 @@ import { useI18n } from '@/core/i18n';
 import { getShortcutKeycaps } from '@/core/shortcuts/registry';
 import { abbreviatePath } from '@/core/utils';
 import { SkinBrandEmblem, SkinIcon } from '@/design-system/icons';
-import { IconButton, Keycap, SkinAmbientStage } from '@/design-system/primitives';
+import {
+  CustomBackgroundStage,
+  IconButton,
+  Keycap,
+  SkinAmbientStage,
+} from '@/design-system/primitives';
 import { useRemoteStore } from '@/features/remote';
 import { useSkinStore } from '@/skins';
 import { useWorkspaceStore } from './store';
@@ -37,7 +42,8 @@ export function WelcomeView({ onOpenHistory }: WelcomeViewProps) {
   const setRemoteManagerOpen = useRemoteStore((s) => s.setManagerOpen);
 
   return (
-    <div className="welcome-stage relative flex h-screen w-screen flex-col overflow-hidden">
+    <div className="welcome-stage workspace-enter relative flex h-screen w-screen flex-col overflow-hidden">
+      <CustomBackgroundStage slot="welcome" />
       <SkinAmbientStage variant="hero" chromeStyle={chromeStyle} fxEnabled={fxEnabled} />
 
       <header className="relative z-20 flex h-titlebar w-full shrink-0 items-center pr-3 select-none">

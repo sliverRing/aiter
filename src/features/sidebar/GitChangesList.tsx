@@ -137,6 +137,7 @@ export function GitChangesList({
       <div
         key={`${group}-${item.relPath}`}
         draggable
+        data-selected={selected ? 'true' : 'false'}
         onDragStart={(e) => handleDragStart(e, item.relPath)}
         className={[
           'skin-tree-row group flex h-[28px] items-center gap-1.5 rounded-skin-sm pr-1.5 pl-2 text-[12px] select-none',
@@ -269,9 +270,13 @@ export function GitChangesList({
                   className="flex min-w-0 flex-1 cursor-pointer items-center gap-1 text-left text-[10.5px] font-semibold uppercase tracking-wide text-status-added"
                 >
                   <SkinIcon
-                    name={stagedOpen ? 'chevron-down' : 'chevron-right'}
+                    name="chevron-right"
                     size={14}
                     packId={packId}
+                    className={[
+                      'transition-transform duration-150',
+                      stagedOpen ? 'rotate-90' : 'rotate-0',
+                    ].join(' ')}
                   />
                   <span>{t('git.stagedGroupTitle')}</span>
                   <span className="font-mono text-[10px] tabular-nums-strict">
@@ -288,7 +293,15 @@ export function GitChangesList({
                   -
                 </button>
               </div>
-              {stagedOpen ? stagedItems.map((item) => renderRow(item, 'staged')) : null}
+              <div
+                className={['accordion-grid', !stagedOpen ? 'pointer-events-none' : ''].join(' ')}
+                data-open={stagedOpen ? 'true' : 'false'}
+                aria-hidden={!stagedOpen}
+              >
+                <div className="space-y-0.5">
+                  {stagedItems.map((item) => renderRow(item, 'staged'))}
+                </div>
+              </div>
             </div>
           ) : null}
 
@@ -301,9 +314,13 @@ export function GitChangesList({
                   className="flex min-w-0 flex-1 cursor-pointer items-center gap-1 text-left text-[10.5px] font-semibold uppercase tracking-wide text-muted hover:text-primary"
                 >
                   <SkinIcon
-                    name={unstagedOpen ? 'chevron-down' : 'chevron-right'}
+                    name="chevron-right"
                     size={14}
                     packId={packId}
+                    className={[
+                      'transition-transform duration-150',
+                      unstagedOpen ? 'rotate-90' : 'rotate-0',
+                    ].join(' ')}
                   />
                   <span>{t('git.unstagedGroupTitle')}</span>
                   <span className="font-mono text-[10px] tabular-nums-strict">
@@ -320,7 +337,15 @@ export function GitChangesList({
                   <SkinIcon name="plus" size={14} packId={packId} />
                 </button>
               </div>
-              {unstagedOpen ? unstagedItems.map((item) => renderRow(item, 'worktree')) : null}
+              <div
+                className={['accordion-grid', !unstagedOpen ? 'pointer-events-none' : ''].join(' ')}
+                data-open={unstagedOpen ? 'true' : 'false'}
+                aria-hidden={!unstagedOpen}
+              >
+                <div className="space-y-0.5">
+                  {unstagedItems.map((item) => renderRow(item, 'worktree'))}
+                </div>
+              </div>
             </div>
           ) : null}
         </div>

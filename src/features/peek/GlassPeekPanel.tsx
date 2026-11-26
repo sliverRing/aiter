@@ -16,6 +16,7 @@ import { GlassTabContent } from './GlassTabContent';
 import { type DropZone, clampFloatingRect, detectDropZone } from './floatingLayout';
 import { computeSmartDodgePlacement } from './smartDodge';
 import { type FloatingRect, usePeekStore } from './store';
+import { setActiveWorkbenchSurface } from './useActiveWorkbenchTab';
 import { useWorkbenchTabActions } from './useWorkbenchTabActions';
 import { useWorkbenchPanesStore } from './workbenchPanesStore';
 
@@ -116,6 +117,12 @@ export function GlassPeekPanel() {
   );
 
   const primaryTab = tabsState.find((tab) => tab.id === activePeekTabId) ?? tabsState[0] ?? null;
+
+  useEffect(() => {
+    if (isOpen && activePeekTabId) {
+      setActiveWorkbenchSurface('peek');
+    }
+  }, [isOpen, activePeekTabId]);
 
   useEffect(() => {
     if (isRemoteSftp || !projectRoot) return;
@@ -426,6 +433,7 @@ export function GlassPeekPanel() {
   const panelInner = (
     <div
       data-focus-scope="editor"
+      onMouseDownCapture={() => setActiveWorkbenchSurface('peek')}
       className="glass-peek-panel flex h-full w-full flex-col overflow-hidden rounded-skin-md"
     >
       <GlassPeekTabBar

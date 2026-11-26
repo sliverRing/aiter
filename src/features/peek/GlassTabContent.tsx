@@ -1,16 +1,57 @@
-import { Suspense, lazy } from 'react';
+import { Component, type ErrorInfo, type ReactNode } from 'react';
 
 import type { GitDiffScope, GitHunkAction, PeekViewMode } from '@/core/contracts/generated';
-import { useI18n } from '@/core/i18n';
+import { DatabaseGlassTabView } from '@/features/database';
 import { GlassPeekBody } from './GlassPeekBody';
 import { GlassPeekHeader } from './GlassPeekHeader';
 import type { FeedTargetPane } from './SelectionFeedCapsule';
 import type { PeekSelection } from './store';
 import type { DbGlassTabKind, GlassTabState, PeekDiffLayout } from './tabHelpers';
 
-const LazyDatabaseGlassTabView = lazy(() =>
-  import('@/features/database').then((m) => ({ default: m.DatabaseGlassTabView })),
-);
+interface TabBoundaryProps {
+  resetKey: string;
+  children: ReactNode;
+}
+
+interface TabBoundaryState {
+  error: Error | null;
+}
+
+class GlassTabErrorBoundary extends Component<TabBoundaryProps, TabBoundaryState> {
+  override state: TabBoundaryState = { error: null };
+
+  static getDerivedStateFromError(error: Error): TabBoundaryState {
+    return { error };
+  }
+
+  override componentDidUpdate(prevProps: TabBoundaryProps) {
+    if (prevProps.resetKey !== this.props.resetKey && this.state.error !== null) {
+      this.setState({ error: null });
+    }
+  }
+
+  override componentDidCatch(_error: Error, _info: ErrorInfo) {
+    // Isolate unexpected tab render errors inside the Glass pane so active PTYs stay intact.
+  }
+
+  override render() {
+    if (this.state.error) {
+      return (
+        <div className="flex h-full flex-col items-center justify-center gap-2 p-4 text-center text-[12px]">
+          <div className="font-medium text-status-deleted">{this.state.error.message}</div>
+          <button
+            type="button"
+            onClick={() => this.setState({ error: null })}
+            className="glass-pill cursor-pointer rounded-skin-sm px-3 py-1 text-[11px] text-secondary hover:text-primary"
+          >
+            Retry
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 export interface SplitTabOption {
   id: string;
@@ -101,25 +142,20 @@ export function GlassTabContent({
   onOpenRelPath,
   onUpdateDbMeta,
 }: GlassTabContentProps) {
-  const { t } = useI18n();
-
   if (tab.kind.startsWith('db-') && tab.dbMeta) {
     return (
-      <div key={tab.id} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        <Suspense
-          fallback={
-            <div className="flex h-full items-center justify-center text-[12px] text-muted">
-              {t('peek.loading')}
-            </div>
-          }
-        >
-          <LazyDatabaseGlassTabView
+      <div
+        key={tab.id}
+        className="tab-stage-enter flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+      >
+        <GlassTabErrorBoundary resetKey={tab.id}>
+          <DatabaseGlassTabView
             tabId={tab.id}
             kind={tab.kind as DbGlassTabKind}
             meta={tab.dbMeta}
             onUpdateMeta={onUpdateDbMeta}
           />
-        </Suspense>
+        </GlassTabErrorBoundary>
       </div>
     );
   }
@@ -130,7 +166,10 @@ export function GlassTabContent({
   const tabHasGitChange = Boolean(gitEntries[tab.relPath]);
 
   return (
-    <div key={tab.id} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+    <div
+      key={tab.id}
+      className="tab-stage-enter flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+    >
       <GlassPeekHeader
         relPath={tab.relPath}
         isDirty={tab.isDirty}

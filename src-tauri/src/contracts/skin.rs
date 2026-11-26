@@ -184,18 +184,30 @@ pub struct TerminalPalette {
     pub bright_white: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
 #[ts(export)]
 pub struct EditorPalette {
     pub keyword: String,
+    pub control_keyword: String,
     pub string: String,
+    pub regexp: String,
     pub number: String,
+    pub constant: String,
     pub function: String,
+    pub macro_name: String,
     pub r#type: String,
+    pub tag: String,
+    pub property: String,
+    pub variable: String,
+    pub operator: String,
     pub comment: String,
+    pub selection_bg: String,
+    pub selection_match_bg: String,
     pub diff_added_bg: String,
     pub diff_removed_bg: String,
+    pub diff_added_text_bg: String,
+    pub diff_removed_text_bg: String,
     pub line_highlight: String,
 }
 

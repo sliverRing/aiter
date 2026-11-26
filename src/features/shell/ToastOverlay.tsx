@@ -45,7 +45,10 @@ export function ToastOverlay() {
             packId={packId}
           />
         </span>
-        <span className="min-w-0 flex-1 break-words pt-0.5 font-medium text-primary">
+        <span
+          data-tooltip={activeToast.text.length > 120 ? activeToast.text : undefined}
+          className="line-clamp-3 min-w-0 flex-1 break-words pt-0.5 font-medium text-primary"
+        >
           {activeToast.text}
         </span>
         <button

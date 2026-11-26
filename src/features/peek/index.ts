@@ -11,6 +11,11 @@ export type { DropZone, SplitSnapSide } from './floatingLayout';
 export type { DbGlassTabKind, DbGlassTabMeta, GlassTabState } from './tabHelpers';
 export { usePeekStore } from './store';
 export type { OpenDbTabRequest, PeekSelection } from './store';
+export {
+  setActiveWorkbenchSurface,
+  useActiveWorkbenchTab,
+} from './useActiveWorkbenchTab';
+export type { WorkbenchSurfaceKind } from './useActiveWorkbenchTab';
 export { useWorkbenchPanesStore } from './workbenchPanesStore';
 export { lspClient } from './lspClient';
 export { extractDocumentSymbols } from './symbolOutline';

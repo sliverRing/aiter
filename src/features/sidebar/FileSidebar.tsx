@@ -1,4 +1,4 @@
-import { type MouseEvent as ReactMouseEvent, useEffect, useMemo, useState } from 'react';
+import { type MouseEvent as ReactMouseEvent, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { DirEntryNode, GitFileStatus } from '@/core/contracts/generated';
 import { resolveLocalDbEngine } from '@/core/fileRegistry';
@@ -16,7 +16,7 @@ import { useToastStore } from '@/core/toast';
 import { SkinIcon } from '@/design-system/icons';
 import { useResizeDrag, useVirtualRows } from '@/design-system/primitives';
 import { DatabaseSidebarPane, useDatabaseStore } from '@/features/database';
-import { usePeekStore } from '@/features/peek';
+import { useActiveWorkbenchTab, usePeekStore } from '@/features/peek';
 import { SearchSidebarPane } from '@/features/search';
 import { useTerminalStore } from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
@@ -27,7 +27,14 @@ import { SidebarViewTabs } from './SidebarViewTabs';
 import { type ContextMenuAction, type ContextMenuState, TreeContextMenu } from './TreeContextMenu';
 import { TreeRow } from './TreeRow';
 import { computeDirGitStatusMap } from './gitTreeHelpers';
-import { flattenTreeRows, useTreeStore } from './store';
+import { type SidebarViewMode, flattenTreeRows, useTreeStore } from './store';
+
+const SIDEBAR_VIEW_ORDER: Record<SidebarViewMode, number> = {
+  tree: 0,
+  changes: 1,
+  search: 2,
+  database: 3,
+};
 
 export function FileSidebar() {
   const { t } = useI18n();
@@ -57,6 +64,16 @@ export function FileSidebar() {
 
   const activeView = useTreeStore((s) => s.activeView);
   const setActiveView = useTreeStore((s) => s.setActiveView);
+  const prevViewRef = useRef<SidebarViewMode>(activeView);
+  const viewMotionClass =
+    prevViewRef.current === activeView
+      ? 'panel-content-enter'
+      : SIDEBAR_VIEW_ORDER[activeView] > SIDEBAR_VIEW_ORDER[prevViewRef.current]
+        ? 'stage-slide-right'
+        : 'stage-slide-left';
+  useEffect(() => {
+    prevViewRef.current = activeView;
+  }, [activeView]);
   const childrenByDir = useTreeStore((s) => s.childrenByDir);
   const expandedDirs = useTreeStore((s) => s.expandedDirs);
   const showIgnored = useTreeStore((s) => s.showIgnored);
@@ -82,6 +99,13 @@ export function FileSidebar() {
   const renameEntry = useTreeStore((s) => s.renameEntry);
   const trashEntry = useTreeStore((s) => s.trashEntry);
   const revealEntry = useTreeStore((s) => s.revealEntry);
+  const revealPathInTree = useTreeStore((s) => s.revealPathInTree);
+
+  const activeWorkbenchTab = useActiveWorkbenchTab();
+  const activeTabSyncKey = activeWorkbenchTab
+    ? `${activeWorkbenchTab.id}:${activeWorkbenchTab.kind}:${activeWorkbenchTab.relPath}`
+    : '';
+  const pendingScrollPathRef = useRef<string | null>(null);
 
   const injectPathToActivePane = useTerminalStore((s) => s.injectPathToActivePane);
   const showToast = useToastStore((s) => s.showToast);
@@ -107,6 +131,57 @@ export function FileSidebar() {
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
   }, [projectRoot, refreshGitStatus]);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: sync tree selection & sidebar view only when active workbench tab changes
+  useEffect(() => {
+    if (!activeWorkbenchTab || !projectRoot) return;
+    const curView = useTreeStore.getState().activeView;
+    if (activeWorkbenchTab.kind.startsWith('db-')) {
+      if (curView !== 'database' && curView !== 'search') {
+        setActiveView('database');
+      }
+      return;
+    }
+    const targetRelPath = activeWorkbenchTab.relPath;
+    if (!targetRelPath) return;
+    pendingScrollPathRef.current = targetRelPath;
+    void revealPathInTree(targetRelPath);
+    if (curView === 'database') {
+      setActiveView('tree');
+    } else if (curView === 'changes' && !useTreeStore.getState().gitEntries[targetRelPath]) {
+      setActiveView('tree');
+    }
+  }, [activeTabSyncKey, projectRoot, revealPathInTree, setActiveView]);
+
+  useEffect(() => {
+    const target = pendingScrollPathRef.current;
+    if (!target || !scrollEl) return;
+    if (activeView === 'tree') {
+      const idx = flatRows.findIndex((r) => r.node.relPath === target);
+      if (idx < 0) return;
+      pendingScrollPathRef.current = null;
+      const rowTop = idx * 28;
+      const rowBottom = rowTop + 28;
+      if (
+        scrollEl.clientHeight > 0 &&
+        (rowTop < scrollEl.scrollTop || rowBottom > scrollEl.scrollTop + scrollEl.clientHeight) &&
+        typeof scrollEl.scrollTo === 'function'
+      ) {
+        scrollEl.scrollTo({
+          top: Math.max(0, rowTop - scrollEl.clientHeight / 2 + 14),
+          behavior: 'smooth',
+        });
+      }
+    } else if (activeView === 'changes') {
+      const el = scrollEl.querySelector<HTMLElement>('[data-selected="true"]');
+      if (el) {
+        pendingScrollPathRef.current = null;
+        if (typeof el.scrollIntoView === 'function') {
+          el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        }
+      }
+    }
+  }, [flatRows, scrollEl, activeView]);
 
   const selectedDir = (() => {
     if (!selectedPath) return '';
@@ -464,37 +539,54 @@ export function FileSidebar() {
             />
           ) : null}
 
-          {activeView !== 'search' && activeView !== 'database' ? (
-            <div className="shrink-0 px-2 pb-1.5">
-              <div className="skin-input flex h-[26px] items-center gap-1.5 px-2.5">
-                <SkinIcon name="search" size={14} packId={packId} className="shrink-0 text-muted" />
-                <input
-                  type="text"
-                  value={filterQuery}
-                  onChange={(e) => setFilterQuery(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                    if (e.key === 'Escape') {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      if (filterQuery) setFilterQuery('');
-                      e.currentTarget.blur();
-                    }
-                  }}
-                  placeholder={t('sidebar.filterPlaceholder')}
-                  className="w-full min-w-0 bg-transparent text-[11px] text-primary placeholder:text-muted outline-none"
-                />
-                {filterQuery ? (
-                  <button
-                    type="button"
-                    aria-label={t('terminal.searchCloseAria')}
-                    data-tooltip={t('terminal.searchCloseAria')}
-                    onClick={() => setFilterQuery('')}
-                    className="cursor-pointer rounded-[3px] p-0.5 text-muted transition-colors hover:bg-hover hover:text-primary"
-                  >
-                    <SkinIcon name="close" size={14} packId={packId} />
-                  </button>
-                ) : null}
+          {projectRoot ? (
+            <div
+              className={[
+                'accordion-grid shrink-0',
+                activeView === 'search' || activeView === 'database' ? 'pointer-events-none' : '',
+              ].join(' ')}
+              data-open={activeView !== 'search' && activeView !== 'database' ? 'true' : 'false'}
+              aria-hidden={activeView === 'search' || activeView === 'database'}
+            >
+              <div>
+                <div className="px-2 pb-1.5">
+                  <div className="skin-input flex h-[26px] items-center gap-1.5 px-2.5">
+                    <SkinIcon
+                      name="search"
+                      size={14}
+                      packId={packId}
+                      className="shrink-0 text-muted"
+                    />
+                    <input
+                      type="text"
+                      tabIndex={activeView === 'search' || activeView === 'database' ? -1 : 0}
+                      value={filterQuery}
+                      onChange={(e) => setFilterQuery(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                        if (e.key === 'Escape') {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          if (filterQuery) setFilterQuery('');
+                          e.currentTarget.blur();
+                        }
+                      }}
+                      placeholder={t('sidebar.filterPlaceholder')}
+                      className="w-full min-w-0 bg-transparent text-[11px] text-primary placeholder:text-muted outline-none"
+                    />
+                    {filterQuery ? (
+                      <button
+                        type="button"
+                        aria-label={t('terminal.searchCloseAria')}
+                        data-tooltip={t('terminal.searchCloseAria')}
+                        onClick={() => setFilterQuery('')}
+                        className="cursor-pointer rounded-[3px] p-0.5 text-muted transition-colors hover:bg-hover hover:text-primary"
+                      >
+                        <SkinIcon name="close" size={14} packId={packId} />
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
               </div>
             </div>
           ) : null}
@@ -502,7 +594,7 @@ export function FileSidebar() {
           {activeView !== 'search' &&
           activeView !== 'database' &&
           inlineAction?.kind === 'create' ? (
-            <div className="shrink-0 px-2 pb-1.5">
+            <div className="panel-content-enter shrink-0 px-2 pb-1.5">
               <input
                 type="text"
                 // biome-ignore lint/a11y/noAutofocus: inline creator focuses immediately on toolbar click
@@ -542,11 +634,11 @@ export function FileSidebar() {
           ) : null}
 
           {!projectRoot || activeView === 'database' ? (
-            <div key="database" className="panel-content-enter min-h-0 flex-1 overflow-hidden">
+            <div key="database" className={`${viewMotionClass} min-h-0 flex-1 overflow-hidden`}>
               <DatabaseSidebarPane />
             </div>
           ) : activeView === 'search' ? (
-            <div key="search" className="panel-content-enter min-h-0 flex-1 overflow-hidden">
+            <div key="search" className={`${viewMotionClass} min-h-0 flex-1 overflow-hidden`}>
               <SearchSidebarPane />
             </div>
           ) : (
@@ -554,7 +646,7 @@ export function FileSidebar() {
               ref={setScrollEl}
               className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden pb-1.5"
             >
-              <div key={activeView} className="panel-content-enter min-h-full">
+              <div key={activeView} className={`${viewMotionClass} min-h-full`}>
                 {activeView === 'changes' && isGitRepo ? (
                   <GitChangesList
                     projectRoot={projectRoot}

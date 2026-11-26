@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="380" viewBox="0 0 1200 380" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1200" y2="380" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#131A29"/>
+      <stop offset="52%" stop-color="#0B101B"/>
+      <stop offset="100%" stop-color="#060911"/>
+    </linearGradient>
+    <radialGradient id="glow-r" cx="920" cy="190" r="340" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#48C9F2" stop-opacity="0.22"/>
+      <stop offset="55%" stop-color="#4F7DFF" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#060911" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow-l" cx="180" cy="90" r="280" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#58E0FF" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#0B101B" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="1200" y2="380" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7CE8FF" stop-opacity="0.35"/>
+      <stop offset="50%" stop-color="#FFFFFF" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#4F7DFF" stop-opacity="0.28"/>
+    </linearGradient>
+    <linearGradient id="icon-bg" x1="76" y1="118" x2="196" y2="238" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1D273B"/>
+      <stop offset="100%" stop-color="#090D16"/>
+    </linearGradient>
+    <linearGradient id="spark" x1="142" y1="152" x2="182" y2="196" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E8FCFF"/>
+      <stop offset="55%" stop-color="#58E0FF"/>
+      <stop offset="100%" stop-color="#4F7DFF"/>
+    </linearGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#8FA8FF" stroke-opacity="0.05" stroke-width="1"/>
+    </pattern>
+  </defs>
+
+  <rect x="2" y="2" width="1196" height="376" rx="22" fill="url(#bg)"/>
+  <rect x="2" y="2" width="1196" height="376" rx="22" fill="url(#grid)"/>
+  <rect x="2" y="2" width="1196" height="376" rx="22" fill="url(#glow-l)"/>
+  <rect x="2" y="2" width="1196" height="376" rx="22" fill="url(#glow-r)"/>
+  <rect x="2" y="2" width="1196" height="376" rx="22" stroke="url(#rim)" stroke-width="2"/>
+
+  <!-- Left Brand Emblem -->
+  <rect x="72" y="114" width="124" height="124" rx="28" fill="url(#icon-bg)" stroke="#7CE8FF" stroke-opacity="0.32" stroke-width="1.5"/>
+  <path d="M 98 152 L 125 176 L 98 200" stroke="#F1F6FD" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 159 153 Q 162 173 182 176 Q 162 179 159 199 Q 156 179 136 176 Q 156 173 159 153 Z" fill="url(#spark)"/>
+  <path d="M 174 145 Q 175 150 180 151 Q 175 152 174 157 Q 173 152 168 151 Q 173 150 174 145 Z" fill="#BDF4FF"/>
+
+  <!-- Brand Typography -->
+  <text x="224" y="168" fill="#F8FAFC" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', sans-serif" font-size="54" font-weight="800" letter-spacing="-1.2">Aiter</text>
+  <rect x="366" y="140" width="118" height="26" rx="13" fill="#13263A" stroke="#48C9F2" stroke-opacity="0.45"/>
+  <text x="425" y="158" text-anchor="middle" fill="#7CE8FF" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="12" font-weight="600">LOCAL-FIRST</text>
+
+  <text x="224" y="206" fill="#CBD5E1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="18" font-weight="500">Multi-Pane CLI Terminal · Glass Code Peek · SSH/SFTP · Database Workbench</text>
+  <text x="224" y="234" fill="#7E8DA6" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="14">多屏 CLI 终端工作台 · 代码速览与 Git 检查点 · 远程 SSH/SFTP · 数据库面板 · 零云端绑定</text>
+
+  <!-- Pill Tags -->
+  <g font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="12" fill="#94A3B8">
+    <rect x="72" y="274" width="114" height="30" rx="8" fill="#101726" stroke="#26334D"/>
+    <text x="129" y="294" text-anchor="middle">Tauri v2 + Rust</text>
+    <rect x="196" y="274" width="128" height="30" rx="8" fill="#101726" stroke="#26334D"/>
+    <text x="260" y="294" text-anchor="middle">xterm WebGL PTY</text>
+    <rect x="334" y="274" width="122" height="30" rx="8" fill="#101726" stroke="#26334D"/>
+    <text x="395" y="294" text-anchor="middle">CodeMirror 6</text>
+    <rect x="466" y="274" width="136" height="30" rx="8" fill="#101726" stroke="#26334D"/>
+    <text x="534" y="294" text-anchor="middle">7 Skins · 6 Packs</text>
+  </g>
+
+  <!-- Right Mini Workbench Mockup -->
+  <g transform="translate(700, 48)">
+    <rect x="0" y="0" width="438" height="284" rx="14" fill="#0A0F1A" stroke="#2A3954" stroke-width="1.5"/>
+    <rect x="0" y="0" width="438" height="32" rx="14" fill="#11192B"/>
+    <circle cx="18" cy="16" r="5" fill="#FF5F56"/>
+    <circle cx="34" cy="16" r="5" fill="#FFBD2E"/>
+    <circle cx="50" cy="16" r="5" fill="#27C93F"/>
+    <text x="219" y="20" text-anchor="middle" fill="#64748B" font-family="ui-monospace, monospace" font-size="11">aiter — ~/workspace/core</text>
+    <!-- Split Left Terminal -->
+    <line x1="224" y1="32" x2="224" y2="284" stroke="#1E2B42"/>
+    <g font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="11">
+      <text x="16" y="58" fill="#58E0FF">❯ claude --continue</text>
+      <text x="16" y="80" fill="#94A3B8">@src/pty.rs:42-88</text>
+      <text x="16" y="102" fill="#34D399">✓ patched pty resize guard</text>
+      <line x1="0" y1="154" x2="224" y2="154" stroke="#1E2B42"/>
+      <text x="16" y="180" fill="#58E0FF">❯ cargo test --workspace</text>
+      <text x="16" y="202" fill="#CBD5E1">running 64 tests ... ok</text>
+      <text x="16" y="224" fill="#38BDF8">❯ aiter ctl diff src/pty.rs</text>
+      <rect x="16" y="242" width="118" height="22" rx="5" fill="#12283A"/>
+      <text x="26" y="257" fill="#7CE8FF">PORT :5173 LIVE</text>
+      <!-- Right Glass Peek & DB -->
+      <text x="240" y="56" fill="#E2E8F0">PEEK · src/pty.rs</text>
+      <rect x="238" y="68" width="184" height="20" rx="4" fill="#102A25"/>
+      <text x="246" y="82" fill="#4ADE80">+ if pane.is_live_pty() &#123;</text>
+      <rect x="238" y="92" width="184" height="20" rx="4" fill="#2D161E"/>
+      <text x="246" y="106" fill="#FB7185">- pane.write_raw(bytes);</text>
+      <line x1="224" y1="154" x2="438" y2="154" stroke="#1E2B42"/>
+      <text x="240" y="178" fill="#E2E8F0">DB · postgres@staging [RO]</text>
+      <text x="240" y="200" fill="#94A3B8">SELECT id, state FROM jobs</text>
+      <text x="240" y="222" fill="#58E0FF">01  running   12ms</text>
+      <text x="240" y="242" fill="#34D399">02  done       4ms</text>
+    </g>
+  </g>
+</svg>

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 
 import type { DockerContainerInfo, SshHostConfig } from '@/core/contracts/generated';
 import { formatAppError, useI18n } from '@/core/i18n';
@@ -8,7 +8,7 @@ import { SkinIcon } from '@/design-system/icons';
 import { ModalShell, SegmentedControl, Select, usePresence } from '@/design-system/primitives';
 import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
-import { SshHostEditor } from './SshHostEditor';
+import { SshHostEditor, type SshHostEditorState } from './SshHostEditor';
 import { resolveHostDisplayTarget } from './sshCommandParser';
 import { type RemoteManagerTab, useRemoteStore } from './store';
 
@@ -58,16 +58,35 @@ export function SshManagerModal({ onConnectSsh, onExecDocker }: SshManagerModalP
   const releaseTunnel = useRemoteStore((s) => s.releaseTunnel);
   const openSftpWindow = useRemoteStore((s) => s.openSftpWindow);
 
+  const editorFormId = useId();
   const [editingHost, setEditingHost] = useState<SshHostConfig | null>(null);
+  const [editorState, setEditorState] = useState<SshHostEditorState>({
+    canSubmit: false,
+    saving: false,
+  });
+  const [hostFilter, setHostFilter] = useState('');
   const [tunnelHostId, setTunnelHostId] = useState('');
   const [tunnelRemoteHost, setTunnelRemoteHost] = useState('127.0.0.1');
   const [tunnelRemotePort, setTunnelRemotePort] = useState('5432');
   const [tunnelLocalPort, setTunnelLocalPort] = useState('');
   const [acquiringTunnel, setAcquiringTunnel] = useState(false);
 
+  const filteredHosts = useMemo(() => {
+    const q = hostFilter.trim().toLowerCase();
+    if (!q) return hosts;
+    return hosts.filter(
+      (item) =>
+        item.name.toLowerCase().includes(q) ||
+        item.host.toLowerCase().includes(q) ||
+        (item.group ?? '').toLowerCase().includes(q) ||
+        item.username.toLowerCase().includes(q),
+    );
+  }, [hostFilter, hosts]);
+
   useEffect(() => {
     if (!open) {
       setEditingHost(null);
+      setHostFilter('');
     }
   }, [open]);
 
@@ -85,10 +104,11 @@ export function SshManagerModal({ onConnectSsh, onExecDocker }: SshManagerModalP
   const handleTest = async (host: SshHostConfig) => {
     try {
       const res = await testHost(host.id);
+      const detail = res.serverBanner === 'Git SSH' ? t('remote.gitSshAuthBadge') : res.message;
       showToast(
         res.ok
-          ? t('remote.testOkToast', { ms: Number(res.latencyMs), msg: res.message })
-          : t('remote.testFailToast', { msg: res.message }),
+          ? t('remote.testOkToast', { ms: Number(res.latencyMs), msg: detail })
+          : t('remote.testFailToast', { msg: detail }),
         res.ok ? 'info' : 'error',
       );
     } catch (err: unknown) {
@@ -155,6 +175,57 @@ export function SshManagerModal({ onConnectSsh, onExecDocker }: SshManagerModalP
     { id: 'docker', label: t('remote.tabDocker'), badge: dockerContainers.length },
   ];
 
+  const isEditing = Boolean(editingHost);
+  const editingExistingHost = editingHost?.id ? editingHost : null;
+
+  const editorFooter = isEditing ? (
+    <>
+      <div className="flex items-center gap-2">
+        {editingExistingHost ? (
+          <>
+            <button
+              type="button"
+              disabled={testingHostId === editingExistingHost.id}
+              onClick={() => void handleTest(editingExistingHost)}
+              className="skin-btn-secondary h-[30px] cursor-pointer px-3 text-[11.5px] font-medium disabled:opacity-50"
+            >
+              {testingHostId === editingExistingHost.id
+                ? t('remote.testingBtn')
+                : t('remote.testBtn')}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                handleDelete(editingExistingHost);
+                setEditingHost(null);
+              }}
+              className="skin-btn-danger h-[30px] cursor-pointer px-2.5 text-[11.5px]"
+            >
+              {t('remote.deleteBtn')}
+            </button>
+          </>
+        ) : null}
+      </div>
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          onClick={() => setEditingHost(null)}
+          className="skin-btn-secondary h-[30px] cursor-pointer px-3 text-[11.5px]"
+        >
+          {t('confirm.cancel')}
+        </button>
+        <button
+          type="submit"
+          form={editorFormId}
+          disabled={!editorState.canSubmit || editorState.saving}
+          className="skin-btn-primary h-[30px] cursor-pointer px-4 text-[11.5px] font-medium disabled:opacity-50"
+        >
+          {editorState.saving ? t('remote.savingBtn') : t('remote.saveBtn')}
+        </button>
+      </div>
+    </>
+  ) : undefined;
+
   return (
     <ModalShell
       open
@@ -163,332 +234,418 @@ export function SshManagerModal({ onConnectSsh, onExecDocker }: SshManagerModalP
         else close();
       }}
       phase={phase}
-      maxWidthClassName="max-w-[760px]"
-      sheetClassName="h-[560px] max-h-[84vh]"
+      maxWidthClassName="max-w-[740px]"
+      sheetClassName="h-[540px] max-h-[86vh]"
       headerIcon={
         <SkinIcon name="remote-server" size={16} packId={packId} className="text-accent-alt" />
       }
-      title={t('remote.title')}
-      headerExtra={
-        <div className="flex items-center gap-2">
-          <SegmentedControl
-            value={activeTab}
-            onChange={(next) => {
-              setEditingHost(null);
-              setActiveTab(next);
-            }}
-            ariaLabel={t('remote.title')}
-            options={tabs.map((item) => ({
-              id: item.id,
-              label: item.label,
-              badge:
-                item.badge !== undefined && item.badge > 0 ? (
-                  <span className="rounded-full bg-surface/80 px-1.5 text-[10px] tabular-nums-strict">
-                    {item.badge}
-                  </span>
-                ) : undefined,
-            }))}
-          />
-          {activeTab === 'hosts' && !editingHost ? (
-            <button
-              type="button"
-              onClick={() => setEditingHost(makeEmptyHost())}
-              className="skin-btn-primary inline-flex cursor-pointer items-center gap-1 px-2.5 py-1 text-[11px] font-medium"
-            >
-              <SkinIcon name="plus" size={14} packId={packId} />
-              <span>{t('remote.newHostBtn')}</span>
-            </button>
-          ) : null}
-        </div>
+      title={
+        editingHost
+          ? editingHost.id
+            ? t('remote.editHostTitle')
+            : t('remote.newHostTitle')
+          : t('remote.title')
       }
+      headerExtra={
+        <SegmentedControl
+          value={activeTab}
+          onChange={(next) => {
+            setEditingHost(null);
+            setActiveTab(next);
+          }}
+          ariaLabel={t('remote.title')}
+          options={tabs.map((item) => ({
+            id: item.id,
+            label: item.label,
+            badge:
+              item.badge !== undefined && item.badge > 0 ? (
+                <span className="rounded-full bg-surface/80 px-1.5 text-[10px] tabular-nums-strict">
+                  {item.badge}
+                </span>
+              ) : undefined,
+          }))}
+        />
+      }
+      footer={editorFooter}
     >
       <div className="min-h-0 flex-1 overflow-y-auto">
-        {activeTab === 'hosts' && editingHost ? (
-          <SshHostEditor
-            initial={editingHost}
-            allHosts={hosts}
-            onSaved={() => setEditingHost(null)}
-            onCancel={() => setEditingHost(null)}
-          />
-        ) : activeTab === 'hosts' ? (
-          <div className="space-y-1.5 p-3">
-            {hosts.length === 0 ? (
-              <div className="px-4 py-12 text-center text-[12px] text-muted">
-                {t('remote.hostsEmpty')}
+        <div
+          key={editingHost ? `edit:${editingHost.id || 'new'}` : activeTab}
+          className="panel-content-enter"
+        >
+          {activeTab === 'hosts' && editingHost ? (
+            <SshHostEditor
+              formId={editorFormId}
+              initial={editingHost}
+              allHosts={hosts}
+              onSaved={() => setEditingHost(null)}
+              onStateChange={setEditorState}
+            />
+          ) : activeTab === 'hosts' ? (
+            <div className="space-y-2.5 p-4">
+              <div className="flex items-center gap-2">
+                <div className="skin-input flex h-[30px] min-w-0 flex-1 items-center gap-2 px-2.5">
+                  <SkinIcon
+                    name="search"
+                    size={14}
+                    packId={packId}
+                    className="shrink-0 text-muted"
+                  />
+                  <input
+                    type="text"
+                    value={hostFilter}
+                    onChange={(e) => setHostFilter(e.target.value)}
+                    placeholder={t('remote.filterHostsPlaceholder')}
+                    className="min-w-0 flex-1 bg-transparent text-[12px] text-primary placeholder:text-muted outline-none"
+                  />
+                  {hostFilter ? (
+                    <button
+                      type="button"
+                      onClick={() => setHostFilter('')}
+                      aria-label={t('common.close')}
+                      className="cursor-pointer rounded-skin-sm p-0.5 text-muted hover:text-primary"
+                    >
+                      <SkinIcon name="close" size={14} packId={packId} />
+                    </button>
+                  ) : null}
+                </div>
+                <button
+                  type="button"
+                  data-ssh-new-host-btn="true"
+                  onClick={() => setEditingHost(makeEmptyHost())}
+                  className="skin-btn-primary inline-flex h-[30px] shrink-0 cursor-pointer items-center gap-1.5 px-3 text-[11.5px] font-medium"
+                >
+                  <SkinIcon name="plus" size={14} packId={packId} />
+                  <span>{t('remote.newHostBtn')}</span>
+                </button>
               </div>
-            ) : (
-              hosts.map((item) => {
-                const isReadOnly = item.source === 'ssh-config';
-                const testRes = testResults[item.id];
-                const isTesting = testingHostId === item.id;
-                return (
+
+              {filteredHosts.length === 0 ? (
+                <div className="skin-card-section px-4 py-12 text-center text-[12px] text-muted">
+                  {t('remote.hostsEmpty')}
+                </div>
+              ) : (
+                filteredHosts.map((item) => {
+                  const isReadOnly = item.source === 'ssh-config';
+                  const testRes = testResults[item.id];
+                  const isTesting = testingHostId === item.id;
+                  const isGitSshOk = Boolean(testRes?.ok && testRes.serverBanner === 'Git SSH');
+                  const testTooltip = testRes
+                    ? isGitSshOk
+                      ? `${testRes.latencyMs}ms · ${t('remote.gitSshAuthBadge')}`
+                      : testRes.ok
+                        ? `${testRes.latencyMs}ms · ${testRes.message}`
+                        : testRes.message
+                    : undefined;
+                  return (
+                    <div
+                      key={item.id}
+                      data-ssh-host-card={item.id}
+                      className="skin-card-section skin-list-item flex items-center justify-between gap-3 px-3.5 py-2.5"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <SkinIcon
+                            name="remote-server"
+                            size={14}
+                            packId={packId}
+                            className="shrink-0 text-accent-alt"
+                          />
+                          <span className="truncate font-display text-[13px] font-semibold text-primary">
+                            {item.name}
+                          </span>
+                          {item.envTag ? (
+                            <span
+                              className={[
+                                'shrink-0 rounded-[4px] px-1.5 py-0.5 font-mono text-[10px] font-semibold',
+                                item.envTag === 'prod'
+                                  ? 'bg-status-deleted/15 text-status-deleted'
+                                  : item.envTag === 'staging'
+                                    ? 'bg-status-modified/15 text-status-modified'
+                                    : 'bg-status-added/15 text-status-added',
+                              ].join(' ')}
+                            >
+                              {item.envTag.toUpperCase()}
+                            </span>
+                          ) : null}
+                          {isReadOnly ? (
+                            <span className="shrink-0 rounded-[4px] bg-hover px-1.5 py-0.5 text-[10px] text-muted">
+                              {t('remote.readOnlySshConfigBadge')}
+                            </span>
+                          ) : item.group ? (
+                            <span className="max-w-[120px] shrink-0 truncate rounded-[4px] bg-hover px-1.5 py-0.5 text-[10px] text-secondary">
+                              {item.group}
+                            </span>
+                          ) : null}
+                          {testRes ? (
+                            <span
+                              data-ssh-test-badge={testRes.ok ? 'ok' : 'error'}
+                              data-tooltip={testTooltip}
+                              className={[
+                                'inline-flex max-w-[168px] shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium tabular-nums-strict',
+                                testRes.ok
+                                  ? 'bg-status-added/15 font-mono text-status-added'
+                                  : 'bg-status-deleted/15 text-status-deleted',
+                              ].join(' ')}
+                            >
+                              <span
+                                className={[
+                                  'h-1.5 w-1.5 shrink-0 rounded-full',
+                                  testRes.ok ? 'bg-status-added' : 'bg-status-deleted',
+                                ].join(' ')}
+                              />
+                              <span className="truncate">
+                                {testRes.ok
+                                  ? isGitSshOk
+                                    ? `${testRes.latencyMs}ms · Git SSH`
+                                    : `${testRes.latencyMs}ms`
+                                  : t('remote.testFailedBadge')}
+                              </span>
+                            </span>
+                          ) : null}
+                        </div>
+                        <div className="mt-0.5 flex min-w-0 items-center gap-1.5 font-mono text-[11px] text-muted">
+                          <span className="min-w-0 truncate">{resolveHostDisplayTarget(item)}</span>
+                          {item.defaultRemoteDir ? (
+                            <span className="max-w-[180px] shrink-0 truncate">
+                              · {item.defaultRemoteDir}
+                            </span>
+                          ) : null}
+                        </div>
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onConnectSsh(item, 'tab');
+                            close();
+                          }}
+                          className="skin-btn-primary cursor-pointer px-2.5 py-1 text-[11px] font-medium"
+                        >
+                          {t('remote.connectTabBtn')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onConnectSsh(item, 'split-right');
+                            close();
+                          }}
+                          className="glass-pill cursor-pointer rounded-skin-sm px-2 py-1 text-[11px] text-secondary hover:text-primary"
+                        >
+                          {t('remote.connectSplitBtn')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleOpenSftp(item)}
+                          className="glass-pill cursor-pointer rounded-skin-sm px-2 py-1 text-[11px] text-accent-alt hover:text-primary"
+                        >
+                          {t('remote.openSftpBtn')}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isTesting}
+                          onClick={() => void handleTest(item)}
+                          className="glass-pill cursor-pointer rounded-skin-sm px-2 py-1 text-[11px] text-secondary hover:text-primary disabled:opacity-50"
+                        >
+                          {isTesting ? t('remote.testingBtn') : t('remote.testBtn')}
+                        </button>
+                        {!isReadOnly ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => setEditingHost(item)}
+                              className="cursor-pointer rounded-skin-sm px-2 py-1 text-[11px] text-secondary hover:bg-hover hover:text-primary"
+                            >
+                              {t('remote.editBtn')}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleDelete(item)}
+                              className="cursor-pointer rounded-skin-sm px-2 py-1 text-[11px] text-status-deleted hover:bg-hover"
+                            >
+                              {t('remote.deleteBtn')}
+                            </button>
+                          </>
+                        ) : null}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          ) : activeTab === 'tunnels' ? (
+            <div className="space-y-3.5 p-4">
+              <form
+                onSubmit={(e) => void handleStartTunnel(e)}
+                className="skin-card-section grid grid-cols-1 items-end gap-2.5 p-3.5 sm:grid-cols-12"
+              >
+                <div className="space-y-1 sm:col-span-3">
+                  <span className="block text-[11px] text-secondary">
+                    {t('remote.tunnelHostLabel')}
+                  </span>
+                  <Select
+                    value={tunnelHostId}
+                    onChange={setTunnelHostId}
+                    options={hosts.map((h) => ({ value: h.id, label: h.name }))}
+                    ariaLabel={t('remote.tunnelHostLabel')}
+                    className="w-full"
+                  />
+                </div>
+                <label className="space-y-1 sm:col-span-3">
+                  <span className="block text-[11px] text-secondary">
+                    {t('remote.tunnelRemoteHostLabel')}
+                  </span>
+                  <input
+                    type="text"
+                    value={tunnelRemoteHost}
+                    onChange={(e) => setTunnelRemoteHost(e.target.value)}
+                    placeholder="127.0.0.1"
+                    className="skin-input h-[30px] w-full px-2.5 font-mono text-[11.5px] text-primary placeholder:text-muted outline-none"
+                  />
+                </label>
+                <label className="space-y-1 sm:col-span-2">
+                  <span className="block text-[11px] text-secondary">
+                    {t('remote.tunnelRemotePortLabel')}
+                  </span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={tunnelRemotePort}
+                    onChange={(e) => setTunnelRemotePort(e.target.value.replace(/[^\d]/g, ''))}
+                    placeholder="5432"
+                    className="skin-input h-[30px] w-full px-2.5 font-mono text-[11.5px] text-primary placeholder:text-muted outline-none tabular-nums-strict"
+                  />
+                </label>
+                <label className="space-y-1 sm:col-span-2">
+                  <span className="block text-[11px] text-secondary">
+                    {t('remote.tunnelLocalPortLabel')}
+                  </span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={tunnelLocalPort}
+                    onChange={(e) => setTunnelLocalPort(e.target.value.replace(/[^\d]/g, ''))}
+                    placeholder="Auto"
+                    className="skin-input h-[30px] w-full px-2.5 font-mono text-[11.5px] text-primary placeholder:text-muted outline-none tabular-nums-strict"
+                  />
+                </label>
+                <button
+                  type="submit"
+                  disabled={acquiringTunnel || hosts.length === 0}
+                  className="skin-btn-primary h-[30px] cursor-pointer px-2.5 text-[11.5px] font-medium disabled:opacity-50 sm:col-span-2"
+                >
+                  {t('remote.tunnelAcquireBtn')}
+                </button>
+              </form>
+
+              {tunnels.length === 0 ? (
+                <div className="skin-card-section px-4 py-10 text-center text-[12px] text-muted">
+                  {t('remote.tunnelsEmpty')}
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {tunnels.map((tun) => (
+                    <div
+                      key={tun.tunnelId}
+                      className="skin-card-section flex items-center justify-between gap-3 px-3.5 py-2.5 text-[12px]"
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <SkinIcon
+                          name="tunnel-link"
+                          size={14}
+                          packId={packId}
+                          className="shrink-0 text-accent-alt"
+                        />
+                        <span className="truncate font-mono text-primary">
+                          {tun.localHost}:{tun.localPort} → {tun.remoteHost}:{tun.remotePort}
+                        </span>
+                        <span className="rounded-[4px] bg-hover px-1.5 py-0.5 text-[10px] text-secondary">
+                          {t(`remote.tunnelStatus.${tun.status}`)}
+                        </span>
+                        <span className="rounded-[4px] bg-hover px-1.5 py-0.5 font-mono text-[10px] text-muted">
+                          {t('remote.tunnelRefs', { count: tun.refCount })}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void releaseTunnel(tun.tunnelId).then(() =>
+                            showToast(t('remote.tunnelReleasedToast'), 'info'),
+                          )
+                        }
+                        className="cursor-pointer rounded-skin-sm px-2 py-1 text-[11px] text-status-deleted hover:bg-hover"
+                      >
+                        {t('remote.tunnelReleaseBtn')}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-2.5 p-4">
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  disabled={loadingDocker}
+                  onClick={() => void loadDocker()}
+                  className="skin-btn-secondary inline-flex h-[30px] cursor-pointer items-center gap-1.5 px-3 text-[11.5px] font-medium disabled:opacity-50"
+                >
+                  <SkinIcon
+                    name="resume-session"
+                    size={14}
+                    packId={packId}
+                    className={loadingDocker ? 'animate-spin' : undefined}
+                  />
+                  <span>{t('remote.dockerRefresh')}</span>
+                </button>
+              </div>
+              {dockerContainers.length === 0 ? (
+                <div className="skin-card-section px-4 py-10 text-center text-[12px] text-muted">
+                  {t('remote.dockerEmpty')}
+                </div>
+              ) : (
+                dockerContainers.map((ctr) => (
                   <div
-                    key={item.id}
-                    className="skin-list-item flex flex-wrap items-center justify-between gap-2 rounded-skin-md border border-subtle/60 bg-surface/55 px-3 py-2.5"
+                    key={ctr.id}
+                    className="skin-card-section flex items-center justify-between gap-2 px-3 py-2 transition-colors hover:bg-hover"
                   >
                     <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
+                      <div className="flex items-center gap-2">
                         <SkinIcon
-                          name="remote-server"
+                          name="docker-container"
                           size={14}
                           packId={packId}
                           className="shrink-0 text-accent-alt"
                         />
                         <span className="truncate font-display text-[13px] font-semibold text-primary">
-                          {item.name}
+                          {ctr.name}
                         </span>
-                        {item.envTag ? (
-                          <span
-                            className={[
-                              'rounded-[4px] px-1.5 py-0.5 font-mono text-[10px] font-semibold',
-                              item.envTag === 'prod'
-                                ? 'bg-status-deleted/15 text-status-deleted'
-                                : item.envTag === 'staging'
-                                  ? 'bg-status-modified/15 text-status-modified'
-                                  : 'bg-status-added/15 text-status-added',
-                            ].join(' ')}
-                          >
-                            {item.envTag.toUpperCase()}
-                          </span>
-                        ) : null}
-                        {isReadOnly ? (
-                          <span className="rounded-[4px] bg-hover px-1.5 py-0.5 text-[10px] text-muted">
-                            {t('remote.readOnlySshConfigBadge')}
-                          </span>
-                        ) : item.group ? (
-                          <span className="rounded-[4px] bg-hover px-1.5 py-0.5 text-[10px] text-secondary">
-                            {item.group}
-                          </span>
-                        ) : null}
+                        <span className="rounded-[4px] bg-hover px-1.5 py-0.5 font-mono text-[10px] text-secondary">
+                          {ctr.shortId}
+                        </span>
                       </div>
-                      <div className="mt-0.5 flex flex-wrap items-center gap-2 font-mono text-[11px] text-muted">
-                        <span className="truncate">{resolveHostDisplayTarget(item)}</span>
-                        {item.defaultRemoteDir ? <span>· {item.defaultRemoteDir}</span> : null}
-                        {testRes ? (
-                          <span
-                            className={testRes.ok ? 'text-status-added' : 'text-status-deleted'}
-                          >
-                            · {testRes.ok ? `${testRes.latencyMs}ms` : testRes.message}
-                          </span>
-                        ) : null}
+                      <div className="mt-0.5 truncate font-mono text-[11px] text-muted">
+                        {ctr.image} · {ctr.status}
                       </div>
-                    </div>
-
-                    <div className="flex shrink-0 flex-wrap items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onConnectSsh(item, 'tab');
-                          close();
-                        }}
-                        className="skin-btn-primary cursor-pointer px-2.5 py-1 text-[11px] font-medium"
-                      >
-                        {t('remote.connectTabBtn')}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onConnectSsh(item, 'split-right');
-                          close();
-                        }}
-                        className="glass-pill cursor-pointer rounded-skin-sm px-2 py-1 text-[11px] text-secondary hover:text-primary"
-                      >
-                        {t('remote.connectSplitBtn')}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleOpenSftp(item)}
-                        className="glass-pill cursor-pointer rounded-skin-sm px-2 py-1 text-[11px] text-accent-alt hover:text-primary"
-                      >
-                        {t('remote.openSftpBtn')}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isTesting}
-                        onClick={() => void handleTest(item)}
-                        className="glass-pill cursor-pointer rounded-skin-sm px-2 py-1 text-[11px] text-secondary hover:text-primary disabled:opacity-50"
-                      >
-                        {isTesting ? t('remote.testingBtn') : t('remote.testBtn')}
-                      </button>
-                      {!isReadOnly ? (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => setEditingHost(item)}
-                            className="cursor-pointer rounded-skin-sm px-2 py-1 text-[11px] text-secondary hover:bg-hover hover:text-primary"
-                          >
-                            {t('remote.editBtn')}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleDelete(item)}
-                            className="cursor-pointer rounded-skin-sm px-2 py-1 text-[11px] text-status-deleted hover:bg-hover"
-                          >
-                            {t('remote.deleteBtn')}
-                          </button>
-                        </>
-                      ) : null}
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </div>
-        ) : activeTab === 'tunnels' ? (
-          <div className="space-y-4 p-4">
-            <form
-              onSubmit={(e) => void handleStartTunnel(e)}
-              className="grid grid-cols-1 gap-2 rounded-skin-md border border-subtle bg-terminal/55 p-3 sm:grid-cols-4"
-            >
-              <Select
-                value={tunnelHostId}
-                onChange={setTunnelHostId}
-                options={hosts.map((h) => ({ value: h.id, label: h.name }))}
-                ariaLabel={t('remote.tabHosts')}
-                className="w-full text-[11px]"
-              />
-              <input
-                type="text"
-                value={tunnelRemoteHost}
-                onChange={(e) => setTunnelRemoteHost(e.target.value)}
-                placeholder={t('remote.tunnelRemoteHostLabel')}
-                className="skin-input px-2 py-1.5 font-mono text-[11px] text-primary outline-none"
-              />
-              <div className="flex gap-1.5">
-                <input
-                  type="number"
-                  min={1}
-                  max={65535}
-                  value={tunnelRemotePort}
-                  onChange={(e) => setTunnelRemotePort(e.target.value)}
-                  placeholder={t('remote.tunnelRemotePortLabel')}
-                  className="skin-input w-1/2 px-2 py-1.5 font-mono text-[11px] text-primary outline-none"
-                />
-                <input
-                  type="number"
-                  min={0}
-                  max={65535}
-                  value={tunnelLocalPort}
-                  onChange={(e) => setTunnelLocalPort(e.target.value)}
-                  placeholder={t('remote.tunnelLocalPortLabel')}
-                  className="skin-input w-1/2 px-2 py-1.5 font-mono text-[11px] text-primary outline-none"
-                />
-              </div>
-              <button
-                type="submit"
-                disabled={acquiringTunnel || hosts.length === 0}
-                className="skin-btn-primary cursor-pointer px-2.5 py-1.5 text-[11px] font-medium disabled:opacity-50"
-              >
-                {t('remote.tunnelAcquireBtn')}
-              </button>
-            </form>
-
-            {tunnels.length === 0 ? (
-              <div className="px-4 py-10 text-center text-[12px] text-muted">
-                {t('remote.tunnelsEmpty')}
-              </div>
-            ) : (
-              <div className="space-y-1.5">
-                {tunnels.map((tun) => (
-                  <div
-                    key={tun.tunnelId}
-                    className="flex items-center justify-between gap-3 rounded-skin-md border border-subtle/60 bg-surface/55 px-3 py-2 text-[12px]"
-                  >
-                    <div className="flex min-w-0 items-center gap-2">
-                      <SkinIcon
-                        name="tunnel-link"
-                        size={14}
-                        packId={packId}
-                        className="shrink-0 text-accent-alt"
-                      />
-                      <span className="truncate font-mono text-primary">
-                        {tun.localHost}:{tun.localPort} → {tun.remoteHost}:{tun.remotePort}
-                      </span>
-                      <span className="rounded-[4px] bg-hover px-1.5 py-0.5 text-[10px] text-secondary">
-                        {t(`remote.tunnelStatus.${tun.status}`)}
-                      </span>
-                      <span className="rounded-[4px] bg-hover px-1.5 py-0.5 font-mono text-[10px] text-muted">
-                        {t('remote.tunnelRefs', { count: tun.refCount })}
-                      </span>
                     </div>
                     <button
                       type="button"
-                      onClick={() =>
-                        void releaseTunnel(tun.tunnelId).then(() =>
-                          showToast(t('remote.tunnelReleasedToast'), 'info'),
-                        )
-                      }
-                      className="cursor-pointer rounded-skin-sm px-2 py-1 text-[11px] text-status-deleted hover:bg-hover"
+                      onClick={() => {
+                        onExecDocker(ctr);
+                        close();
+                      }}
+                      className="skin-btn-primary shrink-0 cursor-pointer px-2.5 py-1 text-[11px] font-medium"
                     >
-                      {t('remote.tunnelReleaseBtn')}
+                      {t('remote.dockerExecBtn')}
                     </button>
                   </div>
-                ))}
-              </div>
-            )}
-          </div>
-        ) : (
-          <div className="space-y-2 p-3">
-            <div className="flex justify-end">
-              <button
-                type="button"
-                disabled={loadingDocker}
-                onClick={() => void loadDocker()}
-                className="glass-pill inline-flex cursor-pointer items-center gap-1 rounded-skin-sm px-2.5 py-1 text-[11px] text-secondary hover:text-primary"
-              >
-                <SkinIcon
-                  name="resume-session"
-                  size={14}
-                  packId={packId}
-                  className={loadingDocker ? 'animate-spin' : undefined}
-                />
-                <span>{t('remote.dockerRefresh')}</span>
-              </button>
+                ))
+              )}
             </div>
-            {dockerContainers.length === 0 ? (
-              <div className="px-4 py-10 text-center text-[12px] text-muted">
-                {t('remote.dockerEmpty')}
-              </div>
-            ) : (
-              dockerContainers.map((ctr) => (
-                <div
-                  key={ctr.id}
-                  className="skin-card-section flex items-center justify-between gap-2 px-3 py-2 transition-colors hover:bg-hover"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <SkinIcon
-                        name="docker-container"
-                        size={14}
-                        packId={packId}
-                        className="shrink-0 text-accent-alt"
-                      />
-                      <span className="truncate font-display text-[13px] font-semibold text-primary">
-                        {ctr.name}
-                      </span>
-                      <span className="rounded-[4px] bg-hover px-1.5 py-0.5 font-mono text-[10px] text-secondary">
-                        {ctr.shortId}
-                      </span>
-                    </div>
-                    <div className="mt-0.5 truncate font-mono text-[11px] text-muted">
-                      {ctr.image} · {ctr.status}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onExecDocker(ctr);
-                      close();
-                    }}
-                    className="skin-btn-primary shrink-0 cursor-pointer px-2.5 py-1 text-[11px] font-medium"
-                  >
-                    {t('remote.dockerExecBtn')}
-                  </button>
-                </div>
-              ))
-            )}
-          </div>
-        )}
+          )}
+        </div>
       </div>
     </ModalShell>
   );

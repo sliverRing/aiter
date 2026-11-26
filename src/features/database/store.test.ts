@@ -41,7 +41,7 @@ vi.mock('@/core/ipc', () => ({
   windowTakePeekPayload: vi.fn(async () => null),
 }));
 
-import { usePeekStore } from '@/features/peek';
+import { usePeekStore, useWorkbenchPanesStore } from '@/features/peek';
 import { useDatabaseStore } from './store';
 
 describe('database Glass tab integration and HotExit persistence', () => {
@@ -92,5 +92,37 @@ describe('database Glass tab integration and HotExit persistence', () => {
     });
     expect(id1).toBe(id2);
     expect(usePeekStore.getState().tabs).toHaveLength(1);
+  });
+
+  it('skips redundant state updates when updateDbTabMeta receives unchanged values', () => {
+    const peek = usePeekStore.getState();
+    const tabId = peek.openDbTab({
+      kind: 'db-table',
+      title: 'orders',
+      connectionId: 'conn-1',
+      schemaName: 'public',
+      tableName: 'orders',
+      initialSort: null,
+    });
+    const tabsBefore = usePeekStore.getState().tabs;
+    const currentFilters = tabsBefore[0]?.dbMeta?.initialFilters;
+    usePeekStore.getState().updateDbTabMeta(tabId, {
+      initialFilters: currentFilters,
+      initialSort: null,
+    });
+    expect(usePeekStore.getState().tabs).toBe(tabsBefore);
+
+    const taken = usePeekStore.getState().takeAllTabsForSplit();
+    expect(taken).not.toBeNull();
+    if (!taken) return;
+    useWorkbenchPanesStore
+      .getState()
+      .mountPane('wb-1', taken.projectRoot, taken.tabs, taken.activeTabId);
+    const panesBefore = useWorkbenchPanesStore.getState().panes;
+    useWorkbenchPanesStore.getState().updateDbTabMetaByTabId(tabId, {
+      initialFilters: currentFilters,
+      initialSort: null,
+    });
+    expect(useWorkbenchPanesStore.getState().panes).toBe(panesBefore);
   });
 });

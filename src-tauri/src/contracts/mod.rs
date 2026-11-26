@@ -44,7 +44,8 @@ mod bindings {
 
     use super::{
         AgentAttentionKind, AgentStatusState, AiSessionDetail, AiSessionMessage, AiSessionSummary,
-        AppSettings, CellMutation, CliIconId, CliInstallStatus, CliPreset, CommandHistoryEntry,
+        AppSettings, BackgroundCoverage, BackgroundFit, BackgroundMediaKind, BackgroundMediaMeta,
+        CellMutation, CliIconId, CliInstallStatus, CliPreset, CommandHistoryEntry,
         ContentReplaceFileSummary, ContentReplaceRequest, ContentReplaceResult,
         ContentSearchFileGroup, ContentSearchMatch, ContentSearchRequest, ContentSearchResult,
         CtlCommandEvent, DbCellType, DbCellValue, DbColumnMeta, DbCompetitorApp,
@@ -126,6 +127,10 @@ mod bindings {
         LocalePreference::export_all(&cfg)?;
         TerminalCursorStyle::export_all(&cfg)?;
         StartupBehavior::export_all(&cfg)?;
+        BackgroundMediaKind::export_all(&cfg)?;
+        BackgroundCoverage::export_all(&cfg)?;
+        BackgroundFit::export_all(&cfg)?;
+        BackgroundMediaMeta::export_all(&cfg)?;
         AppSettings::export_all(&cfg)?;
         WorkspaceKind::export_all(&cfg)?;
         WindowBootContext::export_all(&cfg)?;

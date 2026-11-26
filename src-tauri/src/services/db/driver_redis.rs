@@ -577,6 +577,8 @@ impl DbDriver for RedisDriver {
                     fk_target_schema: None,
                     fk_target_table: None,
                     fk_target_column: None,
+                    nullable: None,
+                    comment: None,
                 }],
                 rows: vec![vec![DbCellValue {
                     cell_type: DbCellType::Text,

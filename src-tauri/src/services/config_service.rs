@@ -83,6 +83,27 @@ impl ConfigService {
         normalized.quick_terminal_width = normalized.quick_terminal_width.clamp(520, 1600);
         normalized.quick_terminal_height = normalized.quick_terminal_height.clamp(260, 1000);
         normalized.lsp_idle_timeout_secs = normalized.lsp_idle_timeout_secs.clamp(60, 3600);
+        normalized.terminal_min_contrast = if normalized.terminal_min_contrast.is_finite() {
+            (normalized.terminal_min_contrast.clamp(1.0, 7.0) * 10.0).round() / 10.0
+        } else {
+            1.0
+        };
+        normalized.background_blur_px = if normalized.background_blur_px.is_finite() {
+            (normalized.background_blur_px.clamp(0.0, 40.0) * 10.0).round() / 10.0
+        } else {
+            0.0
+        };
+        normalized.background_opacity = if normalized.background_opacity.is_finite() {
+            (normalized.background_opacity.clamp(0.05, 1.0) * 100.0).round() / 100.0
+        } else {
+            0.28
+        };
+        normalized.background_path = normalized
+            .background_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
         if normalized.quick_terminal_hotkey.trim().is_empty() {
             normalized.quick_terminal_hotkey = "Alt+Space".to_string();
         } else {

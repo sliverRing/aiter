@@ -220,4 +220,49 @@ describe('registerTerminalProtocolHandlers', () => {
     expect(replies).toEqual(['\x1b[?9u']);
     controller.dispose();
   });
+
+  it('answers OSC 4 palette queries, modifyOtherKeys, and clears alt input stacks on 1049l / DECSTR', () => {
+    const { terminal, dispatchCsi, dispatchOsc } = createFakeTerminal();
+    const replies: string[] = [];
+
+    const controller = registerTerminalProtocolHandlers({
+      terminal,
+      appVersion: '0.1.0',
+      getColors: () => ({
+        mode: 'dark',
+        foreground: '#E6ECF5',
+        background: '#0B0E14',
+      }),
+      getAnsiColor: (idx) => (idx === 1 ? '#F07178' : idx === 4 ? '#7AA2F7' : null),
+      onWriteReply: (reply) => replies.push(reply),
+    });
+
+    expect(dispatchOsc(4, '1;?;4;?')).toBe(true);
+    expect(isTerminalProtocolReply(replies[0] ?? '')).toBe(true);
+
+    (terminal.buffer.active as { type: string }).type = 'alternate';
+    expect(dispatchCsi({ prefix: '>', final: 'u' }, [5])).toBe(true);
+    expect(dispatchCsi({ prefix: '>', final: 'm' }, [4, 2])).toBe(true);
+    expect(controller.getKittyKeyboardFlags()).toBe(5);
+    expect(controller.getModifyOtherKeysLevel()).toBe(2);
+    expect(dispatchCsi({ prefix: '?', final: 'm' }, [4])).toBe(true);
+
+    // Leaving alternate screen must clear alt-screen input state while letting xterm handle 1049l
+    expect(dispatchCsi({ prefix: '?', final: 'l' }, [1049])).toBe(false);
+    expect(controller.getKittyKeyboardFlags()).toBe(0);
+    expect(controller.getModifyOtherKeysLevel()).toBe(0);
+
+    // DECSTR soft reset clears normal input state too
+    (terminal.buffer.active as { type: string }).type = 'normal';
+    expect(dispatchCsi({ prefix: '>', final: 'u' }, [1])).toBe(true);
+    expect(dispatchCsi({ intermediates: '!', final: 'p' }, [])).toBe(false);
+    expect(controller.getKittyKeyboardFlags()).toBe(0);
+
+    expect(replies).toEqual([
+      '\x1b]4;1;rgb:f0f0/7171/7878\x1b\\',
+      '\x1b]4;4;rgb:7a7a/a2a2/f7f7\x1b\\',
+      '\x1b[>4;2m',
+    ]);
+    controller.dispose();
+  });
 });

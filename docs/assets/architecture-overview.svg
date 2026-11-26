@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="420" viewBox="0 0 1080 420" fill="none">
+  <defs>
+    <linearGradient id="abg" x1="0" y1="0" x2="1080" y2="420" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0F1624"/>
+      <stop offset="100%" stop-color="#080C15"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="1076" height="416" rx="18" fill="url(#abg)" stroke="#24324B" stroke-width="2"/>
+
+  <!-- Frontend Layer -->
+  <rect x="32" y="28" width="1016" height="142" rx="12" fill="#111A2C" stroke="#38BDF8" stroke-opacity="0.35"/>
+  <text x="52" y="54" fill="#7CE8FF" font-family="ui-monospace, Menlo, monospace" font-size="13" font-weight="700">FRONTEND · React 19 + TypeScript + Zustand v5 + Tailwind v4</text>
+
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12" fill="#E2E8F0">
+    <rect x="52" y="70" width="232" height="82" rx="8" fill="#0B111E" stroke="#263550"/>
+    <text x="68" y="94" font-weight="700" fill="#F8FAFC">features/* (Isolated Slices)</text>
+    <text x="68" y="114" fill="#94A3B8">terminal · peek · sidebar</text>
+    <text x="68" y="132" fill="#94A3B8">remote · database · history</text>
+
+    <rect x="300" y="70" width="232" height="82" rx="8" fill="#0B111E" stroke="#263550"/>
+    <text x="316" y="94" font-weight="700" fill="#F8FAFC">design-system + skins</text>
+    <text x="316" y="114" fill="#94A3B8">7 Skins · 6 SVG Icon Packs</text>
+    <text x="316" y="132" fill="#94A3B8">Glass Vibrancy + Solid Fallback</text>
+
+    <rect x="548" y="70" width="232" height="82" rx="8" fill="#0B111E" stroke="#263550"/>
+    <text x="564" y="94" font-weight="700" fill="#F8FAFC">Editors &amp; Renderers</text>
+    <text x="564" y="114" fill="#94A3B8">xterm.js v6 (WebGL + Unicode11)</text>
+    <text x="564" y="132" fill="#94A3B8">CodeMirror 6 · Mermaid Preview</text>
+
+    <rect x="796" y="70" width="232" height="82" rx="8" fill="#0B111E" stroke="#263550"/>
+    <text x="812" y="94" font-weight="700" fill="#F8FAFC">core/* (Zero Feature Deps)</text>
+    <text x="812" y="114" fill="#94A3B8">IPC Gateway (@tauri-apps/*)</text>
+    <text x="812" y="132" fill="#94A3B8">Shortcut Registry · i18n Parity</text>
+  </g>
+
+  <!-- Typed IPC Bridge -->
+  <rect x="260" y="184" width="560" height="36" rx="18" fill="#13293D" stroke="#58E0FF" stroke-opacity="0.5"/>
+  <text x="540" y="207" text-anchor="middle" fill="#BDF4FF" font-family="ui-monospace, Menlo, monospace" font-size="12" font-weight="600">Tauri v2 Typed IPC  ◀──  ts-rs Generated Contracts + Structured AppError  ──▶</text>
+
+  <!-- Rust Core Layer -->
+  <rect x="32" y="234" width="1016" height="158" rx="12" fill="#101827" stroke="#4F7DFF" stroke-opacity="0.4"/>
+  <text x="52" y="260" fill="#93C5FD" font-family="ui-monospace, Menlo, monospace" font-size="13" font-weight="700">RUST NATIVE CORE · Zero Built-in LLM · Clippy Pedantic · No unwrap/panic</text>
+
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12" fill="#E2E8F0">
+    <rect x="52" y="276" width="188" height="98" rx="8" fill="#0A0F1A" stroke="#25334D"/>
+    <text x="66" y="298" font-weight="700">PTY &amp; Shell Engine</text>
+    <text x="66" y="318" fill="#94A3B8">portable-pty + PGID</text>
+    <text x="66" y="336" fill="#94A3B8">OSC 7/133/777 Parser</text>
+    <text x="66" y="354" fill="#94A3B8">Live Port Detection</text>
+
+    <rect x="254" y="276" width="188" height="98" rx="8" fill="#0A0F1A" stroke="#25334D"/>
+    <text x="268" y="298" font-weight="700">Workspace &amp; Git</text>
+    <text x="268" y="318" fill="#94A3B8">FS Search &amp; Watcher</text>
+    <text x="268" y="336" fill="#94A3B8">Stage/Hunk/Worktree</text>
+    <text x="268" y="354" fill="#94A3B8">Git Checkpoints &amp; LSP</text>
+
+    <rect x="456" y="276" width="188" height="98" rx="8" fill="#0A0F1A" stroke="#25334D"/>
+    <text x="470" y="298" font-weight="700">Remote &amp; Containers</text>
+    <text x="470" y="318" fill="#94A3B8">SSH Host &amp; SFTP Tree</text>
+    <text x="470" y="336" fill="#94A3B8">Local Port Tunnels</text>
+    <text x="470" y="354" fill="#94A3B8">Docker Exec Entry</text>
+
+    <rect x="658" y="276" width="188" height="98" rx="8" fill="#0A0F1A" stroke="#25334D"/>
+    <text x="672" y="298" font-weight="700">Database &amp; MCP</text>
+    <text x="672" y="318" fill="#94A3B8">PG / MySQL / SQLite / Redis</text>
+    <text x="672" y="336" fill="#94A3B8">Prod Write Lock &amp; Diff</text>
+    <text x="672" y="354" fill="#94A3B8">aiter-mcp (Non-Prod RO)</text>
+
+    <rect x="860" y="276" width="168" height="98" rx="8" fill="#0A0F1A" stroke="#25334D"/>
+    <text x="874" y="298" font-weight="700">Platform &amp; Secrets</text>
+    <text x="874" y="318" fill="#94A3B8">OS Keychain Store</text>
+    <text x="874" y="336" fill="#94A3B8">Quick Drop Terminal</text>
+    <text x="874" y="354" fill="#94A3B8">aiter ctl + Hot Exit</text>
+  </g>
+</svg>

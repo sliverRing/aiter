@@ -81,7 +81,7 @@ export function Select<T extends string = string>({
         onKeyDown={handleKeyDown}
         className={[
           'skin-input flex items-center justify-between gap-1.5 text-left text-primary outline-none cursor-pointer disabled:cursor-not-allowed disabled:opacity-45 select-none',
-          size === 'sm' ? 'h-[24px] px-2 text-[11px]' : 'h-[28px] px-2.5 text-[12px]',
+          size === 'sm' ? 'h-[24px] px-2 text-[11px]' : 'h-[30px] px-2.5 text-[12px]',
           className ?? '',
         ].join(' ')}
       >

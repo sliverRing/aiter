@@ -1,6 +1,11 @@
 import type { IDisposable, Terminal } from '@xterm/xterm';
 
-import { type OscDynamicColorCode, formatOscColorReplies } from './oscColor';
+import {
+  type OscDynamicColorCode,
+  formatOsc4ColorReplies,
+  formatOscColorReplies,
+  formatXtgettcapReplies,
+} from './oscColor';
 
 export type DecrpmState = 0 | 1 | 2 | 3 | 4;
 
@@ -18,6 +23,7 @@ export interface TerminalProtocolOptions {
   terminal: Terminal;
   appVersion: string;
   getColors: () => TerminalProtocolThemeColors;
+  getAnsiColor?: ((index: number) => string | null) | undefined;
   onWriteReply: (reply: string) => void;
   onColorSchemeModeChange?: ((enabled: boolean) => void) | undefined;
   allowScrollbackClear?: (() => boolean) | undefined;
@@ -27,6 +33,7 @@ export interface TerminalProtocolController extends IDisposable {
   isColorSchemeSubscribed: () => boolean;
   pushColorSchemeIfSubscribed: (mode: 'dark' | 'light') => boolean;
   getKittyKeyboardFlags: () => number;
+  getModifyOtherKeysLevel: () => number;
 }
 
 export function formatColorSchemeReport(mode: 'dark' | 'light'): string {
@@ -59,6 +66,7 @@ export function isTerminalProtocolReply(data: string): boolean {
     return (
       oscBody !== null &&
       (/^(?:10|11|12);rgb:[0-9a-f]+\/[0-9a-f]+\/[0-9a-f]+$/i.test(oscBody) ||
+        /^4;\d+;rgb:[0-9a-f]+\/[0-9a-f]+\/[0-9a-f]+$/i.test(oscBody) ||
         /^7501;\?:/.test(oscBody))
     );
   }
@@ -71,6 +79,7 @@ export function isTerminalProtocolReply(data: string): boolean {
     /^\??\d+(?:;\d+)*n$/.test(csi) ||
     /^\?\d+(?:;\d+)*\$y$/.test(csi) ||
     /^\?\d+u$/.test(csi) ||
+    /^>4;\d+m$/.test(csi) ||
     /^\??\d+;\d+R$/.test(csi) ||
     /^[?>=][\d;]*c$/.test(csi) ||
     /^[12468](?:;\d+)*t$/.test(csi)
@@ -78,14 +87,14 @@ export function isTerminalProtocolReply(data: string): boolean {
 }
 
 /**
- * Registers DEC Mode 2026 (Synchronized Output), DEC Mode 2031 (Color Scheme
- * Preferences + DSR ?996n/?997n), DECRQM (?2026$p / ?2031$p), XTVERSION
- * (CSI > 0 q), and live OSC 10/11/12 (single & chained) query handlers.
+ * Registers DEC Mode 2026, DEC Mode 2031, DECRQM (?2026$p / ?2031$p), XTVERSION,
+ * XTGETTCAP, OSC 4/10/11/12, OSC 7501, modifyOtherKeys, and Kitty keyboard stacks.
  */
 export function registerTerminalProtocolHandlers({
   terminal,
   appVersion,
   getColors,
+  getAnsiColor,
   onWriteReply,
   onColorSchemeModeChange,
   allowScrollbackClear,
@@ -94,11 +103,21 @@ export function registerTerminalProtocolHandlers({
   let colorSchemeEnabled = false;
   const normalKittyStack: number[] = [];
   const altKittyStack: number[] = [];
-  const getActiveKittyStack = (): number[] =>
-    terminal.buffer?.active?.type === 'alternate' ? altKittyStack : normalKittyStack;
+  let normalModifyOtherKeys = 0;
+  let altModifyOtherKeys = 0;
+  const isAltScreen = (): boolean => terminal.buffer?.active?.type === 'alternate';
+  const getActiveKittyStack = (): number[] => (isAltScreen() ? altKittyStack : normalKittyStack);
   const getKittyKeyboardFlags = (): number => {
     const stack = getActiveKittyStack();
     return stack[stack.length - 1] ?? 0;
+  };
+  const getModifyOtherKeysLevel = (): number =>
+    isAltScreen() ? altModifyOtherKeys : normalModifyOtherKeys;
+  const resetInputModes = () => {
+    normalKittyStack.length = 0;
+    altKittyStack.length = 0;
+    normalModifyOtherKeys = 0;
+    altModifyOtherKeys = 0;
   };
   const disposables: IDisposable[] = [];
   const csiInt = (raw: number | number[] | undefined, fallback = 0): number =>
@@ -122,6 +141,10 @@ export function registerTerminalProtocolHandlers({
 
   disposables.push(
     terminal.parser.registerCsiHandler({ prefix: '?', final: 'l' }, (params) => {
+      if (params.includes(1049) || params.includes(1047) || params.includes(47)) {
+        altKittyStack.length = 0;
+        altModifyOtherKeys = 0;
+      }
       if (params.length !== 1) return false;
       if (params[0] === 2026) {
         syncUpdateEnabled = false;
@@ -135,6 +158,44 @@ export function registerTerminalProtocolHandlers({
       return false;
     }),
   );
+
+  disposables.push(
+    terminal.parser.registerCsiHandler({ intermediates: '!', final: 'p' }, () => {
+      resetInputModes();
+      return false;
+    }),
+  );
+
+  const parserExt = terminal.parser as unknown as {
+    registerEscHandler?: (
+      id: { intermediates?: string; final: string },
+      cb: () => boolean,
+    ) => IDisposable;
+    registerDcsHandler?: (
+      id: { prefix?: string; intermediates?: string; final: string },
+      cb: (data: string, params: number[]) => boolean,
+    ) => IDisposable;
+  };
+  if (typeof parserExt.registerEscHandler === 'function') {
+    disposables.push(
+      parserExt.registerEscHandler({ final: 'c' }, () => {
+        resetInputModes();
+        return false;
+      }),
+    );
+  }
+  if (typeof parserExt.registerDcsHandler === 'function') {
+    disposables.push(
+      parserExt.registerDcsHandler({ intermediates: '+', final: 'q' }, (data) => {
+        const replies = formatXtgettcapReplies(data);
+        if (replies.length === 0) return false;
+        for (const reply of replies) {
+          onWriteReply(reply);
+        }
+        return true;
+      }),
+    );
+  }
 
   disposables.push(
     terminal.parser.registerCsiHandler(
@@ -194,6 +255,19 @@ export function registerTerminalProtocolHandlers({
     }),
   );
 
+  if (getAnsiColor) {
+    disposables.push(
+      terminal.parser.registerOscHandler(4, (data) => {
+        const replies = formatOsc4ColorReplies(data, getAnsiColor);
+        if (replies.length === 0) return false;
+        for (const reply of replies) {
+          onWriteReply(reply);
+        }
+        return true;
+      }),
+    );
+  }
+
   const oscCodes: readonly OscDynamicColorCode[] = [10, 11, 12];
   for (const code of oscCodes) {
     disposables.push(
@@ -207,6 +281,24 @@ export function registerTerminalProtocolHandlers({
       }),
     );
   }
+
+  disposables.push(
+    terminal.parser.registerCsiHandler({ prefix: '>', final: 'm' }, (params) => {
+      if (csiInt(params[0], -1) !== 4) return false;
+      const level = Math.max(0, Math.min(2, csiInt(params[1], 0)));
+      if (isAltScreen()) altModifyOtherKeys = level;
+      else normalModifyOtherKeys = level;
+      return true;
+    }),
+  );
+
+  disposables.push(
+    terminal.parser.registerCsiHandler({ prefix: '?', final: 'm' }, (params) => {
+      if (params.length !== 1 || params[0] !== 4) return false;
+      onWriteReply(`\x1b[>4;${getModifyOtherKeysLevel()}m`);
+      return true;
+    }),
+  );
 
   disposables.push(
     terminal.parser.registerCsiHandler({ prefix: '>', final: 'u' }, (params) => {
@@ -260,6 +352,7 @@ export function registerTerminalProtocolHandlers({
       return true;
     },
     getKittyKeyboardFlags,
+    getModifyOtherKeysLevel,
     dispose: () => {
       for (const disp of disposables) {
         disp.dispose();

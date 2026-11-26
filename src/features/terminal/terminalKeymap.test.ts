@@ -218,5 +218,60 @@ describe('resolveTerminalKeyEvent', () => {
         kittyOpts,
       ),
     ).toEqual({ type: 'xterm' });
+
+    // Shift+Enter in a plain shell pane upgrades to Kitty CSI-u when foreground CLI negotiates Kitty
+    expect(
+      resolveTerminalKeyEvent(makeEvent({ key: 'Enter', code: 'Enter', shiftKey: true }), {
+        ...LINUX_OPTS,
+        kittyFlags: 1,
+      }),
+    ).toEqual({ type: 'write', data: '\x1b[13;2u', clearTextarea: true });
+
+    expect(
+      resolveTerminalKeyEvent(
+        makeEvent({ key: 'P', code: 'KeyP', ctrlKey: true, shiftKey: true }),
+        kittyOpts,
+      ),
+    ).toEqual({ type: 'write', data: '\x1b[112;6u' });
+  });
+
+  it('supports modifyOtherKeys sequences and macOS Option as Meta / word navigation', () => {
+    const modOtherOpts = { ...LINUX_OPTS, modifyOtherKeysLevel: 2 };
+    expect(
+      resolveTerminalKeyEvent(
+        makeEvent({ key: 'Enter', code: 'Enter', shiftKey: true }),
+        modOtherOpts,
+      ),
+    ).toEqual({ type: 'write', data: '\x1b[27;2;13~', clearTextarea: true });
+    expect(
+      resolveTerminalKeyEvent(
+        makeEvent({ key: 'Enter', code: 'Enter', ctrlKey: true }),
+        modOtherOpts,
+      ),
+    ).toEqual({ type: 'write', data: '\x1b[27;5;13~' });
+
+    const macMetaOn = { ...MAC_OPTS, macOptionIsMeta: true };
+    const macMetaOff = { ...MAC_OPTS, macOptionIsMeta: false };
+    expect(
+      resolveTerminalKeyEvent(
+        makeEvent({ key: 'ArrowLeft', code: 'ArrowLeft', altKey: true }),
+        macMetaOff,
+      ),
+    ).toEqual({ type: 'write', data: '\x1bb', clearTextarea: true });
+    expect(
+      resolveTerminalKeyEvent(
+        makeEvent({ key: 'Backspace', code: 'Backspace', altKey: true }),
+        macMetaOff,
+      ),
+    ).toEqual({ type: 'write', data: '\x1b\x7f', clearTextarea: true });
+    expect(
+      resolveTerminalKeyEvent(makeEvent({ key: '∫', code: 'KeyB', altKey: true }), macMetaOn),
+    ).toEqual({ type: 'write', data: '\x1bb', clearTextarea: true });
+    expect(
+      resolveTerminalKeyEvent(makeEvent({ key: '≥', code: 'Period', altKey: true }), macMetaOn),
+    ).toEqual({ type: 'write', data: '\x1b.', clearTextarea: true });
+    expect(
+      resolveTerminalKeyEvent(makeEvent({ key: '∫', code: 'KeyB', altKey: true }), macMetaOff),
+    ).toEqual({ type: 'xterm' });
   });
 });
