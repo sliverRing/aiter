@@ -79,6 +79,7 @@ export interface TerminalKeyEventLike {
 export interface TerminalKeymapOptions {
   isMac: boolean;
   newlineSequence: string;
+  kittyFlags?: number | undefined;
 }
 
 export type TerminalKeyAction =
@@ -86,6 +87,36 @@ export type TerminalKeyAction =
   | { type: 'passthrough' }
   | { type: 'copy-selection' }
   | { type: 'write'; data: string; clearTextarea?: boolean };
+
+function computeKittyModifier(event: TerminalKeyEventLike): number {
+  let mask = 0;
+  if (event.shiftKey) mask |= 1;
+  if (event.altKey) mask |= 2;
+  if (event.ctrlKey) mask |= 4;
+  return mask === 0 ? 1 : mask + 1;
+}
+
+function encodeKittyKey(event: TerminalKeyEventLike): string | null {
+  const mod = computeKittyModifier(event);
+  if (event.key === 'Enter' || event.code === 'Enter') {
+    return mod > 1 ? `\x1b[13;${mod}u` : null;
+  }
+  if (event.key === 'Tab' || event.code === 'Tab') {
+    return mod > 1 ? `\x1b[9;${mod}u` : null;
+  }
+  if (event.key === 'Escape' || event.code === 'Escape') {
+    return mod > 1 ? `\x1b[27;${mod}u` : '\x1b[27u';
+  }
+  if (event.ctrlKey && !event.altKey && !event.metaKey) {
+    if (event.key === 'i' || event.key === 'I' || event.code === 'KeyI') {
+      return `\x1b[105;${mod}u`;
+    }
+    if (event.key === 'm' || event.key === 'M' || event.code === 'KeyM') {
+      return `\x1b[109;${mod}u`;
+    }
+  }
+  return null;
+}
 
 /**
  * Resolves terminal keyboard shortcuts before xterm.js handles the event:
@@ -134,6 +165,10 @@ export function resolveTerminalKeyEvent(
     if ((event.shiftKey && event.code === 'Digit2') || event.key === '@') {
       return { type: 'write', data: '\x00' };
     }
+    if ((options.kittyFlags ?? 0) & 1) {
+      const kitty = encodeKittyKey(event);
+      if (kitty) return { type: 'write', data: kitty };
+    }
     return { type: 'xterm' };
   }
 
@@ -150,6 +185,10 @@ export function resolveTerminalKeyEvent(
   }
 
   if (!event.metaKey || event.ctrlKey) {
+    if (!event.metaKey && (options.kittyFlags ?? 0) & 1) {
+      const kitty = encodeKittyKey(event);
+      if (kitty) return { type: 'write', data: kitty };
+    }
     return { type: 'xterm' };
   }
 
@@ -173,6 +212,9 @@ export function resolveTerminalKeyEvent(
   }
 
   const key = event.key.toLowerCase();
+  if ((key === 'u' || event.code === 'KeyU') && event.shiftKey) {
+    return { type: 'passthrough' };
+  }
   if ((key === 'c' || event.code === 'KeyC') && event.shiftKey) {
     return { type: 'passthrough' };
   }

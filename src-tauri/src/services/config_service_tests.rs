@@ -133,6 +133,7 @@ fn reads_default_settings_and_persists_updates() -> Result<(), AppError> {
         editor_vim_mode: true,
         lsp_enabled: false,
         lsp_idle_timeout_secs: 600,
+        allow_scrollback_clear: false,
     };
     svc.save_settings(&updated)?;
 

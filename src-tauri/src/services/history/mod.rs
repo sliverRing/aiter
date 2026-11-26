@@ -7,7 +7,7 @@ use rusqlite::Connection;
 use crate::contracts::{
     AiSessionDetail, AiSessionSummary, CommandHistoryEntry, DbEngine, DbQueryHistoryEntry,
     DraftHistoryEntry, HistoryScope, HotExitState, NamedLayoutTemplate, ProjectLastLayout,
-    SavedWindowEntry, SessionCliKind, WindowRestorePlan, WorkspaceSnapshotRecord,
+    SavedWindowEntry, SessionCliKind, TurnCheckpoint, WindowRestorePlan, WorkspaceSnapshotRecord,
 };
 use crate::error::{AppError, ErrorCode};
 
@@ -287,5 +287,88 @@ impl HistoryService {
     pub fn delete_db_query(&self, id: &str) -> Result<(), AppError> {
         let conn = self.lock_conn()?;
         db_history::delete_db_query(&conn, id)
+    }
+
+    pub fn insert_turn_checkpoint(&self, cp: &TurnCheckpoint) -> Result<(), AppError> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO turn_checkpoints
+             (id, project_root, pane_id, tree_oid, head_oid, created_at, summary, file_count)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            rusqlite::params![
+                cp.id,
+                cp.project_root,
+                cp.pane_id,
+                cp.tree_oid,
+                cp.head_oid,
+                cp.created_at,
+                cp.summary,
+                i64::from(cp.file_count),
+            ],
+        )
+        .map_err(|e| db::map_sqlite_err(&e))?;
+        conn.execute(
+            "DELETE FROM turn_checkpoints WHERE project_root = ?1 AND id NOT IN (
+               SELECT id FROM turn_checkpoints WHERE project_root = ?1
+               ORDER BY created_at DESC LIMIT 20
+             )",
+            rusqlite::params![cp.project_root],
+        )
+        .map_err(|e| db::map_sqlite_err(&e))?;
+        Ok(())
+    }
+
+    pub fn list_turn_checkpoints(
+        &self,
+        project_root: &str,
+    ) -> Result<Vec<TurnCheckpoint>, AppError> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, project_root, pane_id, tree_oid, head_oid, created_at, summary, file_count
+                 FROM turn_checkpoints WHERE project_root = ?1
+                 ORDER BY created_at DESC LIMIT 20",
+            )
+            .map_err(|e| db::map_sqlite_err(&e))?;
+        let rows = stmt
+            .query_map(rusqlite::params![project_root], |row| {
+                let raw_count: i64 = row.get(7)?;
+                Ok(TurnCheckpoint {
+                    id: row.get(0)?,
+                    project_root: row.get(1)?,
+                    pane_id: row.get(2)?,
+                    tree_oid: row.get(3)?,
+                    head_oid: row.get(4)?,
+                    created_at: row.get(5)?,
+                    summary: row.get(6)?,
+                    file_count: u32::try_from(raw_count.max(0)).unwrap_or(0),
+                })
+            })
+            .map_err(|e| db::map_sqlite_err(&e))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| db::map_sqlite_err(&e))
+    }
+
+    pub fn get_turn_checkpoint(&self, id: &str) -> Result<TurnCheckpoint, AppError> {
+        let conn = self.lock_conn()?;
+        conn.query_row(
+            "SELECT id, project_root, pane_id, tree_oid, head_oid, created_at, summary, file_count
+             FROM turn_checkpoints WHERE id = ?1",
+            rusqlite::params![id],
+            |row| {
+                let raw_count: i64 = row.get(7)?;
+                Ok(TurnCheckpoint {
+                    id: row.get(0)?,
+                    project_root: row.get(1)?,
+                    pane_id: row.get(2)?,
+                    tree_oid: row.get(3)?,
+                    head_oid: row.get(4)?,
+                    created_at: row.get(5)?,
+                    summary: row.get(6)?,
+                    file_count: u32::try_from(raw_count.max(0)).unwrap_or(0),
+                })
+            },
+        )
+        .map_err(|e| db::map_sqlite_err(&e))
     }
 }

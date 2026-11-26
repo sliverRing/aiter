@@ -1,9 +1,15 @@
 import { type MouseEvent as ReactMouseEvent, useEffect, useMemo, useRef, useState } from 'react';
 
 import { useI18n } from '@/core/i18n';
+import { ideBridgeSyncContext } from '@/core/ipc';
 import { useToastStore } from '@/core/toast';
 import { usePresence, useResizeDrag } from '@/design-system/primitives';
-import { useTerminalStore } from '@/features/terminal';
+import {
+  buildAdversarialReviewPrompt,
+  collectLeafPaneIds,
+  pickRivalAiPane,
+  useTerminalStore,
+} from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
 import { GlassPeekTabBar } from './GlassPeekTabBar';
 import { GlassTabContent } from './GlassTabContent';
@@ -18,9 +24,11 @@ type ResizeEdge = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
 export function GlassPeekPanel() {
   const { t } = useI18n();
   const trackResize = useResizeDrag();
+  const windowLabel = useWorkspaceStore((s) => s.windowLabel);
   const workspaceKind = useWorkspaceStore((s) => s.workspaceKind);
   const projectRoot = useWorkspaceStore((s) => s.projectRoot) ?? '';
   const isRemoteSftp = workspaceKind === 'remote-sftp';
+  const [ideBridgeMuted, setIdeBridgeMuted] = useState(false);
 
   const activeTabRoot = useTerminalStore(
     (s) => s.tabs.find((tab) => tab.id === s.activeTabId)?.root,
@@ -108,6 +116,65 @@ export function GlassPeekPanel() {
   );
 
   const primaryTab = tabsState.find((tab) => tab.id === activePeekTabId) ?? tabsState[0] ?? null;
+
+  useEffect(() => {
+    if (isRemoteSftp || !projectRoot) return;
+    const timer = window.setTimeout(() => {
+      const openTabs = tabsState
+        .filter((tab) => !tab.kind.startsWith('db-'))
+        .map((tab) => tab.relPath);
+      void ideBridgeSyncContext({
+        windowLabel,
+        projectRoot,
+        activeFile:
+          isOpen && primaryTab && !primaryTab.kind.startsWith('db-') ? primaryTab.relPath : null,
+        selection:
+          isOpen && activeSelection
+            ? {
+                startLine: activeSelection.startLine,
+                startCol: 0,
+                endLine: activeSelection.endLine,
+                endCol: 0,
+              }
+            : null,
+        selectedText: isOpen ? (activeSelection?.text ?? null) : null,
+        openTabs: isOpen ? openTabs : [],
+        diagnostics: [],
+        muted: ideBridgeMuted,
+      }).catch(() => {});
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [
+    isOpen,
+    isRemoteSftp,
+    projectRoot,
+    windowLabel,
+    primaryTab,
+    activeSelection,
+    tabsState,
+    ideBridgeMuted,
+  ]);
+
+  const handleSendToRivalReview = (tab: (typeof tabsState)[number]) => {
+    const term = useTerminalStore.getState();
+    const candidateIds = activeTabRoot
+      ? collectLeafPaneIds(activeTabRoot)
+      : Object.keys(term.panes);
+    const rival = pickRivalAiPane(term.panes, candidateIds, activeFocusedPaneId ?? null, true);
+    if (!rival) {
+      showToast(t('review.noRunningPaneToast'), 'info');
+      return;
+    }
+    const prompt = buildAdversarialReviewPrompt(
+      [tab.relPath],
+      tab.diffData?.unifiedPatch ?? activeSelection?.text ?? null,
+    );
+    const sent = term.injectDraftToTarget(rival.id, prompt);
+    if (sent > 0) {
+      term.focusPane(rival.id);
+      showToast(t('review.sentToPaneToast', { name: rival.title }), 'info');
+    }
+  };
   const {
     gitEntries,
     feedPanes,
@@ -324,6 +391,13 @@ export function GlassPeekPanel() {
       splitOptions={isSecondary ? splitOptions : undefined}
       onToggleMarkdownSplit={!isSecondary ? toggleMarkdownSplit : undefined}
       onSendToLocalAi={isRemoteSftp ? () => void handleSendToLocalAi(tab) : undefined}
+      ideBridgeMuted={!isSecondary && !isRemoteSftp ? ideBridgeMuted : undefined}
+      onToggleIdeBridgeMuted={
+        !isSecondary && !isRemoteSftp ? () => setIdeBridgeMuted((m) => !m) : undefined
+      }
+      onSendToRivalReview={
+        !isSecondary && !isRemoteSftp ? () => handleSendToRivalReview(tab) : undefined
+      }
       onSelectSecondaryTab={isSecondary ? (id) => setSecondaryTab(id) : undefined}
       onSwapSplit={isSecondary ? swapSplitTabs : undefined}
       onCloseSplit={isSecondary ? () => setSecondaryTab(null) : undefined}

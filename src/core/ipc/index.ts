@@ -50,8 +50,10 @@ export {
   envUndoPathRegister,
 } from './env';
 export {
+  onCtlCommand,
   onFsChanged,
   onGitStatusChanged,
+  onIdeBridgeAction,
   onLayoutCommand,
   onLspRpcRecv,
   onMenuOpenProject,
@@ -88,6 +90,10 @@ export {
 export {
   gitApplyHunk,
   gitBranches,
+  gitCheckpointCreate,
+  gitCheckpointList,
+  gitCheckpointPreview,
+  gitCheckpointRestore,
   gitCheckout,
   gitCommit,
   gitCommitDiff,
@@ -100,6 +106,8 @@ export {
   gitStatus,
   gitSync,
   gitUnstageFiles,
+  gitWorktreeCreate,
+  gitWorktreeRemove,
 } from './git';
 export {
   historyAiSessionBindLatest,
@@ -128,6 +136,7 @@ export {
 } from './history';
 export { lspDetect, lspRpcSend, lspStart, lspStop } from './lsp';
 export {
+  ideBridgeSyncContext,
   platformGetStatus,
   platformInstallCli,
   platformInstallFinderAction,

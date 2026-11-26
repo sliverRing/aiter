@@ -25,6 +25,7 @@ function createFakeTerminal() {
   const noopDisposable = (): IDisposable => ({ dispose: () => undefined });
 
   const terminal = {
+    buffer: { active: { type: 'normal' } },
     parser: {
       registerCsiHandler(
         id: RegisteredCsiHandler['id'],
@@ -81,6 +82,12 @@ describe('terminalProtocol formatters & classifier', () => {
     expect(isTerminalProtocolReply('\x1b[?62;22c')).toBe(true);
     expect(isTerminalProtocolReply('\x1bP>|Aiter 0.1.0\x1b\\')).toBe(true);
     expect(isTerminalProtocolReply('\x1b[8;40;120t')).toBe(true);
+    expect(
+      isTerminalProtocolReply(
+        '\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1b\\',
+      ),
+    ).toBe(true);
+    expect(isTerminalProtocolReply('\x1b[?3u')).toBe(true);
 
     expect(isTerminalProtocolReply('hello')).toBe(false);
     expect(isTerminalProtocolReply('\x1b[A')).toBe(false);
@@ -140,6 +147,77 @@ describe('registerTerminalProtocolHandlers', () => {
       '\x1b]12;rgb:6060/a5a5/fafa\x1b\\',
       '\x1b[?997;2n',
     ]);
+    controller.dispose();
+  });
+
+  it('handles OSC 7501 capability queries and shields CSI 3 J scrollback clear on normal buffer', () => {
+    const { terminal, dispatchCsi, dispatchOsc } = createFakeTerminal();
+    let allowClear = false;
+    const replies: string[] = [];
+
+    const controller = registerTerminalProtocolHandlers({
+      terminal,
+      appVersion: '0.1.0',
+      getColors: () => ({
+        mode: 'dark',
+        foreground: '#E6EAF2',
+        background: '#0B0E14',
+      }),
+      onWriteReply: (reply) => replies.push(reply),
+      allowScrollbackClear: () => allowClear,
+    });
+
+    expect(dispatchOsc(7501, '?')).toBe(true);
+    expect(dispatchOsc(7501, 'state=working')).toBe(false);
+    expect(replies).toEqual([
+      '\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1b\\',
+    ]);
+
+    expect(dispatchCsi({ final: 'J' }, [2])).toBe(false);
+    expect(dispatchCsi({ final: 'J' }, [3])).toBe(true);
+
+    allowClear = true;
+    expect(dispatchCsi({ final: 'J' }, [3])).toBe(false);
+    controller.dispose();
+  });
+
+  it('maintains separate normal/alternate Kitty keyboard stacks and answers CSI ? u', () => {
+    const { terminal, dispatchCsi } = createFakeTerminal();
+    const replies: string[] = [];
+
+    const controller = registerTerminalProtocolHandlers({
+      terminal,
+      appVersion: '0.1.0',
+      getColors: () => ({
+        mode: 'dark',
+        foreground: '#E6EAF2',
+        background: '#0B0E14',
+      }),
+      onWriteReply: (reply) => replies.push(reply),
+    });
+
+    expect(controller.getKittyKeyboardFlags()).toBe(0);
+    expect(dispatchCsi({ prefix: '>', final: 'u' }, [1])).toBe(true);
+    expect(controller.getKittyKeyboardFlags()).toBe(1);
+    expect(dispatchCsi({ prefix: '=', final: 'u' }, [8, 2])).toBe(true);
+    expect(controller.getKittyKeyboardFlags()).toBe(9);
+    expect(dispatchCsi({ prefix: '?', final: 'u' }, [])).toBe(true);
+
+    // Switch to alternate screen; stack must start clean at 0
+    (terminal.buffer.active as { type: string }).type = 'alternate';
+    expect(controller.getKittyKeyboardFlags()).toBe(0);
+    expect(dispatchCsi({ prefix: '>', final: 'u' }, [3])).toBe(true);
+    expect(controller.getKittyKeyboardFlags()).toBe(3);
+
+    // Pop alt stack & verify normal stack remains 9
+    expect(dispatchCsi({ prefix: '<', final: 'u' }, [1])).toBe(true);
+    expect(controller.getKittyKeyboardFlags()).toBe(0);
+    (terminal.buffer.active as { type: string }).type = 'normal';
+    expect(controller.getKittyKeyboardFlags()).toBe(9);
+    expect(dispatchCsi({ prefix: '<', final: 'u' }, [1])).toBe(true);
+    expect(controller.getKittyKeyboardFlags()).toBe(0);
+
+    expect(replies).toEqual(['\x1b[?9u']);
     controller.dispose();
   });
 });

@@ -66,6 +66,7 @@ export function CommandPaletteModal() {
   const launchPanePreset = useTerminalStore((s) => s.launchPanePreset);
   const clearActivePane = useTerminalStore((s) => s.clearActivePane);
   const setPaneSearchOpen = useTerminalStore((s) => s.setPaneSearchOpen);
+  const jumpNextAttention = useTerminalStore((s) => s.jumpNextAttention);
 
   const presets = usePresetStore((s) => s.presets);
   const detectMap = usePresetStore((s) => s.detectMap);
@@ -305,6 +306,15 @@ export function CommandPaletteModal() {
       icon: 'search',
       keycaps: getShortcutKeycaps('terminal.find'),
       run: wrap(() => activeTab && setPaneSearchOpen(activeTab.focusedPaneId, true)),
+    },
+    {
+      id: 'jump-next-attention',
+      category: t('palette.catTerminal'),
+      label: t('shortcuts.jumpNextAttention'),
+      search: 'attention approval blocked jump next pending',
+      icon: 'cli-codex',
+      keycaps: getShortcutKeycaps('terminal.jumpNextAttention'),
+      run: wrap(() => jumpNextAttention()),
     },
     {
       id: 'clear-pane',

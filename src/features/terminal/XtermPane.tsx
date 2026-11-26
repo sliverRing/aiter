@@ -1,5 +1,6 @@
 import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon } from '@xterm/addon-search';
+import { Unicode11Addon } from '@xterm/addon-unicode11';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { Terminal } from '@xterm/xterm';
 import { useEffect, useRef, useState } from 'react';
@@ -9,7 +10,6 @@ import { formatAppError, translate, useI18n } from '@/core/i18n';
 import {
   clipboardReadText,
   clipboardWriteText,
-  historyAiSessionBindLatest,
   historyCommandRecord,
   normalizeIpcError,
   openExternalUrl,
@@ -79,6 +79,8 @@ import {
   registerPaneTailReader,
   shouldInterceptTuiLinkClick,
 } from './xtermHelpers';
+import { createResizeSettleController, measureTerminalPixels } from './xtermResizeSettle';
+import { createSessionBinder } from './xtermSessionBinder';
 
 const encoder = new TextEncoder();
 
@@ -213,56 +215,13 @@ export function XtermPane({
 
     let disposed = false;
     let activePtyId: string | null = null;
-    let resizeTimer: ReturnType<typeof setTimeout> | null = null;
-    const bindSessionTimers: Array<ReturnType<typeof setTimeout>> = [];
-    let inputBindTimers: Array<ReturnType<typeof setTimeout>> = [];
-    let resolvedBindCwd = initialCwdRef.current || projectRoot;
     const cliKind = resolveSessionCliKind(launchSpec.presetId, launchSpec.command);
+    const sessionBinder = createSessionBinder(
+      paneId,
+      cliKind,
+      initialCwdRef.current || projectRoot,
+    );
     let lastAutoCopied = '';
-
-    const tryBindLatestSession = () => {
-      if (disposed || !cliKind) return;
-      const bindCwd = useTerminalStore.getState().panes[paneId]?.liveCwd || resolvedBindCwd;
-      void historyAiSessionBindLatest(cliKind, bindCwd).then(
-        (found) => {
-          if (disposed || !found) return;
-          const store = useTerminalStore.getState();
-          const currentPane = store.panes[paneId];
-          if (!currentPane) return;
-          if (!currentPane.aiSessionId) {
-            const claimedElsewhere = Object.values(store.panes).some(
-              (p) => p.id !== paneId && p.ptyId && p.aiSessionId === found.sessionId,
-            );
-            if (!claimedElsewhere) {
-              store.setPaneAiSessionId(paneId, found.sessionId, found.title);
-            }
-          } else if (
-            currentPane.aiSessionId === found.sessionId &&
-            found.title.trim() &&
-            found.title.trim() !== currentPane.title
-          ) {
-            store.setPaneAiSessionId(paneId, found.sessionId, found.title);
-          }
-        },
-        () => {},
-      );
-    };
-
-    const scheduleBindSession = (delays: readonly number[], fromInput = false) => {
-      if (!cliKind) return;
-      if (fromInput) {
-        for (const timer of inputBindTimers) clearTimeout(timer);
-        inputBindTimers = [];
-      }
-      for (const delayMs of delays) {
-        const timer = setTimeout(tryBindLatestSession, delayMs);
-        if (fromInput) {
-          inputBindTimers.push(timer);
-        } else {
-          bindSessionTimers.push(timer);
-        }
-      }
-    };
 
     const initialState = useSkinStore.getState();
     const initialSkin = initialState.activeSkin;
@@ -286,11 +245,14 @@ export function XtermPane({
     let handledInstallCompletion = false;
     const hoverPopup = createTerminalHoverPopup(host);
 
-    const getLinkContext = (): TerminalLinkContext => ({
-      projectRoot,
-      liveCwd: useTerminalStore.getState().panes[paneId]?.liveCwd ?? null,
-      localHostname: useTerminalStore.getState().envSummary?.hostname ?? null,
-    });
+    const getLinkContext = (): TerminalLinkContext => {
+      const currentPane = useTerminalStore.getState().panes[paneId];
+      return {
+        projectRoot: currentPane?.worktreeRoot || projectRoot,
+        liveCwd: currentPane?.liveCwd ?? null,
+        localHostname: useTerminalStore.getState().envSummary?.hostname ?? null,
+      };
+    };
 
     const activateResolvedLink = (target: ResolvedTerminalLinkTarget) => {
       if (target.kind === 'url') {
@@ -326,6 +288,7 @@ export function XtermPane({
       cursorStyle: initialState.terminalCursorStyle,
       allowTransparency: false,
       drawBoldTextInBrightColors: false,
+      macOptionClickForcesSelection: true,
       linkHandler: createOsc8LinkHandler(linkRoutingOpts),
       windowOptions: {
         getWinSizePixels: true,
@@ -340,9 +303,12 @@ export function XtermPane({
     });
     const fitAddon = new FitAddon();
     const searchAddon = new SearchAddon();
+    const unicode11Addon = new Unicode11Addon();
     const blockTracker = new CommandBlockTracker(term);
     term.loadAddon(fitAddon);
     term.loadAddon(searchAddon);
+    term.loadAddon(unicode11Addon);
+    term.unicode.activeVersion = '11';
     term.open(host);
     didInitOptionsRef.current = false;
     prevTabVisibleRef.current = isTabVisibleRef.current;
@@ -377,7 +343,7 @@ export function XtermPane({
         (input.includes('\r') || input.includes('\n')) &&
         !useTerminalStore.getState().panes[paneId]?.aiSessionId
       ) {
-        scheduleBindSession([3_000, 10_000], true);
+        sessionBinder.schedule([3_000, 10_000], true);
       }
       if (term.buffer.active.viewportY < term.buffer.active.baseY) {
         term.scrollToBottom();
@@ -429,9 +395,13 @@ export function XtermPane({
       onColorSchemeModeChange: (enabled) => {
         if (!disposed) setColorSchemeSubscribed(enabled);
       },
+      allowScrollbackClear: () => useSkinStore.getState().allowScrollbackClear,
     });
     protocolControllerRef.current = protocolController;
     const frameGate = new Dec2026FrameGate((chunk) => term.write(chunk));
+    const titleDisp = term.onTitleChange((nextTitle) => {
+      if (!disposed) useTerminalStore.getState().setPaneOscTitle(paneId, nextTitle);
+    });
 
     const syncMarkers = () => {
       if (disposed) return;
@@ -524,6 +494,7 @@ export function XtermPane({
       const action = resolveTerminalKeyEvent(event, {
         isMac,
         newlineSequence: launchSpec.newlineSequence,
+        kittyFlags: protocolController.getKittyKeyboardFlags(),
       });
       if (action.type === 'xterm') return true;
       if (action.type === 'passthrough') return false;
@@ -611,9 +582,10 @@ export function XtermPane({
     const linkDisp = attachTerminalLinkProvider(term, linkRoutingOpts);
 
     const onPasteCapture = (evt: ClipboardEvent) => {
+      const pasteRoot = useTerminalStore.getState().panes[paneId]?.worktreeRoot || projectRoot;
       handleTerminalImagePaste(
         evt,
-        projectRoot,
+        pasteRoot,
         () => activePtyId,
         launchSpec,
         (fileName) => showGlobalToast(translate()('toast.imagePasted', { name: fileName }), 'info'),
@@ -622,24 +594,23 @@ export function XtermPane({
     };
     host.addEventListener('paste', onPasteCapture, true);
 
-    let lastCols = Math.max(10, term.cols || 80);
-    let lastRows = Math.max(4, term.rows || 24);
     const spawnEnv: Record<string, string> = {
       COLORFGBG: resolveColorFgBg(spawnSkin.meta.mode),
       ...(launchSpec.env ?? {}),
     };
 
-    const fitAndResize = () => {
-      if (disposed || host.clientWidth <= 0 || host.clientHeight <= 0) return;
-      fitAddon.fit();
-      syncMarkers();
-      if (isLivePty() && activePtyId && (term.cols !== lastCols || term.rows !== lastRows)) {
-        lastCols = term.cols;
-        lastRows = term.rows;
-        void ptyResize(activePtyId, lastCols, lastRows).catch(() => {});
-      }
-    };
-    fitAndResizeRef.current = fitAndResize;
+    const resizeController = createResizeSettleController({
+      term,
+      fitAddon,
+      host,
+      onFitted: syncMarkers,
+      onCommitPtySize: (cols, rows, pixelWidth, pixelHeight) => {
+        if (isLivePty() && activePtyId) {
+          void ptyResize(activePtyId, cols, rows, pixelWidth, pixelHeight).catch(() => {});
+        }
+      },
+    });
+    fitAndResizeRef.current = resizeController.flushNow;
 
     let spawnGen = 0;
     const spawnSession = (isReconnect = false) => {
@@ -655,10 +626,14 @@ export function XtermPane({
           void sshTunnelReconnectHost(launchSpec.sshHostId).catch(() => {});
         }
       }
+      const { pixelWidth, pixelHeight } = measureTerminalPixels(term, host);
+      const initialCols = Math.max(10, term.cols || 80);
+      const initialRows = Math.max(4, term.rows || 24);
       void ptySpawn(
         {
           windowLabel,
-          cwd: initialCwdRef.current || projectRoot,
+          paneId,
+          cwd: launchSpec.cwdOverride || initialCwdRef.current || projectRoot,
           presetId: launchSpec.presetId,
           command: launchSpec.command,
           args: launchSpec.args.length > 0 ? launchSpec.args : null,
@@ -666,8 +641,10 @@ export function XtermPane({
           triggers: launchSpec.triggers.length > 0 ? launchSpec.triggers : null,
           sshHostId: launchSpec.sshHostId ?? null,
           sshRemoteDir: launchSpec.sshRemoteDir ?? null,
-          cols: lastCols,
-          rows: lastRows,
+          cols: initialCols,
+          rows: initialRows,
+          pixelWidth,
+          pixelHeight,
         },
         (chunk) => frameGate.push(chunk),
       ).then(
@@ -681,8 +658,8 @@ export function XtermPane({
             .getState()
             .setPanePty(paneId, resp.ptyId, resp.resolvedTitle, resp.resolvedCwd);
           if (cliKind) {
-            resolvedBindCwd = resp.resolvedCwd || initialCwdRef.current || projectRoot;
-            scheduleBindSession([4_000, 14_000, 32_000]);
+            sessionBinder.setBaseCwd(resp.resolvedCwd || initialCwdRef.current || projectRoot);
+            sessionBinder.schedule([4_000, 14_000, 32_000]);
           }
         },
         (err: unknown) => {
@@ -699,17 +676,15 @@ export function XtermPane({
     spawnSession(false);
 
     const observer = new ResizeObserver(() => {
-      if (resizeTimer !== null) clearTimeout(resizeTimer);
-      resizeTimer = setTimeout(fitAndResize, 60);
+      resizeController.schedule();
     });
     observer.observe(host);
 
     return () => {
       disposed = true;
       spawnPtyRef.current = null;
-      if (resizeTimer !== null) clearTimeout(resizeTimer);
-      for (const timer of bindSessionTimers) clearTimeout(timer);
-      for (const timer of inputBindTimers) clearTimeout(timer);
+      resizeController.dispose();
+      sessionBinder.dispose();
       host.removeEventListener('paste', onPasteCapture, true);
       host.removeEventListener('mousedown', onMouseDownCapture, true);
       host.removeEventListener('mouseup', onMouseUpCapture, true);
@@ -725,6 +700,7 @@ export function XtermPane({
       osc7Disp.dispose();
       osc133Disp.dispose();
       osc52Disp.dispose();
+      titleDisp.dispose();
       protocolControllerRef.current = null;
       protocolController.dispose();
       frameGate.dispose();

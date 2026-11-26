@@ -32,6 +32,7 @@ export type ActionId =
   | 'terminal.prevCommand'
   | 'terminal.nextCommand'
   | 'terminal.copyLastOutput'
+  | 'terminal.jumpNextAttention'
   | 'peek.togglePin'
   | 'peek.toggleExpand'
   | 'peek.save'
@@ -273,6 +274,13 @@ export const ACTION_SHORTCUTS: Record<ActionId, ShortcutBinding> = {
     winKeycap: ['Ctrl', 'Alt', 'C'],
     descriptionKey: 'shortcuts.copyLastOutput',
     scopes: TERMINAL_ONLY_SCOPES,
+  },
+  'terminal.jumpNextAttention': {
+    id: 'terminal.jumpNextAttention',
+    macKeycap: ['Cmd', 'Shift', 'U'],
+    winKeycap: ['Ctrl', 'Shift', 'U'],
+    descriptionKey: 'shortcuts.jumpNextAttention',
+    scopes: TAB_WINDOW_SCOPES,
   },
   'peek.togglePin': {
     id: 'peek.togglePin',

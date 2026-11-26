@@ -28,6 +28,7 @@ type PackId = SkinDefinition['icons']['packId'];
 const CLI_ICON_MAP: Record<SessionCliKind, CliIconId> = {
   claude: 'cli-claude',
   codex: 'cli-codex',
+  opencode: 'cli-opencode',
 };
 
 function findMatchingPreset(presets: CliPreset[], kind: SessionCliKind): CliPreset | null {
@@ -168,6 +169,7 @@ export function AiSessionsPane({
     { id: null, label: t('history.cliAll') },
     { id: 'claude', label: 'Claude' },
     { id: 'codex', label: 'Codex' },
+    { id: 'opencode', label: 'OpenCode' },
   ];
 
   const activeSummary = detail?.summary ?? sessions.find((s) => s.id === selectedId) ?? null;

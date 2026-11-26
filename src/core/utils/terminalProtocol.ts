@@ -11,17 +11,22 @@ export interface TerminalProtocolThemeColors {
   cursor?: string | undefined;
 }
 
+export const OSC_7501_CAPABILITY_REPLY =
+  '\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1b\\';
+
 export interface TerminalProtocolOptions {
   terminal: Terminal;
   appVersion: string;
   getColors: () => TerminalProtocolThemeColors;
   onWriteReply: (reply: string) => void;
   onColorSchemeModeChange?: ((enabled: boolean) => void) | undefined;
+  allowScrollbackClear?: (() => boolean) | undefined;
 }
 
 export interface TerminalProtocolController extends IDisposable {
   isColorSchemeSubscribed: () => boolean;
   pushColorSchemeIfSubscribed: (mode: 'dark' | 'light') => boolean;
+  getKittyKeyboardFlags: () => number;
 }
 
 export function formatColorSchemeReport(mode: 'dark' | 'light'): string {
@@ -51,7 +56,11 @@ export function isTerminalProtocolReply(data: string): boolean {
       : body.endsWith('\x1b\\')
         ? body.slice(1, -2)
         : null;
-    return oscBody !== null && /^(?:10|11|12);rgb:[0-9a-f]+\/[0-9a-f]+\/[0-9a-f]+$/i.test(oscBody);
+    return (
+      oscBody !== null &&
+      (/^(?:10|11|12);rgb:[0-9a-f]+\/[0-9a-f]+\/[0-9a-f]+$/i.test(oscBody) ||
+        /^7501;\?:/.test(oscBody))
+    );
   }
   if (body.startsWith('P')) {
     return body.endsWith('\x1b\\') && /^P(?:>\||[01]\+r)/.test(body);
@@ -61,6 +70,7 @@ export function isTerminalProtocolReply(data: string): boolean {
   return (
     /^\??\d+(?:;\d+)*n$/.test(csi) ||
     /^\?\d+(?:;\d+)*\$y$/.test(csi) ||
+    /^\?\d+u$/.test(csi) ||
     /^\??\d+;\d+R$/.test(csi) ||
     /^[?>=][\d;]*c$/.test(csi) ||
     /^[12468](?:;\d+)*t$/.test(csi)
@@ -78,10 +88,21 @@ export function registerTerminalProtocolHandlers({
   getColors,
   onWriteReply,
   onColorSchemeModeChange,
+  allowScrollbackClear,
 }: TerminalProtocolOptions): TerminalProtocolController {
   let syncUpdateEnabled = false;
   let colorSchemeEnabled = false;
+  const normalKittyStack: number[] = [];
+  const altKittyStack: number[] = [];
+  const getActiveKittyStack = (): number[] =>
+    terminal.buffer?.active?.type === 'alternate' ? altKittyStack : normalKittyStack;
+  const getKittyKeyboardFlags = (): number => {
+    const stack = getActiveKittyStack();
+    return stack[stack.length - 1] ?? 0;
+  };
   const disposables: IDisposable[] = [];
+  const csiInt = (raw: number | number[] | undefined, fallback = 0): number =>
+    typeof raw === 'number' ? raw : Array.isArray(raw) ? (raw[0] ?? fallback) : fallback;
 
   disposables.push(
     terminal.parser.registerCsiHandler({ prefix: '?', final: 'h' }, (params) => {
@@ -153,6 +174,26 @@ export function registerTerminalProtocolHandlers({
     }),
   );
 
+  disposables.push(
+    terminal.parser.registerOscHandler(7501, (data) => {
+      if (data.trim() === '?') {
+        onWriteReply(OSC_7501_CAPABILITY_REPLY);
+        return true;
+      }
+      return false;
+    }),
+  );
+
+  disposables.push(
+    terminal.parser.registerCsiHandler({ final: 'J' }, (params) => {
+      if (!params.includes(3)) return false;
+      if (terminal.buffer?.active?.type !== 'normal') return false;
+      if (allowScrollbackClear?.()) return false;
+      // Swallow CSI 3 J scrollback wipe on normal screen unless explicitly enabled.
+      return true;
+    }),
+  );
+
   const oscCodes: readonly OscDynamicColorCode[] = [10, 11, 12];
   for (const code of oscCodes) {
     disposables.push(
@@ -167,6 +208,50 @@ export function registerTerminalProtocolHandlers({
     );
   }
 
+  disposables.push(
+    terminal.parser.registerCsiHandler({ prefix: '>', final: 'u' }, (params) => {
+      const flags = csiInt(params[0], 0);
+      const stack = getActiveKittyStack();
+      stack.push(flags);
+      if (stack.length > 16) stack.shift();
+      return true;
+    }),
+  );
+
+  disposables.push(
+    terminal.parser.registerCsiHandler({ prefix: '<', final: 'u' }, (params) => {
+      const count = Math.max(1, csiInt(params[0], 1));
+      const stack = getActiveKittyStack();
+      for (let i = 0; i < count; i += 1) {
+        stack.pop();
+      }
+      return true;
+    }),
+  );
+
+  disposables.push(
+    terminal.parser.registerCsiHandler({ prefix: '=', final: 'u' }, (params) => {
+      const flags = csiInt(params[0], 0);
+      const mode = csiInt(params[1], 1);
+      const stack = getActiveKittyStack();
+      const cur = stack[stack.length - 1] ?? 0;
+      let next = cur;
+      if (mode === 1) next = flags;
+      else if (mode === 2) next = cur | flags;
+      else if (mode === 3) next = cur & ~flags;
+      if (stack.length === 0) stack.push(next);
+      else stack[stack.length - 1] = next;
+      return true;
+    }),
+  );
+
+  disposables.push(
+    terminal.parser.registerCsiHandler({ prefix: '?', final: 'u' }, () => {
+      onWriteReply(`\x1b[?${getKittyKeyboardFlags()}u`);
+      return true;
+    }),
+  );
+
   return {
     isColorSchemeSubscribed: () => colorSchemeEnabled,
     pushColorSchemeIfSubscribed: (mode) => {
@@ -174,6 +259,7 @@ export function registerTerminalProtocolHandlers({
       onWriteReply(formatColorSchemeReport(mode));
       return true;
     },
+    getKittyKeyboardFlags,
     dispose: () => {
       for (const disp of disposables) {
         disp.dispose();

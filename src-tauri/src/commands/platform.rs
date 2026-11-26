@@ -3,7 +3,7 @@
 use tauri::{AppHandle, State};
 
 use crate::contracts::{
-    CliInstallStatus, FinderActionStatus, PlatformStatus, WindowBootContext,
+    CliInstallStatus, FinderActionStatus, IdeContextSyncRequest, PlatformStatus, WindowBootContext,
     WindowOpenScratchResult,
 };
 use crate::error::{AppError, ErrorCode};
@@ -178,4 +178,9 @@ pub async fn platform_uninstall_finder_action() -> Result<FinderActionStatus, Ap
     tauri::async_runtime::spawn_blocking(cli_installer::uninstall_finder_action)
         .await
         .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?
+}
+
+#[tauri::command]
+pub fn ide_bridge_sync_context(state: State<'_, AppState>, req: IdeContextSyncRequest) {
+    state.ide_bridge.sync_context(req);
 }

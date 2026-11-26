@@ -32,6 +32,9 @@ export interface GlassTabContentProps {
   splitOptions?: SplitTabOption[] | undefined;
   onToggleMarkdownSplit?: (() => void) | undefined;
   onSendToLocalAi?: (() => void) | undefined;
+  ideBridgeMuted?: boolean | undefined;
+  onToggleIdeBridgeMuted?: (() => void) | undefined;
+  onSendToRivalReview?: (() => void) | undefined;
   onSelectSecondaryTab?: ((tabId: string) => void) | undefined;
   onSwapSplit?: (() => void) | undefined;
   onCloseSplit?: (() => void) | undefined;
@@ -72,6 +75,9 @@ export function GlassTabContent({
   splitOptions,
   onToggleMarkdownSplit,
   onSendToLocalAi,
+  ideBridgeMuted,
+  onToggleIdeBridgeMuted,
+  onSendToRivalReview,
   onSelectSecondaryTab,
   onSwapSplit,
   onCloseSplit,
@@ -149,6 +155,9 @@ export function GlassTabContent({
         onSetDiffScope={onSetDiffScope}
         onSave={onSave}
         onDiscard={onDiscard}
+        ideBridgeMuted={!isSecondary ? ideBridgeMuted : undefined}
+        onToggleIdeBridgeMuted={!isSecondary ? onToggleIdeBridgeMuted : undefined}
+        onSendToRivalReview={!isSecondary ? onSendToRivalReview : undefined}
       />
       <GlassPeekBody
         projectRoot={projectRoot}

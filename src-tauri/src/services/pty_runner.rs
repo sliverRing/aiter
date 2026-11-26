@@ -5,7 +5,9 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::contracts::{PaneStatus, PtyExitEvent, PtyOscCwdEvent, PtyStatusEvent};
+use crate::contracts::{
+    AgentAttentionKind, AgentStatusState, PaneStatus, PtyExitEvent, PtyOscCwdEvent, PtyStatusEvent,
+};
 use crate::services::ansi::{strip_ansi, CompiledTrigger, TerminalStreamParser};
 use crate::services::shell_integration::shell_quote;
 
@@ -148,6 +150,15 @@ struct OutputLoopState<'a> {
     last_state: PaneStatus,
     last_cwd: Option<String>,
     last_trigger_at: Option<Instant>,
+    seen_structured_protocol: bool,
+}
+
+fn map_agent_state_to_pane_status(state: AgentStatusState) -> PaneStatus {
+    match state {
+        AgentStatusState::Working => PaneStatus::Running,
+        AgentStatusState::Blocked | AgentStatusState::Error => PaneStatus::Attention,
+        AgentStatusState::Done | AgentStatusState::Idle => PaneStatus::Idle,
+    }
 }
 
 fn coalesce_chunk(rx: &mpsc::Receiver<Vec<u8>>, first: Vec<u8>) -> Vec<u8> {
@@ -182,18 +193,38 @@ fn process_batch(state: &mut OutputLoopState<'_>, batch: Vec<u8>) -> bool {
         }
     }
 
-    let throttled_trigger = signals.trigger_notice.filter(|_| {
-        let allow = state
-            .last_trigger_at
-            .is_none_or(|prev| prev.elapsed() >= TRIGGER_COOLDOWN);
-        if allow {
-            state.last_trigger_at = Some(Instant::now());
-        }
-        allow
-    });
+    let throttled_trigger = if state.seen_structured_protocol || signals.agent_state.is_some() {
+        None
+    } else {
+        signals.trigger_notice.filter(|_| {
+            let allow = state
+                .last_trigger_at
+                .is_none_or(|prev| prev.elapsed() >= TRIGGER_COOLDOWN);
+            if allow {
+                state.last_trigger_at = Some(Instant::now());
+            }
+            allow
+        })
+    };
     let notice = signals.notice.or(throttled_trigger);
 
-    if signals.bell || notice.is_some() || !signals.detected_ports.is_empty() {
+    if let Some(agent_state) = signals.agent_state {
+        state.seen_structured_protocol = true;
+        let ports = merge_ports(&state.stream_state.detected_ports, &signals.detected_ports);
+        let next_state = map_agent_state_to_pane_status(agent_state);
+        state.last_state = next_state;
+        state.event_sink.on_status(PtyStatusEvent {
+            pty_id: state.pty_id.to_string(),
+            state: next_state,
+            bell: signals.bell,
+            notice: notice.or(signals.status_detail.clone()),
+            detected_ports: ports,
+            progress: signals.progress,
+            attention_kind: signals.attention_kind,
+            status_detail: signals.status_detail,
+            structured_protocol: true,
+        });
+    } else if signals.bell || notice.is_some() || !signals.detected_ports.is_empty() {
         let ports = merge_ports(&state.stream_state.detected_ports, &signals.detected_ports);
         let next_state = if notice.is_some() || signals.bell {
             PaneStatus::Attention
@@ -207,6 +238,24 @@ fn process_batch(state: &mut OutputLoopState<'_>, batch: Vec<u8>) -> bool {
             bell: signals.bell,
             notice,
             detected_ports: ports,
+            progress: signals.progress,
+            attention_kind: signals.bell.then_some(AgentAttentionKind::Generic),
+            status_detail: None,
+            structured_protocol: state.seen_structured_protocol,
+        });
+    } else if let Some(progress) = signals.progress {
+        // Pure OSC 9;4 progress updates keep current state and must never raise Attention.
+        let ports = snapshot_ports(&state.stream_state.detected_ports);
+        state.event_sink.on_status(PtyStatusEvent {
+            pty_id: state.pty_id.to_string(),
+            state: state.last_state,
+            bell: false,
+            notice: None,
+            detected_ports: ports,
+            progress: Some(progress),
+            attention_kind: None,
+            status_detail: None,
+            structured_protocol: state.seen_structured_protocol,
         });
     } else if state.last_state != PaneStatus::Running {
         state.last_state = PaneStatus::Running;
@@ -217,6 +266,10 @@ fn process_batch(state: &mut OutputLoopState<'_>, batch: Vec<u8>) -> bool {
             bell: false,
             notice: None,
             detected_ports: ports,
+            progress: None,
+            attention_kind: None,
+            status_detail: None,
+            structured_protocol: state.seen_structured_protocol,
         });
     }
     sink_alive
@@ -259,35 +312,43 @@ pub fn spawn_output_pipeline(
             last_state: PaneStatus::Idle,
             last_cwd: None,
             last_trigger_at: None,
+            seen_structured_protocol: false,
         };
 
         loop {
-            let first =
-                if has_output && !waiting_emitted && state.last_state != PaneStatus::Attention {
-                    let elapsed = last_output_at.elapsed();
-                    if elapsed >= SILENCE_WAITING_THRESHOLD {
-                        waiting_emitted = true;
-                        state.last_state = PaneStatus::Waiting;
-                        state.event_sink.on_status(PtyStatusEvent {
-                            pty_id: pty_id.clone(),
-                            state: PaneStatus::Waiting,
-                            bell: false,
-                            notice: None,
-                            detected_ports: snapshot_ports(&stream_state.detected_ports),
-                        });
-                        continue;
-                    }
-                    match rx.recv_timeout(SILENCE_WAITING_THRESHOLD.saturating_sub(elapsed)) {
-                        Ok(chunk) => chunk,
-                        Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                    }
-                } else {
-                    match rx.recv() {
-                        Ok(chunk) => chunk,
-                        Err(_) => break,
-                    }
-                };
+            let first = if has_output
+                && !waiting_emitted
+                && !state.seen_structured_protocol
+                && state.last_state != PaneStatus::Attention
+            {
+                let elapsed = last_output_at.elapsed();
+                if elapsed >= SILENCE_WAITING_THRESHOLD {
+                    waiting_emitted = true;
+                    state.last_state = PaneStatus::Waiting;
+                    state.event_sink.on_status(PtyStatusEvent {
+                        pty_id: pty_id.clone(),
+                        state: PaneStatus::Waiting,
+                        bell: false,
+                        notice: None,
+                        detected_ports: snapshot_ports(&stream_state.detected_ports),
+                        progress: None,
+                        attention_kind: None,
+                        status_detail: None,
+                        structured_protocol: false,
+                    });
+                    continue;
+                }
+                match rx.recv_timeout(SILENCE_WAITING_THRESHOLD.saturating_sub(elapsed)) {
+                    Ok(chunk) => chunk,
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            } else {
+                match rx.recv() {
+                    Ok(chunk) => chunk,
+                    Err(_) => break,
+                }
+            };
 
             let batch = coalesce_chunk(&rx, first);
             has_output = true;

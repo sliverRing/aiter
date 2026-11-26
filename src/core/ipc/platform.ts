@@ -1,6 +1,7 @@
 import type {
   CliInstallStatus,
   FinderActionStatus,
+  IdeContextSyncRequest,
   PlatformStatus,
   WindowBootContext,
   WindowOpenScratchResult,
@@ -57,4 +58,8 @@ export async function platformInstallFinderAction(): Promise<FinderActionStatus>
 
 export async function platformUninstallFinderAction(): Promise<FinderActionStatus> {
   return invokeCommand<FinderActionStatus>('platform_uninstall_finder_action');
+}
+
+export async function ideBridgeSyncContext(req: IdeContextSyncRequest): Promise<void> {
+  await invokeCommand<void>('ide_bridge_sync_context', { req });
 }

@@ -4,12 +4,13 @@ import { useI18n } from '@/core/i18n';
 import { openExternalUrl } from '@/core/ipc';
 import { getShortcutKeycaps } from '@/core/shortcuts/registry';
 import { SkinIcon } from '@/design-system/icons';
-import { FloatingMenu, IconButton, StatusDot } from '@/design-system/primitives';
+import { FloatingMenu, IconButton, StatusDot, encodeTooltipKeys } from '@/design-system/primitives';
 import { RemoteHostStatsBar, useRemoteStore } from '@/features/remote';
 import {
   aggregateTabStatus,
   canCloseTabInWorkspace,
   collectLeafPaneIds,
+  listAttentionPanes,
   useDraftStore,
   useTerminalStore,
 } from '@/features/terminal';
@@ -52,6 +53,7 @@ export function Titlebar() {
   const countBusyInTab = useTerminalStore((s) => s.countBusyInTab);
   const closeTabForce = useTerminalStore((s) => s.closeTabForce);
   const closeOtherTabsForce = useTerminalStore((s) => s.closeOtherTabsForce);
+  const jumpNextAttention = useTerminalStore((s) => s.jumpNextAttention);
 
   const [editingTabId, setEditingTabId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
@@ -85,6 +87,7 @@ export function Titlebar() {
   const livePorts = Array.from(
     new Set(Object.values(panes).flatMap((pane) => pane.activePorts)),
   ).slice(0, 4);
+  const attentionPanes = listAttentionPanes(tabs, panes);
 
   const handleCloseTab = (tabId: string) => {
     const busy = countBusyInTab(tabId);
@@ -299,6 +302,19 @@ export function Titlebar() {
       <div data-tauri-drag-region className="h-full min-w-[20px] flex-1" />
 
       <div data-tauri-drag-region="false" className="flex shrink-0 items-center gap-1">
+        {attentionPanes.length > 0 ? (
+          <button
+            type="button"
+            aria-label={t('titlebar.attentionPendingAria')}
+            data-tooltip={attentionPanes.map((p) => p.title).join(' · ')}
+            data-tooltip-keys={encodeTooltipKeys(getShortcutKeycaps('terminal.jumpNextAttention'))}
+            onClick={() => jumpNextAttention()}
+            className="glass-pill inline-flex h-[24px] cursor-pointer items-center gap-1 rounded-skin-sm border border-status-deleted/40 bg-status-deleted/12 px-2 text-[10.5px] font-medium text-status-deleted tabular-nums-strict transition-colors hover:border-status-deleted/70"
+          >
+            <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-status-deleted" />
+            <span>{t('titlebar.attentionPending', { count: attentionPanes.length })}</span>
+          </button>
+        ) : null}
         {workspaceKind === 'remote-sftp' ? (
           <RemoteHostStatsBar enabled={showRemoteStats} onToggle={toggleShowRemoteStats} />
         ) : null}

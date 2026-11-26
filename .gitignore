@@ -19,8 +19,9 @@ Thumbs.db
 # Temp test artifacts
 .tmp-contracts/
 
-# Internal design docs
+# Internal design docs & standalone website (never commit)
 dev-docs/
+official-website/
 
 # Local signing & notarization credentials (never commit)
 .secrets/

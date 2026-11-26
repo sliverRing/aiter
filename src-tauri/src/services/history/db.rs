@@ -114,6 +114,20 @@ CREATE VIRTUAL TABLE IF NOT EXISTS db_query_history_fts USING fts5(
   sql_text,
   connection_name
 );
+
+CREATE TABLE IF NOT EXISTS turn_checkpoints (
+  id TEXT PRIMARY KEY,
+  project_root TEXT NOT NULL,
+  pane_id TEXT NOT NULL,
+  tree_oid TEXT NOT NULL,
+  head_oid TEXT,
+  created_at TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  file_count INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_turn_checkpoints_project
+  ON turn_checkpoints (project_root, created_at DESC);
 ";
 
 pub fn map_sqlite_err(err: &rusqlite::Error) -> AppError {
@@ -159,11 +173,11 @@ pub fn open_history_db(db_path: &Path) -> Result<Connection, AppError> {
         conn.execute_batch("UPDATE ai_sessions SET source_mtime = 0; PRAGMA user_version = 2;")
             .map_err(|err| map_sqlite_err(&err))?;
     }
-    if user_version < 3 {
+    if user_version < 4 {
         conn.execute_batch(
-            "DELETE FROM ai_sessions WHERE cli_type NOT IN ('claude', 'codex');
+            "DELETE FROM ai_sessions WHERE cli_type NOT IN ('claude', 'codex', 'opencode');
              DELETE FROM ai_sessions_fts WHERE id NOT IN (SELECT id FROM ai_sessions);
-             PRAGMA user_version = 3;",
+             PRAGMA user_version = 4;",
         )
         .map_err(|err| map_sqlite_err(&err))?;
     }

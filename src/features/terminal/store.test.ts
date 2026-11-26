@@ -17,6 +17,7 @@ vi.mock('@/core/ipc', () => ({
   ptyReadTail: vi.fn(() => Promise.resolve({ ptyId: 'pty-1', lines: [] })),
   settingsSave: vi.fn(() => Promise.resolve()),
   openExternalUrl: vi.fn(() => Promise.resolve()),
+  gitCheckpointCreate: vi.fn(() => Promise.resolve({ checkpoint: null, skippedReason: null })),
 }));
 
 import type { CliPreset, ProjectConfig } from '@/core/contracts/generated';
@@ -24,7 +25,12 @@ import { useToastStore } from '@/core/toast';
 import { useSkinStore } from '@/skins';
 import { useDraftStore } from './draftStore';
 import { useTerminalStore } from './store';
-import { canClosePaneInWorkspace, canCloseTabInWorkspace, createLaunchSpec } from './storeHelpers';
+import {
+  canClosePaneInWorkspace,
+  canCloseTabInWorkspace,
+  createLaunchSpec,
+  listAttentionPanes,
+} from './storeHelpers';
 
 const CODEX_PRESET: CliPreset = {
   id: 'codex',
@@ -832,5 +838,103 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
     expect(useTerminalStore.getState().broadcastBracketedTextToActiveTab('check logs', true)).toBe(
       2,
     );
+  });
+
+  it('tracks OSC 9;4 progress without raising Attention and tracks OSC 0/2 micro-title', () => {
+    const store = useTerminalStore.getState();
+    store.initForProject(makeConfig([], null), [CODEX_PRESET]);
+    const paneId = useTerminalStore.getState().tabs[0]?.focusedPaneId ?? '';
+    store.launchPanePreset(paneId, CODEX_PRESET, false);
+    store.setPanePty(paneId, 'pty-prog-1', 'Codex');
+
+    store.applyStatusEvent({
+      ptyId: 'pty-prog-1',
+      state: 'running',
+      bell: false,
+      notice: null,
+      detectedPorts: [],
+      progress: { state: 'normal', percent: 55 },
+      attentionKind: null,
+      statusDetail: null,
+      structuredProtocol: false,
+    });
+
+    let pane = useTerminalStore.getState().panes[paneId];
+    expect(pane?.status).toBe('running');
+    expect(pane?.unreadAttention).toBe(false);
+    expect(pane?.progress).toEqual({ state: 'normal', percent: 55 });
+
+    store.applyStatusEvent({
+      ptyId: 'pty-prog-1',
+      state: 'running',
+      bell: false,
+      notice: null,
+      detectedPorts: [],
+      progress: { state: 'clear', percent: null },
+      attentionKind: null,
+      statusDetail: null,
+      structuredProtocol: false,
+    });
+    store.setPaneOscTitle(paneId, 'Indexing tests...');
+
+    pane = useTerminalStore.getState().panes[paneId];
+    expect(pane?.progress).toBeNull();
+    expect(pane?.oscTitle).toBe('Indexing tests...');
+  });
+
+  it('orders attention panes FIFO across tabs, jumps with Cmd+Shift+U, and dequeues on user input', () => {
+    const store = useTerminalStore.getState();
+    store.initForProject(makeConfig([], null), [CODEX_PRESET]);
+    const tab1 = useTerminalStore.getState().tabs[0];
+    if (!tab1) return;
+    const p1 = tab1.focusedPaneId;
+    store.launchPanePreset(p1, CODEX_PRESET, false);
+    store.setPanePty(p1, 'pty-fifo-1', 'Claude');
+
+    store.createTab(CODEX_PRESET);
+    const tab2 = useTerminalStore.getState().tabs[1];
+    if (!tab2) return;
+    const p2 = tab2.focusedPaneId;
+    store.setPanePty(p2, 'pty-fifo-2', 'Codex');
+
+    // Currently viewing tab2/p2, make p1 and p2 request attention cleanly in order
+    useTerminalStore.setState((s) => {
+      const pane1 = s.panes[p1];
+      const pane2 = s.panes[p2];
+      if (!pane1 || !pane2) return s;
+      return {
+        panes: {
+          ...s.panes,
+          [p2]: { ...pane2, status: 'attention', attentionSinceMs: 200, attentionKind: 'question' },
+          [p1]: {
+            ...pane1,
+            status: 'attention',
+            unreadAttention: true,
+            attentionSinceMs: 100,
+            attentionKind: 'permission',
+          },
+        },
+      };
+    });
+
+    const queue = listAttentionPanes(
+      useTerminalStore.getState().tabs,
+      useTerminalStore.getState().panes,
+    );
+    expect(queue.map((q) => q.paneId)).toEqual([p1, p2]);
+
+    expect(useTerminalStore.getState().jumpNextAttention()).toBe(true);
+    expect(useTerminalStore.getState().activeTabId).toBe(tab1.id);
+
+    // User input immediately dequeues p1, leaving only p2
+    useTerminalStore.getState().markPaneUserInput(p1);
+    const afterInput = listAttentionPanes(
+      useTerminalStore.getState().tabs,
+      useTerminalStore.getState().panes,
+    );
+    expect(afterInput.map((q) => q.paneId)).toEqual([p2]);
+
+    expect(useTerminalStore.getState().jumpNextAttention()).toBe(true);
+    expect(useTerminalStore.getState().activeTabId).toBe(tab2.id);
   });
 });

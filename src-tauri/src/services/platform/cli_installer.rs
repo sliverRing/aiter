@@ -34,9 +34,10 @@ fn xml_escape(raw: &str) -> String {
 pub fn render_cli_script(app_target: &Path) -> String {
     let quoted_target = sh_single_quote(&app_target.to_string_lossy());
     let is_app_bundle = app_target.extension().and_then(|e| e.to_str()) == Some("app");
-    let (launch_bare, launch_scratch, launch_ssh, launch_dir) = if is_app_bundle {
+    let (launch_bare, launch_ctl, launch_scratch, launch_ssh, launch_dir) = if is_app_bundle {
         (
             "open -a \"$APP_TARGET\"",
+            "exec \"$APP_TARGET/Contents/MacOS/aiter\" \"$@\"",
             "open -a \"$APP_TARGET\" \"aiter://scratch\"",
             "open -a \"$APP_TARGET\" \"aiter://ssh?host=$ENCODED_SSH\"",
             "open -a \"$APP_TARGET\" \"$TARGET_DIR\"",
@@ -44,13 +45,14 @@ pub fn render_cli_script(app_target: &Path) -> String {
     } else {
         (
             "\"$APP_TARGET\" >/dev/null 2>&1 &",
+            "exec \"$APP_TARGET\" \"$@\"",
             "\"$APP_TARGET\" --scratch >/dev/null 2>&1 &",
             "\"$APP_TARGET\" ssh \"$2\" >/dev/null 2>&1 &",
             "\"$APP_TARGET\" \"$TARGET_DIR\" >/dev/null 2>&1 &",
         )
     };
     format!(
-        "#!/bin/sh\n{CLI_MARKER}\nset -eu\nAPP_TARGET='{quoted_target}'\nif [ $# -eq 0 ]; then\n  {launch_bare}\n  exit 0\nfi\nif [ \"$1\" = \"ssh\" ]; then\n  if [ $# -lt 2 ] || [ -z \"$2\" ]; then\n    printf 'Usage: aiter ssh <host>\\n' >&2\n    exit 1\n  fi\n  ENCODED_SSH=$(printf '%s' \"$2\" | sed 's/ /%20/g')\n  {launch_ssh}\n  exit 0\nfi\nfor arg in \"$@\"; do\n  case \"$arg\" in\n    -h|--help)\n      printf 'Usage: aiter [dir] | aiter --scratch | aiter ssh <host>\\n'\n      exit 0\n      ;;\n    -s|--scratch)\n      {launch_scratch}\n      exit 0\n      ;;\n    *)\n      if [ -d \"$arg\" ]; then\n        TARGET_DIR=$(cd \"$arg\" && pwd -P)\n      elif [ -e \"$arg\" ]; then\n        TARGET_DIR=$(cd \"$(dirname \"$arg\")\" && pwd -P)\n      else\n        printf 'aiter: directory not found: %s\\n' \"$arg\" >&2\n        exit 1\n      fi\n      {launch_dir}\n      ;;\n  esac\ndone\n"
+        "#!/bin/sh\n{CLI_MARKER}\nset -eu\nAPP_TARGET='{quoted_target}'\nif [ $# -eq 0 ]; then\n  {launch_bare}\n  exit 0\nfi\nif [ \"$1\" = \"ctl\" ]; then\n  {launch_ctl}\nfi\nif [ \"$1\" = \"ssh\" ]; then\n  if [ $# -lt 2 ] || [ -z \"$2\" ]; then\n    printf 'Usage: aiter ssh <host>\\n' >&2\n    exit 1\n  fi\n  ENCODED_SSH=$(printf '%s' \"$2\" | sed 's/ /%20/g')\n  {launch_ssh}\n  exit 0\nfi\nfor arg in \"$@\"; do\n  case \"$arg\" in\n    -h|--help)\n      printf 'Usage: aiter [dir] | aiter --scratch | aiter ssh <host> | aiter ctl <cmd>\\n'\n      exit 0\n      ;;\n    -s|--scratch)\n      {launch_scratch}\n      exit 0\n      ;;\n    *)\n      if [ -d \"$arg\" ]; then\n        TARGET_DIR=$(cd \"$arg\" && pwd -P)\n      elif [ -e \"$arg\" ]; then\n        TARGET_DIR=$(cd \"$(dirname \"$arg\")\" && pwd -P)\n      else\n        printf 'aiter: directory not found: %s\\n' \"$arg\" >&2\n        exit 1\n      fi\n      {launch_dir}\n      ;;\n  esac\ndone\n"
     )
 }
 

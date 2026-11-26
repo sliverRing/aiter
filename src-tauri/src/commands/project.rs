@@ -107,6 +107,9 @@ pub async fn window_register_project(
         .window_registry
         .register_local_project(&window_label, &cfg.path);
     state
+        .ide_bridge
+        .sync_open_workspaces(&state.window_registry.list_local_project_roots());
+    state
         .fs_watcher
         .watch_project(&app, &window_label, &cfg.path);
     if let Some(win) = app.get_webview_window(&window_label) {

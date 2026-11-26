@@ -51,6 +51,7 @@ fn spawns_pty_captures_output_and_cleans_up() -> Result<(), AppError> {
     let resp = manager.spawn(
         &PtySpawnRequest {
             window_label: "main".to_string(),
+            pane_id: None,
             cwd: None,
             preset_id: None,
             command: None,
@@ -61,6 +62,8 @@ fn spawns_pty_captures_output_and_cleans_up() -> Result<(), AppError> {
             ssh_remote_dir: None,
             cols: 80,
             rows: 24,
+            pixel_width: None,
+            pixel_height: None,
         },
         Arc::new(TestOutputSink {
             chunks: Arc::clone(&output),
@@ -101,6 +104,7 @@ fn spawn_command_sets_terminal_defaults_before_request_overrides() {
     let env_map = HashMap::from([("PATH".to_string(), "/usr/bin".to_string())]);
     let base_req = PtySpawnRequest {
         window_label: "main".to_string(),
+        pane_id: None,
         cwd: None,
         preset_id: Some("codex".to_string()),
         command: Some("codex".to_string()),
@@ -114,6 +118,8 @@ fn spawn_command_sets_terminal_defaults_before_request_overrides() {
         ssh_remote_dir: None,
         cols: 80,
         rows: 24,
+        pixel_width: None,
+        pixel_height: None,
     };
     let default_cmd =
         super::build_spawn_command("/bin/zsh", &env_map, &base_req, Path::new("/tmp"));
@@ -176,6 +182,7 @@ fn reaps_natural_exit_reports_exit_code_and_skips_dead_write_batch_targets() -> 
     let resp = manager.spawn(
         &PtySpawnRequest {
             window_label: "main".to_string(),
+            pane_id: None,
             cwd: None,
             preset_id: None,
             command: None,
@@ -186,6 +193,8 @@ fn reaps_natural_exit_reports_exit_code_and_skips_dead_write_batch_targets() -> 
             ssh_remote_dir: None,
             cols: 80,
             rows: 24,
+            pixel_width: None,
+            pixel_height: None,
         },
         Arc::new(TestOutputSink {
             chunks: Arc::clone(&output),

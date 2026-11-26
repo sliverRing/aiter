@@ -415,5 +415,6 @@ pub fn parse_session_file<S: BuildHasher>(
     match cli_type {
         SessionCliKind::Claude => parse_claude_jsonl(path),
         SessionCliKind::Codex => parse_codex_jsonl(path, codex_titles),
+        SessionCliKind::Opencode => None,
     }
 }

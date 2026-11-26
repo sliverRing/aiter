@@ -1,20 +1,36 @@
 import { type DragEvent, useState } from 'react';
 
-import { useI18n } from '@/core/i18n';
-import { openExternalUrl } from '@/core/ipc';
+import { formatAppError, useI18n } from '@/core/i18n';
+import {
+  clipboardWriteText,
+  gitCheckpointPreview,
+  gitCheckpointRestore,
+  gitWorktreeRemove,
+  normalizeIpcError,
+  openExternalUrl,
+} from '@/core/ipc';
 import { getShortcutKeycaps } from '@/core/shortcuts/registry';
 import { useToastStore } from '@/core/toast';
 import { formatRelativeCwd } from '@/core/utils';
 import { SkinIcon } from '@/design-system/icons';
 import { StatusDot, encodeTooltipKeys } from '@/design-system/primitives';
+import { usePeekStore } from '@/features/peek';
 import { usePresetStore } from '@/features/presets';
+import { useTreeStore } from '@/features/sidebar';
 import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
 import { QuickLauncher } from './QuickLauncher';
 import { XtermPane } from './XtermPane';
-import { MAX_PANES_PER_TAB, type SplitCheckResult, type SplitGuardReason } from './splitTree';
+import { buildHandoffBriefPrompt, pickRivalAiPane } from './crossAgentHandoff';
+import {
+  MAX_PANES_PER_TAB,
+  type SplitCheckResult,
+  type SplitGuardReason,
+  collectLeafPaneIds,
+} from './splitTree';
 import { useTerminalStore } from './store';
 import { canClosePaneInWorkspace } from './storeHelpers';
+import { readPaneTailSync } from './xtermHelpers';
 
 export interface PaneFrameProps {
   paneId: string;
@@ -48,6 +64,7 @@ export function PaneFrame({
   const countBusyInPane = useTerminalStore((s) => s.countBusyInPane);
   const closePaneForce = useTerminalStore((s) => s.closePaneForce);
   const injectPathToPane = useTerminalStore((s) => s.injectPathToPane);
+  const setPaneCheckpoint = useTerminalStore((s) => s.setPaneCheckpoint);
   const showToast = useToastStore((s) => s.showToast);
 
   const windowLabel = useWorkspaceStore((s) => s.windowLabel);
@@ -93,6 +110,95 @@ export function PaneFrame({
       body: t('confirm.closePaneBody', { count: busy }),
       onConfirm: () => closePaneForce(paneId),
     });
+  };
+
+  const handleUndoTurn = async () => {
+    const cpId = pane.latestCheckpointId;
+    if (!cpId || !projectRoot) return;
+    try {
+      const preview = await gitCheckpointPreview(projectRoot, cpId);
+      if (preview.changes.length === 0) {
+        showToast(t('terminal.undoTurnEmpty'), 'info');
+        return;
+      }
+      const filesSummary = preview.changes
+        .slice(0, 8)
+        .map((c) => `• ${c.relPath}`)
+        .join('\n');
+      const more = preview.changes.length > 8 ? `\n(+${preview.changes.length - 8})` : '';
+      const headNotice = preview.headMoved
+        ? `${t('terminal.undoTurnHeadMoved', {
+            summary: preview.headCommitSummary ?? '',
+          })}\n\n`
+        : '';
+      requestConfirm({
+        title: t('terminal.undoTurnTitle'),
+        body: `${headNotice}${filesSummary}${more}`,
+        onConfirm: () => {
+          void gitCheckpointRestore(projectRoot, cpId)
+            .then((restored) => {
+              setPaneCheckpoint(paneId, null);
+              void useTreeStore.getState().refreshGitStatus();
+              const modifiedPaths = restored.changes.map((c) => c.relPath);
+              void usePeekStore.getState().handleFsChanged(modifiedPaths, []);
+              showToast(
+                t('terminal.undoTurnDoneToast', { count: restored.changes.length }),
+                'info',
+              );
+            })
+            .catch((err: unknown) => {
+              showToast(formatAppError(normalizeIpcError(err), t), 'error');
+            });
+        },
+      });
+    } catch (err: unknown) {
+      showToast(formatAppError(normalizeIpcError(err), t), 'error');
+    }
+  };
+
+  const handleRemoveWorktree = () => {
+    if (!projectRoot || !pane.worktreeRoot) return;
+    const targetRoot = pane.worktreeRoot;
+    const branchLabel = pane.worktreeBranch ?? targetRoot;
+    requestConfirm({
+      title: t('pane.worktreeRemoveTitle'),
+      body: t('pane.worktreeRemoveBody', { branch: branchLabel }),
+      onConfirm: () => {
+        void gitWorktreeRemove(projectRoot, targetRoot, true)
+          .then(() => {
+            if (canClose) {
+              closePaneForce(paneId);
+            } else {
+              useTerminalStore.getState().clearPaneWorktree(paneId);
+            }
+            showToast(t('pane.worktreeRemovedToast', { branch: branchLabel }), 'info');
+          })
+          .catch((err: unknown) => {
+            showToast(formatAppError(normalizeIpcError(err), t), 'error');
+          });
+      },
+    });
+  };
+
+  const handleHandoff = () => {
+    if (pane.mode !== 'terminal') return;
+    const tail = readPaneTailSync(paneId) ?? [];
+    const prompt = buildHandoffBriefPrompt(pane.title, pane.liveCwd, tail);
+    const term = useTerminalStore.getState();
+    const activeTab = term.tabs.find((tab) => tab.id === term.activeTabId);
+    const candidateIds = activeTab ? collectLeafPaneIds(activeTab.root) : [];
+    const rival = pickRivalAiPane(term.panes, candidateIds, paneId, false);
+    if (rival) {
+      term.injectDraftToTarget(rival.id, prompt);
+      term.focusPane(rival.id);
+      showToast(t('terminal.handoffSentToast', { name: rival.title }), 'info');
+      return;
+    }
+    void clipboardWriteText(prompt).catch(() => {});
+    if (splitRightCheck.allowed) {
+      term.splitPane(paneId, 'horizontal');
+    }
+    showToast(t('terminal.handoffCopiedToast'), 'info');
   };
 
   const handleDrop = (e: DragEvent<HTMLDivElement>) => {
@@ -146,11 +252,41 @@ export function PaneFrame({
       <div
         data-focused={isFocused ? 'true' : 'false'}
         className={[
-          'skin-pane-header flex h-pane-header w-full shrink-0 items-center justify-between px-2.5 text-[11px] select-none transition-colors',
+          'skin-pane-header relative flex h-pane-header w-full shrink-0 items-center justify-between px-2.5 text-[11px] select-none transition-colors',
           sshEnvTag === 'prod' ? 'border-t-2 border-t-status-deleted' : '',
           isFocused ? 'bg-drawer text-primary' : 'bg-sidebar/60 text-muted opacity-75',
         ].join(' ')}
       >
+        {pane.progress && pane.progress.state !== 'clear' ? (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute top-0 right-0 left-0 h-[1.5px] overflow-hidden bg-subtle/25"
+          >
+            <div
+              style={{
+                width:
+                  pane.progress.state === 'indeterminate'
+                    ? '40%'
+                    : `${Math.max(4, Math.min(100, pane.progress.percent ?? 100))}%`,
+              }}
+              className={[
+                'h-full transition-[width] duration-200',
+                pane.progress.state === 'error'
+                  ? 'bg-status-deleted'
+                  : pane.progress.state === 'paused'
+                    ? 'bg-status-modified'
+                    : pane.progress.state === 'indeterminate'
+                      ? 'animate-pulse bg-accent-alt'
+                      : 'bg-accent-alt',
+              ].join(' ')}
+            />
+          </div>
+        ) : pane.status === 'running' && pane.mode === 'terminal' ? (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute top-0 right-0 left-0 h-[1.5px] bg-accent/30"
+          />
+        ) : null}
         <div className="flex min-w-0 items-center gap-1.5">
           <span
             className={[
@@ -168,6 +304,14 @@ export function PaneFrame({
           >
             {pane.mode === 'launcher' ? t('launcher.newSessionTab') : pane.title}
           </span>
+          {pane.mode === 'terminal' && pane.oscTitle && pane.oscTitle !== pane.title ? (
+            <span
+              data-tooltip={pane.oscTitle}
+              className="hidden max-w-[180px] truncate text-[10px] text-muted md:inline"
+            >
+              · {pane.oscTitle}
+            </span>
+          ) : null}
           {sshEnvTag ? (
             <span
               className={[
@@ -182,6 +326,26 @@ export function PaneFrame({
               {t(
                 `terminal.sshEnv${sshEnvTag === 'prod' ? 'Prod' : sshEnvTag === 'staging' ? 'Staging' : 'Dev'}`,
               )}
+            </span>
+          ) : null}
+          {pane.worktreeBranch ? (
+            <span className="inline-flex max-w-[140px] shrink-0 items-center gap-1 rounded-[4px] border border-subtle bg-surface/80 px-1.5 py-0.5 font-mono text-[10px] text-accent-alt">
+              <SkinIcon name="git-changes" size={14} packId={packId} />
+              <span className="truncate">{pane.worktreeBranch}</span>
+              {pane.worktreeRoot && projectRoot ? (
+                <button
+                  type="button"
+                  aria-label={t('pane.worktreeRemoveAria')}
+                  data-tooltip={t('pane.worktreeRemoveAria')}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleRemoveWorktree();
+                  }}
+                  className="cursor-pointer text-muted hover:text-status-deleted"
+                >
+                  <SkinIcon name="close" size={14} packId={packId} />
+                </button>
+              ) : null}
             </span>
           ) : null}
           {relCwd ? (
@@ -218,6 +382,35 @@ export function PaneFrame({
               : 'opacity-0 group-hover/pane:opacity-100',
           ].join(' ')}
         >
+          {pane.mode === 'terminal' && pane.ptyId ? (
+            <button
+              type="button"
+              aria-label={t('terminal.handoffAria')}
+              data-tooltip={t('terminal.handoffAria')}
+              onClick={(e) => {
+                e.stopPropagation();
+                handleHandoff();
+              }}
+              className="inline-flex cursor-pointer items-center gap-0.5 rounded-[4px] px-1 py-0.5 text-[10px] text-muted hover:bg-hover hover:text-accent-alt"
+            >
+              <SkinIcon name="send-to-terminal" size={14} packId={packId} />
+            </button>
+          ) : null}
+          {pane.latestCheckpointId && projectRoot ? (
+            <button
+              type="button"
+              aria-label={t('terminal.undoTurnAria')}
+              data-tooltip={t('terminal.undoTurnAria')}
+              onClick={(e) => {
+                e.stopPropagation();
+                void handleUndoTurn();
+              }}
+              className="inline-flex cursor-pointer items-center gap-0.5 rounded-[4px] px-1 py-0.5 text-[10px] text-muted hover:bg-hover hover:text-accent-alt"
+            >
+              <SkinIcon name="discard" size={14} packId={packId} />
+              <span className="hidden lg:inline">{t('terminal.undoTurnBtn')}</span>
+            </button>
+          ) : null}
           <button
             type="button"
             aria-label={t('pane.splitRightAria')}

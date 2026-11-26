@@ -1,8 +1,11 @@
 {
   "files": {
     "ignore": [
+      ".secrets",
+      ".tmp-contracts",
       "dist",
       "node_modules",
+      "official-website",
       "src-tauri/target",
       "src-tauri/gen",
       "src/core/contracts/generated"

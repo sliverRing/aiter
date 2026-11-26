@@ -8,7 +8,8 @@ use std::process::Stdio;
 use crate::contracts::{
     GitBranchItem, GitBranchOverview, GitCommitFileEntry, GitCommitResult, GitDiffResult,
     GitDiffScope, GitFileStatus, GitHunkAction, GitLogEntry, GitStashAction, GitStashItem,
-    GitSyncAction, GitSyncResult, GitWorktreeItem,
+    GitSyncAction, GitSyncResult, GitWorktreeCreateRequest, GitWorktreeCreateResult,
+    GitWorktreeItem,
 };
 use crate::error::{AppError, ErrorCode};
 use crate::services::config_io::detect_git_branch_with_path;
@@ -906,6 +907,155 @@ pub fn commit_file_diff_with_env<S: BuildHasher>(
     })
 }
 
+fn sanitize_worktree_branch_input(raw: &str) -> Result<String, AppError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('-')
+        || trimmed.contains("..")
+        || trimmed.contains('\\')
+        || trimmed.chars().any(char::is_whitespace)
+    {
+        return Err(AppError::new(
+            ErrorCode::InvalidInput,
+            "Invalid git branch name for worktree",
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn sanitize_worktree_folder_name(branch: &str) -> String {
+    let mut out = String::with_capacity(branch.len());
+    for ch in branch.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+            out.push(ch);
+        } else {
+            out.push('-');
+        }
+    }
+    let trimmed = out.trim_matches('-');
+    if trimmed.is_empty() {
+        "worktree".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+pub fn create_worktree_with_env<S: BuildHasher>(
+    req: &GitWorktreeCreateRequest,
+    env_map: Option<&HashMap<String, String, S>>,
+) -> Result<GitWorktreeCreateResult, AppError> {
+    let branch = sanitize_worktree_branch_input(&req.branch_name)?;
+    let (canon_root, git_bin, prefix) = require_repo_context(&req.project_root, env_map)?;
+    let toplevel =
+        resolve_repo_toplevel_with_env(&git_bin, &canon_root, env_map).unwrap_or(canon_root);
+    let repo_name = toplevel
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or("repo");
+    let base_dir = toplevel
+        .parent()
+        .map_or_else(std::env::temp_dir, Path::to_path_buf)
+        .join(".aiter-worktrees")
+        .join(repo_name);
+    fs::create_dir_all(&base_dir)
+        .map_err(|err| AppError::new(ErrorCode::GitError, err.to_string()))?;
+
+    let wt_dir = base_dir.join(sanitize_worktree_folder_name(&branch));
+    let wt_arg = wt_dir.to_string_lossy().to_string();
+
+    let ref_check = git_command(&git_bin, &toplevel, env_map)
+        .args([
+            "show-ref",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{branch}"),
+        ])
+        .output()
+        .map_err(|err| AppError::new(ErrorCode::GitError, err.to_string()))?;
+    let branch_exists = ref_check.status.success();
+
+    let mut args: Vec<String> = vec!["worktree".to_string(), "add".to_string()];
+    if !branch_exists {
+        args.push("-b".to_string());
+        args.push(branch.clone());
+    }
+    args.push(wt_arg);
+    if branch_exists {
+        args.push(branch.clone());
+    } else if let Some(base_ref) = req
+        .base_ref
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.starts_with('-'))
+    {
+        args.push(base_ref.to_string());
+    }
+
+    let out = git_command(&git_bin, &toplevel, env_map)
+        .args(&args)
+        .output()
+        .map_err(|err| AppError::new(ErrorCode::GitError, err.to_string()))?;
+    if !out.status.success() {
+        return Err(git_err(&out, "Failed to create git worktree"));
+    }
+
+    let resolved_wt = fs::canonicalize(&wt_dir).unwrap_or(wt_dir);
+    let trimmed_prefix = prefix.trim_matches('/');
+    let final_path = if trimmed_prefix.is_empty() {
+        resolved_wt
+    } else {
+        let sub = resolved_wt.join(trimmed_prefix);
+        if sub.exists() {
+            sub
+        } else {
+            resolved_wt
+        }
+    };
+
+    Ok(GitWorktreeCreateResult {
+        path: final_path.to_string_lossy().to_string(),
+        branch,
+        created_branch: !branch_exists,
+    })
+}
+
+pub fn remove_worktree_with_env<S: BuildHasher>(
+    project_root: &str,
+    worktree_path: &str,
+    force: bool,
+    env_map: Option<&HashMap<String, String, S>>,
+) -> Result<(), AppError> {
+    let (canon_root, git_bin, _) = require_repo_context(project_root, env_map)?;
+    let target = Path::new(worktree_path.trim());
+    let resolved = fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
+    let is_aiter_worktree = resolved
+        .components()
+        .any(|c| c.as_os_str() == ".aiter-worktrees");
+    if !is_aiter_worktree {
+        return Err(AppError::new(
+            ErrorCode::InvalidInput,
+            "Only isolated Aiter worktrees can be removed here",
+        ));
+    }
+
+    let target_str = resolved.to_string_lossy().to_string();
+    let mut args = vec!["worktree", "remove"];
+    if force {
+        args.push("--force");
+    }
+    args.push(&target_str);
+
+    let out = git_command(&git_bin, &canon_root, env_map)
+        .args(args)
+        .output()
+        .map_err(|err| AppError::new(ErrorCode::GitError, err.to_string()))?;
+    if !out.status.success() {
+        return Err(git_err(&out, "Failed to remove git worktree"));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -1127,5 +1277,42 @@ mod tests {
         let valid_patch =
             "--- a/packages/web/src/App.tsx\n+++ b/packages/web/src/App.tsx\n@@ -1 +1 @@\n-a\n+b\n";
         assert!(super::validate_patch_headers(sub, repo, valid_patch).is_ok());
+    }
+
+    #[test]
+    fn creates_and_removes_isolated_worktree_outside_main_repo() -> Result<(), AppError> {
+        let dir = test_repo("worktree_iso");
+        let root = dir.to_string_lossy().to_string();
+        let _ = fs::write(dir.join("main.txt"), "hello\n");
+        stage_files_with_path(&root, &["main.txt".to_string()], None)?;
+        let _ = commit_with_path(&root, "init", false, None)?;
+
+        let created = super::create_worktree_with_env::<std::collections::hash_map::RandomState>(
+            &crate::contracts::GitWorktreeCreateRequest {
+                project_root: root.clone(),
+                branch_name: "feat/iso-agent".to_string(),
+                base_ref: None,
+            },
+            None,
+        )?;
+        assert!(created.created_branch);
+        assert_eq!(created.branch, "feat/iso-agent");
+        assert!(created.path.contains(".aiter-worktrees"));
+        assert!(!Path::new(&created.path).starts_with(&dir));
+        assert!(Path::new(&created.path).join("main.txt").exists());
+
+        super::remove_worktree_with_env::<std::collections::hash_map::RandomState>(
+            &root,
+            &created.path,
+            true,
+            None,
+        )?;
+        assert!(!Path::new(&created.path).exists());
+
+        if let Some(parent) = dir.parent() {
+            let _ = fs::remove_dir_all(parent.join(".aiter-worktrees"));
+        }
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
     }
 }

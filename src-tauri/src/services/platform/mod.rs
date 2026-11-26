@@ -1,4 +1,6 @@
 pub mod cli_installer;
+pub mod ctl_client;
+pub mod ctl_server;
 pub mod hotkey;
 pub mod menu;
 pub mod quick_terminal;

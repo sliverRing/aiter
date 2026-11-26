@@ -1,10 +1,12 @@
 import type {
+  AgentAttentionKind,
   CliPreset,
   DetectResult,
   DockerContainerInfo,
   ImagePasteMode,
   PaneStatus,
   ProjectLastLayout,
+  PtyProgress,
   SavedTabLayout,
   SessionCliKind,
   SshEnvTag,
@@ -67,6 +69,8 @@ export interface PaneLaunchSpec {
   sshEnvTag?: SshEnvTag | null | undefined;
   sshRemoteDir?: string | null | undefined;
   dockerContainerId?: string | undefined;
+  cwdOverride?: string | null | undefined;
+  worktreeBranch?: string | null | undefined;
 }
 
 export interface PaneModel {
@@ -81,6 +85,8 @@ export interface PaneModel {
   status: PaneStatus;
   initialCwd: string | null;
   liveCwd: string | null;
+  worktreeRoot: string | null;
+  worktreeBranch: string | null;
   aiSessionId: string | null;
   ghostTailLines: string[];
   activePorts: number[];
@@ -88,6 +94,11 @@ export interface PaneModel {
   ptySpawnedAtMs: number | null;
   unreadAttention: boolean;
   lastNotice: string | null;
+  progress: PtyProgress | null;
+  attentionKind: AgentAttentionKind | null;
+  attentionSinceMs: number | null;
+  oscTitle: string | null;
+  latestCheckpointId: string | null;
   clearNonce: number;
   searchOpen: boolean;
   searchFocusNonce: number;
@@ -117,6 +128,7 @@ export function resolveSessionCliKind(
   const baseCmd = (command ?? '').trim().split('/').pop()?.toLowerCase() ?? '';
   if (id === 'claude' || baseCmd === 'claude') return 'claude';
   if (id === 'codex' || baseCmd === 'codex') return 'codex';
+  if (id === 'opencode' || baseCmd === 'opencode') return 'opencode';
   return null;
 }
 
@@ -316,6 +328,41 @@ export function aggregateTabStatus(tab: TerminalTab, panes: Record<string, PaneM
     }
   }
   return best;
+}
+
+export interface AttentionPaneEntry {
+  paneId: string;
+  tabId: string;
+  title: string;
+  attentionSinceMs: number;
+  kind: AgentAttentionKind | null;
+}
+
+/**
+ * Lists panes waiting for human intervention (`attention` or unread alert)
+ * in FIFO order by when attention was raised. Plain `running` panes are excluded.
+ */
+export function listAttentionPanes(
+  tabs: readonly TerminalTab[],
+  panes: Readonly<Record<string, PaneModel | undefined>>,
+): AttentionPaneEntry[] {
+  const result: AttentionPaneEntry[] = [];
+  for (const tab of tabs) {
+    for (const paneId of collectLeafPaneIds(tab.root)) {
+      const pane = panes[paneId];
+      if (!pane || pane.mode !== 'terminal') continue;
+      if (pane.status !== 'attention' && !pane.unreadAttention) continue;
+      result.push({
+        paneId,
+        tabId: tab.id,
+        title: pane.title,
+        attentionSinceMs: pane.attentionSinceMs ?? 0,
+        kind: pane.attentionKind,
+      });
+    }
+  }
+  result.sort((a, b) => a.attentionSinceMs - b.attentionSinceMs);
+  return result;
 }
 
 /**

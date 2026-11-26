@@ -15,8 +15,10 @@ import {
   historyHotExitSave,
   historyWindowsRestorePlan,
   normalizeIpcError,
+  onCtlCommand,
   onFsChanged,
   onGitStatusChanged,
+  onIdeBridgeAction,
   onLayoutCommand,
   onMenuOpenProject,
   onOpenProjectPath,
@@ -288,6 +290,62 @@ function WorkspaceApp() {
         void useSkinStore.getState().hydrateFromSettings(next);
       }),
       onLayoutCommand((evt) => useTerminalStore.getState().handleLayoutCommand(evt)),
+      onCtlCommand((evt) => {
+        const wsRoot = useWorkspaceStore.getState().projectRoot;
+        const term = useTerminalStore.getState();
+        const resolveRel = (raw: string | null | undefined): string | null => {
+          const clean = (raw ?? '').trim();
+          if (!clean) return null;
+          if (wsRoot && clean.startsWith(`${wsRoot}/`)) {
+            return clean.slice(wsRoot.length + 1);
+          }
+          return clean.replace(/^\/+/, '');
+        };
+        if (evt.action === 'peek' || evt.action === 'diff') {
+          const rel = resolveRel(evt.path);
+          if (!rel || !wsRoot) return;
+          void usePeekStore.getState().openFile(rel, {
+            mode: evt.action === 'diff' ? 'diff' : 'code',
+            line: evt.line ?? null,
+          });
+        } else if (evt.action === 'split') {
+          const activeTab = term.tabs.find((t) => t.id === term.activeTabId);
+          const targetId = evt.paneId || activeTab?.focusedPaneId;
+          if (!targetId) return;
+          const dir = evt.direction === 'vertical' ? 'vertical' : 'horizontal';
+          if (term.splitPane(targetId, dir) && evt.presetId) {
+            const after = useTerminalStore.getState();
+            const afterTab = after.tabs.find((t) => t.id === after.activeTabId);
+            const newPaneId = afterTab?.focusedPaneId;
+            const preset = usePresetStore.getState().presets.find((p) => p.id === evt.presetId);
+            if (newPaneId && preset) {
+              after.launchPanePreset(
+                newPaneId,
+                preset,
+                false,
+                usePresetStore.getState().detectMap[preset.id],
+              );
+            }
+          }
+        } else if (evt.action === 'notify' && evt.message) {
+          const text = evt.title ? `${evt.title}: ${evt.message}` : evt.message;
+          showToast(text, 'info');
+        }
+      }),
+      onIdeBridgeAction((evt) => {
+        const wsRoot = useWorkspaceStore.getState().projectRoot;
+        if (!wsRoot) return;
+        const clean = evt.path.trim();
+        if (!clean) return;
+        const rel = clean.startsWith(`${wsRoot}/`)
+          ? clean.slice(wsRoot.length + 1)
+          : clean.replace(/^\/+/, '');
+        if (!rel) return;
+        void usePeekStore.getState().openFile(rel, {
+          mode: evt.action === 'openDiff' ? 'diff' : 'code',
+          line: evt.line ?? null,
+        });
+      }),
       onFsChanged((evt) => {
         useTreeStore.getState().applyFsChanged(evt);
         void usePeekStore.getState().handleFsChanged(evt.modified, evt.removed);

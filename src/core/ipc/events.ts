@@ -3,9 +3,11 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 
 import type {
   AppSettings,
+  CtlCommandEvent,
   DbTransferProgressEvent,
   FsChangedEvent,
   GitStatusChangedEvent,
+  IdeBridgeActionEvent,
   LayoutCommandEvent,
   LspRpcRecvEvent,
   PeekDetachedClosedEvent,
@@ -112,6 +114,18 @@ export async function onDbTransferProgress(
   handler: (event: DbTransferProgressEvent) => void,
 ): Promise<UnlistenFn> {
   return getCurrentWindow().listen<DbTransferProgressEvent>('db-transfer-progress', (e) =>
+    handler(e.payload),
+  );
+}
+
+export async function onCtlCommand(handler: (event: CtlCommandEvent) => void): Promise<UnlistenFn> {
+  return getCurrentWindow().listen<CtlCommandEvent>('ctl-command', (e) => handler(e.payload));
+}
+
+export async function onIdeBridgeAction(
+  handler: (event: IdeBridgeActionEvent) => void,
+): Promise<UnlistenFn> {
+  return getCurrentWindow().listen<IdeBridgeActionEvent>('ide-bridge-action', (e) =>
     handler(e.payload),
   );
 }

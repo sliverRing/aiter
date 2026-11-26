@@ -207,6 +207,21 @@ impl WindowRegistry {
             .collect()
     }
 
+    pub fn list_local_project_roots(&self) -> Vec<String> {
+        let Ok(guard) = self.inner.lock() else {
+            return Vec::new();
+        };
+        let mut roots: Vec<String> = guard
+            .windows
+            .values()
+            .filter(|entry| entry.kind == WorkspaceKind::LocalProject)
+            .filter_map(|entry| entry.project_root.clone())
+            .collect();
+        roots.sort();
+        roots.dedup();
+        roots
+    }
+
     pub fn remove_window(&self, label: &str) {
         if let Ok(mut guard) = self.inner.lock() {
             guard.windows.remove(label);

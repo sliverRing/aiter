@@ -40,6 +40,7 @@ const BASE_SETTINGS: AppSettings = {
   editorVimMode: false,
   lspEnabled: true,
   lspIdleTimeoutSecs: 300,
+  allowScrollbackClear: false,
 };
 
 describe('useSkinStore preview echo protection and terminal clamps', () => {

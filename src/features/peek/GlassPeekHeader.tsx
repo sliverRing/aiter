@@ -31,6 +31,9 @@ export interface GlassPeekHeaderProps {
   onSetDiffScope?: ((scope: GitDiffScope) => void) | undefined;
   onSave: () => void;
   onDiscard: () => void;
+  ideBridgeMuted?: boolean | undefined;
+  onToggleIdeBridgeMuted?: (() => void) | undefined;
+  onSendToRivalReview?: (() => void) | undefined;
 }
 
 export function GlassPeekHeader({
@@ -57,6 +60,9 @@ export function GlassPeekHeader({
   onSetDiffScope,
   onSave,
   onDiscard,
+  ideBridgeMuted = false,
+  onToggleIdeBridgeMuted,
+  onSendToRivalReview,
 }: GlassPeekHeaderProps) {
   const { t } = useI18n();
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
@@ -210,6 +216,39 @@ export function GlassPeekHeader({
           >
             <SkinIcon name="save" size={14} packId={packId} />
             <span>{t('peek.saveButton')}</span>
+          </button>
+        ) : null}
+
+        {onToggleIdeBridgeMuted ? (
+          <button
+            type="button"
+            onClick={onToggleIdeBridgeMuted}
+            aria-label={t(ideBridgeMuted ? 'peek.ideBridgeMutedAria' : 'peek.ideBridgeLinkedAria')}
+            data-tooltip={t(
+              ideBridgeMuted ? 'peek.ideBridgeMutedAria' : 'peek.ideBridgeLinkedAria',
+            )}
+            className={[
+              'inline-flex h-[22px] cursor-pointer items-center gap-1 rounded-skin-sm border border-subtle px-1.5 text-[10px] font-medium transition-colors hover:border-strong',
+              ideBridgeMuted
+                ? 'bg-surface/40 text-muted line-through'
+                : 'bg-surface/75 text-accent-alt',
+            ].join(' ')}
+          >
+            <SkinIcon name={ideBridgeMuted ? 'eye-off' : 'eye'} size={14} packId={packId} />
+            <span>IDE</span>
+          </button>
+        ) : null}
+
+        {!commitShortHash && hasGitChange && onSendToRivalReview ? (
+          <button
+            type="button"
+            onClick={onSendToRivalReview}
+            aria-label={t('review.sendFileAria')}
+            data-tooltip={t('review.sendFileAria')}
+            className="glass-pill inline-flex h-[22px] cursor-pointer items-center gap-1 rounded-skin-sm px-2 text-[10.5px] font-medium text-accent-alt hover:border-strong hover:text-primary"
+          >
+            <SkinIcon name="send-to-terminal" size={14} packId={packId} />
+            <span>{t('review.sendBtn')}</span>
           </button>
         ) : null}
 

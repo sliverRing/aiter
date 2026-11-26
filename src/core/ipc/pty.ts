@@ -44,8 +44,20 @@ export async function ptyWriteBatch(ptyIds: string[], data: Uint8Array): Promise
   });
 }
 
-export async function ptyResize(ptyId: string, cols: number, rows: number): Promise<void> {
-  await invokeCommand<void>('pty_resize', { ptyId, cols, rows });
+export async function ptyResize(
+  ptyId: string,
+  cols: number,
+  rows: number,
+  pixelWidth?: number,
+  pixelHeight?: number,
+): Promise<void> {
+  await invokeCommand<void>('pty_resize', {
+    ptyId,
+    cols,
+    rows,
+    pixelWidth: pixelWidth ?? null,
+    pixelHeight: pixelHeight ?? null,
+  });
 }
 
 export async function ptyKill(ptyId: string): Promise<void> {

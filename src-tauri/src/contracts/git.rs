@@ -169,3 +169,61 @@ pub struct GitLogEntry {
     pub relative_date: String,
     pub files: Vec<GitCommitFileEntry>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct TurnCheckpoint {
+    pub id: String,
+    pub project_root: String,
+    pub pane_id: String,
+    pub tree_oid: String,
+    pub head_oid: Option<String>,
+    pub created_at: String,
+    pub summary: String,
+    pub file_count: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct TurnCheckpointCreateResult {
+    pub checkpoint: Option<TurnCheckpoint>,
+    pub skipped_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct TurnCheckpointDiffEntry {
+    pub rel_path: String,
+    pub status: GitFileStatus,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct TurnCheckpointPreview {
+    pub checkpoint: TurnCheckpoint,
+    pub head_moved: bool,
+    pub head_commit_summary: Option<String>,
+    pub changes: Vec<TurnCheckpointDiffEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct GitWorktreeCreateRequest {
+    pub project_root: String,
+    pub branch_name: String,
+    pub base_ref: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct GitWorktreeCreateResult {
+    pub path: String,
+    pub branch: String,
+    pub created_branch: bool,
+}

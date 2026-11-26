@@ -21,12 +21,14 @@ pub fn cli_kind_str(kind: SessionCliKind) -> &'static str {
     match kind {
         SessionCliKind::Claude => "claude",
         SessionCliKind::Codex => "codex",
+        SessionCliKind::Opencode => "opencode",
     }
 }
 
 pub fn parse_cli_kind(raw: &str) -> SessionCliKind {
     match raw {
         "codex" => SessionCliKind::Codex,
+        "opencode" => SessionCliKind::Opencode,
         _ => SessionCliKind::Claude,
     }
 }
@@ -217,12 +219,12 @@ pub fn load_codex_title_map(home_dir: &Path) -> HashMap<String, String> {
 
 pub fn scan_ai_sessions(conn: &Connection, home_dir: &Path) -> Result<u32, AppError> {
     conn.execute(
-        "DELETE FROM ai_sessions_fts WHERE id IN (SELECT id FROM ai_sessions WHERE cli_type NOT IN ('claude', 'codex'))",
+        "DELETE FROM ai_sessions_fts WHERE id IN (SELECT id FROM ai_sessions WHERE cli_type NOT IN ('claude', 'codex', 'opencode'))",
         [],
     )
     .map_err(|err| map_sqlite_err(&err))?;
     conn.execute(
-        "DELETE FROM ai_sessions WHERE cli_type NOT IN ('claude', 'codex')",
+        "DELETE FROM ai_sessions WHERE cli_type NOT IN ('claude', 'codex', 'opencode')",
         [],
     )
     .map_err(|err| map_sqlite_err(&err))?;
@@ -306,7 +308,84 @@ pub fn scan_ai_sessions(conn: &Connection, home_dir: &Path) -> Result<u32, AppEr
         updated_count = updated_count.saturating_add(1);
     }
 
+    updated_count = updated_count.saturating_add(scan_opencode_sqlite(conn, home_dir));
     Ok(updated_count)
+}
+
+fn scan_opencode_sqlite(conn: &Connection, home_dir: &Path) -> u32 {
+    let base = home_dir.join(".local/share/opencode");
+    if !base.is_dir() {
+        return 0;
+    }
+    let Ok(entries) = fs::read_dir(&base) else {
+        return 0;
+    };
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let mut added = 0u32;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        if !path.is_file() || (ext != "db" && ext != "sqlite") {
+            continue;
+        }
+        let Ok(oc_conn) = Connection::open_with_flags(&path, flags) else {
+            continue;
+        };
+        let Ok(mut stmt) = oc_conn.prepare(
+            "SELECT id, COALESCE(directory, ''), COALESCE(title, 'OpenCode session'), COALESCE(time_updated, 0)
+             FROM session ORDER BY time_updated DESC LIMIT 60",
+        ) else {
+            continue;
+        };
+        let Ok(rows) = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)?,
+            ))
+        }) else {
+            continue;
+        };
+        let src_str = path.to_string_lossy().to_string();
+        for row in rows.flatten() {
+            let (sid, cwd, title, ts_ms) = row;
+            if sid.trim().is_empty() {
+                continue;
+            }
+            let row_id = format!("opencode:{sid}");
+            let secs = if ts_ms > 10_000_000_000 {
+                ts_ms / 1000
+            } else {
+                ts_ms
+            };
+            let updated_at = chrono::DateTime::<chrono::Utc>::from_timestamp(secs, 0)
+                .map_or_else(|| chrono::Utc::now().to_rfc3339(), |dt| dt.to_rfc3339());
+            let clean_title = if title.trim().is_empty() {
+                "OpenCode session".to_string()
+            } else {
+                title
+            };
+            if conn
+                .execute(
+                    "INSERT INTO ai_sessions (id, cli_type, session_id, cwd, git_branch, title, preview, message_count, source_path, archived_path, pinned, updated_at, source_mtime)
+                     VALUES (?1, 'opencode', ?2, ?3, NULL, ?4, ?4, 1, ?5, NULL, 0, ?6, ?7)
+                     ON CONFLICT(cli_type, session_id) DO UPDATE SET
+                       cwd = excluded.cwd, title = excluded.title, updated_at = excluded.updated_at",
+                    params![row_id, sid, cwd, clean_title, src_str, updated_at, ts_ms],
+                )
+                .is_ok()
+            {
+                let _ = conn.execute("DELETE FROM ai_sessions_fts WHERE id = ?1", params![row_id]);
+                let _ = conn.execute(
+                    "INSERT INTO ai_sessions_fts (id, title, preview, cwd) VALUES (?1, ?2, ?2, ?3)",
+                    params![row_id, clean_title, cwd],
+                );
+                added = added.saturating_add(1);
+            }
+        }
+    }
+    added
 }
 
 pub fn query_ai_sessions(
@@ -327,7 +406,7 @@ pub fn query_ai_sessions(
                 "SELECT s.id, s.cli_type, s.session_id, s.cwd, s.git_branch, s.title, s.preview, s.message_count, s.archived_path, s.pinned, s.updated_at
                  FROM ai_sessions s
                  JOIN ai_sessions_fts f ON f.id = s.id
-                 WHERE ai_sessions_fts MATCH ?1 AND s.cli_type IN ('claude', 'codex') AND (?2 IS NULL OR s.cli_type = ?2)
+                 WHERE ai_sessions_fts MATCH ?1 AND s.cli_type IN ('claude', 'codex', 'opencode') AND (?2 IS NULL OR s.cli_type = ?2)
                  ORDER BY s.pinned DESC, s.updated_at DESC
                  LIMIT 300",
             )
@@ -342,7 +421,7 @@ pub fn query_ai_sessions(
             .prepare(
                 "SELECT id, cli_type, session_id, cwd, git_branch, title, preview, message_count, archived_path, pinned, updated_at
                  FROM ai_sessions
-                 WHERE cli_type IN ('claude', 'codex') AND (?1 IS NULL OR cli_type = ?1)
+                 WHERE cli_type IN ('claude', 'codex', 'opencode') AND (?1 IS NULL OR cli_type = ?1)
                  ORDER BY pinned DESC, updated_at DESC
                  LIMIT 300",
             )

@@ -14,11 +14,14 @@ export function useResizeDrag() {
     const options = { signal: listeners.signal };
     const root = document.documentElement;
     root.dataset.cursorLock = cursor;
+    document.body.dataset.resizing = 'true';
 
     const finish = () => {
       listeners.abort();
       delete root.dataset.cursorLock;
+      delete document.body.dataset.resizing;
       finishDrag.current = null;
+      window.dispatchEvent(new Event('aiter:resize-settled'));
       onEnd?.();
     };
     finishDrag.current = finish;

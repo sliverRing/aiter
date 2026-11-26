@@ -60,6 +60,7 @@ pub struct AppSettings {
     pub editor_vim_mode: bool,
     pub lsp_enabled: bool,
     pub lsp_idle_timeout_secs: u32,
+    pub allow_scrollback_clear: bool,
 }
 
 impl Default for AppSettings {
@@ -88,6 +89,7 @@ impl Default for AppSettings {
             editor_vim_mode: false,
             lsp_enabled: true,
             lsp_idle_timeout_secs: 300,
+            allow_scrollback_clear: false,
         }
     }
 }

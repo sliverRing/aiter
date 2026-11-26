@@ -1,0 +1,299 @@
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, Manager};
+use uuid::Uuid;
+
+use crate::contracts::{CtlCommandEvent, WorkspaceKind};
+use crate::error::{AppError, ErrorCode};
+use crate::AppState;
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CtlRequest {
+    pub token: String,
+    pub window_label: Option<String>,
+    pub pane_id: Option<String>,
+    pub action: String,
+    pub path: Option<String>,
+    pub line: Option<u32>,
+    pub direction: Option<String>,
+    pub preset_id: Option<String>,
+    pub worktree_branch: Option<String>,
+    pub title: Option<String>,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CtlResponse {
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Default)]
+pub struct CtlServerHandle {
+    socket_path: Option<PathBuf>,
+    token: String,
+    stop: Arc<AtomicBool>,
+}
+
+impl CtlServerHandle {
+    pub fn disabled() -> Self {
+        Self::default()
+    }
+
+    pub fn socket_path(&self) -> Option<&str> {
+        self.socket_path.as_deref().and_then(|p| p.to_str())
+    }
+
+    pub fn token(&self) -> Option<&str> {
+        (!self.token.is_empty()).then_some(self.token.as_str())
+    }
+
+    pub fn shutdown(&self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(ref path) = self.socket_path {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+pub fn handle_ctl_payload<F>(raw_line: &str, expected_token: &str, dispatch: F) -> String
+where
+    F: FnOnce(CtlRequest) -> Result<Option<serde_json::Value>, String>,
+{
+    let req: CtlRequest = match serde_json::from_str(raw_line.trim()) {
+        Ok(r) => r,
+        Err(e) => {
+            return serde_json::to_string(&CtlResponse {
+                ok: false,
+                data: None,
+                error: Some(format!("invalid request: {e}")),
+            })
+            .unwrap_or_else(|_| "{\"ok\":false,\"error\":\"invalid request\"}".to_string());
+        }
+    };
+    if req.token != expected_token {
+        return "{\"ok\":false,\"error\":\"unauthorized\"}".to_string();
+    }
+    let resp = match dispatch(req) {
+        Ok(data) => CtlResponse {
+            ok: true,
+            data,
+            error: None,
+        },
+        Err(err) => CtlResponse {
+            ok: false,
+            data: None,
+            error: Some(err),
+        },
+    };
+    serde_json::to_string(&resp)
+        .unwrap_or_else(|_| "{\"ok\":false,\"error\":\"encode error\"}".to_string())
+}
+
+fn resolve_target_window(app: &AppHandle, requested: Option<&str>) -> Option<String> {
+    if let Some(lbl) = requested.filter(|s| !s.trim().is_empty()) {
+        if app.get_webview_window(lbl).is_some() {
+            return Some(lbl.to_string());
+        }
+    }
+    let windows = app.webview_windows();
+    windows
+        .values()
+        .find(|w| w.is_focused().unwrap_or(false) && !w.label().starts_with("peek-"))
+        .map(|w| w.label().to_string())
+        .or_else(|| {
+            app.get_webview_window("main")
+                .map(|w| w.label().to_string())
+        })
+        .or_else(|| {
+            windows
+                .keys()
+                .find(|lbl| !lbl.starts_with("peek-"))
+                .cloned()
+        })
+}
+
+fn dispatch_app_ctl(app: &AppHandle, req: CtlRequest) -> Result<Option<serde_json::Value>, String> {
+    match req.action.as_str() {
+        "status" => {
+            let state = app.state::<AppState>();
+            let windows: Vec<serde_json::Value> = app
+                .webview_windows()
+                .keys()
+                .filter(|lbl| !lbl.starts_with("peek-"))
+                .map(|lbl| {
+                    let (kind, root, _) = state.window_registry.window_remote_snapshot(lbl);
+                    let kind_label = match kind {
+                        WorkspaceKind::Welcome => "welcome",
+                        WorkspaceKind::LocalProject => "project",
+                        WorkspaceKind::ScratchHome => "scratch",
+                        WorkspaceKind::RemoteSftp => "remote-sftp",
+                    };
+                    serde_json::json!({
+                        "windowLabel": lbl,
+                        "kind": kind_label,
+                        "projectRoot": root,
+                    })
+                })
+                .collect();
+            Ok(Some(serde_json::json!({ "windows": windows })))
+        }
+        "peek" | "diff" | "split" | "notify" => {
+            let target = resolve_target_window(app, req.window_label.as_deref())
+                .ok_or_else(|| "no open workspace window".to_string())?;
+            let event = CtlCommandEvent {
+                action: req.action,
+                path: req.path,
+                line: req.line,
+                direction: req.direction,
+                preset_id: req.preset_id,
+                worktree_branch: req.worktree_branch,
+                title: req.title,
+                message: req.message,
+                pane_id: req.pane_id,
+            };
+            app.emit_to(&target, "ctl-command", event)
+                .map_err(|e| e.to_string())?;
+            Ok(Some(serde_json::json!({ "windowLabel": target })))
+        }
+        other => Err(format!("unsupported ctl action: {other}")),
+    }
+}
+
+#[cfg(unix)]
+pub fn start_ctl_server(app_handle: AppHandle) -> Result<CtlServerHandle, AppError> {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixListener;
+    use std::time::Duration;
+
+    let candidate = std::env::temp_dir().join(format!("aiter-ctl-{}.sock", std::process::id()));
+    let socket_path = if candidate.as_os_str().len() <= 96 {
+        candidate
+    } else {
+        PathBuf::from(format!("/tmp/aiter-ctl-{}.sock", std::process::id()))
+    };
+    let _ = std::fs::remove_file(&socket_path);
+    let listener = UnixListener::bind(&socket_path)
+        .map_err(|e| AppError::new(ErrorCode::InternalError, e.to_string()))?;
+    std::fs::set_permissions(&socket_path, std::fs::Permissions::from_mode(0o600))
+        .map_err(|e| AppError::new(ErrorCode::InternalError, e.to_string()))?;
+    listener
+        .set_nonblocking(true)
+        .map_err(|e| AppError::new(ErrorCode::InternalError, e.to_string()))?;
+
+    let token = Uuid::new_v4().simple().to_string();
+    let stop = Arc::new(AtomicBool::new(false));
+    let thread_stop = Arc::clone(&stop);
+    let thread_token = token.clone();
+
+    std::thread::spawn(move || {
+        while !thread_stop.load(Ordering::Acquire) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                    let mut line = String::new();
+                    let read_res = {
+                        let mut reader = BufReader::new(&stream);
+                        reader.read_line(&mut line)
+                    };
+                    if read_res.is_ok() && !line.trim().is_empty() {
+                        let out = handle_ctl_payload(&line, &thread_token, |req| {
+                            dispatch_app_ctl(&app_handle, req)
+                        });
+                        let _ = stream.write_all(out.as_bytes());
+                        let _ = stream.write_all(b"\n");
+                        let _ = stream.flush();
+                    }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(30));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    Ok(CtlServerHandle {
+        socket_path: Some(socket_path),
+        token,
+        stop,
+    })
+}
+
+#[cfg(not(unix))]
+pub fn start_ctl_server(_app_handle: AppHandle) -> Result<CtlServerHandle, AppError> {
+    Ok(CtlServerHandle::disabled())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::{UnixListener, UnixStream};
+
+    use super::handle_ctl_payload;
+
+    #[test]
+    fn enforces_0o600_socket_permissions_rejects_bad_token_and_dispatches_primitives(
+    ) -> std::io::Result<()> {
+        let short_id = &uuid::Uuid::new_v4().simple().to_string()[..8];
+        let sock_path = std::path::PathBuf::from(format!("/tmp/ac-{short_id}.sock"));
+        let _ = std::fs::remove_file(&sock_path);
+        let listener = UnixListener::bind(&sock_path)?;
+        std::fs::set_permissions(&sock_path, std::fs::Permissions::from_mode(0o600))?;
+
+        let mode = std::fs::metadata(&sock_path)
+            .map(|m| m.permissions().mode() & 0o777)
+            .unwrap_or(0);
+        assert_eq!(mode, 0o600);
+
+        let server = std::thread::spawn(move || {
+            for mut stream in listener.incoming().take(2).flatten() {
+                let mut line = String::new();
+                let _ = BufReader::new(&stream).read_line(&mut line);
+                let resp = handle_ctl_payload(&line, "secret-tok", |req| {
+                    Ok(Some(serde_json::json!({
+                        "action": req.action,
+                        "path": req.path,
+                        "line": req.line,
+                    })))
+                });
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.write_all(b"\n");
+            }
+        });
+
+        let send = |payload: &str| -> std::io::Result<String> {
+            let mut client = UnixStream::connect(&sock_path)?;
+            client.write_all(payload.as_bytes())?;
+            client.write_all(b"\n")?;
+            client.flush()?;
+            let mut reply = String::new();
+            BufReader::new(&client).read_line(&mut reply)?;
+            Ok(reply)
+        };
+
+        let unauthorized = send(r#"{"token":"wrong","action":"peek","path":"src/main.rs"}"#)?;
+        assert!(unauthorized.contains("\"ok\":false"));
+        assert!(unauthorized.contains("unauthorized"));
+
+        let authorized =
+            send(r#"{"token":"secret-tok","action":"peek","path":"src/main.rs","line":42}"#)?;
+        assert!(authorized.contains("\"ok\":true"));
+        assert!(authorized.contains("\"action\":\"peek\""));
+        assert!(authorized.contains("\"line\":42"));
+
+        let _ = server.join();
+        let _ = std::fs::remove_file(&sock_path);
+        Ok(())
+    }
+}

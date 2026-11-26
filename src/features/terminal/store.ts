@@ -17,7 +17,7 @@ import type {
   SshHostConfig,
 } from '@/core/contracts/generated';
 import { translate, useI18nStore } from '@/core/i18n';
-import { ptyKill, ptyWrite, ptyWriteBatch, windowNotify } from '@/core/ipc';
+import { gitCheckpointCreate, ptyKill, ptyWrite, ptyWriteBatch, windowNotify } from '@/core/ipc';
 import { clearClosedHistory, pushClosedHistory } from '@/core/shortcuts/closedItemsHistory';
 import { showToast } from '@/core/toast';
 import {
@@ -53,6 +53,7 @@ import {
   createSshLaunchSpec,
   isPaneBusy,
   isRemoteSshPane,
+  listAttentionPanes,
   nextDefaultViewTitle,
   nextUid,
   tryBuildAutoResumeLaunchSpec,
@@ -70,6 +71,29 @@ import { readPaneTailSync } from './xtermHelpers';
 const encoder = new TextEncoder();
 const LAST_NOTIFY_MS = new Map<string, number>();
 const NOTIFY_COOLDOWN_MS = 5000;
+const LAST_CHECKPOINT_MS = new Map<string, number>();
+const CHECKPOINT_COOLDOWN_MS = 10_000;
+
+function maybeScheduleAutoCheckpoint(
+  projectRoot: string | null,
+  pane: PaneModel,
+  setPaneCheckpoint: (paneId: string, checkpointId: string | null) => void,
+): void {
+  if (!projectRoot || pane.mode !== 'terminal' || isRemoteSshPane(pane)) return;
+  if (!pane.presetId || pane.presetId === 'shell') return;
+  const now = Date.now();
+  const prev = LAST_CHECKPOINT_MS.get(pane.id) ?? 0;
+  if (now - prev < CHECKPOINT_COOLDOWN_MS) return;
+  LAST_CHECKPOINT_MS.set(pane.id, now);
+  void gitCheckpointCreate(projectRoot, pane.id).then(
+    (res) => {
+      if (res.checkpoint?.id) {
+        setPaneCheckpoint(pane.id, res.checkpoint.id);
+      }
+    },
+    () => {},
+  );
+}
 
 export interface PendingExactSessionLaunch {
   cliType: SessionCliKind;
@@ -142,6 +166,7 @@ interface TerminalState {
     detectResult?: DetectResult,
     aiSessionId?: string | null,
     forkSession?: boolean,
+    worktree?: { root: string; branch: string } | null,
   ) => void;
   launchExactAiSession: (
     preset: CliPreset,
@@ -176,6 +201,10 @@ interface TerminalState {
   restartPane: (paneId: string) => void;
   setPanePty: (paneId: string, ptyId: string, title: string, resolvedCwd?: string) => void;
   setPaneLiveCwd: (paneId: string, cwd: string) => void;
+  setPaneOscTitle: (paneId: string, title: string) => void;
+  setPaneCheckpoint: (paneId: string, checkpointId: string | null) => void;
+  clearPaneWorktree: (paneId: string) => void;
+  jumpNextAttention: () => boolean;
   applyOscCwdEvent: (event: PtyOscCwdEvent) => void;
   clearPanePty: (paneId: string, ptyId: string) => void;
   applyStatusEvent: (event: PtyStatusEvent) => void;
@@ -233,6 +262,7 @@ function applyPresetLaunchToState(
   detectResult?: DetectResult,
   aiSessionIdOverride?: string | null,
   forkSession = false,
+  worktree?: { root: string; branch: string } | null,
 ): TerminalState | Pick<TerminalState, 'panes' | 'tabs'> {
   const existing = state.panes[paneId];
   if (!existing) return state;
@@ -242,7 +272,16 @@ function applyPresetLaunchToState(
       ? aiSessionIdOverride
       : existing.aiSessionId
     : (aiSessionIdOverride ?? null);
-  const spec = createLaunchSpec(preset, resume, detectResult, nextSessionId, forkSession);
+  const baseSpec = createLaunchSpec(preset, resume, detectResult, nextSessionId, forkSession);
+  const resolvedWorktreeRoot = worktree?.root ?? existing.worktreeRoot;
+  const resolvedWorktreeBranch = worktree?.branch ?? existing.worktreeBranch;
+  const spec: PaneLaunchSpec = resolvedWorktreeRoot
+    ? {
+        ...baseSpec,
+        cwdOverride: resolvedWorktreeRoot,
+        worktreeBranch: resolvedWorktreeBranch,
+      }
+    : baseSpec;
   const preserveSkeletonTitle =
     resume &&
     existing.mode === 'resume-skeleton' &&
@@ -261,6 +300,9 @@ function applyPresetLaunchToState(
         resumeFallbackReason: null,
         title: resolvedTitle,
         launchSpec: spec,
+        liveCwd: resolvedWorktreeRoot ?? existing.liveCwd,
+        worktreeRoot: resolvedWorktreeRoot,
+        worktreeBranch: resolvedWorktreeBranch,
         aiSessionId: forkSession ? null : nextSessionId,
         status: spec.command ? 'running' : 'idle',
         activePorts: [],
@@ -268,6 +310,11 @@ function applyPresetLaunchToState(
         ptySpawnedAtMs: null,
         unreadAttention: false,
         lastNotice: null,
+        progress: null,
+        attentionKind: null,
+        attentionSinceMs: null,
+        oscTitle: null,
+        latestCheckpointId: null,
       },
     },
     tabs: state.tabs,
@@ -325,6 +372,8 @@ function hydrateSavedTab(
       status: launchSpec?.command ? 'running' : 'idle',
       initialCwd: leaf.liveCwd,
       liveCwd: leaf.liveCwd,
+      worktreeRoot: null,
+      worktreeBranch: null,
       aiSessionId: leaf.aiSessionId,
       ghostTailLines: leaf.ghostTailLines,
       activePorts: [],
@@ -332,6 +381,11 @@ function hydrateSavedTab(
       ptySpawnedAtMs: null,
       unreadAttention: false,
       lastNotice: null,
+      progress: null,
+      attentionKind: null,
+      attentionSinceMs: null,
+      oscTitle: null,
+      latestCheckpointId: null,
       clearNonce: 0,
       searchOpen: false,
       searchFocusNonce: 0,
@@ -1001,7 +1055,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
       ),
     })),
 
-  launchPanePreset: (paneId, preset, resume, detectResult, aiSessionId, forkSession) =>
+  launchPanePreset: (paneId, preset, resume, detectResult, aiSessionId, forkSession, worktree) =>
     set((state) =>
       applyPresetLaunchToState(
         state,
@@ -1011,6 +1065,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
         detectResult,
         aiSessionId,
         Boolean(forkSession),
+        worktree,
       ),
     ),
 
@@ -1259,6 +1314,79 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
       };
     }),
 
+  setPaneOscTitle: (paneId, rawTitle) =>
+    set((state) => {
+      const pane = state.panes[paneId];
+      if (!pane) return state;
+      const clean = rawTitle.trim().slice(0, 120) || null;
+      if (pane.oscTitle === clean) return state;
+      return {
+        panes: {
+          ...state.panes,
+          [paneId]: { ...pane, oscTitle: clean },
+        },
+      };
+    }),
+
+  setPaneCheckpoint: (paneId, latestCheckpointId) =>
+    set((state) => {
+      const pane = state.panes[paneId];
+      if (!pane || pane.latestCheckpointId === latestCheckpointId) return state;
+      return {
+        panes: {
+          ...state.panes,
+          [paneId]: { ...pane, latestCheckpointId },
+        },
+      };
+    }),
+
+  clearPaneWorktree: (paneId) =>
+    set((state) => {
+      const pane = state.panes[paneId];
+      if (!pane || (!pane.worktreeRoot && !pane.worktreeBranch)) return state;
+      return {
+        panes: {
+          ...state.panes,
+          [paneId]: {
+            ...pane,
+            worktreeRoot: null,
+            worktreeBranch: null,
+            launchSpec: pane.launchSpec
+              ? { ...pane.launchSpec, cwdOverride: null, worktreeBranch: null }
+              : null,
+          },
+        },
+      };
+    }),
+
+  jumpNextAttention: () => {
+    const state = get();
+    const queue = listAttentionPanes(state.tabs, state.panes);
+    if (queue.length === 0) return false;
+    const activeTab = state.tabs.find((t) => t.id === state.activeTabId);
+    const currentFocusedId = activeTab?.focusedPaneId;
+    const currentIdx = queue.findIndex((item) => item.paneId === currentFocusedId);
+    const target = queue[currentIdx >= 0 ? (currentIdx + 1) % queue.length : 0];
+    if (!target) return false;
+    set((curr) => ({
+      activeTabId: target.tabId,
+      tabs: curr.tabs.map((tab) =>
+        tab.id === target.tabId
+          ? {
+              ...tab,
+              focusedPaneId: target.paneId,
+              zoomedPaneId:
+                tab.zoomedPaneId && tab.zoomedPaneId !== target.paneId ? null : tab.zoomedPaneId,
+            }
+          : tab,
+      ),
+    }));
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('aiter:focus-terminal'));
+    }
+    return true;
+  },
+
   applyOscCwdEvent: (event) => {
     const entry = Object.values(get().panes).find((p) => p.ptyId === event.ptyId);
     if (entry) get().setPaneLiveCwd(entry.id, event.cwd);
@@ -1281,6 +1409,13 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     const isCurrentlyViewed = winFocused && activeTab?.focusedPaneId === entry.id;
     const hasAlert = event.state === 'attention' || event.bell || Boolean(event.notice);
     const unreadAttention = isCurrentlyViewed ? false : entry.unreadAttention || hasAlert;
+    if (
+      event.state === 'running' &&
+      (entry.status === 'idle' || entry.status === 'waiting') &&
+      prev.workspaceProjectRoot
+    ) {
+      maybeScheduleAutoCheckpoint(prev.workspaceProjectRoot, entry, prev.setPaneCheckpoint);
+    }
 
     const shouldNotify =
       !winFocused &&
@@ -1305,6 +1440,19 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     set((state) => {
       const current = state.panes[entry.id];
       if (!current) return state;
+      const incomingProgress = event.progress ?? null;
+      const nextProgress = incomingProgress
+        ? incomingProgress.state === 'clear'
+          ? null
+          : incomingProgress
+        : event.state === 'idle' || event.state === 'exited'
+          ? null
+          : current.progress;
+      const nextAttention = event.state === 'attention' || unreadAttention;
+      const nextAttentionKind = nextAttention
+        ? (event.attentionKind ?? current.attentionKind ?? (hasAlert ? 'generic' : null))
+        : null;
+      const nextAttentionSinceMs = nextAttention ? (current.attentionSinceMs ?? Date.now()) : null;
       return {
         panes: {
           ...state.panes,
@@ -1312,15 +1460,23 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
             ...current,
             status: event.state,
             activePorts: event.detectedPorts,
-            lastNotice: event.notice ?? current.lastNotice,
+            lastNotice: event.notice ?? event.statusDetail ?? current.lastNotice,
             unreadAttention,
+            progress: nextProgress,
+            attentionKind: nextAttentionKind,
+            attentionSinceMs: nextAttentionSinceMs,
           },
         },
       };
     });
   },
 
-  markPaneUserInput: (paneId) =>
+  markPaneUserInput: (paneId) => {
+    const prev = get();
+    const paneBefore = prev.panes[paneId];
+    if (paneBefore && prev.workspaceProjectRoot && paneBefore.status !== 'running') {
+      maybeScheduleAutoCheckpoint(prev.workspaceProjectRoot, paneBefore, prev.setPaneCheckpoint);
+    }
     set((state) => {
       const pane = state.panes[paneId];
       if (!pane) return state;
@@ -1330,14 +1486,28 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
             ? 'running'
             : 'idle'
           : pane.status;
-      if (!pane.unreadAttention && nextStatus === pane.status) return state;
+      if (
+        !pane.unreadAttention &&
+        nextStatus === pane.status &&
+        pane.attentionSinceMs === null &&
+        pane.attentionKind === null
+      ) {
+        return state;
+      }
       return {
         panes: {
           ...state.panes,
-          [paneId]: { ...pane, unreadAttention: false, status: nextStatus },
+          [paneId]: {
+            ...pane,
+            unreadAttention: false,
+            attentionKind: null,
+            attentionSinceMs: null,
+            status: nextStatus,
+          },
         },
       };
-    }),
+    });
+  },
 
   clearActivePane: () =>
     set((state) => {
@@ -1405,6 +1575,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
             status: 'exited',
             exitInfo: { exitCode: event.exitCode, signal: event.signal },
             ptySpawnedAtMs: null,
+            progress: null,
           },
         },
       };

@@ -63,6 +63,7 @@ pub struct WindowRestorePlan {
 pub enum SessionCliKind {
     Claude,
     Codex,
+    Opencode,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]

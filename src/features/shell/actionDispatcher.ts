@@ -340,6 +340,9 @@ export async function executeAction(actionId: ActionId): Promise<boolean> {
     case 'terminal.copyLastOutput':
       window.dispatchEvent(new Event('aiter:terminal-copy-last-output'));
       return true;
+    case 'terminal.jumpNextAttention':
+      if (!inWorkspace) return false;
+      return term.jumpNextAttention();
     case 'terminal.closePane': {
       if (!inWorkspace) return false;
       const embeddedPaneEl = (document.activeElement as HTMLElement | null)?.closest(

@@ -192,4 +192,31 @@ describe('resolveTerminalKeyEvent', () => {
       ),
     ).toEqual({ type: 'passthrough' });
   });
+
+  it('encodes CSI-u modified keys when Kitty flags stack is active while preserving IME & Shift+symbol', () => {
+    const kittyOpts = { ...MAC_OPTS, kittyFlags: 1 };
+    expect(
+      resolveTerminalKeyEvent(makeEvent({ key: 'Enter', code: 'Enter', ctrlKey: true }), kittyOpts),
+    ).toEqual({ type: 'write', data: '\x1b[13;5u' });
+    expect(
+      resolveTerminalKeyEvent(makeEvent({ key: 'Tab', code: 'Tab', shiftKey: true }), kittyOpts),
+    ).toEqual({ type: 'write', data: '\x1b[9;2u' });
+    expect(
+      resolveTerminalKeyEvent(makeEvent({ key: 'i', code: 'KeyI', ctrlKey: true }), kittyOpts),
+    ).toEqual({ type: 'write', data: '\x1b[105;5u' });
+    expect(
+      resolveTerminalKeyEvent(makeEvent({ key: 'Escape', code: 'Escape' }), kittyOpts),
+    ).toEqual({ type: 'write', data: '\x1b[27u' });
+
+    // Shift+? or Chinese IME composing must still fall through untouched
+    expect(
+      resolveTerminalKeyEvent(makeEvent({ key: '?', code: 'Slash', shiftKey: true }), kittyOpts),
+    ).toEqual({ type: 'xterm' });
+    expect(
+      resolveTerminalKeyEvent(
+        makeEvent({ key: 'Process', code: 'Enter', ctrlKey: true, isComposing: true }),
+        kittyOpts,
+      ),
+    ).toEqual({ type: 'xterm' });
+  });
 });

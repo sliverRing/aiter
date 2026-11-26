@@ -1,8 +1,8 @@
-import { type CSSProperties, useEffect, useMemo, useState } from 'react';
+import { type CSSProperties, useCallback, useEffect, useMemo, useState } from 'react';
 
-import type { CliPreset } from '@/core/contracts/generated';
+import type { CliPreset, DetectResult } from '@/core/contracts/generated';
 import { formatAppError, useI18n } from '@/core/i18n';
-import { normalizeIpcError, pickExecutableFile } from '@/core/ipc';
+import { gitWorktreeCreate, normalizeIpcError, pickExecutableFile } from '@/core/ipc';
 import { useToastStore } from '@/core/toast';
 import { CliBrandEmblem, SkinIcon } from '@/design-system/icons';
 import { Keycap, SkinAmbientStage, hasOpenModalInStack } from '@/design-system/primitives';
@@ -42,9 +42,14 @@ export function QuickLauncher({ paneId, isFocused }: QuickLauncherProps) {
   const openInstallModal = usePresetStore((s) => s.openInstallModal);
   const getPresetById = usePresetStore((s) => s.getPresetById);
 
+  const workspaceKind = useWorkspaceStore((s) => s.workspaceKind);
+  const projectRoot = useWorkspaceStore((s) => s.projectRoot) ?? '';
   const projectConfig = useWorkspaceStore((s) => s.projectConfig);
   const toggleAutoLaunchPreset = useWorkspaceStore((s) => s.toggleAutoLaunchPreset);
   const [showUnavailable, setShowUnavailable] = useState(false);
+  const [useWorktree, setUseWorktree] = useState(false);
+  const [worktreeBranch, setWorktreeBranch] = useState('feat/agent-1');
+  const [creatingWorktree, setCreatingWorktree] = useState(false);
 
   const hosts = useRemoteStore((s) => s.hosts);
   const dockerContainers = useRemoteStore((s) => s.dockerContainers);
@@ -73,6 +78,44 @@ export function QuickLauncher({ paneId, isFocused }: QuickLauncherProps) {
       showToast(formatAppError(normalizeIpcError(err)), 'error');
     }
   };
+
+  const launchPresetWithOptionalWorktree = useCallback(
+    async (preset: CliPreset, detect?: DetectResult) => {
+      if (!useWorktree || workspaceKind !== 'local-project' || !projectRoot) {
+        launchPanePreset(paneId, preset, false, detect);
+        return;
+      }
+      if (creatingWorktree) return;
+      setCreatingWorktree(true);
+      try {
+        const cleanBranch = worktreeBranch.trim() || 'feat/agent-1';
+        const created = await gitWorktreeCreate({
+          projectRoot,
+          branchName: cleanBranch,
+          baseRef: null,
+        });
+        launchPanePreset(paneId, preset, false, detect, null, false, {
+          root: created.path,
+          branch: created.branch,
+        });
+      } catch (err: unknown) {
+        showToast(formatAppError(normalizeIpcError(err), t), 'error');
+      } finally {
+        setCreatingWorktree(false);
+      }
+    },
+    [
+      creatingWorktree,
+      launchPanePreset,
+      paneId,
+      projectRoot,
+      showToast,
+      t,
+      useWorktree,
+      worktreeBranch,
+      workspaceKind,
+    ],
+  );
 
   const customPresets = projectConfig?.customPresets ?? [];
   const enabledBuiltins = useMemo(
@@ -136,13 +179,16 @@ export function QuickLauncher({ paneId, isFocused }: QuickLauncherProps) {
         const chosen = quickCards[idx];
         if (chosen) {
           e.preventDefault();
-          launchPanePreset(paneId, chosen, false, usePresetStore.getState().detectMap[chosen.id]);
+          void launchPresetWithOptionalWorktree(
+            chosen,
+            usePresetStore.getState().detectMap[chosen.id],
+          );
         }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isFocused, pane?.mode, paneId, quickCards, launchPanePreset]);
+  }, [isFocused, pane?.mode, quickCards, launchPresetWithOptionalWorktree]);
 
   if (!pane) return null;
   if (pane.mode === 'resume-skeleton') {
@@ -184,6 +230,34 @@ export function QuickLauncher({ paneId, isFocused }: QuickLauncherProps) {
           </button>
         </div>
 
+        {workspaceKind === 'local-project' && projectRoot ? (
+          <div className="flex flex-wrap items-center gap-2 rounded-skin-sm border border-subtle bg-surface/55 px-3 py-1.5 text-[11px]">
+            <button
+              type="button"
+              onClick={() => setUseWorktree((v) => !v)}
+              className={[
+                'inline-flex cursor-pointer items-center gap-1.5 font-medium transition-colors',
+                useWorktree ? 'text-accent-alt' : 'text-secondary hover:text-primary',
+              ].join(' ')}
+            >
+              <SkinIcon name="git-changes" size={14} packId={packId} />
+              <span>{t('launcher.worktreeToggleLabel')}</span>
+            </button>
+            {useWorktree ? (
+              <input
+                type="text"
+                value={worktreeBranch}
+                onChange={(e) => setWorktreeBranch(e.target.value)}
+                placeholder={t('launcher.worktreeBranchPlaceholder')}
+                aria-label={t('launcher.worktreeBranchAria')}
+                className="min-w-[160px] flex-1 rounded-skin-sm border border-subtle bg-surface px-2 py-0.5 font-mono text-[11px] text-primary outline-none focus:border-accent-alt"
+              />
+            ) : (
+              <span className="text-[10.5px] text-muted">{t('launcher.worktreeHint')}</span>
+            )}
+          </div>
+        ) : null}
+
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           {quickCards.map((preset, idx) => {
             const isPinned = projectConfig?.autoLaunchPresetId === preset.id;
@@ -198,8 +272,9 @@ export function QuickLauncher({ paneId, isFocused }: QuickLauncherProps) {
               >
                 <button
                   type="button"
-                  onClick={() => launchPanePreset(paneId, preset, false, detect)}
-                  className="flex min-w-0 flex-1 items-center gap-3.5 rounded-skin-lg py-3.5 pl-4 pr-2 text-left outline-none focus-visible:outline-2 focus-visible:outline-accent"
+                  disabled={creatingWorktree}
+                  onClick={() => void launchPresetWithOptionalWorktree(preset, detect)}
+                  className="flex min-w-0 flex-1 items-center gap-3.5 rounded-skin-lg py-3.5 pl-4 pr-2 text-left outline-none focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-60"
                 >
                   <CliBrandEmblem icon={preset.icon} size="lg" showReadyDot />
                   <div className="min-w-0 flex-1">

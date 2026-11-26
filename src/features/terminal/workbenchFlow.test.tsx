@@ -106,6 +106,8 @@ vi.mock('@/core/ipc', () => ({
   onSettingsChanged: vi.fn(() => Promise.resolve(() => {})),
   onOpenProjectPath: vi.fn(() => Promise.resolve(() => {})),
   onQuickTerminalShown: vi.fn(() => Promise.resolve(() => {})),
+  onIdeBridgeAction: vi.fn(() => Promise.resolve(() => {})),
+  ideBridgeSyncContext: vi.fn(() => Promise.resolve()),
   clipboardWriteText: vi.fn(() => Promise.resolve()),
   clipboardReadText: vi.fn(() => Promise.resolve('')),
   pickExportTextPath: vi.fn(() => Promise.resolve(null)),
@@ -147,6 +149,34 @@ vi.mock('@/core/ipc', () => ({
       scope: 'head',
     }),
   ),
+  gitCheckpointCreate: vi.fn(() => Promise.resolve({ checkpoint: null, skippedReason: null })),
+  gitCheckpointList: vi.fn(() => Promise.resolve([])),
+  gitCheckpointPreview: vi.fn(() =>
+    Promise.resolve({
+      checkpoint: {
+        id: 'cp-1',
+        projectRoot: '/repo',
+        paneId: 'pane-1',
+        treeOid: 'abc',
+        headOid: 'def',
+        createdAt: '2026-11-26T00:00:00Z',
+        summary: 'init',
+        fileCount: 0,
+      },
+      headMoved: false,
+      headCommitSummary: null,
+      changes: [],
+    }),
+  ),
+  gitCheckpointRestore: vi.fn(),
+  gitWorktreeCreate: vi.fn(() =>
+    Promise.resolve({
+      path: '/tmp/.aiter-worktrees/repo/feat',
+      branch: 'feat',
+      createdBranch: true,
+    }),
+  ),
+  gitWorktreeRemove: vi.fn(() => Promise.resolve()),
   fsSearchContent: vi.fn(() =>
     Promise.resolve({
       groups: [],

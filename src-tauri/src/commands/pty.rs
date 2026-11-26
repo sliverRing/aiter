@@ -53,6 +53,11 @@ pub async fn pty_spawn(
     let pty_manager = Arc::clone(&state.pty_manager);
     let ssh_service = Arc::clone(&state.ssh_service);
     let env_service = state.env_service.clone();
+    let ctl_socket = state.ctl_server.socket_path().map(str::to_string);
+    let ctl_token = state.ctl_server.token().map(str::to_string);
+    let bridge_url = state.ide_bridge.base_url();
+    let bridge_token = state.ide_bridge.token().map(str::to_string);
+    let bridge_port = state.ide_bridge.port();
     let output_sink: Arc<dyn PtyOutputSink> = Arc::new(TauriOutputSink { channel: on_output });
     let event_sink: Arc<dyn PtyEventSink> = Arc::new(TauriEventSink {
         app,
@@ -60,21 +65,55 @@ pub async fn pty_spawn(
     });
 
     tauri::async_runtime::spawn_blocking(move || {
-        if let Some(ssh_host_id) = req.ssh_host_id.clone().filter(|s| !s.trim().is_empty()) {
+        let mut env_map = req.env.take().unwrap_or_default();
+        if let (Some(sock), Some(tok)) = (ctl_socket, ctl_token) {
+            env_map
+                .entry("AITER_CTL_SOCKET".to_string())
+                .or_insert(sock);
+            env_map.entry("AITER_CTL_TOKEN".to_string()).or_insert(tok);
+        }
+        env_map
+            .entry("AITER_WINDOW_LABEL".to_string())
+            .or_insert_with(|| req.window_label.clone());
+        if let Some(ref pid) = req.pane_id {
+            env_map
+                .entry("AITER_PANE_ID".to_string())
+                .or_insert_with(|| pid.clone());
+        }
+        let ssh_host_id = req.ssh_host_id.clone().filter(|s| !s.trim().is_empty());
+        let preset_name = req.preset_id.as_deref().unwrap_or("").trim();
+        if ssh_host_id.is_none() && preset_name != "agy" {
+            if let (Some(url), Some(tok)) = (bridge_url, bridge_token) {
+                env_map
+                    .entry("AITER_IDE_BRIDGE_URL".to_string())
+                    .or_insert(url);
+                env_map
+                    .entry("AITER_IDE_BRIDGE_TOKEN".to_string())
+                    .or_insert(tok);
+            }
+            if preset_name == "claude" && bridge_port != 0 {
+                env_map
+                    .entry("CLAUDE_CODE_SSE_PORT".to_string())
+                    .or_insert_with(|| bridge_port.to_string());
+                env_map
+                    .entry("ENABLE_IDE_INTEGRATION".to_string())
+                    .or_insert_with(|| "true".to_string());
+            }
+        }
+        if let Some(ssh_host_id) = ssh_host_id {
             let path_env = env_service.get_or_probe().env_map.get("PATH").cloned();
             let inv = ssh_service.build_terminal_command_args(
                 &ssh_host_id,
                 req.ssh_remote_dir.as_deref(),
                 path_env.as_deref(),
             )?;
-            let mut env_map = req.env.take().unwrap_or_default();
             for (k, v) in inv.extra_env {
                 env_map.insert(k, v);
             }
             req.command = Some(inv.binary_path);
             req.args = Some(inv.args);
-            req.env = Some(env_map);
         }
+        req.env = Some(env_map);
         pty_manager.spawn(&req, output_sink, event_sink)
     })
     .await
@@ -105,8 +144,16 @@ pub fn pty_resize(
     pty_id: String,
     cols: u16,
     rows: u16,
+    pixel_width: Option<u16>,
+    pixel_height: Option<u16>,
 ) -> Result<(), AppError> {
-    state.pty_manager.resize(&pty_id, cols, rows)
+    state.pty_manager.resize(
+        &pty_id,
+        cols,
+        rows,
+        pixel_width.unwrap_or(0),
+        pixel_height.unwrap_or(0),
+    )
 }
 
 #[tauri::command]

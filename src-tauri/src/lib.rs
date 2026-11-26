@@ -86,6 +86,8 @@ pub struct AppState {
     pub window_registry: WindowRegistry,
     pub app_quitting: AtomicBool,
     pub platform: PlatformState,
+    pub ctl_server: platform::ctl_server::CtlServerHandle,
+    pub ide_bridge: services::ide_bridge::IdeBridgeHandle,
 }
 
 pub(crate) fn collect_open_workspace_windows(
@@ -151,6 +153,9 @@ fn cleanup_window_resources(window: &tauri::Window) {
     let state = window.state::<AppState>();
     state.fs_watcher.unwatch_window(&label);
     state.window_registry.remove_window(&label);
+    state
+        .ide_bridge
+        .sync_open_workspaces(&state.window_registry.list_local_project_roots());
     if !state.app_quitting.load(Ordering::SeqCst) {
         sync_live_window_session(window.app_handle());
     }
@@ -184,6 +189,8 @@ fn handle_app_run_event(app_handle: &tauri::AppHandle, event: &RunEvent) {
             state.ssh_tunnel_manager.stop_all();
             state.fs_watcher.unwatch_all();
             state.window_registry.clear_all();
+            state.ctl_server.shutdown();
+            state.ide_bridge.shutdown();
         }
         #[cfg(target_os = "macos")]
         RunEvent::Opened { urls } => {
@@ -268,6 +275,10 @@ fn setup_app(
             std::time::Duration::from_secs(24 * 3600),
         );
     });
+    let ctl_server = platform::ctl_server::start_ctl_server(app.handle().clone())
+        .unwrap_or_else(|_| platform::ctl_server::CtlServerHandle::disabled());
+    let ide_bridge = services::ide_bridge::IdeBridgeHandle::start(app.handle().clone())
+        .unwrap_or_else(|_| services::ide_bridge::IdeBridgeHandle::disabled());
     app.manage(AppState {
         env_service,
         pty_manager,
@@ -281,6 +292,8 @@ fn setup_app(
         window_registry: WindowRegistry::new_with_main(),
         app_quitting: AtomicBool::new(false),
         platform: platform_state,
+        ctl_server,
+        ide_bridge,
     });
     let _ = platform::tray::sync_tray(
         app.handle(),
@@ -368,6 +381,12 @@ pub fn run() {
             commands::git::git_stash_action,
             commands::git::git_log,
             commands::git::git_commit_diff,
+            commands::git::git_checkpoint_create,
+            commands::git::git_checkpoint_list,
+            commands::git::git_checkpoint_preview,
+            commands::git::git_checkpoint_restore,
+            commands::git::git_worktree_create,
+            commands::git::git_worktree_remove,
             commands::clipboard::clipboard_save_image,
             commands::preset::presets_list,
             commands::preset::presets_save,
@@ -421,6 +440,7 @@ pub fn run() {
             commands::platform::platform_uninstall_cli,
             commands::platform::platform_install_finder_action,
             commands::platform::platform_uninstall_finder_action,
+            commands::platform::ide_bridge_sync_context,
             commands::remote::ssh_hosts_list,
             commands::remote::ssh_host_save,
             commands::remote::ssh_host_delete,

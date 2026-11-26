@@ -45,6 +45,7 @@ interface SkinState {
   editorVimMode: boolean;
   lspEnabled: boolean;
   lspIdleTimeoutSecs: number;
+  allowScrollbackClear: boolean;
   hydrateFromSettings: (settings: AppSettings) => Promise<void>;
   setSkin: (skin: SkinDefinition) => Promise<void>;
   setSkinById: (skinId: string) => Promise<void>;
@@ -73,6 +74,7 @@ interface SkinState {
   setEditorVimMode: (enabled: boolean) => void;
   setLspEnabled: (enabled: boolean) => void;
   setLspIdleTimeoutSecs: (secs: number) => void;
+  setAllowScrollbackClear: (allow: boolean) => void;
   saveCurrentSettings: () => void;
 }
 
@@ -131,6 +133,7 @@ function buildSettingsSnapshot(state: SkinState): AppSettings {
     editorVimMode: state.editorVimMode,
     lspEnabled: state.lspEnabled,
     lspIdleTimeoutSecs: state.lspIdleTimeoutSecs,
+    allowScrollbackClear: state.allowScrollbackClear,
   };
 }
 
@@ -167,6 +170,7 @@ export const useSkinStore = create<SkinState>((set, get) => ({
   editorVimMode: false,
   lspEnabled: true,
   lspIdleTimeoutSecs: DEFAULT_LSP_IDLE_TIMEOUT_SECS,
+  allowScrollbackClear: false,
 
   hydrateFromSettings: async (settings) => {
     const skin = findSkinById(settings.skinId);
@@ -212,6 +216,7 @@ export const useSkinStore = create<SkinState>((set, get) => ({
       lspIdleTimeoutSecs: clampLspIdleTimeout(
         settings.lspIdleTimeoutSecs ?? DEFAULT_LSP_IDLE_TIMEOUT_SECS,
       ),
+      allowScrollbackClear: settings.allowScrollbackClear ?? false,
     });
     await applySkin(
       effectiveActiveSkin,
@@ -378,6 +383,11 @@ export const useSkinStore = create<SkinState>((set, get) => ({
 
   setLspIdleTimeoutSecs: (secs) => {
     set({ lspIdleTimeoutSecs: clampLspIdleTimeout(secs) });
+    void persistSnapshot(get());
+  },
+
+  setAllowScrollbackClear: (allowScrollbackClear) => {
+    set({ allowScrollbackClear });
     void persistSnapshot(get());
   },
 

@@ -43,17 +43,18 @@ mod bindings {
     use crate::error::{AppErrorPayload, ErrorCode};
 
     use super::{
-        AiSessionDetail, AiSessionMessage, AiSessionSummary, AppSettings, CellMutation, CliIconId,
-        CliInstallStatus, CliPreset, CommandHistoryEntry, ContentReplaceFileSummary,
-        ContentReplaceRequest, ContentReplaceResult, ContentSearchFileGroup, ContentSearchMatch,
-        ContentSearchRequest, ContentSearchResult, DbCellType, DbCellValue, DbColumnMeta,
-        DbCompetitorApp, DbConnectionConfig, DbConnectionSaveRequest, DbConnectionTestResult,
-        DbDdlPreviewResult, DbDesignerColumn, DbDesignerForeignKey, DbDesignerIndex,
-        DbDiffChangeKind, DbDiscoveredSource, DbDriverStatusItem, DbDriverTier, DbEngine, DbEnvTag,
-        DbExportFormat, DbExportRequest, DbExportResult, DbFilterCondition, DbFilterOp,
-        DbForeignKeyMeta, DbImportFormat, DbImportRequest, DbImportResult,
-        DbImportedConnectionCandidate, DbIndexMeta, DbMcpStatus, DbMutationKind, DbMutationPreview,
-        DbParsedUri, DbQueryExecResult, DbQueryHistoryEntry, DbQueryRiskKind, DbRedisCommandResult,
+        AgentAttentionKind, AgentStatusState, AiSessionDetail, AiSessionMessage, AiSessionSummary,
+        AppSettings, CellMutation, CliIconId, CliInstallStatus, CliPreset, CommandHistoryEntry,
+        ContentReplaceFileSummary, ContentReplaceRequest, ContentReplaceResult,
+        ContentSearchFileGroup, ContentSearchMatch, ContentSearchRequest, ContentSearchResult,
+        CtlCommandEvent, DbCellType, DbCellValue, DbColumnMeta, DbCompetitorApp,
+        DbConnectionConfig, DbConnectionSaveRequest, DbConnectionTestResult, DbDdlPreviewResult,
+        DbDesignerColumn, DbDesignerForeignKey, DbDesignerIndex, DbDiffChangeKind,
+        DbDiscoveredSource, DbDriverStatusItem, DbDriverTier, DbEngine, DbEnvTag, DbExportFormat,
+        DbExportRequest, DbExportResult, DbFilterCondition, DbFilterOp, DbForeignKeyMeta,
+        DbImportFormat, DbImportRequest, DbImportResult, DbImportedConnectionCandidate,
+        DbIndexMeta, DbMcpStatus, DbMutationKind, DbMutationPreview, DbParsedUri,
+        DbQueryExecResult, DbQueryHistoryEntry, DbQueryRiskKind, DbRedisCommandResult,
         DbRedisFieldEntry, DbRedisKeyDetail, DbRedisKeyEntry, DbRedisScanRequest,
         DbRedisScanResult, DbRedisUpdateRequest, DbRedisValueType, DbRoutineMeta, DbSchemaDiffItem,
         DbSchemaDiffRequest, DbSchemaDiffResult, DbSchemaNode, DbSchemaTree, DbSessionStatus,
@@ -64,21 +65,25 @@ mod bindings {
         FormatFileResult, FsChangedEvent, FsEntryKind, FuzzyFileMatch, GitBranchItem,
         GitBranchOverview, GitCommitFileEntry, GitCommitResult, GitDiffResult, GitDiffScope,
         GitFileStatus, GitHunkAction, GitLogEntry, GitStashAction, GitStashItem,
-        GitStatusChangedEvent, GitStatusSnapshot, GitSyncAction, GitSyncResult, GitWorktreeItem,
-        HistoryScope, HotExitDbTabEntry, HotExitState, HotExitTabEntry, ImagePreviewResult,
+        GitStatusChangedEvent, GitStatusSnapshot, GitSyncAction, GitSyncResult,
+        GitWorktreeCreateRequest, GitWorktreeCreateResult, GitWorktreeItem, HistoryScope,
+        HotExitDbTabEntry, HotExitState, HotExitTabEntry, IdeBridgeActionEvent,
+        IdeContextSyncRequest, IdeDiagnosticItem, IdeSelectionRange, ImagePreviewResult,
         InstallRecipe, LayoutCommandEvent, LocalePreference, LspDetectItem, LspRpcRecvEvent,
         LspServerId, LspStartResult, MutationReceipt, NamedLayoutTemplate, PaneStatus,
         PathRegisterPlan, PathRegisterResult, PeekDetachedClosedEvent, PeekInjectEvent,
         PeekInjectKind, PeekOpenFileEvent, PeekViewMode, PlatformStatus, PresetInstallRecipes,
-        ProjectConfig, ProjectConfigPatch, ProjectLastLayout, ProjectSummary, PromptSnippet,
-        PtyExitEvent, PtyOscCwdEvent, PtySpawnRequest, PtySpawnResponse, PtyStatusEvent,
-        PtyTailResponse, QueryColumnMeta, QueryResultSet, RemoteSendToAiEvent, SavedClipboardImage,
-        SavedWindowEntry, SessionCliKind, SftpTransferResult, SkinDefinition, SplitLayoutNode,
-        SshAuthMethod, SshEnvTag, SshHostConfig, SshHostSaveRequest, SshHostSource, SshHostStats,
-        SshHostTestResult, SshTunnelAcquireRequest, SshTunnelInfo, SshTunnelStatus,
-        StartupBehavior, TablePageRequest, TerminalCursorStyle, VibrancyMaterial,
-        WindowBootContext, WindowOpenProjectResult, WindowOpenRemoteSftpResult,
-        WindowOpenScratchResult, WindowRestorePlan, WorkspaceKind, WorkspaceSnapshotRecord,
+        ProgressState, ProjectConfig, ProjectConfigPatch, ProjectLastLayout, ProjectSummary,
+        PromptSnippet, PtyExitEvent, PtyOscCwdEvent, PtyProgress, PtySpawnRequest,
+        PtySpawnResponse, PtyStatusEvent, PtyTailResponse, QueryColumnMeta, QueryResultSet,
+        RemoteSendToAiEvent, SavedClipboardImage, SavedWindowEntry, SessionCliKind,
+        SftpTransferResult, SkinDefinition, SplitLayoutNode, SshAuthMethod, SshEnvTag,
+        SshHostConfig, SshHostSaveRequest, SshHostSource, SshHostStats, SshHostTestResult,
+        SshTunnelAcquireRequest, SshTunnelInfo, SshTunnelStatus, StartupBehavior, TablePageRequest,
+        TerminalCursorStyle, TurnCheckpoint, TurnCheckpointCreateResult, TurnCheckpointDiffEntry,
+        TurnCheckpointPreview, VibrancyMaterial, WindowBootContext, WindowOpenProjectResult,
+        WindowOpenRemoteSftpResult, WindowOpenScratchResult, WindowRestorePlan, WorkspaceKind,
+        WorkspaceSnapshotRecord,
     };
 
     #[test]
@@ -88,6 +93,10 @@ mod bindings {
         ErrorCode::export_all(&cfg)?;
         AppErrorPayload::export_all(&cfg)?;
         PaneStatus::export_all(&cfg)?;
+        ProgressState::export_all(&cfg)?;
+        PtyProgress::export_all(&cfg)?;
+        AgentStatusState::export_all(&cfg)?;
+        AgentAttentionKind::export_all(&cfg)?;
         PtySpawnRequest::export_all(&cfg)?;
         PtySpawnResponse::export_all(&cfg)?;
         PtyStatusEvent::export_all(&cfg)?;
@@ -124,6 +133,11 @@ mod bindings {
         CliInstallStatus::export_all(&cfg)?;
         FinderActionStatus::export_all(&cfg)?;
         PlatformStatus::export_all(&cfg)?;
+        CtlCommandEvent::export_all(&cfg)?;
+        IdeSelectionRange::export_all(&cfg)?;
+        IdeDiagnosticItem::export_all(&cfg)?;
+        IdeContextSyncRequest::export_all(&cfg)?;
+        IdeBridgeActionEvent::export_all(&cfg)?;
         CliIconId::export_all(&cfg)?;
         CliPreset::export_all(&cfg)?;
         DetectStatus::export_all(&cfg)?;
@@ -164,6 +178,12 @@ mod bindings {
         GitCommitResult::export_all(&cfg)?;
         GitBranchItem::export_all(&cfg)?;
         GitWorktreeItem::export_all(&cfg)?;
+        GitWorktreeCreateRequest::export_all(&cfg)?;
+        GitWorktreeCreateResult::export_all(&cfg)?;
+        TurnCheckpoint::export_all(&cfg)?;
+        TurnCheckpointCreateResult::export_all(&cfg)?;
+        TurnCheckpointDiffEntry::export_all(&cfg)?;
+        TurnCheckpointPreview::export_all(&cfg)?;
         GitBranchOverview::export_all(&cfg)?;
         GitStashAction::export_all(&cfg)?;
         GitStashItem::export_all(&cfg)?;

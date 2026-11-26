@@ -24,7 +24,14 @@ pub trait PtyManager: Send + Sync {
     ) -> Result<PtySpawnResponse, AppError>;
     fn write(&self, pty_id: &str, data: &[u8]) -> Result<(), AppError>;
     fn write_batch(&self, pty_ids: &[String], data: &[u8]) -> Result<(), AppError>;
-    fn resize(&self, pty_id: &str, cols: u16, rows: u16) -> Result<(), AppError>;
+    fn resize(
+        &self,
+        pty_id: &str,
+        cols: u16,
+        rows: u16,
+        pixel_width: u16,
+        pixel_height: u16,
+    ) -> Result<(), AppError>;
     fn kill(&self, pty_id: &str) -> Result<(), AppError>;
     fn kill_by_window(&self, window_label: &str);
     fn read_tail(&self, pty_id: &str, lines: usize) -> Result<PtyTailResponse, AppError>;
@@ -158,8 +165,8 @@ impl PtyManager for PortablePtyManager {
             .openpty(PtySize {
                 rows: req.rows,
                 cols: req.cols,
-                pixel_width: 0,
-                pixel_height: 0,
+                pixel_width: req.pixel_width.unwrap_or(0),
+                pixel_height: req.pixel_height.unwrap_or(0),
             })
             .map_err(|err| AppError::new(ErrorCode::PtySpawnFailed, err.to_string()))?;
 
@@ -287,7 +294,14 @@ impl PtyManager for PortablePtyManager {
         }
     }
 
-    fn resize(&self, pty_id: &str, cols: u16, rows: u16) -> Result<(), AppError> {
+    fn resize(
+        &self,
+        pty_id: &str,
+        cols: u16,
+        rows: u16,
+        pixel_width: u16,
+        pixel_height: u16,
+    ) -> Result<(), AppError> {
         if cols == 0 || rows == 0 {
             return Err(AppError::new(
                 ErrorCode::InvalidInput,
@@ -303,8 +317,8 @@ impl PtyManager for PortablePtyManager {
             .resize(PtySize {
                 rows,
                 cols,
-                pixel_width: 0,
-                pixel_height: 0,
+                pixel_width,
+                pixel_height,
             })
             .map_err(|err| AppError::new(ErrorCode::PtyResizeFailed, err.to_string()))
     }

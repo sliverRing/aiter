@@ -147,6 +147,14 @@ export function useGlobalShortcuts() {
           e.preventDefault();
           void executeAction('peek.togglePin');
         }
+      } else if (
+        (key === 'u' || e.code === 'KeyU') &&
+        e.shiftKey &&
+        !e.altKey &&
+        isActionAllowedInScope('terminal.jumpNextAttention', focusScope)
+      ) {
+        e.preventDefault();
+        void executeAction('terminal.jumpNextAttention');
       } else if (key === 'm' && e.shiftKey && !e.altKey) {
         if (peek.isOpen) {
           e.preventDefault();

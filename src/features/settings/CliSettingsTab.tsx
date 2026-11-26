@@ -36,6 +36,30 @@ function toggleCodexSidepaneDisableFlag(args: readonly string[], enableDisable: 
   return enableDisable ? ['--disable', 'tui_workspace', ...cleaned] : cleaned;
 }
 
+function hasAiderWatchFilesFlag(args: readonly string[]): boolean {
+  return args.includes('--watch-files');
+}
+
+function toggleAiderWatchFilesFlag(args: readonly string[], enableWatch: boolean): string[] {
+  const cleaned = args.filter((arg) => arg !== '--watch-files');
+  return enableWatch ? ['--watch-files', ...cleaned] : cleaned;
+}
+
+function togglePresetEnvVar(
+  env: Record<string, string> | null,
+  key: string,
+  value: string,
+  enabled: boolean,
+): Record<string, string> | null {
+  const next = { ...(env ?? {}) };
+  if (enabled) {
+    next[key] = value;
+  } else {
+    delete next[key];
+  }
+  return Object.keys(next).length > 0 ? next : null;
+}
+
 export function CliSettingsTab() {
   const { t } = useI18n();
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
@@ -267,6 +291,67 @@ export function CliSettingsTab() {
                             })
                           }
                           label={t('settings.cli.codexDisableSidepane')}
+                        />
+                      </div>
+                    ) : null}
+
+                    {preset.id === 'claude' ? (
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="text-[11px] text-secondary">
+                          {t('settings.cli.claudeNoFlicker')}
+                        </span>
+                        <Switch
+                          checked={preset.env?.CLAUDE_CODE_NO_FLICKER === '1'}
+                          onCheckedChange={(checked) =>
+                            updatePreset(preset, {
+                              env: togglePresetEnvVar(
+                                preset.env,
+                                'CLAUDE_CODE_NO_FLICKER',
+                                '1',
+                                checked,
+                              ),
+                            })
+                          }
+                          label={t('settings.cli.claudeNoFlicker')}
+                        />
+                      </div>
+                    ) : null}
+
+                    {preset.id === 'opencode' ? (
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="text-[11px] text-secondary">
+                          {t('settings.cli.opencodeDisableMouse')}
+                        </span>
+                        <Switch
+                          checked={preset.env?.OPENCODE_DISABLE_MOUSE === '1'}
+                          onCheckedChange={(checked) =>
+                            updatePreset(preset, {
+                              env: togglePresetEnvVar(
+                                preset.env,
+                                'OPENCODE_DISABLE_MOUSE',
+                                '1',
+                                checked,
+                              ),
+                            })
+                          }
+                          label={t('settings.cli.opencodeDisableMouse')}
+                        />
+                      </div>
+                    ) : null}
+
+                    {preset.id === 'aider' ? (
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="text-[11px] text-secondary">
+                          {t('settings.cli.aiderWatchFiles')}
+                        </span>
+                        <Switch
+                          checked={hasAiderWatchFilesFlag(preset.args)}
+                          onCheckedChange={(checked) =>
+                            updatePreset(preset, {
+                              args: toggleAiderWatchFilesFlag(preset.args, checked),
+                            })
+                          }
+                          label={t('settings.cli.aiderWatchFiles')}
                         />
                       </div>
                     ) : null}

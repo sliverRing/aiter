@@ -40,6 +40,7 @@ export function GeneralSettingsTab() {
   const terminalCursorBlink = useSkinStore((s) => s.terminalCursorBlink);
   const copyOnSelect = useSkinStore((s) => s.copyOnSelect);
   const inheritPaneCwd = useSkinStore((s) => s.inheritPaneCwd);
+  const allowScrollbackClear = useSkinStore((s) => s.allowScrollbackClear);
   const stepTerminalFontSize = useSkinStore((s) => s.stepTerminalFontSize);
   const resetTerminalFontSize = useSkinStore((s) => s.resetTerminalFontSize);
   const setTerminalLineHeight = useSkinStore((s) => s.setTerminalLineHeight);
@@ -48,6 +49,7 @@ export function GeneralSettingsTab() {
   const setTerminalCursorBlink = useSkinStore((s) => s.setTerminalCursorBlink);
   const setCopyOnSelect = useSkinStore((s) => s.setCopyOnSelect);
   const setInheritPaneCwd = useSkinStore((s) => s.setInheritPaneCwd);
+  const setAllowScrollbackClear = useSkinStore((s) => s.setAllowScrollbackClear);
   const formatOnSave = useSkinStore((s) => s.formatOnSave);
   const editorVimMode = useSkinStore((s) => s.editorVimMode);
   const lspEnabled = useSkinStore((s) => s.lspEnabled);
@@ -289,6 +291,15 @@ export function GeneralSettingsTab() {
               checked={inheritPaneCwd}
               onCheckedChange={setInheritPaneCwd}
               label={t('settings.general.inheritCwdLabel')}
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-3 px-4 py-3">
+            <span className="text-secondary">{t('settings.general.scrollbackShieldLabel')}</span>
+            <Switch
+              checked={!allowScrollbackClear}
+              onCheckedChange={(protect) => setAllowScrollbackClear(!protect)}
+              label={t('settings.general.scrollbackShieldLabel')}
             />
           </div>
         </div>

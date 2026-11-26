@@ -60,3 +60,61 @@ pub struct PlatformStatus {
     pub quick_terminal_hotkey_active: bool,
     pub quick_terminal_hotkey_error: Option<String>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct CtlCommandEvent {
+    pub action: String,
+    pub path: Option<String>,
+    pub line: Option<u32>,
+    pub direction: Option<String>,
+    pub preset_id: Option<String>,
+    pub worktree_branch: Option<String>,
+    pub title: Option<String>,
+    pub message: Option<String>,
+    pub pane_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct IdeSelectionRange {
+    pub start_line: u32,
+    pub start_col: u32,
+    pub end_line: u32,
+    pub end_col: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct IdeDiagnosticItem {
+    pub rel_path: String,
+    pub line: u32,
+    pub severity: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct IdeContextSyncRequest {
+    pub window_label: String,
+    pub project_root: Option<String>,
+    pub active_file: Option<String>,
+    pub selection: Option<IdeSelectionRange>,
+    pub selected_text: Option<String>,
+    pub open_tabs: Vec<String>,
+    pub diagnostics: Vec<IdeDiagnosticItem>,
+    pub muted: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct IdeBridgeActionEvent {
+    pub action: String,
+    pub path: String,
+    pub line: Option<u32>,
+}

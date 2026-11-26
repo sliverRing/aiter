@@ -1,5 +1,10 @@
 export { getWorkbenchBridge, registerWorkbenchBridge } from './workbenchBridge';
 export type { WorkbenchBridge } from './workbenchBridge';
+export {
+  buildAdversarialReviewPrompt,
+  buildHandoffBriefPrompt,
+  pickRivalAiPane,
+} from './crossAgentHandoff';
 export { DraftBoxModal } from './DraftBoxModal';
 export { PaneFrame } from './PaneFrame';
 export { QuickLauncher } from './QuickLauncher';
@@ -16,6 +21,7 @@ export {
   createDockerLaunchSpec,
   createSshLaunchSpec,
   isRemoteSshPane,
+  listAttentionPanes,
   nextDefaultViewTitle,
   resolveSessionCliKind,
 } from './storeHelpers';

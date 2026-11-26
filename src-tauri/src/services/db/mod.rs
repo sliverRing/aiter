@@ -725,7 +725,12 @@ impl DbManager {
             .ok()
             .and_then(|p| p.parent().map(PathBuf::from))
             .unwrap_or_else(|| PathBuf::from("/usr/local/bin"));
-        let candidate = exe_dir.join("aiter-mcp");
+        let mcp_bin_name = if cfg!(windows) {
+            "aiter-mcp.exe"
+        } else {
+            "aiter-mcp"
+        };
+        let candidate = exe_dir.join(mcp_bin_name);
         let binary_available = candidate.is_file();
         Ok(DbMcpStatus {
             binary_path: candidate.to_string_lossy().to_string(),

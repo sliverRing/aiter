@@ -5,6 +5,12 @@ import { formatAppError, useI18n } from '@/core/i18n';
 import { gitStageFiles, gitUnstageFiles, normalizeIpcError } from '@/core/ipc';
 import { useToastStore } from '@/core/toast';
 import { FileTypeIcon, SkinIcon } from '@/design-system/icons';
+import {
+  buildAdversarialReviewPrompt,
+  collectLeafPaneIds,
+  pickRivalAiPane,
+  useTerminalStore,
+} from '@/features/terminal';
 import { useSkinStore } from '@/skins';
 import { GitCommitSyncBar } from './GitCommitSyncBar';
 import { GitExtraSections } from './GitExtraSections';
@@ -69,6 +75,30 @@ export function GitChangesList({
   const notifyMutated = () => {
     setRefreshNonce((n) => n + 1);
     onMutated?.();
+  };
+
+  const handleSendAllForReview = () => {
+    const changed = Object.keys(entries);
+    if (changed.length === 0) return;
+    const term = useTerminalStore.getState();
+    const activeTab = term.tabs.find((tab) => tab.id === term.activeTabId);
+    const candidateIds = activeTab ? collectLeafPaneIds(activeTab.root) : Object.keys(term.panes);
+    const target = pickRivalAiPane(
+      term.panes,
+      candidateIds,
+      activeTab?.focusedPaneId ?? null,
+      true,
+    );
+    if (!target) {
+      showToast(t('review.noRunningPaneToast'), 'info');
+      return;
+    }
+    const prompt = buildAdversarialReviewPrompt(changed);
+    const sent = term.injectDraftToTarget(target.id, prompt);
+    if (sent > 0) {
+      term.focusPane(target.id);
+      showToast(t('review.sentToPaneToast', { name: target.title }), 'info');
+    }
   };
 
   const handleStage = async (paths: string[]) => {
@@ -206,6 +236,21 @@ export function GitChangesList({
         behind={behind}
         onMutated={notifyMutated}
       />
+
+      {totalCount > 0 ? (
+        <div className="flex justify-end px-2">
+          <button
+            type="button"
+            onClick={handleSendAllForReview}
+            aria-label={t('review.sendAllAria')}
+            data-tooltip={t('review.sendAllAria')}
+            className="glass-pill inline-flex h-[22px] cursor-pointer items-center gap-1 rounded-skin-sm px-2 text-[10.5px] font-medium text-accent-alt hover:border-strong hover:text-primary"
+          >
+            <SkinIcon name="send-to-terminal" size={14} packId={packId} />
+            <span>{t('review.sendBtn')}</span>
+          </button>
+        </div>
+      ) : null}
 
       {stagedItems.length === 0 && unstagedItems.length === 0 ? (
         <div className="px-3 py-4 text-center text-[11px] text-muted">

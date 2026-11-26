@@ -1,5 +1,7 @@
 use regex::{Regex, RegexBuilder};
 
+use crate::contracts::{AgentAttentionKind, AgentStatusState, ProgressState, PtyProgress};
+
 #[derive(Debug, Clone)]
 pub struct CompiledTrigger {
     pub raw: String,
@@ -13,6 +15,10 @@ pub struct ScanSignals {
     pub detected_ports: Vec<u16>,
     pub cwd: Option<String>,
     pub trigger_notice: Option<String>,
+    pub progress: Option<PtyProgress>,
+    pub agent_state: Option<AgentStatusState>,
+    pub attention_kind: Option<AgentAttentionKind>,
+    pub status_detail: Option<String>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -339,6 +345,26 @@ fn clip_tail(raw: &str, max_bytes: usize) -> String {
 }
 
 fn apply_osc_payload(osc: &str, local_hostname: Option<&str>, signals: &mut ScanSignals) {
+    if let Some(progress) = parse_osc9_progress(osc) {
+        signals.progress = Some(progress);
+        return;
+    }
+    if let Some((agent_state, attention_kind, status_detail)) = parse_osc7501(osc) {
+        signals.agent_state = Some(agent_state);
+        signals.attention_kind = attention_kind;
+        if status_detail.is_some() {
+            signals.status_detail = status_detail;
+        }
+        return;
+    }
+    if let Some((agent_state, attention_kind, status_detail)) = parse_osc21337(osc) {
+        signals.agent_state = Some(agent_state);
+        signals.attention_kind = attention_kind;
+        if status_detail.is_some() {
+            signals.status_detail = status_detail;
+        }
+        return;
+    }
     if let Some(msg) = parse_osc_notice(osc) {
         signals.notice = Some(msg);
     } else if let Some(cwd) = parse_osc7_cwd_for_host(osc, local_hostname) {
@@ -437,8 +463,123 @@ fn percent_decode_utf8(input: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
+fn parse_osc9_progress(osc: &str) -> Option<PtyProgress> {
+    let rest = osc.strip_prefix("9;4;")?;
+    let mut parts = rest.split(';');
+    let raw_state = parts.next()?.trim();
+    let state = match raw_state {
+        "0" => ProgressState::Clear,
+        "1" => ProgressState::Normal,
+        "2" => ProgressState::Error,
+        "3" => ProgressState::Indeterminate,
+        "4" => ProgressState::Paused,
+        _ => return None,
+    };
+    let percent = parts
+        .next()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| s.parse::<u16>().ok())
+        .map(|val| u8::try_from(val.min(100)).unwrap_or(100));
+    Some(PtyProgress { state, percent })
+}
+
+fn map_attention_kind(raw: &str) -> Option<AgentAttentionKind> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "permission" | "approval" => Some(AgentAttentionKind::Permission),
+        "question" | "input" | "prompt" => Some(AgentAttentionKind::Question),
+        "auth" | "login" => Some(AgentAttentionKind::Auth),
+        "generic" => Some(AgentAttentionKind::Generic),
+        _ => None,
+    }
+}
+
+fn map_agent_state(raw: &str) -> Option<AgentStatusState> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "idle" | "ready" | "clear" => Some(AgentStatusState::Idle),
+        "working" | "running" | "busy" | "thinking" => Some(AgentStatusState::Working),
+        "done" | "completed" | "complete" => Some(AgentStatusState::Done),
+        "blocked" | "waiting" | "approval" | "input" => Some(AgentStatusState::Blocked),
+        "error" | "failed" | "fail" => Some(AgentStatusState::Error),
+        _ => None,
+    }
+}
+
+fn parse_osc7501(
+    osc: &str,
+) -> Option<(AgentStatusState, Option<AgentAttentionKind>, Option<String>)> {
+    let rest = osc.strip_prefix("7501;")?.trim();
+    if rest.is_empty() || rest == "?" || rest.starts_with("?:") {
+        return None;
+    }
+    let mut state = None;
+    let mut kind = None;
+    let mut detail = None;
+    for part in rest.split(':') {
+        let Some((key, value)) = part.split_once('=') else {
+            continue;
+        };
+        let clean_val = value.trim();
+        match key.trim().to_ascii_lowercase().as_str() {
+            "state" | "status" => state = map_agent_state(clean_val),
+            "kind" => kind = map_attention_kind(clean_val),
+            "detail" | "msg" | "message" | "label" => {
+                if !clean_val.is_empty() {
+                    detail = Some(clean_val.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    let resolved_state = state?;
+    if resolved_state == AgentStatusState::Blocked && kind.is_none() {
+        kind = Some(AgentAttentionKind::Generic);
+    }
+    Some((resolved_state, kind, detail))
+}
+
+fn parse_osc21337(
+    osc: &str,
+) -> Option<(AgentStatusState, Option<AgentAttentionKind>, Option<String>)> {
+    let rest = osc.strip_prefix("21337;")?.trim();
+    if rest.is_empty() {
+        return None;
+    }
+    let mut state = None;
+    let mut kind = None;
+    let mut detail = None;
+    for part in rest.split([';', ':']) {
+        let Some((key, value)) = part.split_once('=') else {
+            continue;
+        };
+        let clean_val = value.trim();
+        match key.trim().to_ascii_lowercase().as_str() {
+            "status" | "state" | "indicator" => {
+                if state.is_none() {
+                    state = map_agent_state(clean_val);
+                }
+            }
+            "kind" => kind = map_attention_kind(clean_val),
+            "message" | "msg" | "label" | "detail" => {
+                if !clean_val.is_empty() {
+                    detail = Some(clean_val.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    let resolved_state = state?;
+    if resolved_state == AgentStatusState::Blocked && kind.is_none() {
+        kind = Some(AgentAttentionKind::Generic);
+    }
+    Some((resolved_state, kind, detail))
+}
+
 fn parse_osc_notice(osc: &str) -> Option<String> {
     if let Some(rest) = osc.strip_prefix("9;") {
+        if rest.starts_with("4;") {
+            return None;
+        }
         let msg = rest.trim();
         return (!msg.is_empty()).then(|| msg.to_string());
     }
@@ -573,5 +714,54 @@ mod tests {
         let out4 = parser.feed(b"/\n", &triggers);
         assert_eq!(out4.stripped, "/\n");
         assert!(out4.signals.cwd.is_none());
+    }
+
+    #[test]
+    fn parses_osc9_progress_without_false_notice_and_parses_7501_21337() {
+        use super::{AgentAttentionKind, AgentStatusState, ProgressState, PtyProgress};
+
+        let p_norm = scan_terminal_signals(b"\x1b]9;4;1;42\x07");
+        assert!(!p_norm.bell);
+        assert_eq!(p_norm.notice, None);
+        assert_eq!(
+            p_norm.progress,
+            Some(PtyProgress {
+                state: ProgressState::Normal,
+                percent: Some(42),
+            })
+        );
+
+        let p_ind = scan_terminal_signals(b"\x1b]9;4;3\x1b\\");
+        assert_eq!(p_ind.notice, None);
+        assert_eq!(
+            p_ind.progress,
+            Some(PtyProgress {
+                state: ProgressState::Indeterminate,
+                percent: None,
+            })
+        );
+
+        let p_clr = scan_terminal_signals(b"\x1b]9;4;0;150\x07");
+        assert_eq!(
+            p_clr.progress,
+            Some(PtyProgress {
+                state: ProgressState::Clear,
+                percent: Some(100),
+            })
+        );
+
+        let q = scan_terminal_signals(b"\x1b]7501;?\x1b\\");
+        assert_eq!(q.agent_state, None);
+
+        let blocked =
+            scan_terminal_signals(b"\x1b]7501;state=blocked:kind=permission:detail=Run bash\x1b\\");
+        assert_eq!(blocked.agent_state, Some(AgentStatusState::Blocked));
+        assert_eq!(blocked.attention_kind, Some(AgentAttentionKind::Permission));
+        assert_eq!(blocked.status_detail.as_deref(), Some("Run bash"));
+
+        let iterm =
+            scan_terminal_signals(b"\x1b]21337;status=working;indicator=busy;msg=Compiling\x07");
+        assert_eq!(iterm.agent_state, Some(AgentStatusState::Working));
+        assert_eq!(iterm.status_detail.as_deref(), Some("Compiling"));
     }
 }
