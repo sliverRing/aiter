@@ -89,15 +89,18 @@ pub fn find_lsp_bin(
     canon_root: &Path,
     bins: &[&str],
     resolved_env: &ResolvedEnv,
+    trust_local_binaries: bool,
 ) -> Option<(String, PathBuf)> {
     let path_str = resolved_env
         .env_map
         .get("PATH")
         .map_or(resolved_env.native_path.as_str(), String::as_str);
     for bin in bins {
-        let local_node_bin = canon_root.join("node_modules/.bin").join(bin);
-        if is_executable_file(&local_node_bin) {
-            return Some(((*bin).to_string(), local_node_bin));
+        if trust_local_binaries {
+            let local_node_bin = canon_root.join("node_modules/.bin").join(bin);
+            if is_executable_file(&local_node_bin) {
+                return Some(((*bin).to_string(), local_node_bin));
+            }
         }
         for dir in std::env::split_paths(path_str) {
             let candidate = dir.join(bin);
@@ -118,6 +121,7 @@ pub fn encode_lsp_frame(json_payload: &str) -> Vec<u8> {
 }
 
 pub fn read_lsp_frame<R: BufRead>(reader: &mut R) -> std::io::Result<Option<String>> {
+    const MAX_LSP_FRAME_BYTES: usize = 32 * 1024 * 1024;
     let mut content_length: Option<usize> = None;
     let mut line = String::new();
 
@@ -143,6 +147,12 @@ pub fn read_lsp_frame<R: BufRead>(reader: &mut R) -> std::io::Result<Option<Stri
     let Some(len) = content_length else {
         return Ok(None);
     };
+    if len > MAX_LSP_FRAME_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("LSP frame Content-Length {len} exceeds 32MB limit"),
+        ));
+    }
     let mut body = vec![0_u8; len];
     reader.read_exact(&mut body)?;
     Ok(Some(String::from_utf8_lossy(&body).to_string()))
@@ -215,6 +225,7 @@ impl LspManager {
         &self,
         project_root: &str,
         resolved_env: &ResolvedEnv,
+        trust_local_binaries: bool,
     ) -> Result<Vec<LspDetectItem>, AppError> {
         let canon_root = fs::canonicalize(project_root).map_err(|err| {
             AppError::with_param(
@@ -245,7 +256,8 @@ impl LspManager {
         Ok(LSP_SERVER_SPECS
             .iter()
             .map(|spec| {
-                let found = find_lsp_bin(&canon_root, spec.bins, resolved_env);
+                let found =
+                    find_lsp_bin(&canon_root, spec.bins, resolved_env, trust_local_binaries);
                 let session_id = running_ids.get(&spec.id).cloned();
                 let (binary_name, bin_path) = match found {
                     Some((bin, path)) => (bin, Some(path.to_string_lossy().to_string())),
@@ -273,6 +285,7 @@ impl LspManager {
         server_id: LspServerId,
         window_label: &str,
         resolved_env: &ResolvedEnv,
+        trust_local_binaries: bool,
         sink: LspEventSink,
     ) -> Result<LspStartResult, AppError> {
         self.ensure_gc_loop();
@@ -293,15 +306,17 @@ impl LspManager {
         let spec = spec_for(server_id)
             .ok_or_else(|| AppError::new(ErrorCode::InvalidInput, "Unknown LSP server"))?;
         let (_, bin_path) =
-            find_lsp_bin(&canon_root, spec.bins, resolved_env).ok_or_else(|| {
-                AppError::new(
-                    ErrorCode::LspError,
-                    format!(
-                        "Language server binary not found for {}",
-                        spec.language_label
-                    ),
-                )
-            })?;
+            find_lsp_bin(&canon_root, spec.bins, resolved_env, trust_local_binaries).ok_or_else(
+                || {
+                    AppError::new(
+                        ErrorCode::LspError,
+                        format!(
+                            "Language server binary not found for {}",
+                            spec.language_label
+                        ),
+                    )
+                },
+            )?;
         let bin_str = bin_path.to_string_lossy().to_string();
 
         let mut cmd = build_lsp_command(&bin_path, spec.args, &canon_root, resolved_env);
@@ -524,9 +539,11 @@ impl LspManager {
             guard.by_key.clear();
             guard.sessions.drain().map(|(_, s)| s).collect()
         };
-        for session in all {
-            terminate_session_locked(&session);
-        }
+        std::thread::scope(|s| {
+            for session in &all {
+                s.spawn(move || terminate_session_locked(session));
+            }
+        });
     }
 
     pub fn reap_idle_now(&self, threshold: Duration) -> usize {
@@ -753,7 +770,13 @@ mod tests {
             duration_ms: 0,
         };
         let mgr = LspManager::default();
-        let items = mgr.detect(&dir.to_string_lossy(), &env)?;
+        let blocked = mgr.detect(&dir.to_string_lossy(), &env, false)?;
+        let ts_blocked = blocked
+            .iter()
+            .find(|item| item.server_id == LspServerId::Typescript);
+        assert!(matches!(ts_blocked, Some(item) if !item.available));
+
+        let items = mgr.detect(&dir.to_string_lossy(), &env, true)?;
         let ts = items
             .iter()
             .find(|item| item.server_id == LspServerId::Typescript);
@@ -793,6 +816,7 @@ mod tests {
             LspServerId::Yaml,
             "main",
             &env,
+            true,
             sink,
         )?;
 

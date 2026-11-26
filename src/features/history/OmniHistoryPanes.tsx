@@ -91,7 +91,7 @@ export function CommandHistoryPane({
               return (
                 <div
                   key={item.id}
-                  className="skin-list-item flex items-center justify-between gap-3 rounded-skin-sm border border-subtle px-3 py-2"
+                  className="skin-card-section flex items-center justify-between gap-3 px-3 py-2 transition-colors hover:bg-hover"
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
@@ -186,7 +186,7 @@ export function DraftHistoryPane({
           {drafts.map((item) => (
             <div
               key={item.id}
-              className="skin-list-item flex items-start justify-between gap-3 rounded-skin-sm border border-subtle px-3 py-2"
+              className="skin-card-section flex items-start justify-between gap-3 px-3 py-2 transition-colors hover:bg-hover"
             >
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-2 text-[10px] text-muted">

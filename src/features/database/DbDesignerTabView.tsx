@@ -9,7 +9,9 @@ import type {
 import { formatAppError, useI18n } from '@/core/i18n';
 import { dbDdlPreview, dbQueryExec, normalizeIpcError } from '@/core/ipc';
 import { useToastStore } from '@/core/toast';
+import { Checkbox } from '@/design-system/primitives';
 import type { DbGlassTabMeta } from '@/features/peek';
+import { useWorkspaceStore } from '@/features/workspace';
 import { DbFeedMenu } from './DbFeedMenu';
 import { DbProdBanner } from './DbProdBanner';
 import { useDatabaseStore } from './store';
@@ -38,12 +40,16 @@ function nextDesignerUid(): string {
 export function DbDesignerTabView({ connection, meta }: DbDesignerTabViewProps) {
   const { t } = useI18n();
   const showToast = useToastStore((s) => s.showToast);
+  const requestConfirm = useWorkspaceStore((s) => s.requestConfirm);
   const session = useDatabaseStore((s) => s.sessions[connection.id]);
   const schemas = useDatabaseStore((s) => s.schemas[connection.id]);
   const refreshSchemaSilent = useDatabaseStore((s) => s.refreshSchemaSilent);
+  const effectiveReadOnly =
+    connection.envTag === 'prod' ? (session?.effectiveReadOnly ?? true) : connection.readOnly;
 
   const isNew = !meta.tableName;
   const [tableName, setTableName] = useState(meta.tableName ?? 'new_table');
+  const [dirty, setDirty] = useState(false);
   const [columns, setColumns] = useState<DesignerCol[]>(() => [
     {
       _uid: nextDesignerUid(),
@@ -106,19 +112,28 @@ export function DbDesignerTabView({ connection, meta }: DbDesignerTabViewProps) 
 
   useEffect(() => {
     if (!tableName.trim() || columns.length === 0) return;
-    void dbDdlPreview({
-      connectionId: connection.id,
-      schema: meta.schemaName ?? null,
-      tableName: tableName.trim(),
-      isNewTable: isNew,
-      originalTableName: meta.tableName ?? null,
-      columns: columns.map(({ _uid: _ignore, ...c }) => c),
-      indexes: indexes.map(({ _uid: _ignore, ...i }) => i),
-      foreignKeys: foreignKeys.map(({ _uid: _ignore, ...fk }) => fk),
-    }).then(
-      (res) => setDdlSql(res.sql),
-      () => {},
-    );
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      void dbDdlPreview({
+        connectionId: connection.id,
+        schema: meta.schemaName ?? null,
+        tableName: tableName.trim(),
+        isNewTable: isNew,
+        originalTableName: meta.tableName ?? null,
+        columns: columns.map(({ _uid: _ignore, ...c }) => c),
+        indexes: indexes.map(({ _uid: _ignore, ...i }) => i),
+        foreignKeys: foreignKeys.map(({ _uid: _ignore, ...fk }) => fk),
+      }).then(
+        (res) => {
+          if (!cancelled) setDdlSql(res.sql);
+        },
+        () => {},
+      );
+    }, 200);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [
     connection.id,
     meta.schemaName,
@@ -130,20 +145,28 @@ export function DbDesignerTabView({ connection, meta }: DbDesignerTabViewProps) 
     foreignKeys,
   ]);
 
-  const handleApply = async () => {
-    if (!ddlSql.trim()) return;
-    try {
-      await dbQueryExec(connection.id, `ddl-${Date.now()}`, ddlSql, {
-        confirmUnsafe: true,
-        maxRows: 100,
-        timeoutSecs: 30,
-        explain: false,
-      });
-      showToast(t('db.designerAppliedToast'), 'info');
-      void refreshSchemaSilent(connection.id);
-    } catch (err: unknown) {
-      showToast(formatAppError(normalizeIpcError(err), t), 'error');
-    }
+  const handleApply = () => {
+    if (!ddlSql.trim() || effectiveReadOnly) return;
+    requestConfirm({
+      title: t('db.designerApplyBtn'),
+      body: ddlSql,
+      confirmLabel: t('db.designerApplyBtn'),
+      onConfirm: () => {
+        void dbQueryExec(connection.id, `ddl-${Date.now()}`, ddlSql, {
+          confirmUnsafe: true,
+          maxRows: 100,
+          timeoutSecs: 30,
+          explain: false,
+        }).then(
+          () => {
+            setDirty(false);
+            showToast(t('db.designerAppliedToast'), 'info');
+            void refreshSchemaSilent(connection.id);
+          },
+          (err: unknown) => showToast(formatAppError(normalizeIpcError(err), t), 'error'),
+        );
+      },
+    });
   };
 
   return (
@@ -155,12 +178,23 @@ export function DbDesignerTabView({ connection, meta }: DbDesignerTabViewProps) 
           <input
             type="text"
             value={tableName}
-            onChange={(e) => setTableName(e.target.value)}
-            className="skin-input h-[26px] w-[200px] px-2 font-mono font-semibold text-primary outline-none"
+            disabled={effectiveReadOnly}
+            onChange={(e) => {
+              setDirty(true);
+              setTableName(e.target.value);
+            }}
+            className="skin-input h-[26px] w-[200px] px-2 font-mono font-semibold text-primary outline-none disabled:opacity-60"
           />
+          {dirty ? (
+            <span className="rounded-[3px] bg-status-modified/20 px-1.5 py-0.5 text-[10px] font-medium text-status-modified">
+              *
+            </span>
+          ) : null}
           <button
             type="button"
-            onClick={() =>
+            disabled={effectiveReadOnly}
+            onClick={() => {
+              setDirty(true);
               setColumns((prev) => [
                 ...prev,
                 {
@@ -173,15 +207,17 @@ export function DbDesignerTabView({ connection, meta }: DbDesignerTabViewProps) 
                   autoIncrement: false,
                   defaultValue: null,
                 },
-              ])
-            }
-            className="h-[26px] cursor-pointer rounded-[4px] border border-subtle px-2 text-secondary hover:bg-hover hover:text-primary"
+              ]);
+            }}
+            className="h-[26px] cursor-pointer rounded-[4px] border border-subtle px-2 text-secondary hover:bg-hover hover:text-primary disabled:cursor-not-allowed disabled:opacity-50"
           >
             + {t('db.designerAddCol')}
           </button>
           <button
             type="button"
-            onClick={() =>
+            disabled={effectiveReadOnly}
+            onClick={() => {
+              setDirty(true);
               setIndexes((prev) => [
                 ...prev,
                 {
@@ -191,15 +227,17 @@ export function DbDesignerTabView({ connection, meta }: DbDesignerTabViewProps) 
                   unique: false,
                   indexType: 'BTREE',
                 },
-              ])
-            }
-            className="h-[26px] cursor-pointer rounded-[4px] border border-subtle px-2 text-secondary hover:bg-hover hover:text-primary"
+              ]);
+            }}
+            className="h-[26px] cursor-pointer rounded-[4px] border border-subtle px-2 text-secondary hover:bg-hover hover:text-primary disabled:cursor-not-allowed disabled:opacity-50"
           >
             + {t('db.designerAddIdx')}
           </button>
           <button
             type="button"
-            onClick={() =>
+            disabled={effectiveReadOnly}
+            onClick={() => {
+              setDirty(true);
               setForeignKeys((prev) => [
                 ...prev,
                 {
@@ -211,9 +249,9 @@ export function DbDesignerTabView({ connection, meta }: DbDesignerTabViewProps) 
                   onDelete: 'CASCADE',
                   onUpdate: null,
                 },
-              ])
-            }
-            className="h-[26px] cursor-pointer rounded-[4px] border border-subtle px-2 text-secondary hover:bg-hover hover:text-primary"
+              ]);
+            }}
+            className="h-[26px] cursor-pointer rounded-[4px] border border-subtle px-2 text-secondary hover:bg-hover hover:text-primary disabled:cursor-not-allowed disabled:opacity-50"
           >
             + {t('db.designerAddFk')}
           </button>
@@ -227,8 +265,9 @@ export function DbDesignerTabView({ connection, meta }: DbDesignerTabViewProps) 
           />
           <button
             type="button"
-            onClick={() => void handleApply()}
-            className="skin-btn-primary h-[26px] cursor-pointer px-3 font-medium"
+            disabled={effectiveReadOnly || !ddlSql.trim()}
+            onClick={handleApply}
+            className="skin-btn-primary h-[26px] cursor-pointer px-3 font-medium disabled:cursor-not-allowed disabled:opacity-50"
           >
             {t('db.designerApplyBtn')}
           </button>
@@ -255,95 +294,111 @@ export function DbDesignerTabView({ connection, meta }: DbDesignerTabViewProps) 
                 <td className="px-1.5 py-1">
                   <input
                     type="text"
+                    disabled={effectiveReadOnly}
                     value={col.name}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      setDirty(true);
                       setColumns((p) =>
                         p.map((c, i) => (i === idx ? { ...c, name: e.target.value } : c)),
-                      )
-                    }
-                    className="skin-input h-[24px] w-full px-1.5 text-primary outline-none"
+                      );
+                    }}
+                    className="skin-input h-[24px] w-full px-1.5 text-primary outline-none disabled:opacity-60"
                   />
                 </td>
                 <td className="px-1.5 py-1">
                   <input
                     type="text"
+                    disabled={effectiveReadOnly}
                     value={col.dataType}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      setDirty(true);
                       setColumns((p) =>
                         p.map((c, i) => (i === idx ? { ...c, dataType: e.target.value } : c)),
-                      )
-                    }
-                    className="skin-input h-[24px] w-[110px] px-1.5 text-primary outline-none"
+                      );
+                    }}
+                    className="skin-input h-[24px] w-[110px] px-1.5 text-primary outline-none disabled:opacity-60"
                   />
                 </td>
                 <td className="px-1.5 py-1">
                   <input
                     type="text"
+                    disabled={effectiveReadOnly}
                     value={col.lengthPrecision ?? ''}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      setDirty(true);
                       setColumns((p) =>
                         p.map((c, i) =>
                           i === idx ? { ...c, lengthPrecision: e.target.value || null } : c,
                         ),
-                      )
-                    }
-                    className="skin-input h-[24px] w-[64px] px-1.5 text-primary outline-none"
+                      );
+                    }}
+                    className="skin-input h-[24px] w-[64px] px-1.5 text-primary outline-none disabled:opacity-60"
                   />
                 </td>
                 <td className="px-1.5 py-1 text-center">
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     checked={col.nullable}
-                    onChange={(e) =>
+                    disabled={effectiveReadOnly}
+                    label="Nullable"
+                    onCheckedChange={(checked) => {
+                      setDirty(true);
                       setColumns((p) =>
-                        p.map((c, i) => (i === idx ? { ...c, nullable: e.target.checked } : c)),
-                      )
-                    }
+                        p.map((c, i) => (i === idx ? { ...c, nullable: checked } : c)),
+                      );
+                    }}
                   />
                 </td>
                 <td className="px-1.5 py-1 text-center">
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     checked={col.primaryKey}
-                    onChange={(e) =>
+                    disabled={effectiveReadOnly}
+                    label="Primary key"
+                    onCheckedChange={(checked) => {
+                      setDirty(true);
                       setColumns((p) =>
-                        p.map((c, i) => (i === idx ? { ...c, primaryKey: e.target.checked } : c)),
-                      )
-                    }
+                        p.map((c, i) => (i === idx ? { ...c, primaryKey: checked } : c)),
+                      );
+                    }}
                   />
                 </td>
                 <td className="px-1.5 py-1 text-center">
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     checked={col.autoIncrement}
-                    onChange={(e) =>
+                    disabled={effectiveReadOnly}
+                    label="Auto increment"
+                    onCheckedChange={(checked) => {
+                      setDirty(true);
                       setColumns((p) =>
-                        p.map((c, i) =>
-                          i === idx ? { ...c, autoIncrement: e.target.checked } : c,
-                        ),
-                      )
-                    }
+                        p.map((c, i) => (i === idx ? { ...c, autoIncrement: checked } : c)),
+                      );
+                    }}
                   />
                 </td>
                 <td className="px-1.5 py-1">
                   <input
                     type="text"
+                    disabled={effectiveReadOnly}
                     value={col.defaultValue ?? ''}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      setDirty(true);
                       setColumns((p) =>
                         p.map((c, i) =>
                           i === idx ? { ...c, defaultValue: e.target.value || null } : c,
                         ),
-                      )
-                    }
-                    className="skin-input h-[24px] w-[96px] px-1.5 text-primary outline-none"
+                      );
+                    }}
+                    className="skin-input h-[24px] w-[96px] px-1.5 text-primary outline-none disabled:opacity-60"
                   />
                 </td>
                 <td className="px-1.5 py-1">
                   <button
                     type="button"
-                    onClick={() => setColumns((p) => p.filter((_, i) => i !== idx))}
-                    className="cursor-pointer text-status-deleted"
+                    disabled={effectiveReadOnly}
+                    onClick={() => {
+                      setDirty(true);
+                      setColumns((p) => p.filter((_, i) => i !== idx));
+                    }}
+                    className="cursor-pointer text-status-deleted disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     ×
                   </button>
@@ -359,18 +414,22 @@ export function DbDesignerTabView({ connection, meta }: DbDesignerTabViewProps) 
               <div key={idxItem._uid} className="flex items-center gap-2 font-mono text-[11px]">
                 <input
                   type="text"
+                  disabled={effectiveReadOnly}
                   value={idxItem.name}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    setDirty(true);
                     setIndexes((p) =>
                       p.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)),
-                    )
-                  }
-                  className="skin-input h-[24px] w-[160px] px-1.5 text-primary outline-none"
+                    );
+                  }}
+                  className="skin-input h-[24px] w-[160px] px-1.5 text-primary outline-none disabled:opacity-60"
                 />
                 <input
                   type="text"
+                  disabled={effectiveReadOnly}
                   value={idxItem.columns.join(', ')}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    setDirty(true);
                     setIndexes((p) =>
                       p.map((x, j) =>
                         j === i
@@ -383,22 +442,22 @@ export function DbDesignerTabView({ connection, meta }: DbDesignerTabViewProps) 
                             }
                           : x,
                       ),
-                    )
-                  }
-                  className="skin-input h-[24px] flex-1 px-1.5 text-primary outline-none"
+                    );
+                  }}
+                  className="skin-input h-[24px] flex-1 px-1.5 text-primary outline-none disabled:opacity-60"
                 />
-                <label className="flex items-center gap-1 text-secondary">
-                  <input
-                    type="checkbox"
+                <div className="flex items-center gap-1.5 text-secondary">
+                  <Checkbox
                     checked={idxItem.unique}
-                    onChange={(e) =>
-                      setIndexes((p) =>
-                        p.map((x, j) => (j === i ? { ...x, unique: e.target.checked } : x)),
-                      )
-                    }
+                    disabled={effectiveReadOnly}
+                    label="UNIQUE"
+                    onCheckedChange={(checked) => {
+                      setDirty(true);
+                      setIndexes((p) => p.map((x, j) => (j === i ? { ...x, unique: checked } : x)));
+                    }}
                   />
-                  UNIQUE
-                </label>
+                  <span>UNIQUE</span>
+                </div>
               </div>
             ))}
           </div>
@@ -410,34 +469,40 @@ export function DbDesignerTabView({ connection, meta }: DbDesignerTabViewProps) 
               <div key={fk._uid} className="flex items-center gap-2 font-mono text-[11px]">
                 <input
                   type="text"
+                  disabled={effectiveReadOnly}
                   value={fk.columnName}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    setDirty(true);
                     setForeignKeys((p) =>
                       p.map((x, j) => (j === i ? { ...x, columnName: e.target.value } : x)),
-                    )
-                  }
-                  className="skin-input h-[24px] w-[120px] px-1.5 text-primary outline-none"
+                    );
+                  }}
+                  className="skin-input h-[24px] w-[120px] px-1.5 text-primary outline-none disabled:opacity-60"
                 />
                 <span className="text-muted">→</span>
                 <input
                   type="text"
+                  disabled={effectiveReadOnly}
                   value={fk.refTable}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    setDirty(true);
                     setForeignKeys((p) =>
                       p.map((x, j) => (j === i ? { ...x, refTable: e.target.value } : x)),
-                    )
-                  }
-                  className="skin-input h-[24px] w-[140px] px-1.5 text-primary outline-none"
+                    );
+                  }}
+                  className="skin-input h-[24px] w-[140px] px-1.5 text-primary outline-none disabled:opacity-60"
                 />
                 <input
                   type="text"
+                  disabled={effectiveReadOnly}
                   value={fk.refColumn}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    setDirty(true);
                     setForeignKeys((p) =>
                       p.map((x, j) => (j === i ? { ...x, refColumn: e.target.value } : x)),
-                    )
-                  }
-                  className="skin-input h-[24px] w-[100px] px-1.5 text-primary outline-none"
+                    );
+                  }}
+                  className="skin-input h-[24px] w-[100px] px-1.5 text-primary outline-none disabled:opacity-60"
                 />
               </div>
             ))}

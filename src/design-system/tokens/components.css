@@ -177,7 +177,21 @@
 
   .skin-input:focus,
   .skin-input:focus-within {
-    border-color: var(--border-strong);
+    border-color: var(--accent);
+    box-shadow: 0 0 0 1px var(--accent);
+  }
+
+  :is(
+      .skin-btn-primary,
+      .skin-btn-secondary,
+      .glass-pill,
+      .skin-ghost-btn,
+      .dialog-btn-secondary,
+      .dialog-btn-danger,
+      .skin-btn-danger
+    ):focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
   }
 
   .welcome-cta-flat {
@@ -535,23 +549,39 @@
   .dialog-sheet {
     position: relative;
     overflow: hidden;
-    border-radius: 18px;
+    border-radius: var(--radius-md);
     background: rgb(var(--rgb-bg-drawer) / 0.88);
-    border: 1px solid rgba(255, 255, 255, 0.12);
+    border: var(--border-width) solid var(--border-strong);
     box-shadow: var(--shadow-floating), inset 0 1px 0 rgba(255, 255, 255, 0.1);
-    backdrop-filter: blur(36px) saturate(180%);
-    -webkit-backdrop-filter: blur(36px) saturate(180%);
+    backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+    -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
   }
 
   :root[data-mode="light"] .dialog-sheet {
     background: rgb(var(--rgb-bg-surface) / 0.94);
-    border: 1px solid rgba(15, 23, 42, 0.1);
+    border: var(--border-width) solid var(--border-strong);
     box-shadow: var(--shadow-floating), inset 0 1px 0 rgba(255, 255, 255, 0.9);
   }
 
+  :root[data-glass="off"] .dialog-backdrop,
+  :root[data-glass="off"] .overlay-backdrop {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+
+  :root[data-glass="off"] .dialog-sheet {
+    background: var(--bg-drawer);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+
+  :root[data-glass="off"][data-mode="light"] .dialog-sheet {
+    background: var(--bg-surface);
+  }
+
   .dialog-emblem {
-    border-radius: 12px;
-    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    border: var(--border-width) solid var(--border-subtle);
     box-shadow: none;
   }
 
@@ -560,7 +590,7 @@
   }
 
   .dialog-btn-secondary {
-    border-radius: 9px;
+    border-radius: var(--radius-sm);
     background: var(--btn-secondary-bg);
     color: var(--text-primary);
   }
@@ -573,37 +603,22 @@
     transform: scale(0.985);
   }
 
-  :root[data-mode="light"] .dialog-btn-secondary {
-    background: rgba(15, 23, 42, 0.06);
+  .dialog-btn-danger,
+  .skin-btn-danger {
+    border-radius: var(--radius-sm);
+    background: rgb(var(--rgb-status-deleted) / 0.16);
+    color: var(--status-deleted);
+    border: var(--border-width) solid rgb(var(--rgb-status-deleted) / 0.3);
   }
 
-  :root[data-mode="light"] .dialog-btn-secondary:hover {
-    background: rgba(15, 23, 42, 0.11);
+  .dialog-btn-danger:hover,
+  .skin-btn-danger:hover {
+    background: rgb(var(--rgb-status-deleted) / 0.24);
   }
 
-  .dialog-btn-danger {
-    border-radius: 9px;
-    background: rgba(255, 69, 58, 0.18);
-    color: #ff6961;
-  }
-
-  .dialog-btn-danger:hover {
-    background: rgba(255, 69, 58, 0.28);
-    color: #ff8078;
-  }
-
-  .dialog-btn-danger:active {
+  .dialog-btn-danger:active,
+  .skin-btn-danger:active {
     transform: scale(0.985);
-  }
-
-  :root[data-mode="light"] .dialog-btn-danger {
-    background: rgba(220, 38, 38, 0.11);
-    color: #dc2626;
-  }
-
-  :root[data-mode="light"] .dialog-btn-danger:hover {
-    background: rgba(220, 38, 38, 0.18);
-    color: #b91c1c;
   }
 
   .switch-track {

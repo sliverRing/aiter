@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -194,7 +194,20 @@ impl SidecarRegistry {
         let dest = self.drivers_dir.join(format!("aiter-db-{slug}"));
 
         let src = source_url_or_path.trim();
-        if src.starts_with("https://") || src.starts_with("http://") {
+        let is_https = src.starts_with("https://");
+        if src.starts_with("http://") {
+            return Err(AppError::new(
+                ErrorCode::InvalidInput,
+                "Insecure http:// sidecar downloads are not permitted; use https:// with SHA-256",
+            ));
+        }
+        if is_https {
+            if expected_sha256.map(str::trim).is_none_or(str::is_empty) {
+                return Err(AppError::new(
+                    ErrorCode::InvalidInput,
+                    "expected_sha256 is required for HTTPS sidecar downloads",
+                ));
+            }
             let status = Command::new("/usr/bin/curl")
                 .args(["-fsSL", "--max-time", "120", "-o"])
                 .arg(&dest)
@@ -284,14 +297,32 @@ impl SidecarRegistry {
                 format!("Sidecar driver binary missing: {}", path.display()),
             ));
         }
-        let actual = compute_file_sha256(&path)?;
+        let canon_dir = fs::canonicalize(&self.drivers_dir).map_err(|e| {
+            AppError::new(
+                ErrorCode::DbDriverError,
+                format!("Invalid sidecar drivers directory: {e}"),
+            )
+        })?;
+        let canon_bin = fs::canonicalize(&path).map_err(|e| {
+            AppError::new(
+                ErrorCode::DbDriverError,
+                format!("Invalid sidecar binary path: {e}"),
+            )
+        })?;
+        if !canon_bin.starts_with(&canon_dir) {
+            return Err(AppError::new(
+                ErrorCode::PathOutOfBounds,
+                "Sidecar driver binary escapes managed drivers directory",
+            ));
+        }
+        let actual = compute_file_sha256(&canon_bin)?;
         if !actual.eq_ignore_ascii_case(&rec.sha256) {
             return Err(AppError::new(
                 ErrorCode::DbDriverError,
                 format!("Sidecar driver SHA-256 mismatch for {slug}"),
             ));
         }
-        Ok(path)
+        Ok(canon_bin)
     }
 }
 
@@ -299,6 +330,7 @@ pub struct SidecarDbDriver {
     binary_path: PathBuf,
     config: DbConnectionConfig,
     password: Option<String>,
+    env_map: Option<HashMap<String, String>>,
 }
 
 impl SidecarDbDriver {
@@ -308,7 +340,14 @@ impl SidecarDbDriver {
             binary_path,
             config,
             password,
+            env_map: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_env_map(mut self, env_map: Option<HashMap<String, String>>) -> Self {
+        self.env_map = env_map;
+        self
     }
 
     fn rpc_call<R: serde::de::DeserializeOwned>(
@@ -316,7 +355,11 @@ impl SidecarDbDriver {
         method: &str,
         params: &serde_json::Value,
     ) -> Result<R, AppError> {
-        let mut child = Command::new(&self.binary_path)
+        let mut cmd = Command::new(&self.binary_path);
+        if let Some(map) = &self.env_map {
+            cmd.envs(map);
+        }
+        let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -345,12 +388,20 @@ impl SidecarDbDriver {
                 .write_all(format!("{line}\n").as_bytes())
                 .map_err(|e| AppError::new(ErrorCode::DbDriverError, e.to_string()))?;
         }
-        let mut line = String::new();
-        if let Some(stdout) = child.stdout.take() {
-            let mut reader = BufReader::new(stdout);
-            let _ = reader.read_line(&mut line);
+        let timed = crate::services::env_probe::wait_child_with_timeout(
+            child,
+            std::time::Duration::from_secs(30),
+            4 * 1024 * 1024,
+        )
+        .map_err(|e| AppError::new(ErrorCode::DbDriverError, format!("Sidecar RPC failed: {e}")))?;
+        if timed.timed_out {
+            return Err(AppError::new(
+                ErrorCode::Timeout,
+                "Sidecar JSON-RPC call timed out",
+            ));
         }
-        let _ = child.wait();
+        let raw_stdout = String::from_utf8_lossy(&timed.stdout);
+        let line = raw_stdout.lines().next().unwrap_or("");
 
         let resp: serde_json::Value = serde_json::from_str(line.trim()).map_err(|e| {
             AppError::new(
@@ -502,6 +553,7 @@ mod tests {
             username: None,
             file_path: Some(":memory:".to_string()),
             ssl_mode: crate::contracts::DbSslMode::Disable,
+            ca_cert_path: None,
             ssh_host_id: None,
             secret_ref_id: None,
             tls_secret_ref_id: None,

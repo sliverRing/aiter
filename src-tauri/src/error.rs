@@ -33,6 +33,8 @@ pub enum ErrorCode {
     DbReadOnlyBlocked,
     DbUnsafeQueryBlocked,
     DbDriverError,
+    Timeout,
+    AuthFailed,
     InternalError,
 }
 

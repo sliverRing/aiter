@@ -1,11 +1,10 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import { useRef, useState } from 'react';
 
 import { useI18n } from '@/core/i18n';
 import { openExternalUrl } from '@/core/ipc';
 import { getShortcutKeycaps } from '@/core/shortcuts/registry';
 import { SkinIcon } from '@/design-system/icons';
-import { IconButton, StatusDot } from '@/design-system/primitives';
+import { FloatingMenu, IconButton, StatusDot } from '@/design-system/primitives';
 import { RemoteHostStatsBar, useRemoteStore } from '@/features/remote';
 import {
   aggregateTabStatus,
@@ -60,42 +59,6 @@ export function Titlebar() {
   const [draggingTabId, setDraggingTabId] = useState<string | null>(null);
   const [dragOverTabId, setDragOverTabId] = useState<string | null>(null);
   const [viewMenu, setViewMenu] = useState<{ tabId: string; x: number; y: number } | null>(null);
-  const [viewMenuPos, setViewMenuPos] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
-  const viewMenuRef = useRef<HTMLDivElement | null>(null);
-
-  useLayoutEffect(() => {
-    if (!viewMenu) return;
-    const el = viewMenuRef.current;
-    const w = el?.offsetWidth || 168;
-    const h = el?.offsetHeight || 110;
-    setViewMenuPos({
-      x: Math.max(8, Math.min(viewMenu.x, window.innerWidth - w - 8)),
-      y: Math.max(8, Math.min(viewMenu.y, window.innerHeight - h - 8)),
-    });
-  }, [viewMenu]);
-
-  useEffect(() => {
-    if (!viewMenu) return;
-    const closeMenu = () => setViewMenu(null);
-    const onMouseDown = (e: MouseEvent) => {
-      if (viewMenuRef.current && !viewMenuRef.current.contains(e.target as Node)) closeMenu();
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        closeMenu();
-      }
-    };
-    window.addEventListener('mousedown', onMouseDown, true);
-    window.addEventListener('blur', closeMenu);
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => {
-      window.removeEventListener('mousedown', onMouseDown, true);
-      window.removeEventListener('blur', closeMenu);
-      window.removeEventListener('keydown', onKeyDown, true);
-    };
-  }, [viewMenu]);
 
   const startRenameTab = (tabId: string, currentTitle: string) => {
     selectTab(tabId);
@@ -148,8 +111,8 @@ export function Titlebar() {
         className="titlebar-sidebar-spacer flex h-full shrink-0 items-center"
       >
         <div data-tauri-drag-region className="h-full w-[80px] shrink-0" />
-        <div data-tauri-drag-region="false" className="flex shrink-0 items-center">
-          {hasProject ? (
+        <div data-tauri-drag-region="false" className="flex shrink-0 items-center gap-1">
+          {hasProject || workspaceKind === 'scratch-home' ? (
             <IconButton
               label={t('titlebar.sidebarToggleAria')}
               shortcut={getShortcutKeycaps('workspace.toggleSidebar')}
@@ -158,7 +121,8 @@ export function Titlebar() {
             >
               <SkinIcon name="sidebar-toggle" size={14} packId={packId} />
             </IconButton>
-          ) : (
+          ) : null}
+          {!hasProject ? (
             <IconButton
               label={t('titlebar.openProjectAria')}
               shortcut={getShortcutKeycaps('workspace.openProject')}
@@ -166,7 +130,7 @@ export function Titlebar() {
             >
               <SkinIcon name="project-folder" size={14} packId={packId} />
             </IconButton>
-          )}
+          ) : null}
         </div>
         {!compactLeftSpacer ? <div data-tauri-drag-region className="h-full flex-1" /> : null}
       </div>
@@ -416,12 +380,12 @@ export function Titlebar() {
             if (!targetTab) return null;
             const canCloseTarget = canCloseTabInWorkspace(tabs, panes, targetTab.id);
             const canCloseOthers = tabs.length > 1;
-            return createPortal(
-              <div
-                ref={viewMenuRef}
-                role="menu"
-                style={{ left: `${viewMenuPos.x}px`, top: `${viewMenuPos.y}px` }}
-                className="skin-popover glass-drawer fixed z-[120] min-w-[164px] rounded-skin-md border border-subtle p-1 text-[11px] shadow-elevated select-none"
+            return (
+              <FloatingMenu
+                open
+                onClose={() => setViewMenu(null)}
+                position={{ left: viewMenu.x, top: viewMenu.y }}
+                minWidth={164}
               >
                 <button
                   type="button"
@@ -459,8 +423,7 @@ export function Titlebar() {
                 >
                   {t('titlebar.menuCloseOtherViews')}
                 </button>
-              </div>,
-              document.body,
+              </FloatingMenu>
             );
           })()
         : null}

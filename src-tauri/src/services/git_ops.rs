@@ -148,6 +148,63 @@ pub fn apply_hunk_with_path(
     apply_hunk_with_env(project_root, rel_path, patch, action, env_map.as_ref())
 }
 
+fn validate_patch_headers(
+    canon_root: &Path,
+    apply_root: &Path,
+    patch: &str,
+) -> Result<(), AppError> {
+    for line in patch.lines() {
+        let candidate = line
+            .strip_prefix("--- ")
+            .or_else(|| line.strip_prefix("+++ "))
+            .map(str::trim);
+        let Some(raw_hdr) = candidate else {
+            continue;
+        };
+        if raw_hdr == "/dev/null" {
+            continue;
+        }
+        let cleaned = raw_hdr
+            .split('\t')
+            .next()
+            .unwrap_or("")
+            .strip_prefix("a/")
+            .or_else(|| raw_hdr.split('\t').next().unwrap_or("").strip_prefix("b/"))
+            .unwrap_or_else(|| raw_hdr.split('\t').next().unwrap_or(""));
+        if cleaned.is_empty()
+            || cleaned.starts_with('/')
+            || cleaned.starts_with('-')
+            || cleaned.contains('\0')
+            || cleaned.contains('\\')
+        {
+            return Err(AppError::new(
+                ErrorCode::PathOutOfBounds,
+                "Unsafe patch header path",
+            ));
+        }
+        let mut normalized = std::path::PathBuf::from(apply_root);
+        for comp in Path::new(cleaned).components() {
+            match comp {
+                std::path::Component::Normal(seg) => normalized.push(seg),
+                std::path::Component::CurDir => {}
+                _ => {
+                    return Err(AppError::new(
+                        ErrorCode::PathOutOfBounds,
+                        "Patch header path traverses outside project root",
+                    ));
+                }
+            }
+        }
+        if !normalized.starts_with(canon_root) {
+            return Err(AppError::new(
+                ErrorCode::PathOutOfBounds,
+                "Patch target lies outside current project root",
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub fn apply_hunk_with_env<S: BuildHasher>(
     project_root: &str,
     rel_path: &str,
@@ -163,8 +220,9 @@ pub fn apply_hunk_with_env<S: BuildHasher>(
     }
     let _ = resolve_safe_path(project_root, rel_path, false)?;
     let (canon_root, git_bin, _) = require_repo_context(project_root, env_map)?;
-    let apply_root =
-        resolve_repo_toplevel_with_env(&git_bin, &canon_root, env_map).unwrap_or(canon_root);
+    let apply_root = resolve_repo_toplevel_with_env(&git_bin, &canon_root, env_map)
+        .unwrap_or_else(|| canon_root.clone());
+    validate_patch_headers(&canon_root, &apply_root, patch)?;
 
     let args: &[&str] = match action {
         GitHunkAction::Stage => &[
@@ -299,17 +357,40 @@ pub fn sync_with_env<S: BuildHasher>(
         GitSyncAction::Push => &["push"],
         GitSyncAction::Fetch => &["fetch", "--prune"],
     };
-    let out = git_command(&git_bin, &canon_root, env_map)
-        .args(args)
+    let mut cmd = git_command(&git_bin, &canon_root, env_map);
+    cmd.args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null())
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let child = cmd
+        .spawn()
         .map_err(|e| AppError::new(ErrorCode::GitError, e.to_string()))?;
-    if !out.status.success() {
-        return Err(git_err(&out, "git sync failed"));
+    let timed = crate::services::env_probe::wait_child_with_timeout(
+        child,
+        std::time::Duration::from_secs(90),
+        2 * 1024 * 1024,
+    )
+    .map_err(|e| AppError::new(ErrorCode::GitError, e.to_string()))?;
+    if timed.timed_out {
+        return Err(AppError::new(
+            ErrorCode::Timeout,
+            "Git remote sync timed out after 90s",
+        ));
     }
-    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    if !timed.status.is_some_and(|s| s.success()) {
+        let stderr = String::from_utf8_lossy(&timed.stderr).trim().to_string();
+        return Err(AppError::new(
+            ErrorCode::GitError,
+            if stderr.is_empty() {
+                "git sync failed".to_string()
+            } else {
+                stderr
+            },
+        ));
+    }
+    let stdout = String::from_utf8_lossy(&timed.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&timed.stderr).trim().to_string();
     let combined = if stdout.is_empty() { stderr } else { stdout };
     let summary = combined.lines().next().unwrap_or("").trim().to_string();
     Ok(GitSyncResult { action, summary })
@@ -828,7 +909,7 @@ pub fn commit_file_diff_with_env<S: BuildHasher>(
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::process::Command;
 
     use crate::contracts::{GitDiffScope, GitFileStatus, GitHunkAction, GitStashAction};
@@ -1029,5 +1110,22 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())
+    }
+
+    #[test]
+    fn rejects_patch_headers_escaping_project_root() {
+        let repo = Path::new("/tmp/monorepo");
+        let sub = Path::new("/tmp/monorepo/packages/web");
+        let outside_patch =
+            "--- a/packages/api/secret.rs\n+++ b/packages/api/secret.rs\n@@ -1 +1 @@\n-a\n+b\n";
+        assert!(super::validate_patch_headers(sub, repo, outside_patch).is_err());
+
+        let traversal_patch =
+            "--- a/../../etc/passwd\n+++ b/../../etc/passwd\n@@ -1 +1 @@\n-a\n+b\n";
+        assert!(super::validate_patch_headers(sub, repo, traversal_patch).is_err());
+
+        let valid_patch =
+            "--- a/packages/web/src/App.tsx\n+++ b/packages/web/src/App.tsx\n@@ -1 +1 @@\n-a\n+b\n";
+        assert!(super::validate_patch_headers(sub, repo, valid_patch).is_ok());
     }
 }

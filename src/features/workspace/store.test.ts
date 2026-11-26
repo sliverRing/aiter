@@ -37,6 +37,7 @@ const MOCK_PROJECT: ProjectConfig = {
   sidebarCollapsed: false,
   lastLayout: null,
   customPresets: [],
+  trustLocalBinaries: false,
 };
 
 describe('useWorkspaceStore', () => {

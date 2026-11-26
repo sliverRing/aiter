@@ -1,23 +1,30 @@
 import { useCallback, useEffect, useState } from 'react';
 
 import { useI18n } from '@/core/i18n';
+import { isImeComposing } from '@/core/shortcuts/ime';
 import { useToastStore } from '@/core/toast';
 import { SkinIcon } from '@/design-system/icons';
-import { usePresence } from '@/design-system/primitives';
+import { ModalShell, SegmentedControl, usePresence } from '@/design-system/primitives';
 import { useTerminalStore } from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
 import { AiSessionsPane } from './AiSessionsPane';
 import { CommandHistoryPane, DraftHistoryPane } from './OmniHistoryPanes';
+import { SnapshotsTemplatesPane } from './SnapshotsTemplatesPane';
 import { type HistoryCenterTab, useHistoryStore } from './store';
 
 const TAB_DEFS: Array<{
   id: HistoryCenterTab;
-  labelKey: 'history.tabSessions' | 'history.tabCommands' | 'history.tabDrafts';
+  labelKey:
+    | 'history.tabSessions'
+    | 'history.tabCommands'
+    | 'history.tabDrafts'
+    | 'history.tabSnapshots';
 }> = [
   { id: 'sessions', labelKey: 'history.tabSessions' },
   { id: 'commands', labelKey: 'history.tabCommands' },
   { id: 'drafts', labelKey: 'history.tabDrafts' },
+  { id: 'snapshots', labelKey: 'history.tabSnapshots' },
 ];
 
 export function HistoryCenterModal() {
@@ -40,6 +47,8 @@ export function HistoryCenterModal() {
   const detailError = useHistoryStore((s) => s.detailError);
   const commands = useHistoryStore((s) => s.commands);
   const drafts = useHistoryStore((s) => s.drafts);
+  const snapshots = useHistoryStore((s) => s.snapshots);
+  const templates = useHistoryStore((s) => s.templates);
   const loading = useHistoryStore((s) => s.loading);
   const error = useHistoryStore((s) => s.error);
   const setOpen = useHistoryStore((s) => s.setOpen);
@@ -54,6 +63,12 @@ export function HistoryCenterModal() {
   const deleteCommand = useHistoryStore((s) => s.deleteCommand);
   const loadDrafts = useHistoryStore((s) => s.loadDrafts);
   const deleteDraft = useHistoryStore((s) => s.deleteDraft);
+  const loadSnapshotsAndTemplates = useHistoryStore((s) => s.loadSnapshotsAndTemplates);
+  const saveSnapshot = useHistoryStore((s) => s.saveSnapshot);
+  const togglePinSnapshot = useHistoryStore((s) => s.togglePinSnapshot);
+  const deleteSnapshot = useHistoryStore((s) => s.deleteSnapshot);
+  const saveTemplate = useHistoryStore((s) => s.saveTemplate);
+  const deleteTemplate = useHistoryStore((s) => s.deleteTemplate);
 
   const writeRawToActivePane = useTerminalStore((s) => s.writeRawToActivePane);
   const showToast = useToastStore((s) => s.showToast);
@@ -76,8 +91,10 @@ export function HistoryCenterModal() {
       void loadSessions(projectRoot, searchQuery, effectiveScope, cliFilter);
     } else if (activeTab === 'commands') {
       void loadCommands(projectRoot, searchQuery, failedOnly);
-    } else {
+    } else if (activeTab === 'drafts') {
       void loadDrafts(projectRoot, searchQuery);
+    } else {
+      void loadSnapshotsAndTemplates(projectRoot);
     }
   }, [
     activeTab,
@@ -87,6 +104,7 @@ export function HistoryCenterModal() {
     loadCommands,
     loadDrafts,
     loadSessions,
+    loadSnapshotsAndTemplates,
     projectRoot,
     searchQuery,
   ]);
@@ -97,66 +115,29 @@ export function HistoryCenterModal() {
     return () => clearTimeout(timer);
   }, [open, triggerReload]);
 
-  useEffect(() => {
-    if (!mounted) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        setOpen(false);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [mounted, setOpen]);
-
   if (!mounted) return null;
 
   return (
-    <div
-      data-phase={phase}
-      className="overlay-backdrop fixed inset-0 z-50 flex items-center justify-center bg-app/55 px-4 backdrop-blur-xs"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) setOpen(false);
-      }}
+    <ModalShell
+      open
+      onClose={() => setOpen(false)}
+      phase={phase}
+      maxWidthClassName="max-w-[920px]"
+      sheetClassName="h-[78vh]"
+      headerIcon={
+        <SkinIcon name="resume-session" size={16} packId={packId} className="text-accent-alt" />
+      }
+      title={t('history.modalTitle')}
+      headerExtra={
+        <SegmentedControl
+          value={activeTab}
+          onChange={setActiveTab}
+          ariaLabel={t('history.modalTitle')}
+          options={TAB_DEFS.map((tab) => ({ id: tab.id, label: t(tab.labelKey) }))}
+        />
+      }
     >
-      <div
-        data-phase={phase}
-        className="overlay-sheet glass-surface skin-modal flex h-[78vh] w-full max-w-[920px] flex-col rounded-skin-md p-4"
-      >
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 font-display text-[13px] font-semibold text-primary">
-            <SkinIcon name="resume-session" size={16} packId={packId} className="text-accent-alt" />
-            <span>{t('history.modalTitle')}</span>
-          </div>
-          <div className="flex flex-wrap items-center gap-1.5">
-            {TAB_DEFS.map((tab) => {
-              const active = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setActiveTab(tab.id)}
-                  className={[
-                    'glass-pill cursor-pointer rounded-skin-sm px-2.5 py-1 text-[11px] font-medium transition-colors',
-                    active ? 'bg-active text-primary' : 'text-secondary hover:text-primary',
-                  ].join(' ')}
-                >
-                  {t(tab.labelKey)}
-                </button>
-              );
-            })}
-            <button
-              type="button"
-              aria-label={t('common.close')}
-              onClick={() => setOpen(false)}
-              className="cursor-pointer rounded-skin-sm p-1 text-muted hover:bg-hover hover:text-primary"
-            >
-              <SkinIcon name="close" size={14} packId={packId} />
-            </button>
-          </div>
-        </div>
-
+      <div className="flex min-h-0 flex-1 flex-col p-4">
         <div className="mb-3 flex items-center gap-2 rounded-skin-sm border border-subtle bg-terminal px-2.5 py-1.5">
           <SkinIcon name="search" size={14} packId={packId} className="shrink-0 text-muted" />
           <input
@@ -166,7 +147,7 @@ export function HistoryCenterModal() {
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             onKeyDown={(e) => {
-              if (activeTab !== 'commands' || e.nativeEvent.isComposing) return;
+              if (activeTab !== 'commands' || isImeComposing(e)) return;
               const first = commands[0];
               if (!first) return;
               if (e.key === 'Tab') {
@@ -230,7 +211,7 @@ export function HistoryCenterModal() {
             onDelete={(id) => void deleteCommand(id)}
             onCloseModal={() => setOpen(false)}
           />
-        ) : (
+        ) : activeTab === 'drafts' ? (
           <DraftHistoryPane
             packId={packId}
             drafts={drafts}
@@ -240,8 +221,27 @@ export function HistoryCenterModal() {
             onDelete={(id) => void deleteDraft(id)}
             onCloseModal={() => setOpen(false)}
           />
+        ) : (
+          <SnapshotsTemplatesPane
+            packId={packId}
+            projectRoot={projectRoot}
+            snapshots={snapshots}
+            templates={templates}
+            query={searchQuery}
+            loading={loading}
+            error={error}
+            onRetry={triggerReload}
+            onSaveSnapshot={(layout, label) =>
+              projectRoot ? saveSnapshot(projectRoot, layout, label) : Promise.resolve()
+            }
+            onTogglePinSnapshot={togglePinSnapshot}
+            onDeleteSnapshot={deleteSnapshot}
+            onSaveTemplate={(name, layout) => saveTemplate(name, layout, projectRoot)}
+            onDeleteTemplate={deleteTemplate}
+            onCloseModal={() => setOpen(false)}
+          />
         )}
       </div>
-    </div>
+    </ModalShell>
   );
 }

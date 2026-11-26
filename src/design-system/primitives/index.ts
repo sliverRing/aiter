@@ -1,7 +1,23 @@
+export { Checkbox } from './Checkbox';
+export type { CheckboxProps } from './Checkbox';
+export { CodeSnippetBlock } from './CodeSnippetBlock';
+export type { CodeSnippetBlockProps } from './CodeSnippetBlock';
+export {
+  FloatingMenu,
+  clampPopoverCoords,
+  useDismissiblePopover,
+} from './FloatingMenu';
+export type { FloatingMenuProps, PopoverCoords } from './FloatingMenu';
 export { IconButton } from './IconButton';
 export type { IconButtonProps } from './IconButton';
 export { Keycap } from './Keycap';
 export type { KeycapProps } from './Keycap';
+export { ModalShell, hasOpenModalInStack } from './ModalShell';
+export type { ModalShellProps } from './ModalShell';
+export { SegmentedControl } from './SegmentedControl';
+export type { SegmentedControlProps, SegmentedOption } from './SegmentedControl';
+export { Select } from './Select';
+export type { SelectOption, SelectProps } from './Select';
 export { SkinAmbientStage } from './SkinAmbientStage';
 export type { SkinAmbientStageProps } from './SkinAmbientStage';
 export { StatusDot } from './StatusDot';

@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::contracts::DockerContainerInfo;
 use crate::services::env_probe::{apply_env_map, find_executable_in_path};
@@ -27,28 +27,20 @@ pub fn list_running_containers<S: std::hash::BuildHasher>(
     .stderr(Stdio::null());
     apply_env_map(&mut cmd, Some(env_map));
 
-    let Ok(mut child) = cmd.spawn() else {
+    let Ok(child) = cmd.spawn() else {
         return Vec::new();
     };
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while Instant::now() < deadline {
-        if let Ok(Some(_)) = child.try_wait() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(35));
-    }
-    if let Ok(None) = child.try_wait() {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Vec::new();
-    }
-    let Ok(output) = child.wait_with_output() else {
+    let Ok(timed) = crate::services::env_probe::wait_child_with_timeout(
+        child,
+        Duration::from_secs(3),
+        1024 * 1024,
+    ) else {
         return Vec::new();
     };
-    if !output.status.success() {
+    if timed.timed_out || !timed.status.is_some_and(|s| s.success()) {
         return Vec::new();
     }
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = String::from_utf8_lossy(&timed.stdout);
     parse_docker_ps_output(&stdout)
 }
 

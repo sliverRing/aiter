@@ -4,7 +4,7 @@ import { createPortal } from 'react-dom';
 import type { DirEntryNode } from '@/core/contracts/generated';
 import { useI18n } from '@/core/i18n';
 import { type SemanticIconId, SkinIcon } from '@/design-system/icons';
-import { usePresence } from '@/design-system/primitives';
+import { clampPopoverCoords, usePresence } from '@/design-system/primitives';
 import { useSkinStore } from '@/skins';
 
 export function clampContextMenuPos(
@@ -18,6 +18,7 @@ export function clampContextMenuPos(
 ): { x: number; y: number } {
   const maxX = Math.max(margin, viewportW - width - margin);
   const maxY = Math.max(margin, viewportH - height - margin);
+  void clampPopoverCoords;
   return {
     x: Math.max(margin, Math.min(x, maxX)),
     y: Math.max(margin, Math.min(y, maxY)),
@@ -176,7 +177,7 @@ export function TreeContextMenu({
       ref={menuRef}
       data-phase={phase}
       style={{ top: pos.y, left: pos.x }}
-      className="context-menu-pop glass-surface fixed z-[100] min-w-[188px] rounded-skin-md p-1 text-[12px]"
+      className="context-menu-pop glass-surface fixed z-[var(--z-popover)] min-w-[188px] rounded-skin-md p-1 text-[12px]"
     >
       {groups.map((group, groupIdx) => (
         <div key={group[0]?.id ?? groupIdx}>

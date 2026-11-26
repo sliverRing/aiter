@@ -3,6 +3,7 @@ export interface SwitchProps {
   onCheckedChange: (checked: boolean) => void;
   label: string;
   title?: string | undefined;
+  tooltip?: string | undefined;
   disabled?: boolean | undefined;
   className?: string | undefined;
 }
@@ -12,6 +13,7 @@ export function Switch({
   onCheckedChange,
   label,
   title,
+  tooltip,
   disabled = false,
   className,
 }: SwitchProps) {
@@ -21,7 +23,7 @@ export function Switch({
       role="switch"
       aria-checked={checked}
       aria-label={label}
-      data-tooltip={title ?? label}
+      data-tooltip={tooltip ?? title ?? label}
       disabled={disabled}
       data-state={checked ? 'checked' : 'unchecked'}
       onClick={() => onCheckedChange(!checked)}

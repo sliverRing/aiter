@@ -10,9 +10,15 @@ export interface DatabaseGlassTabViewProps {
   tabId: string;
   kind: DbGlassTabKind;
   meta: DbGlassTabMeta;
+  onUpdateMeta?: ((patch: Partial<DbGlassTabMeta>) => void) | undefined;
 }
 
-export function DatabaseGlassTabView({ tabId, kind, meta }: DatabaseGlassTabViewProps) {
+export function DatabaseGlassTabView({
+  tabId,
+  kind,
+  meta,
+  onUpdateMeta,
+}: DatabaseGlassTabViewProps) {
   const connection = useDatabaseStore((s) => s.connections.find((c) => c.id === meta.connectionId));
 
   if (!connection) {
@@ -24,10 +30,26 @@ export function DatabaseGlassTabView({ tabId, kind, meta }: DatabaseGlassTabView
   }
 
   if (kind === 'db-table') {
-    return <DbTableTabView key={tabId} tabId={tabId} connection={connection} meta={meta} />;
+    return (
+      <DbTableTabView
+        key={tabId}
+        tabId={tabId}
+        connection={connection}
+        meta={meta}
+        onUpdateMeta={onUpdateMeta}
+      />
+    );
   }
   if (kind === 'db-console') {
-    return <DbConsoleTabView key={tabId} tabId={tabId} connection={connection} meta={meta} />;
+    return (
+      <DbConsoleTabView
+        key={tabId}
+        tabId={tabId}
+        connection={connection}
+        meta={meta}
+        onUpdateMeta={onUpdateMeta}
+      />
+    );
   }
   if (kind === 'db-redis') {
     return <DbRedisTabView key={tabId} connection={connection} />;

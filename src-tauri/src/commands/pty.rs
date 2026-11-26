@@ -11,7 +11,7 @@ use crate::contracts::{
 };
 use crate::error::AppError;
 use crate::services::pty_runner::{PtyEventSink, PtyOutputSink};
-use crate::services::pty_service::export_terminal_text;
+use crate::services::pty_service::{export_terminal_bytes, export_terminal_text};
 use crate::AppState;
 
 struct TauriOutputSink {
@@ -129,6 +129,13 @@ pub fn pty_read_tail(
 #[tauri::command]
 pub async fn pty_export_text(path: String, content: String) -> Result<(), AppError> {
     tauri::async_runtime::spawn_blocking(move || export_terminal_text(&path, &content))
+        .await
+        .map_err(|err| AppError::new(crate::error::ErrorCode::FsError, err.to_string()))?
+}
+
+#[tauri::command]
+pub async fn pty_export_bytes(path: String, bytes: Vec<u8>) -> Result<(), AppError> {
+    tauri::async_runtime::spawn_blocking(move || export_terminal_bytes(&path, &bytes))
         .await
         .map_err(|err| AppError::new(crate::error::ErrorCode::FsError, err.to_string()))?
 }

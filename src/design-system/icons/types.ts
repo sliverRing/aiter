@@ -55,6 +55,10 @@ export const SEMANTIC_ICON_IDS = [
   'copy-path',
   'pin',
   'detach-window',
+  'dock-left',
+  'dock-right',
+  'dock-bottom',
+  'dock-float',
   // CLI Presets (7)
   'cli-claude',
   'cli-codex',

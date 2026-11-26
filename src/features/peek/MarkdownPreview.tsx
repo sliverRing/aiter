@@ -1,8 +1,9 @@
-import { type ReactNode, useState } from 'react';
+import type { ReactNode } from 'react';
 
 import { useI18n } from '@/core/i18n';
-import { clipboardWriteText, openExternalUrl } from '@/core/ipc';
+import { openExternalUrl } from '@/core/ipc';
 import { useToastStore } from '@/core/toast';
+import { useCopyFeedback } from '@/core/utils';
 import { SkinIcon } from '@/design-system/icons';
 import { useSkinStore } from '@/skins';
 import { MermaidDiagram } from './MermaidDiagram';
@@ -98,7 +99,7 @@ function CodeFenceBlock({ lang, code }: { lang: string; code: string }) {
   const { t } = useI18n();
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
   const showToast = useToastStore((s) => s.showToast);
-  const [copied, setCopied] = useState(false);
+  const { copied, triggerCopy } = useCopyFeedback(1200);
 
   return (
     <div className="my-3 overflow-hidden rounded-skin-sm border border-subtle bg-terminal/75">
@@ -107,13 +108,7 @@ function CodeFenceBlock({ lang, code }: { lang: string; code: string }) {
         <button
           type="button"
           onClick={() => {
-            void clipboardWriteText(code).then(
-              () => {
-                setCopied(true);
-                setTimeout(() => setCopied(false), 1200);
-              },
-              () => showToast(t('toast.clipboardFailed'), 'error'),
-            );
+            void triggerCopy(code, () => showToast(t('toast.clipboardFailed'), 'error'));
           }}
           className="inline-flex cursor-pointer items-center gap-1 rounded-[4px] px-1.5 py-0.5 text-secondary hover:bg-hover hover:text-primary"
         >

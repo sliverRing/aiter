@@ -43,6 +43,8 @@ pub enum DbSslMode {
     Disable,
     Prefer,
     Require,
+    VerifyCa,
+    VerifyFull,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -203,6 +205,8 @@ pub struct DbConnectionConfig {
     pub file_path: Option<String>,
     #[serde(default)]
     pub ssl_mode: DbSslMode,
+    #[serde(default)]
+    pub ca_cert_path: Option<String>,
     pub ssh_host_id: Option<String>,
     pub secret_ref_id: Option<String>,
     pub tls_secret_ref_id: Option<String>,

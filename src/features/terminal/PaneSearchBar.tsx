@@ -3,6 +3,7 @@ import type { Terminal } from '@xterm/xterm';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { useI18n } from '@/core/i18n';
+import { isImeComposing } from '@/core/shortcuts/ime';
 import { SkinIcon } from '@/design-system/icons';
 import { buildXtermSearchDecorations, useSkinStore } from '@/skins';
 
@@ -132,6 +133,7 @@ export function PaneSearchBar({ term, searchAddon, focusNonce = 0, onClose }: Pa
         value={query}
         onChange={(e) => setQuery(e.target.value)}
         onKeyDown={(e) => {
+          if (isImeComposing(e)) return;
           if (e.key === 'Escape') {
             e.preventDefault();
             e.stopPropagation();

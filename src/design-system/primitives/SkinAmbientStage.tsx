@@ -20,7 +20,7 @@ export function SkinAmbientStage({
       aria-hidden="true"
       className={[
         'skin-stage-frame pointer-events-none absolute inset-0 overflow-hidden select-none',
-        isWorkspace ? 'z-30' : '',
+        isWorkspace ? 'z-[5]' : '',
         stageOpacity,
       ].join(' ')}
     >

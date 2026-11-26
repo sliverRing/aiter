@@ -72,13 +72,8 @@ impl DbConnectionStore {
             ));
         }
 
-        // Enforce read_only default on prod connections when first created if not explicitly set
-        let is_new = !list.iter().any(|c| c.id == req.config.id);
-        if is_new && req.config.env_tag == DbEnvTag::Prod {
-            req.config.read_only = true;
-            req.config.mcp_readonly_allowed = false;
-        }
         if req.config.env_tag == DbEnvTag::Prod {
+            req.config.read_only = true;
             req.config.mcp_readonly_allowed = false;
         }
 
@@ -302,7 +297,9 @@ pub fn parse_connection_uri(raw: &str) -> Result<DbParsedUri, AppError> {
         let val = percent_decode(v);
         if key.eq_ignore_ascii_case("sslmode") || key.eq_ignore_ascii_case("ssl-mode") {
             ssl_mode = match val.to_ascii_lowercase().as_str() {
-                "require" | "verify-ca" | "verify-full" | "required" => DbSslMode::Require,
+                "verify-full" => DbSslMode::VerifyFull,
+                "verify-ca" => DbSslMode::VerifyCa,
+                "require" | "required" => DbSslMode::Require,
                 "prefer" | "preferred" => DbSslMode::Prefer,
                 _ => DbSslMode::Disable,
             };
@@ -922,6 +919,7 @@ mod tests {
                 username: Some("app".to_string()),
                 file_path: None,
                 ssl_mode: DbSslMode::Require,
+                ca_cert_path: None,
                 ssh_host_id: None,
                 secret_ref_id: None,
                 tls_secret_ref_id: None,

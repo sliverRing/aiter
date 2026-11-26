@@ -18,6 +18,7 @@ import type {
 } from '@/core/contracts/generated';
 import { translate, useI18nStore } from '@/core/i18n';
 import { ptyKill, ptyWrite, ptyWriteBatch, windowNotify } from '@/core/ipc';
+import { clearClosedHistory, pushClosedHistory } from '@/core/shortcuts/closedItemsHistory';
 import { showToast } from '@/core/toast';
 import {
   formatCodeSnippet,
@@ -26,10 +27,8 @@ import {
   formatLineRef,
   wrapBracketedPaste,
 } from '@/core/utils';
-import { useSkinStore } from '@/skins';
 import { useDraftStore } from './draftStore';
 import {
-  MAX_PANES_PER_TAB,
   type SplitViewportSize,
   canSplitPaneInTree,
   collectLeafPaneIds,
@@ -58,6 +57,13 @@ import {
   nextUid,
   tryBuildAutoResumeLaunchSpec,
 } from './storeHelpers';
+import {
+  computeFocusPaneUpdate,
+  computeInsertWorkbenchUpdate,
+  computeSplitPaneUpdate,
+  makeEmptyPane,
+  resolveInheritedCwd,
+} from './storeLayoutActions';
 import { getWorkbenchBridge } from './workbenchBridge';
 import { readPaneTailSync } from './xtermHelpers';
 
@@ -217,43 +223,6 @@ interface TerminalState {
     text: string,
     includeRemoteSsh?: boolean,
   ) => number;
-}
-
-function makeEmptyPane(
-  title = translate()('terminal.newPaneTitle'),
-  initialCwd: string | null = null,
-): PaneModel {
-  return {
-    id: nextUid('pane'),
-    mode: 'launcher',
-    ptyId: null,
-    title,
-    presetId: null,
-    resumePresetId: null,
-    resumeFallbackReason: null,
-    launchSpec: null,
-    status: 'idle',
-    initialCwd,
-    liveCwd: initialCwd,
-    aiSessionId: null,
-    ghostTailLines: [],
-    activePorts: [],
-    exitInfo: null,
-    ptySpawnedAtMs: null,
-    unreadAttention: false,
-    lastNotice: null,
-    clearNonce: 0,
-    searchOpen: false,
-    searchFocusNonce: 0,
-  };
-}
-
-function resolveInheritedCwd(
-  panes: Record<string, PaneModel>,
-  sourcePaneId: string | undefined,
-): string | null {
-  if (!useSkinStore.getState().inheritPaneCwd || !sourcePaneId) return null;
-  return panes[sourcePaneId]?.liveCwd ?? null;
 }
 
 function applyPresetLaunchToState(
@@ -444,6 +413,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
       if (p.ptyId) void ptyKill(p.ptyId);
     }
     getWorkbenchBridge()?.resetAll();
+    clearClosedHistory();
     set({
       tabs: [],
       activeTabId: null,
@@ -981,29 +951,8 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
 
   focusPane: (paneId) =>
     set((state) => {
-      const p = state.panes[paneId];
-      const nextPanes = p
-        ? {
-            ...state.panes,
-            [paneId]: {
-              ...p,
-              unreadAttention: false,
-              status:
-                p.status === 'attention' ? (p.launchSpec?.command ? 'waiting' : 'idle') : p.status,
-            },
-          }
-        : state.panes;
-      return {
-        panes: nextPanes,
-        tabs: state.tabs.map((tab) => {
-          if (!collectLeafPaneIds(tab.root).includes(paneId)) return tab;
-          return {
-            ...tab,
-            focusedPaneId: paneId,
-            zoomedPaneId: tab.zoomedPaneId && tab.zoomedPaneId !== paneId ? null : tab.zoomedPaneId,
-          };
-        }),
-      };
+      const next = computeFocusPaneUpdate(state.tabs, state.panes, paneId);
+      return next ?? state;
     }),
 
   focusPaneByIndex: (oneBased) => {
@@ -1016,71 +965,31 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
 
   splitPane: (paneId, direction) => {
     const state = get();
-    const targetTab = state.tabs.find((tab) => containsPane(tab.root, paneId));
-    if (!targetTab) return false;
-    const check = canSplitPaneInTree(targetTab.root, paneId, direction, state.viewportSize);
-    if (!check.allowed) {
-      showToast(
-        check.reason === 'max-panes'
-          ? translate()('toast.splitMaxPanes', { max: MAX_PANES_PER_TAB })
-          : translate()('toast.splitNoSpace'),
-        'info',
-      );
-      return false;
-    }
-    const inheritedCwd = resolveInheritedCwd(state.panes, paneId);
-    const newPane = makeEmptyPane(undefined, inheritedCwd);
-    set((curr) => ({
-      panes: { ...curr.panes, [newPane.id]: newPane },
-      tabs: curr.tabs.map((tab) => {
-        if (tab.id !== targetTab.id) return tab;
-        return {
-          ...tab,
-          root: splitLeaf(tab.root, paneId, newPane.id, direction, nextUid('split')),
-          focusedPaneId: newPane.id,
-          zoomedPaneId: null,
-        };
-      }),
-    }));
+    const next = computeSplitPaneUpdate(
+      state.tabs,
+      state.panes,
+      state.viewportSize,
+      paneId,
+      direction,
+    );
+    if (!next) return false;
+    set(next);
     return true;
   },
 
   insertWorkbenchPane: (targetPaneId, side, initialTitle) => {
     const state = get();
-    const targetTab = state.tabs.find((tab) => containsPane(tab.root, targetPaneId));
-    if (!targetTab) return null;
-    const direction: LayoutDirection =
-      side === 'left' || side === 'right' ? 'horizontal' : 'vertical';
-    const placement = side === 'left' || side === 'top' ? 'before' : 'after';
-    const check = canSplitPaneInTree(targetTab.root, targetPaneId, direction, state.viewportSize);
-    if (!check.allowed) {
-      return null;
-    }
-    const newPane: PaneModel = {
-      ...makeEmptyPane(initialTitle || translate()('workbench.paneTitle'), null),
-      mode: 'workbench',
-      status: 'idle',
-    };
-    set((curr) => ({
-      panes: { ...curr.panes, [newPane.id]: newPane },
-      tabs: curr.tabs.map((tab) => {
-        if (tab.id !== targetTab.id) return tab;
-        return {
-          ...tab,
-          root: splitLeaf(
-            tab.root,
-            targetPaneId,
-            newPane.id,
-            direction,
-            nextUid('split'),
-            placement,
-          ),
-          focusedPaneId: newPane.id,
-          zoomedPaneId: null,
-        };
-      }),
-    }));
-    return newPane.id;
+    const next = computeInsertWorkbenchUpdate(
+      state.tabs,
+      state.panes,
+      state.viewportSize,
+      targetPaneId,
+      side,
+      initialTitle,
+    );
+    if (!next) return null;
+    set({ panes: next.panes, tabs: next.tabs });
+    return next.newPaneId;
   },
 
   updateRatio: (tabId, splitId, ratio, bounds) =>
@@ -1535,6 +1444,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
         ghostTailLines: syncTail.length > 0 ? syncTail : target.ghostTailLines,
       };
       nextClosedStack = [...closedStack, closedEntry].slice(-MAX_CLOSED_STACK);
+      pushClosedHistory({ source: 'terminal', restore: () => get().reopenLastClosed() });
     }
     if (target?.mode === 'workbench') {
       getWorkbenchBridge()?.removePanes([paneId]);
@@ -1613,6 +1523,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
         nextClosedStack = [...closedStack, { kind: 'tab' as const, tabIndex, savedTab }].slice(
           -MAX_CLOSED_STACK,
         );
+        pushClosedHistory({ source: 'terminal', restore: () => get().reopenLastClosed() });
       }
     }
 
@@ -1657,14 +1568,29 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
   },
 
   closeOtherTabsForce: (keepTabId) => {
-    const { tabs, panes } = get();
+    const { tabs, panes, closedStack } = get();
     const keep = tabs.find((t) => t.id === keepTabId);
     if (!keep) return;
+    let nextClosedStack = closedStack;
     const workbenchIds: string[] = [];
     const nextPanes = { ...panes };
-    for (const tab of tabs) {
-      if (tab.id === keepTabId) continue;
-      for (const id of collectLeafPaneIds(tab.root)) {
+    for (let idx = 0; idx < tabs.length; idx += 1) {
+      const tab = tabs[idx];
+      if (!tab || tab.id === keepTabId) continue;
+      const ids = collectLeafPaneIds(tab.root);
+      const hasMeaningfulPane = ids.some((id) => panes[id] && panes[id]?.mode !== 'launcher');
+      if (hasMeaningfulPane) {
+        const captured = captureLayoutSyncWithGhostTails([tab], tab.id, panes);
+        const savedTab = captured.tabs[0];
+        if (savedTab) {
+          nextClosedStack = [
+            ...nextClosedStack,
+            { kind: 'tab' as const, tabIndex: idx, savedTab },
+          ].slice(-MAX_CLOSED_STACK);
+          pushClosedHistory({ source: 'terminal', restore: () => get().reopenLastClosed() });
+        }
+      }
+      for (const id of ids) {
         const p = nextPanes[id];
         if (p?.ptyId) void ptyKill(p.ptyId);
         if (p?.mode === 'workbench') workbenchIds.push(id);
@@ -1678,6 +1604,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
       tabs: [keep],
       activeTabId: keepTabId,
       panes: nextPanes,
+      closedStack: nextClosedStack,
     });
   },
 

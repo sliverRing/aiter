@@ -1,19 +1,16 @@
 import { type MouseEvent as ReactMouseEvent, useEffect, useMemo, useRef, useState } from 'react';
 
-import type { GitHunkAction } from '@/core/contracts/generated';
-import { formatAppError, useI18n } from '@/core/i18n';
-import { clipboardWriteText, normalizeIpcError, windowEmitRemoteSendToAi } from '@/core/ipc';
+import { useI18n } from '@/core/i18n';
 import { useToastStore } from '@/core/toast';
 import { usePresence, useResizeDrag } from '@/design-system/primitives';
-import { useTreeStore } from '@/features/sidebar';
-import { collectLeafPaneIds, useTerminalStore } from '@/features/terminal';
+import { useTerminalStore } from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
 import { GlassPeekTabBar } from './GlassPeekTabBar';
 import { GlassTabContent } from './GlassTabContent';
-import type { FeedTargetPane } from './SelectionFeedCapsule';
 import { type DropZone, clampFloatingRect, detectDropZone } from './floatingLayout';
 import { computeSmartDodgePlacement } from './smartDodge';
 import { type FloatingRect, usePeekStore } from './store';
+import { useWorkbenchTabActions } from './useWorkbenchTabActions';
 import { useWorkbenchPanesStore } from './workbenchPanesStore';
 
 type ResizeEdge = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
@@ -23,17 +20,14 @@ export function GlassPeekPanel() {
   const trackResize = useResizeDrag();
   const workspaceKind = useWorkspaceStore((s) => s.workspaceKind);
   const projectRoot = useWorkspaceStore((s) => s.projectRoot) ?? '';
-  const remoteHostName = useWorkspaceStore((s) => s.remoteHostName) ?? 'remote';
   const isRemoteSftp = workspaceKind === 'remote-sftp';
-  const requestConfirm = useWorkspaceStore((s) => s.requestConfirm);
-  const gitEntries = useTreeStore((s) => s.gitEntries);
 
-  const tabs = useTerminalStore((s) => s.tabs);
-  const activeTabId = useTerminalStore((s) => s.activeTabId);
-  const panes = useTerminalStore((s) => s.panes);
-  const injectLineRefToTarget = useTerminalStore((s) => s.injectLineRefToTarget);
-  const injectSnippetToTarget = useTerminalStore((s) => s.injectSnippetToTarget);
-  const countActiveTabBroadcastTargets = useTerminalStore((s) => s.countActiveTabBroadcastTargets);
+  const activeTabRoot = useTerminalStore(
+    (s) => s.tabs.find((tab) => tab.id === s.activeTabId)?.root,
+  );
+  const activeFocusedPaneId = useTerminalStore(
+    (s) => s.tabs.find((tab) => tab.id === s.activeTabId)?.focusedPaneId,
+  );
   const showToast = useToastStore((s) => s.showToast);
 
   const isOpen = usePeekStore((s) => s.isOpen);
@@ -51,6 +45,8 @@ export function GlassPeekPanel() {
   const formatting = usePeekStore((s) => s.formatting);
   const activeSelection = usePeekStore((s) => s.activeSelection);
 
+  const openPeekFile = usePeekStore((s) => s.openFile);
+  const updateDbTabMeta = usePeekStore((s) => s.updateDbTabMeta);
   const selectPeekTab = usePeekStore((s) => s.selectTab);
   const closePeekTab = usePeekStore((s) => s.closeTab);
   const reorderPeekTab = usePeekStore((s) => s.reorderTab);
@@ -106,23 +102,30 @@ export function GlassPeekPanel() {
     return () => obs.disconnect();
   }, []);
 
-  const activeTab = tabs.find((tab) => tab.id === activeTabId);
   const dodge = useMemo(
-    () => computeSmartDodgePlacement(activeTab?.root, activeTab?.focusedPaneId),
-    [activeTab?.root, activeTab?.focusedPaneId],
+    () => computeSmartDodgePlacement(activeTabRoot, activeFocusedPaneId),
+    [activeTabRoot, activeFocusedPaneId],
   );
 
-  const feedPanes = useMemo<FeedTargetPane[]>(() => {
-    if (!activeTab) return [];
-    const leafIds = collectLeafPaneIds(activeTab.root);
-    return leafIds
-      .map((id, idx) => {
-        const pane = panes[id];
-        if (!pane || pane.mode !== 'terminal') return null;
-        return { id, index: idx + 1, title: pane.title, focused: id === activeTab.focusedPaneId };
-      })
-      .filter((item): item is FeedTargetPane => item !== null);
-  }, [activeTab, panes]);
+  const primaryTab = tabsState.find((tab) => tab.id === activePeekTabId) ?? tabsState[0] ?? null;
+  const {
+    gitEntries,
+    feedPanes,
+    handleApplyHunk,
+    handleDiscard,
+    handleSendLineRef,
+    handleSendSnippet,
+    handleSendToLocalAi,
+  } = useWorkbenchTabActions({
+    projectRoot,
+    activeSelection,
+    primaryTab,
+    onApplyDiffHunk: async (tabId, patch, action) => applyDiffHunk(patch, action, tabId),
+    onDiscardFile: async (tabId) => discardCurrentFile(tabId),
+    onAfterInject: () => {
+      if (presentation === 'overlay') close();
+    },
+  });
 
   const visible =
     isOpen && Boolean(relPath) && (Boolean(projectRoot) || workspaceKind === 'scratch-home');
@@ -137,7 +140,6 @@ export function GlassPeekPanel() {
 
   if (!mounted || !activeRelPath || (!projectRoot && workspaceKind !== 'scratch-home')) return null;
 
-  const primaryTab = tabsState.find((tab) => tab.id === activePeekTabId) ?? tabsState[0] ?? null;
   const secondaryTab =
     presentation === 'expanded' && secondaryTabId && secondaryTabId !== primaryTab?.id
       ? (tabsState.find((tab) => tab.id === secondaryTabId) ?? null)
@@ -145,113 +147,6 @@ export function GlassPeekPanel() {
   const splitOptions = tabsState
     .filter((tab) => tab.id !== primaryTab?.id)
     .map((tab) => ({ id: tab.id, title: tab.title, relPath: tab.relPath }));
-
-  const handleApplyHunk = (
-    tabId: string,
-    tabRelPath: string,
-    patch: string,
-    action: GitHunkAction,
-  ) => {
-    const run = () => {
-      void applyDiffHunk(patch, action, tabId).catch((err: unknown) =>
-        showToast(formatAppError(normalizeIpcError(err), t), 'error'),
-      );
-    };
-    if (action === 'discard') {
-      requestConfirm({
-        title: t('peek.hunkDiscardConfirmTitle'),
-        body: t('peek.hunkDiscardConfirmBody', { path: tabRelPath }),
-        confirmLabel: t('confirm.discardAction'),
-        onConfirm: run,
-      });
-      return;
-    }
-    run();
-  };
-
-  const handleDiscard = (tabId: string, tabRelPath: string) => {
-    const status = gitEntries[tabRelPath] ?? 'modified';
-    const isUntracked = status === 'untracked' || status === 'added';
-    requestConfirm({
-      title: t('peek.discardConfirmTitle'),
-      body: isUntracked
-        ? t('peek.discardUntrackedBody', { path: tabRelPath })
-        : t('peek.discardTrackedBody', { path: tabRelPath }),
-      confirmLabel: t('confirm.discardAction'),
-      onConfirm: () => {
-        void discardCurrentFile(tabId).catch((err: unknown) =>
-          showToast(formatAppError(normalizeIpcError(err), t), 'error'),
-        );
-      },
-    });
-  };
-
-  const finalizeInject = (
-    count: number,
-    kind: 'line' | 'snippet',
-    target: 'active' | 'all' | string,
-  ) => {
-    if (count === 0) {
-      showToast(t('draft.noRunningPane'), 'error');
-      return;
-    }
-    const skippedSsh = target === 'all' ? countActiveTabBroadcastTargets().remoteSshRunning : 0;
-    if (skippedSsh > 0) {
-      showToast(t('draft.broadcastSkippedRemoteToast', { count, skipped: skippedSsh }), 'info');
-    } else {
-      showToast(
-        kind === 'line'
-          ? t('peek.injectedLineToast', { count })
-          : t('peek.injectedSnippetToast', { count }),
-        'info',
-      );
-    }
-    if (presentation === 'overlay') close();
-    window.dispatchEvent(new Event('aiter:focus-terminal'));
-  };
-
-  const handleSendLineRef = (target: 'active' | 'all' | string) => {
-    if (!activeSelection) return;
-    const absPath = `${projectRoot}/${activeRelPath}`;
-    const count = injectLineRefToTarget(
-      target,
-      activeRelPath,
-      absPath,
-      activeSelection.startLine,
-      activeSelection.endLine,
-    );
-    finalizeInject(count, 'line', target);
-  };
-
-  const handleSendSnippet = (target: 'active' | 'all' | string) => {
-    if (!activeSelection) return;
-    const count = injectSnippetToTarget(
-      target,
-      activeRelPath,
-      activeSelection.startLine,
-      activeSelection.endLine,
-      activeSelection.text,
-    );
-    finalizeInject(count, 'snippet', target);
-  };
-
-  const handleSendToLocalAi = async (tab: (typeof tabsState)[number]) => {
-    const textToSend =
-      activeSelection && tab.id === primaryTab?.id ? activeSelection.text : tab.draftContent;
-    if (!textToSend.trim()) return;
-    try {
-      const sent = await windowEmitRemoteSendToAi(remoteHostName, tab.relPath, textToSend);
-      if (sent) {
-        showToast(t('sftp.sentToLocalAiToast'), 'info');
-      } else {
-        await clipboardWriteText(textToSend);
-        showToast(t('sftp.noLocalAiCopiedToast'), 'info');
-      }
-    } catch {
-      await clipboardWriteText(textToSend).catch(() => {});
-      showToast(t('sftp.noLocalAiCopiedToast'), 'info');
-    }
-  };
 
   const measurePanelRelativeRect = (): {
     mainEl: HTMLElement;
@@ -297,7 +192,14 @@ export function GlassPeekPanel() {
     const startY = e.clientY;
     const initial = measured.rel;
     const bounds = { width: measured.mainRect.width, height: measured.mainRect.height };
-    const cursor = edge === 'n' || edge === 's' ? 'row-resize' : 'col-resize';
+    const cursor =
+      edge === 'nw' || edge === 'se'
+        ? 'nwse-resize'
+        : edge === 'ne' || edge === 'sw'
+          ? 'nesw-resize'
+          : edge === 'n' || edge === 's'
+            ? 'row-resize'
+            : 'col-resize';
     trackResize(cursor, (moveEvt) => {
       const dx = moveEvt.clientX - startX;
       const dy = moveEvt.clientY - startY;
@@ -442,6 +344,8 @@ export function GlassPeekPanel() {
       onSelectionChange={setActiveSelection}
       onSendLineRef={handleSendLineRef}
       onSendSnippet={handleSendSnippet}
+      onOpenRelPath={(targetPath, opts) => void openPeekFile(targetPath, opts)}
+      onUpdateDbMeta={(patch) => updateDbTabMeta(tab.id, patch)}
     />
   );
 
@@ -466,7 +370,7 @@ export function GlassPeekPanel() {
         onSetFloating={setFloatingMode}
         onStartPanelDrag={presentation !== 'expanded' ? startPanelDrag : undefined}
         onResetFloating={() => setFloatingRect(null)}
-        onDetach={() => void detachToWindow()}
+        onDetach={isRemoteSftp ? undefined : () => void detachToWindow()}
         onClose={() => close()}
       />
       {primaryTab ? (
@@ -492,7 +396,7 @@ export function GlassPeekPanel() {
       }}
       className="pointer-events-none absolute z-40 flex items-center justify-center rounded-skin-md border-2 border-accent-alt bg-accent/15 transition-all duration-100"
     >
-      <span className="glass-pill rounded-skin-sm border border-accent-alt/60 bg-drawer/90 px-3 py-1 text-[11px] font-medium text-primary shadow-elevated">
+      <span className="glass-pill rounded-skin-sm border border-accent-alt/60 bg-drawer/90 px-3 py-1 text-[11px] font-medium text-primary shadow-[var(--shadow-floating)]">
         {activeDropZone.kind === 'dock'
           ? activeDropZone.side === 'left'
             ? t('peek.dropDockLeft')

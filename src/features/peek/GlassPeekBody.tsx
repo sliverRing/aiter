@@ -18,7 +18,7 @@ import { detectIndentationLabel, detectLanguageLabel } from './cmLanguages';
 import { parseUnifiedPatchHunks } from './diffHunks';
 import type { LspUiStatus } from './lspClient';
 import { resolvePreviewKind } from './previewHelpers';
-import { type PeekDiffLayout, type PeekSelection, usePeekStore } from './store';
+import type { PeekDiffLayout, PeekSelection } from './store';
 import type { LargeFileChunkState } from './tabHelpers';
 
 const LazyCodeMirrorEditor = lazy(() => import('./CodeMirrorEditor'));
@@ -66,6 +66,9 @@ export interface GlassPeekBodyProps {
   onSelectionChange: (selection: PeekSelection | null) => void;
   onSendLineRef: (target: 'active' | 'all' | string) => void;
   onSendSnippet: (target: 'active' | 'all' | string) => void;
+  onOpenRelPath?:
+    | ((targetPath: string, opts?: { mode?: PeekViewMode; line?: number | null }) => void)
+    | undefined;
 }
 
 export function GlassPeekBody({
@@ -104,6 +107,7 @@ export function GlassPeekBody({
   onSelectionChange,
   onSendLineRef,
   onSendSnippet,
+  onOpenRelPath,
 }: GlassPeekBodyProps) {
   const { t } = useI18n();
   const vimMode = useSkinStore((s) => s.editorVimMode);
@@ -393,25 +397,21 @@ export function GlassPeekBody({
                     onSelectionChange={onSelectionChange}
                     onCursorChange={(info) => setCursorState({ relPath, info })}
                     onGoToDefinition={(targetPath, line) =>
-                      void usePeekStore.getState().openFile(targetPath, { mode: 'code', line })
+                      onOpenRelPath?.(targetPath, { mode: 'code', line })
                     }
                     onLspStatusChange={setLspStatus}
                   />
                   <MarkdownPreview
                     relPath={relPath}
                     content={debouncedMd}
-                    onOpenRelPath={(targetPath) =>
-                      void usePeekStore.getState().openFile(targetPath, { mode: 'preview' })
-                    }
+                    onOpenRelPath={(targetPath) => onOpenRelPath?.(targetPath, { mode: 'preview' })}
                   />
                 </div>
               ) : (
                 <MarkdownPreview
                   relPath={relPath}
                   content={draftContent}
-                  onOpenRelPath={(targetPath) =>
-                    void usePeekStore.getState().openFile(targetPath, { mode: 'preview' })
-                  }
+                  onOpenRelPath={(targetPath) => onOpenRelPath?.(targetPath, { mode: 'preview' })}
                 />
               )
             ) : isRichPreview && (previewKind === 'image' || previewKind === 'svg') ? (
@@ -441,7 +441,7 @@ export function GlassPeekBody({
                 onSelectionChange={onSelectionChange}
                 onCursorChange={(info) => setCursorState({ relPath, info })}
                 onGoToDefinition={(targetPath, line) =>
-                  void usePeekStore.getState().openFile(targetPath, { mode: 'code', line })
+                  onOpenRelPath?.(targetPath, { mode: 'code', line })
                 }
                 onLspStatusChange={setLspStatus}
               />

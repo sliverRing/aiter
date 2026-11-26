@@ -2,29 +2,26 @@ import { useEffect, useRef, useState } from 'react';
 
 import { formatAppError, useI18n } from '@/core/i18n';
 import {
-  destroyCurrentWindow,
   gitStatus,
   gitSync,
-  historyHotExitSave,
   normalizeIpcError,
   platformQuickTerminalToggle,
-  windowCloseCheckReturnWelcome,
-  windowCloseCleanup,
   windowOpenScratch,
 } from '@/core/ipc';
 import { getShortcutKeycaps } from '@/core/shortcuts/registry';
 import { useToastStore } from '@/core/toast';
 import { expandSnippetBody } from '@/core/utils';
 import { type SemanticIconId, SkinIcon } from '@/design-system/icons';
-import { Keycap, usePresence } from '@/design-system/primitives';
+import { Keycap, ModalShell, usePresence } from '@/design-system/primitives';
 import { useDatabaseStore } from '@/features/database';
 import { useHistoryStore } from '@/features/history';
 import { usePeekStore } from '@/features/peek';
 import { usePresetStore } from '@/features/presets';
 import { useRemoteStore } from '@/features/remote';
 import { useSearchStore } from '@/features/search';
+import { requestCloseCurrentWorkspace } from '@/features/shell';
 import { useTreeStore } from '@/features/sidebar';
-import { captureLayoutWithGhostTails, useDraftStore, useTerminalStore } from '@/features/terminal';
+import { useDraftStore, useTerminalStore } from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
 
@@ -193,54 +190,21 @@ export function CommandPaletteModal() {
       run: wrap(() => useHistoryStore.getState().setOpen(true, 'drafts')),
     },
     {
+      id: 'snapshots-templates',
+      category: t('palette.catWorkspace'),
+      label: t('palette.cmdSnapshotsTemplates'),
+      search: 'snapshot template layout workspace save restore',
+      icon: 'resume-session',
+      run: wrap(() => useHistoryStore.getState().setOpen(true, 'snapshots')),
+    },
+    {
       id: 'close-workspace',
       category: t('palette.catWorkspace'),
       label: t('palette.cmdCloseWorkspace'),
       search: 'close project workspace return welcome exit',
       icon: 'close',
       run: wrap(() => {
-        const ws = useWorkspaceStore.getState();
-        const term = useTerminalStore.getState();
-        const busy = term.countBusyTotal();
-        const runClose = async () => {
-          if (ws.projectRoot) {
-            const enriched = await captureLayoutWithGhostTails(
-              term.tabs,
-              term.activeTabId,
-              term.panes,
-            );
-            await ws.persistLastLayout(enriched);
-            await historyHotExitSave(
-              ws.projectRoot,
-              usePeekStore.getState().buildHotExitState(),
-            ).catch(() => {});
-          }
-          const returnToWelcome = await windowCloseCheckReturnWelcome(ws.windowLabel).catch(
-            () => false,
-          );
-          if (returnToWelcome) {
-            useTerminalStore.getState().resetWorkspace();
-            usePeekStore.getState().reset();
-            useTreeStore.getState().reset();
-            useHistoryStore.getState().setOpen(false);
-            useDraftStore.getState().closeDraft();
-            await ws.returnToWelcome();
-          } else {
-            await windowCloseCleanup(ws.windowLabel);
-            await destroyCurrentWindow();
-          }
-        };
-        if (busy === 0) {
-          void runClose();
-          return;
-        }
-        ws.requestConfirm({
-          title: t('confirm.closeTitle'),
-          body: t('confirm.closeWindowBody', { count: busy }),
-          onConfirm: () => {
-            void runClose();
-          },
-        });
+        void requestCloseCurrentWorkspace();
       }),
     },
     {
@@ -728,82 +692,77 @@ export function CommandPaletteModal() {
   };
 
   return (
-    <div
-      data-phase={phase}
-      className="overlay-backdrop fixed inset-0 z-40 flex items-start justify-center bg-app/55 pt-[76px] backdrop-blur-xs"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) close();
-      }}
+    <ModalShell
+      open
+      onClose={close}
+      variant="palette"
+      hideHeader
+      phase={phase}
+      maxWidthClassName="max-w-[560px]"
+      ariaLabel={t('palette.placeholder')}
     >
-      <div
-        data-phase={phase}
-        className="overlay-sheet glass-surface skin-modal w-full max-w-[560px] overflow-hidden rounded-skin-md"
-      >
-        <div className="flex items-center gap-2 border-b border-subtle px-3 py-2.5">
-          <SkinIcon
-            name="command-palette"
-            size={16}
-            packId={packId}
-            className="shrink-0 text-accent-alt"
-          />
-          <input
-            type="text"
-            // biome-ignore lint/a11y/noAutofocus: command palette focuses immediately on Cmd+K
-            autoFocus
-            value={query}
-            onChange={(e) => {
-              setQuery(e.target.value);
-              setActiveIdx(0);
-            }}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape') {
-                e.preventDefault();
-                close();
-              } else if (e.key === 'ArrowDown') {
-                e.preventDefault();
-                setActiveIdx((i) => (filtered.length > 0 ? (i + 1) % filtered.length : 0));
-              } else if (e.key === 'ArrowUp') {
-                e.preventDefault();
-                setActiveIdx((i) =>
-                  filtered.length > 0 ? (i - 1 + filtered.length) % filtered.length : 0,
-                );
-              } else if (e.key === 'Enter') {
-                e.preventDefault();
-                executeIdx(activeIdx);
-              }
-            }}
-            placeholder={t('palette.placeholder')}
-            className="w-full min-w-0 bg-transparent text-[13px] text-primary placeholder:text-muted outline-none"
-          />
-          <Keycap keys={['Esc']} />
-        </div>
-
-        <div ref={listRef} className="max-h-[340px] space-y-0.5 overflow-y-auto p-1.5">
-          {filtered.length === 0 ? (
-            <div className="px-4 py-6 text-center text-[12px] text-muted">{t('palette.empty')}</div>
-          ) : (
-            filtered.map((item, idx) => (
-              <button
-                key={item.id}
-                type="button"
-                data-active={idx === activeIdx ? 'true' : 'false'}
-                onMouseEnter={() => setActiveIdx(idx)}
-                onClick={() => item.run()}
-                className="skin-list-item flex h-[34px] w-full cursor-pointer items-center justify-between gap-2 rounded-skin-sm px-2.5 text-left text-[12px] text-secondary"
-              >
-                <div className="flex min-w-0 items-center gap-2">
-                  <SkinIcon name={item.icon} size={14} packId={packId} className="shrink-0" />
-                  <span className="truncate font-medium text-primary">{item.label}</span>
-                  <span className="skin-row-badge shrink-0 rounded-[4px] bg-surface/70 px-1.5 py-0.5 text-[10px] text-muted">
-                    {item.category}
-                  </span>
-                </div>
-                {item.keycaps ? <Keycap keys={item.keycaps} /> : null}
-              </button>
-            ))
-          )}
-        </div>
+      <div className="flex items-center gap-2 border-b border-subtle px-3 py-2.5">
+        <SkinIcon
+          name="command-palette"
+          size={16}
+          packId={packId}
+          className="shrink-0 text-accent-alt"
+        />
+        <input
+          type="text"
+          // biome-ignore lint/a11y/noAutofocus: command palette focuses immediately on Cmd+K
+          autoFocus
+          value={query}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setActiveIdx(0);
+          }}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+            if (e.key === 'ArrowDown') {
+              e.preventDefault();
+              setActiveIdx((i) => (filtered.length > 0 ? (i + 1) % filtered.length : 0));
+            } else if (e.key === 'ArrowUp') {
+              e.preventDefault();
+              setActiveIdx((i) =>
+                filtered.length > 0 ? (i - 1 + filtered.length) % filtered.length : 0,
+              );
+            } else if (e.key === 'Enter') {
+              e.preventDefault();
+              executeIdx(activeIdx);
+            }
+          }}
+          placeholder={t('palette.placeholder')}
+          className="w-full min-w-0 bg-transparent text-[13px] text-primary placeholder:text-muted outline-none"
+        />
+        <Keycap keys={['Esc']} />
       </div>
-    </div>
+
+      <div ref={listRef} className="max-h-[340px] space-y-0.5 overflow-y-auto p-1.5">
+        {filtered.length === 0 ? (
+          <div className="px-4 py-6 text-center text-[12px] text-muted">{t('palette.empty')}</div>
+        ) : (
+          filtered.map((item, idx) => (
+            <button
+              key={item.id}
+              type="button"
+              data-active={idx === activeIdx ? 'true' : 'false'}
+              onMouseEnter={() => setActiveIdx(idx)}
+              onClick={() => item.run()}
+              className="skin-list-item flex h-[34px] w-full cursor-pointer items-center justify-between gap-2 rounded-skin-sm px-2.5 text-left text-[12px] text-secondary"
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                <SkinIcon name={item.icon} size={14} packId={packId} className="shrink-0" />
+                <span className="truncate font-medium text-primary">{item.label}</span>
+                <span className="skin-row-badge shrink-0 rounded-skin-sm bg-surface/70 px-1.5 py-0.5 text-[10px] text-muted">
+                  {item.category}
+                </span>
+              </div>
+              {item.keycaps ? <Keycap keys={item.keycaps} /> : null}
+            </button>
+          ))
+        )}
+      </div>
+    </ModalShell>
   );
 }

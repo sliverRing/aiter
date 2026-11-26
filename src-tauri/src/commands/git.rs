@@ -1,7 +1,5 @@
 #![allow(clippy::needless_pass_by_value)]
 
-use std::collections::HashMap;
-
 use tauri::State;
 
 use crate::contracts::{
@@ -11,10 +9,6 @@ use crate::contracts::{
 use crate::error::{AppError, ErrorCode};
 use crate::services::{git_ops, git_service};
 use crate::AppState;
-
-fn env_map_from_state(state: &AppState) -> HashMap<String, String> {
-    state.env_service.get_or_probe().env_map
-}
 
 #[tauri::command]
 pub async fn git_status(
@@ -37,8 +31,9 @@ pub async fn git_diff_file(
     rel_path: String,
     scope: Option<GitDiffScope>,
 ) -> Result<GitDiffResult, AppError> {
-    let env_map = env_map_from_state(&state);
+    let env_service = state.env_service.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let env_map = env_service.get_or_probe().env_map;
         git_service::diff_file_with_scope_and_env(
             &project_root,
             &rel_path,
@@ -56,8 +51,9 @@ pub async fn git_discard_file(
     project_root: String,
     rel_path: String,
 ) -> Result<(), AppError> {
-    let env_map = env_map_from_state(&state);
+    let env_service = state.env_service.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let env_map = env_service.get_or_probe().env_map;
         git_service::discard_file_with_env(&project_root, &rel_path, Some(&env_map))
     })
     .await
@@ -70,8 +66,9 @@ pub async fn git_stage_files(
     project_root: String,
     rel_paths: Vec<String>,
 ) -> Result<(), AppError> {
-    let env_map = env_map_from_state(&state);
+    let env_service = state.env_service.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let env_map = env_service.get_or_probe().env_map;
         git_ops::stage_files_with_env(&project_root, &rel_paths, Some(&env_map))
     })
     .await
@@ -84,8 +81,9 @@ pub async fn git_unstage_files(
     project_root: String,
     rel_paths: Vec<String>,
 ) -> Result<(), AppError> {
-    let env_map = env_map_from_state(&state);
+    let env_service = state.env_service.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let env_map = env_service.get_or_probe().env_map;
         git_ops::unstage_files_with_env(&project_root, &rel_paths, Some(&env_map))
     })
     .await
@@ -100,8 +98,9 @@ pub async fn git_apply_hunk(
     patch: String,
     action: GitHunkAction,
 ) -> Result<(), AppError> {
-    let env_map = env_map_from_state(&state);
+    let env_service = state.env_service.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let env_map = env_service.get_or_probe().env_map;
         git_ops::apply_hunk_with_env(&project_root, &rel_path, &patch, action, Some(&env_map))
     })
     .await
@@ -115,8 +114,9 @@ pub async fn git_commit(
     message: String,
     amend: bool,
 ) -> Result<GitCommitResult, AppError> {
-    let env_map = env_map_from_state(&state);
+    let env_service = state.env_service.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let env_map = env_service.get_or_probe().env_map;
         git_ops::commit_with_env(&project_root, &message, amend, Some(&env_map))
     })
     .await
@@ -129,8 +129,9 @@ pub async fn git_sync(
     project_root: String,
     action: GitSyncAction,
 ) -> Result<GitSyncResult, AppError> {
-    let env_map = env_map_from_state(&state);
+    let env_service = state.env_service.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let env_map = env_service.get_or_probe().env_map;
         git_ops::sync_with_env(&project_root, action, Some(&env_map))
     })
     .await
@@ -142,8 +143,9 @@ pub async fn git_branches(
     state: State<'_, AppState>,
     project_root: String,
 ) -> Result<GitBranchOverview, AppError> {
-    let env_map = env_map_from_state(&state);
+    let env_service = state.env_service.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let env_map = env_service.get_or_probe().env_map;
         git_ops::list_branches_and_worktrees_with_env(&project_root, Some(&env_map))
     })
     .await
@@ -157,8 +159,9 @@ pub async fn git_checkout(
     branch: String,
     create: bool,
 ) -> Result<(), AppError> {
-    let env_map = env_map_from_state(&state);
+    let env_service = state.env_service.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let env_map = env_service.get_or_probe().env_map;
         git_ops::checkout_branch_with_env(&project_root, &branch, create, Some(&env_map))
     })
     .await
@@ -170,8 +173,9 @@ pub async fn git_stash_list(
     state: State<'_, AppState>,
     project_root: String,
 ) -> Result<Vec<GitStashItem>, AppError> {
-    let env_map = env_map_from_state(&state);
+    let env_service = state.env_service.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let env_map = env_service.get_or_probe().env_map;
         git_ops::list_stashes_with_env(&project_root, Some(&env_map))
     })
     .await
@@ -187,8 +191,9 @@ pub async fn git_stash_action(
     message: Option<String>,
     include_untracked: bool,
 ) -> Result<String, AppError> {
-    let env_map = env_map_from_state(&state);
+    let env_service = state.env_service.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let env_map = env_service.get_or_probe().env_map;
         git_ops::stash_action_with_env(
             &project_root,
             action,
@@ -208,8 +213,9 @@ pub async fn git_log(
     project_root: String,
     limit: Option<u32>,
 ) -> Result<Vec<GitLogEntry>, AppError> {
-    let env_map = env_map_from_state(&state);
+    let env_service = state.env_service.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let env_map = env_service.get_or_probe().env_map;
         git_ops::list_log_with_env(&project_root, limit.unwrap_or(25), Some(&env_map))
     })
     .await
@@ -223,8 +229,9 @@ pub async fn git_commit_diff(
     commit_hash: String,
     rel_path: String,
 ) -> Result<GitDiffResult, AppError> {
-    let env_map = env_map_from_state(&state);
+    let env_service = state.env_service.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let env_map = env_service.get_or_probe().env_map;
         git_ops::commit_file_diff_with_env(&project_root, &commit_hash, &rel_path, Some(&env_map))
     })
     .await

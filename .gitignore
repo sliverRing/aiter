@@ -21,3 +21,11 @@ Thumbs.db
 
 # Internal design docs
 dev-docs/
+
+# Local signing & notarization credentials (never commit)
+.secrets/
+*.p8
+*.p12
+*.cer
+*.certSigningRequest
+*.key

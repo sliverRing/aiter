@@ -3,6 +3,7 @@ import type { Diagnostic } from '@codemirror/lint';
 import type { Text } from '@codemirror/state';
 
 import type { LspDetectItem, LspRpcRecvEvent, LspServerId } from '@/core/contracts/generated';
+import { resolveFileMetadata } from '@/core/fileRegistry';
 import { lspDetect, lspRpcSend, lspStart, lspStop, onLspRpcRecv } from '@/core/ipc';
 
 export type LspUiStatus =
@@ -37,81 +38,11 @@ export interface LspRawDiagnostic {
 }
 
 export function detectLspServerForPath(relPath: string): LspServerId | null {
-  const dot = relPath.lastIndexOf('.');
-  const ext = dot > 0 ? relPath.slice(dot + 1).toLowerCase() : '';
-  switch (ext) {
-    case 'ts':
-    case 'tsx':
-    case 'mts':
-    case 'cts':
-    case 'js':
-    case 'jsx':
-    case 'mjs':
-    case 'cjs':
-      return 'typescript';
-    case 'rs':
-      return 'rust';
-    case 'py':
-    case 'pyi':
-      return 'python';
-    case 'go':
-      return 'go';
-    case 'c':
-    case 'h':
-    case 'cpp':
-    case 'hpp':
-    case 'cc':
-      return 'clangd';
-    case 'yml':
-    case 'yaml':
-      return 'yaml';
-    case 'json':
-    case 'jsonc':
-      return 'json';
-    default:
-      return null;
-  }
+  return resolveFileMetadata(relPath)?.lspServerId ?? null;
 }
 
 export function detectLspLanguageId(relPath: string): string {
-  const dot = relPath.lastIndexOf('.');
-  const ext = dot > 0 ? relPath.slice(dot + 1).toLowerCase() : '';
-  switch (ext) {
-    case 'ts':
-    case 'mts':
-    case 'cts':
-      return 'typescript';
-    case 'tsx':
-      return 'typescriptreact';
-    case 'js':
-    case 'mjs':
-    case 'cjs':
-      return 'javascript';
-    case 'jsx':
-      return 'javascriptreact';
-    case 'rs':
-      return 'rust';
-    case 'py':
-    case 'pyi':
-      return 'python';
-    case 'go':
-      return 'go';
-    case 'c':
-    case 'h':
-      return 'c';
-    case 'cpp':
-    case 'hpp':
-    case 'cc':
-      return 'cpp';
-    case 'yml':
-    case 'yaml':
-      return 'yaml';
-    case 'json':
-    case 'jsonc':
-      return 'json';
-    default:
-      return 'plaintext';
-  }
+  return resolveFileMetadata(relPath)?.lspLanguageId ?? 'plaintext';
 }
 
 export function toFileUri(projectRoot: string, relPath: string): string {
@@ -301,6 +232,7 @@ class LspClientManager {
   private statusListeners = new Set<(key: string, status: LspUiStatus) => void>();
   private listening = false;
   private listenPromise: Promise<void> | null = null;
+  private unlistenFn: (() => void) | null = null;
 
   private sessionKey(projectRoot: string, serverId: LspServerId): string {
     return `${projectRoot}::${serverId}`;
@@ -310,7 +242,8 @@ class LspClientManager {
     if (this.listening) return;
     if (!this.listenPromise) {
       this.listenPromise = onLspRpcRecv((evt) => this.handleIncoming(evt))
-        .then(() => {
+        .then((unlisten) => {
+          this.unlistenFn = unlisten;
           this.listening = true;
         })
         .catch(() => {
@@ -685,6 +618,11 @@ class LspClientManager {
   }
 
   shutdownAll(): void {
+    for (const [id, pending] of this.pending.entries()) {
+      clearTimeout(pending.timer);
+      pending.reject(new Error('LSP client shut down'));
+      this.pending.delete(id);
+    }
     for (const [key, entry] of this.sessions.entries()) {
       for (const timer of entry.changeTimers.values()) clearTimeout(timer);
       entry.changeTimers.clear();
@@ -694,6 +632,12 @@ class LspClientManager {
       this.notifyStatus(entry.projectRoot, entry.serverId, { state: 'off' });
       this.sessions.delete(key);
     }
+    if (this.unlistenFn) {
+      this.unlistenFn();
+      this.unlistenFn = null;
+    }
+    this.listening = false;
+    this.listenPromise = null;
     this.detectCache.clear();
   }
 }

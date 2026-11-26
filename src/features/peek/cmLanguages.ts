@@ -1,102 +1,9 @@
 import type { Extension } from '@codemirror/state';
 
-function splitFileTokens(relPath: string): { baseLower: string; ext: string } {
-  const base = (relPath.split('/').pop() ?? relPath).toLowerCase();
-  const dot = base.lastIndexOf('.');
-  return {
-    baseLower: base,
-    ext: dot > 0 ? base.slice(dot + 1) : '',
-  };
-}
+import { resolveFileMetadata, splitFilePathTokens } from '@/core/fileRegistry';
 
 export function detectLanguageLabel(relPath: string): string {
-  const { baseLower, ext } = splitFileTokens(relPath);
-  if (baseLower === 'dockerfile' || baseLower.startsWith('dockerfile.')) return 'Dockerfile';
-  if (baseLower === 'makefile' || ext === 'mk') return 'Makefile';
-  if (baseLower === '.env' || baseLower.startsWith('.env.')) return 'Dotenv';
-
-  switch (ext) {
-    case 'ts':
-    case 'mts':
-    case 'cts':
-      return 'TypeScript';
-    case 'tsx':
-      return 'TSX';
-    case 'js':
-    case 'mjs':
-    case 'cjs':
-      return 'JavaScript';
-    case 'jsx':
-      return 'JSX';
-    case 'rs':
-      return 'Rust';
-    case 'json':
-    case 'jsonc':
-      return 'JSON';
-    case 'css':
-      return 'CSS';
-    case 'scss':
-    case 'less':
-      return 'SCSS';
-    case 'html':
-    case 'htm':
-      return 'HTML';
-    case 'svg':
-      return 'SVG';
-    case 'xml':
-    case 'plist':
-      return 'XML';
-    case 'md':
-    case 'mdx':
-      return 'Markdown';
-    case 'py':
-    case 'pyi':
-      return 'Python';
-    case 'yml':
-    case 'yaml':
-      return 'YAML';
-    case 'sql':
-      return 'SQL';
-    case 'go':
-      return 'Go';
-    case 'sh':
-    case 'bash':
-    case 'zsh':
-    case 'fish':
-      return 'Shell';
-    case 'toml':
-      return 'TOML';
-    case 'ini':
-    case 'conf':
-    case 'cfg':
-    case 'properties':
-    case 'editorconfig':
-      return 'Config';
-    case 'c':
-    case 'h':
-      return 'C';
-    case 'cpp':
-    case 'hpp':
-    case 'cc':
-      return 'C++';
-    case 'java':
-      return 'Java';
-    case 'swift':
-      return 'Swift';
-    case 'kt':
-    case 'kts':
-      return 'Kotlin';
-    case 'php':
-      return 'PHP';
-    case 'graphql':
-    case 'gql':
-      return 'GraphQL';
-    case 'csv':
-    case 'tsv':
-      return ext.toUpperCase();
-    default:
-      return 'Plain Text';
-  }
+  return resolveFileMetadata(relPath)?.languageLabel ?? 'Plain Text';
 }
 
 export function detectIndentationLabel(content: string): { kind: 'tab' | 'spaces'; size: number } {
@@ -123,7 +30,7 @@ export function detectIndentationLabel(content: string): { kind: 'tab' | 'spaces
 }
 
 export async function loadLanguageExtension(relPath: string): Promise<Extension> {
-  const { baseLower, ext } = splitFileTokens(relPath);
+  const { baseLower, ext } = splitFilePathTokens(relPath);
 
   if (
     baseLower === 'dockerfile' ||

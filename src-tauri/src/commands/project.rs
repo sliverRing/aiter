@@ -36,10 +36,22 @@ pub async fn project_get_config(
 
 #[tauri::command]
 pub async fn project_save_config(
+    window: tauri::Window,
     state: State<'_, AppState>,
     project_root: String,
     patch: ProjectConfigPatch,
 ) -> Result<ProjectConfig, AppError> {
+    if state
+        .window_registry
+        .window_remote_snapshot(window.label())
+        .0
+        == WorkspaceKind::RemoteSftp
+    {
+        return Err(AppError::new(
+            ErrorCode::InvalidInput,
+            "Project config cannot be saved from a Remote SFTP workspace",
+        ));
+    }
     let cfg = state.config_service.clone();
     tauri::async_runtime::spawn_blocking(move || cfg.save_project_patch(&project_root, patch))
         .await

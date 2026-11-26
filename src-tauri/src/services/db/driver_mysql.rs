@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use chrono::Utc;
-use mysql::{prelude::Queryable, Conn, OptsBuilder, SslOpts, Value as MysqlValue};
+use mysql::{prelude::Queryable, Conn, OptsBuilder, Params, SslOpts, Value as MysqlValue};
 
 use crate::contracts::{
     CellMutation, DbCellType, DbCellValue, DbColumnMeta, DbConnectionConfig,
@@ -12,10 +12,13 @@ use crate::contracts::{
     DriverCapabilities, ExecOptions, MutationReceipt, QueryResultSet, TablePageRequest,
 };
 use crate::error::{AppError, ErrorCode};
-use crate::services::db::guard::{detect_unsafe_query, is_write_sql, split_sql_statements};
+use crate::services::db::guard::{
+    detect_unsafe_query_for_engine, is_write_sql_for_engine, split_sql_statements_for_engine,
+};
 use crate::services::db::sql_utils::{
-    build_filter_where_literals, build_mutation_sql_preview, enrich_columns_with_table_meta,
-    infer_text_cell_type, null_cell, qualify_table, quote_ident, validate_identifier, SqlDialect,
+    build_mutation_sql_preview, build_parameterized_filter_where, build_parameterized_mutation,
+    enrich_columns_with_table_meta, format_std_error_chain, infer_text_cell_type, null_cell,
+    qualify_table, quote_ident, validate_identifier, SqlDialect,
 };
 use crate::services::db::DbDriver;
 
@@ -27,6 +30,7 @@ pub struct MysqlDriver {
     username: String,
     password: String,
     ssl_mode: DbSslMode,
+    ca_cert_path: Option<String>,
     active_conn_ids: Arc<Mutex<HashMap<String, u64>>>,
 }
 
@@ -63,6 +67,12 @@ impl MysqlDriver {
             username,
             password: password.unwrap_or_default(),
             ssl_mode: config.ssl_mode,
+            ca_cert_path: config
+                .ca_cert_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
             active_conn_ids: Arc::new(Mutex::new(HashMap::new())),
         })
     }
@@ -77,7 +87,7 @@ impl MysqlDriver {
         let mut conn = drv.open_conn(true)?;
         let ver: Option<String> = conn
             .query_first("SELECT VERSION()")
-            .map_err(|e| AppError::new(ErrorCode::DbError, e.to_string()))?;
+            .map_err(|e| AppError::new(ErrorCode::DbError, format_std_error_chain(&e)))?;
         Ok((drv, format!("MySQL {}", ver.unwrap_or_default())))
     }
 
@@ -104,30 +114,56 @@ impl MysqlDriver {
         }
     }
 
-    fn build_opts(&self) -> OptsBuilder {
+    fn build_opts(&self, ssl_mode: DbSslMode) -> OptsBuilder {
         let mut builder = OptsBuilder::new()
             .ip_or_hostname(Some(self.host.as_str()))
             .tcp_port(self.port)
+            .tcp_connect_timeout(Some(std::time::Duration::from_secs(8)))
+            .read_timeout(Some(std::time::Duration::from_secs(30)))
+            .write_timeout(Some(std::time::Duration::from_secs(30)))
             .user(Some(self.username.as_str()))
             .pass((!self.password.is_empty()).then_some(self.password.as_str()));
         if !self.database.is_empty() {
             builder = builder.db_name(Some(self.database.as_str()));
         }
-        match self.ssl_mode {
+        match ssl_mode {
             DbSslMode::Disable => builder.ssl_opts(None::<SslOpts>),
-            DbSslMode::Prefer | DbSslMode::Require => {
-                let ssl = SslOpts::default().with_danger_accept_invalid_certs(true);
+            DbSslMode::Prefer | DbSslMode::Require | DbSslMode::VerifyFull => {
+                let mut ssl = SslOpts::default().with_danger_accept_invalid_certs(false);
+                if let Some(ca) = &self.ca_cert_path {
+                    ssl = ssl.with_root_cert_path(Some(std::path::PathBuf::from(ca)));
+                }
+                builder.ssl_opts(Some(ssl))
+            }
+            DbSslMode::VerifyCa => {
+                let mut ssl = SslOpts::default()
+                    .with_danger_accept_invalid_certs(false)
+                    .with_danger_skip_domain_validation(true);
+                if let Some(ca) = &self.ca_cert_path {
+                    ssl = ssl.with_root_cert_path(Some(std::path::PathBuf::from(ca)));
+                }
                 builder.ssl_opts(Some(ssl))
             }
         }
     }
 
     fn open_conn(&self, read_only: bool) -> Result<Conn, AppError> {
-        let mut conn = Conn::new(self.build_opts())
-            .map_err(|e| AppError::new(ErrorCode::DbError, format!("MySQL connect failed: {e}")))?;
+        let mut conn = match self.ssl_mode {
+            DbSslMode::Prefer => Conn::new(self.build_opts(DbSslMode::Require))
+                .or_else(|_| Conn::new(self.build_opts(DbSslMode::Disable))),
+            mode => Conn::new(self.build_opts(mode)),
+        }
+        .map_err(|e| {
+            AppError::new(
+                ErrorCode::DbError,
+                format!("MySQL connect failed: {}", format_std_error_chain(&e)),
+            )
+        })?;
+        let _ =
+            conn.query_drop("SET SESSION sql_mode = CONCAT(@@sql_mode, ',NO_BACKSLASH_ESCAPES')");
         if read_only {
             conn.query_drop("SET SESSION TRANSACTION READ ONLY")
-                .map_err(|e| AppError::new(ErrorCode::DbError, e.to_string()))?;
+                .map_err(|e| AppError::new(ErrorCode::DbError, format_std_error_chain(&e)))?;
         }
         Ok(conn)
     }
@@ -195,15 +231,69 @@ fn mysql_val_to_cell(val: MysqlValue, col_name: Option<&str>) -> DbCellValue {
     }
 }
 
+fn cell_to_mysql_value(cell: &DbCellValue) -> Result<MysqlValue, AppError> {
+    if cell.is_null || cell.cell_type == DbCellType::Null {
+        return Ok(MysqlValue::NULL);
+    }
+    let text = cell.text.as_deref().unwrap_or("");
+    match cell.cell_type {
+        DbCellType::Bool => {
+            let low = text.trim().to_ascii_lowercase();
+            Ok(MysqlValue::Int(i64::from(
+                low == "true" || low == "1" || low == "t",
+            )))
+        }
+        DbCellType::Int => {
+            if let Ok(n) = text.trim().parse::<i64>() {
+                Ok(MysqlValue::Int(n))
+            } else {
+                Ok(MysqlValue::Bytes(text.as_bytes().to_vec()))
+            }
+        }
+        DbCellType::Float => {
+            if let Some(f) = text.trim().parse::<f64>().ok().filter(|n| n.is_finite()) {
+                Ok(MysqlValue::Double(f))
+            } else {
+                Err(AppError::new(
+                    ErrorCode::InvalidInput,
+                    format!("Invalid finite numeric value: {text}"),
+                ))
+            }
+        }
+        _ => Ok(MysqlValue::Bytes(text.as_bytes().to_vec())),
+    }
+}
+
 fn exec_mysql_stmt(
     conn: &mut Conn,
     sql: &str,
     max_rows: usize,
 ) -> Result<QueryResultSet, AppError> {
     let start = Instant::now();
-    let mut res = conn
+    let res = conn
         .query_iter(sql)
-        .map_err(|e| AppError::new(ErrorCode::DbError, e.to_string()))?;
+        .map_err(|e| AppError::new(ErrorCode::DbError, format_std_error_chain(&e)))?;
+    collect_mysql_query_result(res, start, max_rows)
+}
+
+fn exec_mysql_stmt_params(
+    conn: &mut Conn,
+    sql: &str,
+    params: Params,
+    max_rows: usize,
+) -> Result<QueryResultSet, AppError> {
+    let start = Instant::now();
+    let res = conn
+        .exec_iter(sql, params)
+        .map_err(|e| AppError::new(ErrorCode::DbError, format_std_error_chain(&e)))?;
+    collect_mysql_query_result(res, start, max_rows)
+}
+
+fn collect_mysql_query_result<P: mysql::prelude::Protocol>(
+    mut res: mysql::QueryResult<'_, '_, '_, P>,
+    start: Instant,
+    max_rows: usize,
+) -> Result<QueryResultSet, AppError> {
     let col_defs: Vec<(String, String)> = res
         .columns()
         .as_ref()
@@ -218,7 +308,8 @@ fn exec_mysql_stmt(
         drop(res);
     } else {
         for raw_row in res.by_ref() {
-            let row = raw_row.map_err(|e| AppError::new(ErrorCode::DbError, e.to_string()))?;
+            let row = raw_row
+                .map_err(|e| AppError::new(ErrorCode::DbError, format_std_error_chain(&e)))?;
             if rows_out.len() >= max_rows {
                 truncated = true;
                 continue;
@@ -248,15 +339,11 @@ fn exec_mysql_stmt(
 #[allow(clippy::too_many_lines)]
 fn fetch_mysql_table_meta(conn: &mut Conn, schema: &str, table: &str, kind: &str) -> DbTableMeta {
     let mut columns = Vec::new();
-    let col_sql = format!(
-        "SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_KEY, EXTRA, COLUMN_DEFAULT, COLUMN_COMMENT
+    let col_sql = "SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_KEY, EXTRA, COLUMN_DEFAULT, COLUMN_COMMENT
          FROM information_schema.COLUMNS
-         WHERE TABLE_SCHEMA = '{}' AND TABLE_NAME = '{}'
-         ORDER BY ORDINAL_POSITION",
-        schema.replace('\'', "''"),
-        table.replace('\'', "''")
-    );
-    if let Ok(rows) = conn.query::<(
+         WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?
+         ORDER BY ORDINAL_POSITION";
+    if let Ok(rows) = conn.exec::<(
         String,
         String,
         String,
@@ -264,7 +351,7 @@ fn fetch_mysql_table_meta(conn: &mut Conn, schema: &str, table: &str, kind: &str
         String,
         Option<String>,
         Option<String>,
-    ), _>(&col_sql)
+    ), _, _>(col_sql, (schema, table))
     {
         for (name, data_type, nullable, key, extra, default_value, comment) in rows {
             columns.push(DbColumnMeta {
@@ -280,14 +367,12 @@ fn fetch_mysql_table_meta(conn: &mut Conn, schema: &str, table: &str, kind: &str
     }
 
     let mut foreign_keys = Vec::new();
-    let fk_sql = format!(
-        "SELECT CONSTRAINT_NAME, COLUMN_NAME, REFERENCED_TABLE_SCHEMA, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME
+    let fk_sql = "SELECT CONSTRAINT_NAME, COLUMN_NAME, REFERENCED_TABLE_SCHEMA, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME
          FROM information_schema.KEY_COLUMN_USAGE
-         WHERE TABLE_SCHEMA = '{}' AND TABLE_NAME = '{}' AND REFERENCED_TABLE_NAME IS NOT NULL",
-        schema.replace('\'', "''"),
-        table.replace('\'', "''")
-    );
-    if let Ok(rows) = conn.query::<(String, String, Option<String>, String, String), _>(&fk_sql) {
+         WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND REFERENCED_TABLE_NAME IS NOT NULL";
+    if let Ok(rows) =
+        conn.exec::<(String, String, Option<String>, String, String), _, _>(fk_sql, (schema, table))
+    {
         for (name, column_name, ref_schema, ref_table, ref_column) in rows {
             foreign_keys.push(DbForeignKeyMeta {
                 name,
@@ -302,15 +387,11 @@ fn fetch_mysql_table_meta(conn: &mut Conn, schema: &str, table: &str, kind: &str
     }
 
     let mut indexes = Vec::new();
-    let idx_sql = format!(
-        "SELECT INDEX_NAME, NON_UNIQUE, COLUMN_NAME, INDEX_TYPE
+    let idx_sql = "SELECT INDEX_NAME, NON_UNIQUE, COLUMN_NAME, INDEX_TYPE
          FROM information_schema.STATISTICS
-         WHERE TABLE_SCHEMA = '{}' AND TABLE_NAME = '{}'
-         ORDER BY INDEX_NAME, SEQ_IN_INDEX",
-        schema.replace('\'', "''"),
-        table.replace('\'', "''")
-    );
-    if let Ok(rows) = conn.query::<(String, i64, String, String), _>(&idx_sql) {
+         WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?
+         ORDER BY INDEX_NAME, SEQ_IN_INDEX";
+    if let Ok(rows) = conn.exec::<(String, i64, String, String), _, _>(idx_sql, (schema, table)) {
         for (name, non_unique, col, index_type) in rows {
             if let Some(existing) = indexes
                 .iter_mut()
@@ -330,14 +411,12 @@ fn fetch_mysql_table_meta(conn: &mut Conn, schema: &str, table: &str, kind: &str
     }
 
     let mut triggers = Vec::new();
-    let trig_sql = format!(
-        "SELECT TRIGGER_NAME, ACTION_TIMING, EVENT_MANIPULATION, ACTION_STATEMENT
+    let trig_sql = "SELECT TRIGGER_NAME, ACTION_TIMING, EVENT_MANIPULATION, ACTION_STATEMENT
          FROM information_schema.TRIGGERS
-         WHERE EVENT_OBJECT_SCHEMA = '{}' AND EVENT_OBJECT_TABLE = '{}'",
-        schema.replace('\'', "''"),
-        table.replace('\'', "''")
-    );
-    if let Ok(rows) = conn.query::<(String, String, String, Option<String>), _>(&trig_sql) {
+         WHERE EVENT_OBJECT_SCHEMA = ? AND EVENT_OBJECT_TABLE = ?";
+    if let Ok(rows) =
+        conn.exec::<(String, String, String, Option<String>), _, _>(trig_sql, (schema, table))
+    {
         for (name, timing, event, definition) in rows {
             triggers.push(DbTriggerMeta {
                 name,
@@ -384,23 +463,26 @@ impl DbDriver for MysqlDriver {
 
     fn inspect_schema(&self, target: Option<&str>) -> Result<DbSchemaTree, AppError> {
         let mut conn = self.open_conn(true)?;
-        let filter_clause = if let Some(sc) = target.filter(|s| !s.is_empty()) {
-            format!("TABLE_SCHEMA = '{}'", sc.replace('\'', "''"))
-        } else if !self.database.is_empty() {
-            format!("TABLE_SCHEMA = '{}'", self.database.replace('\'', "''"))
+        let scoped_schema = target
+            .filter(|s| !s.is_empty())
+            .or((!self.database.is_empty()).then_some(self.database.as_str()));
+        let rows: Vec<(String, String, String)> = if let Some(sc) = scoped_schema {
+            conn.exec(
+                "SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE
+                 FROM information_schema.TABLES
+                 WHERE TABLE_SCHEMA = ?
+                 ORDER BY TABLE_SCHEMA, TABLE_NAME",
+                (sc,),
+            )
         } else {
-            "TABLE_SCHEMA NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys')"
-                .to_string()
-        };
-        let sql = format!(
-            "SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE
-             FROM information_schema.TABLES
-             WHERE {filter_clause}
-             ORDER BY TABLE_SCHEMA, TABLE_NAME"
-        );
-        let rows: Vec<(String, String, String)> = conn
-            .query(sql)
-            .map_err(|e| AppError::new(ErrorCode::DbError, e.to_string()))?;
+            conn.query(
+                "SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE
+                 FROM information_schema.TABLES
+                 WHERE TABLE_SCHEMA NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys')
+                 ORDER BY TABLE_SCHEMA, TABLE_NAME",
+            )
+        }
+        .map_err(|e| AppError::new(ErrorCode::DbError, format_std_error_chain(&e)))?;
 
         let mut map: HashMap<String, DbSchemaNode> = HashMap::new();
         for (sc, name, ttype) in rows {
@@ -423,13 +505,21 @@ impl DbDriver for MysqlDriver {
             }
         }
 
-        let routine_sql = format!(
-            "SELECT ROUTINE_SCHEMA, ROUTINE_NAME, ROUTINE_TYPE
-             FROM information_schema.ROUTINES
-             WHERE {}",
-            filter_clause.replace("TABLE_SCHEMA", "ROUTINE_SCHEMA")
-        );
-        if let Ok(rrows) = conn.query::<(String, String, String), _>(routine_sql) {
+        let rrows_res: Result<Vec<(String, String, String)>, _> = if let Some(sc) = scoped_schema {
+            conn.exec(
+                "SELECT ROUTINE_SCHEMA, ROUTINE_NAME, ROUTINE_TYPE
+                 FROM information_schema.ROUTINES
+                 WHERE ROUTINE_SCHEMA = ?",
+                (sc,),
+            )
+        } else {
+            conn.query(
+                "SELECT ROUTINE_SCHEMA, ROUTINE_NAME, ROUTINE_TYPE
+                 FROM information_schema.ROUTINES
+                 WHERE ROUTINE_SCHEMA NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys')",
+            )
+        };
+        if let Ok(rrows) = rrows_res {
             for (sc, name, rtype) in rrows {
                 if let Some(node) = map.get_mut(&sc) {
                     node.routines.push(DbRoutineMeta {
@@ -453,6 +543,14 @@ impl DbDriver for MysqlDriver {
     }
 
     fn query_table_page(&self, req: &TablePageRequest) -> Result<QueryResultSet, AppError> {
+        if let Some(sc) = req
+            .schema
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            validate_identifier(sc, "schema")?;
+        }
         validate_identifier(&req.table, "table")?;
         let start = Instant::now();
         let mut conn = self.open_conn(true)?;
@@ -468,8 +566,13 @@ impl DbDriver for MysqlDriver {
             SqlDialect::Mysql,
         );
 
-        let where_sql = build_filter_where_literals(&req.filters, SqlDialect::Mysql)?
-            .map_or_else(String::new, |w| format!(" WHERE {w}"));
+        let (where_opt, filter_params) =
+            build_parameterized_filter_where(&req.filters, SqlDialect::Mysql)?;
+        let where_sql = where_opt.map_or_else(String::new, |w| format!(" WHERE {w}"));
+        let mysql_params: Vec<MysqlValue> = filter_params
+            .iter()
+            .map(|p| MysqlValue::Bytes(p.value.as_bytes().to_vec()))
+            .collect();
         let order_sql = if let Some(sort) = &req.sort {
             validate_identifier(&sort.column, "sort column")?;
             let dir = if sort.descending { "DESC" } else { "ASC" };
@@ -482,14 +585,22 @@ impl DbDriver for MysqlDriver {
         };
 
         let count_sql = format!("SELECT COUNT(*) FROM {target}{where_sql}");
-        let total_rows: Option<u64> = conn.query_first(count_sql).ok().flatten();
+        let total_rows: Option<u64> = conn
+            .exec_first(count_sql, Params::Positional(mysql_params.clone()))
+            .ok()
+            .flatten();
 
         let page_size = req.page_size.clamp(1, 1000);
         let offset = req.page.saturating_mul(page_size);
         let data_sql = format!(
             "SELECT * FROM {target}{where_sql}{order_sql} LIMIT {page_size} OFFSET {offset}"
         );
-        let mut res = exec_mysql_stmt(&mut conn, &data_sql, usize::MAX)?;
+        let mut res = exec_mysql_stmt_params(
+            &mut conn,
+            &data_sql,
+            Params::Positional(mysql_params),
+            usize::MAX,
+        )?;
         let pairs: Vec<(String, String)> = res
             .columns
             .iter()
@@ -511,14 +622,14 @@ impl DbDriver for MysqlDriver {
         read_only: bool,
     ) -> Result<DbQueryExecResult, AppError> {
         let start = Instant::now();
-        if read_only && is_write_sql(sql) {
+        if read_only && is_write_sql_for_engine(sql, DbEngine::Mysql) {
             return Err(AppError::new(
                 ErrorCode::DbReadOnlyBlocked,
                 "Write statement blocked by read-only protection",
             ));
         }
         if !opts.confirm_unsafe {
-            if let Some(finding) = detect_unsafe_query(sql) {
+            if let Some(finding) = detect_unsafe_query_for_engine(sql, DbEngine::Mysql) {
                 return Ok(DbQueryExecResult {
                     query_id: query_id.to_string(),
                     result_sets: Vec::new(),
@@ -540,7 +651,7 @@ impl DbDriver for MysqlDriver {
             usize::try_from(opts.max_rows.unwrap_or(2000).clamp(1, 50_000)).unwrap_or(2000);
 
         let res = (|| -> Result<DbQueryExecResult, AppError> {
-            let statements = split_sql_statements(sql);
+            let statements = split_sql_statements_for_engine(sql, DbEngine::Mysql);
             if statements.is_empty() {
                 return Err(AppError::new(
                     ErrorCode::InvalidInput,
@@ -603,19 +714,24 @@ impl DbDriver for MysqlDriver {
         let mut conn = self.open_conn(false)?;
         let mut tx = conn
             .start_transaction(mysql::TxOpts::default())
-            .map_err(|e| AppError::new(ErrorCode::DbError, e.to_string()))?;
+            .map_err(|e| AppError::new(ErrorCode::DbError, format_std_error_chain(&e)))?;
         let mut applied_rows = 0u64;
         let mut executed_sql = Vec::with_capacity(mutations.len());
 
         for mut_item in mutations {
-            let stmt_sql = build_mutation_sql_preview(mut_item, SqlDialect::Mysql)?;
-            tx.query_drop(&stmt_sql)
-                .map_err(|e| AppError::new(ErrorCode::DbError, e.to_string()))?;
+            let preview_sql = build_mutation_sql_preview(mut_item, SqlDialect::Mysql)?;
+            let (stmt_sql, raw_params) = build_parameterized_mutation(mut_item, SqlDialect::Mysql)?;
+            let mut mysql_params = Vec::with_capacity(raw_params.len());
+            for (_, cell) in &raw_params {
+                mysql_params.push(cell_to_mysql_value(cell)?);
+            }
+            tx.exec_drop(&stmt_sql, Params::Positional(mysql_params))
+                .map_err(|e| AppError::new(ErrorCode::DbError, format_std_error_chain(&e)))?;
             applied_rows += tx.affected_rows();
-            executed_sql.push(stmt_sql);
+            executed_sql.push(preview_sql);
         }
         tx.commit()
-            .map_err(|e| AppError::new(ErrorCode::DbError, e.to_string()))?;
+            .map_err(|e| AppError::new(ErrorCode::DbError, format_std_error_chain(&e)))?;
         Ok(MutationReceipt {
             applied_rows,
             executed_sql,
@@ -633,6 +749,92 @@ impl DbDriver for MysqlDriver {
                 let _ = conn.query_drop(format!("KILL QUERY {target_cid}"));
             }
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    fn closed_local_port() -> u16 {
+        TcpListener::bind("127.0.0.1:0")
+            .and_then(|listener| listener.local_addr().map(|addr| addr.port()))
+            .unwrap_or(1)
+    }
+
+    fn test_mysql_config(
+        host: &str,
+        port: u16,
+        database: &str,
+        username: &str,
+    ) -> DbConnectionConfig {
+        DbConnectionConfig {
+            id: "test-mysql".to_string(),
+            name: "test-mysql".to_string(),
+            engine: DbEngine::Mysql,
+            env_tag: crate::contracts::DbEnvTag::Dev,
+            host: Some(host.to_string()),
+            port: Some(port),
+            database: Some(database.to_string()),
+            username: Some(username.to_string()),
+            file_path: None,
+            ssl_mode: DbSslMode::Disable,
+            ca_cert_path: None,
+            ssh_host_id: None,
+            secret_ref_id: None,
+            tls_secret_ref_id: None,
+            read_only: true,
+            mcp_readonly_allowed: false,
+            pinned_project_roots: Vec::new(),
+            redis_db: None,
+            extra_params: HashMap::new(),
+        }
+    }
+
+    #[test]
+    fn mysql_connect_error_preserves_os_source_cause() {
+        let port = closed_local_port();
+        let cfg = test_mysql_config("127.0.0.1", port, "", "root");
+        let res = MysqlDriver::test_connection(&cfg, None, None, None);
+        assert!(!res.ok);
+        assert!(res.message.contains("MySQL connect failed:"));
+    }
+
+    #[test]
+    #[ignore = "Requires live MySQL endpoint via AITER_LIVE_MYSQL_* env vars"]
+    fn live_mysql_readonly_smoke() -> Result<(), String> {
+        let host =
+            std::env::var("AITER_LIVE_MYSQL_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
+        let port = std::env::var("AITER_LIVE_MYSQL_PORT")
+            .ok()
+            .and_then(|v| v.parse::<u16>().ok())
+            .unwrap_or(3306);
+        let db = std::env::var("AITER_LIVE_MYSQL_DB").unwrap_or_default();
+        let user = std::env::var("AITER_LIVE_MYSQL_USER").unwrap_or_else(|_| "root".to_string());
+        let pass = std::env::var("AITER_LIVE_MYSQL_PASS").ok();
+        let cfg = test_mysql_config(&host, port, &db, &user);
+
+        let test_res = MysqlDriver::test_connection(&cfg, pass.clone(), None, None);
+        if !test_res.ok {
+            return Err(format!("test_connection failed: {}", test_res.message));
+        }
+
+        let (drv, _) = MysqlDriver::connect_and_probe(&cfg, pass, None, None)
+            .map_err(|e| format!("connect_and_probe failed: {}", e.message))?;
+        let _tree = drv
+            .inspect_schema(None)
+            .map_err(|e| format!("inspect_schema failed: {}", e.message))?;
+        let query_res = drv
+            .execute_query(
+                "smoke-mysql",
+                "SELECT 1 AS ok",
+                &ExecOptions::default(),
+                true,
+            )
+            .map_err(|e| format!("execute_query failed: {}", e.message))?;
+        assert_eq!(query_res.result_sets.len(), 1);
         Ok(())
     }
 }

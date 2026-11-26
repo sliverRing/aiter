@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useRef } from 'react';
+import { useEffect, useRef } from 'react';
 
 import type { PeekViewMode } from '@/core/contracts/generated';
 import { formatAppError, useI18n, useI18nStore } from '@/core/i18n';
@@ -18,18 +18,11 @@ import {
 import { isMacPlatform } from '@/core/shortcuts/registry';
 import { useToastStore } from '@/core/toast';
 import { SkinAmbientStage } from '@/design-system/primitives';
-import { ToastOverlay } from '@/features/shell';
-import { ConfirmModal, useWorkspaceStore } from '@/features/workspace';
+import { useWorkspaceStore } from '@/features/workspace';
 import { applySkin, useSkinStore } from '@/skins';
-import { GlassPeekBody } from './GlassPeekBody';
-import { GlassPeekHeader } from './GlassPeekHeader';
 import { GlassPeekTabBar } from './GlassPeekTabBar';
+import { GlassTabContent } from './GlassTabContent';
 import { usePeekStore } from './store';
-import type { DbGlassTabKind } from './tabHelpers';
-
-const LazyDatabaseGlassTabView = lazy(() =>
-  import('@/features/database').then((m) => ({ default: m.DatabaseGlassTabView })),
-);
 
 export function DetachedPeekView() {
   const { t } = useI18n();
@@ -47,6 +40,8 @@ export function DetachedPeekView() {
   const formatting = usePeekStore((s) => s.formatting);
   const activeSelection = usePeekStore((s) => s.activeSelection);
 
+  const openFile = usePeekStore((s) => s.openFile);
+  const updateDbTabMeta = usePeekStore((s) => s.updateDbTabMeta);
   const selectTab = usePeekStore((s) => s.selectTab);
   const closeTab = usePeekStore((s) => s.closeTab);
   const reorderTab = usePeekStore((s) => s.reorderTab);
@@ -56,6 +51,7 @@ export function DetachedPeekView() {
   const setViewMode = usePeekStore((s) => s.setViewMode);
   const setDiffLayout = usePeekStore((s) => s.setDiffLayout);
   const setDiffScope = usePeekStore((s) => s.setDiffScope);
+  const applyDiffHunk = usePeekStore((s) => s.applyDiffHunk);
   const toggleMarkdownSplit = usePeekStore((s) => s.toggleMarkdownSplit);
   const loadFileChunk = usePeekStore((s) => s.loadFileChunk);
   const toggleTailFollow = usePeekStore((s) => s.toggleTailFollow);
@@ -102,9 +98,8 @@ export function DetachedPeekView() {
       .then(async (payload) => {
         if (payload && (payload.tabs.length > 0 || (payload.dbTabs?.length ?? 0) > 0)) {
           if ((payload.dbTabs?.length ?? 0) > 0) {
-            void import('@/features/database').then((m) =>
-              m.useDatabaseStore.getState().initForProject(initProject || null),
-            );
+            const { useDatabaseStore } = await import('@/features/database');
+            await useDatabaseStore.getState().initForProject(initProject || null);
           }
           await usePeekStore.getState().hydrateFromHotExitState(initProject, payload, {
             open: true,
@@ -139,17 +134,16 @@ export function DetachedPeekView() {
         useI18nStore.getState().setPreference(next.locale);
         void useSkinStore.getState().hydrateFromSettings(next);
       }),
-      onPeekOpenFile((evt) => {
+      onPeekOpenFile(async (evt) => {
         if (evt.sourceWindowLabel) {
           sourceWindowRef.current = evt.sourceWindowLabel;
         }
         if (evt.state && (evt.state.tabs.length > 0 || (evt.state.dbTabs?.length ?? 0) > 0)) {
           if ((evt.state.dbTabs?.length ?? 0) > 0) {
-            void import('@/features/database').then((m) =>
-              m.useDatabaseStore.getState().initForProject(evt.projectRoot || null),
-            );
+            const { useDatabaseStore } = await import('@/features/database');
+            await useDatabaseStore.getState().initForProject(evt.projectRoot || null);
           }
-          void usePeekStore.getState().hydrateFromHotExitState(evt.projectRoot, evt.state, {
+          await usePeekStore.getState().hydrateFromHotExitState(evt.projectRoot, evt.state, {
             open: true,
             forcePresentation: 'expanded',
           });
@@ -285,91 +279,68 @@ export function DetachedPeekView() {
     });
   };
 
-  const renderPaneColumn = (tab: (typeof tabsState)[number], isSecondary: boolean) => {
-    if (tab.kind.startsWith('db-') && tab.dbMeta) {
-      return (
-        <div key={tab.id} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-          <Suspense
-            fallback={
-              <div className="flex h-full items-center justify-center text-[12px] text-muted">
-                {t('peek.loading')}
-              </div>
-            }
-          >
-            <LazyDatabaseGlassTabView
-              tabId={tab.id}
-              kind={tab.kind as DbGlassTabKind}
-              meta={tab.dbMeta}
-            />
-          </Suspense>
-        </div>
+  const handleApplyHunk = (
+    tabId: string,
+    tabRelPath: string,
+    patch: string,
+    action: import('@/core/contracts/generated').GitHunkAction,
+  ) => {
+    const run = () => {
+      void applyDiffHunk(patch, action, tabId).catch((err: unknown) =>
+        showToast(formatAppError(normalizeIpcError(err), t), 'error'),
       );
+    };
+    if (action === 'discard') {
+      requestConfirm({
+        title: t('peek.hunkDiscardConfirmTitle'),
+        body: t('peek.hunkDiscardConfirmBody', { path: tabRelPath }),
+        confirmLabel: t('confirm.discardAction'),
+        onConfirm: run,
+      });
+      return;
     }
-    const tabIsBinary =
-      tab.viewMode === 'diff' ? Boolean(tab.diffData?.isBinary) : Boolean(tab.fileData?.isBinary);
-    const tabCanSave = !tabIsBinary && !tab.fileData?.truncated;
-    return (
-      <div key={tab.id} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        <GlassPeekHeader
-          relPath={tab.relPath}
-          isDirty={tab.isDirty}
-          canSave={tabCanSave}
-          saving={tab.saving}
-          hasGitChange={tab.viewMode === 'diff' || Boolean(tab.diffData)}
-          viewMode={tab.viewMode}
-          diffLayout={tab.diffLayout}
-          diffScope={tab.diffScope}
-          commitShortHash={tab.commitShortHash}
-          markdownSplit={!isSecondary ? markdownSplit : undefined}
-          onToggleMarkdownSplit={!isSecondary ? toggleMarkdownSplit : undefined}
-          secondaryTabOptions={isSecondary ? splitOptions : undefined}
-          selectedSecondaryTabId={isSecondary ? tab.id : undefined}
-          onSelectSecondaryTab={isSecondary ? (id) => setSecondaryTab(id) : undefined}
-          onSwapSplit={isSecondary ? swapSplitTabs : undefined}
-          onCloseSplit={isSecondary ? () => setSecondaryTab(null) : undefined}
-          onSetViewMode={(mode) => void setViewMode(mode, tab.id)}
-          onSetDiffLayout={(layout) => setDiffLayout(layout, tab.id)}
-          onSetDiffScope={(scope) => void setDiffScope(scope, tab.id)}
-          onSave={() => void saveTabById(tab.id)}
-          onDiscard={() => handleDiscard(tab.id, tab.relPath)}
-        />
-        <GlassPeekBody
-          projectRoot={projectRoot}
-          relPath={tab.relPath}
-          viewMode={tab.viewMode}
-          diffLayout={tab.diffLayout}
-          diffScope={tab.diffScope}
-          commitShortHash={tab.commitShortHash}
-          markdownSplit={!isSecondary ? markdownSplit : false}
-          chunkState={tab.chunkState}
-          wordWrap={wordWrap}
-          formatting={formatting}
-          loading={tab.loading}
-          error={tab.error}
-          fileData={tab.fileData}
-          diffData={tab.diffData}
-          draftContent={tab.draftContent}
-          targetLine={tab.targetLine}
-          jumpNonce={tab.jumpNonce}
-          diskChangedWhileDirty={tab.diskChangedWhileDirty}
-          activeSelection={isSecondary ? null : activeSelection}
-          panes={[]}
-          onDraftChange={(next) => updateTabDraft(tab.id, next)}
-          onSave={() => void saveTabById(tab.id)}
-          onToggleWordWrap={toggleWordWrap}
-          onFormatFile={() => void formatActiveFile(tab.id)}
-          onChunkNavigate={(dir) => void loadFileChunk(tab.id, dir)}
-          onToggleTailFollow={() => void toggleTailFollow(tab.id)}
-          onRefreshTail={() => void refreshTailTab(tab.id)}
-          onReloadFromDisk={() => void reloadFromDisk(tab.id)}
-          onDismissConflict={() => dismissDiskConflict(tab.id)}
-          onSelectionChange={setActiveSelection}
-          onSendLineRef={(target) => emitInject(tab.relPath, 'lineRef', target)}
-          onSendSnippet={(target) => emitInject(tab.relPath, 'snippet', target)}
-        />
-      </div>
-    );
+    run();
   };
+
+  const renderPaneColumn = (tab: (typeof tabsState)[number], isSecondary: boolean) => (
+    <GlassTabContent
+      key={tab.id}
+      tab={tab}
+      isSecondary={isSecondary}
+      projectRoot={projectRoot}
+      isRemoteSftp={false}
+      gitEntries={{}}
+      markdownSplit={markdownSplit}
+      wordWrap={wordWrap}
+      formatting={formatting}
+      activeSelection={activeSelection}
+      feedPanes={[]}
+      splitOptions={isSecondary ? splitOptions : undefined}
+      onToggleMarkdownSplit={!isSecondary ? toggleMarkdownSplit : undefined}
+      onSelectSecondaryTab={isSecondary ? (id) => setSecondaryTab(id) : undefined}
+      onSwapSplit={isSecondary ? swapSplitTabs : undefined}
+      onCloseSplit={isSecondary ? () => setSecondaryTab(null) : undefined}
+      onSetViewMode={(mode) => void setViewMode(mode, tab.id)}
+      onSetDiffLayout={(layout) => setDiffLayout(layout, tab.id)}
+      onSetDiffScope={(scope) => void setDiffScope(scope, tab.id)}
+      onSave={() => void saveTabById(tab.id)}
+      onDiscard={() => handleDiscard(tab.id, tab.relPath)}
+      onDraftChange={(next) => updateTabDraft(tab.id, next)}
+      onToggleWordWrap={toggleWordWrap}
+      onFormatFile={() => void formatActiveFile(tab.id)}
+      onChunkNavigate={(dir) => void loadFileChunk(tab.id, dir)}
+      onToggleTailFollow={() => void toggleTailFollow(tab.id)}
+      onRefreshTail={() => void refreshTailTab(tab.id)}
+      onApplyHunk={(patch, action) => handleApplyHunk(tab.id, tab.relPath, patch, action)}
+      onReloadFromDisk={() => void reloadFromDisk(tab.id)}
+      onDismissConflict={() => dismissDiskConflict(tab.id)}
+      onSelectionChange={setActiveSelection}
+      onSendLineRef={(target) => emitInject(tab.relPath, 'lineRef', target)}
+      onSendSnippet={(target) => emitInject(tab.relPath, 'snippet', target)}
+      onOpenRelPath={(targetPath, opts) => void openFile(targetPath, opts)}
+      onUpdateDbMeta={(patch) => updateDbTabMeta(tab.id, patch)}
+    />
+  );
 
   const titleLabel = primaryTab.kind.startsWith('db-') ? primaryTab.title : primaryTab.relPath;
 
@@ -414,8 +385,6 @@ export function DetachedPeekView() {
           )}
         </div>
       </div>
-      <ConfirmModal />
-      <ToastOverlay />
     </div>
   );
 }

@@ -182,6 +182,8 @@ fn handle_app_run_event(app_handle: &tauri::AppHandle, event: &RunEvent) {
             state.lsp_manager.stop_all();
             state.db_manager.disconnect_all();
             state.ssh_tunnel_manager.stop_all();
+            state.fs_watcher.unwatch_all();
+            state.window_registry.clear_all();
         }
         #[cfg(target_os = "macos")]
         RunEvent::Opened { urls } => {
@@ -251,11 +253,10 @@ fn setup_app(
         Arc::clone(&secret_store),
     ));
     let ssh_tunnel_manager = Arc::new(SshTunnelManager::new(Arc::clone(&ssh_service)));
-    let db_manager = Arc::new(DbManager::new(
-        data_dir,
-        secret_store,
-        Arc::clone(&ssh_tunnel_manager),
-    ));
+    let db_manager = Arc::new(
+        DbManager::new(data_dir, secret_store, Arc::clone(&ssh_tunnel_manager))
+            .with_env_service(Arc::new(env_service.clone())),
+    );
     let raw_args: Vec<String> = std::env::args().collect();
     let cli_targets = platform::parse_cli_args(&raw_args);
     if !cli_targets.is_empty() {
@@ -325,6 +326,7 @@ pub fn run() {
             commands::pty::pty_kill,
             commands::pty::pty_read_tail,
             commands::pty::pty_export_text,
+            commands::pty::pty_export_bytes,
             commands::env::env_get_summary,
             commands::env::env_plan_path_register,
             commands::env::env_apply_path_register,

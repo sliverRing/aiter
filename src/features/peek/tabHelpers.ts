@@ -72,9 +72,12 @@ export interface GlassTabState {
 }
 
 export interface ClosedGlassTab {
+  kind: GlassTabKind;
+  title: string;
   relPath: string;
   viewMode: PeekViewMode;
   targetLine: number | null;
+  dbMeta?: DbGlassTabMeta | undefined;
 }
 
 export interface ActiveTabMirror {

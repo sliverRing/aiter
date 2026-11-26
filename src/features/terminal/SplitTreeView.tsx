@@ -1,4 +1,5 @@
 import { type MouseEvent as ReactMouseEvent, Suspense, lazy, useEffect, useRef } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 
 import { useI18n } from '@/core/i18n';
 import { useResizeDrag } from '@/design-system/primitives';
@@ -23,7 +24,9 @@ export function SplitTreeView() {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const trackResize = useResizeDrag();
   const tabs = useTerminalStore((s) => s.tabs);
-  const panes = useTerminalStore((s) => s.panes);
+  const workbenchPaneIds = useTerminalStore(
+    useShallow((s) => Object.keys(s.panes).filter((id) => s.panes[id]?.mode === 'workbench')),
+  );
   const activeTabId = useTerminalStore((s) => s.activeTabId);
   const viewportSize = useTerminalStore((s) => s.viewportSize);
   const setViewportSize = useTerminalStore((s) => s.setViewportSize);
@@ -97,8 +100,7 @@ export function SplitTreeView() {
                   'vertical',
                   viewportSize,
                 );
-                const paneModel = panes[paneId];
-                const isWorkbench = paneModel?.mode === 'workbench';
+                const isWorkbench = workbenchPaneIds.includes(paneId);
                 return (
                   <div
                     key={paneId}
@@ -118,6 +120,7 @@ export function SplitTreeView() {
                       >
                         <LazyEmbeddedWorkbenchPane
                           paneId={paneId}
+                          paneIndex={idx + 1}
                           paneCount={leafOrder.length}
                           isZoomed={tab.zoomedPaneId === paneId}
                           isFocused={isVisible && tab.focusedPaneId === paneId}

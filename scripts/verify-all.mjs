@@ -32,24 +32,33 @@ function checkBrandHygiene() {
     ['index.html', null],
     ['package.json', null],
   ];
-  const violations = [];
+  const brandViolations = [];
+  const forbiddenCliViolations = [];
   for (const [target, exts] of targets) {
     for (const file of walkFiles(target, exts)) {
       const rel = path.relative(ROOT_DIR, file).replace(/\\/g, '/');
-      if (rel.startsWith('src/core/contracts/generated/')) continue;
       const lines = fs.readFileSync(file, 'utf8').split('\n');
       lines.forEach((line, idx) => {
+        if (/gemini/i.test(line)) {
+          forbiddenCliViolations.push(`${rel}:${idx + 1}: ${line.trim()}`);
+        }
+        if (rel.startsWith('src/core/contracts/generated/')) return;
         if (!/aicli/i.test(line)) return;
-        violations.push(`${rel}:${idx + 1}: ${line.trim()}`);
+        brandViolations.push(`${rel}:${idx + 1}: ${line.trim()}`);
       });
     }
   }
-  if (violations.length > 0) {
+  if (brandViolations.length > 0) {
     console.error('Brand hygiene check failed (unexpected aicli leftovers):');
-    for (const v of violations) console.error(`  - ${v}`);
+    for (const v of brandViolations) console.error(`  - ${v}`);
     process.exit(1);
   }
-  console.log('[1/8] Brand hygiene verified (zero aicli leftovers).');
+  if (forbiddenCliViolations.length > 0) {
+    console.error('Forbidden integration check failed (unexpected gemini references):');
+    for (const v of forbiddenCliViolations) console.error(`  - ${v}`);
+    process.exit(1);
+  }
+  console.log('[1/8] Brand & forbidden-CLI hygiene verified (zero aicli/gemini leftovers).');
 }
 
 function runStep(label, cmd, args, extraEnv = {}) {

@@ -1,18 +1,9 @@
-export type RichPreviewKind = 'markdown' | 'image' | 'svg' | 'csv' | 'json';
+import { type RichPreviewKind, resolveFileMetadata } from '@/core/fileRegistry';
 
-const RASTER_IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'avif']);
+export type { RichPreviewKind };
 
 export function resolvePreviewKind(relPath: string): RichPreviewKind | null {
-  const base = (relPath.split('/').pop() ?? relPath).toLowerCase();
-  const dot = base.lastIndexOf('.');
-  if (dot <= 0) return null;
-  const ext = base.slice(dot + 1);
-  if (ext === 'md' || ext === 'mdx') return 'markdown';
-  if (RASTER_IMAGE_EXTS.has(ext)) return 'image';
-  if (ext === 'svg') return 'svg';
-  if (ext === 'csv' || ext === 'tsv') return 'csv';
-  if (ext === 'json') return 'json';
-  return null;
+  return resolveFileMetadata(relPath)?.previewKind ?? null;
 }
 
 export function isBinaryImagePath(relPath: string): boolean {

@@ -255,8 +255,15 @@ impl SftpFsProvider {
         if let Some(key) = &inv.host.private_key_path {
             cmd.args(["-i", &crate::services::ssh_service::expand_tilde_path(key)]);
         }
+        if local_path.chars().any(char::is_control) || target_remote.chars().any(char::is_control) {
+            return Err(AppError::new(
+                ErrorCode::InvalidInput,
+                "Transfer paths cannot contain control characters",
+            ));
+        }
         let remote_spec = format!("{}:{}", format_scp_host(&inv.host), target_remote);
-        cmd.arg(local_path)
+        cmd.arg("--")
+            .arg(local_path)
             .arg(remote_spec)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -265,11 +272,20 @@ impl SftpFsProvider {
         for (k, v) in &inv.extra_env {
             cmd.env(k, v);
         }
-        let output = cmd
-            .output()
+        let child = cmd
+            .spawn()
             .map_err(|err| AppError::new(ErrorCode::SftpError, err.to_string()))?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let timed = crate::services::env_probe::wait_child_with_timeout(
+            child,
+            std::time::Duration::from_secs(120),
+            512 * 1024,
+        )
+        .map_err(|err| AppError::new(ErrorCode::SftpError, err.to_string()))?;
+        if timed.timed_out {
+            return Err(AppError::new(ErrorCode::Timeout, "SCP upload timed out"));
+        }
+        if !timed.status.is_some_and(|s| s.success()) {
+            let stderr = String::from_utf8_lossy(&timed.stderr).trim().to_string();
             return Err(AppError::new(
                 ErrorCode::SftpError,
                 if stderr.is_empty() {
@@ -319,8 +335,16 @@ impl SftpFsProvider {
         if let Some(key) = &inv.host.private_key_path {
             cmd.args(["-i", &crate::services::ssh_service::expand_tilde_path(key)]);
         }
+        if local_dest_path.chars().any(char::is_control) || remote_abs.chars().any(char::is_control)
+        {
+            return Err(AppError::new(
+                ErrorCode::InvalidInput,
+                "Transfer paths cannot contain control characters",
+            ));
+        }
         let remote_spec = format!("{}:{}", format_scp_host(&inv.host), remote_abs);
-        cmd.arg(remote_spec)
+        cmd.arg("--")
+            .arg(remote_spec)
             .arg(local_dest_path)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -329,11 +353,20 @@ impl SftpFsProvider {
         for (k, v) in &inv.extra_env {
             cmd.env(k, v);
         }
-        let output = cmd
-            .output()
+        let child = cmd
+            .spawn()
             .map_err(|err| AppError::new(ErrorCode::SftpError, err.to_string()))?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let timed = crate::services::env_probe::wait_child_with_timeout(
+            child,
+            std::time::Duration::from_secs(120),
+            512 * 1024,
+        )
+        .map_err(|err| AppError::new(ErrorCode::SftpError, err.to_string()))?;
+        if timed.timed_out {
+            return Err(AppError::new(ErrorCode::Timeout, "SCP download timed out"));
+        }
+        if !timed.status.is_some_and(|s| s.success()) {
+            let stderr = String::from_utf8_lossy(&timed.stderr).trim().to_string();
             return Err(AppError::new(
                 ErrorCode::SftpError,
                 if stderr.is_empty() {

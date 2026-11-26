@@ -10,7 +10,7 @@ import {
 } from '@/core/ipc';
 import { useToastStore } from '@/core/toast';
 import { FileTypeIcon, SkinIcon } from '@/design-system/icons';
-import { Keycap, usePresence } from '@/design-system/primitives';
+import { Keycap, ModalShell, usePresence } from '@/design-system/primitives';
 import { useDatabaseStore } from '@/features/database';
 import { useHistoryStore } from '@/features/history';
 import { extractDocumentSymbols, usePeekStore } from '@/features/peek';
@@ -389,10 +389,8 @@ export function QuickOpenModal() {
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      setQuickOpenVisible(false);
-    } else if (e.key === 'ArrowDown') {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (e.key === 'ArrowDown') {
       e.preventDefault();
       setActiveIdx((i) => (totalItems > 0 ? (i + 1) % totalItems : 0));
     } else if (e.key === 'ArrowUp') {
@@ -426,262 +424,253 @@ export function QuickOpenModal() {
   };
 
   return (
-    <div
-      data-phase={phase}
-      className="overlay-backdrop fixed inset-0 z-40 flex items-start justify-center bg-app/55 pt-[76px] backdrop-blur-xs"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) setQuickOpenVisible(false);
-      }}
+    <ModalShell
+      open
+      onClose={() => setQuickOpenVisible(false)}
+      variant="palette"
+      hideHeader
+      phase={phase}
+      maxWidthClassName="max-w-[540px]"
+      ariaLabel={t('quickOpen.placeholder')}
     >
-      <div
-        data-phase={phase}
-        className="overlay-sheet glass-surface skin-modal w-full max-w-[540px] overflow-hidden rounded-skin-md"
-      >
-        <div className="flex items-center gap-2 border-b border-subtle px-3 py-2.5">
-          <SkinIcon name="search" size={16} packId={packId} className="shrink-0 text-accent-alt" />
-          <input
-            type="text"
-            // biome-ignore lint/a11y/noAutofocus: command modal must focus immediately on Cmd+P
-            autoFocus
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={handleKeyDown}
-            placeholder={t('quickOpen.placeholder')}
-            className="w-full min-w-0 bg-transparent text-[13px] text-primary placeholder:text-muted outline-none"
-          />
-          <Keycap keys={['Esc']} />
-        </div>
+      <div className="flex items-center gap-2 border-b border-subtle px-3 py-2.5">
+        <SkinIcon name="search" size={16} packId={packId} className="shrink-0 text-accent-alt" />
+        <input
+          type="text"
+          // biome-ignore lint/a11y/noAutofocus: command modal must focus immediately on Cmd+P
+          autoFocus
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={handleKeyDown}
+          placeholder={t('quickOpen.placeholder')}
+          className="w-full min-w-0 bg-transparent text-[13px] text-primary placeholder:text-muted outline-none"
+        />
+        <Keycap keys={['Esc']} />
+      </div>
 
-        <div ref={listRef} className="max-h-[300px] space-y-0.5 overflow-y-auto p-1.5">
-          {isHistoryMode ? (
-            <>
-              <button
-                type="button"
-                data-active={activeIdx === 0 ? 'true' : 'false'}
-                onMouseEnter={() => setActiveIdx(0)}
-                onClick={() => openHistoryRow()}
-                className="skin-list-item flex h-[32px] w-full cursor-pointer items-center justify-between gap-2 rounded-skin-sm px-2.5 text-left text-[12px] text-accent-alt"
-              >
-                <span className="truncate font-medium">
-                  {t('quickOpen.historySearchRow', { query: historyQuery || '*' })}
-                </span>
-                {activeIdx === 0 ? <Keycap keys={['Enter']} /> : null}
-              </button>
-              {historyMatches.map((item, idx) => {
-                const rowIdx = idx + 1;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    data-active={rowIdx === activeIdx ? 'true' : 'false'}
-                    onMouseEnter={() => setActiveIdx(rowIdx)}
-                    onClick={() => openHistoryRow(item)}
-                    className="skin-list-item flex h-[32px] w-full cursor-pointer items-center justify-between gap-2 rounded-skin-sm px-2.5 text-left text-[12px] text-secondary"
-                  >
-                    <div className="flex min-w-0 items-center gap-2">
-                      <span className="shrink-0 rounded-[4px] bg-hover px-1.5 py-0.5 font-mono text-[10px] uppercase text-secondary">
-                        {item.cliType}
-                      </span>
-                      <span className="truncate font-medium text-primary">{item.title}</span>
-                      <span className="truncate font-mono text-[10px] text-muted">{item.cwd}</span>
-                    </div>
-                  </button>
-                );
-              })}
-            </>
-          ) : isDbMode ? (
-            dbItems.length === 0 ? (
-              <div className="px-4 py-6 text-center text-[12px] text-muted">
-                {t('quickOpen.dbEmpty')}
-              </div>
-            ) : (
-              dbItems.map((entry, idx) => (
-                <button
-                  key={entry.id}
-                  type="button"
-                  data-active={idx === activeIdx ? 'true' : 'false'}
-                  onMouseEnter={() => setActiveIdx(idx)}
-                  onClick={() => activateDbItem(idx)}
-                  className="skin-list-item flex h-[32px] w-full cursor-pointer items-center justify-between gap-2 rounded-skin-sm px-2.5 text-left text-[12px] text-secondary"
-                >
-                  <div className="flex min-w-0 items-center gap-2">
-                    <SkinIcon
-                      name={
-                        entry.kind === 'table'
-                          ? 'db-table'
-                          : entry.isRedis
-                            ? 'db-key'
-                            : entry.kind === 'favorite'
-                              ? 'db-console'
-                              : 'database'
-                      }
-                      size={14}
-                      packId={packId}
-                      className="shrink-0 text-accent-alt"
-                    />
-                    <span className="truncate font-medium text-primary">{entry.label}</span>
-                    <span className="truncate font-mono text-[11px] text-muted">
-                      {entry.detail}
-                    </span>
-                  </div>
-                </button>
-              ))
-            )
-          ) : isSshMode ? (
-            sshItems.length === 0 ? (
-              <div className="px-4 py-6 text-center text-[12px] text-muted">
-                {t('quickOpen.sshEmpty')}
-              </div>
-            ) : (
-              sshItems.map((entry, idx) => (
-                <button
-                  key={entry.kind === 'ssh' ? entry.host.id : `docker:${entry.container.id}`}
-                  type="button"
-                  data-active={idx === activeIdx ? 'true' : 'false'}
-                  onMouseEnter={() => setActiveIdx(idx)}
-                  onClick={(e) => activateSshItem(idx, e.metaKey || e.ctrlKey || e.shiftKey)}
-                  className="skin-list-item flex h-[32px] w-full cursor-pointer items-center justify-between gap-2 rounded-skin-sm px-2.5 text-left text-[12px] text-secondary"
-                >
-                  <div className="flex min-w-0 items-center gap-2">
-                    <SkinIcon
-                      name={entry.kind === 'ssh' ? 'remote-server' : 'docker-container'}
-                      size={14}
-                      packId={packId}
-                      className="shrink-0 text-accent-alt"
-                    />
-                    <span className="truncate font-medium text-primary">
-                      {entry.kind === 'ssh' ? entry.host.name : entry.container.name}
-                    </span>
-                    <span className="truncate font-mono text-[11px] text-muted">
-                      {entry.kind === 'ssh'
-                        ? resolveHostDisplayTarget(entry.host)
-                        : entry.container.image}
-                    </span>
-                    {entry.kind === 'ssh' && entry.host.envTag ? (
-                      <span
-                        className={
-                          entry.host.envTag === 'prod'
-                            ? 'rounded-[4px] bg-status-deleted/15 px-1 text-[10px] font-semibold text-status-deleted'
-                            : 'rounded-[4px] bg-hover px-1 text-[10px] text-muted'
-                        }
-                      >
-                        {entry.host.envTag.toUpperCase()}
-                      </span>
-                    ) : null}
-                  </div>
-                  {entry.kind === 'ssh' && idx === activeIdx ? (
-                    <span className="shrink-0 font-mono text-[10px] text-muted">
-                      {t('quickOpen.sshEnterHint')}
-                    </span>
-                  ) : null}
-                </button>
-              ))
-            )
-          ) : isSearchMode ? (
+      <div ref={listRef} className="max-h-[300px] space-y-0.5 overflow-y-auto p-1.5">
+        {isHistoryMode ? (
+          <>
             <button
               type="button"
-              data-active="true"
-              onClick={openSearchPane}
+              data-active={activeIdx === 0 ? 'true' : 'false'}
+              onMouseEnter={() => setActiveIdx(0)}
+              onClick={() => openHistoryRow()}
               className="skin-list-item flex h-[32px] w-full cursor-pointer items-center justify-between gap-2 rounded-skin-sm px-2.5 text-left text-[12px] text-accent-alt"
             >
               <span className="truncate font-medium">
-                {t('quickOpen.projectSearchRow', { query: searchQuery || '*' })}
+                {t('quickOpen.historySearchRow', { query: historyQuery || '*' })}
               </span>
-              <Keycap keys={['Enter']} />
+              {activeIdx === 0 ? <Keycap keys={['Enter']} /> : null}
             </button>
-          ) : isLineMode ? (
-            !activePeekPath ? (
-              <div className="px-4 py-6 text-center text-[12px] text-muted">
-                {t('quickOpen.noOpenFileForPrefix')}
-              </div>
-            ) : (
-              <button
-                type="button"
-                data-active="true"
-                disabled={!targetLineNum}
-                onClick={() => jumpToLine(targetLineNum)}
-                className="skin-list-item flex h-[32px] w-full cursor-pointer items-center justify-between gap-2 rounded-skin-sm px-2.5 text-left text-[12px] text-primary disabled:opacity-50"
-              >
-                <span className="truncate font-medium">
-                  {targetLineNum
-                    ? t('quickOpen.gotoLineRow', { line: targetLineNum, path: activePeekPath })
-                    : t('quickOpen.gotoLineHint', { path: activePeekPath })}
-                </span>
-                {targetLineNum ? <Keycap keys={['Enter']} /> : null}
-              </button>
-            )
-          ) : isSymbolMode ? (
-            !activePeekPath ? (
-              <div className="px-4 py-6 text-center text-[12px] text-muted">
-                {t('quickOpen.noOpenFileForPrefix')}
-              </div>
-            ) : filteredSymbols.length === 0 ? (
-              <div className="px-4 py-6 text-center text-[12px] text-muted">
-                {t('quickOpen.emptySymbols')}
-              </div>
-            ) : (
-              filteredSymbols.map((sym, idx) => (
+            {historyMatches.map((item, idx) => {
+              const rowIdx = idx + 1;
+              return (
                 <button
-                  key={`${sym.line}:${sym.kind}:${sym.name}`}
+                  key={item.id}
                   type="button"
-                  data-active={idx === activeIdx ? 'true' : 'false'}
-                  onMouseEnter={() => setActiveIdx(idx)}
-                  onClick={() => jumpToLine(sym.line)}
+                  data-active={rowIdx === activeIdx ? 'true' : 'false'}
+                  onMouseEnter={() => setActiveIdx(rowIdx)}
+                  onClick={() => openHistoryRow(item)}
                   className="skin-list-item flex h-[32px] w-full cursor-pointer items-center justify-between gap-2 rounded-skin-sm px-2.5 text-left text-[12px] text-secondary"
                 >
                   <div className="flex min-w-0 items-center gap-2">
-                    <span className="shrink-0 rounded-[4px] bg-hover px-1.5 py-0.5 font-mono text-[10px] text-accent-alt">
-                      {sym.detail ?? sym.kind}
+                    <span className="shrink-0 rounded-[4px] bg-hover px-1.5 py-0.5 font-mono text-[10px] uppercase text-secondary">
+                      {item.cliType}
                     </span>
-                    <span className="truncate font-medium text-primary">{sym.name}</span>
+                    <span className="truncate font-medium text-primary">{item.title}</span>
+                    <span className="truncate font-mono text-[10px] text-muted">{item.cwd}</span>
                   </div>
-                  <span className="shrink-0 font-mono text-[11px] text-muted tabular-nums-strict">
-                    :{sym.line}
-                  </span>
                 </button>
-              ))
-            )
-          ) : matches.length === 0 ? (
+              );
+            })}
+          </>
+        ) : isDbMode ? (
+          dbItems.length === 0 ? (
             <div className="px-4 py-6 text-center text-[12px] text-muted">
-              {t('quickOpen.empty')}
+              {t('quickOpen.dbEmpty')}
             </div>
           ) : (
-            matches.map((match, idx) => (
+            dbItems.map((entry, idx) => (
               <button
-                key={match.relPath}
+                key={entry.id}
                 type="button"
                 data-active={idx === activeIdx ? 'true' : 'false'}
                 onMouseEnter={() => setActiveIdx(idx)}
-                onClick={(e) => (e.metaKey || e.ctrlKey ? blindInject(match) : openInPeek(match))}
+                onClick={() => activateDbItem(idx)}
                 className="skin-list-item flex h-[32px] w-full cursor-pointer items-center justify-between gap-2 rounded-skin-sm px-2.5 text-left text-[12px] text-secondary"
               >
                 <div className="flex min-w-0 items-center gap-2">
-                  <FileTypeIcon fileName={match.fileName} size={14} />
-                  <span className="truncate font-medium text-primary">{match.fileName}</span>
-                  {match.dirPath ? (
-                    <span className="truncate font-mono text-[11px] text-muted">
-                      {match.dirPath}
+                  <SkinIcon
+                    name={
+                      entry.kind === 'table'
+                        ? 'db-table'
+                        : entry.isRedis
+                          ? 'db-key'
+                          : entry.kind === 'favorite'
+                            ? 'db-console'
+                            : 'database'
+                    }
+                    size={14}
+                    packId={packId}
+                    className="shrink-0 text-accent-alt"
+                  />
+                  <span className="truncate font-medium text-primary">{entry.label}</span>
+                  <span className="truncate font-mono text-[11px] text-muted">{entry.detail}</span>
+                </div>
+              </button>
+            ))
+          )
+        ) : isSshMode ? (
+          sshItems.length === 0 ? (
+            <div className="px-4 py-6 text-center text-[12px] text-muted">
+              {t('quickOpen.sshEmpty')}
+            </div>
+          ) : (
+            sshItems.map((entry, idx) => (
+              <button
+                key={entry.kind === 'ssh' ? entry.host.id : `docker:${entry.container.id}`}
+                type="button"
+                data-active={idx === activeIdx ? 'true' : 'false'}
+                onMouseEnter={() => setActiveIdx(idx)}
+                onClick={(e) => activateSshItem(idx, e.metaKey || e.ctrlKey || e.shiftKey)}
+                className="skin-list-item flex h-[32px] w-full cursor-pointer items-center justify-between gap-2 rounded-skin-sm px-2.5 text-left text-[12px] text-secondary"
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  <SkinIcon
+                    name={entry.kind === 'ssh' ? 'remote-server' : 'docker-container'}
+                    size={14}
+                    packId={packId}
+                    className="shrink-0 text-accent-alt"
+                  />
+                  <span className="truncate font-medium text-primary">
+                    {entry.kind === 'ssh' ? entry.host.name : entry.container.name}
+                  </span>
+                  <span className="truncate font-mono text-[11px] text-muted">
+                    {entry.kind === 'ssh'
+                      ? resolveHostDisplayTarget(entry.host)
+                      : entry.container.image}
+                  </span>
+                  {entry.kind === 'ssh' && entry.host.envTag ? (
+                    <span
+                      className={
+                        entry.host.envTag === 'prod'
+                          ? 'rounded-[4px] bg-status-deleted/15 px-1 text-[10px] font-semibold text-status-deleted'
+                          : 'rounded-[4px] bg-hover px-1 text-[10px] text-muted'
+                      }
+                    >
+                      {entry.host.envTag.toUpperCase()}
                     </span>
                   ) : null}
                 </div>
-                {idx === activeIdx ? <Keycap keys={['Tab']} /> : null}
+                {entry.kind === 'ssh' && idx === activeIdx ? (
+                  <span className="shrink-0 font-mono text-[10px] text-muted">
+                    {t('quickOpen.sshEnterHint')}
+                  </span>
+                ) : null}
               </button>
             ))
-          )}
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-subtle px-3 py-1.5 text-[11px] text-muted">
-          <div className="flex items-center gap-4">
-            <span className="inline-flex items-center gap-1.5">
-              <Keycap keys={['Enter']} /> {t('quickOpen.hintPeek')}
+          )
+        ) : isSearchMode ? (
+          <button
+            type="button"
+            data-active="true"
+            onClick={openSearchPane}
+            className="skin-list-item flex h-[32px] w-full cursor-pointer items-center justify-between gap-2 rounded-skin-sm px-2.5 text-left text-[12px] text-accent-alt"
+          >
+            <span className="truncate font-medium">
+              {t('quickOpen.projectSearchRow', { query: searchQuery || '*' })}
             </span>
-            <span className="inline-flex items-center gap-1.5">
-              <Keycap keys={['Tab']} /> {t('quickOpen.hintInject')}
-            </span>
-          </div>
-          <span className="font-mono text-[10px]">{t('quickOpen.prefixHints')}</span>
-        </div>
+            <Keycap keys={['Enter']} />
+          </button>
+        ) : isLineMode ? (
+          !activePeekPath ? (
+            <div className="px-4 py-6 text-center text-[12px] text-muted">
+              {t('quickOpen.noOpenFileForPrefix')}
+            </div>
+          ) : (
+            <button
+              type="button"
+              data-active="true"
+              disabled={!targetLineNum}
+              onClick={() => jumpToLine(targetLineNum)}
+              className="skin-list-item flex h-[32px] w-full cursor-pointer items-center justify-between gap-2 rounded-skin-sm px-2.5 text-left text-[12px] text-primary disabled:opacity-50"
+            >
+              <span className="truncate font-medium">
+                {targetLineNum
+                  ? t('quickOpen.gotoLineRow', { line: targetLineNum, path: activePeekPath })
+                  : t('quickOpen.gotoLineHint', { path: activePeekPath })}
+              </span>
+              {targetLineNum ? <Keycap keys={['Enter']} /> : null}
+            </button>
+          )
+        ) : isSymbolMode ? (
+          !activePeekPath ? (
+            <div className="px-4 py-6 text-center text-[12px] text-muted">
+              {t('quickOpen.noOpenFileForPrefix')}
+            </div>
+          ) : filteredSymbols.length === 0 ? (
+            <div className="px-4 py-6 text-center text-[12px] text-muted">
+              {t('quickOpen.emptySymbols')}
+            </div>
+          ) : (
+            filteredSymbols.map((sym, idx) => (
+              <button
+                key={`${sym.line}:${sym.kind}:${sym.name}`}
+                type="button"
+                data-active={idx === activeIdx ? 'true' : 'false'}
+                onMouseEnter={() => setActiveIdx(idx)}
+                onClick={() => jumpToLine(sym.line)}
+                className="skin-list-item flex h-[32px] w-full cursor-pointer items-center justify-between gap-2 rounded-skin-sm px-2.5 text-left text-[12px] text-secondary"
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="shrink-0 rounded-[4px] bg-hover px-1.5 py-0.5 font-mono text-[10px] text-accent-alt">
+                    {sym.detail ?? sym.kind}
+                  </span>
+                  <span className="truncate font-medium text-primary">{sym.name}</span>
+                </div>
+                <span className="shrink-0 font-mono text-[11px] text-muted tabular-nums-strict">
+                  :{sym.line}
+                </span>
+              </button>
+            ))
+          )
+        ) : matches.length === 0 ? (
+          <div className="px-4 py-6 text-center text-[12px] text-muted">{t('quickOpen.empty')}</div>
+        ) : (
+          matches.map((match, idx) => (
+            <button
+              key={match.relPath}
+              type="button"
+              data-active={idx === activeIdx ? 'true' : 'false'}
+              onMouseEnter={() => setActiveIdx(idx)}
+              onClick={(e) => (e.metaKey || e.ctrlKey ? blindInject(match) : openInPeek(match))}
+              className="skin-list-item flex h-[32px] w-full cursor-pointer items-center justify-between gap-2 rounded-skin-sm px-2.5 text-left text-[12px] text-secondary"
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                <FileTypeIcon fileName={match.fileName} size={14} />
+                <span className="truncate font-medium text-primary">{match.fileName}</span>
+                {match.dirPath ? (
+                  <span className="truncate font-mono text-[11px] text-muted">{match.dirPath}</span>
+                ) : null}
+              </div>
+              {idx === activeIdx ? <Keycap keys={['Tab']} /> : null}
+            </button>
+          ))
+        )}
       </div>
-    </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-subtle px-3 py-1.5 text-[11px] text-muted">
+        <div className="flex items-center gap-4">
+          <span className="inline-flex items-center gap-1.5">
+            <Keycap keys={['Enter']} /> {t('quickOpen.hintPeek')}
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <Keycap keys={['Tab']} /> {t('quickOpen.hintInject')}
+          </span>
+        </div>
+        <span className="font-mono text-[10px]">{t('quickOpen.prefixHints')}</span>
+      </div>
+    </ModalShell>
   );
 }

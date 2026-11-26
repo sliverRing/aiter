@@ -60,6 +60,7 @@ function makeConfig(
     sidebarCollapsed: false,
     lastLayout: { activeTabId, tabs },
     customPresets: [],
+    trustLocalBinaries: false,
   };
 }
 

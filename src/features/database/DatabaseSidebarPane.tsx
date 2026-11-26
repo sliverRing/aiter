@@ -10,6 +10,7 @@ import { formatAppError, useI18n } from '@/core/i18n';
 import { clipboardWriteText, normalizeIpcError } from '@/core/ipc';
 import { useToastStore } from '@/core/toast';
 import { SkinIcon } from '@/design-system/icons';
+import { clampPopoverCoords, useDismissiblePopover } from '@/design-system/primitives';
 import { usePeekStore } from '@/features/peek';
 import { useTerminalStore } from '@/features/terminal';
 import { useSkinStore } from '@/skins';
@@ -63,36 +64,11 @@ export function DatabaseSidebarPane() {
     if (!menu) return;
     const width = menuRef.current?.offsetWidth || 196;
     const height = menuRef.current?.offsetHeight || 260;
-    const maxX = Math.max(8, window.innerWidth - width - 8);
-    const maxY = Math.max(8, window.innerHeight - height - 8);
-    setMenuPos({
-      x: Math.max(8, Math.min(menu.x, maxX)),
-      y: Math.max(8, Math.min(menu.y, maxY)),
-    });
+    const coords = clampPopoverCoords(menu.x, menu.y, width, height);
+    setMenuPos({ x: coords.left, y: coords.top });
   }, [menu]);
 
-  useEffect(() => {
-    if (!menu) return;
-    const onMouseDown = (e: MouseEvent) => {
-      if (menuRef.current?.contains(e.target as Node)) return;
-      setMenu(null);
-    };
-    const onScroll = () => setMenu(null);
-    const onBlur = () => setMenu(null);
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setMenu(null);
-    };
-    window.addEventListener('mousedown', onMouseDown, true);
-    window.addEventListener('scroll', onScroll, true);
-    window.addEventListener('blur', onBlur);
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => {
-      window.removeEventListener('mousedown', onMouseDown, true);
-      window.removeEventListener('scroll', onScroll, true);
-      window.removeEventListener('blur', onBlur);
-      window.removeEventListener('keydown', onKeyDown, true);
-    };
-  }, [menu]);
+  useDismissiblePopover(Boolean(menu), () => setMenu(null), menuRef);
 
   const sortedConnections = [...connections].sort((a, b) => {
     const ap = projectRoot && a.pinnedProjectRoots.includes(projectRoot) ? 0 : 1;
@@ -128,6 +104,7 @@ export function DatabaseSidebarPane() {
             username: null,
             filePath: src.filePath,
             sslMode: 'disable',
+            caCertPath: null,
             sshHostId: null,
             secretRefId: null,
             tlsSecretRefId: null,
@@ -167,25 +144,23 @@ export function DatabaseSidebarPane() {
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden">
-      <div className="flex shrink-0 items-center justify-between gap-1 px-2 pb-1.5">
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() => openConnectionModal(null, null)}
-            data-tooltip={t('db.newConnection')}
-            className="inline-flex h-[24px] cursor-pointer items-center gap-1 rounded-skin-sm bg-active/70 px-2 text-[11px] font-medium text-accent-alt hover:bg-hover"
-          >
-            <SkinIcon name="plus" size={14} packId={packId} />
-            <span className="truncate">{t('db.newConnection')}</span>
-          </button>
-        </div>
-        <div className="flex items-center gap-0.5">
+      <div className="flex h-pane-header shrink-0 items-center justify-between gap-1 px-2">
+        <button
+          type="button"
+          onClick={() => openConnectionModal(null, null)}
+          data-tooltip={t('db.newConnection')}
+          className="inline-flex h-[22px] min-w-0 cursor-pointer items-center gap-1 rounded-skin-sm bg-active/70 px-2 text-[11px] font-medium text-accent-alt hover:bg-hover"
+        >
+          <SkinIcon name="plus" size={14} packId={packId} className="shrink-0" />
+          <span className="truncate">{t('db.newConnection')}</span>
+        </button>
+        <div className="flex shrink-0 items-center gap-0.5">
           <button
             type="button"
             onClick={() => setDiffModalOpen(true)}
             aria-label={t('db.schemaDiff')}
             data-tooltip={t('db.schemaDiff')}
-            className="cursor-pointer rounded-[4px] p-1 text-muted hover:bg-hover hover:text-primary"
+            className="cursor-pointer rounded-skin-sm p-1 text-muted hover:bg-hover hover:text-primary"
           >
             <SkinIcon name="view-diff" size={14} packId={packId} />
           </button>
@@ -194,7 +169,7 @@ export function DatabaseSidebarPane() {
             onClick={() => openTransferModal(null)}
             aria-label={t('db.transferTitle')}
             data-tooltip={t('db.transferTitle')}
-            className="cursor-pointer rounded-[4px] p-1 text-muted hover:bg-hover hover:text-primary"
+            className="cursor-pointer rounded-skin-sm p-1 text-muted hover:bg-hover hover:text-primary"
           >
             <SkinIcon name="save" size={14} packId={packId} />
           </button>
@@ -203,7 +178,7 @@ export function DatabaseSidebarPane() {
             onClick={() => setMcpModalOpen(true)}
             aria-label={t('db.mcpTitle')}
             data-tooltip={t('db.mcpTitle')}
-            className="cursor-pointer rounded-[4px] p-1 text-muted hover:bg-hover hover:text-primary"
+            className="cursor-pointer rounded-skin-sm p-1 text-muted hover:bg-hover hover:text-primary"
           >
             <SkinIcon name="tunnel-link" size={14} packId={packId} />
           </button>
@@ -274,7 +249,7 @@ export function DatabaseSidebarPane() {
                     e.stopPropagation();
                     setMenu({ x: e.clientX, y: e.clientY, conn, schemaName: null, table: null });
                   }}
-                  className="group flex items-center gap-1 rounded-[5px] px-1.5 py-1 text-[11.5px] hover:bg-hover"
+                  className="group flex h-tree-row items-center gap-1 rounded-skin-sm px-1.5 text-[12px] hover:bg-hover"
                 >
                   <button
                     type="button"
@@ -299,7 +274,7 @@ export function DatabaseSidebarPane() {
                   </button>
                   <span
                     className={[
-                      'shrink-0 rounded-[3px] px-1 py-0.2 font-mono text-[9px] font-semibold uppercase',
+                      'shrink-0 rounded-skin-sm px-1 py-0.5 font-mono text-[10px] font-semibold uppercase',
                       conn.envTag === 'prod'
                         ? 'bg-status-deleted/15 text-status-deleted'
                         : conn.envTag === 'staging'
@@ -424,7 +399,7 @@ export function DatabaseSidebarPane() {
                                         table: tbl,
                                       });
                                     }}
-                                    className="flex w-full cursor-pointer items-center gap-1.5 rounded-[4px] px-1.5 py-0.5 text-left text-[11px] text-secondary hover:bg-hover hover:text-primary"
+                                    className="flex h-tree-row w-full cursor-pointer items-center gap-1.5 rounded-skin-sm px-1.5 text-left text-[12px] text-secondary hover:bg-hover hover:text-primary"
                                   >
                                     <SkinIcon
                                       name={tbl.kind === 'view' ? 'eye' : 'db-table'}
@@ -456,7 +431,7 @@ export function DatabaseSidebarPane() {
                 ref={menuRef}
                 style={{ left: `${menuPos.x}px`, top: `${menuPos.y}px` }}
                 onMouseDown={(e) => e.stopPropagation()}
-                className="glass-surface skin-modal fixed z-[100] min-w-[190px] rounded-skin-sm border border-strong p-1 text-[11px] shadow-xl"
+                className="glass-surface skin-modal fixed z-[var(--z-popover)] min-w-[190px] rounded-skin-sm border border-strong p-1 text-[11px] shadow-xl"
               >
                 {menu.table ? (
                   <>

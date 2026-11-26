@@ -1,39 +1,62 @@
-:root {
-  /* Tier 1: Physical 4px baseline grid & macOS geometry */
-  --space-1: 4px;
-  --space-2: 8px;
-  --space-3: 12px;
-  --space-4: 16px;
-  --space-5: 20px;
-  --space-6: 24px;
-  --space-8: 32px;
+@layer theme, base, components, utilities, skins;
 
-  --dim-titlebar-h: 38px;
-  --dim-pane-header-h: 26px;
-  --dim-tree-row-h: 28px;
-  --dim-traffic-lights-safe-w: 76px;
-  --dim-icon-sm: 14px;
-  --dim-icon-md: 16px;
+@layer base {
+  :root {
+    /* Tier 1: Physical 4px baseline grid & macOS geometry */
+    --space-1: 4px;
+    --space-2: 8px;
+    --space-3: 12px;
+    --space-4: 16px;
+    --space-5: 20px;
+    --space-6: 24px;
+    --space-8: 32px;
 
-  /* Crisp non-bouncy motion tokens */
-  --ease-snappy: cubic-bezier(0.22, 1, 0.36, 1);
-  --ease-tactile: cubic-bezier(0.2, 0.9, 0.25, 1);
-  --duration-fast: 130ms;
-  --duration-panel: 190ms;
-  --duration-exit: 150ms;
+    --dim-titlebar-h: 38px;
+    --dim-pane-header-h: 26px;
+    --dim-tree-row-h: 28px;
+    --dim-traffic-lights-safe-w: 76px;
+    --dim-icon-sm: 14px;
+    --dim-icon-md: 16px;
 
-  /* Typography scale */
-  --text-xs: 11px;
-  --text-sm: 12px;
-  --text-base: 13px;
-  --text-md: 14px;
-  --text-lg: 15px;
+    /* Crisp non-bouncy motion tokens */
+    --ease-snappy: cubic-bezier(0.22, 1, 0.36, 1);
+    --ease-tactile: cubic-bezier(0.2, 0.9, 0.25, 1);
+    --duration-fast: 130ms;
+    --duration-panel: 190ms;
+    --duration-exit: 150ms;
 
-  /* Layer z-index scale */
-  --z-base: 1;
-  --z-chrome: 10;
-  --z-peek: 30;
-  --z-toast: 50;
+    /* Typography scale */
+    --text-xs: 11px;
+    --text-sm: 12px;
+    --text-base: 13px;
+    --text-md: 14px;
+    --text-lg: 15px;
+
+    /* Layer z-index scale (6 semantic tiers) */
+    --z-base: 1;
+    --z-chrome: 10;
+    --z-dock: 10;
+    --z-floating: 30;
+    --z-peek: 30;
+    --z-modal: 50;
+    --z-modal-nested: 60;
+    --z-popover: 70;
+    --z-toast: 90;
+    --z-tooltip: 100;
+  }
+
+  html,
+  body,
+  #root {
+    background: transparent;
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -41,17 +64,4 @@
     --duration-fast: 0ms;
     --duration-panel: 0ms;
   }
-}
-
-html,
-body,
-#root {
-  background: transparent;
-  margin: 0;
-  padding: 0;
-  width: 100%;
-  height: 100%;
-  overflow: hidden;
-  -webkit-font-smoothing: antialiased;
-  text-rendering: optimizeLegibility;
 }

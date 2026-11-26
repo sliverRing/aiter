@@ -4,6 +4,7 @@ import type { SshAuthMethod, SshEnvTag, SshHostConfig } from '@/core/contracts/g
 import { formatAppError, useI18n } from '@/core/i18n';
 import { normalizeIpcError, pickExecutableFile } from '@/core/ipc';
 import { useToastStore } from '@/core/toast';
+import { Select } from '@/design-system/primitives';
 import { parseSshCommand } from './sshCommandParser';
 import { useRemoteStore } from './store';
 
@@ -191,31 +192,35 @@ export function SshHostEditor({ initial, allHosts, onSaved, onCancel }: SshHostE
             />
           </label>
         </div>
-        <label className="space-y-1">
+        <div className="space-y-1">
           <span className="block text-[11px] text-secondary">{t('remote.fieldAuthMethod')}</span>
-          <select
+          <Select
             value={authMethod}
-            onChange={(e) => setAuthMethod(e.target.value as SshAuthMethod)}
-            className="skin-input w-full px-2.5 py-1.5 text-[12px] text-primary outline-none"
-          >
-            <option value="agent">{t('remote.authAgent')}</option>
-            <option value="privateKey">{t('remote.authPrivateKey')}</option>
-            <option value="password">{t('remote.authPassword')}</option>
-          </select>
-        </label>
-        <label className="space-y-1">
+            onChange={(val) => setAuthMethod(val as SshAuthMethod)}
+            ariaLabel={t('remote.fieldAuthMethod')}
+            className="w-full"
+            options={[
+              { value: 'agent', label: t('remote.authAgent') },
+              { value: 'privateKey', label: t('remote.authPrivateKey') },
+              { value: 'password', label: t('remote.authPassword') },
+            ]}
+          />
+        </div>
+        <div className="space-y-1">
           <span className="block text-[11px] text-secondary">{t('remote.fieldEnvTag')}</span>
-          <select
+          <Select
             value={envTag}
-            onChange={(e) => setEnvTag(e.target.value as SshEnvTag | '')}
-            className="skin-input w-full px-2.5 py-1.5 text-[12px] text-primary outline-none"
-          >
-            <option value="">{t('remote.envNone')}</option>
-            <option value="dev">DEV</option>
-            <option value="staging">STAGING</option>
-            <option value="prod">PROD</option>
-          </select>
-        </label>
+            onChange={(val) => setEnvTag(val as SshEnvTag | '')}
+            ariaLabel={t('remote.fieldEnvTag')}
+            className="w-full"
+            options={[
+              { value: '', label: t('remote.envNone') },
+              { value: 'dev', label: 'DEV' },
+              { value: 'staging', label: 'STAGING' },
+              { value: 'prod', label: 'PROD' },
+            ]}
+          />
+        </div>
       </div>
 
       {authMethod === 'privateKey' ? (
@@ -283,21 +288,22 @@ export function SshHostEditor({ initial, allHosts, onSaved, onCancel }: SshHostE
       ) : null}
 
       <div className="grid grid-cols-2 gap-2.5">
-        <label className="space-y-1">
+        <div className="space-y-1">
           <span className="block text-[11px] text-secondary">{t('remote.fieldJumpHost')}</span>
-          <select
+          <Select
             value={jumpHostId}
-            onChange={(e) => setJumpHostId(e.target.value)}
-            className="skin-input w-full px-2.5 py-1.5 text-[12px] text-primary outline-none"
-          >
-            <option value="">{t('remote.jumpHostNone')}</option>
-            {jumpCandidates.map((cand) => (
-              <option key={cand.id} value={cand.id}>
-                {cand.name} ({cand.host})
-              </option>
-            ))}
-          </select>
-        </label>
+            onChange={setJumpHostId}
+            ariaLabel={t('remote.fieldJumpHost')}
+            className="w-full"
+            options={[
+              { value: '', label: t('remote.jumpHostNone') },
+              ...jumpCandidates.map((cand) => ({
+                value: cand.id,
+                label: `${cand.name} (${cand.host})`,
+              })),
+            ]}
+          />
+        </div>
         <label className="space-y-1">
           <span className="block text-[11px] text-secondary">{t('remote.fieldDefaultDir')}</span>
           <input

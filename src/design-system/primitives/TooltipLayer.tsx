@@ -278,7 +278,7 @@ export function TooltipLayer() {
       data-phase={phase}
       data-side={placement.side}
       style={{ top: placement.top, left: placement.left }}
-      className="skin-tooltip pointer-events-none fixed z-[80] flex w-max max-w-[260px] flex-col items-center gap-1 px-2.5 py-1.5 text-center text-[11px] font-medium leading-snug text-primary"
+      className="skin-tooltip pointer-events-none fixed z-[var(--z-tooltip)] flex w-max max-w-[260px] flex-col items-center gap-1 px-2.5 py-1.5 text-center text-[11px] font-medium leading-snug text-primary"
     >
       <span className="max-w-full break-words">{snapshot.text}</span>
       {snapshot.keys.length > 0 ? <Keycap keys={snapshot.keys} className="shrink-0" /> : null}

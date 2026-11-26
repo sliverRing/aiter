@@ -67,6 +67,7 @@ export {
   onRemoteSendToLocalAi,
   onDbTransferProgress,
   onSettingsChanged,
+  subscribeTauriEvent,
 } from './events';
 export type { MenuOpenProjectMode, UnlistenFn } from './events';
 export {
@@ -158,6 +159,7 @@ export {
   windowRegisterProject,
 } from './project';
 export {
+  ptyExportBytes,
   ptyExportText,
   ptyKill,
   ptyReadTail,

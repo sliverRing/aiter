@@ -6,9 +6,9 @@ import type {
   SshEnvTag,
   SshHostConfig,
 } from '@/core/contracts/generated';
+import { isLocalDbFilePath } from '@/core/fileRegistry';
 import { formatAppError, translate, useI18nStore } from '@/core/i18n';
 import {
-  destroyCurrentWindow,
   envGetSummary,
   getCurrentWindowLabel,
   historyHeartbeatAck,
@@ -33,8 +33,6 @@ import {
   settingsGet,
   sftpSetRoot,
   sftpUpload,
-  windowCloseCheckReturnWelcome,
-  windowCloseCleanup,
   windowGetBootContext,
   windowOpenProject,
   windowOpenRemoteSftp,
@@ -61,7 +59,12 @@ import { InstallRecipeModal, PathRegisterModal, usePresetStore } from '@/feature
 import { SshManagerModal, useRemoteStore } from '@/features/remote';
 import { useSearchStore } from '@/features/search';
 import { SettingsModal, SkinSwitcherModal } from '@/features/settings';
-import { Titlebar, ToastOverlay, useGlobalShortcuts } from '@/features/shell';
+import {
+  Titlebar,
+  ToastOverlay,
+  requestCloseCurrentWorkspace,
+  useGlobalShortcuts,
+} from '@/features/shell';
 import { FileSidebar, useTreeStore } from '@/features/sidebar';
 import {
   DraftBoxModal,
@@ -69,7 +72,6 @@ import {
   SplitTreeView,
   buildLastLayout,
   captureLayoutSyncWithGhostTails,
-  captureLayoutWithGhostTails,
   useDraftStore,
   useTerminalStore,
 } from '@/features/terminal';
@@ -291,7 +293,7 @@ function WorkspaceApp() {
         void usePeekStore.getState().handleFsChanged(evt.modified, evt.removed);
         void useWorkbenchPanesStore.getState().handleFsChanged(evt.modified, evt.removed);
         const touchedDb = [...evt.modified, ...evt.created, ...evt.removed].some((p) =>
-          /\.(?:sqlite|sqlite3|db|duckdb)$/i.test(p),
+          isLocalDbFilePath(p),
         );
         if (touchedDb) {
           void useDatabaseStore.getState().refreshAllConnectedSchemasSilent();
@@ -421,57 +423,7 @@ function WorkspaceApp() {
           showToast(formatAppError(normalizeIpcError(err), translate()), 'error');
         });
       }),
-      onWindowCloseRequested(async () => {
-        const term = useTerminalStore.getState();
-        const ws = useWorkspaceStore.getState();
-        if (ws.workspaceKind === 'welcome') {
-          return true;
-        }
-        const busy = term.countBusyTotal();
-        const executeClose = async (fromConfirm: boolean): Promise<boolean> => {
-          if (ws.projectRoot && ws.workspaceKind !== 'remote-sftp') {
-            const enriched = await captureLayoutWithGhostTails(
-              term.tabs,
-              term.activeTabId,
-              term.panes,
-            );
-            await ws.persistLastLayout(enriched);
-            await historyHotExitSave(
-              ws.projectRoot,
-              usePeekStore.getState().buildHotExitState(),
-            ).catch(() => {});
-          }
-          const returnToWelcome = await windowCloseCheckReturnWelcome(ws.windowLabel).catch(
-            () => false,
-          );
-          if (returnToWelcome) {
-            useTerminalStore.getState().resetWorkspace();
-            usePeekStore.getState().reset();
-            useWorkbenchPanesStore.getState().reset();
-            useTreeStore.getState().reset();
-            useHistoryStore.getState().setOpen(false);
-            useDraftStore.getState().closeDraft();
-            await ws.returnToWelcome();
-            return false;
-          }
-          await windowCloseCleanup(ws.windowLabel);
-          if (fromConfirm) {
-            await destroyCurrentWindow();
-          }
-          return true;
-        };
-        if (busy === 0) {
-          return executeClose(false);
-        }
-        ws.requestConfirm({
-          title: translate()('confirm.closeTitle'),
-          body: translate()('confirm.closeWindowBody', { count: busy }),
-          onConfirm: () => {
-            void executeClose(true);
-          },
-        });
-        return false;
-      }),
+      onWindowCloseRequested(() => requestCloseCurrentWorkspace()),
     ]).then((fns) => {
       if (cancelled) {
         for (const unlisten of fns) unlisten();
@@ -646,7 +598,6 @@ function WorkspaceApp() {
         <SkinSwitcherModal />
         <PathRegisterModal onToast={showToast} />
         <InstallRecipeModal onRunInstall={handleRunInstall} onToast={showToast} />
-        <ToastOverlay />
       </>
     );
   }
@@ -656,7 +607,7 @@ function WorkspaceApp() {
       <SkinAmbientStage variant="workspace" chromeStyle={chromeStyle} fxEnabled={fxEnabled} />
       <Titlebar />
       <div className="flex min-h-0 flex-1 overflow-hidden px-2 pb-2">
-        {projectRoot ? <FileSidebar /> : null}
+        {projectRoot || workspaceKind === 'scratch-home' ? <FileSidebar /> : null}
         <main
           data-workspace-main="true"
           className={[
@@ -685,8 +636,6 @@ function WorkspaceApp() {
       <SkinSwitcherModal />
       <PathRegisterModal onToast={showToast} />
       <InstallRecipeModal onRunInstall={handleRunInstall} onToast={showToast} />
-      <ConfirmModal />
-      <ToastOverlay />
     </div>
   );
 }
@@ -697,16 +646,9 @@ export function App() {
   const isDetachedPeek = params?.get('peek') === '1';
   return (
     <>
-      {isQuick ? (
-        <>
-          <QuickTerminalView />
-          <ToastOverlay />
-        </>
-      ) : isDetachedPeek ? (
-        <DetachedPeekView />
-      ) : (
-        <WorkspaceApp />
-      )}
+      {isQuick ? <QuickTerminalView /> : isDetachedPeek ? <DetachedPeekView /> : <WorkspaceApp />}
+      <ConfirmModal />
+      <ToastOverlay />
       <TooltipLayer />
     </>
   );

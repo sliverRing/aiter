@@ -314,6 +314,7 @@ const SAVED_CONFIG: ProjectConfig = {
     ],
   },
   customPresets: [],
+  trustLocalBinaries: false,
 };
 
 describe('workbench tab switching and toast render flows', () => {

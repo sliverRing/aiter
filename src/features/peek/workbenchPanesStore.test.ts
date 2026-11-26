@@ -104,6 +104,7 @@ describe('useWorkbenchPanesStore', () => {
         autoLaunchPresetId: null,
         customPresets: [],
         lastLayout: null,
+        trustLocalBinaries: false,
       },
       [],
     );

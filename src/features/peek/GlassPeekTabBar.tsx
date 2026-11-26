@@ -1,16 +1,9 @@
-import {
-  type MouseEvent as ReactMouseEvent,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from 'react';
-import { createPortal } from 'react-dom';
+import { type MouseEvent as ReactMouseEvent, useRef, useState } from 'react';
 
 import { useI18n } from '@/core/i18n';
 import { getShortcutKeycaps } from '@/core/shortcuts/registry';
 import { FileTypeIcon, SkinIcon } from '@/design-system/icons';
-import { encodeTooltipKeys } from '@/design-system/primitives';
+import { FloatingMenu, encodeTooltipKeys } from '@/design-system/primitives';
 import { useSkinStore } from '@/skins';
 import type { PeekDockSide, PeekPresentation } from './store';
 import type { GlassTabState } from './tabHelpers';
@@ -18,6 +11,7 @@ import type { GlassTabState } from './tabHelpers';
 export interface GlassPeekTabBarProps {
   tabs: readonly GlassTabState[];
   activeTabId: string | null;
+  paneIndex?: number | undefined;
   presentation?: PeekPresentation | undefined;
   dockSide?: PeekDockSide | undefined;
   onSelectTab: (tabId: string) => void;
@@ -40,35 +34,6 @@ export interface GlassPeekTabBarProps {
   closeLabel?: string | undefined;
 }
 
-function DockLayoutGlyph({ mode }: { mode: 'floating' | PeekDockSide }) {
-  if (mode === 'floating') {
-    return (
-      <span className="relative inline-flex h-3 w-3.5 shrink-0 items-center justify-center rounded-[2px] border border-current opacity-85">
-        <span className="h-1.5 w-2 rounded-[1px] bg-current opacity-75" />
-      </span>
-    );
-  }
-  if (mode === 'left') {
-    return (
-      <span className="inline-flex h-3 w-3.5 shrink-0 overflow-hidden rounded-[2px] border border-current opacity-85">
-        <span className="h-full w-1.5 bg-current" />
-      </span>
-    );
-  }
-  if (mode === 'right') {
-    return (
-      <span className="inline-flex h-3 w-3.5 shrink-0 justify-end overflow-hidden rounded-[2px] border border-current opacity-85">
-        <span className="h-full w-1.5 bg-current" />
-      </span>
-    );
-  }
-  return (
-    <span className="inline-flex h-3 w-3.5 shrink-0 flex-col justify-end overflow-hidden rounded-[2px] border border-current opacity-85">
-      <span className="h-1.5 w-full bg-current" />
-    </span>
-  );
-}
-
 function formatTabDisplayTitle(tab: GlassTabState, allTabs: readonly GlassTabState[]): string {
   const sameBaseCount = allTabs.filter((item) => item.title === tab.title).length;
   if (sameBaseCount <= 1 || !tab.relPath.includes('/')) return tab.title;
@@ -80,6 +45,7 @@ function formatTabDisplayTitle(tab: GlassTabState, allTabs: readonly GlassTabSta
 export function GlassPeekTabBar({
   tabs,
   activeTabId,
+  paneIndex,
   presentation,
   dockSide = 'right',
   onSelectTab,
@@ -106,45 +72,7 @@ export function GlassPeekTabBar({
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
   const [dockMenuOpen, setDockMenuOpen] = useState(false);
-  const [dockMenuPos, setDockMenuPos] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const pinBtnRef = useRef<HTMLButtonElement | null>(null);
-  const dockMenuRef = useRef<HTMLDivElement | null>(null);
-
-  useLayoutEffect(() => {
-    if (!dockMenuOpen || !pinBtnRef.current) return;
-    const rect = pinBtnRef.current.getBoundingClientRect();
-    const menuW = dockMenuRef.current?.offsetWidth || 156;
-    const menuH = dockMenuRef.current?.offsetHeight || 136;
-    setDockMenuPos({
-      x: Math.max(8, Math.min(rect.right - menuW, window.innerWidth - menuW - 8)),
-      y: Math.max(8, Math.min(rect.bottom + 4, window.innerHeight - menuH - 8)),
-    });
-  }, [dockMenuOpen]);
-
-  useEffect(() => {
-    if (!dockMenuOpen) return;
-    const onMouseDown = (e: MouseEvent) => {
-      const target = e.target as Node;
-      if (dockMenuRef.current?.contains(target) || pinBtnRef.current?.contains(target)) return;
-      setDockMenuOpen(false);
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        setDockMenuOpen(false);
-      }
-    };
-    const onBlur = () => setDockMenuOpen(false);
-    window.addEventListener('mousedown', onMouseDown, true);
-    window.addEventListener('keydown', onKeyDown, true);
-    window.addEventListener('blur', onBlur);
-    return () => {
-      window.removeEventListener('mousedown', onMouseDown, true);
-      window.removeEventListener('keydown', onKeyDown, true);
-      window.removeEventListener('blur', onBlur);
-    };
-  }, [dockMenuOpen]);
 
   if (tabs.length === 0) return null;
 
@@ -160,10 +88,15 @@ export function GlassPeekTabBar({
         onStartPanelDrag(e);
       }}
       className={[
-        'flex h-[32px] w-full shrink-0 items-center justify-between gap-2 border-b border-subtle bg-sidebar/55 px-2 select-none',
-        onStartPanelDrag ? 'cursor-grab active:cursor-grabbing' : '',
+        'flex w-full shrink-0 items-center justify-between gap-2 border-b border-subtle bg-sidebar/55 px-2 select-none',
+        onStartPanelDrag ? 'h-[30px] cursor-grab active:cursor-grabbing' : 'h-pane-header',
       ].join(' ')}
     >
+      {paneIndex !== undefined ? (
+        <span className="skin-pane-index shrink-0 font-mono text-[10px] font-semibold">
+          [{paneIndex}]
+        </span>
+      ) : null}
       {onStartPanelDrag ? (
         <button
           type="button"
@@ -174,7 +107,7 @@ export function GlassPeekTabBar({
             e.stopPropagation();
             onResetFloating?.();
           }}
-          className="flex h-[22px] w-4 shrink-0 cursor-grab items-center justify-center rounded-[4px] text-muted transition-colors hover:bg-hover hover:text-primary active:cursor-grabbing"
+          className="flex h-[22px] w-4 shrink-0 cursor-grab items-center justify-center rounded-skin-sm text-muted transition-colors hover:bg-hover hover:text-primary active:cursor-grabbing"
         >
           <span aria-hidden="true" className="grid grid-cols-2 gap-[2px]">
             <span className="h-[2px] w-[2px] rounded-full bg-current" />
@@ -231,8 +164,8 @@ export function GlassPeekTabBar({
               className={[
                 'skin-tab group/gtab flex h-[22px] max-w-[180px] shrink-0 items-center gap-1 rounded-skin-sm px-2 text-[11px] transition-colors',
                 active
-                  ? 'bg-active font-medium text-primary'
-                  : 'text-secondary hover:bg-hover/70 hover:text-primary',
+                  ? 'border border-transparent font-medium text-primary'
+                  : 'border border-transparent text-secondary hover:bg-hover/70 hover:text-primary',
                 dropTarget ? 'ring-1 ring-inset ring-accent-alt' : '',
               ].join(' ')}
             >
@@ -288,7 +221,10 @@ export function GlassPeekTabBar({
                 )}
                 <span className="truncate">{label}</span>
                 {tab.dbMeta?.envTag === 'prod' ? (
-                  <span className="shrink-0 rounded-[3px] bg-status-deleted/15 px-1 font-mono text-[8.5px] font-semibold text-status-deleted">
+                  <span
+                    data-badge="true"
+                    className="shrink-0 rounded-skin-sm bg-status-deleted/15 px-1 font-mono text-[10px] font-semibold text-status-deleted"
+                  >
                     PROD
                   </span>
                 ) : null}
@@ -402,59 +338,63 @@ export function GlassPeekTabBar({
               >
                 <SkinIcon name="pin" size={14} packId={packId} />
               </button>
-              {dockMenuOpen
-                ? createPortal(
-                    <div
-                      ref={dockMenuRef}
-                      role="menu"
-                      style={{ left: `${dockMenuPos.x}px`, top: `${dockMenuPos.y}px` }}
-                      className="skin-popover glass-drawer fixed z-[120] min-w-[152px] rounded-skin-md border border-subtle p-1 text-[11px] shadow-elevated select-none"
-                    >
-                      {(
-                        [
-                          { id: 'floating', label: t('peek.dockFloating'), active: isFloatingMode },
-                          {
-                            id: 'left',
-                            label: t('peek.dockLeft'),
-                            active: presentation === 'pinned' && dockSide === 'left',
-                          },
-                          {
-                            id: 'right',
-                            label: t('peek.dockRight'),
-                            active: presentation === 'pinned' && dockSide === 'right',
-                          },
-                          {
-                            id: 'bottom',
-                            label: t('peek.dockBottom'),
-                            active: presentation === 'pinned' && dockSide === 'bottom',
-                          },
-                        ] as const
-                      ).map((opt) => (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          role="menuitemradio"
-                          aria-checked={opt.active}
-                          onClick={() => {
-                            setDockMenuOpen(false);
-                            if (opt.id === 'floating') onSetFloating?.();
-                            else onSetDockSide?.(opt.id);
-                          }}
-                          className={[
-                            'flex w-full cursor-pointer items-center gap-2 rounded-skin-sm px-2 py-1.5 text-left transition-colors',
-                            opt.active
-                              ? 'bg-active font-medium text-accent-alt'
-                              : 'text-primary hover:bg-hover',
-                          ].join(' ')}
-                        >
-                          <DockLayoutGlyph mode={opt.id} />
-                          <span>{opt.label}</span>
-                        </button>
-                      ))}
-                    </div>,
-                    document.body,
-                  )
-                : null}
+              <FloatingMenu
+                open={dockMenuOpen}
+                onClose={() => setDockMenuOpen(false)}
+                anchorRef={pinBtnRef}
+                align="end"
+                minWidth={152}
+              >
+                {(
+                  [
+                    {
+                      id: 'floating',
+                      icon: 'dock-float' as const,
+                      label: t('peek.dockFloating'),
+                      active: isFloatingMode,
+                    },
+                    {
+                      id: 'left',
+                      icon: 'dock-left' as const,
+                      label: t('peek.dockLeft'),
+                      active: presentation === 'pinned' && dockSide === 'left',
+                    },
+                    {
+                      id: 'right',
+                      icon: 'dock-right' as const,
+                      label: t('peek.dockRight'),
+                      active: presentation === 'pinned' && dockSide === 'right',
+                    },
+                    {
+                      id: 'bottom',
+                      icon: 'dock-bottom' as const,
+                      label: t('peek.dockBottom'),
+                      active: presentation === 'pinned' && dockSide === 'bottom',
+                    },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={opt.active}
+                    onClick={() => {
+                      setDockMenuOpen(false);
+                      if (opt.id === 'floating') onSetFloating?.();
+                      else onSetDockSide?.(opt.id);
+                    }}
+                    className={[
+                      'flex w-full cursor-pointer items-center gap-2 rounded-skin-sm px-2 py-1.5 text-left transition-colors',
+                      opt.active
+                        ? 'bg-active font-medium text-accent-alt'
+                        : 'text-primary hover:bg-hover',
+                    ].join(' ')}
+                  >
+                    <SkinIcon name={opt.icon} size={14} packId={packId} />
+                    <span>{opt.label}</span>
+                  </button>
+                ))}
+              </FloatingMenu>
             </>
           ) : onTogglePin ? (
             <button

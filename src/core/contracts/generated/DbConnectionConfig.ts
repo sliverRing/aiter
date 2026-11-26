@@ -3,4 +3,4 @@ import type { DbEngine } from "./DbEngine";
 import type { DbEnvTag } from "./DbEnvTag";
 import type { DbSslMode } from "./DbSslMode";
 
-export type DbConnectionConfig = { id: string, name: string, engine: DbEngine, envTag: DbEnvTag, host: string | null, port: number | null, database: string | null, username: string | null, filePath: string | null, sslMode: DbSslMode, sshHostId: string | null, secretRefId: string | null, tlsSecretRefId: string | null, readOnly: boolean, mcpReadonlyAllowed: boolean, pinnedProjectRoots: Array<string>, redisDb: number | null, extraParams: { [key in string]: string }, };
+export type DbConnectionConfig = { id: string, name: string, engine: DbEngine, envTag: DbEnvTag, host: string | null, port: number | null, database: string | null, username: string | null, filePath: string | null, sslMode: DbSslMode, caCertPath: string | null, sshHostId: string | null, secretRefId: string | null, tlsSecretRefId: string | null, readOnly: boolean, mcpReadonlyAllowed: boolean, pinnedProjectRoots: Array<string>, redisDb: number | null, extraParams: { [key in string]: string }, };

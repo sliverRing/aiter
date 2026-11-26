@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import type { DbConnectionConfig, DbSessionStatus } from '@/core/contracts/generated';
 import { formatAppError, useI18n } from '@/core/i18n';
@@ -20,16 +20,19 @@ export function DbProdBanner({ connection, session }: DbProdBannerProps) {
   const relockProd = useDatabaseStore((s) => s.relockProd);
   const refreshSessionStatus = useDatabaseStore((s) => s.refreshSessionStatus);
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
+  const expiryNotifiedForRef = useRef<bigint | number | null>(null);
 
   const unlockedUntil = session?.prodUnlockedUntilEpoch ?? null;
   const remaining = unlockedUntil ? Math.max(0, Number(unlockedUntil) - nowSec) : 0;
 
   useEffect(() => {
     if (!unlockedUntil || connection.envTag !== 'prod') return;
+    expiryNotifiedForRef.current = null;
     const id = setInterval(() => {
       const cur = Math.floor(Date.now() / 1000);
       setNowSec(cur);
-      if (cur >= unlockedUntil) {
+      if (cur >= unlockedUntil && expiryNotifiedForRef.current !== unlockedUntil) {
+        expiryNotifiedForRef.current = unlockedUntil;
         void refreshSessionStatus(connection.id);
       }
     }, 1000);
@@ -74,7 +77,11 @@ export function DbProdBanner({ connection, session }: DbProdBannerProps) {
       ) : (
         <button
           type="button"
-          onClick={() => void relockProd(connection.id)}
+          onClick={() =>
+            void relockProd(connection.id).catch((err: unknown) =>
+              showToast(formatAppError(normalizeIpcError(err), t), 'error'),
+            )
+          }
           className="shrink-0 cursor-pointer rounded-[4px] bg-surface/80 px-2 py-0.5 text-[10.5px] font-medium text-primary hover:bg-hover"
         >
           {t('db.prodRelockBtn')}

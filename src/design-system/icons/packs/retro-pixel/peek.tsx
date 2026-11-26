@@ -84,4 +84,40 @@ export const peekIcons = {
       <rect x="9" y="5" width="2" height="2" fill="var(--accent)" />
     </PixelFrame>
   ),
+  'dock-left': (p) => (
+    <PixelFrame {...p}>
+      <rect x="2" y="3" width="12" height="1" />
+      <rect x="2" y="12" width="12" height="1" />
+      <rect x="2" y="4" width="1" height="8" />
+      <rect x="13" y="4" width="1" height="8" />
+      <rect x="3" y="4" width="4" height="8" fill="var(--accent)" />
+    </PixelFrame>
+  ),
+  'dock-right': (p) => (
+    <PixelFrame {...p}>
+      <rect x="2" y="3" width="12" height="1" />
+      <rect x="2" y="12" width="12" height="1" />
+      <rect x="2" y="4" width="1" height="8" />
+      <rect x="13" y="4" width="1" height="8" />
+      <rect x="9" y="4" width="4" height="8" fill="var(--accent)" />
+    </PixelFrame>
+  ),
+  'dock-bottom': (p) => (
+    <PixelFrame {...p}>
+      <rect x="2" y="3" width="12" height="1" />
+      <rect x="2" y="12" width="12" height="1" />
+      <rect x="2" y="4" width="1" height="8" />
+      <rect x="13" y="4" width="1" height="8" />
+      <rect x="3" y="9" width="10" height="3" fill="var(--accent)" />
+    </PixelFrame>
+  ),
+  'dock-float': (p) => (
+    <PixelFrame {...p}>
+      <rect x="2" y="3" width="12" height="1" fillOpacity={0.55} />
+      <rect x="2" y="12" width="12" height="1" fillOpacity={0.55} />
+      <rect x="2" y="4" width="1" height="8" fillOpacity={0.55} />
+      <rect x="13" y="4" width="1" height="8" fillOpacity={0.55} />
+      <rect x="5" y="5" width="6" height="6" fill="var(--accent-alt)" />
+    </PixelFrame>
+  ),
 } satisfies Record<string, SvgIconComponent>;

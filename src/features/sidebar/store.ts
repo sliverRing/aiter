@@ -31,6 +31,7 @@ export type SidebarViewMode = 'tree' | 'changes' | 'search' | 'database';
 
 const PULSE_TTL_MS = 30_000;
 let pulsePruneTimer: ReturnType<typeof setTimeout> | null = null;
+const dirLoadSeqMap = new Map<string, number>();
 
 interface TreeState {
   projectRoot: string | null;
@@ -249,7 +250,11 @@ export const useTreeStore = create<TreeState>((set, get) => ({
   loadDir: async (relDir) => {
     const { projectRoot, showIgnored } = get();
     if (!projectRoot) return;
+    const reqKey = `${projectRoot}::${relDir}`;
+    const seq = (dirLoadSeqMap.get(reqKey) ?? 0) + 1;
+    dirLoadSeqMap.set(reqKey, seq);
     const entries = await fsReadDir(projectRoot, relDir, showIgnored);
+    if (dirLoadSeqMap.get(reqKey) !== seq || get().projectRoot !== projectRoot) return;
     set((state) => ({
       childrenByDir: { ...state.childrenByDir, [relDir]: entries },
     }));

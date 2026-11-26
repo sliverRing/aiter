@@ -116,16 +116,15 @@ pub async fn window_open_remote_sftp(
     }
 
     let label = format!("sftp-{}", Uuid::new_v4().simple());
-    let env_map = env_svc.get_or_probe().env_map;
+    let env_map = tauri::async_runtime::spawn_blocking(move || env_svc.get_or_probe().env_map)
+        .await
+        .map_err(|err| AppError::new(ErrorCode::SshError, err.to_string()))?;
     let provider = Arc::new(SftpFsProvider::new_with_env(
         host.id.clone(),
         &resolved_root,
         Arc::clone(&state.ssh_service),
         Some(env_map),
     ));
-    state
-        .window_registry
-        .register_remote_sftp(&label, &host.id, provider);
 
     let env_param = match host.env_tag {
         Some(crate::contracts::SshEnvTag::Dev) => "dev",
@@ -141,7 +140,13 @@ pub async fn window_open_remote_sftp(
         encode_query_component(env_param),
     );
     let title = format!("Aiter SFTP — {} ({resolved_root})", host.name);
-    let _win = build_workspace_window(&app, &label, &title, &url)?;
+    state
+        .window_registry
+        .register_remote_sftp(&label, &host.id, provider);
+    if let Err(err) = build_workspace_window(&app, &label, &title, &url) {
+        state.window_registry.remove_window(&label);
+        return Err(err);
+    }
     crate::sync_live_window_session(&app);
 
     Ok(WindowOpenRemoteSftpResult {

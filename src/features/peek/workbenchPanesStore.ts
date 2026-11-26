@@ -9,25 +9,28 @@ import type {
   PeekViewMode,
 } from '@/core/contracts/generated';
 import { formatAppError, translate } from '@/core/i18n';
-import {
-  fsFormatFile,
-  fsReadFileChunk,
-  fsWriteFile,
-  gitApplyHunk,
-  gitDiscardFile,
-  normalizeIpcError,
-  windowDetachPeek,
-} from '@/core/ipc';
-import { showToast } from '@/core/toast';
-import { useTreeStore } from '@/features/sidebar';
+import { normalizeIpcError, windowDetachPeek } from '@/core/ipc';
+import { pushClosedHistory } from '@/core/shortcuts/closedItemsHistory';
 import { registerWorkbenchBridge, useTerminalStore } from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
-import { useSkinStore } from '@/skins';
 import { lspClient } from './lspClient';
-import { LARGE_FILE_CHUNK_BYTES, loadPeekPayload, toLargeFileChunkState } from './peekLoader';
+import { loadPeekPayload } from './peekLoader';
 import { isBinaryImagePath } from './previewHelpers';
 import type { PeekSelection } from './store';
 import { usePeekStore } from './store';
+import {
+  type TabControllerAdapter,
+  applyTabDiffHunk,
+  discardTabChanges,
+  formatTabDocument,
+  loadTabFileChunk,
+  refreshTabTail,
+  reloadTabFromDisk,
+  saveTabDocument,
+  setTabDiffScope,
+  setTabViewMode,
+  toggleTabTailFollow,
+} from './tabDocumentController';
 import {
   type DbGlassTabKind,
   type DbGlassTabMeta,
@@ -63,6 +66,11 @@ interface WorkbenchPanesState {
   removePanes: (paneIds: readonly string[]) => void;
   reset: () => void;
   selectTab: (paneId: string, tabId: string) => void;
+  openFileInPane: (
+    paneId: string,
+    relPath: string,
+    opts?: { mode?: PeekViewMode; line?: number | null },
+  ) => Promise<void>;
   closeTab: (paneId: string, tabId: string, force?: boolean) => void;
   reorderTab: (paneId: string, fromTabId: string, toTabId: string) => void;
   updateTabDraft: (paneId: string, tabId: string, content: string) => void;
@@ -116,6 +124,41 @@ function updateWorkbenchPane(
   const curr = panes[paneId];
   if (!curr) return panes;
   return { ...panes, [paneId]: updater(curr) };
+}
+
+function makeWorkbenchAdapter(
+  paneId: string,
+  setState: (
+    fn: (s: WorkbenchPanesState) => Partial<WorkbenchPanesState> | WorkbenchPanesState,
+  ) => void,
+  getState: () => WorkbenchPanesState,
+): TabControllerAdapter {
+  const trackedGen = new Map<string, number>();
+  return {
+    getTab: (tabId) => getState().panes[paneId]?.tabs.find((t) => t.id === tabId),
+    getRoot: () =>
+      getState().panes[paneId]?.projectRoot || useWorkspaceStore.getState().projectRoot,
+    isBusyFormatting: () => Boolean(getState().panes[paneId]?.formatting),
+    setFormatting: (formatting) =>
+      setState((s) => ({
+        panes: updateWorkbenchPane(s.panes, paneId, (curr) => ({ ...curr, formatting })),
+      })),
+    patchTab: (tabId, updater, clearSelection) =>
+      setState((s) => ({
+        panes: updateWorkbenchPane(s.panes, paneId, (curr) => ({
+          ...curr,
+          ...(clearSelection ? { activeSelection: null } : {}),
+          tabs: updateTabById(curr.tabs, tabId, updater),
+        })),
+      })),
+    nextLoadSeq: (tabId) => {
+      trackedGen.set(tabId, wbResetGeneration);
+      return nextWbLoadSeq(tabId);
+    },
+    isCurrentLoadSeq: (tabId, seq) =>
+      trackedGen.get(tabId) === wbResetGeneration && wbLoadSeqs.get(tabId) === seq,
+    onDraftUpdated: (tabId, content) => getState().updateTabDraft(paneId, tabId, content),
+  };
 }
 
 export const useWorkbenchPanesStore = create<WorkbenchPanesState>((set, get) => ({
@@ -324,6 +367,106 @@ export const useWorkbenchPanesStore = create<WorkbenchPanesState>((set, get) => 
       }),
     })),
 
+  openFileInPane: async (paneId, relPath, opts) => {
+    const pane = get().panes[paneId];
+    if (!pane) return;
+    const root = pane.projectRoot || useWorkspaceStore.getState().projectRoot;
+    if (!root) return;
+    const existing = pane.tabs.find((t) => t.relPath === relPath && t.commitHash === null);
+    const requestedMode =
+      opts?.mode ??
+      (existing ? existing.viewMode : isBinaryImagePath(relPath) ? 'preview' : 'code');
+    const requestedLine = opts?.line ?? null;
+    if (existing) {
+      set((s) => ({
+        panes: updateWorkbenchPane(s.panes, paneId, (curr) => ({
+          ...curr,
+          activeTabId: existing.id,
+          activeSelection: null,
+          tabs:
+            requestedLine !== null || requestedMode !== existing.viewMode
+              ? updateTabById(curr.tabs, existing.id, (t) => ({
+                  ...t,
+                  viewMode: requestedMode,
+                  kind:
+                    requestedMode === 'diff'
+                      ? 'diff'
+                      : requestedMode === 'preview'
+                        ? 'preview'
+                        : 'code',
+                  targetLine: requestedLine ?? t.targetLine,
+                  jumpNonce: requestedLine !== null ? t.jumpNonce + 1 : t.jumpNonce,
+                }))
+              : curr.tabs,
+        })),
+      }));
+      if (requestedMode !== existing.viewMode) {
+        await get().setViewMode(paneId, existing.id, requestedMode);
+      }
+      return;
+    }
+    const newId = `wb-tab-${++wbTabSeq}`;
+    const newTab: GlassTabState = {
+      id: newId,
+      kind: requestedMode === 'diff' ? 'diff' : requestedMode === 'preview' ? 'preview' : 'code',
+      title: basenameOfPath(relPath),
+      relPath,
+      viewMode: requestedMode,
+      diffLayout: 'unified',
+      diffScope: 'head',
+      commitHash: null,
+      commitShortHash: null,
+      targetLine: requestedLine,
+      jumpNonce: requestedLine !== null ? 1 : 0,
+      loading: true,
+      saving: false,
+      error: null,
+      fileData: null,
+      diffData: null,
+      draftContent: '',
+      savedContent: '',
+      isDirty: false,
+      diskChangedWhileDirty: false,
+      chunkState: null,
+    };
+    const seq = nextWbLoadSeq(newId);
+    const gen = wbResetGeneration;
+    set((s) => ({
+      panes: updateWorkbenchPane(s.panes, paneId, (curr) => ({
+        ...curr,
+        tabs: [...curr.tabs, newTab],
+        activeTabId: newId,
+        activeSelection: null,
+      })),
+    }));
+    try {
+      const loaded = await loadPeekPayload(root, relPath, requestedMode, 'head');
+      if (wbResetGeneration !== gen || wbLoadSeqs.get(newId) !== seq) return;
+      set((s) => ({
+        panes: updateWorkbenchPane(s.panes, paneId, (curr) => ({
+          ...curr,
+          tabs: updateTabById(curr.tabs, newId, {
+            loading: false,
+            fileData: loaded.fileData,
+            diffData: loaded.diffData,
+            draftContent: loaded.content,
+            savedContent: loaded.content,
+            chunkState: loaded.chunkState,
+          }),
+        })),
+      }));
+    } catch (err: unknown) {
+      if (wbResetGeneration !== gen || wbLoadSeqs.get(newId) !== seq) return;
+      const errMsg = formatAppError(normalizeIpcError(err), translate());
+      set((s) => ({
+        panes: updateWorkbenchPane(s.panes, paneId, (curr) => ({
+          ...curr,
+          tabs: updateTabById(curr.tabs, newId, { loading: false, error: errMsg }),
+        })),
+      }));
+    }
+  },
+
   closeTab: (paneId, tabId, force = false) => {
     const pane = get().panes[paneId];
     if (!pane) return;
@@ -343,6 +486,50 @@ export const useWorkbenchPanesStore = create<WorkbenchPanesState>((set, get) => 
     if (pane.projectRoot && !target.kind.startsWith('db-') && target.commitHash === null) {
       lspClient.closeDocument(pane.projectRoot, target.relPath);
     }
+    pushClosedHistory({
+      source: 'workbench',
+      restore: async () => {
+        if (get().panes[paneId]) {
+          if (target.kind.startsWith('db-') && target.dbMeta) {
+            const restoredId = `wb-tab-${++wbTabSeq}`;
+            set((s) => ({
+              panes: updateWorkbenchPane(s.panes, paneId, (curr) => ({
+                ...curr,
+                tabs: [...curr.tabs, { ...target, id: restoredId, isDirty: false }],
+                activeTabId: restoredId,
+                activeSelection: null,
+              })),
+            }));
+          } else {
+            await get().openFileInPane(paneId, target.relPath, {
+              mode: target.viewMode,
+              line: target.targetLine,
+            });
+          }
+          return true;
+        }
+        if (target.kind.startsWith('db-') && target.dbMeta) {
+          usePeekStore.getState().openDbTab({
+            kind: target.kind as DbGlassTabKind,
+            title: target.title,
+            connectionId: target.dbMeta.connectionId,
+            schemaName: target.dbMeta.schemaName,
+            tableName: target.dbMeta.tableName,
+            draftSql: target.dbMeta.draftSql,
+            initialFilters: target.dbMeta.initialFilters,
+            initialSort: target.dbMeta.initialSort,
+            envTag: target.dbMeta.envTag,
+          });
+          return true;
+        }
+        await usePeekStore.getState().openFile(target.relPath, {
+          projectRoot: pane.projectRoot,
+          mode: target.viewMode,
+          line: target.targetLine,
+        });
+        return true;
+      },
+    });
     const remaining = pane.tabs.filter((t) => t.id !== tabId);
     if (remaining.length === 0) {
       get().removePane(paneId);
@@ -390,120 +577,11 @@ export const useWorkbenchPanesStore = create<WorkbenchPanesState>((set, get) => 
       })),
     })),
 
-  saveTabById: async (paneId, tabId) => {
-    const pane = get().panes[paneId];
-    const root = pane?.projectRoot || useWorkspaceStore.getState().projectRoot;
-    const tab = pane?.tabs.find((t) => t.id === tabId);
-    if (!pane || !root || !tab || tab.fileData?.isBinary || tab.fileData?.truncated) {
-      return false;
-    }
-    set((s) => ({
-      panes: updateWorkbenchPane(s.panes, paneId, (curr) => ({
-        ...curr,
-        tabs: updateTabById(curr.tabs, tabId, { saving: true }),
-      })),
-    }));
+  saveTabById: async (paneId, tabId) =>
+    saveTabDocument(makeWorkbenchAdapter(paneId, set, get), tabId),
 
-    let contentToSave = tab.draftContent;
-    if (useSkinStore.getState().formatOnSave && !isBinaryImagePath(tab.relPath)) {
-      try {
-        const formatted = await fsFormatFile(root, tab.relPath, contentToSave);
-        if (formatted.changed) contentToSave = formatted.formatted;
-      } catch {
-        // Ignore missing formatter
-      }
-    }
-
-    try {
-      await fsWriteFile(root, tab.relPath, contentToSave);
-      set((s) => ({
-        panes: updateWorkbenchPane(s.panes, paneId, (curr) => ({
-          ...curr,
-          tabs: updateTabById(curr.tabs, tabId, (item) => ({
-            ...item,
-            saving: false,
-            draftContent: contentToSave,
-            savedContent: contentToSave,
-            isDirty: false,
-            diskChangedWhileDirty: false,
-            fileData: item.fileData ? { ...item.fileData, content: contentToSave } : null,
-          })),
-        })),
-      }));
-      lspClient.saveDocument(root, tab.relPath);
-      showToast(translate()('peek.savedToast', { path: tab.relPath }), 'info');
-      void useTreeStore.getState().refreshGitStatus();
-      return true;
-    } catch (err: unknown) {
-      set((s) => ({
-        panes: updateWorkbenchPane(s.panes, paneId, (curr) => ({
-          ...curr,
-          tabs: updateTabById(curr.tabs, tabId, { saving: false }),
-        })),
-      }));
-      showToast(formatAppError(normalizeIpcError(err), translate()), 'error');
-      return false;
-    }
-  },
-
-  setViewMode: async (paneId, tabId, mode) => {
-    const pane = get().panes[paneId];
-    const root = pane?.projectRoot || useWorkspaceStore.getState().projectRoot;
-    const tab = pane?.tabs.find((t) => t.id === tabId);
-    if (!pane || !root || !tab) return;
-    if (
-      mode === tab.viewMode &&
-      (mode === 'preview'
-        ? isBinaryImagePath(tab.relPath) || tab.fileData !== null
-        : mode === 'code'
-          ? tab.fileData !== null
-          : tab.diffData !== null)
-    ) {
-      return;
-    }
-
-    const seq = nextWbLoadSeq(tab.id);
-    const gen = wbResetGeneration;
-    set((s) => ({
-      panes: updateWorkbenchPane(s.panes, paneId, (curr) => ({
-        ...curr,
-        activeSelection: null,
-        tabs: updateTabById(curr.tabs, tabId, {
-          viewMode: mode,
-          kind: mode === 'diff' ? 'diff' : mode === 'preview' ? 'preview' : 'code',
-          loading: true,
-          error: null,
-        }),
-      })),
-    }));
-    try {
-      const loaded = await loadPeekPayload(root, tab.relPath, mode, tab.diffScope);
-      if (wbResetGeneration !== gen || wbLoadSeqs.get(tab.id) !== seq) return;
-      set((s) => ({
-        panes: updateWorkbenchPane(s.panes, paneId, (curr) => ({
-          ...curr,
-          tabs: updateTabById(curr.tabs, tabId, (item) => ({
-            ...item,
-            loading: false,
-            fileData: loaded.fileData ?? item.fileData,
-            diffData: loaded.diffData ?? item.diffData,
-            draftContent: item.isDirty ? item.draftContent : loaded.content,
-            savedContent: item.isDirty ? item.savedContent : loaded.content,
-            chunkState: mode === 'code' ? loaded.chunkState : null,
-          })),
-        })),
-      }));
-    } catch (err: unknown) {
-      if (wbResetGeneration !== gen || wbLoadSeqs.get(tab.id) !== seq) return;
-      const errMsg = formatAppError(normalizeIpcError(err), translate());
-      set((s) => ({
-        panes: updateWorkbenchPane(s.panes, paneId, (curr) => ({
-          ...curr,
-          tabs: updateTabById(curr.tabs, tabId, { loading: false, error: errMsg }),
-        })),
-      }));
-    }
-  },
+  setViewMode: async (paneId, tabId, mode) =>
+    setTabViewMode(makeWorkbenchAdapter(paneId, set, get), tabId, mode),
 
   setDiffLayout: (paneId, tabId, diffLayout) =>
     set((s) => ({
@@ -513,224 +591,26 @@ export const useWorkbenchPanesStore = create<WorkbenchPanesState>((set, get) => 
       })),
     })),
 
-  setDiffScope: async (paneId, tabId, scope) => {
-    const pane = get().panes[paneId];
-    const root = pane?.projectRoot || useWorkspaceStore.getState().projectRoot;
-    const tab = pane?.tabs.find((t) => t.id === tabId);
-    if (!pane || !root || !tab || tab.commitHash !== null) return;
-    const seq = nextWbLoadSeq(tab.id);
-    const gen = wbResetGeneration;
-    set((s) => ({
-      panes: updateWorkbenchPane(s.panes, paneId, (curr) => ({
-        ...curr,
-        activeSelection: null,
-        tabs: updateTabById(curr.tabs, tabId, {
-          viewMode: 'diff',
-          kind: 'diff',
-          diffScope: scope,
-          loading: true,
-          error: null,
-        }),
-      })),
-    }));
-    try {
-      const loaded = await loadPeekPayload(root, tab.relPath, 'diff', scope);
-      if (wbResetGeneration !== gen || wbLoadSeqs.get(tab.id) !== seq) return;
-      set((s) => ({
-        panes: updateWorkbenchPane(s.panes, paneId, (curr) => ({
-          ...curr,
-          tabs: updateTabById(curr.tabs, tabId, {
-            loading: false,
-            diffData: loaded.diffData,
-            draftContent: loaded.content,
-            savedContent: loaded.content,
-          }),
-        })),
-      }));
-    } catch (err: unknown) {
-      if (wbResetGeneration !== gen || wbLoadSeqs.get(tab.id) !== seq) return;
-      const errMsg = formatAppError(normalizeIpcError(err), translate());
-      set((s) => ({
-        panes: updateWorkbenchPane(s.panes, paneId, (curr) => ({
-          ...curr,
-          tabs: updateTabById(curr.tabs, tabId, { loading: false, error: errMsg }),
-        })),
-      }));
-    }
-  },
+  setDiffScope: async (paneId, tabId, scope) =>
+    setTabDiffScope(makeWorkbenchAdapter(paneId, set, get), tabId, scope),
 
-  applyDiffHunk: async (paneId, tabId, patch, action) => {
-    const pane = get().panes[paneId];
-    const root = pane?.projectRoot || useWorkspaceStore.getState().projectRoot;
-    const tab = pane?.tabs.find((t) => t.id === tabId);
-    if (!pane || !root || !tab || tab.commitHash !== null) return;
-    await gitApplyHunk(root, tab.relPath, patch, action);
-    const t = translate();
-    const msgKey =
-      action === 'stage'
-        ? 'peek.hunkStagedToast'
-        : action === 'unstage'
-          ? 'peek.hunkUnstagedToast'
-          : 'peek.hunkDiscardedToast';
-    showToast(t(msgKey), 'info');
-    void useTreeStore.getState().refreshGitStatus();
-    if (action === 'discard') void useTreeStore.getState().refreshAllExpanded();
-    await get().reloadFromDisk(paneId, tabId);
-  },
+  applyDiffHunk: async (paneId, tabId, patch, action) =>
+    applyTabDiffHunk(makeWorkbenchAdapter(paneId, set, get), tabId, patch, action),
 
-  loadFileChunk: async (paneId, tabId, direction) => {
-    const pane = get().panes[paneId];
-    const root = pane?.projectRoot || useWorkspaceStore.getState().projectRoot;
-    const tab = pane?.tabs.find((t) => t.id === tabId);
-    if (!pane || !root || !tab?.chunkState) return;
-    const current = tab.chunkState;
-    const fromEnd = direction === 'tail';
-    const offset =
-      direction === 'head'
-        ? 0
-        : direction === 'prev'
-          ? Math.max(0, current.startOffset - LARGE_FILE_CHUNK_BYTES)
-          : direction === 'next'
-            ? current.endOffset
-            : undefined;
-    const seq = nextWbLoadSeq(tab.id);
-    const gen = wbResetGeneration;
-    try {
-      const chunk = await fsReadFileChunk(root, tab.relPath, {
-        ...(offset !== undefined ? { offset } : {}),
-        maxBytes: LARGE_FILE_CHUNK_BYTES,
-        fromEnd,
-      });
-      if (wbResetGeneration !== gen || wbLoadSeqs.get(tab.id) !== seq) return;
-      const tailLineCount = fromEnd ? Math.max(1, chunk.content.split('\n').length) : null;
-      set((s) => ({
-        panes: updateWorkbenchPane(s.panes, paneId, (curr) => ({
-          ...curr,
-          tabs: updateTabById(curr.tabs, tabId, (item) => ({
-            ...item,
-            draftContent: chunk.content,
-            savedContent: chunk.content,
-            isDirty: false,
-            chunkState: toLargeFileChunkState(
-              chunk,
-              fromEnd && (item.chunkState?.tailFollow ?? false),
-            ),
-            targetLine: tailLineCount ?? 1,
-            jumpNonce: item.jumpNonce + 1,
-          })),
-        })),
-      }));
-    } catch (err: unknown) {
-      showToast(formatAppError(normalizeIpcError(err), translate()), 'error');
-    }
-  },
+  loadFileChunk: async (paneId, tabId, direction) =>
+    loadTabFileChunk(makeWorkbenchAdapter(paneId, set, get), tabId, direction),
 
-  toggleTailFollow: async (paneId, tabId) => {
-    const tab = get().panes[paneId]?.tabs.find((t) => t.id === tabId);
-    if (!tab?.chunkState) return;
-    const nextFollow = !tab.chunkState.tailFollow;
-    set((s) => ({
-      panes: updateWorkbenchPane(s.panes, paneId, (curr) => ({
-        ...curr,
-        tabs: updateTabById(curr.tabs, tabId, (item) =>
-          item.chunkState
-            ? { ...item, chunkState: { ...item.chunkState, tailFollow: nextFollow } }
-            : item,
-        ),
-      })),
-    }));
-    if (nextFollow) await get().loadFileChunk(paneId, tabId, 'tail');
-  },
+  toggleTailFollow: async (paneId, tabId) =>
+    toggleTabTailFollow(makeWorkbenchAdapter(paneId, set, get), tabId),
 
-  refreshTailTab: async (paneId, tabId) => {
-    const pane = get().panes[paneId];
-    const root = pane?.projectRoot || useWorkspaceStore.getState().projectRoot;
-    const tab = pane?.tabs.find((t) => t.id === tabId);
-    if (!pane || !root || !tab?.chunkState?.tailFollow) return;
-    try {
-      const chunk = await fsReadFileChunk(root, tab.relPath, {
-        maxBytes: LARGE_FILE_CHUNK_BYTES,
-        fromEnd: true,
-      });
-      if (chunk.byteSize === tab.chunkState.byteSize && chunk.content === tab.draftContent) return;
-      const lineCount = Math.max(1, chunk.content.split('\n').length);
-      set((s) => ({
-        panes: updateWorkbenchPane(s.panes, paneId, (curr) => ({
-          ...curr,
-          tabs: updateTabById(curr.tabs, tabId, (item) => ({
-            ...item,
-            draftContent: chunk.content,
-            savedContent: chunk.content,
-            isDirty: false,
-            chunkState: toLargeFileChunkState(chunk, item.chunkState?.tailFollow ?? true),
-            targetLine: lineCount,
-            jumpNonce: item.jumpNonce + 1,
-          })),
-        })),
-      }));
-    } catch {
-      // Ignore transient log rotation / truncation reads
-    }
-  },
+  refreshTailTab: async (paneId, tabId) =>
+    refreshTabTail(makeWorkbenchAdapter(paneId, set, get), tabId),
 
-  discardFile: async (paneId, tabId) => {
-    const pane = get().panes[paneId];
-    const root = pane?.projectRoot || useWorkspaceStore.getState().projectRoot;
-    const tab = pane?.tabs.find((t) => t.id === tabId);
-    if (!pane || !root || !tab) return;
-    await gitDiscardFile(root, tab.relPath);
-    showToast(translate()('peek.discardSuccess', { path: tab.relPath }), 'info');
-    void useTreeStore.getState().refreshGitStatus();
-    void useTreeStore.getState().refreshAllExpanded();
-    await get().reloadFromDisk(paneId, tabId);
-  },
+  discardFile: async (paneId, tabId) =>
+    discardTabChanges(makeWorkbenchAdapter(paneId, set, get), tabId),
 
-  reloadFromDisk: async (paneId, tabId) => {
-    const pane = get().panes[paneId];
-    const root = pane?.projectRoot || useWorkspaceStore.getState().projectRoot;
-    const tab = pane?.tabs.find((t) => t.id === tabId);
-    if (!pane || !root || !tab || tab.commitHash !== null) return;
-    const seq = nextWbLoadSeq(tab.id);
-    const gen = wbResetGeneration;
-    const silent = tab.fileData !== null || tab.diffData !== null;
-    set((s) => ({
-      panes: updateWorkbenchPane(s.panes, paneId, (curr) => ({
-        ...curr,
-        tabs: updateTabById(curr.tabs, tabId, {
-          loading: silent ? tab.loading : true,
-          error: null,
-        }),
-      })),
-    }));
-    try {
-      const loaded = await loadPeekPayload(root, tab.relPath, tab.viewMode, tab.diffScope);
-      if (wbResetGeneration !== gen || wbLoadSeqs.get(tab.id) !== seq) return;
-      set((s) => ({
-        panes: updateWorkbenchPane(s.panes, paneId, (curr) => ({
-          ...curr,
-          tabs: updateTabById(curr.tabs, tabId, {
-            loading: false,
-            fileData: loaded.fileData,
-            diffData: loaded.diffData,
-            draftContent: loaded.content,
-            savedContent: loaded.content,
-            isDirty: false,
-            diskChangedWhileDirty: false,
-            chunkState: loaded.chunkState,
-          }),
-        })),
-      }));
-    } catch (err: unknown) {
-      if (wbResetGeneration !== gen || wbLoadSeqs.get(tab.id) !== seq) return;
-      const errMsg = formatAppError(normalizeIpcError(err), translate());
-      set((s) => ({
-        panes: updateWorkbenchPane(s.panes, paneId, (curr) => ({
-          ...curr,
-          tabs: updateTabById(curr.tabs, tabId, { loading: false, error: errMsg }),
-        })),
-      }));
-    }
-  },
+  reloadFromDisk: async (paneId, tabId) =>
+    reloadTabFromDisk(makeWorkbenchAdapter(paneId, set, get), tabId),
 
   dismissDiskConflict: (paneId, tabId) =>
     set((s) => ({
@@ -756,46 +636,8 @@ export const useWorkbenchPanesStore = create<WorkbenchPanesState>((set, get) => 
       })),
     })),
 
-  formatFile: async (paneId, tabId) => {
-    const pane = get().panes[paneId];
-    const root = pane?.projectRoot || useWorkspaceStore.getState().projectRoot;
-    const tab = pane?.tabs.find((t) => t.id === tabId);
-    if (
-      !pane ||
-      !root ||
-      !tab ||
-      tab.loading ||
-      pane.formatting ||
-      tab.fileData?.isBinary ||
-      tab.fileData?.truncated ||
-      isBinaryImagePath(tab.relPath)
-    ) {
-      return;
-    }
-    set((s) => ({
-      panes: updateWorkbenchPane(s.panes, paneId, (curr) => ({ ...curr, formatting: true })),
-    }));
-    try {
-      const res = await fsFormatFile(root, tab.relPath, tab.draftContent);
-      if (get().panes[paneId]?.tabs.some((t) => t.id === tab.id)) {
-        if (res.changed) {
-          get().updateTabDraft(paneId, tab.id, res.formatted);
-          showToast(translate()('peek.formattedToast', { formatter: res.formatter }), 'info');
-        } else {
-          showToast(
-            translate()('peek.alreadyFormattedToast', { formatter: res.formatter }),
-            'info',
-          );
-        }
-      }
-    } catch (err: unknown) {
-      showToast(formatAppError(normalizeIpcError(err), translate()), 'error');
-    } finally {
-      set((s) => ({
-        panes: updateWorkbenchPane(s.panes, paneId, (curr) => ({ ...curr, formatting: false })),
-      }));
-    }
-  },
+  formatFile: async (paneId, tabId) =>
+    formatTabDocument(makeWorkbenchAdapter(paneId, set, get), tabId),
 
   updateDbTabMetaByTabId: (tabId, patch) =>
     set((s) => {
@@ -900,7 +742,7 @@ export const useWorkbenchPanesStore = create<WorkbenchPanesState>((set, get) => 
     if (!activeTab) return;
     const fullState = buildHotExitSnapshot(pane.tabs, pane.activeTabId, 'expanded', true, 'right');
     const sourceWindowLabel = useWorkspaceStore.getState().windowLabel;
-    await windowDetachPeek(
+    const label = await windowDetachPeek(
       pane.projectRoot,
       activeTab.relPath,
       activeTab.viewMode,
@@ -908,6 +750,13 @@ export const useWorkbenchPanesStore = create<WorkbenchPanesState>((set, get) => 
       sourceWindowLabel,
       fullState,
     );
+    usePeekStore.getState().registerDetachedSession(label, {
+      projectRoot: pane.projectRoot,
+      relPath: activeTab.relPath,
+      viewMode: activeTab.viewMode,
+      targetLine: activeTab.targetLine,
+      presentation: 'overlay',
+    });
     get().removePane(paneId);
     useTerminalStore.getState().closePaneForce(paneId);
   },

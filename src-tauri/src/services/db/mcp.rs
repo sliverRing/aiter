@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-use crate::contracts::{DbConnectionConfig, DbEnvTag, ExecOptions};
+use crate::contracts::{DbConnectionConfig, DbEngine, DbEnvTag, ExecOptions};
 use crate::error::{AppError, ErrorCode};
-use crate::services::db::guard::is_write_sql;
+use crate::services::db::guard::{is_redis_write_command, is_write_sql_for_engine};
 use crate::services::db::DbManager;
 use crate::services::platform::secret_store::default_secret_store;
 use crate::services::ssh_service::SshHostService;
@@ -165,7 +165,12 @@ fn call_mcp_tool(mgr: &DbManager, params: &Value) -> Result<Value, (i32, String)
                 .get_connection(conn_id)
                 .map_err(|e| (-32000, e.message))?;
             authorize_mcp_connection(&conn).map_err(|e| (-32001, e.message))?;
-            if is_write_sql(sql) {
+            let is_write = if conn.engine == DbEngine::Redis {
+                tool_name == "db_explain" || is_redis_write_command(sql)
+            } else {
+                is_write_sql_for_engine(sql, conn.engine)
+            };
+            if is_write {
                 return Err((
                     -32001,
                     "Write SQL statements are blocked by aiter-mcp".to_string(),
@@ -178,7 +183,7 @@ fn call_mcp_tool(mgr: &DbManager, params: &Value) -> Result<Value, (i32, String)
                 .map_or(MCP_MAX_ROWS, |n| n.clamp(1, MCP_MAX_ROWS));
             let explain = tool_name == "db_explain";
             let (res, _) = mgr
-                .execute_query(
+                .execute_query_with_mode(
                     conn_id,
                     &format!("mcp-{}", uuid::Uuid::new_v4().simple()),
                     sql,
@@ -189,6 +194,7 @@ fn call_mcp_tool(mgr: &DbManager, params: &Value) -> Result<Value, (i32, String)
                         explain,
                     },
                     None,
+                    true,
                 )
                 .map_err(|e| (-32000, e.message))?;
             serde_json::to_value(res).map_err(|e| (-32000, e.to_string()))?
@@ -287,6 +293,7 @@ mod tests {
                 username: None,
                 file_path: Some(db_path.to_string_lossy().to_string()),
                 ssl_mode: DbSslMode::Disable,
+                ca_cert_path: None,
                 ssh_host_id: None,
                 secret_ref_id: None,
                 tls_secret_ref_id: None,

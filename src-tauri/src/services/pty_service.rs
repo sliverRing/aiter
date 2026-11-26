@@ -392,6 +392,10 @@ fn cleanup_session(session: &PtySession) {
 }
 
 pub fn export_terminal_text(path: &str, content: &str) -> Result<(), AppError> {
+    export_terminal_bytes(path, content.as_bytes())
+}
+
+pub fn export_terminal_bytes(path: &str, bytes: &[u8]) -> Result<(), AppError> {
     let trimmed = path.trim();
     if trimmed.is_empty() {
         return Err(AppError::new(
@@ -412,8 +416,7 @@ pub fn export_terminal_text(path: &str, content: &str) -> Result<(), AppError> {
                 .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?;
         }
     }
-    std::fs::write(target, content.as_bytes())
-        .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))
+    std::fs::write(target, bytes).map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))
 }
 
 #[cfg(test)]

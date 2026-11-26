@@ -5,6 +5,7 @@ import { formatAppError, useI18n } from '@/core/i18n';
 import { gitBranches, gitCheckout, normalizeIpcError, windowOpenProject } from '@/core/ipc';
 import { useToastStore } from '@/core/toast';
 import { SkinIcon } from '@/design-system/icons';
+import { useDismissiblePopover } from '@/design-system/primitives';
 import { useSkinStore } from '@/skins';
 
 export interface GitBranchPopoverProps {
@@ -51,25 +52,7 @@ export function GitBranchPopover({
     };
   }, [projectRoot, showToast, t]);
 
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    const onPointerDown = (e: MouseEvent) => {
-      if (boxRef.current && !boxRef.current.contains(e.target as Node)) {
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown, true);
-    window.addEventListener('mousedown', onPointerDown, true);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown, true);
-      window.removeEventListener('mousedown', onPointerDown, true);
-    };
-  }, [onClose]);
+  useDismissiblePopover(true, onClose, boxRef);
 
   const checkout = async (branch: string, create: boolean) => {
     const name = branch.trim();
@@ -89,7 +72,7 @@ export function GitBranchPopover({
   return (
     <div
       ref={boxRef}
-      className="glass-surface skin-modal absolute right-2 bottom-[38px] left-2 z-40 flex max-h-[340px] flex-col overflow-hidden rounded-skin-md border border-strong shadow-lg"
+      className="glass-surface skin-modal fixed right-2 bottom-[38px] left-2 z-[var(--z-popover)] flex max-h-[340px] max-w-[320px] flex-col overflow-hidden rounded-skin-md border border-strong shadow-lg"
     >
       <div className="flex shrink-0 items-center justify-between border-b border-subtle px-2.5 py-1.5">
         <span className="font-display text-[11px] font-semibold text-primary">

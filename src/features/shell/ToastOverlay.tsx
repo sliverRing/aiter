@@ -28,7 +28,7 @@ export function ToastOverlay() {
   if (!mounted || !activeToast) return null;
 
   return (
-    <div className="pointer-events-none fixed top-[calc(var(--dim-titlebar-h)+10px)] right-3 z-50 flex max-w-[360px] flex-col items-end">
+    <div className="pointer-events-none fixed top-[calc(var(--dim-titlebar-h)+10px)] right-3 z-[var(--z-toast)] flex max-w-[360px] flex-col items-end">
       <output
         role={activeToast.tone === 'error' ? 'alert' : 'status'}
         data-phase={phase}

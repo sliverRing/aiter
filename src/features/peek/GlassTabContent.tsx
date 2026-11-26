@@ -52,6 +52,10 @@ export interface GlassTabContentProps {
   onSelectionChange: (sel: PeekSelection | null) => void;
   onSendLineRef: (target: 'active' | 'all' | string) => void;
   onSendSnippet: (target: 'active' | 'all' | string) => void;
+  onOpenRelPath?:
+    | ((targetPath: string, opts?: { mode?: PeekViewMode; line?: number | null }) => void)
+    | undefined;
+  onUpdateDbMeta?: ((patch: Partial<import('./tabHelpers').DbGlassTabMeta>) => void) | undefined;
 }
 
 export function GlassTabContent({
@@ -88,6 +92,8 @@ export function GlassTabContent({
   onSelectionChange,
   onSendLineRef,
   onSendSnippet,
+  onOpenRelPath,
+  onUpdateDbMeta,
 }: GlassTabContentProps) {
   const { t } = useI18n();
 
@@ -105,6 +111,7 @@ export function GlassTabContent({
             tabId={tab.id}
             kind={tab.kind as DbGlassTabKind}
             meta={tab.dbMeta}
+            onUpdateMeta={onUpdateDbMeta}
           />
         </Suspense>
       </div>
@@ -179,6 +186,7 @@ export function GlassTabContent({
         onSelectionChange={onSelectionChange}
         onSendLineRef={onSendLineRef}
         onSendSnippet={onSendSnippet}
+        onOpenRelPath={onOpenRelPath}
       />
     </div>
   );

@@ -339,6 +339,7 @@ impl ConfigService {
                 sidebar_collapsed: false,
                 last_layout: None,
                 custom_presets: Vec::new(),
+                trust_local_binaries: false,
             });
         entry.name = name;
         entry.last_opened_at = now;
@@ -393,6 +394,9 @@ impl ConfigService {
         if let Some(custom) = patch.custom_presets {
             entry.custom_presets = custom;
         }
+        if let Some(trust_local) = patch.trust_local_binaries {
+            entry.trust_local_binaries = trust_local;
+        }
 
         let updated = entry.clone();
         write_json_atomic(&self.projects_path(), &store)?;
@@ -423,6 +427,24 @@ impl ConfigService {
         store.recent_order.retain(|p| !matches_target(p));
         store.projects.retain(|k, _| !matches_target(k));
         write_json_atomic(&self.projects_path(), &store)
+    }
+
+    #[must_use]
+    pub fn is_local_binaries_trusted(&self, project_root: &str) -> bool {
+        let Ok(canon) = fs::canonicalize(project_root) else {
+            return false;
+        };
+        let canon_str = canon.to_string_lossy().to_string();
+        let Ok(_guard) = self.io_lock.lock() else {
+            return false;
+        };
+        let Ok(store) = read_json_or_default::<ProjectsFile>(&self.projects_path()) else {
+            return false;
+        };
+        store
+            .projects
+            .get(&canon_str)
+            .is_some_and(|cfg| cfg.trust_local_binaries)
     }
 }
 

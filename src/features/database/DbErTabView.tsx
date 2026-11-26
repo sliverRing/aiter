@@ -1,7 +1,14 @@
 import { useMemo, useRef, useState } from 'react';
 
 import type { DbConnectionConfig, DbTableMeta } from '@/core/contracts/generated';
-import { useI18n } from '@/core/i18n';
+import { formatAppError, useI18n } from '@/core/i18n';
+import {
+  normalizeIpcError,
+  pickLocalDownloadPath,
+  ptyExportBytes,
+  ptyExportText,
+} from '@/core/ipc';
+import { useToastStore } from '@/core/toast';
 import { usePeekStore } from '@/features/peek';
 import { DbFeedMenu } from './DbFeedMenu';
 import { buildTableDdlSnippet } from './privacyMask';
@@ -11,24 +18,83 @@ export interface DbErTabViewProps {
   connection: DbConnectionConfig;
 }
 
+type DragSession =
+  | {
+      kind: 'node';
+      table: string;
+      startX: number;
+      startY: number;
+      origX: number;
+      origY: number;
+      moved: boolean;
+    }
+  | {
+      kind: 'pan';
+      startX: number;
+      startY: number;
+      origX: number;
+      origY: number;
+      moved: boolean;
+    };
+
+const ER_SVG_CSS_VARS = [
+  '--bg-app',
+  '--bg-surface',
+  '--bg-sidebar',
+  '--bg-terminal',
+  '--text-primary',
+  '--text-secondary',
+  '--accent',
+  '--accent-alt',
+  '--border-strong',
+];
+
+function serializeSvgWithComputedColors(el: SVGSVGElement): string {
+  const clone = el.cloneNode(true) as SVGSVGElement;
+  const styles = getComputedStyle(document.documentElement);
+  const resolved = new Map<string, string>();
+  for (const v of ER_SVG_CSS_VARS) {
+    const val = styles.getPropertyValue(v).trim();
+    if (val) resolved.set(v, val);
+  }
+  const replaceVars = (raw: string): string =>
+    raw.replace(
+      /var\((--[a-zA-Z0-9-]+)\)/g,
+      (_, name: string) => resolved.get(name) ?? 'currentColor',
+    );
+
+  const elements = [clone, ...Array.from(clone.querySelectorAll('*'))];
+  for (const node of elements) {
+    for (const attr of ['fill', 'stroke', 'style']) {
+      const val = node.getAttribute(attr);
+      if (val?.includes('var(')) {
+        node.setAttribute(attr, replaceVars(val));
+      }
+    }
+  }
+  if (!clone.getAttribute('xmlns')) {
+    clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+  }
+  const rect = el.getBoundingClientRect();
+  clone.setAttribute('width', String(Math.max(800, Math.round(rect.width || 1200))));
+  clone.setAttribute('height', String(Math.max(600, Math.round(rect.height || 800))));
+  return new XMLSerializer().serializeToString(clone);
+}
+
 export function DbErTabView({ connection }: DbErTabViewProps) {
   const { t } = useI18n();
+  const showToast = useToastStore((s) => s.showToast);
   const schemaTree = useDatabaseStore((s) => s.schemas[connection.id]);
   const openDbTab = usePeekStore((s) => s.openDbTab);
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const dragMovedRef = useRef(false);
 
   const [filter, setFilter] = useState('');
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 24, y: 24 });
   const [positions, setPositions] = useState<Record<string, { x: number; y: number }>>({});
   const [selected, setSelected] = useState<Record<string, boolean>>({});
-  const [dragging, setDragging] = useState<{
-    table: string;
-    startX: number;
-    startY: number;
-    origX: number;
-    origY: number;
-  } | null>(null);
+  const [dragSession, setDragSession] = useState<DragSession | null>(null);
 
   const tables = useMemo<DbTableMeta[]>(() => {
     const list = schemaTree?.schemas.flatMap((s) => s.tables) ?? [];
@@ -54,32 +120,34 @@ export function DbErTabView({ connection }: DbErTabViewProps) {
     posMap.set(tbl.name, { x: p.x, y: p.y, h });
   });
 
-  const exportSvg = () => {
+  const exportSvg = async () => {
     const el = svgRef.current;
     if (!el) return;
-    const serializer = new XMLSerializer();
-    const str = serializer.serializeToString(el);
-    const blob = new Blob([str], { type: 'image/svg+xml;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${connection.name}-er.svg`;
-    a.click();
-    URL.revokeObjectURL(url);
+    const dest = await pickLocalDownloadPath(`${connection.name}-er.svg`, t('db.erExportSvg'));
+    if (!dest) return;
+    try {
+      const str = serializeSvgWithComputedColors(el);
+      await ptyExportText(dest, str);
+      showToast(t('toast.exportedText', { path: dest }), 'info');
+    } catch (err: unknown) {
+      showToast(formatAppError(normalizeIpcError(err), t), 'error');
+    }
   };
 
-  const exportPng = () => {
+  const exportPng = async () => {
     const el = svgRef.current;
     if (!el) return;
-    const serializer = new XMLSerializer();
-    const str = serializer.serializeToString(el);
+    const dest = await pickLocalDownloadPath(`${connection.name}-er.png`, t('db.erExportPng'));
+    if (!dest) return;
+    const str = serializeSvgWithComputedColors(el);
     const img = new Image();
     const svgBlob = new Blob([str], { type: 'image/svg+xml;charset=utf-8' });
     const url = URL.createObjectURL(svgBlob);
     img.onload = () => {
+      const rect = el.getBoundingClientRect();
       const canvas = document.createElement('canvas');
-      canvas.width = 1800;
-      canvas.height = 1200;
+      canvas.width = Math.max(1600, Math.round((rect.width || 900) * 2));
+      canvas.height = Math.max(1000, Math.round((rect.height || 600) * 2));
       const ctx = canvas.getContext('2d');
       if (ctx) {
         const bg = getComputedStyle(document.documentElement).getPropertyValue('--bg-app').trim();
@@ -87,12 +155,24 @@ export function DbErTabView({ connection }: DbErTabViewProps) {
           ctx.fillStyle = bg;
           ctx.fillRect(0, 0, canvas.width, canvas.height);
         }
+        ctx.scale(
+          canvas.width / Math.max(800, rect.width || 900),
+          canvas.height / Math.max(600, rect.height || 600),
+        );
         ctx.drawImage(img, 0, 0);
-        const pngUrl = canvas.toDataURL('image/png');
-        const a = document.createElement('a');
-        a.href = pngUrl;
-        a.download = `${connection.name}-er.png`;
-        a.click();
+        canvas.toBlob((blob) => {
+          URL.revokeObjectURL(url);
+          if (!blob) return;
+          void blob.arrayBuffer().then(async (buf) => {
+            try {
+              await ptyExportBytes(dest, Array.from(new Uint8Array(buf)));
+              showToast(t('toast.exportedText', { path: dest }), 'info');
+            } catch (err: unknown) {
+              showToast(formatAppError(normalizeIpcError(err), t), 'error');
+            }
+          });
+        }, 'image/png');
+        return;
       }
       URL.revokeObjectURL(url);
     };
@@ -114,7 +194,7 @@ export function DbErTabView({ connection }: DbErTabViewProps) {
           />
           <button
             type="button"
-            onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.15).toFixed(2))))}
+            onClick={() => setZoom((z) => Math.max(0.35, Number((z - 0.15).toFixed(2))))}
             className="cursor-pointer rounded-[4px] border border-subtle px-2 py-0.5 text-secondary hover:bg-hover"
           >
             -
@@ -122,7 +202,7 @@ export function DbErTabView({ connection }: DbErTabViewProps) {
           <span className="font-mono text-muted">{Math.round(zoom * 100)}%</span>
           <button
             type="button"
-            onClick={() => setZoom((z) => Math.min(2, Number((z + 0.15).toFixed(2))))}
+            onClick={() => setZoom((z) => Math.min(2.5, Number((z + 0.15).toFixed(2))))}
             className="cursor-pointer rounded-[4px] border border-subtle px-2 py-0.5 text-secondary hover:bg-hover"
           >
             +
@@ -132,14 +212,14 @@ export function DbErTabView({ connection }: DbErTabViewProps) {
         <div className="flex items-center gap-1.5">
           <button
             type="button"
-            onClick={exportSvg}
+            onClick={() => void exportSvg()}
             className="h-[24px] cursor-pointer rounded-[4px] border border-subtle px-2 text-secondary hover:bg-hover hover:text-primary"
           >
             {t('db.erExportSvg')}
           </button>
           <button
             type="button"
-            onClick={exportPng}
+            onClick={() => void exportPng()}
             className="h-[24px] cursor-pointer rounded-[4px] border border-subtle px-2 text-secondary hover:bg-hover hover:text-primary"
           >
             {t('db.erExportPng')}
@@ -157,22 +237,52 @@ export function DbErTabView({ connection }: DbErTabViewProps) {
 
       <div
         className="relative min-h-0 flex-1 overflow-hidden bg-terminal/35"
-        onMouseMove={(e) => {
-          if (!dragging) return;
-          const dx = (e.clientX - dragging.startX) / zoom;
-          const dy = (e.clientY - dragging.startY) / zoom;
-          setPositions((prev) => ({
-            ...prev,
-            [dragging.table]: { x: dragging.origX + dx, y: dragging.origY + dy },
-          }));
+        onWheel={(e) => {
+          const factor = e.deltaY > 0 ? -0.08 : 0.08;
+          setZoom((z) => Math.min(2.5, Math.max(0.35, Number((z + factor).toFixed(2)))));
         }}
-        onMouseUp={() => setDragging(null)}
+        onMouseMove={(e) => {
+          if (!dragSession) return;
+          const dist = Math.hypot(e.clientX - dragSession.startX, e.clientY - dragSession.startY);
+          if (!dragSession.moved && dist < 4) return;
+          if (!dragSession.moved) {
+            dragMovedRef.current = true;
+            setDragSession({ ...dragSession, moved: true });
+          }
+          if (dragSession.kind === 'pan') {
+            setPan({
+              x: dragSession.origX + (e.clientX - dragSession.startX),
+              y: dragSession.origY + (e.clientY - dragSession.startY),
+            });
+          } else {
+            const dx = (e.clientX - dragSession.startX) / zoom;
+            const dy = (e.clientY - dragSession.startY) / zoom;
+            setPositions((prev) => ({
+              ...prev,
+              [dragSession.table]: { x: dragSession.origX + dx, y: dragSession.origY + dy },
+            }));
+          }
+        }}
+        onMouseUp={() => setDragSession(null)}
+        onMouseLeave={() => setDragSession(null)}
       >
         <svg
           ref={svgRef}
           role="img"
           aria-label={t('db.openEr')}
-          className="h-full w-full select-none"
+          onMouseDown={(e) => {
+            if (e.button !== 0) return;
+            dragMovedRef.current = false;
+            setDragSession({
+              kind: 'pan',
+              startX: e.clientX,
+              startY: e.clientY,
+              origX: pan.x,
+              origY: pan.y,
+              moved: false,
+            });
+          }}
+          className="h-full w-full cursor-grab select-none active:cursor-grabbing"
         >
           <g transform={`translate(${pan.x}, ${pan.y}) scale(${zoom})`}>
             {tables.flatMap((tbl) =>
@@ -197,11 +307,12 @@ export function DbErTabView({ connection }: DbErTabViewProps) {
               }),
             )}
 
-            {tables.map((tbl) => {
+            {tables.map((tbl, idx) => {
               const p = posMap.get(tbl.name);
               if (!p) return null;
               const isSel = Boolean(selected[tbl.name]);
               const shownCols = tbl.columns.slice(0, 10);
+              const clipId = `er-card-clip-${idx}`;
               return (
                 <g
                   key={tbl.name}
@@ -209,15 +320,24 @@ export function DbErTabView({ connection }: DbErTabViewProps) {
                   transform={`translate(${p.x}, ${p.y})`}
                   onMouseDown={(e) => {
                     e.stopPropagation();
-                    setDragging({
+                    dragMovedRef.current = false;
+                    setDragSession({
+                      kind: 'node',
                       table: tbl.name,
                       startX: e.clientX,
                       startY: e.clientY,
                       origX: p.x,
                       origY: p.y,
+                      moved: false,
                     });
                   }}
-                  onClick={() => setSelected((prev) => ({ ...prev, [tbl.name]: !prev[tbl.name] }))}
+                  onClick={() => {
+                    if (dragMovedRef.current) {
+                      dragMovedRef.current = false;
+                      return;
+                    }
+                    setSelected((prev) => ({ ...prev, [tbl.name]: !prev[tbl.name] }));
+                  }}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault();
@@ -236,38 +356,49 @@ export function DbErTabView({ connection }: DbErTabViewProps) {
                   }
                   className="cursor-grab"
                 >
+                  <defs>
+                    <clipPath id={clipId}>
+                      <rect width={cardWidth} height={p.h} rx={6} />
+                    </clipPath>
+                  </defs>
+                  <g clipPath={`url(#${clipId})`}>
+                    <rect width={cardWidth} height={p.h} rx={6} fill="var(--bg-surface)" />
+                    <path
+                      d={`M 0 6 Q 0 0 6 0 H ${cardWidth - 6} Q ${cardWidth} 0 ${cardWidth} 6 V ${headerH} H 0 Z`}
+                      fill="var(--bg-sidebar)"
+                    />
+                    <text
+                      x={10}
+                      y={18}
+                      fill="var(--text-primary)"
+                      fontSize={11.5}
+                      fontWeight="bold"
+                      fontFamily="monospace"
+                    >
+                      {tbl.name}
+                    </text>
+                    {shownCols.map((col, ci) => (
+                      <text
+                        key={col.name}
+                        x={10}
+                        y={headerH + 14 + ci * rowH}
+                        fill={col.isPrimaryKey ? 'var(--accent-alt)' : 'var(--text-secondary)'}
+                        fontSize={10.5}
+                        fontFamily="monospace"
+                      >
+                        {col.isPrimaryKey ? '* ' : ''}
+                        {col.name}: {col.dataType}
+                      </text>
+                    ))}
+                  </g>
                   <rect
                     width={cardWidth}
                     height={p.h}
                     rx={6}
-                    fill="var(--bg-surface)"
+                    fill="none"
                     stroke={isSel ? 'var(--accent)' : 'var(--border-strong)'}
                     strokeWidth={isSel ? 2 : 1}
                   />
-                  <rect width={cardWidth} height={headerH} rx={6} fill="var(--bg-sidebar)" />
-                  <text
-                    x={10}
-                    y={18}
-                    fill="var(--text-primary)"
-                    fontSize={11.5}
-                    fontWeight="bold"
-                    fontFamily="monospace"
-                  >
-                    {tbl.name}
-                  </text>
-                  {shownCols.map((col, ci) => (
-                    <text
-                      key={col.name}
-                      x={10}
-                      y={headerH + 14 + ci * rowH}
-                      fill={col.isPrimaryKey ? 'var(--accent-alt)' : 'var(--text-secondary)'}
-                      fontSize={10.5}
-                      fontFamily="monospace"
-                    >
-                      {col.isPrimaryKey ? '* ' : ''}
-                      {col.name}: {col.dataType}
-                    </text>
-                  ))}
                 </g>
               );
             })}
@@ -279,22 +410,41 @@ export function DbErTabView({ connection }: DbErTabViewProps) {
             type="button"
             aria-label="Pan left"
             onClick={() => setPan((p) => ({ ...p, x: p.x + 40 }))}
-            className="cursor-pointer rounded-[4px] border border-subtle bg-surface/80 px-2 py-0.5 text-[10px] text-secondary"
+            className="cursor-pointer rounded-[4px] border border-subtle bg-surface/80 px-2 py-0.5 text-[10px] text-secondary hover:text-primary"
           >
             &lt;
           </button>
           <button
             type="button"
-            onClick={() => setPan({ x: 24, y: 24 })}
-            className="cursor-pointer rounded-[4px] border border-subtle bg-surface/80 px-2 py-0.5 text-[10px] text-secondary"
+            aria-label="Pan up"
+            onClick={() => setPan((p) => ({ ...p, y: p.y + 40 }))}
+            className="cursor-pointer rounded-[4px] border border-subtle bg-surface/80 px-2 py-0.5 text-[10px] text-secondary hover:text-primary"
+          >
+            ^
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setPan({ x: 24, y: 24 });
+              setZoom(1);
+            }}
+            className="cursor-pointer rounded-[4px] border border-subtle bg-surface/80 px-2 py-0.5 text-[10px] text-secondary hover:text-primary"
           >
             Reset
           </button>
           <button
             type="button"
+            aria-label="Pan down"
+            onClick={() => setPan((p) => ({ ...p, y: p.y - 40 }))}
+            className="cursor-pointer rounded-[4px] border border-subtle bg-surface/80 px-2 py-0.5 text-[10px] text-secondary hover:text-primary"
+          >
+            v
+          </button>
+          <button
+            type="button"
             aria-label="Pan right"
             onClick={() => setPan((p) => ({ ...p, x: p.x - 40 }))}
-            className="cursor-pointer rounded-[4px] border border-subtle bg-surface/80 px-2 py-0.5 text-[10px] text-secondary"
+            className="cursor-pointer rounded-[4px] border border-subtle bg-surface/80 px-2 py-0.5 text-[10px] text-secondary hover:text-primary"
           >
             &gt;
           </button>

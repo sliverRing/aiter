@@ -288,7 +288,11 @@ export function isRemoteSshPane(pane: Pick<PaneModel, 'launchSpec'> | undefined)
 }
 
 export function isPaneBusy(pane: PaneModel | undefined): boolean {
-  if (!pane || pane.mode !== 'terminal' || !pane.ptyId || pane.status === 'exited') {
+  if (!pane) return false;
+  if (pane.mode === 'workbench') {
+    return Boolean(getWorkbenchBridge()?.hasDirtyTabs(pane.id));
+  }
+  if (pane.mode !== 'terminal' || !pane.ptyId || pane.status === 'exited') {
     return false;
   }
   return Boolean(pane.launchSpec?.command) || pane.activePorts.length > 0;

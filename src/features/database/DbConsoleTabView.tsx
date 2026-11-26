@@ -1,6 +1,6 @@
 import { type CompletionContext, autocompletion } from '@codemirror/autocomplete';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
-import { EditorState } from '@codemirror/state';
+import { Compartment, EditorState } from '@codemirror/state';
 import { EditorView, keymap, lineNumbers } from '@codemirror/view';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
@@ -11,7 +11,6 @@ import type {
 } from '@/core/contracts/generated';
 import { formatAppError, useI18n } from '@/core/i18n';
 import {
-  clipboardWriteText,
   dbQueryCancel,
   dbQueryExec,
   dbQueryHistoryDelete,
@@ -19,7 +18,7 @@ import {
   dbQueryHistoryToggleFavorite,
   normalizeIpcError,
 } from '@/core/ipc';
-import { useToastStore } from '@/core/toast';
+import { copyWithToast } from '@/core/utils';
 import {
   type DbGlassTabMeta,
   buildCodemirrorTheme,
@@ -37,6 +36,7 @@ export interface DbConsoleTabViewProps {
   tabId: string;
   connection: DbConnectionConfig;
   meta: DbGlassTabMeta;
+  onUpdateMeta?: ((patch: Partial<DbGlassTabMeta>) => void) | undefined;
 }
 
 let consoleItemUid = 0;
@@ -50,9 +50,8 @@ function getStableKey(obj: object): string {
   return created;
 }
 
-export function DbConsoleTabView({ tabId, connection, meta }: DbConsoleTabViewProps) {
+export function DbConsoleTabView({ tabId, connection, meta, onUpdateMeta }: DbConsoleTabViewProps) {
   const { t } = useI18n();
-  const showToast = useToastStore((s) => s.showToast);
   const requestConfirm = useWorkspaceStore((s) => s.requestConfirm);
   const activeSkin = useSkinStore((s) => s.activeSkin);
   const monoFont = useSkinStore((s) => s.monoFont);
@@ -60,7 +59,10 @@ export function DbConsoleTabView({ tabId, connection, meta }: DbConsoleTabViewPr
   const session = useDatabaseStore((s) => s.sessions[connection.id]);
   const schemaTree = useDatabaseStore((s) => s.schemas[connection.id]);
   const refreshSchemaSilent = useDatabaseStore((s) => s.refreshSchemaSilent);
-  const updateDbTabMeta = usePeekStore((s) => s.updateDbTabMeta);
+  const storeUpdateDbTabMeta = usePeekStore((s) => s.updateDbTabMeta);
+  const updateDbTabMeta = onUpdateMeta
+    ? (_id: string, patch: Partial<DbGlassTabMeta>) => onUpdateMeta(patch)
+    : storeUpdateDbTabMeta;
 
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
@@ -154,6 +156,13 @@ export function DbConsoleTabView({ tabId, connection, meta }: DbConsoleTabViewPr
 
   const runSqlRef = useRef(runSql);
   runSqlRef.current = runSql;
+  const updateMetaRef = useRef(updateDbTabMeta);
+  updateMetaRef.current = updateDbTabMeta;
+  const themeCompRef = useRef(new Compartment());
+  const initialSkinRef = useRef(activeSkin);
+  const initialFontRef = useRef(monoFont);
+  initialSkinRef.current = activeSkin;
+  initialFontRef.current = monoFont;
 
   useEffect(() => {
     const host = hostRef.current;
@@ -176,7 +185,9 @@ export function DbConsoleTabView({ tabId, connection, meta }: DbConsoleTabViewPr
           history(),
           sqlLanguage,
           autocompletion({ override: [schemaComplete] }),
-          buildCodemirrorTheme(activeSkin, monoFont),
+          themeCompRef.current.of(
+            buildCodemirrorTheme(initialSkinRef.current, initialFontRef.current),
+          ),
           keymap.of([
             {
               key: 'Mod-Enter',
@@ -192,7 +203,7 @@ export function DbConsoleTabView({ tabId, connection, meta }: DbConsoleTabViewPr
             if (upd.docChanged) {
               const next = upd.state.doc.toString();
               setSqlText(next);
-              updateDbTabMeta(tabId, { draftSql: next });
+              updateMetaRef.current(tabId, { draftSql: next });
             }
           }),
         ],
@@ -203,7 +214,13 @@ export function DbConsoleTabView({ tabId, connection, meta }: DbConsoleTabViewPr
       view.destroy();
       viewRef.current = null;
     };
-  }, [activeSkin, monoFont, tabId, updateDbTabMeta]);
+  }, [tabId]);
+
+  useEffect(() => {
+    viewRef.current?.dispatch({
+      effects: themeCompRef.current.reconfigure(buildCodemirrorTheme(activeSkin, monoFont)),
+    });
+  }, [activeSkin, monoFont]);
 
   const loadHistory = useCallback(async () => {
     try {
@@ -223,8 +240,7 @@ export function DbConsoleTabView({ tabId, connection, meta }: DbConsoleTabViewPr
   const exportCurrentResult = async (fmt: 'csv' | 'json' | 'sql') => {
     if (!currentRs) return;
     const content = formatRowsAs(fmt, currentRs.columns, currentRs.rows, 'query_result');
-    await clipboardWriteText(content).catch(() => {});
-    showToast(t('db.rowCopiedToast', { format: fmt.toUpperCase() }), 'info');
+    await copyWithToast(content, t('db.rowCopiedToast', { format: fmt.toUpperCase() }));
   };
 
   return (

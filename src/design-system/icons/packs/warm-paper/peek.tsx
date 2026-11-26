@@ -90,4 +90,55 @@ export const peekIcons = {
       <path d="M8.5 2.8h4.7v4.7M13.2 2.8 8 8" stroke="var(--accent)" />
     </PaperFrame>
   ),
+  'dock-left': (p) => (
+    <PaperFrame {...p}>
+      <rect x="2.2" y="2.8" width="11.6" height="10.4" rx="1.6" />
+      <rect
+        x="3"
+        y="3.6"
+        width="4"
+        height="8.8"
+        rx="0.9"
+        fill="var(--accent)"
+        fillOpacity={0.4}
+        stroke="none"
+      />
+    </PaperFrame>
+  ),
+  'dock-right': (p) => (
+    <PaperFrame {...p}>
+      <rect x="2.2" y="2.8" width="11.6" height="10.4" rx="1.6" />
+      <rect
+        x="9"
+        y="3.6"
+        width="4"
+        height="8.8"
+        rx="0.9"
+        fill="var(--accent)"
+        fillOpacity={0.4}
+        stroke="none"
+      />
+    </PaperFrame>
+  ),
+  'dock-bottom': (p) => (
+    <PaperFrame {...p}>
+      <rect x="2.2" y="2.8" width="11.6" height="10.4" rx="1.6" />
+      <rect
+        x="3"
+        y="8.4"
+        width="10"
+        height="4"
+        rx="0.9"
+        fill="var(--accent)"
+        fillOpacity={0.4}
+        stroke="none"
+      />
+    </PaperFrame>
+  ),
+  'dock-float': (p) => (
+    <PaperFrame {...p}>
+      <rect x="2.2" y="2.8" width="11.6" height="10.4" rx="1.6" strokeOpacity={0.55} />
+      <rect x="4.5" y="4.8" width="7" height="6.4" rx="1" fill="var(--accent)" fillOpacity={0.28} />
+    </PaperFrame>
+  ),
 } satisfies Record<string, SvgIconComponent>;

@@ -15,8 +15,10 @@ import {
   dbRedisUpdate,
   normalizeIpcError,
 } from '@/core/ipc';
+import { isImeComposing } from '@/core/shortcuts/ime';
 import { useToastStore } from '@/core/toast';
 import { SkinIcon } from '@/design-system/icons';
+import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
 import { DbFeedMenu } from './DbFeedMenu';
 import { DbProdBanner } from './DbProdBanner';
@@ -75,7 +77,10 @@ export function DbRedisTabView({ connection }: DbRedisTabViewProps) {
   );
 
   useEffect(() => {
-    void runScan('0', false);
+    const timer = setTimeout(() => {
+      void runScan('0', false);
+    }, 200);
+    return () => clearTimeout(timer);
   }, [runScan]);
 
   const loadDetail = async (key: string) => {
@@ -113,16 +118,24 @@ export function DbRedisTabView({ connection }: DbRedisTabViewProps) {
     }
   };
 
-  const handleDeleteKey = async () => {
-    if (!detail) return;
-    try {
-      await dbRedisDelete(connection.id, detail.key);
-      setDetail(null);
-      setSelectedKey(null);
-      await runScan('0', false);
-    } catch (err: unknown) {
-      showToast(formatAppError(normalizeIpcError(err), t), 'error');
-    }
+  const handleDeleteKey = () => {
+    if (!detail || effectiveReadOnly) return;
+    const targetKey = detail.key;
+    useWorkspaceStore.getState().requestConfirm({
+      title: t('db.redisDeleteKey'),
+      body: `${t('db.redisDeleteKey')}: ${targetKey}`,
+      confirmLabel: t('db.redisDeleteKey'),
+      onConfirm: () => {
+        void dbRedisDelete(connection.id, targetKey).then(
+          async () => {
+            setDetail(null);
+            setSelectedKey(null);
+            await runScan('0', false);
+          },
+          (err: unknown) => showToast(formatAppError(normalizeIpcError(err), t), 'error'),
+        );
+      },
+    });
   };
 
   const handleExecCmd = async () => {
@@ -147,7 +160,7 @@ export function DbRedisTabView({ connection }: DbRedisTabViewProps) {
               type="text"
               value={pattern}
               onChange={(e) => setPattern(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && void runScan('0', false)}
+              onKeyDown={(e) => !isImeComposing(e) && e.key === 'Enter' && void runScan('0', false)}
               placeholder={t('db.redisPatternPlaceholder')}
               className="skin-input h-[26px] flex-1 px-2 font-mono text-[11px] text-primary outline-none"
             />
@@ -337,7 +350,7 @@ export function DbRedisTabView({ connection }: DbRedisTabViewProps) {
                 type="text"
                 value={cmdInput}
                 onChange={(e) => setCmdInput(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && void handleExecCmd()}
+                onKeyDown={(e) => !isImeComposing(e) && e.key === 'Enter' && void handleExecCmd()}
                 placeholder={t('db.redisConsolePlaceholder')}
                 className="skin-input h-[26px] flex-1 px-2.5 font-mono text-[11.5px] text-primary outline-none"
               />

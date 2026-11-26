@@ -1,8 +1,9 @@
 import { type CSSProperties, useCallback, useEffect, useRef, useState } from 'react';
 
 import { useI18n } from '@/core/i18n';
+import { isImeComposing } from '@/core/shortcuts/ime';
 import { SkinBrandEmblem, SkinIcon } from '@/design-system/icons';
-import { Switch, usePresence } from '@/design-system/primitives';
+import { ModalShell, Switch, usePresence } from '@/design-system/primitives';
 import { useWorkspaceStore } from '@/features/workspace';
 import { BUILTIN_SKINS, projectScopedSkinVars, useSkinStore } from '@/skins';
 
@@ -72,10 +73,8 @@ export function SkinSwitcherModal() {
       });
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        handleCancel();
-      } else if (e.key === 'ArrowDown') {
+      if (isImeComposing(e)) return;
+      if (e.key === 'ArrowDown') {
         e.preventDefault();
         moveIdx(1);
       } else if (e.key === 'ArrowUp') {
@@ -88,143 +87,123 @@ export function SkinSwitcherModal() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, activeIdx, handleCancel, handleCommitIdx, previewSkinById]);
+  }, [open, activeIdx, handleCommitIdx, previewSkinById]);
 
   const { mounted, phase } = usePresence(open, 150);
 
   if (!mounted) return null;
 
   return (
-    <div
-      data-phase={phase}
-      className="overlay-backdrop fixed inset-0 z-50 flex items-start justify-center bg-app/55 px-4 pt-[76px] backdrop-blur-xs"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) handleCancel();
-      }}
+    <ModalShell
+      open
+      onClose={handleCancel}
+      variant="palette"
+      phase={phase}
+      maxWidthClassName="max-w-[480px]"
+      headerIcon={
+        <SkinIcon
+          name="skin-switcher"
+          size={16}
+          packId={activeSkin.icons.packId}
+          className="shrink-0 text-accent-alt"
+        />
+      }
+      title={t('skinSwitcher.title')}
     >
-      <div
-        data-phase={phase}
-        className="overlay-sheet glass-surface skin-modal w-full max-w-[480px] overflow-hidden rounded-skin-md"
-      >
-        <div className="flex items-center justify-between gap-3 border-b border-subtle px-4 py-3">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <SkinIcon
-              name="skin-switcher"
-              size={16}
-              packId={activeSkin.icons.packId}
-              className="shrink-0 text-accent-alt"
-            />
-            <h2 className="truncate font-display text-[13px] font-semibold text-primary">
-              {t('skinSwitcher.title')}
-            </h2>
-          </div>
-          <button
-            type="button"
-            aria-label={t('common.close')}
-            data-tooltip={t('common.close')}
-            data-tooltip-keys="Esc"
-            onClick={handleCancel}
-            className="inline-flex shrink-0 cursor-pointer items-center justify-center rounded-skin-sm p-1 text-muted hover:bg-hover hover:text-primary"
-          >
-            <SkinIcon name="close" size={14} packId={activeSkin.icons.packId} />
-          </button>
-        </div>
+      <div ref={listRef} className="max-h-[340px] space-y-0.5 overflow-y-auto p-1.5">
+        {BUILTIN_SKINS.map((skin, idx) => {
+          const isHighlighted = idx === activeIdx;
+          const isCommitted = skin.meta.id === committedSkin.meta.id;
+          const isObsidian = skin.meta.id.startsWith('obsidian-');
+          const scopedRowStyle = projectScopedSkinVars(skin, {
+            glassEnabled,
+            fxEnabled,
+          }) as CSSProperties;
+          const modeLabel = isObsidian
+            ? skin.meta.mode === 'dark'
+              ? t('settings.appearance.variantDark')
+              : t('settings.appearance.variantLight')
+            : skin.meta.mode === 'light'
+              ? t('settings.appearance.badgeLightOnly')
+              : t('settings.appearance.badgeDarkOnly');
 
-        <div ref={listRef} className="max-h-[340px] space-y-0.5 overflow-y-auto p-1.5">
-          {BUILTIN_SKINS.map((skin, idx) => {
-            const isHighlighted = idx === activeIdx;
-            const isCommitted = skin.meta.id === committedSkin.meta.id;
-            const isObsidian = skin.meta.id.startsWith('obsidian-');
-            const scopedRowStyle = projectScopedSkinVars(skin, {
-              glassEnabled,
-              fxEnabled,
-            }) as CSSProperties;
-            const modeLabel = isObsidian
-              ? skin.meta.mode === 'dark'
-                ? t('settings.appearance.variantDark')
-                : t('settings.appearance.variantLight')
-              : skin.meta.mode === 'light'
-                ? t('settings.appearance.badgeLightOnly')
-                : t('settings.appearance.badgeDarkOnly');
-
-            return (
-              <button
-                key={skin.meta.id}
-                type="button"
-                data-active={isHighlighted ? 'true' : 'false'}
-                onMouseEnter={() => {
-                  setActiveIdx(idx);
-                  void previewSkinById(skin.meta.id);
-                }}
-                onClick={() => handleCommitIdx(idx)}
-                className="skin-list-item flex w-full cursor-pointer items-center justify-between gap-3 rounded-skin-sm px-2.5 py-2 text-left text-secondary"
-              >
-                <div className="flex min-w-0 items-center gap-2.5">
-                  <span style={scopedRowStyle} className="inline-flex shrink-0 text-primary">
-                    <SkinBrandEmblem size={24} chromeStyle={skin.meta.chromeStyle} />
-                  </span>
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span
-                        style={{ fontFamily: skin.typography.displayFont }}
-                        className="truncate text-[12.5px] font-semibold text-primary"
-                      >
-                        {skin.meta.name}
+          return (
+            <button
+              key={skin.meta.id}
+              type="button"
+              data-active={isHighlighted ? 'true' : 'false'}
+              onMouseEnter={() => {
+                setActiveIdx(idx);
+                void previewSkinById(skin.meta.id);
+              }}
+              onClick={() => handleCommitIdx(idx)}
+              className="skin-list-item flex w-full cursor-pointer items-center justify-between gap-3 rounded-skin-sm px-2.5 py-2 text-left text-secondary"
+            >
+              <div className="flex min-w-0 items-center gap-2.5">
+                <span style={scopedRowStyle} className="inline-flex shrink-0 text-primary">
+                  <SkinBrandEmblem size={24} chromeStyle={skin.meta.chromeStyle} />
+                </span>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      style={{ fontFamily: skin.typography.displayFont }}
+                      className="truncate text-[12.5px] font-semibold text-primary"
+                    >
+                      {skin.meta.name}
+                    </span>
+                    {isCommitted ? (
+                      <span className="skin-row-badge rounded-[4px] bg-accent/20 px-1.5 py-0.5 text-[9.5px] font-medium text-accent">
+                        {t('skinSwitcher.activeTag')}
                       </span>
-                      {isCommitted ? (
-                        <span className="skin-row-badge rounded-[4px] bg-accent/20 px-1.5 py-0.5 text-[9.5px] font-medium text-accent">
-                          {t('skinSwitcher.activeTag')}
-                        </span>
-                      ) : null}
-                    </div>
+                    ) : null}
                   </div>
                 </div>
+              </div>
 
-                <div className="flex shrink-0 items-center gap-2">
-                  <span style={scopedRowStyle} className="inline-flex shrink-0 text-primary">
-                    <SkinIcon name="command-palette" size={14} packId={skin.icons.packId} />
-                  </span>
-                  <div className="flex items-center gap-1">
-                    {[skin.tokens.bgTerminal, skin.tokens.accent, skin.tokens.accentAlt].map(
-                      (color, cIdx) => (
-                        <span
-                          key={`${skin.meta.id}-dot-${cIdx}`}
-                          style={{ backgroundColor: color }}
-                          className="h-2.5 w-2.5 rounded-full border border-subtle"
-                        />
-                      ),
-                    )}
-                  </div>
-                  <span className="skin-row-badge min-w-[40px] rounded-[4px] bg-sidebar/85 px-1.5 py-0.5 text-center text-[10px] text-muted">
-                    {modeLabel}
-                  </span>
+              <div className="flex shrink-0 items-center gap-2">
+                <span style={scopedRowStyle} className="inline-flex shrink-0 text-primary">
+                  <SkinIcon name="command-palette" size={14} packId={skin.icons.packId} />
+                </span>
+                <div className="flex items-center gap-1">
+                  {[skin.tokens.bgTerminal, skin.tokens.accent, skin.tokens.accentAlt].map(
+                    (color, cIdx) => (
+                      <span
+                        key={`${skin.meta.id}-dot-${cIdx}`}
+                        style={{ backgroundColor: color }}
+                        className="h-2.5 w-2.5 rounded-full border border-subtle"
+                      />
+                    ),
+                  )}
                 </div>
-              </button>
-            );
-          })}
-        </div>
+                <span className="skin-row-badge min-w-[40px] rounded-[4px] bg-sidebar/85 px-1.5 py-0.5 text-center text-[10px] text-muted">
+                  {modeLabel}
+                </span>
+              </div>
+            </button>
+          );
+        })}
+      </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-subtle bg-sidebar/65 px-4 py-2.5 text-[11px]">
-          <div className="flex items-center gap-4">
-            <div className="flex items-center gap-2">
-              <span className="text-secondary">{t('settings.appearance.glassLabel')}</span>
-              <Switch
-                checked={glassEnabled}
-                onCheckedChange={() => void toggleGlass()}
-                label={t('settings.appearance.glassLabel')}
-              />
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="text-secondary">{t('settings.appearance.fxLabel')}</span>
-              <Switch
-                checked={fxEnabled}
-                onCheckedChange={() => void toggleFx()}
-                label={t('settings.appearance.fxLabel')}
-              />
-            </div>
+      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-subtle bg-sidebar/65 px-4 py-2.5 text-[11px]">
+        <div className="flex items-center gap-4">
+          <div className="flex items-center gap-2">
+            <span className="text-secondary">{t('settings.appearance.glassLabel')}</span>
+            <Switch
+              checked={glassEnabled}
+              onCheckedChange={() => void toggleGlass()}
+              label={t('settings.appearance.glassLabel')}
+            />
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="text-secondary">{t('settings.appearance.fxLabel')}</span>
+            <Switch
+              checked={fxEnabled}
+              onCheckedChange={() => void toggleFx()}
+              label={t('settings.appearance.fxLabel')}
+            />
           </div>
         </div>
       </div>
-    </div>
+    </ModalShell>
   );
 }

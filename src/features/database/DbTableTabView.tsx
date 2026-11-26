@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type {
   CellMutation,
@@ -10,18 +10,15 @@ import type {
   QueryResultSet,
 } from '@/core/contracts/generated';
 import { formatAppError, useI18n } from '@/core/i18n';
-import {
-  clipboardWriteText,
-  dbApplyMutations,
-  dbPreviewMutations,
-  dbTablePage,
-  normalizeIpcError,
-} from '@/core/ipc';
+import { dbApplyMutations, dbPreviewMutations, dbTablePage, normalizeIpcError } from '@/core/ipc';
+import { isImeComposing } from '@/core/shortcuts/ime';
 import { useToastStore } from '@/core/toast';
+import { copyWithToast } from '@/core/utils';
 import { SkinIcon } from '@/design-system/icons';
-import { useVirtualRows } from '@/design-system/primitives';
+import { FloatingMenu, Select, useVirtualRows } from '@/design-system/primitives';
 import { type DbGlassTabMeta, usePeekStore } from '@/features/peek';
 import { useSkinStore } from '@/skins';
+import { DbCellValueBadge } from './DbCellValueBadge';
 import { DbFeedMenu } from './DbFeedMenu';
 import { DbProdBanner } from './DbProdBanner';
 import {
@@ -44,6 +41,7 @@ export interface DbTableTabViewProps {
   tabId: string;
   connection: DbConnectionConfig;
   meta: DbGlassTabMeta;
+  onUpdateMeta?: ((patch: Partial<DbGlassTabMeta>) => void) | undefined;
 }
 
 const FILTER_OPS: { id: DbFilterOp; label: string }[] = [
@@ -54,10 +52,12 @@ const FILTER_OPS: { id: DbFilterOp; label: string }[] = [
   { id: 'is-not-null', label: 'NOT NULL' },
   { id: 'in', label: 'IN' },
   { id: 'gt', label: '>' },
+  { id: 'gte', label: '>=' },
   { id: 'lt', label: '<' },
+  { id: 'lte', label: '<=' },
 ];
 
-export function DbTableTabView({ tabId, connection, meta }: DbTableTabViewProps) {
+export function DbTableTabView({ tabId, connection, meta, onUpdateMeta }: DbTableTabViewProps) {
   const { t } = useI18n();
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
   const showToast = useToastStore((s) => s.showToast);
@@ -65,7 +65,10 @@ export function DbTableTabView({ tabId, connection, meta }: DbTableTabViewProps)
   const schemaTree = useDatabaseStore((s) => s.schemas[connection.id]);
   const refreshSchemaSilent = useDatabaseStore((s) => s.refreshSchemaSilent);
   const openDbTab = usePeekStore((s) => s.openDbTab);
-  const updateDbTabMeta = usePeekStore((s) => s.updateDbTabMeta);
+  const storeUpdateDbTabMeta = usePeekStore((s) => s.updateDbTabMeta);
+  const updateDbTabMeta = onUpdateMeta
+    ? (_id: string, patch: Partial<DbGlassTabMeta>) => onUpdateMeta(patch)
+    : storeUpdateDbTabMeta;
 
   const tableName = meta.tableName ?? '';
   const schemaName = meta.schemaName ?? null;
@@ -91,13 +94,18 @@ export function DbTableTabView({ tabId, connection, meta }: DbTableTabViewProps)
     colName: string;
     draft: string;
   } | null>(null);
+  const editingCellRef = useRef(editingCell);
+  editingCellRef.current = editingCell;
+  const loadSeqRef = useRef(0);
   const [staged, setStaged] = useState<Record<string, StagedEdit>>({});
   const [sqlPreview, setSqlPreview] = useState<string[] | null>(null);
   const [copyMenuOpen, setCopyMenuOpen] = useState(false);
+  const copyBtnRef = useRef<HTMLButtonElement | null>(null);
   const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null);
 
   const fetchPage = useCallback(async () => {
     if (!tableName) return;
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     try {
       const res = await dbTablePage({
@@ -109,14 +117,18 @@ export function DbTableTabView({ tabId, connection, meta }: DbTableTabViewProps)
         filters,
         sort,
       });
+      if (loadSeqRef.current !== seq) return;
       setData(res);
       if (!draftCol && res.columns[0]) {
         setDraftCol(res.columns[0].name);
       }
     } catch (err: unknown) {
+      if (loadSeqRef.current !== seq) return;
       showToast(formatAppError(normalizeIpcError(err), t), 'error');
     } finally {
-      setLoading(false);
+      if (loadSeqRef.current === seq) {
+        setLoading(false);
+      }
     }
   }, [connection.id, schemaName, tableName, page, pageSize, filters, sort, draftCol, showToast, t]);
 
@@ -159,14 +171,12 @@ export function DbTableTabView({ tabId, connection, meta }: DbTableTabViewProps)
     return pks;
   };
 
-  const commitCellEdit = () => {
-    if (!editingCell) return;
-    const { rowIdx, colName, draft } = editingCell;
+  const commitCellEdit = (overrideVal?: DbCellValue) => {
+    const activeEdit = editingCellRef.current;
+    if (!activeEdit) return;
+    const { rowIdx, colName, draft } = activeEdit;
     const key = `row:${rowIdx}`;
-    const nextVal: DbCellValue =
-      draft === 'NULL'
-        ? { cellType: 'null', text: null, isNull: true }
-        : { cellType: 'text', text: draft, isNull: false };
+    const nextVal: DbCellValue = overrideVal ?? { cellType: 'text', text: draft, isNull: false };
     setStaged((prev) => {
       const cur = prev[key];
       if (cur) {
@@ -186,6 +196,7 @@ export function DbTableTabView({ tabId, connection, meta }: DbTableTabViewProps)
         },
       };
     });
+    editingCellRef.current = null;
     setEditingCell(null);
   };
 
@@ -267,21 +278,52 @@ export function DbTableTabView({ tabId, connection, meta }: DbTableTabViewProps)
     const chosen = rows.filter((_, idx) => selectedRows[idx]);
     const targetRows = chosen.length > 0 ? chosen : rows.slice(0, 20);
     const text = formatRowsAs(fmt, columns, targetRows, tableName);
-    await clipboardWriteText(text);
-    showToast(t('db.rowCopiedToast', { format: fmt.toUpperCase() }), 'info');
+    await copyWithToast(text, t('db.rowCopiedToast', { format: fmt.toUpperCase() }));
   };
 
   const openCurrentQueryInConsole = () => {
+    const q = (ident: string) =>
+      connection.engine === 'mysql'
+        ? `\`${ident.replace(/`/g, '``')}\``
+        : `"${ident.replace(/"/g, '""')}"`;
+    const lit = (val: string) => `'${val.replace(/'/g, "''")}'`;
     const qTbl =
-      schemaName && schemaName !== 'main' ? `"${schemaName}"."${tableName}"` : `"${tableName}"`;
+      schemaName && schemaName !== 'main' ? `${q(schemaName)}.${q(tableName)}` : q(tableName);
     const whereParts = filters.map((f) => {
-      if (f.op === 'is-null') return `"${f.column}" IS NULL`;
-      if (f.op === 'is-not-null') return `"${f.column}" IS NOT NULL`;
-      if (f.op === 'contains') return `CAST("${f.column}" AS TEXT) LIKE '%${f.value}%'`;
-      return `"${f.column}" = '${f.value}'`;
+      const col = q(f.column);
+      switch (f.op) {
+        case 'is-null':
+          return `${col} IS NULL`;
+        case 'is-not-null':
+          return `${col} IS NOT NULL`;
+        case 'neq':
+          return `${col} <> ${lit(f.value)}`;
+        case 'gt':
+          return `${col} > ${lit(f.value)}`;
+        case 'gte':
+          return `${col} >= ${lit(f.value)}`;
+        case 'lt':
+          return `${col} < ${lit(f.value)}`;
+        case 'lte':
+          return `${col} <= ${lit(f.value)}`;
+        case 'contains':
+          return connection.engine === 'postgres'
+            ? `CAST(${col} AS TEXT) ILIKE ${lit(`%${f.value}%`)}`
+            : `CAST(${col} AS CHAR) LIKE ${lit(`%${f.value}%`)}`;
+        case 'in': {
+          const items = f.value
+            .split(',')
+            .map((v) => v.trim())
+            .filter(Boolean)
+            .map(lit);
+          return items.length > 0 ? `${col} IN (${items.join(', ')})` : '1 = 0';
+        }
+        default:
+          return `${col} = ${lit(f.value)}`;
+      }
     });
     const whereSql = whereParts.length > 0 ? `\nWHERE ${whereParts.join(' AND ')}` : '';
-    const orderSql = sort ? `\nORDER BY "${sort.column}" ${sort.descending ? 'DESC' : 'ASC'}` : '';
+    const orderSql = sort ? `\nORDER BY ${q(sort.column)} ${sort.descending ? 'DESC' : 'ASC'}` : '';
     openDbTab({
       kind: 'db-console',
       title: `SQL · ${tableName}`,
@@ -303,35 +345,27 @@ export function DbTableTabView({ tabId, connection, meta }: DbTableTabViewProps)
 
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-subtle bg-sidebar/35 px-2.5 py-1.5 text-[11px]">
         <div className="flex flex-wrap items-center gap-1.5">
-          <select
+          <Select
             value={draftCol}
-            onChange={(e) => setDraftCol(e.target.value)}
-            className="skin-input h-[24px] px-1.5 text-[11px] text-primary outline-none"
-          >
-            {columns.map((c) => (
-              <option key={c.name} value={c.name}>
-                {c.name}
-              </option>
-            ))}
-          </select>
-          <select
+            onChange={setDraftCol}
+            size="sm"
+            ariaLabel={t('db.openTable')}
+            options={columns.map((c) => ({ value: c.name, label: c.name }))}
+          />
+          <Select
             value={draftOp}
-            onChange={(e) => setDraftOp(e.target.value as DbFilterOp)}
-            className="skin-input h-[24px] px-1.5 text-[11px] text-primary outline-none"
-          >
-            {FILTER_OPS.map((op) => (
-              <option key={op.id} value={op.id}>
-                {op.label}
-              </option>
-            ))}
-          </select>
+            onChange={(val) => setDraftOp(val as DbFilterOp)}
+            size="sm"
+            ariaLabel="Filter operator"
+            options={FILTER_OPS.map((op) => ({ value: op.id, label: op.label }))}
+          />
           {draftOp !== 'is-null' && draftOp !== 'is-not-null' ? (
             <input
               type="text"
               value={draftVal}
               onChange={(e) => setDraftVal(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && draftCol) {
+                if (!isImeComposing(e) && e.key === 'Enter' && draftCol) {
                   setFilters((prev) => [
                     ...prev,
                     { column: draftCol, op: draftOp, value: draftVal },
@@ -387,38 +421,44 @@ export function DbTableTabView({ tabId, connection, meta }: DbTableTabViewProps)
           </button>
           <div className="relative">
             <button
+              ref={copyBtnRef}
               type="button"
               onClick={() => setCopyMenuOpen((v) => !v)}
-              className="h-[24px] cursor-pointer rounded-[4px] border border-subtle px-2 text-[11px] text-secondary hover:border-strong hover:text-primary"
+              className="h-[24px] cursor-pointer rounded-skin-sm border border-subtle px-2 text-[11px] text-secondary hover:border-strong hover:text-primary"
             >
               {t('db.copyRowAsBtn')}
             </button>
-            {copyMenuOpen ? (
-              <div
-                onMouseLeave={() => setCopyMenuOpen(false)}
-                className="glass-surface skin-modal absolute right-0 top-[26px] z-40 min-w-[160px] rounded-skin-sm border border-strong p-1 shadow-lg"
-              >
-                {(
-                  [
-                    ['json', 'JSON'],
-                    ['csv', 'CSV'],
-                    ['markdown', 'Markdown'],
-                    ['sql', 'SQL INSERT'],
-                    ['tsv', 'TSV'],
-                    ['ai-masked', 'AI CLI (Masked)'],
-                  ] as const
-                ).map(([fmt, label]) => (
-                  <button
-                    key={fmt}
-                    type="button"
-                    onClick={() => void handleCopyRows(fmt)}
-                    className="flex w-full cursor-pointer rounded-[4px] px-2 py-1 text-left text-[11px] text-primary hover:bg-hover"
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            ) : null}
+            <FloatingMenu
+              open={copyMenuOpen}
+              onClose={() => setCopyMenuOpen(false)}
+              anchorRef={copyBtnRef}
+              align="end"
+              minWidth={160}
+            >
+              {(
+                [
+                  ['json', 'JSON'],
+                  ['csv', 'CSV'],
+                  ['markdown', 'Markdown'],
+                  ['sql', 'SQL INSERT'],
+                  ['tsv', 'TSV'],
+                  ['ai-masked', 'AI CLI (Masked)'],
+                ] as const
+              ).map(([fmt, label]) => (
+                <button
+                  key={fmt}
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setCopyMenuOpen(false);
+                    void handleCopyRows(fmt);
+                  }}
+                  className="flex w-full cursor-pointer rounded-skin-sm px-2 py-1 text-left text-[11px] text-primary hover:bg-hover"
+                >
+                  {label}
+                </button>
+              ))}
+            </FloatingMenu>
           </div>
           {!effectiveReadOnly ? (
             <>
@@ -464,7 +504,8 @@ export function DbTableTabView({ tabId, connection, meta }: DbTableTabViewProps)
       </div>
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        <div ref={setScrollEl} className="min-w-0 flex-1 overflow-auto">
+        {/* biome-ignore lint/a11y/noNoninteractiveTabindex: virtual table grid receives keyboard focus */}
+        <div ref={setScrollEl} tabIndex={0} className="min-w-0 flex-1 overflow-auto outline-none">
           {loading && !data ? (
             <div className="flex h-full items-center justify-center text-[12px] text-muted">
               {t('peek.loading')}
@@ -511,6 +552,64 @@ export function DbTableTabView({ tabId, connection, meta }: DbTableTabViewProps)
                   );
                 })}
               </div>
+
+              {Object.values(staged)
+                .filter((s) => s.kind === 'insert')
+                .map((ins) => (
+                  <div
+                    key={ins.rowKey}
+                    className="flex h-[30px] border-b border-accent-alt/50 bg-status-added/12 font-mono text-[11.5px]"
+                  >
+                    <button
+                      type="button"
+                      title={t('db.rollbackMutationsBtn')}
+                      onClick={() =>
+                        setStaged((prev) => {
+                          const next = { ...prev };
+                          delete next[ins.rowKey];
+                          return next;
+                        })
+                      }
+                      className="w-[38px] shrink-0 cursor-pointer border-r border-subtle px-1 text-center text-[10px] font-bold text-status-added hover:text-status-deleted"
+                    >
+                      +
+                    </button>
+                    {columns.map((col) => {
+                      const val = ins.changes[col.name];
+                      return (
+                        <div
+                          key={col.name}
+                          className="flex w-[160px] shrink-0 items-center border-r border-subtle px-1.5"
+                        >
+                          <input
+                            type="text"
+                            placeholder={col.isPrimaryKey ? 'AUTO' : 'NULL'}
+                            value={val && !val.isNull ? (val.text ?? '') : ''}
+                            onChange={(e) => {
+                              const nextText = e.target.value;
+                              setStaged((prev) => {
+                                const curr = prev[ins.rowKey];
+                                if (!curr) return prev;
+                                const nextCell: DbCellValue =
+                                  nextText === ''
+                                    ? { cellType: 'null', text: null, isNull: true }
+                                    : { cellType: 'text', text: nextText, isNull: false };
+                                return {
+                                  ...prev,
+                                  [ins.rowKey]: {
+                                    ...curr,
+                                    changes: { ...curr.changes, [col.name]: nextCell },
+                                  },
+                                };
+                              });
+                            }}
+                            className="h-[22px] w-full rounded-[3px] bg-terminal/70 px-1.5 text-primary placeholder:text-muted outline-none"
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                ))}
 
               <div style={{ height: `${range.totalHeight}px` }} className="relative">
                 <div style={{ transform: `translateY(${range.offsetTop}px)` }}>
@@ -577,40 +676,60 @@ export function DbTableTabView({ tabId, connection, meta }: DbTableTabViewProps)
                               }}
                               onDoubleClick={() => {
                                 if (effectiveReadOnly) return;
-                                setEditingCell({
+                                const initialEdit = {
                                   rowIdx,
                                   colName: col.name,
-                                  draft: cell?.isNull ? 'NULL' : (cell?.text ?? ''),
-                                });
+                                  draft: cell?.isNull ? '' : (cell?.text ?? ''),
+                                };
+                                editingCellRef.current = initialEdit;
+                                setEditingCell(initialEdit);
                               }}
                               className="flex w-[160px] shrink-0 items-center justify-between gap-1 border-r border-subtle px-2"
                             >
                               {isEditing ? (
-                                <input
-                                  type="text"
-                                  // biome-ignore lint/a11y/noAutofocus: inline cell edit focuses immediately
-                                  autoFocus
-                                  value={editingCell.draft}
-                                  onChange={(e) =>
-                                    setEditingCell({ ...editingCell, draft: e.target.value })
-                                  }
-                                  onBlur={commitCellEdit}
-                                  onKeyDown={(e) => {
-                                    if (e.key === 'Enter') commitCellEdit();
-                                    if (e.key === 'Escape') setEditingCell(null);
-                                  }}
-                                  className="h-[22px] w-full bg-terminal px-1 text-primary outline-none"
-                                />
-                              ) : !cell || cell.isNull ? (
-                                <span className="rounded-[3px] bg-surface/80 px-1 text-[9.5px] italic text-muted">
-                                  NULL
-                                </span>
-                              ) : cell.text === '' ? (
-                                <span className="rounded-[3px] border border-subtle px-1 text-[9.5px] text-muted">
-                                  empty
-                                </span>
+                                <div className="flex w-full items-center gap-1">
+                                  <input
+                                    type="text"
+                                    // biome-ignore lint/a11y/noAutofocus: inline cell edit focuses immediately
+                                    autoFocus
+                                    value={editingCell.draft}
+                                    onChange={(e) => {
+                                      const nextEdit = { ...editingCell, draft: e.target.value };
+                                      editingCellRef.current = nextEdit;
+                                      setEditingCell(nextEdit);
+                                    }}
+                                    onBlur={() => commitCellEdit()}
+                                    onKeyDown={(e) => {
+                                      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                                      if (e.key === 'Enter') {
+                                        e.stopPropagation();
+                                        commitCellEdit();
+                                      } else if (e.key === 'Escape') {
+                                        e.stopPropagation();
+                                        editingCellRef.current = null;
+                                        setEditingCell(null);
+                                      }
+                                    }}
+                                    className="h-[22px] min-w-0 flex-1 bg-terminal px-1 text-primary outline-none"
+                                  />
+                                  <button
+                                    type="button"
+                                    onMouseDown={(e) => {
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                      commitCellEdit({
+                                        cellType: 'null',
+                                        text: null,
+                                        isNull: true,
+                                      });
+                                    }}
+                                    className="shrink-0 cursor-pointer rounded-[3px] border border-subtle px-1 text-[9px] text-muted hover:bg-hover hover:text-primary"
+                                  >
+                                    NULL
+                                  </button>
+                                </div>
                               ) : (
-                                <span className="truncate text-primary">{cell.text}</span>
+                                <DbCellValueBadge cell={cell} />
                               )}
 
                               {!isEditing &&

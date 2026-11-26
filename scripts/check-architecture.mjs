@@ -9,7 +9,7 @@ const ALLOWED_EXTS = new Set(['.ts', '.tsx', '.css']);
 const COLOR_ALLOW_PREFIXES = ['src/design-system/tokens/', 'src/skins/presets/'];
 const HEX_COLOR_RE =
   /(?<![\w-])#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\b/g;
-const FN_COLOR_RE = /\b(?:rgba?|hsla?)\s*\(/g;
+const FN_COLOR_RE = /\b(?:rgba?|hsla?|oklch|color-mix)\s*\(/g;
 const RAW_TW_COLOR_RE =
   /\b(?:bg|text|border|ring|fill|stroke)-(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-\d{2,3}\b/g;
 const BANNED_ICON_PKG_RE =
@@ -82,6 +82,12 @@ for (const file of files) {
       if (match && match[1] !== currentFeature && match[2] !== 'index') {
         violations.push(
           `${loc} -> Deep cross-feature import forbidden; import "@/features/${match[1]}" barrel`,
+        );
+      }
+      const relCross = line.match(/from\s+['"]\.\.\/([^/'"]+)(?:\/([^'"]+))?['"]/);
+      if (relCross && relCross[1] !== currentFeature) {
+        violations.push(
+          `${loc} -> Relative cross-feature import "../${relCross[1]}" forbidden; import "@/features/${relCross[1]}" barrel`,
         );
       }
     }

@@ -4,6 +4,7 @@ import { type TooltipSide, encodeTooltipKeys } from './TooltipLayer';
 
 export interface IconButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   label: string;
+  variant?: 'pill' | 'ghost' | undefined;
   active?: boolean | undefined;
   shortcut?: string[] | undefined;
   tooltipSide?: TooltipSide | undefined;
@@ -12,6 +13,7 @@ export interface IconButtonProps extends ButtonHTMLAttributes<HTMLButtonElement>
 
 export function IconButton({
   label,
+  variant = 'pill',
   active = false,
   shortcut,
   tooltipSide,
@@ -30,8 +32,14 @@ export function IconButton({
       data-tooltip-side={tooltipSide}
       {...rest}
       className={[
-        'glass-pill inline-flex h-[24px] items-center gap-1 rounded-skin-sm px-2 text-[11px] font-medium transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-45 select-none',
-        active ? 'border-strong bg-active text-primary' : 'text-secondary hover:text-primary',
+        variant === 'pill'
+          ? 'glass-pill inline-flex h-[24px] items-center gap-1 rounded-skin-sm px-2 text-[11px] font-medium transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-45 select-none'
+          : 'skin-ghost-btn inline-flex h-[24px] items-center justify-center gap-1 rounded-skin-sm px-1.5 text-[11px] font-medium transition-colors cursor-pointer hover:bg-hover disabled:cursor-not-allowed disabled:opacity-45 select-none',
+        active
+          ? variant === 'pill'
+            ? 'border-strong bg-active text-primary'
+            : 'bg-active text-primary'
+          : 'text-secondary hover:text-primary',
         className ?? '',
       ].join(' ')}
     >

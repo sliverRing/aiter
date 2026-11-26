@@ -179,6 +179,7 @@ impl SshHostService {
                 AppError::with_param(ErrorCode::SshError, "SSH host not found", "hostId", host_id)
             })?;
 
+        validate_ssh_host_runtime(&host)?;
         let binary_path =
             ssh_bin_override.map_or_else(|| resolve_ssh_binary("ssh", path_env), str::to_string);
 
@@ -203,12 +204,16 @@ impl SshHostService {
         }
         if let Some(host_env) = &host.env {
             for (k, v) in host_env {
-                extra_env.insert(k.clone(), v.clone());
+                if !is_blocked_ssh_env_key(k) {
+                    extra_env.insert(k.clone(), v.clone());
+                }
             }
         }
 
         let jump_spec = if let Some(jump_id) = &host.jump_host_id {
-            Some(resolve_jump_spec(&all_hosts, jump_id)?)
+            let spec = resolve_jump_spec(&all_hosts, jump_id)?;
+            validate_ssh_token("jumpSpec", &spec)?;
+            Some(spec)
         } else {
             None
         };
@@ -247,7 +252,12 @@ impl SshHostService {
                     .filter(|s| !s.is_empty())
             });
         if let Some(dir) = target_dir {
-            inv.args.push("-t".to_string());
+            let insert_at = inv
+                .args
+                .iter()
+                .rposition(|a| a == "--")
+                .unwrap_or(inv.args.len());
+            inv.args.insert(insert_at, "-t".to_string());
             let quoted = sh_single_quote(dir);
             inv.args.push(format!(
                 "cd {quoted} 2>/dev/null || true; exec ${{SHELL:-/bin/sh}} -l"
@@ -289,36 +299,30 @@ impl SshHostService {
         for (k, v) in &inv.extra_env {
             cmd.env(k, v);
         }
-        let mut child = cmd.spawn().map_err(|err| {
+        let child = cmd.spawn().map_err(|err| {
             AppError::new(
                 ErrorCode::SshError,
                 format!("Failed to start ssh process: {err}"),
             )
         })?;
-        let deadline = Instant::now() + Duration::from_secs(12);
-        while Instant::now() < deadline {
-            if let Ok(Some(_)) = child.try_wait() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        if let Ok(None) = child.try_wait() {
-            let _ = child.kill();
-            let _ = child.wait();
+        let timed = crate::services::env_probe::wait_child_with_timeout(
+            child,
+            Duration::from_secs(12),
+            256 * 1024,
+        )
+        .map_err(|err| AppError::new(ErrorCode::SshError, err.to_string()))?;
+        let latency_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(12_000);
+        if timed.timed_out {
             return Ok(SshHostTestResult {
                 ok: false,
-                latency_ms: u64::try_from(start.elapsed().as_millis()).unwrap_or(12_000),
+                latency_ms,
                 message: "SSH connection timed out after 12s".to_string(),
                 server_banner: None,
             });
         }
-        let output = child
-            .wait_with_output()
-            .map_err(|err| AppError::new(ErrorCode::SshError, err.to_string()))?;
-        let latency_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(0);
-        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        if output.status.success() {
+        let stdout = String::from_utf8_lossy(&timed.stdout).trim().to_string();
+        let stderr = String::from_utf8_lossy(&timed.stderr).trim().to_string();
+        if timed.status.is_some_and(|s| s.success()) {
             let banner = stdout
                 .split("__AITER_SSH_OK__:")
                 .nth(1)
@@ -338,7 +342,7 @@ impl SshHostService {
             message: if stderr.is_empty() {
                 format!(
                     "SSH exited with code {}",
-                    output.status.code().unwrap_or(-1)
+                    timed.status.and_then(|s| s.code()).unwrap_or(-1)
                 )
             } else {
                 stderr
@@ -395,6 +399,70 @@ pub fn ensure_askpass_helper() -> Result<PathBuf, AppError> {
     Ok(helper)
 }
 
+pub(crate) fn validate_ssh_token(field: &str, value: &str) -> Result<(), AppError> {
+    if value.starts_with('-') || value.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(AppError::with_param(
+            ErrorCode::InvalidInput,
+            format!("Invalid SSH {field}: disallowed leading '-' or control/whitespace characters"),
+            field,
+            value,
+        ));
+    }
+    Ok(())
+}
+
+fn validate_ssh_path(field: &str, value: &str) -> Result<(), AppError> {
+    if value.starts_with('-') || value.chars().any(char::is_control) {
+        return Err(AppError::with_param(
+            ErrorCode::InvalidInput,
+            format!("Invalid SSH {field}: disallowed leading '-' or control characters"),
+            field,
+            value,
+        ));
+    }
+    Ok(())
+}
+
+fn is_blocked_ssh_env_key(key: &str) -> bool {
+    let upper = key.trim().to_ascii_uppercase();
+    upper.starts_with("SSH_ASKPASS")
+        || upper.starts_with("AITER_")
+        || upper.starts_with("LD_")
+        || upper.starts_with("DYLD_")
+        || matches!(
+            upper.as_str(),
+            "PATH" | "IFS" | "DISPLAY" | "SSH_AUTH_SOCK" | "BASH_ENV" | "ENV" | "ZDOTDIR" | "SHELL"
+        )
+}
+
+fn validate_ssh_host_runtime(host: &SshHostConfig) -> Result<(), AppError> {
+    if host.source == SshHostSource::SshConfig {
+        validate_ssh_token("name", &host.name)?;
+    } else {
+        validate_ssh_path("name", &host.name)?;
+    }
+    validate_ssh_token("host", &host.host)?;
+    if host.host.contains('@') {
+        return Err(AppError::new(
+            ErrorCode::InvalidInput,
+            "SSH host address cannot contain '@'",
+        ));
+    }
+    if !host.username.is_empty() {
+        validate_ssh_token("username", &host.username)?;
+        if host.username.contains('@') {
+            return Err(AppError::new(
+                ErrorCode::InvalidInput,
+                "SSH username cannot contain '@'",
+            ));
+        }
+    }
+    if let Some(key) = &host.private_key_path {
+        validate_ssh_path("privateKeyPath", key)?;
+    }
+    Ok(())
+}
+
 fn normalize_host_input(mut host: SshHostConfig) -> Result<SshHostConfig, AppError> {
     host.name = host.name.trim().to_string();
     host.host = host.host.trim().to_string();
@@ -433,6 +501,7 @@ fn normalize_host_input(mut host: SshHostConfig) -> Result<SshHostConfig, AppErr
     host.jump_host_id = host
         .jump_host_id
         .filter(|j| !j.trim().is_empty() && j != &host.id);
+    validate_ssh_host_runtime(&host)?;
     Ok(host)
 }
 
@@ -527,8 +596,10 @@ pub fn build_ssh_args(
         args.push("-N".to_string());
     }
     if host.source == SshHostSource::SshConfig {
+        args.push("--".to_string());
         args.push(host.name.clone());
     } else {
+        args.push("--".to_string());
         args.push(format_ssh_destination(host));
     }
     args
@@ -612,6 +683,7 @@ impl RawSshBlock {
                 || alias.contains('*')
                 || alias.contains('?')
                 || alias.starts_with('!')
+                || validate_ssh_token("name", &alias).is_err()
             {
                 continue;
             }
@@ -620,7 +692,7 @@ impl RawSshBlock {
             } else {
                 SshAuthMethod::Agent
             };
-            out.push(SshHostConfig {
+            let cfg = SshHostConfig {
                 id: format!("ssh-config:{alias}"),
                 name: alias.clone(),
                 group: Some("~/.ssh/config".to_string()),
@@ -635,7 +707,10 @@ impl RawSshBlock {
                 env_tag: None,
                 env: None,
                 source: SshHostSource::SshConfig,
-            });
+            };
+            if validate_ssh_host_runtime(&cfg).is_ok() {
+                out.push(cfg);
+            }
         }
         out
     }

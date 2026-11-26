@@ -4,6 +4,7 @@ import type { GitSyncAction } from '@/core/contracts/generated';
 import { formatAppError, useI18n } from '@/core/i18n';
 import { gitCommit, gitLog, gitSync, normalizeIpcError } from '@/core/ipc';
 import { useToastStore } from '@/core/toast';
+import { Checkbox } from '@/design-system/primitives';
 
 export interface GitCommitSyncBarProps {
   projectRoot: string;
@@ -105,16 +106,22 @@ export function GitCommitSyncBar({
       />
 
       <div className="flex items-center justify-between gap-2">
-        <label className="flex cursor-pointer items-center gap-1 text-[10.5px] text-secondary select-none hover:text-primary">
-          <input
-            type="checkbox"
+        <div className="flex items-center gap-1.5 text-[10.5px] text-secondary select-none hover:text-primary">
+          <Checkbox
             checked={amend}
             disabled={committing}
-            onChange={(e) => handleToggleAmend(e.target.checked)}
-            className="h-3 w-3 accent-current"
+            onCheckedChange={handleToggleAmend}
+            label={t('git.amendLabel')}
           />
-          <span>{t('git.amendLabel')}</span>
-        </label>
+          <button
+            type="button"
+            disabled={committing}
+            onClick={() => handleToggleAmend(!amend)}
+            className="cursor-pointer disabled:cursor-not-allowed"
+          >
+            {t('git.amendLabel')}
+          </button>
+        </div>
 
         <button
           type="button"

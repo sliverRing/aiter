@@ -208,6 +208,14 @@ impl FsWatcherManager {
             }
         }
     }
+
+    pub fn unwatch_all(&self) {
+        if let Ok(mut guard) = self.watchers.lock() {
+            for (_, prev) in guard.drain() {
+                prev.cancelled.store(true, Ordering::SeqCst);
+            }
+        }
+    }
 }
 
 #[cfg(test)]

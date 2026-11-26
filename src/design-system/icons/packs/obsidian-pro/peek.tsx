@@ -73,4 +73,55 @@ export const peekIcons = {
       <path d="M8.5 2.8h4.7v4.7M13.2 2.8 8 8" />
     </GlassFrame>
   ),
+  'dock-left': (p) => (
+    <GlassFrame {...p}>
+      <rect x="2.2" y="2.8" width="11.6" height="10.4" rx="1.4" />
+      <rect
+        x="3"
+        y="3.6"
+        width="4"
+        height="8.8"
+        rx="0.8"
+        fill="currentColor"
+        fillOpacity={0.35}
+        stroke="none"
+      />
+    </GlassFrame>
+  ),
+  'dock-right': (p) => (
+    <GlassFrame {...p}>
+      <rect x="2.2" y="2.8" width="11.6" height="10.4" rx="1.4" />
+      <rect
+        x="9"
+        y="3.6"
+        width="4"
+        height="8.8"
+        rx="0.8"
+        fill="currentColor"
+        fillOpacity={0.35}
+        stroke="none"
+      />
+    </GlassFrame>
+  ),
+  'dock-bottom': (p) => (
+    <GlassFrame {...p}>
+      <rect x="2.2" y="2.8" width="11.6" height="10.4" rx="1.4" />
+      <rect
+        x="3"
+        y="8.4"
+        width="10"
+        height="4"
+        rx="0.8"
+        fill="currentColor"
+        fillOpacity={0.35}
+        stroke="none"
+      />
+    </GlassFrame>
+  ),
+  'dock-float': (p) => (
+    <GlassFrame {...p}>
+      <rect x="2.2" y="2.8" width="11.6" height="10.4" rx="1.4" strokeOpacity={0.55} />
+      <rect x="4.5" y="4.8" width="7" height="6.4" rx="1" fill="currentColor" fillOpacity={0.28} />
+    </GlassFrame>
+  ),
 } satisfies Record<string, SvgIconComponent>;

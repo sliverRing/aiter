@@ -1,9 +1,10 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 
 import { useI18n } from '@/core/i18n';
 import { clipboardWriteText } from '@/core/ipc';
 import { useToastStore } from '@/core/toast';
 import { SkinIcon } from '@/design-system/icons';
+import { FloatingMenu } from '@/design-system/primitives';
 import { collectLeafPaneIds, useTerminalStore } from '@/features/terminal';
 import { useSkinStore } from '@/skins';
 
@@ -17,25 +18,36 @@ export function DbFeedMenu({ label, buildPayload, compact = false }: DbFeedMenuP
   const { t } = useI18n();
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
   const [open, setOpen] = useState(false);
+  const anchorRef = useRef<HTMLButtonElement | null>(null);
 
-  const tabs = useTerminalStore((s) => s.tabs);
-  const activeTabId = useTerminalStore((s) => s.activeTabId);
-  const panes = useTerminalStore((s) => s.panes);
+  const runningKey = useTerminalStore((s) => {
+    const active = s.tabs.find((tab) => tab.id === s.activeTabId);
+    if (!active) return '';
+    return collectLeafPaneIds(active.root)
+      .map((id, idx) => {
+        const p = s.panes[id];
+        if (!p || p.mode !== 'terminal') return '';
+        return `${id}\0${idx + 1}\0${p.title}\0${id === active.focusedPaneId ? '1' : '0'}`;
+      })
+      .filter(Boolean)
+      .join('\n');
+  });
   const injectDraftToTarget = useTerminalStore((s) => s.injectDraftToTarget);
   const countActiveTabBroadcastTargets = useTerminalStore((s) => s.countActiveTabBroadcastTargets);
   const showToast = useToastStore((s) => s.showToast);
 
   const runningPanes = useMemo(() => {
-    const active = tabs.find((tab) => tab.id === activeTabId);
-    if (!active) return [];
-    return collectLeafPaneIds(active.root)
-      .map((id, idx) => {
-        const p = panes[id];
-        if (!p || p.mode !== 'terminal') return null;
-        return { id, index: idx + 1, title: p.title, focused: id === active.focusedPaneId };
-      })
-      .filter((item): item is NonNullable<typeof item> => item !== null);
-  }, [tabs, activeTabId, panes]);
+    if (!runningKey) return [];
+    return runningKey.split('\n').map((row) => {
+      const [id = '', indexStr = '1', title = '', focusedStr = '0'] = row.split('\0');
+      return {
+        id,
+        index: Number.parseInt(indexStr, 10) || 1,
+        title,
+        focused: focusedStr === '1',
+      };
+    });
+  }, [runningKey]);
 
   const sendTo = async (target: 'active' | 'all' | string) => {
     setOpen(false);
@@ -59,6 +71,7 @@ export function DbFeedMenu({ label, buildPayload, compact = false }: DbFeedMenuP
   return (
     <div className="relative inline-flex">
       <button
+        ref={anchorRef}
         type="button"
         onClick={() => setOpen((v) => !v)}
         data-tooltip={label}
@@ -68,39 +81,43 @@ export function DbFeedMenu({ label, buildPayload, compact = false }: DbFeedMenuP
         {!compact ? <span className="truncate">{label}</span> : null}
       </button>
 
-      {open ? (
-        <div
-          onMouseLeave={() => setOpen(false)}
-          className="glass-surface skin-modal absolute right-0 top-[28px] z-50 min-w-[200px] rounded-skin-sm border border-strong p-1 shadow-lg"
+      <FloatingMenu
+        open={open}
+        onClose={() => setOpen(false)}
+        anchorRef={anchorRef}
+        align="end"
+        minWidth={200}
+      >
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => void sendTo('active')}
+          className="flex w-full cursor-pointer items-center justify-between rounded-skin-sm px-2 py-1 text-left text-[11px] text-primary hover:bg-hover"
         >
+          <span>{t('db.feedTargetActive')}</span>
+        </button>
+        {runningPanes.map((pane) => (
           <button
+            key={pane.id}
             type="button"
-            onClick={() => void sendTo('active')}
-            className="flex w-full cursor-pointer items-center justify-between rounded-[4px] px-2 py-1 text-left text-[11px] text-primary hover:bg-hover"
+            role="menuitem"
+            onClick={() => void sendTo(pane.id)}
+            className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-skin-sm px-2 py-1 text-left text-[11px] text-secondary hover:bg-hover hover:text-primary"
           >
-            <span>{t('db.feedTargetActive')}</span>
+            <span className="truncate">
+              [{pane.index}] {pane.title}
+            </span>
           </button>
-          {runningPanes.map((pane) => (
-            <button
-              key={pane.id}
-              type="button"
-              onClick={() => void sendTo(pane.id)}
-              className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-[4px] px-2 py-1 text-left text-[11px] text-secondary hover:bg-hover hover:text-primary"
-            >
-              <span className="truncate">
-                [{pane.index}] {pane.title}
-              </span>
-            </button>
-          ))}
-          <button
-            type="button"
-            onClick={() => void sendTo('all')}
-            className="mt-0.5 flex w-full cursor-pointer items-center justify-between border-t border-subtle rounded-[4px] px-2 pt-1.5 pb-1 text-left text-[11px] text-accent-alt hover:bg-hover"
-          >
-            <span>{t('db.feedTargetAll')}</span>
-          </button>
-        </div>
-      ) : null}
+        ))}
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => void sendTo('all')}
+          className="mt-0.5 flex w-full cursor-pointer items-center justify-between border-t border-subtle rounded-skin-sm px-2 pt-1.5 pb-1 text-left text-[11px] text-accent-alt hover:bg-hover"
+        >
+          <span>{t('db.feedTargetAll')}</span>
+        </button>
+      </FloatingMenu>
     </div>
   );
 }

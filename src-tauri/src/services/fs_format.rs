@@ -158,15 +158,18 @@ fn find_formatter_bin(
     canon_root: &Path,
     bin_names: &[&str],
     resolved_env: &ResolvedEnv,
+    trust_local_binaries: bool,
 ) -> Option<PathBuf> {
     let path_str = resolved_env
         .env_map
         .get("PATH")
         .map_or(resolved_env.native_path.as_str(), String::as_str);
     for bin in bin_names {
-        let local_node_bin = canon_root.join("node_modules/.bin").join(bin);
-        if local_node_bin.is_file() {
-            return Some(local_node_bin);
+        if trust_local_binaries {
+            let local_node_bin = canon_root.join("node_modules/.bin").join(bin);
+            if local_node_bin.is_file() {
+                return Some(local_node_bin);
+            }
         }
         for dir in std::env::split_paths(path_str) {
             let candidate = dir.join(bin);
@@ -183,12 +186,18 @@ pub fn format_file_content(
     rel_path: &str,
     content: &str,
     resolved_env: &ResolvedEnv,
+    trust_local_binaries: bool,
 ) -> Result<FormatFileResult, AppError> {
     let (canon_root, _) = fs_service::resolve_safe_path(project_root, "", true)?;
     let _ = fs_service::resolve_safe_path(project_root, rel_path, false)?;
     let candidates = formatter_candidates(rel_path);
     for cand in candidates {
-        let Some(bin_path) = find_formatter_bin(&canon_root, cand.bin_names, resolved_env) else {
+        let Some(bin_path) = find_formatter_bin(
+            &canon_root,
+            cand.bin_names,
+            resolved_env,
+            trust_local_binaries,
+        ) else {
             continue;
         };
         let mut child = Command::new(&bin_path)
@@ -206,11 +215,20 @@ pub fn format_file_content(
                 .write_all(content.as_bytes())
                 .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?;
         }
-        let output = child
-            .wait_with_output()
-            .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let timed = crate::services::env_probe::wait_child_with_timeout(
+            child,
+            std::time::Duration::from_secs(10),
+            8 * 1024 * 1024,
+        )
+        .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?;
+        if timed.timed_out {
+            return Err(AppError::new(
+                ErrorCode::Timeout,
+                format!("{} timed out while formatting file", cand.name),
+            ));
+        }
+        if !timed.status.is_some_and(|s| s.success()) {
+            let stderr = String::from_utf8_lossy(&timed.stderr).trim().to_string();
             return Err(AppError::new(
                 ErrorCode::FsError,
                 if stderr.is_empty() {
@@ -220,7 +238,7 @@ pub fn format_file_content(
                 },
             ));
         }
-        let formatted = String::from_utf8(output.stdout)
+        let formatted = String::from_utf8(timed.stdout)
             .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?;
         let changed = formatted != content;
         return Ok(FormatFileResult {
@@ -285,7 +303,7 @@ mod tests {
             source: EnvProbeSource::Fallback,
             duration_ms: 0,
         };
-        let res = format_file_content(&dir.to_string_lossy(), "README.md", "# hi", &env);
+        let res = format_file_content(&dir.to_string_lossy(), "README.md", "# hi", &env, false);
         assert!(matches!(res, Err(err) if err.code == ErrorCode::FsError));
         let _ = fs::remove_dir_all(&dir);
     }

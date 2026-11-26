@@ -74,6 +74,8 @@ export function formatAppError(err: AppErrorPayload, t: TranslateFn = translate(
     DB_READ_ONLY_BLOCKED: () => t('error.DB_READ_ONLY_BLOCKED', { detail: err.message }),
     DB_UNSAFE_QUERY_BLOCKED: () => t('error.DB_UNSAFE_QUERY_BLOCKED', { detail: err.message }),
     DB_DRIVER_ERROR: () => t('error.DB_DRIVER_ERROR', { detail: err.message }),
+    TIMEOUT: () => t('error.TIMEOUT', { detail: err.message }),
+    AUTH_FAILED: () => t('error.AUTH_FAILED', { detail: err.message }),
     INTERNAL_ERROR: () => t('error.INTERNAL_ERROR', { detail: err.message }),
   };
   const base = map[err.code]();

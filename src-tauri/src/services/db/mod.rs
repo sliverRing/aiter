@@ -35,6 +35,7 @@ use crate::services::db::driver_sqlite::SqliteDriver;
 use crate::services::db::guard::detect_unsafe_query;
 use crate::services::db::sidecar::{SidecarDbDriver, SidecarRegistry};
 use crate::services::db::sql_utils::{build_mutation_sql_preview, SqlDialect};
+use crate::services::env_probe::{EnvService, ResolvedEnv};
 use crate::services::platform::secret_store::SecretStore;
 use crate::services::ssh_tunnel::SshTunnelManager;
 
@@ -109,6 +110,8 @@ pub struct DbManager {
     store: DbConnectionStore,
     sidecars: SidecarRegistry,
     ssh_tunnel_manager: Arc<SshTunnelManager>,
+    env_service: Option<Arc<EnvService>>,
+    connect_lock: Mutex<()>,
     sessions: Mutex<HashMap<String, ActiveSession>>,
     transfers: Mutex<HashMap<String, Arc<AtomicBool>>>,
 }
@@ -125,9 +128,21 @@ impl DbManager {
             sidecars: SidecarRegistry::new(&data_dir),
             data_dir,
             ssh_tunnel_manager,
+            env_service: None,
+            connect_lock: Mutex::new(()),
             sessions: Mutex::new(HashMap::new()),
             transfers: Mutex::new(HashMap::new()),
         }
+    }
+
+    #[must_use]
+    pub fn with_env_service(mut self, env_service: Arc<EnvService>) -> Self {
+        self.env_service = Some(env_service);
+        self
+    }
+
+    fn resolve_env_snapshot(&self) -> Option<ResolvedEnv> {
+        self.env_service.as_ref().map(|svc| svc.get_or_probe())
     }
 
     #[must_use]
@@ -220,7 +235,9 @@ impl DbManager {
                     if let Some(p) = eff_port {
                         cloned.port = Some(p);
                     }
-                    SidecarDbDriver::new(bin, cloned, pw).test_connection()
+                    SidecarDbDriver::new(bin, cloned, pw)
+                        .with_env_map(self.resolve_env_snapshot().map(|e| e.env_map))
+                        .test_connection()
                 }
                 Err(err) => DbConnectionTestResult {
                     ok: false,
@@ -241,6 +258,10 @@ impl DbManager {
         connection_id: &str,
         path_env: Option<String>,
     ) -> Result<DbSessionStatus, AppError> {
+        let _connect_guard = self
+            .connect_lock
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::DbError, "DB connect lock poisoned"))?;
         if let Ok(guard) = self.sessions.lock() {
             if let Some(existing) = guard.get(connection_id) {
                 return Ok(existing.status());
@@ -452,8 +473,20 @@ impl DbManager {
         opts: &ExecOptions,
         path_env: Option<String>,
     ) -> Result<(DbQueryExecResult, DbConnectionConfig), AppError> {
+        self.execute_query_with_mode(connection_id, query_id, sql, opts, path_env, false)
+    }
+
+    pub fn execute_query_with_mode(
+        &self,
+        connection_id: &str,
+        query_id: &str,
+        sql: &str,
+        opts: &ExecOptions,
+        path_env: Option<String>,
+        force_read_only: bool,
+    ) -> Result<(DbQueryExecResult, DbConnectionConfig), AppError> {
         let (drv, cfg, ro) = self.resolve_session_driver(connection_id, path_env)?;
-        let res = drv.execute_query(query_id, sql, opts, ro)?;
+        let res = drv.execute_query(query_id, sql, opts, ro || force_read_only)?;
         Ok((res, cfg))
     }
 
@@ -552,7 +585,30 @@ impl DbManager {
 
     pub fn preview_ddl(&self, spec: &DbTableDesignSpec) -> Result<DbDdlPreviewResult, AppError> {
         let cfg = self.store.get(&spec.connection_id)?;
-        dba::preview_table_ddl(spec, cfg.engine)
+        let existing = if spec.is_new_table {
+            None
+        } else {
+            let drv = self
+                .sessions
+                .lock()
+                .ok()
+                .and_then(|g| g.get(&spec.connection_id).map(|s| Arc::clone(&s.driver)));
+            drv.and_then(|d| d.inspect_schema(spec.schema.as_deref()).ok())
+                .and_then(|tree| {
+                    let target_name = spec
+                        .original_table_name
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(&spec.table_name);
+                    let target_sc = spec.schema.as_deref().filter(|s| !s.is_empty());
+                    tree.schemas
+                        .into_iter()
+                        .filter(|sc| target_sc.is_none_or(|t| sc.schema_name == t))
+                        .flat_map(|sc| sc.tables)
+                        .find(|t| t.name == target_name)
+                })
+        };
+        dba::preview_table_ddl_with_existing(spec, cfg.engine, existing.as_ref())
     }
 
     pub fn schema_diff(
@@ -586,8 +642,15 @@ impl DbManager {
     where
         F: FnMut(DbTransferProgressEvent),
     {
+        let resolved_env = self.resolve_env_snapshot();
+        let effective_path = resolved_env
+            .as_ref()
+            .and_then(|e| e.env_map.get("PATH").map(String::as_str))
+            .filter(|s| !s.is_empty())
+            .or(path_env)
+            .map(ToString::to_string);
         let (drv, cfg, _) =
-            self.resolve_session_driver(&req.connection_id, path_env.map(ToString::to_string))?;
+            self.resolve_session_driver(&req.connection_id, effective_path.clone())?;
         let pw = self.store.resolve_password(&cfg)?;
         let (eff_host, eff_port) = self
             .sessions
@@ -598,19 +661,25 @@ impl DbManager {
                     .map(|s| (s.effective_host.clone(), s.effective_port))
             })
             .unwrap_or((None, None));
-        let cancel_flag = self.register_transfer(&req.transfer_id);
+        let transfer_id = if req.transfer_id.trim().is_empty() {
+            format!("tx-{}", uuid::Uuid::new_v4().simple())
+        } else {
+            req.transfer_id.clone()
+        };
+        let cancel_flag = self.register_transfer(&transfer_id);
         let res = dba::export_data(
             drv.as_ref(),
             &cfg,
             pw.as_deref(),
             eff_host.as_deref(),
             eff_port,
-            path_env,
+            resolved_env.as_ref(),
+            effective_path.as_deref(),
             req,
             &cancel_flag,
             on_progress,
         );
-        self.unregister_transfer(&req.transfer_id);
+        self.unregister_transfer(&transfer_id);
         res
     }
 
@@ -625,9 +694,14 @@ impl DbManager {
     {
         let (drv, cfg, ro) =
             self.resolve_session_driver(&req.connection_id, path_env.map(ToString::to_string))?;
-        let cancel_flag = self.register_transfer(&req.transfer_id);
+        let transfer_id = if req.transfer_id.trim().is_empty() {
+            format!("tx-{}", uuid::Uuid::new_v4().simple())
+        } else {
+            req.transfer_id.clone()
+        };
+        let cancel_flag = self.register_transfer(&transfer_id);
         let res = dba::import_data(drv.as_ref(), &cfg, ro, req, &cancel_flag, on_progress);
-        self.unregister_transfer(&req.transfer_id);
+        self.unregister_transfer(&transfer_id);
         res
     }
 
@@ -699,14 +773,20 @@ impl DbManager {
             DbEngine::Mssql => 1433,
             _ => 5432,
         });
-        let info = self.ssh_tunnel_manager.acquire(
+        let resolved = self.resolve_env_snapshot();
+        let mut env_map = resolved.map(|e| e.env_map);
+        if let Some(pe) = path_env {
+            let map = env_map.get_or_insert_with(HashMap::new);
+            map.entry("PATH".to_string()).or_insert(pe);
+        }
+        let info = self.ssh_tunnel_manager.acquire_with_env(
             &SshTunnelAcquireRequest {
                 host_id: ssh_host_id.to_string(),
                 remote_host,
                 remote_port,
                 local_port: None,
             },
-            path_env,
+            env_map,
         )?;
         Ok((
             Some(info.tunnel_id),
@@ -751,7 +831,8 @@ impl DbManager {
                 if let Some(p) = eff_port {
                     cloned.port = Some(p);
                 }
-                let d = SidecarDbDriver::new(bin, cloned, pw);
+                let d = SidecarDbDriver::new(bin, cloned, pw)
+                    .with_env_map(self.resolve_env_snapshot().map(|e| e.env_map));
                 let probe = d.test_connection();
                 if !probe.ok {
                     return Err(AppError::new(ErrorCode::DbDriverError, probe.message));

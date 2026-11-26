@@ -5,7 +5,7 @@ import { formatAppError, useI18n } from '@/core/i18n';
 import { normalizeIpcError, pickExecutableFile } from '@/core/ipc';
 import { useToastStore } from '@/core/toast';
 import { CliBrandEmblem, SkinIcon } from '@/design-system/icons';
-import { Keycap, SkinAmbientStage } from '@/design-system/primitives';
+import { Keycap, SkinAmbientStage, hasOpenModalInStack } from '@/design-system/primitives';
 import { useHistoryStore } from '@/features/history';
 import { usePresetStore } from '@/features/presets';
 import { useRemoteStore } from '@/features/remote';
@@ -112,6 +112,7 @@ export function QuickLauncher({ paneId, isFocused }: QuickLauncherProps) {
       if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
       const ws = useWorkspaceStore.getState();
       if (
+        hasOpenModalInStack() ||
         ws.settingsOpen ||
         ws.skinSwitcherOpen ||
         ws.quickOpenVisible ||

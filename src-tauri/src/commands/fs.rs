@@ -220,9 +220,11 @@ pub async fn fs_format_file(
         .resolve_fs_provider(Some(window.label()), &project_root)?;
     let root = provider.root().to_string();
     let env_service = state.env_service.clone();
+    let cfg_service = state.config_service.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let resolved_env = env_service.get_or_probe();
-        fs_format::format_file_content(&root, &rel_path, &content, &resolved_env)
+        let trusted = cfg_service.is_local_binaries_trusted(&root);
+        fs_format::format_file_content(&root, &rel_path, &content, &resolved_env, trusted)
     })
     .await
     .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?

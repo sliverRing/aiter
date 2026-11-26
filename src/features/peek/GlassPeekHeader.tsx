@@ -2,7 +2,7 @@ import type { GitDiffScope, PeekViewMode } from '@/core/contracts/generated';
 import { useI18n } from '@/core/i18n';
 import { getShortcutKeycaps } from '@/core/shortcuts/registry';
 import { FileTypeIcon, SkinIcon } from '@/design-system/icons';
-import { encodeTooltipKeys } from '@/design-system/primitives';
+import { SegmentedControl, Select, encodeTooltipKeys } from '@/design-system/primitives';
 import { useSkinStore } from '@/skins';
 import { isBinaryImagePath, resolvePreviewKind } from './previewHelpers';
 import type { PeekDiffLayout } from './store';
@@ -98,62 +98,67 @@ export function GlassPeekHeader({
 
       <div className="flex shrink-0 items-center gap-1">
         {!commitShortHash ? (
-          <div className="flex items-center rounded-skin-sm bg-terminal/55 p-0.5 text-[11px]">
-            {!hideCodeTab ? (
-              <button
-                type="button"
-                onClick={() => onSetViewMode('code')}
-                className={[
-                  'inline-flex h-[20px] cursor-pointer items-center gap-1 rounded-[4px] px-1.5 font-medium transition-colors',
-                  viewMode === 'code' ? 'bg-active text-primary' : 'text-muted hover:text-primary',
-                ].join(' ')}
-              >
-                <SkinIcon name="view-code" size={14} packId={packId} />
-                <span>{t('peek.modeCode')}</span>
-              </button>
-            ) : null}
-            {previewKind !== null ? (
-              <button
-                type="button"
-                onClick={() => onSetViewMode('preview')}
-                className={[
-                  'inline-flex h-[20px] cursor-pointer items-center gap-1 rounded-[4px] px-1.5 font-medium transition-colors',
-                  viewMode === 'preview'
-                    ? 'bg-active text-primary'
-                    : 'text-muted hover:text-primary',
-                ].join(' ')}
-              >
-                <SkinIcon name="eye" size={14} packId={packId} />
-                <span>{t('peek.modePreview')}</span>
-              </button>
-            ) : null}
+          <div className="flex items-center gap-1">
+            <SegmentedControl
+              value={viewMode}
+              onChange={onSetViewMode}
+              ariaLabel={t('peek.modeCode')}
+              options={[
+                ...(!hideCodeTab
+                  ? [
+                      {
+                        id: 'code' as const,
+                        label: (
+                          <span className="inline-flex items-center gap-1">
+                            <SkinIcon name="view-code" size={14} packId={packId} />
+                            <span>{t('peek.modeCode')}</span>
+                          </span>
+                        ),
+                      },
+                    ]
+                  : []),
+                ...(previewKind !== null
+                  ? [
+                      {
+                        id: 'preview' as const,
+                        label: (
+                          <span className="inline-flex items-center gap-1">
+                            <SkinIcon name="eye" size={14} packId={packId} />
+                            <span>{t('peek.modePreview')}</span>
+                          </span>
+                        ),
+                      },
+                    ]
+                  : []),
+                ...(!isRemoteSftp
+                  ? [
+                      {
+                        id: 'diff' as const,
+                        label: (
+                          <span className="inline-flex items-center gap-1">
+                            <SkinIcon name="view-diff" size={14} packId={packId} />
+                            <span>{t('peek.modeDiff')}</span>
+                          </span>
+                        ),
+                      },
+                    ]
+                  : []),
+              ]}
+            />
             {previewKind === 'markdown' && onToggleMarkdownSplit ? (
               <button
                 type="button"
                 onClick={onToggleMarkdownSplit}
                 data-tooltip={t('peek.mdSplitAria')}
                 className={[
-                  'inline-flex h-[20px] cursor-pointer items-center gap-1 rounded-[4px] px-1.5 font-medium transition-colors',
+                  'inline-flex h-[24px] cursor-pointer items-center gap-1 rounded-skin-sm px-1.5 text-[11px] font-medium transition-colors',
                   markdownSplit && viewMode === 'preview'
                     ? 'bg-active text-accent-alt'
-                    : 'text-muted hover:text-primary',
+                    : 'text-muted hover:bg-hover hover:text-primary',
                 ].join(' ')}
               >
                 <SkinIcon name="split-horizontal" size={14} packId={packId} />
                 <span>{t('peek.mdSplitLabel')}</span>
-              </button>
-            ) : null}
-            {!isRemoteSftp ? (
-              <button
-                type="button"
-                onClick={() => onSetViewMode('diff')}
-                className={[
-                  'inline-flex h-[20px] cursor-pointer items-center gap-1 rounded-[4px] px-1.5 font-medium transition-colors',
-                  viewMode === 'diff' ? 'bg-active text-primary' : 'text-muted hover:text-primary',
-                ].join(' ')}
-              >
-                <SkinIcon name="view-diff" size={14} packId={packId} />
-                <span>{t('peek.modeDiff')}</span>
               </button>
             ) : null}
           </div>
@@ -171,25 +176,16 @@ export function GlassPeekHeader({
         ) : null}
 
         {viewMode === 'diff' && !commitShortHash && onSetDiffScope ? (
-          <div className="flex items-center rounded-skin-sm bg-terminal/55 p-0.5 text-[10.5px]">
-            {(['worktree', 'staged', 'head'] as const).map((sc) => (
-              <button
-                key={sc}
-                type="button"
-                onClick={() => onSetDiffScope(sc)}
-                className={[
-                  'h-[20px] cursor-pointer rounded-[4px] px-1.5 font-medium transition-colors',
-                  diffScope === sc ? 'bg-active text-primary' : 'text-muted hover:text-primary',
-                ].join(' ')}
-              >
-                {sc === 'worktree'
-                  ? t('peek.diffScopeWorktree')
-                  : sc === 'staged'
-                    ? t('peek.diffScopeStaged')
-                    : t('peek.diffScopeHead')}
-              </button>
-            ))}
-          </div>
+          <SegmentedControl
+            value={diffScope}
+            onChange={onSetDiffScope}
+            ariaLabel={t('peek.modeDiff')}
+            options={[
+              { id: 'worktree', label: t('peek.diffScopeWorktree') },
+              { id: 'staged', label: t('peek.diffScopeStaged') },
+              { id: 'head', label: t('peek.diffScopeHead') },
+            ]}
+          />
         ) : null}
 
         {viewMode === 'diff' ? (
@@ -231,18 +227,14 @@ export function GlassPeekHeader({
 
         {secondaryTabOptions && onSelectSecondaryTab ? (
           <div className="ml-1 flex items-center gap-1 border-l border-subtle pl-1.5">
-            <select
-              aria-label={t('peek.splitCompareSelectPlaceholder')}
+            <Select
+              ariaLabel={t('peek.splitCompareSelectPlaceholder')}
               value={selectedSecondaryTabId ?? ''}
-              onChange={(e) => onSelectSecondaryTab(e.target.value)}
-              className="skin-input h-[22px] max-w-[130px] cursor-pointer px-1.5 text-[10.5px] text-primary outline-none"
-            >
-              {secondaryTabOptions.map((opt) => (
-                <option key={opt.id} value={opt.id}>
-                  {opt.title}
-                </option>
-              ))}
-            </select>
+              onChange={onSelectSecondaryTab}
+              size="sm"
+              className="max-w-[130px]"
+              options={secondaryTabOptions.map((opt) => ({ value: opt.id, label: opt.title }))}
+            />
             {onSwapSplit ? (
               <button
                 type="button"

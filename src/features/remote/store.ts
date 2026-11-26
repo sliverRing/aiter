@@ -10,8 +10,10 @@ import type {
   SshTunnelInfo,
   WindowOpenRemoteSftpResult,
 } from '@/core/contracts/generated';
+import { formatAppError, translate } from '@/core/i18n';
 import {
   dockerListContainers,
+  normalizeIpcError,
   sftpHostStats,
   sshHostDelete,
   sshHostSave,
@@ -22,6 +24,7 @@ import {
   sshTunnelStatus,
   windowOpenRemoteSftp,
 } from '@/core/ipc';
+import { showToast } from '@/core/toast';
 
 export type RemoteManagerTab = 'hosts' | 'tunnels' | 'docker';
 
@@ -37,6 +40,7 @@ interface RemoteState {
   testingHostId: string | null;
   testResults: Record<string, SshHostTestResult>;
   remoteStats: SshHostStats | null;
+  error: string | null;
   setManagerOpen: (open: boolean, tab?: RemoteManagerTab) => void;
   setActiveTab: (tab: RemoteManagerTab) => void;
   loadHosts: () => Promise<SshHostConfig[]>;
@@ -67,6 +71,7 @@ export const useRemoteStore = create<RemoteState>((set, get) => ({
   testingHostId: null,
   testResults: {},
   remoteStats: null,
+  error: null,
 
   setManagerOpen: (open, tab) => {
     set((state) => ({
@@ -83,25 +88,29 @@ export const useRemoteStore = create<RemoteState>((set, get) => ({
   setActiveTab: (activeTab) => set({ activeTab }),
 
   loadHosts: async () => {
-    set({ loadingHosts: true });
+    set({ loadingHosts: true, error: null });
     try {
       const hosts = await sshHostsList();
-      set({ hosts, hostsLoaded: true, loadingHosts: false });
+      set({ hosts, hostsLoaded: true, loadingHosts: false, error: null });
       return hosts;
-    } catch {
-      set({ loadingHosts: false });
+    } catch (err: unknown) {
+      const msg = formatAppError(normalizeIpcError(err), translate());
+      set({ loadingHosts: false, error: msg });
+      showToast(msg, 'error');
       return get().hosts;
     }
   },
 
   loadDocker: async () => {
-    set({ loadingDocker: true });
+    set({ loadingDocker: true, error: null });
     try {
       const dockerContainers = await dockerListContainers();
       set({ dockerContainers, loadingDocker: false });
       return dockerContainers;
-    } catch {
-      set({ loadingDocker: false });
+    } catch (err: unknown) {
+      const msg = formatAppError(normalizeIpcError(err), translate());
+      set({ loadingDocker: false, error: msg });
+      showToast(msg, 'error');
       return [];
     }
   },
@@ -109,9 +118,12 @@ export const useRemoteStore = create<RemoteState>((set, get) => ({
   loadTunnels: async () => {
     try {
       const tunnels = await sshTunnelStatus();
-      set({ tunnels });
+      set({ tunnels, error: null });
       return tunnels;
-    } catch {
+    } catch (err: unknown) {
+      const msg = formatAppError(normalizeIpcError(err), translate());
+      set({ error: msg });
+      showToast(msg, 'error');
       return [];
     }
   },

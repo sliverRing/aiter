@@ -4,6 +4,7 @@ import { WebglAddon } from '@xterm/addon-webgl';
 import { Terminal } from '@xterm/xterm';
 import { useEffect, useRef, useState } from 'react';
 
+import { AITER_APP_VERSION } from '@/core/appMeta';
 import { formatAppError, translate, useI18n } from '@/core/i18n';
 import {
   clipboardReadText,
@@ -35,8 +36,6 @@ import {
   trimSelectionTrailingSpaces,
   wrapBracketedPaste,
 } from '@/core/utils';
-import { SkinIcon } from '@/design-system/icons';
-import { IconButton } from '@/design-system/primitives';
 import { usePeekStore } from '@/features/peek';
 import { usePresetStore } from '@/features/presets';
 import { useWorkspaceStore } from '@/features/workspace';
@@ -47,6 +46,7 @@ import {
   TerminalContextMenu,
   type TerminalContextMenuState,
 } from './TerminalContextMenu';
+import { type FailedCommandBannerState, XtermPaneOverlays } from './XtermPaneOverlays';
 import {
   CommandBlockTracker,
   type VisibleCommandMarker,
@@ -81,15 +81,8 @@ import {
 } from './xtermHelpers';
 
 const encoder = new TextEncoder();
-const AITER_APP_VERSION = '0.1.0';
 
-interface FailedCommandState {
-  id: number;
-  command: string;
-  exitCode: number;
-  output: string;
-  cwd: string;
-}
+type FailedCommandState = FailedCommandBannerState;
 
 function attachPaneWebglAddon(
   paneId: string,
@@ -648,8 +641,10 @@ export function XtermPane({
     };
     fitAndResizeRef.current = fitAndResize;
 
+    let spawnGen = 0;
     const spawnSession = (isReconnect = false) => {
       if (disposed) return;
+      const myGen = ++spawnGen;
       if (isReconnect) {
         if (activePtyId) {
           void ptyKill(activePtyId);
@@ -677,7 +672,7 @@ export function XtermPane({
         (chunk) => frameGate.push(chunk),
       ).then(
         (resp) => {
-          if (disposed) {
+          if (disposed || myGen !== spawnGen) {
             void ptyKill(resp.ptyId);
             return;
           }
@@ -1135,133 +1130,39 @@ export function XtermPane({
           onClose={() => setPaneSearchOpen(paneId, false)}
         />
       ) : null}
-      {showThemeMismatchPill ? (
-        <div
-          className={[
-            'glass-surface modal-enter absolute right-3 z-20 flex max-w-[calc(100%-24px)] items-center gap-1.5 rounded-skin-md px-2.5 py-1 text-[11px] text-primary',
-            searchOpen ? 'top-12' : 'top-2',
-          ].join(' ')}
-        >
-          <span className="truncate text-secondary">{t('terminal.themeMismatchNotice')}</span>
-          {activePreset && canResumePreset ? (
-            <button
-              type="button"
-              onClick={() =>
-                resumePane(
-                  paneId,
-                  activePreset,
-                  usePresetStore.getState().detectMap[activePreset.id],
-                )
-              }
-              className="skin-btn-primary shrink-0 cursor-pointer px-2 py-0.5 text-[10px] font-medium"
-            >
-              {t('terminal.themeMismatchResume')}
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => restartPane(paneId)}
-              className="skin-btn-primary shrink-0 cursor-pointer px-2 py-0.5 text-[10px] font-medium"
-            >
-              {t('terminal.themeMismatchRestart')}
-            </button>
-          )}
-          <button
-            type="button"
-            aria-label={t('common.close')}
-            onClick={() => setThemeMismatchDismissed(true)}
-            className="shrink-0 cursor-pointer rounded-[4px] p-0.5 text-muted hover:bg-hover hover:text-primary"
-          >
-            <SkinIcon name="close" size={14} packId={activeSkin.icons.packId} />
-          </button>
-        </div>
-      ) : null}
-      {scrolledUp ? (
-        <button
-          type="button"
-          onClick={() => {
-            termRef.current?.scrollToBottom();
-            termRef.current?.focus();
-            setScrolledUp(false);
-            setHasNewOutput(false);
-          }}
-          className={[
-            'glass-surface modal-enter absolute right-3 z-20 inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-medium text-primary transition-colors hover:border-strong',
-            scrollBottomClass,
-          ].join(' ')}
-        >
-          <SkinIcon
-            name="scroll-bottom"
-            size={14}
-            packId={activeSkin.icons.packId}
-            className="text-accent-alt"
-          />
-          <span>{hasNewOutput ? t('terminal.newOutputJump') : t('terminal.scrollToBottom')}</span>
-        </button>
-      ) : null}
-      {failedBlock ? (
-        <div
-          className={[
-            'glass-surface modal-enter absolute right-3 z-20 flex max-w-[calc(100%-24px)] items-center gap-1.5 rounded-skin-md px-2.5 py-1 text-[11px] text-primary',
-            exitMessage ? 'bottom-14' : 'bottom-3',
-          ].join(' ')}
-        >
-          <span className="shrink-0 rounded-[4px] bg-status-deleted/15 px-1.5 py-0.5 font-mono text-[10px] font-medium text-status-deleted tabular-nums-strict">
-            {t('terminal.failedExitLabel', { code: failedBlock.exitCode })}
-          </span>
-          {failedBlock.command ? (
-            <span className="max-w-[140px] truncate font-mono text-[10px] text-muted">
-              {failedBlock.command}
-            </span>
-          ) : null}
-          <button
-            type="button"
-            onClick={() => {
-              copyCommandOutput(failedBlock.output, true);
-              setFailedBlock(null);
-            }}
-            className="glass-pill cursor-pointer rounded-skin-sm px-2 py-0.5 text-[10px] font-medium text-secondary hover:text-primary"
-          >
-            {t('terminal.copyOutputBtn')}
-          </button>
-          {!isQuickTerminal ? (
-            <button
-              type="button"
-              onClick={() => {
-                diagnoseFailedCommand(
-                  paneId,
-                  failedBlock.command,
-                  failedBlock.exitCode,
-                  failedBlock.output,
-                  failedBlock.cwd,
-                );
-                setFailedBlock(null);
-              }}
-              className="skin-btn-primary inline-flex cursor-pointer items-center gap-1 px-2 py-0.5 text-[10px] font-medium"
-            >
-              <SkinIcon name="send-to-terminal" size={14} packId={activeSkin.icons.packId} />
-              <span>{t('terminal.diagnoseWithAiBtn')}</span>
-            </button>
-          ) : null}
-          <button
-            type="button"
-            aria-label={t('common.close')}
-            onClick={() => setFailedBlock(null)}
-            className="cursor-pointer rounded-[4px] p-0.5 text-muted hover:bg-hover hover:text-primary"
-          >
-            <SkinIcon name="close" size={14} packId={activeSkin.icons.packId} />
-          </button>
-        </div>
-      ) : null}
-      {exitMessage && !isSshPane ? (
-        <div className="glass-surface absolute right-3 bottom-3 z-20 flex items-center gap-2 rounded-skin-md px-3 py-1.5 text-[12px] text-primary">
-          <span>{exitMessage}</span>
-          <IconButton label={t('terminal.restartButton')} onClick={() => restartPane(paneId)}>
-            <SkinIcon name="resume-session" size={14} packId={activeSkin.icons.packId} />
-            <span>{t('terminal.restartButton')}</span>
-          </IconButton>
-        </div>
-      ) : null}
+      <XtermPaneOverlays
+        paneId={paneId}
+        packId={activeSkin.icons.packId}
+        searchOpen={searchOpen}
+        showThemeMismatchPill={showThemeMismatchPill}
+        activePreset={activePreset}
+        canResumePreset={canResumePreset}
+        scrolledUp={scrolledUp}
+        hasNewOutput={hasNewOutput}
+        scrollBottomClass={scrollBottomClass}
+        failedBlock={failedBlock}
+        exitMessage={exitMessage}
+        isSshPane={isSshPane}
+        isQuickTerminal={isQuickTerminal}
+        onResumePane={(id, preset, detect) => resumePane(id, preset, detect)}
+        onRestartPane={(id) => restartPane(id)}
+        onDismissThemeMismatch={() => setThemeMismatchDismissed(true)}
+        onScrollToBottom={() => {
+          termRef.current?.scrollToBottom();
+          termRef.current?.focus();
+          setScrolledUp(false);
+          setHasNewOutput(false);
+        }}
+        onCopyFailedOutput={(out) => {
+          copyCommandOutput(out, true);
+          setFailedBlock(null);
+        }}
+        onDiagnoseFailed={(blk) => {
+          diagnoseFailedCommand(paneId, blk.command, blk.exitCode, blk.output, blk.cwd);
+          setFailedBlock(null);
+        }}
+        onDismissFailed={() => setFailedBlock(null)}
+      />
       <TerminalContextMenu
         menu={contextMenu}
         hasSelection={Boolean(termRef.current?.hasSelection())}

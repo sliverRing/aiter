@@ -25,8 +25,13 @@ import { extractPeekSelection } from './selectionHelpers';
 import type { PeekSelection } from './store';
 
 const vimSaveHandlers = new WeakMap<EditorView, () => void>();
-let lastFocusedSaveHandler: (() => void) | null = null;
 let vimExRegistered = false;
+
+function extractCm6View(cm: unknown): EditorView | null {
+  if (typeof cm !== 'object' || cm === null || !('cm6' in cm)) return null;
+  const candidate = cm.cm6;
+  return candidate instanceof EditorView ? candidate : null;
+}
 
 const setFlashLineEffect = StateEffect.define<number | null>();
 
@@ -207,9 +212,6 @@ export function CodeMirrorEditor({
         wrap.of(wordWrap ? EditorView.lineWrapping : []),
         lsp.of([]),
         EditorView.updateListener.of((update) => {
-          if (update.focusChanged && update.view.hasFocus) {
-            lastFocusedSaveHandler = () => callbacksRef.current.onSave();
-          }
           if (update.docChanged && !applyingExternalRef.current) {
             callbacksRef.current.onChange(update.state.doc.toString());
           }
@@ -224,7 +226,6 @@ export function CodeMirrorEditor({
     const view = new EditorView({ state, parent: host });
     viewRef.current = view;
     vimSaveHandlers.set(view, () => callbacksRef.current.onSave());
-    lastFocusedSaveHandler = () => callbacksRef.current.onSave();
     callbacksRef.current.onCursorChange?.(readCursorInfo(view.state));
 
     return () => {
@@ -299,11 +300,9 @@ export function CodeMirrorEditor({
       if (!vimExRegistered) {
         vimExRegistered = true;
         Vim.defineEx('write', 'w', (cm) => {
-          const cm6 = (cm as unknown as { cm6?: EditorView }).cm6;
+          const cm6 = extractCm6View(cm);
           if (cm6) {
             vimSaveHandlers.get(cm6)?.();
-          } else {
-            lastFocusedSaveHandler?.();
           }
         });
       }

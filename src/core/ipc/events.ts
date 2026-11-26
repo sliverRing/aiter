@@ -115,3 +115,27 @@ export async function onDbTransferProgress(
     handler(e.payload),
   );
 }
+
+export function subscribeTauriEvent<T>(
+  subscribe: (handler: (event: T) => void) => Promise<UnlistenFn>,
+  handler: (event: T) => void,
+): () => void {
+  let cancelled = false;
+  let unlisten: UnlistenFn | undefined;
+  void subscribe((evt) => {
+    if (!cancelled) handler(evt);
+  }).then(
+    (fn) => {
+      if (cancelled) fn();
+      else unlisten = fn;
+    },
+    () => {},
+  );
+  return () => {
+    cancelled = true;
+    if (unlisten) {
+      unlisten();
+      unlisten = undefined;
+    }
+  };
+}

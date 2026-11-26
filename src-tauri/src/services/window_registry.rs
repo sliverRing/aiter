@@ -215,6 +215,14 @@ impl WindowRegistry {
         }
     }
 
+    pub fn clear_all(&self) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.windows.clear();
+            guard.peek_sources.clear();
+            guard.peek_payloads.clear();
+        }
+    }
+
     pub fn window_snapshot(&self, label: &str) -> (WorkspaceKind, Option<String>) {
         self.inner
             .lock()
@@ -276,26 +284,83 @@ impl WindowRegistry {
         window_label: Option<&str>,
         project_root: &str,
     ) -> Result<Arc<dyn WorkspaceFsProvider>, AppError> {
+        let req_trimmed = project_root.trim();
         if let Some(label) = window_label {
-            if let Ok(guard) = self.inner.lock() {
-                if let Some(provider) = guard
-                    .windows
-                    .get(label)
-                    .and_then(|entry| entry.fs_provider.as_ref())
-                {
-                    if project_root.trim().is_empty() || provider.root() == project_root {
-                        return Ok(Arc::clone(provider));
-                    }
+            let guard = self.inner.lock().map_err(|_| {
+                AppError::new(ErrorCode::InternalError, "Window registry lock poisoned")
+            })?;
+            let Some(entry) = guard.windows.get(label) else {
+                return Err(AppError::new(
+                    ErrorCode::PathOutOfBounds,
+                    "Window is not bound to an active workspace",
+                ));
+            };
+            if let Some(provider) = entry.fs_provider.as_ref() {
+                if req_trimmed.is_empty() || provider.root() == req_trimmed {
+                    return Ok(Arc::clone(provider));
                 }
+                let norm_req = std::fs::canonicalize(req_trimmed).map_or_else(
+                    |_| req_trimmed.to_string(),
+                    |p| p.to_string_lossy().to_string(),
+                );
+                let norm_prov = std::fs::canonicalize(provider.root()).map_or_else(
+                    |_| provider.root().to_string(),
+                    |p| p.to_string_lossy().to_string(),
+                );
+                if norm_req == norm_prov {
+                    return Ok(Arc::clone(provider));
+                }
+                return Err(AppError::new(
+                    ErrorCode::PathOutOfBounds,
+                    "Requested workspace root does not match window workspace",
+                ));
+            }
+            if label.starts_with("peek-")
+                || matches!(
+                    entry.kind,
+                    WorkspaceKind::Welcome | WorkspaceKind::RemoteSftp
+                )
+            {
+                return Err(AppError::new(
+                    ErrorCode::PathOutOfBounds,
+                    "Window has no bound filesystem provider",
+                ));
             }
         }
-        if project_root.trim().is_empty() {
+        if req_trimmed.is_empty() {
             return Err(AppError::new(
                 ErrorCode::InvalidInput,
                 "Workspace root path is empty",
             ));
         }
-        Ok(Arc::new(LocalFsProvider::new(project_root)))
+        Ok(Arc::new(LocalFsProvider::new(req_trimmed)))
+    }
+
+    pub fn bind_peek_provider(&self, peek_label: &str, source_label: &str, fallback_root: &str) {
+        if let Ok(mut guard) = self.inner.lock() {
+            let source_entry = guard.windows.get(source_label).cloned();
+            if let Some(src) = source_entry {
+                let provider = src.fs_provider.or_else(|| {
+                    (!fallback_root.trim().is_empty()).then(|| {
+                        Arc::new(LocalFsProvider::new(fallback_root))
+                            as Arc<dyn WorkspaceFsProvider>
+                    })
+                });
+                let root = src.project_root.or_else(|| {
+                    (!fallback_root.trim().is_empty()).then(|| fallback_root.to_string())
+                });
+                guard.windows.insert(
+                    peek_label.to_string(),
+                    WindowEntry {
+                        kind: src.kind,
+                        project_root: root,
+                        remote_host_id: src.remote_host_id,
+                        fs_provider: provider,
+                        sftp_provider: src.sftp_provider,
+                    },
+                );
+            }
+        }
     }
 
     pub fn register_peek_source(&self, peek_label: &str, source_label: &str) {
@@ -374,6 +439,13 @@ mod tests {
 
         let provider = reg.resolve_fs_provider(Some("win-live"), "/repo/two");
         assert!(matches!(provider, Ok(ref p) if p.root() == "/repo/two"));
+        assert!(reg
+            .resolve_fs_provider(Some("win-live"), "/repo/other")
+            .is_err());
+        assert!(reg
+            .resolve_fs_provider(Some("peek-unbound"), "/repo/two")
+            .is_err());
+        assert!(reg.resolve_fs_provider(Some("main"), "/repo/two").is_err());
         assert!(reg.resolve_fs_provider(None, "").is_err());
 
         reg.set_kind("win-live", WorkspaceKind::ScratchHome);

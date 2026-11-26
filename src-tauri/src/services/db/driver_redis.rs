@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 use std::time::Instant;
 
 use chrono::Utc;
@@ -12,7 +13,49 @@ use crate::contracts::{
 };
 use crate::error::{AppError, ErrorCode};
 use crate::services::db::guard::is_redis_write_command;
+use crate::services::db::sql_utils::format_std_error_chain;
 use crate::services::db::DbDriver;
+
+fn redis_err(err: &redis::RedisError) -> AppError {
+    AppError::new(ErrorCode::DbError, format_std_error_chain(err))
+}
+
+fn percent_encode_userinfo(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for b in raw.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(char::from(b));
+        } else {
+            let _ = write!(out, "%{b:02X}");
+        }
+    }
+    out
+}
+
+pub(crate) fn build_redis_url(
+    ssl_mode: DbSslMode,
+    username: Option<&str>,
+    password: Option<&str>,
+    host: &str,
+    port: u16,
+    db_index: u32,
+) -> String {
+    let scheme = match ssl_mode {
+        DbSslMode::Require | DbSslMode::VerifyCa | DbSslMode::VerifyFull => "rediss",
+        _ => "redis",
+    };
+    let auth = match (username, password) {
+        (Some(u), Some(p)) => format!(
+            "{}:{}@",
+            percent_encode_userinfo(u),
+            percent_encode_userinfo(p)
+        ),
+        (None, Some(p)) => format!(":{}@", percent_encode_userinfo(p)),
+        (Some(u), None) => format!("{}@", percent_encode_userinfo(u)),
+        (None, None) => String::new(),
+    };
+    format!("{scheme}://{auth}{host}:{port}/{db_index}")
+}
 
 pub struct RedisDriver {
     connection_id: String,
@@ -58,7 +101,7 @@ impl RedisDriver {
         let mut conn = drv.open_conn()?;
         let pong: String = cmd("PING")
             .query(&mut conn)
-            .map_err(|e| AppError::new(ErrorCode::DbError, e.to_string()))?;
+            .map_err(|e| AppError::new(ErrorCode::DbError, format_std_error_chain(&e)))?;
         Ok((drv, format!("Redis ({pong})")))
     }
 
@@ -86,25 +129,27 @@ impl RedisDriver {
     }
 
     fn open_conn(&self) -> Result<Connection, AppError> {
-        let scheme = match self.ssl_mode {
-            DbSslMode::Require => "rediss",
-            _ => "redis",
-        };
-        let auth = match (&self.username, &self.password) {
-            (Some(u), Some(p)) => format!("{u}:{p}@"),
-            (None, Some(p)) => format!(":{p}@"),
-            (Some(u), None) => format!("{u}@"),
-            (None, None) => String::new(),
-        };
-        let url = format!(
-            "{scheme}://{auth}{}:{}/{}",
-            self.host, self.port, self.db_index
+        let url = build_redis_url(
+            self.ssl_mode,
+            self.username.as_deref(),
+            self.password.as_deref(),
+            &self.host,
+            self.port,
+            self.db_index,
         );
         let client = Client::open(url)
             .map_err(|e| AppError::new(ErrorCode::DbError, format!("Redis URL error: {e}")))?;
-        client
-            .get_connection()
-            .map_err(|e| AppError::new(ErrorCode::DbError, format!("Redis connect failed: {e}")))
+        let conn = client
+            .get_connection_with_timeout(std::time::Duration::from_secs(8))
+            .map_err(|e| {
+                AppError::new(
+                    ErrorCode::DbError,
+                    format!("Redis connect failed: {}", format_std_error_chain(&e)),
+                )
+            })?;
+        let _ = conn.set_read_timeout(Some(std::time::Duration::from_secs(15)));
+        let _ = conn.set_write_timeout(Some(std::time::Duration::from_secs(15)));
+        Ok(conn)
     }
 
     /// Non-blocking cursor SCAN (never calls KEYS *).
@@ -130,7 +175,7 @@ impl RedisDriver {
             .arg("COUNT")
             .arg(count)
             .query(&mut conn)
-            .map_err(|e| AppError::new(ErrorCode::DbError, e.to_string()))?;
+            .map_err(|e| AppError::new(ErrorCode::DbError, format_std_error_chain(&e)))?;
 
         let mut keys = Vec::with_capacity(raw_keys.len());
         for key in raw_keys {
@@ -153,7 +198,7 @@ impl RedisDriver {
         let tstr: String = cmd("TYPE")
             .arg(key)
             .query(&mut conn)
-            .map_err(|e| AppError::new(ErrorCode::DbError, e.to_string()))?;
+            .map_err(|e| AppError::new(ErrorCode::DbError, format_std_error_chain(&e)))?;
         let ttl_secs: i64 = cmd("TTL").arg(key).query(&mut conn).unwrap_or(-1);
         let value_type = parse_redis_type(&tstr);
 
@@ -248,53 +293,53 @@ impl RedisDriver {
                     .arg(&req.key)
                     .arg(val)
                     .query::<()>(&mut conn)
-                    .map_err(|e| AppError::new(ErrorCode::DbError, e.to_string()))?;
+                    .map_err(|e| redis_err(&e))?;
             }
             DbRedisValueType::Hash => {
                 cmd("DEL")
                     .arg(&req.key)
                     .query::<()>(&mut conn)
-                    .map_err(|e| AppError::new(ErrorCode::DbError, e.to_string()))?;
+                    .map_err(|e| redis_err(&e))?;
                 for entry in &req.entries {
                     cmd("HSET")
                         .arg(&req.key)
                         .arg(&entry.key_or_index)
                         .arg(&entry.value)
                         .query::<()>(&mut conn)
-                        .map_err(|e| AppError::new(ErrorCode::DbError, e.to_string()))?;
+                        .map_err(|e| redis_err(&e))?;
                 }
             }
             DbRedisValueType::List => {
                 cmd("DEL")
                     .arg(&req.key)
                     .query::<()>(&mut conn)
-                    .map_err(|e| AppError::new(ErrorCode::DbError, e.to_string()))?;
+                    .map_err(|e| redis_err(&e))?;
                 for entry in &req.entries {
                     cmd("RPUSH")
                         .arg(&req.key)
                         .arg(&entry.value)
                         .query::<()>(&mut conn)
-                        .map_err(|e| AppError::new(ErrorCode::DbError, e.to_string()))?;
+                        .map_err(|e| redis_err(&e))?;
                 }
             }
             DbRedisValueType::Set => {
                 cmd("DEL")
                     .arg(&req.key)
                     .query::<()>(&mut conn)
-                    .map_err(|e| AppError::new(ErrorCode::DbError, e.to_string()))?;
+                    .map_err(|e| redis_err(&e))?;
                 for entry in &req.entries {
                     cmd("SADD")
                         .arg(&req.key)
                         .arg(&entry.value)
                         .query::<()>(&mut conn)
-                        .map_err(|e| AppError::new(ErrorCode::DbError, e.to_string()))?;
+                        .map_err(|e| redis_err(&e))?;
                 }
             }
             DbRedisValueType::Zset => {
                 cmd("DEL")
                     .arg(&req.key)
                     .query::<()>(&mut conn)
-                    .map_err(|e| AppError::new(ErrorCode::DbError, e.to_string()))?;
+                    .map_err(|e| redis_err(&e))?;
                 for entry in &req.entries {
                     let score = entry.score.unwrap_or(0.0);
                     cmd("ZADD")
@@ -302,7 +347,7 @@ impl RedisDriver {
                         .arg(score)
                         .arg(&entry.value)
                         .query::<()>(&mut conn)
-                        .map_err(|e| AppError::new(ErrorCode::DbError, e.to_string()))?;
+                        .map_err(|e| redis_err(&e))?;
                 }
             }
             DbRedisValueType::None | DbRedisValueType::Other => {
@@ -319,12 +364,12 @@ impl RedisDriver {
                     .arg(&req.key)
                     .arg(ttl)
                     .query::<()>(&mut conn)
-                    .map_err(|e| AppError::new(ErrorCode::DbError, e.to_string()))?;
+                    .map_err(|e| redis_err(&e))?;
             } else if ttl == -1 {
                 cmd("PERSIST")
                     .arg(&req.key)
                     .query::<()>(&mut conn)
-                    .map_err(|e| AppError::new(ErrorCode::DbError, e.to_string()))?;
+                    .map_err(|e| redis_err(&e))?;
             }
         }
         Ok(())
@@ -341,7 +386,7 @@ impl RedisDriver {
         cmd("DEL")
             .arg(key)
             .query::<()>(&mut conn)
-            .map_err(|e| AppError::new(ErrorCode::DbError, e.to_string()))?;
+            .map_err(|e| AppError::new(ErrorCode::DbError, format_std_error_chain(&e)))?;
         Ok(())
     }
 
@@ -377,7 +422,7 @@ impl RedisDriver {
         }
         let val: RedisValue = c
             .query(&mut conn)
-            .map_err(|e| AppError::new(ErrorCode::DbError, e.to_string()))?;
+            .map_err(|e| AppError::new(ErrorCode::DbError, format_std_error_chain(&e)))?;
         Ok(DbRedisCommandResult {
             output: format_redis_value(&val, 0),
             elapsed_ms: u64::try_from(start.elapsed().as_millis()).unwrap_or(0),
@@ -565,6 +610,78 @@ impl DbDriver for RedisDriver {
     }
 
     fn cancel_running(&self, _query_id: &str) -> Result<(), AppError> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn percent_encodes_redis_credentials_and_uses_tls_scheme() {
+        let url = build_redis_url(
+            DbSslMode::VerifyFull,
+            Some("user@name"),
+            Some("p@ss/w:d#1?"),
+            "cache.internal",
+            6380,
+            2,
+        );
+        assert_eq!(
+            url,
+            "rediss://user%40name:p%40ss%2Fw%3Ad%231%3F@cache.internal:6380/2"
+        );
+    }
+
+    #[test]
+    #[ignore = "Requires live Redis endpoint via AITER_LIVE_REDIS_* env vars"]
+    fn live_redis_readonly_smoke() -> Result<(), String> {
+        let host =
+            std::env::var("AITER_LIVE_REDIS_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
+        let port = std::env::var("AITER_LIVE_REDIS_PORT")
+            .ok()
+            .and_then(|v| v.parse::<u16>().ok())
+            .unwrap_or(6379);
+        let pass = std::env::var("AITER_LIVE_REDIS_PASS").ok();
+        let cfg = DbConnectionConfig {
+            id: "smoke-redis".to_string(),
+            name: "smoke-redis".to_string(),
+            engine: DbEngine::Redis,
+            env_tag: crate::contracts::DbEnvTag::Dev,
+            host: Some(host),
+            port: Some(port),
+            database: None,
+            username: None,
+            file_path: None,
+            ssl_mode: DbSslMode::Disable,
+            ca_cert_path: None,
+            ssh_host_id: None,
+            secret_ref_id: None,
+            tls_secret_ref_id: None,
+            read_only: true,
+            mcp_readonly_allowed: false,
+            pinned_project_roots: Vec::new(),
+            redis_db: Some(0),
+            extra_params: std::collections::HashMap::new(),
+        };
+
+        let test_res = RedisDriver::test_connection(&cfg, pass.clone(), None, None);
+        if !test_res.ok {
+            return Err(format!("test_connection failed: {}", test_res.message));
+        }
+        let (drv, version) = RedisDriver::connect_and_probe(&cfg, pass, None, None)
+            .map_err(|e| format!("connect_and_probe failed: {}", e.message))?;
+        assert!(version.contains("PONG"));
+        let scan = drv
+            .scan_keys(&DbRedisScanRequest {
+                connection_id: cfg.id,
+                cursor: "0".to_string(),
+                pattern: Some("*".to_string()),
+                count: Some(20),
+            })
+            .map_err(|e| format!("scan_keys failed: {}", e.message))?;
+        assert!(!scan.next_cursor.is_empty());
         Ok(())
     }
 }

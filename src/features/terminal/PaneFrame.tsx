@@ -41,8 +41,7 @@ export function PaneFrame({
   const [dragOver, setDragOver] = useState(false);
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
   const pane = useTerminalStore((s) => s.panes[paneId]);
-  const tabs = useTerminalStore((s) => s.tabs);
-  const panes = useTerminalStore((s) => s.panes);
+  const canClose = useTerminalStore((s) => canClosePaneInWorkspace(s.tabs, s.panes, paneId));
   const focusPane = useTerminalStore((s) => s.focusPane);
   const splitPane = useTerminalStore((s) => s.splitPane);
   const toggleZoomPane = useTerminalStore((s) => s.toggleZoomPane);
@@ -71,7 +70,6 @@ export function PaneFrame({
   const sshEnvTag = pane.launchSpec?.sshEnvTag ?? null;
   const relCwd = formatRelativeCwd(pane.liveCwd, workspaceRoot);
   const canZoom = paneCount > 1;
-  const canClose = canClosePaneInWorkspace(tabs, panes, paneId);
   const disabledReasonText = (reason: SplitGuardReason) =>
     reason === 'max-panes'
       ? t('pane.splitMaxPanesTooltip', { max: MAX_PANES_PER_TAB })

@@ -59,3 +59,7 @@ export async function ptyReadTail(ptyId: string, lines = 200): Promise<PtyTailRe
 export async function ptyExportText(path: string, content: string): Promise<void> {
   await invokeCommand<void>('pty_export_text', { path, content });
 }
+
+export async function ptyExportBytes(path: string, bytes: number[]): Promise<void> {
+  await invokeCommand<void>('pty_export_bytes', { path, bytes });
+}

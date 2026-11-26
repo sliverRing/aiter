@@ -5,7 +5,7 @@ export function useResizeDrag() {
   useEffect(() => () => finishDrag.current?.(), []);
 
   return (
-    cursor: 'col-resize' | 'row-resize',
+    cursor: 'col-resize' | 'row-resize' | 'nwse-resize' | 'nesw-resize',
     onMove: (event: MouseEvent) => void,
     onEnd?: () => void,
   ) => {

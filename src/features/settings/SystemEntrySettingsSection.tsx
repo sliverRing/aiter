@@ -12,8 +12,9 @@ import {
   platformUninstallCli,
   platformUninstallFinderAction,
 } from '@/core/ipc';
+import { isImeComposing } from '@/core/shortcuts/ime';
 import { useToastStore } from '@/core/toast';
-import { Switch } from '@/design-system/primitives';
+import { SegmentedControl, Switch } from '@/design-system/primitives';
 import { useSkinStore } from '@/skins';
 
 const STARTUP_CHOICES: Array<{
@@ -97,23 +98,12 @@ export function SystemEntrySettingsSection() {
       <div className="skin-card-section divide-y divide-subtle/45 overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
           <span className="text-secondary">{t('settings.general.startupBehaviorLabel')}</span>
-          <div className="flex items-center gap-1 rounded-skin-sm bg-sidebar p-0.5 text-[11px]">
-            {STARTUP_CHOICES.map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setStartupBehavior(opt.id)}
-                className={[
-                  'h-[24px] rounded-[5px] px-2.5 transition-colors',
-                  startupBehavior === opt.id
-                    ? 'bg-active font-medium text-primary'
-                    : 'text-secondary hover:text-primary',
-                ].join(' ')}
-              >
-                {t(opt.key)}
-              </button>
-            ))}
-          </div>
+          <SegmentedControl
+            value={startupBehavior}
+            onChange={setStartupBehavior}
+            ariaLabel={t('settings.general.startupBehaviorLabel')}
+            options={STARTUP_CHOICES.map((opt) => ({ id: opt.id, label: t(opt.key) }))}
+          />
         </div>
 
         <div className="flex items-center justify-between gap-3 px-4 py-3">
@@ -164,7 +154,9 @@ export function SystemEntrySettingsSection() {
               value={hotkeyDraft}
               onChange={(e) => setHotkeyDraft(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') syncPlatformSetting(setQuickTerminalHotkey(hotkeyDraft));
+                if (!isImeComposing(e) && e.key === 'Enter') {
+                  syncPlatformSetting(setQuickTerminalHotkey(hotkeyDraft));
+                }
               }}
               className="skin-input min-w-0 flex-1 px-2.5 py-1 font-mono text-[11px] text-primary outline-none"
             />

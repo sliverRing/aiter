@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 
 import { useI18n } from '@/core/i18n';
 import { SkinBrandEmblem } from '@/design-system/icons';
-import { usePresence } from '@/design-system/primitives';
+import { ModalShell, usePresence } from '@/design-system/primitives';
 import { useSkinStore } from '@/skins';
 import { type ConfirmRequest, useWorkspaceStore } from './store';
 
@@ -22,35 +22,28 @@ export function ConfirmModal() {
     setTypedConfirm('');
     if (!confirmRequest) return;
     requestAnimationFrame(() => cancelBtnRef.current?.focus());
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        clearConfirm();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [confirmRequest, clearConfirm]);
+  }, [confirmRequest]);
 
   if (!mounted || !activeReq) return null;
   const expectedText = activeReq.requireConfirmText;
   const confirmDisabled = Boolean(expectedText && typedConfirm.trim() !== expectedText);
 
   return (
-    <div
-      data-phase={phase}
-      className="overlay-backdrop dialog-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) clearConfirm();
-      }}
+    <ModalShell
+      open
+      nested
+      onClose={clearConfirm}
+      hideHeader
+      phase={phase}
+      backdropClassName="dialog-backdrop p-4"
+      maxWidthClassName="max-w-[292px]"
+      sheetClassName="px-5 pt-6 pb-5 text-center"
+      ariaLabel={activeReq.title}
     >
       <div
         role="alertdialog"
-        aria-modal="true"
         aria-labelledby="confirm-modal-title"
         aria-describedby="confirm-modal-body"
-        data-phase={phase}
-        className="overlay-sheet dialog-sheet w-full max-w-[292px] px-5 pt-6 pb-5 text-center"
       >
         <SkinBrandEmblem size={44} chromeStyle={chromeStyle} className="dialog-emblem mx-auto" />
 
@@ -87,7 +80,7 @@ export function ConfirmModal() {
             ref={cancelBtnRef}
             type="button"
             onClick={clearConfirm}
-            className="dialog-btn-secondary inline-flex h-[34px] items-center justify-center px-3 text-[12.5px] font-medium transition-all select-none focus-visible:outline-2 focus-visible:outline-accent"
+            className="skin-btn-secondary inline-flex h-[32px] cursor-pointer items-center justify-center rounded-skin-sm px-3 text-[12px] font-medium transition-all select-none"
           >
             {activeReq.cancelLabel ?? t('confirm.cancel')}
           </button>
@@ -100,12 +93,12 @@ export function ConfirmModal() {
               clearConfirm();
               fn();
             }}
-            className="dialog-btn-danger inline-flex h-[34px] items-center justify-center px-3 text-[12.5px] font-medium transition-all select-none disabled:cursor-not-allowed disabled:opacity-40"
+            className="skin-btn-danger inline-flex h-[32px] cursor-pointer items-center justify-center rounded-skin-sm px-3 text-[12px] font-medium transition-all select-none disabled:cursor-not-allowed disabled:opacity-40"
           >
             {activeReq.confirmLabel ?? t('confirm.confirmClose')}
           </button>
         </div>
       </div>
-    </div>
+    </ModalShell>
   );
 }

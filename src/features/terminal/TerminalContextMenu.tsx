@@ -182,7 +182,7 @@ export function TerminalContextMenu({
       ref={menuRef}
       data-phase={phase}
       style={{ top: pos.y, left: pos.x }}
-      className="context-menu-pop glass-surface fixed z-[100] min-w-[200px] rounded-skin-md p-1 text-[12px]"
+      className="context-menu-pop glass-surface fixed z-[var(--z-popover)] min-w-[200px] rounded-skin-md p-1 text-[12px]"
     >
       {groups.map((group, groupIdx) => (
         <div key={group[0]?.id ?? groupIdx}>

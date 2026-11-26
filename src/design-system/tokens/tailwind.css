@@ -38,6 +38,16 @@
   html[data-cursor-lock="row-resize"] * {
     cursor: row-resize !important;
   }
+
+  html[data-cursor-lock="nwse-resize"],
+  html[data-cursor-lock="nwse-resize"] * {
+    cursor: nwse-resize !important;
+  }
+
+  html[data-cursor-lock="nesw-resize"],
+  html[data-cursor-lock="nesw-resize"] * {
+    cursor: nesw-resize !important;
+  }
 }
 
 @theme {

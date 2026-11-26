@@ -14,11 +14,18 @@ import {
   historyDraftsSearch,
   normalizeIpcError,
 } from '@/core/ipc';
+import { isImeComposing } from '@/core/shortcuts/ime';
 import { getShortcutKeycaps } from '@/core/shortcuts/registry';
 import { useToastStore } from '@/core/toast';
 import { expandSnippetBody, formatImagePasteRef } from '@/core/utils';
 import { SkinIcon } from '@/design-system/icons';
-import { Keycap, usePresence } from '@/design-system/primitives';
+import {
+  Checkbox,
+  Keycap,
+  ModalShell,
+  SegmentedControl,
+  usePresence,
+} from '@/design-system/primitives';
 import { useHistoryStore } from '@/features/history';
 import { useTreeStore } from '@/features/sidebar';
 import { useWorkspaceStore } from '@/features/workspace';
@@ -218,78 +225,61 @@ export function DraftBoxModal() {
   };
 
   return (
-    <div
-      data-phase={phase}
-      className="overlay-backdrop fixed inset-0 z-40 flex items-center justify-center bg-app/55 px-4 backdrop-blur-xs"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) closeDraft();
-      }}
-    >
-      <div
-        data-phase={phase}
-        className="overlay-sheet glass-surface skin-modal w-full max-w-[660px] rounded-skin-md p-3.5"
-      >
-        <div className="mb-2.5 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 font-display text-[12px] font-semibold text-primary">
-            <SkinIcon name="draft-box" size={16} packId={packId} className="text-accent-alt" />
-            <span>{t('draft.title')}</span>
-          </div>
-          <div className="flex items-center gap-1 rounded-skin-sm bg-terminal p-0.5 text-[11px]">
-            <button
-              type="button"
-              onClick={() => setTargetMode('active')}
-              className={[
-                'cursor-pointer rounded-[5px] px-2.5 py-1 transition-colors',
-                targetMode === 'active'
-                  ? 'bg-active font-medium text-primary'
-                  : 'text-secondary hover:text-primary',
-              ].join(' ')}
-            >
-              {t('draft.targetActive', {
+    <ModalShell
+      open
+      onClose={closeDraft}
+      phase={phase}
+      maxWidthClassName="max-w-[660px]"
+      headerIcon={
+        <SkinIcon name="draft-box" size={16} packId={packId} className="text-accent-alt" />
+      }
+      title={t('draft.title')}
+      headerExtra={
+        <SegmentedControl
+          value={targetMode}
+          onChange={setTargetMode}
+          ariaLabel={t('draft.title')}
+          options={[
+            {
+              id: 'active',
+              label: t('draft.targetActive', {
                 index: focusedIndex,
                 name: focusedPane?.title ?? t('titlebar.defaultTabTitle'),
-              })}
-            </button>
-            <button
-              type="button"
-              onClick={() => setTargetMode('broadcast')}
-              className={[
-                'inline-flex cursor-pointer items-center gap-1 rounded-[5px] px-2.5 py-1 transition-colors',
-                targetMode === 'broadcast'
-                  ? 'bg-active font-medium text-accent-alt'
-                  : 'text-secondary hover:text-primary',
-              ].join(' ')}
-            >
-              <SkinIcon name="broadcast" size={14} packId={packId} />
-              <span>{t('draft.targetBroadcast', { count: runningCount })}</span>
-            </button>
-          </div>
-          <button
-            type="button"
-            aria-label={t('common.close')}
-            data-tooltip={t('common.close')}
-            data-tooltip-keys="Esc"
-            onClick={closeDraft}
-            className="inline-flex shrink-0 cursor-pointer items-center justify-center rounded-skin-sm p-1 text-muted hover:bg-hover hover:text-primary"
-          >
-            <SkinIcon name="close" size={14} packId={packId} />
-          </button>
-        </div>
-
+              }),
+            },
+            {
+              id: 'broadcast',
+              label: (
+                <span className="inline-flex items-center gap-1">
+                  <SkinIcon name="broadcast" size={14} packId={packId} />
+                  <span>{t('draft.targetBroadcast', { count: runningCount })}</span>
+                </span>
+              ),
+            },
+          ]}
+        />
+      }
+    >
+      <div className="p-4">
         {targetMode === 'broadcast' && remoteSshRunning > 0 ? (
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-skin-sm border border-subtle bg-status-modified/10 px-2.5 py-1.5 text-[11px] text-primary">
             <span className="text-secondary">
               {t('draft.sshSkipNotice', { count: remoteSshRunning })}
             </span>
-            <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium text-primary select-none">
-              <input
-                type="checkbox"
+            <div className="inline-flex items-center gap-1.5 font-medium text-primary select-none">
+              <Checkbox
                 checked={includeRemoteSsh}
-                onChange={(e) => setIncludeRemoteSsh(e.target.checked)}
-                className="cursor-pointer accent-accent"
+                onCheckedChange={setIncludeRemoteSsh}
+                label={t('draft.includeRemoteSshLabel')}
               />
-              <span>{t('draft.includeRemoteSshLabel')}</span>
-            </label>
+              <button
+                type="button"
+                onClick={() => setIncludeRemoteSsh((v) => !v)}
+                className="cursor-pointer"
+              >
+                {t('draft.includeRemoteSshLabel')}
+              </button>
+            </div>
           </div>
         ) : null}
 
@@ -308,7 +298,7 @@ export function DraftBoxModal() {
             setSnippetIdx(0);
           }}
           onKeyDown={(e) => {
-            if (e.nativeEvent.isComposing) return;
+            if (isImeComposing(e)) return;
             if (e.key === 'Escape') {
               e.preventDefault();
               if (slashMatch) setSlashMatch(null);
@@ -404,6 +394,6 @@ export function DraftBoxModal() {
           </button>
         </div>
       </div>
-    </div>
+    </ModalShell>
   );
 }

@@ -64,4 +64,28 @@ export const peekIcons = {
       <path d="M8.8 2.5h4.7v4.7M13.5 2.5 8 8" stroke="var(--accent)" />
     </ArcadeFrame>
   ),
+  'dock-left': (p) => (
+    <ArcadeFrame {...p}>
+      <path d="M2 3h12v10H2z" />
+      <rect x="3" y="4" width="3.8" height="8" fill="var(--accent)" stroke="none" />
+    </ArcadeFrame>
+  ),
+  'dock-right': (p) => (
+    <ArcadeFrame {...p}>
+      <path d="M2 3h12v10H2z" />
+      <rect x="9.2" y="4" width="3.8" height="8" fill="var(--accent)" stroke="none" />
+    </ArcadeFrame>
+  ),
+  'dock-bottom': (p) => (
+    <ArcadeFrame {...p}>
+      <path d="M2 3h12v10H2z" />
+      <rect x="3" y="8.4" width="10" height="3.6" fill="var(--accent)" stroke="none" />
+    </ArcadeFrame>
+  ),
+  'dock-float': (p) => (
+    <ArcadeFrame {...p}>
+      <path d="M2 3h12v10H2z" strokeOpacity={0.55} />
+      <rect x="4.5" y="5" width="7" height="6" fill="var(--accent-alt)" fillOpacity={0.35} />
+    </ArcadeFrame>
+  ),
 } satisfies Record<string, SvgIconComponent>;

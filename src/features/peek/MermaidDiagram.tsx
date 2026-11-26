@@ -1,8 +1,8 @@
 import { useEffect, useId, useRef, useState } from 'react';
 
 import { useI18n } from '@/core/i18n';
-import { clipboardWriteText } from '@/core/ipc';
 import { useToastStore } from '@/core/toast';
+import { useCopyFeedback } from '@/core/utils';
 import { SkinIcon } from '@/design-system/icons';
 import { useSkinStore } from '@/skins';
 
@@ -27,7 +27,7 @@ export function MermaidDiagram({ code }: MermaidDiagramProps) {
   const safeId = `aiter_mmd_${rawId.replace(/[^a-zA-Z0-9_]/g, '_')}`;
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [showSource, setShowSource] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const { copied, triggerCopy } = useCopyFeedback(1200);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: skinId triggers re-render to pick up new CSS variable colors
@@ -97,13 +97,7 @@ export function MermaidDiagram({ code }: MermaidDiagramProps) {
           <button
             type="button"
             onClick={() => {
-              void clipboardWriteText(code).then(
-                () => {
-                  setCopied(true);
-                  setTimeout(() => setCopied(false), 1200);
-                },
-                () => showToast(t('toast.clipboardFailed'), 'error'),
-              );
+              void triggerCopy(code, () => showToast(t('toast.clipboardFailed'), 'error'));
             }}
             className="inline-flex cursor-pointer items-center gap-1 rounded-[4px] px-1.5 py-0.5 text-secondary hover:bg-hover hover:text-primary"
           >

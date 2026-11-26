@@ -78,6 +78,7 @@ interface WorkspaceState {
   setSidebarWidth: (width: number, persist?: boolean) => void;
   setSidebarResizing: (resizing: boolean) => void;
   toggleAutoLaunchPreset: (presetId: string) => Promise<void>;
+  setTrustLocalBinaries: (trusted: boolean) => Promise<void>;
   persistLastLayout: (layout: ProjectLastLayout) => Promise<void>;
   setQuickOpenVisible: (visible: boolean) => void;
   setCommandPaletteVisible: (visible: boolean) => void;
@@ -245,37 +246,39 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   toggleSidebar: () => {
     const next = !get().sidebarCollapsed;
     set({ sidebarCollapsed: next });
-    const root = get().projectRoot;
-    if (root) {
-      void projectSaveConfig(root, {
+    const { projectRoot, workspaceKind } = get();
+    if (projectRoot && workspaceKind !== 'remote-sftp') {
+      void projectSaveConfig(projectRoot, {
         autoLaunchPresetId: null,
         clearAutoLaunch: null,
         sidebarWidth: null,
         sidebarCollapsed: next,
         lastLayout: null,
         customPresets: null,
+        trustLocalBinaries: null,
       });
     }
   },
   setSidebarWidth: (width, persist = false) => {
     const clamped = Math.min(420, Math.max(180, Math.round(width)));
     set({ sidebarWidth: clamped });
-    const root = get().projectRoot;
-    if (persist && root) {
-      void projectSaveConfig(root, {
+    const { projectRoot, workspaceKind } = get();
+    if (persist && projectRoot && workspaceKind !== 'remote-sftp') {
+      void projectSaveConfig(projectRoot, {
         autoLaunchPresetId: null,
         clearAutoLaunch: null,
         sidebarWidth: clamped,
         sidebarCollapsed: null,
         lastLayout: null,
         customPresets: null,
+        trustLocalBinaries: null,
       });
     }
   },
   setSidebarResizing: (sidebarResizing) => set({ sidebarResizing }),
   toggleAutoLaunchPreset: async (presetId) => {
-    const { projectRoot, projectConfig } = get();
-    if (!projectRoot || !projectConfig) return;
+    const { projectRoot, projectConfig, workspaceKind } = get();
+    if (!projectRoot || !projectConfig || workspaceKind === 'remote-sftp') return;
     const isSame = projectConfig.autoLaunchPresetId === presetId;
     const updated = await projectSaveConfig(projectRoot, {
       autoLaunchPresetId: isSame ? null : presetId,
@@ -284,19 +287,35 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       sidebarCollapsed: null,
       lastLayout: null,
       customPresets: null,
+      trustLocalBinaries: null,
+    });
+    set({ projectConfig: updated });
+  },
+  setTrustLocalBinaries: async (trusted) => {
+    const { projectRoot, projectConfig, workspaceKind } = get();
+    if (!projectRoot || !projectConfig || workspaceKind === 'remote-sftp') return;
+    const updated = await projectSaveConfig(projectRoot, {
+      autoLaunchPresetId: null,
+      clearAutoLaunch: null,
+      sidebarWidth: null,
+      sidebarCollapsed: null,
+      lastLayout: null,
+      customPresets: null,
+      trustLocalBinaries: trusted,
     });
     set({ projectConfig: updated });
   },
   persistLastLayout: async (lastLayout) => {
-    const root = get().projectRoot;
-    if (!root) return;
-    const updated = await projectSaveConfig(root, {
+    const { projectRoot, workspaceKind } = get();
+    if (!projectRoot || workspaceKind === 'remote-sftp') return;
+    const updated = await projectSaveConfig(projectRoot, {
       autoLaunchPresetId: null,
       clearAutoLaunch: null,
       sidebarWidth: null,
       sidebarCollapsed: null,
       lastLayout,
       customPresets: null,
+      trustLocalBinaries: null,
     });
     set({ projectConfig: updated });
   },

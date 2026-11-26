@@ -3,9 +3,10 @@ import { useState } from 'react';
 import type { CliPreset } from '@/core/contracts/generated';
 import { formatAppError, useI18n } from '@/core/i18n';
 import { normalizeIpcError, pickExecutableFile } from '@/core/ipc';
+import { isImeComposing } from '@/core/shortcuts/ime';
 import { useToastStore } from '@/core/toast';
 import { CliBrandEmblem, SkinIcon } from '@/design-system/icons';
-import { Switch } from '@/design-system/primitives';
+import { Select, Switch } from '@/design-system/primitives';
 import { usePresetStore } from '@/features/presets';
 import { useDraftStore } from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
@@ -241,17 +242,16 @@ export function CliSettingsTab() {
                       <span className="text-[11px] text-secondary">
                         {t('settings.cli.newlineLabel')}
                       </span>
-                      <select
+                      <Select
                         value={preset.newlineSequence}
-                        onChange={(e) => updatePreset(preset, { newlineSequence: e.target.value })}
-                        className="skin-input h-[28px] px-2 text-[11px] text-primary outline-none"
-                      >
-                        {NEWLINE_OPTIONS.map((opt) => (
-                          <option key={opt.value} value={opt.value}>
-                            {t(opt.labelKey)}
-                          </option>
-                        ))}
-                      </select>
+                        onChange={(val) => updatePreset(preset, { newlineSequence: val })}
+                        size="sm"
+                        ariaLabel={t('settings.cli.newlineLabel')}
+                        options={NEWLINE_OPTIONS.map((opt) => ({
+                          value: opt.value,
+                          label: t(opt.labelKey),
+                        }))}
+                      />
                     </div>
 
                     {preset.id === 'codex' ? (
@@ -299,7 +299,7 @@ export function CliSettingsTab() {
                             setTriggerDrafts((prev) => ({ ...prev, [preset.id]: e.target.value }))
                           }
                           onKeyDown={(e) => {
-                            if (e.key === 'Enter') {
+                            if (!isImeComposing(e) && e.key === 'Enter') {
                               e.preventDefault();
                               addTrigger(preset, triggerDrafts[preset.id] ?? '');
                             }

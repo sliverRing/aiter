@@ -70,6 +70,7 @@ impl TunnelSlot {
 
 pub struct SshTunnelManager {
     ssh_service: Arc<SshHostService>,
+    acquire_lock: Mutex<()>,
     slots: Arc<Mutex<HashMap<String, Arc<TunnelSlot>>>>,
     key_index: Arc<Mutex<HashMap<TunnelKey, String>>>,
 }
@@ -79,6 +80,7 @@ impl SshTunnelManager {
     pub fn new(ssh_service: Arc<SshHostService>) -> Self {
         Self {
             ssh_service,
+            acquire_lock: Mutex::new(()),
             slots: Arc::new(Mutex::new(HashMap::new())),
             key_index: Arc::new(Mutex::new(HashMap::new())),
         }
@@ -98,6 +100,10 @@ impl SshTunnelManager {
         req: &SshTunnelAcquireRequest,
         env_map: Option<HashMap<String, String>>,
     ) -> Result<SshTunnelInfo, AppError> {
+        let _acquire_guard = self
+            .acquire_lock
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::TunnelError, "SSH tunnel lock poisoned"))?;
         let key = TunnelKey::from_request(req);
         if key.host_id.is_empty() || key.remote_host.is_empty() || key.remote_port == 0 {
             return Err(AppError::new(
@@ -285,6 +291,7 @@ fn spawn_tunnel_process(
         None,
         path_env,
     )?;
+    crate::services::ssh_service::validate_ssh_token("remoteHost", &key.remote_host)?;
     let forward_spec = format!(
         "127.0.0.1:{local_port}:{}:{}",
         key.remote_host, key.remote_port
@@ -307,6 +314,15 @@ fn spawn_tunnel_process(
         )
     })?;
 
+    let stderr_handle = child.stderr.take().map(|err_pipe| {
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut buf = Vec::new();
+            let _ = err_pipe.take(64 * 1024).read_to_end(&mut buf);
+            String::from_utf8_lossy(&buf).trim().to_string()
+        })
+    });
+
     let addr = SocketAddr::from(([127, 0, 0, 1], local_port));
     let deadline = Instant::now() + Duration::from_secs(8);
     while Instant::now() < deadline {
@@ -314,9 +330,8 @@ fn spawn_tunnel_process(
             return Ok(child);
         }
         if let Ok(Some(status)) = child.try_wait() {
-            let output = child.wait_with_output().ok();
-            let stderr = output
-                .map(|o| String::from_utf8_lossy(&o.stderr).trim().to_string())
+            let stderr = stderr_handle
+                .and_then(|h| h.join().ok())
                 .unwrap_or_default();
             return Err(AppError::new(
                 ErrorCode::TunnelError,
@@ -332,6 +347,9 @@ fn spawn_tunnel_process(
 
     let _ = child.kill();
     let _ = child.wait();
+    if let Some(h) = stderr_handle {
+        let _ = h.join();
+    }
     Err(AppError::new(
         ErrorCode::TunnelError,
         "Timed out waiting for SSH port forward to bind",
@@ -382,9 +400,18 @@ fn spawn_tunnel_monitor(
                     slot.local_port,
                     env_map.as_ref(),
                 ) {
-                    Ok(new_child) => {
+                    Ok(mut new_child) => {
+                        if slot.cancelled.load(Ordering::Acquire) {
+                            let _ = new_child.kill();
+                            let _ = new_child.wait();
+                            break;
+                        }
                         if let Ok(mut g) = slot.child.lock() {
                             *g = Some(new_child);
+                        }
+                        if slot.cancelled.load(Ordering::Acquire) {
+                            slot.kill_child();
+                            break;
                         }
                         if let Ok(mut st) = slot.status.lock() {
                             *st = SshTunnelStatus::Active;

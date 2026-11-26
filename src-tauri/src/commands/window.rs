@@ -48,6 +48,7 @@ pub async fn window_notify(title: String, body: String) -> Result<(), AppError> 
 }
 
 fn normalize_detach_target(
+    source_window_label: &str,
     project_root: &str,
     rel_path: &str,
 ) -> Result<(String, String, String), AppError> {
@@ -69,11 +70,12 @@ fn normalize_detach_target(
             .replace('\\', "/");
         (root_str, rel_str)
     };
+    let mut hasher = DefaultHasher::new();
+    source_window_label.hash(&mut hasher);
+    norm_root.hash(&mut hasher);
     let label = if norm_root.is_empty() {
-        "peek-scratch".to_string()
+        format!("peek-scratch-{:x}", hasher.finish())
     } else {
-        let mut hasher = DefaultHasher::new();
-        norm_root.hash(&mut hasher);
         format!("peek-{:x}", hasher.finish())
     };
     Ok((norm_root, norm_rel, label))
@@ -91,13 +93,23 @@ pub async fn window_detach_peek(
     source_window_label: String,
     initial_state: Option<HotExitState>,
 ) -> Result<String, AppError> {
-    let (norm_root, norm_rel, label) = normalize_detach_target(&project_root, &rel_path)?;
-
-    state
-        .window_registry
-        .register_peek_source(&label, &source_window_label);
+    let (src_kind, _) = state.window_registry.window_snapshot(&source_window_label);
+    if src_kind == crate::contracts::WorkspaceKind::RemoteSftp {
+        return Err(AppError::new(
+            ErrorCode::InvalidInput,
+            "Remote SFTP windows cannot detach local preview windows",
+        ));
+    }
+    let (norm_root, norm_rel, label) =
+        normalize_detach_target(&source_window_label, &project_root, &rel_path)?;
 
     if let Some(existing) = app.get_webview_window(&label) {
+        state
+            .window_registry
+            .register_peek_source(&label, &source_window_label);
+        state
+            .window_registry
+            .bind_peek_provider(&label, &source_window_label, &norm_root);
         let _ = app.emit_to(
             &label,
             "peek-open-file",
@@ -114,10 +126,6 @@ pub async fn window_detach_peek(
         let _ = existing.unminimize();
         let _ = existing.set_focus();
         return Ok(label);
-    }
-
-    if let Some(payload) = initial_state {
-        state.window_registry.set_peek_payload(&label, payload);
     }
 
     let mode_str = match mode {
@@ -147,6 +155,16 @@ pub async fn window_detach_peek(
     let win = builder
         .build()
         .map_err(|err| AppError::new(ErrorCode::InternalError, err.to_string()))?;
+
+    state
+        .window_registry
+        .register_peek_source(&label, &source_window_label);
+    state
+        .window_registry
+        .bind_peek_provider(&label, &source_window_label, &norm_root);
+    if let Some(payload) = initial_state {
+        state.window_registry.set_peek_payload(&label, payload);
+    }
 
     let app_handle = app.clone();
     let peek_label = label.clone();

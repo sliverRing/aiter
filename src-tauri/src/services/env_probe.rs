@@ -501,6 +501,84 @@ pub fn apply_env_map<S: std::hash::BuildHasher>(
     }
 }
 
+#[must_use]
+pub fn command_with_env(program: &str, resolved: Option<&ResolvedEnv>) -> Command {
+    let resolved_path = resolved
+        .and_then(|env| {
+            let map_path = env.env_map.get("PATH").map_or("", String::as_str);
+            let search = if map_path.is_empty() {
+                env.native_path.as_str()
+            } else {
+                map_path
+            };
+            find_executable_in_path(program, search)
+        })
+        .map_or_else(|| program.to_string(), |p| p.to_string_lossy().to_string());
+    let mut cmd = Command::new(resolved_path);
+    if let Some(env) = resolved {
+        apply_env_map(&mut cmd, Some(&env.env_map));
+    }
+    cmd
+}
+
+#[derive(Debug)]
+pub struct ChildTimedOutput {
+    pub status: Option<std::process::ExitStatus>,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub timed_out: bool,
+}
+
+pub fn wait_child_with_timeout(
+    mut child: std::process::Child,
+    timeout: std::time::Duration,
+    max_pipe_bytes: usize,
+) -> std::io::Result<ChildTimedOutput> {
+    use std::io::Read;
+    let max_u64 = u64::try_from(max_pipe_bytes).unwrap_or(u64::MAX);
+    let stdout_handle = child.stdout.take().map(|out| {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = out.take(max_u64).read_to_end(&mut buf);
+            buf
+        })
+    });
+    let stderr_handle = child.stderr.take().map(|err| {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = err.take(max_u64).read_to_end(&mut buf);
+            buf
+        })
+    });
+
+    let deadline = Instant::now() + timeout;
+    let mut timed_out = false;
+    let final_status = loop {
+        if let Some(status) = child.try_wait()? {
+            break Some(status);
+        }
+        if Instant::now() >= deadline {
+            timed_out = true;
+            let _ = child.kill();
+            break child.wait().ok();
+        }
+        thread::sleep(std::time::Duration::from_millis(25));
+    };
+
+    let stdout = stdout_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    let stderr = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    Ok(ChildTimedOutput {
+        status: final_status,
+        stdout,
+        stderr,
+        timed_out,
+    })
+}
+
 #[cfg(test)]
 #[path = "env_probe_tests.rs"]
 mod tests;

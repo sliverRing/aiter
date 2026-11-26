@@ -2,4 +2,4 @@
 import type { CliPreset } from "./CliPreset";
 import type { ProjectLastLayout } from "./ProjectLastLayout";
 
-export type ProjectConfigPatch = { autoLaunchPresetId: string | null, clearAutoLaunch: boolean | null, sidebarWidth: number | null, sidebarCollapsed: boolean | null, lastLayout: ProjectLastLayout | null, customPresets: Array<CliPreset> | null, };
+export type ProjectConfigPatch = { autoLaunchPresetId: string | null, clearAutoLaunch: boolean | null, sidebarWidth: number | null, sidebarCollapsed: boolean | null, lastLayout: ProjectLastLayout | null, customPresets: Array<CliPreset> | null, trustLocalBinaries: boolean | null, };

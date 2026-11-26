@@ -18,11 +18,6 @@ use crate::error::AppError;
 use crate::lib_helpers::resolved_home_dir;
 use crate::AppState;
 
-fn path_env_from_state(state: &State<'_, AppState>) -> Option<String> {
-    let resolved = state.env_service.get_or_probe();
-    (!resolved.native_path.is_empty()).then_some(resolved.native_path)
-}
-
 #[tauri::command]
 pub async fn db_connections_list(
     state: State<'_, AppState>,
@@ -58,8 +53,7 @@ pub async fn db_connection_test(
     req: DbConnectionSaveRequest,
 ) -> Result<DbConnectionTestResult, AppError> {
     let mgr = Arc::clone(&state.db_manager);
-    let path_env = path_env_from_state(&state);
-    tauri::async_runtime::spawn_blocking(move || mgr.test_connection(&req, path_env))
+    tauri::async_runtime::spawn_blocking(move || mgr.test_connection(&req, None))
         .await
         .map_err(|e| AppError::new(crate::error::ErrorCode::InternalError, e.to_string()))?
 }
@@ -131,8 +125,7 @@ pub async fn db_connect(
     connection_id: String,
 ) -> Result<DbSessionStatus, AppError> {
     let mgr = Arc::clone(&state.db_manager);
-    let path_env = path_env_from_state(&state);
-    tauri::async_runtime::spawn_blocking(move || mgr.connect(&connection_id, path_env))
+    tauri::async_runtime::spawn_blocking(move || mgr.connect(&connection_id, None))
         .await
         .map_err(|e| AppError::new(crate::error::ErrorCode::InternalError, e.to_string()))?
 }
@@ -180,9 +173,8 @@ pub async fn db_schema_tree(
     target: Option<String>,
 ) -> Result<DbSchemaTree, AppError> {
     let mgr = Arc::clone(&state.db_manager);
-    let path_env = path_env_from_state(&state);
     tauri::async_runtime::spawn_blocking(move || {
-        mgr.inspect_schema(&connection_id, target.as_deref(), path_env)
+        mgr.inspect_schema(&connection_id, target.as_deref(), None)
     })
     .await
     .map_err(|e| AppError::new(crate::error::ErrorCode::InternalError, e.to_string()))?
@@ -194,8 +186,7 @@ pub async fn db_table_page(
     req: TablePageRequest,
 ) -> Result<QueryResultSet, AppError> {
     let mgr = Arc::clone(&state.db_manager);
-    let path_env = path_env_from_state(&state);
-    tauri::async_runtime::spawn_blocking(move || mgr.query_table_page(&req, path_env))
+    tauri::async_runtime::spawn_blocking(move || mgr.query_table_page(&req, None))
         .await
         .map_err(|e| AppError::new(crate::error::ErrorCode::InternalError, e.to_string()))?
 }
@@ -210,12 +201,11 @@ pub async fn db_query_exec(
 ) -> Result<DbQueryExecResult, AppError> {
     let mgr = Arc::clone(&state.db_manager);
     let hist = state.history_service.clone();
-    let path_env = path_env_from_state(&state);
     let exec_opts = opts.unwrap_or_default();
 
     tauri::async_runtime::spawn_blocking(move || {
         let cfg = mgr.get_connection(&connection_id)?;
-        match mgr.execute_query(&connection_id, &query_id, &sql, &exec_opts, path_env) {
+        match mgr.execute_query(&connection_id, &query_id, &sql, &exec_opts, None) {
             Ok((res, _)) => {
                 if !res.requires_unsafe_confirm {
                     let row_count: u64 = res
@@ -287,9 +277,8 @@ pub async fn db_apply_mutations(
     mutations: Vec<CellMutation>,
 ) -> Result<MutationReceipt, AppError> {
     let mgr = Arc::clone(&state.db_manager);
-    let path_env = path_env_from_state(&state);
     tauri::async_runtime::spawn_blocking(move || {
-        mgr.apply_mutations(&connection_id, &mutations, path_env)
+        mgr.apply_mutations(&connection_id, &mutations, None)
     })
     .await
     .map_err(|e| AppError::new(crate::error::ErrorCode::InternalError, e.to_string()))?
@@ -301,8 +290,7 @@ pub async fn db_redis_scan(
     req: DbRedisScanRequest,
 ) -> Result<DbRedisScanResult, AppError> {
     let mgr = Arc::clone(&state.db_manager);
-    let path_env = path_env_from_state(&state);
-    tauri::async_runtime::spawn_blocking(move || mgr.redis_scan(&req, path_env))
+    tauri::async_runtime::spawn_blocking(move || mgr.redis_scan(&req, None))
         .await
         .map_err(|e| AppError::new(crate::error::ErrorCode::InternalError, e.to_string()))?
 }
@@ -314,8 +302,7 @@ pub async fn db_redis_get(
     key: String,
 ) -> Result<DbRedisKeyDetail, AppError> {
     let mgr = Arc::clone(&state.db_manager);
-    let path_env = path_env_from_state(&state);
-    tauri::async_runtime::spawn_blocking(move || mgr.redis_get(&connection_id, &key, path_env))
+    tauri::async_runtime::spawn_blocking(move || mgr.redis_get(&connection_id, &key, None))
         .await
         .map_err(|e| AppError::new(crate::error::ErrorCode::InternalError, e.to_string()))?
 }
@@ -326,8 +313,7 @@ pub async fn db_redis_update(
     req: DbRedisUpdateRequest,
 ) -> Result<(), AppError> {
     let mgr = Arc::clone(&state.db_manager);
-    let path_env = path_env_from_state(&state);
-    tauri::async_runtime::spawn_blocking(move || mgr.redis_update(&req, path_env))
+    tauri::async_runtime::spawn_blocking(move || mgr.redis_update(&req, None))
         .await
         .map_err(|e| AppError::new(crate::error::ErrorCode::InternalError, e.to_string()))?
 }
@@ -339,8 +325,7 @@ pub async fn db_redis_delete(
     key: String,
 ) -> Result<(), AppError> {
     let mgr = Arc::clone(&state.db_manager);
-    let path_env = path_env_from_state(&state);
-    tauri::async_runtime::spawn_blocking(move || mgr.redis_delete(&connection_id, &key, path_env))
+    tauri::async_runtime::spawn_blocking(move || mgr.redis_delete(&connection_id, &key, None))
         .await
         .map_err(|e| AppError::new(crate::error::ErrorCode::InternalError, e.to_string()))?
 }
@@ -352,9 +337,8 @@ pub async fn db_redis_exec(
     command_line: String,
 ) -> Result<DbRedisCommandResult, AppError> {
     let mgr = Arc::clone(&state.db_manager);
-    let path_env = path_env_from_state(&state);
     tauri::async_runtime::spawn_blocking(move || {
-        mgr.redis_exec(&connection_id, &command_line, path_env)
+        mgr.redis_exec(&connection_id, &command_line, None)
     })
     .await
     .map_err(|e| AppError::new(crate::error::ErrorCode::InternalError, e.to_string()))?
@@ -413,8 +397,7 @@ pub async fn db_schema_diff(
     req: DbSchemaDiffRequest,
 ) -> Result<DbSchemaDiffResult, AppError> {
     let mgr = Arc::clone(&state.db_manager);
-    let path_env = path_env_from_state(&state);
-    tauri::async_runtime::spawn_blocking(move || mgr.schema_diff(&req, path_env))
+    tauri::async_runtime::spawn_blocking(move || mgr.schema_diff(&req, None))
         .await
         .map_err(|e| AppError::new(crate::error::ErrorCode::InternalError, e.to_string()))?
 }
@@ -422,14 +405,15 @@ pub async fn db_schema_diff(
 #[tauri::command]
 pub async fn db_export_data(
     app: AppHandle,
+    window: tauri::Window,
     state: State<'_, AppState>,
     req: DbExportRequest,
 ) -> Result<DbExportResult, AppError> {
     let mgr = Arc::clone(&state.db_manager);
-    let path_env = path_env_from_state(&state);
+    let target_label = window.label().to_string();
     tauri::async_runtime::spawn_blocking(move || {
-        mgr.export_data(&req, path_env.as_deref(), |evt| {
-            let _ = app.emit("db-transfer-progress", evt);
+        mgr.export_data(&req, None, |evt| {
+            let _ = app.emit_to(&target_label, "db-transfer-progress", evt);
         })
     })
     .await
@@ -439,14 +423,15 @@ pub async fn db_export_data(
 #[tauri::command]
 pub async fn db_import_data(
     app: AppHandle,
+    window: tauri::Window,
     state: State<'_, AppState>,
     req: DbImportRequest,
 ) -> Result<DbImportResult, AppError> {
     let mgr = Arc::clone(&state.db_manager);
-    let path_env = path_env_from_state(&state);
+    let target_label = window.label().to_string();
     tauri::async_runtime::spawn_blocking(move || {
-        mgr.import_data(&req, path_env.as_deref(), |evt| {
-            let _ = app.emit("db-transfer-progress", evt);
+        mgr.import_data(&req, None, |evt| {
+            let _ = app.emit_to(&target_label, "db-transfer-progress", evt);
         })
     })
     .await

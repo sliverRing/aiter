@@ -107,15 +107,34 @@ pub(crate) fn read_git_object_with_env<S: BuildHasher>(
     spec: &str,
     env_map: Option<&HashMap<String, String, S>>,
 ) -> Vec<u8> {
-    git_command(git_bin, canon_root, env_map)
+    use std::io::Read;
+    const MAX_GIT_OBJECT_BYTES: u64 = 2 * 1024 * 1024;
+    let Ok(mut child) = git_command(git_bin, canon_root, env_map)
         .args(["show", spec])
         .stdin(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .output()
-        .ok()
-        .filter(|out| out.status.success())
-        .map(|out| out.stdout)
-        .unwrap_or_default()
+        .spawn()
+    else {
+        return Vec::new();
+    };
+    let mut buf = Vec::new();
+    if let Some(stdout) = child.stdout.take() {
+        let _ = stdout.take(MAX_GIT_OBJECT_BYTES).read_to_end(&mut buf);
+    }
+    let truncated = buf.len() >= usize::try_from(MAX_GIT_OBJECT_BYTES).unwrap_or(usize::MAX);
+    let ok = if truncated {
+        let _ = child.kill();
+        let _ = child.wait();
+        true
+    } else {
+        child.wait().is_ok_and(|st| st.success())
+    };
+    if ok {
+        buf
+    } else {
+        Vec::new()
+    }
 }
 
 pub struct ParsedPorcelainStatus {

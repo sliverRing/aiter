@@ -16,7 +16,9 @@ use crate::contracts::{
     ExecOptions, MutationReceipt, QueryResultSet, TablePageRequest,
 };
 use crate::error::{AppError, ErrorCode};
-use crate::services::db::guard::{detect_unsafe_query, is_write_sql, split_sql_statements};
+use crate::services::db::guard::{
+    detect_unsafe_query_for_engine, is_write_sql_for_engine, split_sql_statements_for_engine,
+};
 use crate::services::db::sql_utils::{
     build_filter_where_literals, build_mutation_sql_preview, enrich_columns_with_table_meta,
     infer_text_cell_type, null_cell, qualify_table, quote_ident, validate_identifier, SqlDialect,
@@ -498,14 +500,14 @@ impl DbDriver for SqliteDriver {
         read_only: bool,
     ) -> Result<DbQueryExecResult, AppError> {
         let start = Instant::now();
-        if read_only && is_write_sql(sql) {
+        if read_only && is_write_sql_for_engine(sql, DbEngine::Sqlite) {
             return Err(AppError::new(
                 ErrorCode::DbReadOnlyBlocked,
                 "Write statement blocked by read-only protection",
             ));
         }
         if !opts.confirm_unsafe {
-            if let Some(finding) = detect_unsafe_query(sql) {
+            if let Some(finding) = detect_unsafe_query_for_engine(sql, DbEngine::Sqlite) {
                 return Ok(DbQueryExecResult {
                     query_id: query_id.to_string(),
                     result_sets: Vec::new(),
@@ -528,7 +530,7 @@ impl DbDriver for SqliteDriver {
             usize::try_from(opts.max_rows.unwrap_or(2000).clamp(1, 50_000)).unwrap_or(2000);
 
         let result = (|| -> Result<DbQueryExecResult, AppError> {
-            let statements = split_sql_statements(sql);
+            let statements = split_sql_statements_for_engine(sql, DbEngine::Sqlite);
             if statements.is_empty() {
                 return Err(AppError::new(
                     ErrorCode::InvalidInput,
@@ -772,6 +774,7 @@ mod tests {
             username: None,
             file_path: Some(path.to_string_lossy().to_string()),
             ssl_mode: DbSslMode::Disable,
+            ca_cert_path: None,
             ssh_host_id: None,
             secret_ref_id: None,
             tls_secret_ref_id: None,

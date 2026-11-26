@@ -51,12 +51,11 @@ pub fn resolve_git_worktree_roots(project_root: &str, path_env: Option<&str>) ->
         .to_string();
     roots.push(canon_main);
 
-    let git_bin = path_env
-        .and_then(|env_path| find_executable_in_path("git", env_path))
-        .map_or_else(
-            || "git".to_string(),
-            |resolved| resolved.to_string_lossy().to_string(),
-        );
+    let merged_path = crate::services::env_probe::merge_fallback_paths(path_env.unwrap_or(""));
+    let git_bin = find_executable_in_path("git", &merged_path).map_or_else(
+        || "git".to_string(),
+        |resolved| resolved.to_string_lossy().to_string(),
+    );
     let Ok(out) = Command::new(&git_bin)
         .args(["-C", project_root, "worktree", "list", "--porcelain"])
         .stdin(Stdio::null())
@@ -217,6 +216,17 @@ pub fn load_codex_title_map(home_dir: &Path) -> HashMap<String, String> {
 }
 
 pub fn scan_ai_sessions(conn: &Connection, home_dir: &Path) -> Result<u32, AppError> {
+    conn.execute(
+        "DELETE FROM ai_sessions_fts WHERE id IN (SELECT id FROM ai_sessions WHERE cli_type NOT IN ('claude', 'codex'))",
+        [],
+    )
+    .map_err(|err| map_sqlite_err(&err))?;
+    conn.execute(
+        "DELETE FROM ai_sessions WHERE cli_type NOT IN ('claude', 'codex')",
+        [],
+    )
+    .map_err(|err| map_sqlite_err(&err))?;
+
     let mut candidates = Vec::new();
     collect_files_recursive(
         &home_dir.join(".claude/projects"),
@@ -317,7 +327,7 @@ pub fn query_ai_sessions(
                 "SELECT s.id, s.cli_type, s.session_id, s.cwd, s.git_branch, s.title, s.preview, s.message_count, s.archived_path, s.pinned, s.updated_at
                  FROM ai_sessions s
                  JOIN ai_sessions_fts f ON f.id = s.id
-                 WHERE ai_sessions_fts MATCH ?1 AND (?2 IS NULL OR s.cli_type = ?2)
+                 WHERE ai_sessions_fts MATCH ?1 AND s.cli_type IN ('claude', 'codex') AND (?2 IS NULL OR s.cli_type = ?2)
                  ORDER BY s.pinned DESC, s.updated_at DESC
                  LIMIT 300",
             )
@@ -332,7 +342,7 @@ pub fn query_ai_sessions(
             .prepare(
                 "SELECT id, cli_type, session_id, cwd, git_branch, title, preview, message_count, archived_path, pinned, updated_at
                  FROM ai_sessions
-                 WHERE (?1 IS NULL OR cli_type = ?1)
+                 WHERE cli_type IN ('claude', 'codex') AND (?1 IS NULL OR cli_type = ?1)
                  ORDER BY pinned DESC, updated_at DESC
                  LIMIT 300",
             )

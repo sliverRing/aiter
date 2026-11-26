@@ -53,4 +53,52 @@ export const peekIcons = {
       <path d="M8.8 2.5h4.7v4.7M13.5 2.5 8 8" stroke="var(--accent-alt)" />
     </CrtFrame>
   ),
+  'dock-left': (p) => (
+    <CrtFrame {...p}>
+      <rect x="2" y="3" width="12" height="10" />
+      <rect
+        x="2.8"
+        y="3.8"
+        width="4"
+        height="8.4"
+        fill="var(--accent)"
+        fillOpacity={0.42}
+        stroke="none"
+      />
+    </CrtFrame>
+  ),
+  'dock-right': (p) => (
+    <CrtFrame {...p}>
+      <rect x="2" y="3" width="12" height="10" />
+      <rect
+        x="9.2"
+        y="3.8"
+        width="4"
+        height="8.4"
+        fill="var(--accent)"
+        fillOpacity={0.42}
+        stroke="none"
+      />
+    </CrtFrame>
+  ),
+  'dock-bottom': (p) => (
+    <CrtFrame {...p}>
+      <rect x="2" y="3" width="12" height="10" />
+      <rect
+        x="2.8"
+        y="8.4"
+        width="10.4"
+        height="3.8"
+        fill="var(--accent)"
+        fillOpacity={0.42}
+        stroke="none"
+      />
+    </CrtFrame>
+  ),
+  'dock-float': (p) => (
+    <CrtFrame {...p}>
+      <rect x="2" y="3" width="12" height="10" strokeOpacity={0.55} />
+      <rect x="4.5" y="5" width="7" height="6" fill="var(--accent-alt)" fillOpacity={0.32} />
+    </CrtFrame>
+  ),
 } satisfies Record<string, SvgIconComponent>;

@@ -1,6 +1,7 @@
 import { type MouseEvent as ReactMouseEvent, useEffect, useMemo, useState } from 'react';
 
 import type { DirEntryNode, GitFileStatus } from '@/core/contracts/generated';
+import { resolveLocalDbEngine } from '@/core/fileRegistry';
 import { formatAppError, useI18n } from '@/core/i18n';
 import {
   clipboardWriteText,
@@ -121,9 +122,10 @@ export function FileSidebar() {
       void toggleDir(node.relPath);
       return;
     }
-    if (!isRemoteSftp && /\.(?:sqlite|sqlite3|db|duckdb)$/i.test(node.name)) {
+    const localDbEngine = !isRemoteSftp ? resolveLocalDbEngine(node.name) : null;
+    if (localDbEngine) {
       const absPath = `${projectRoot}/${node.relPath}`;
-      const engine = node.name.toLowerCase().endsWith('.duckdb') ? 'duckdb' : 'sqlite';
+      const engine = localDbEngine;
       const dbStore = useDatabaseStore.getState();
       const existing = dbStore.connections.find((c) => c.filePath === absPath);
       void (async () => {
@@ -142,6 +144,7 @@ export function FileSidebar() {
                 username: null,
                 filePath: absPath,
                 sslMode: 'disable',
+                caCertPath: null,
                 sshHostId: null,
                 secretRefId: null,
                 tlsSecretRefId: null,
@@ -381,67 +384,85 @@ export function FileSidebar() {
                   </button>
                 </>
               ) : null}
-              <button
-                type="button"
-                aria-label={t('sidebar.newFileAria')}
-                data-tooltip={t('sidebar.newFileAria')}
-                onClick={() => {
-                  setCreateInput('');
-                  startInlineAction({ kind: 'create', entryKind: 'file', parentDir: selectedDir });
-                }}
-                className="cursor-pointer rounded-[4px] p-1 text-muted hover:bg-hover hover:text-primary"
-              >
-                <SkinIcon name="file-new" size={14} packId={packId} />
-              </button>
-              <button
-                type="button"
-                aria-label={t('sidebar.newFolderAria')}
-                data-tooltip={t('sidebar.newFolderAria')}
-                onClick={() => {
-                  setCreateInput('');
-                  startInlineAction({ kind: 'create', entryKind: 'dir', parentDir: selectedDir });
-                }}
-                className="cursor-pointer rounded-[4px] p-1 text-muted hover:bg-hover hover:text-primary"
-              >
-                <SkinIcon name="folder-new" size={14} packId={packId} />
-              </button>
-              <button
-                type="button"
-                aria-label={t('sidebar.toggleIgnoredAria')}
-                data-tooltip={
-                  showIgnored ? t('sidebar.hideIgnoredTooltip') : t('sidebar.showIgnoredTooltip')
-                }
-                onClick={() => void toggleShowIgnored()}
-                className={[
-                  'cursor-pointer rounded-[4px] p-1 hover:bg-hover',
-                  !showIgnored ? 'bg-active text-accent-alt' : 'text-secondary hover:text-primary',
-                ].join(' ')}
-              >
-                <SkinIcon name={showIgnored ? 'eye' : 'eye-off'} size={14} packId={packId} />
-              </button>
-              <button
-                type="button"
-                aria-label={t('sidebar.refreshAria')}
-                data-tooltip={t('sidebar.refreshAria')}
-                onClick={() => {
-                  void refreshAllExpanded();
-                  void refreshGitStatus();
-                }}
-                className="cursor-pointer rounded-[4px] p-1 text-muted hover:bg-hover hover:text-primary"
-              >
-                <SkinIcon name="resume-session" size={14} packId={packId} />
-              </button>
+              {projectRoot ? (
+                <>
+                  <button
+                    type="button"
+                    aria-label={t('sidebar.newFileAria')}
+                    data-tooltip={t('sidebar.newFileAria')}
+                    onClick={() => {
+                      setCreateInput('');
+                      startInlineAction({
+                        kind: 'create',
+                        entryKind: 'file',
+                        parentDir: selectedDir,
+                      });
+                    }}
+                    className="cursor-pointer rounded-[4px] p-1 text-muted hover:bg-hover hover:text-primary"
+                  >
+                    <SkinIcon name="file-new" size={14} packId={packId} />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={t('sidebar.newFolderAria')}
+                    data-tooltip={t('sidebar.newFolderAria')}
+                    onClick={() => {
+                      setCreateInput('');
+                      startInlineAction({
+                        kind: 'create',
+                        entryKind: 'dir',
+                        parentDir: selectedDir,
+                      });
+                    }}
+                    className="cursor-pointer rounded-[4px] p-1 text-muted hover:bg-hover hover:text-primary"
+                  >
+                    <SkinIcon name="folder-new" size={14} packId={packId} />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={t('sidebar.toggleIgnoredAria')}
+                    data-tooltip={
+                      showIgnored
+                        ? t('sidebar.hideIgnoredTooltip')
+                        : t('sidebar.showIgnoredTooltip')
+                    }
+                    onClick={() => void toggleShowIgnored()}
+                    className={[
+                      'cursor-pointer rounded-[4px] p-1 hover:bg-hover',
+                      !showIgnored
+                        ? 'bg-active text-accent-alt'
+                        : 'text-secondary hover:text-primary',
+                    ].join(' ')}
+                  >
+                    <SkinIcon name={showIgnored ? 'eye' : 'eye-off'} size={14} packId={packId} />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={t('sidebar.refreshAria')}
+                    data-tooltip={t('sidebar.refreshAria')}
+                    onClick={() => {
+                      void refreshAllExpanded();
+                      void refreshGitStatus();
+                    }}
+                    className="cursor-pointer rounded-[4px] p-1 text-muted hover:bg-hover hover:text-primary"
+                  >
+                    <SkinIcon name="resume-session" size={14} packId={packId} />
+                  </button>
+                </>
+              ) : null}
             </div>
           </div>
 
-          <SidebarViewTabs
-            activeView={activeView}
-            isGitRepo={isGitRepo}
-            changeCount={changeCount}
-            packId={packId}
-            t={t}
-            onChangeView={setActiveView}
-          />
+          {projectRoot ? (
+            <SidebarViewTabs
+              activeView={activeView}
+              isGitRepo={isGitRepo}
+              changeCount={changeCount}
+              packId={packId}
+              t={t}
+              onChangeView={setActiveView}
+            />
+          ) : null}
 
           {activeView !== 'search' && activeView !== 'database' ? (
             <div className="shrink-0 px-2 pb-1.5">
@@ -520,13 +541,13 @@ export function FileSidebar() {
             </div>
           ) : null}
 
-          {activeView === 'search' ? (
-            <div key="search" className="panel-content-enter min-h-0 flex-1 overflow-hidden">
-              <SearchSidebarPane />
-            </div>
-          ) : activeView === 'database' ? (
+          {!projectRoot || activeView === 'database' ? (
             <div key="database" className="panel-content-enter min-h-0 flex-1 overflow-hidden">
               <DatabaseSidebarPane />
+            </div>
+          ) : activeView === 'search' ? (
+            <div key="search" className="panel-content-enter min-h-0 flex-1 overflow-hidden">
+              <SearchSidebarPane />
             </div>
           ) : (
             <div

@@ -15,10 +15,12 @@ pub async fn lsp_detect(
     project_root: String,
 ) -> Result<Vec<LspDetectItem>, AppError> {
     let env_service = state.env_service.clone();
+    let cfg_service = state.config_service.clone();
     let lsp = Arc::clone(&state.lsp_manager);
     tauri::async_runtime::spawn_blocking(move || {
         let resolved_env = env_service.get_or_probe();
-        lsp.detect(&project_root, &resolved_env)
+        let trusted = cfg_service.is_local_binaries_trusted(&project_root);
+        lsp.detect(&project_root, &resolved_env, trusted)
     })
     .await
     .map_err(|err| AppError::new(crate::error::ErrorCode::LspError, err.to_string()))?
@@ -34,6 +36,7 @@ pub async fn lsp_start(
 ) -> Result<LspStartResult, AppError> {
     let window_label = window.label().to_string();
     let env_service = state.env_service.clone();
+    let cfg_service = state.config_service.clone();
     let lsp = Arc::clone(&state.lsp_manager);
     let sink: LspEventSink = Arc::new(move |evt, labels| {
         for lbl in labels {
@@ -42,7 +45,15 @@ pub async fn lsp_start(
     });
     tauri::async_runtime::spawn_blocking(move || {
         let resolved_env = env_service.get_or_probe();
-        lsp.start(&project_root, server_id, &window_label, &resolved_env, sink)
+        let trusted = cfg_service.is_local_binaries_trusted(&project_root);
+        lsp.start(
+            &project_root,
+            server_id,
+            &window_label,
+            &resolved_env,
+            trusted,
+            sink,
+        )
     })
     .await
     .map_err(|err| AppError::new(crate::error::ErrorCode::LspError, err.to_string()))?

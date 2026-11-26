@@ -5,6 +5,7 @@ use uuid::Uuid;
 use crate::contracts::{DbEngine, DbQueryHistoryEntry};
 use crate::error::AppError;
 use crate::services::history::db::{build_fts_query, map_sqlite_err};
+use crate::services::history::redact::redact_secrets;
 
 fn engine_to_str(engine: DbEngine) -> &'static str {
     match engine {
@@ -43,10 +44,12 @@ pub fn record_db_query(
     row_count: u64,
     error_message: Option<&str>,
 ) -> Result<Option<DbQueryHistoryEntry>, AppError> {
-    let clean = sql_text.trim();
-    if clean.is_empty() {
+    let trimmed = sql_text.trim();
+    if trimmed.is_empty() {
         return Ok(None);
     }
+    let clean = redact_secrets(trimmed);
+    let clean_err = error_message.map(redact_secrets);
     let id = format!("dbq-{}", Uuid::new_v4().simple());
     let created_at = Utc::now().to_rfc3339();
     let eng_str = engine_to_str(engine);
@@ -59,17 +62,17 @@ pub fn record_db_query(
             connection_id,
             connection_name,
             eng_str,
-            clean,
+            &clean,
             i64::try_from(elapsed_ms).unwrap_or(0),
             i64::try_from(row_count).unwrap_or(0),
-            error_message,
+            clean_err.as_deref(),
             &created_at
         ],
     )
     .map_err(|e| map_sqlite_err(&e))?;
     conn.execute(
         "INSERT INTO db_query_history_fts (id, sql_text, connection_name) VALUES (?1, ?2, ?3)",
-        params![&id, clean, connection_name],
+        params![&id, &clean, connection_name],
     )
     .map_err(|e| map_sqlite_err(&e))?;
 
@@ -78,11 +81,11 @@ pub fn record_db_query(
         connection_id: connection_id.to_string(),
         connection_name: connection_name.to_string(),
         engine,
-        sql_text: clean.to_string(),
+        sql_text: clean,
         elapsed_ms,
         row_count,
         favorite: false,
-        error_message: error_message.map(ToString::to_string),
+        error_message: clean_err,
         created_at,
     }))
 }
@@ -190,4 +193,34 @@ fn map_row(r: &rusqlite::Row<'_>) -> Result<DbQueryHistoryEntry, AppError> {
         error_message: r.get(8).map_err(|e| map_sqlite_err(&e))?,
         created_at: r.get(9).map_err(|e| map_sqlite_err(&e))?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::services::history::db::open_history_db;
+
+    #[test]
+    fn record_db_query_redacts_secrets_before_persisting() -> Result<(), AppError> {
+        let dir = std::env::temp_dir().join(format!("aiter-dbh-{}", Uuid::new_v4().simple()));
+        let db_path = dir.join("history.db");
+        let conn = open_history_db(&db_path)?;
+        let entry = record_db_query(
+            &conn,
+            "c1",
+            "local",
+            DbEngine::Postgres,
+            "CREATE USER svc WITH PASSWORD 's3cr3t_pw'; -- postgres://u:pass@host/db",
+            12,
+            1,
+            Some("TOKEN=tok_12345"),
+        )?;
+        let _ = std::fs::remove_dir_all(&dir);
+        if let Some(rec) = entry {
+            assert!(!rec.sql_text.contains("pass@host"));
+            assert!(rec.sql_text.contains("[REDACTED]@host"));
+            assert!(!rec.error_message.unwrap_or_default().contains("tok_12345"));
+        }
+        Ok(())
+    }
 }

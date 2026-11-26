@@ -77,6 +77,12 @@ export function projectSkinToCssVars(
     '--font-display': skin.typography.displayFont,
     '--font-badge': fontBadge,
     '--font-mono': monoFont?.trim() || skin.typography.monoFontFallback,
+    '--syntax-keyword': skin.editor.keyword,
+    '--syntax-string': skin.editor.string,
+    '--syntax-number': skin.editor.number,
+    '--syntax-function': skin.editor.function,
+    '--syntax-type': skin.editor.type,
+    '--syntax-comment': skin.editor.comment,
     '--fx-scanline-opacity': String(scanlineOpacity),
   };
 }

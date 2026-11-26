@@ -1,13 +1,16 @@
 import { create } from 'zustand';
 
 import type { CliPreset, DetectResult, PresetInstallRecipes } from '@/core/contracts/generated';
+import { formatAppError, translate } from '@/core/i18n';
 import {
+  normalizeIpcError,
   presetsDetect,
   presetsInstallRecipes,
   presetsList,
   presetsResetBuiltins,
   presetsSave,
 } from '@/core/ipc';
+import { showToast } from '@/core/toast';
 
 interface InstallModalTarget {
   paneId: string | null;
@@ -22,6 +25,7 @@ interface PresetState {
   installModalTarget: InstallModalTarget | null;
   isDetecting: boolean;
   loaded: boolean;
+  error: string | null;
   loadPresets: (forceRefresh?: boolean) => Promise<void>;
   loadInstallRecipes: () => Promise<void>;
   rescanPresets: () => Promise<void>;
@@ -43,8 +47,9 @@ export const usePresetStore = create<PresetState>((set, get) => ({
   installModalTarget: null,
   isDetecting: false,
   loaded: false,
+  error: null,
   loadPresets: async (forceRefresh = false) => {
-    set({ isDetecting: true });
+    set({ isDetecting: true, error: null });
     try {
       const [presets, detectMap, recipeList] = await Promise.all([
         presetsList(),
@@ -55,9 +60,11 @@ export const usePresetStore = create<PresetState>((set, get) => ({
       for (const item of recipeList ?? []) {
         installRecipes[item.presetId] = item;
       }
-      set({ presets, detectMap, installRecipes, isDetecting: false, loaded: true });
-    } catch {
-      set({ isDetecting: false, loaded: true });
+      set({ presets, detectMap, installRecipes, isDetecting: false, loaded: true, error: null });
+    } catch (err: unknown) {
+      const msg = formatAppError(normalizeIpcError(err), translate());
+      set({ isDetecting: false, loaded: true, error: msg });
+      showToast(msg, 'error');
     }
   },
   loadInstallRecipes: async () => {
@@ -67,9 +74,11 @@ export const usePresetStore = create<PresetState>((set, get) => ({
       for (const item of list) {
         map[item.presetId] = item;
       }
-      set({ installRecipes: map });
-    } catch {
-      // Ignore recipe lookup errors in degraded environments
+      set({ installRecipes: map, error: null });
+    } catch (err: unknown) {
+      const msg = formatAppError(normalizeIpcError(err), translate());
+      set({ error: msg });
+      showToast(msg, 'error');
     }
   },
   rescanPresets: async () => {

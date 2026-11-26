@@ -290,10 +290,22 @@ pub async fn history_draft_delete(state: State<'_, AppState>, id: String) -> Res
 
 #[tauri::command]
 pub async fn history_hot_exit_save(
+    window: tauri::Window,
     state: State<'_, AppState>,
     project_root: String,
     hot_exit: HotExitState,
 ) -> Result<(), AppError> {
+    if state
+        .window_registry
+        .window_remote_snapshot(window.label())
+        .0
+        == crate::contracts::WorkspaceKind::RemoteSftp
+    {
+        return Err(AppError::new(
+            ErrorCode::InvalidInput,
+            "Hot exit state cannot be saved from a Remote SFTP workspace",
+        ));
+    }
     let svc = state.history_service.clone();
     tauri::async_runtime::spawn_blocking(move || svc.save_hot_exit(&project_root, &hot_exit))
         .await

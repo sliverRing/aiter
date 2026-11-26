@@ -138,8 +138,18 @@ pub fn open_history_db(db_path: &Path) -> Result<Connection, AppError> {
     if let Some(parent) = db_path.parent() {
         fs::create_dir_all(parent)
             .map_err(|err| AppError::new(ErrorCode::ConfigIoError, err.to_string()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+        }
     }
     let conn = Connection::open(db_path).map_err(|err| map_sqlite_err(&err))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(db_path, fs::Permissions::from_mode(0o600));
+    }
     conn.execute_batch(SCHEMA_SQL)
         .map_err(|err| map_sqlite_err(&err))?;
     let user_version: i64 = conn

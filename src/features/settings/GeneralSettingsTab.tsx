@@ -2,11 +2,13 @@ import { useEffect, useState } from 'react';
 
 import type { LocalePreference, TerminalCursorStyle } from '@/core/contracts/generated';
 import { useI18n } from '@/core/i18n';
+import { isImeComposing } from '@/core/shortcuts/ime';
 import { SkinIcon } from '@/design-system/icons';
-import { Switch } from '@/design-system/primitives';
+import { SegmentedControl, Switch } from '@/design-system/primitives';
 import { lspClient } from '@/features/peek';
 import { usePresetStore } from '@/features/presets';
 import { useTerminalStore } from '@/features/terminal';
+import { useWorkspaceStore } from '@/features/workspace';
 import { DEFAULT_TERMINAL_FONT_SIZE, useSkinStore } from '@/skins';
 import { SystemEntrySettingsSection } from './SystemEntrySettingsSection';
 
@@ -57,6 +59,8 @@ export function GeneralSettingsTab() {
   const saveCurrentSettings = useSkinStore((s) => s.saveCurrentSettings);
 
   const envSummary = useTerminalStore((s) => s.envSummary);
+  const projectConfig = useWorkspaceStore((s) => s.projectConfig);
+  const setTrustLocalBinaries = useWorkspaceStore((s) => s.setTrustLocalBinaries);
   const isDetecting = usePresetStore((s) => s.isDetecting);
   const rescanPresets = usePresetStore((s) => s.rescanPresets);
   const [fontDraft, setFontDraft] = useState(monoFont ?? '');
@@ -93,26 +97,15 @@ export function GeneralSettingsTab() {
         <div className="skin-card-section px-4 py-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="font-medium text-primary">{t('settings.general.languageLabel')}</div>
-            <div className="flex items-center gap-1 rounded-skin-sm bg-sidebar p-0.5 text-[11px]">
-              {langChoices.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => {
-                    setPreference(item.id);
-                    saveCurrentSettings();
-                  }}
-                  className={[
-                    'h-[24px] rounded-[5px] px-2.5 transition-colors',
-                    preference === item.id
-                      ? 'bg-active font-medium text-primary'
-                      : 'text-secondary hover:text-primary',
-                  ].join(' ')}
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
+            <SegmentedControl
+              value={preference}
+              onChange={(next) => {
+                setPreference(next);
+                saveCurrentSettings();
+              }}
+              ariaLabel={t('settings.general.languageLabel')}
+              options={langChoices}
+            />
           </div>
         </div>
       </section>
@@ -147,7 +140,7 @@ export function GeneralSettingsTab() {
             onChange={(e) => setFontDraft(e.target.value)}
             onBlur={() => void setMonoFont(fontDraft)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') void setMonoFont(fontDraft);
+              if (!isImeComposing(e) && e.key === 'Enter') void setMonoFont(fontDraft);
             }}
             placeholder={t('settings.general.fontCustomPlaceholder')}
             className="skin-input h-[28px] w-full px-2.5 font-mono text-[11px] text-primary placeholder:text-muted outline-none"
@@ -356,6 +349,16 @@ export function GeneralSettingsTab() {
                   );
                 })}
               </div>
+            </div>
+          ) : null}
+          {projectConfig ? (
+            <div className="flex items-center justify-between gap-3 px-4 py-3">
+              <span className="text-secondary">{t('settings.editor.trustLocalBinariesLabel')}</span>
+              <Switch
+                checked={projectConfig.trustLocalBinaries}
+                onCheckedChange={(checked) => void setTrustLocalBinaries(checked)}
+                label={t('settings.editor.trustLocalBinariesLabel')}
+              />
             </div>
           ) : null}
         </div>

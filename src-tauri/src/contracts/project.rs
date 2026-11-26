@@ -68,6 +68,8 @@ pub struct ProjectConfig {
     pub sidebar_collapsed: bool,
     pub last_layout: Option<ProjectLastLayout>,
     pub custom_presets: Vec<CliPreset>,
+    #[serde(default)]
+    pub trust_local_binaries: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
@@ -80,6 +82,8 @@ pub struct ProjectConfigPatch {
     pub sidebar_collapsed: Option<bool>,
     pub last_layout: Option<ProjectLastLayout>,
     pub custom_presets: Option<Vec<CliPreset>>,
+    #[serde(default)]
+    pub trust_local_binaries: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

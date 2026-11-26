@@ -1,9 +1,12 @@
 use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::fs;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
-use native_tls::TlsConnector;
+use native_tls::{Certificate, TlsConnector};
+use postgres::types::{ToSql, Type};
 use postgres::{CancelToken, Client, Config, NoTls, SimpleQueryMessage, SimpleQueryRow};
 use postgres_native_tls::MakeTlsConnector;
 
@@ -14,12 +17,30 @@ use crate::contracts::{
     DriverCapabilities, ExecOptions, MutationReceipt, QueryResultSet, TablePageRequest,
 };
 use crate::error::{AppError, ErrorCode};
-use crate::services::db::guard::{detect_unsafe_query, is_write_sql, split_sql_statements};
+use crate::services::db::guard::{
+    detect_unsafe_query_for_engine, is_write_sql_for_engine, split_sql_statements_for_engine,
+};
 use crate::services::db::sql_utils::{
-    build_filter_where_literals, build_mutation_sql_preview, enrich_columns_with_table_meta,
-    infer_text_cell_type, null_cell, qualify_table, quote_ident, validate_identifier, SqlDialect,
+    build_empty_result_set, build_mutation_sql_preview, build_parameterized_filter_where,
+    build_parameterized_mutation, build_table_order_clause, enrich_columns_with_table_meta,
+    format_std_error_chain, infer_text_cell_type, null_cell, qualify_table, quote_ident,
+    validate_identifier, SqlDialect,
 };
 use crate::services::db::DbDriver;
+
+fn format_pg_error(err: &postgres::Error) -> String {
+    if let Some(db) = err.as_db_error() {
+        let mut msg = format!("{}: {}", db.severity(), db.message());
+        if let Some(detail) = db.detail().filter(|s| !s.trim().is_empty()) {
+            let _ = write!(msg, " ({detail})");
+        }
+        if let Some(hint) = db.hint().filter(|s| !s.trim().is_empty()) {
+            let _ = write!(msg, " [hint: {hint}]");
+        }
+        return msg;
+    }
+    format_std_error_chain(err)
+}
 
 pub struct PostgresDriver {
     connection_id: String,
@@ -29,6 +50,7 @@ pub struct PostgresDriver {
     username: String,
     password: String,
     ssl_mode: DbSslMode,
+    ca_cert_path: Option<String>,
     cancels: Arc<Mutex<HashMap<String, CancelToken>>>,
 }
 
@@ -65,6 +87,12 @@ impl PostgresDriver {
             username,
             password: password.unwrap_or_default(),
             ssl_mode: config.ssl_mode,
+            ca_cert_path: config
+                .ca_cert_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
             cancels: Arc::new(Mutex::new(HashMap::new())),
         })
     }
@@ -122,26 +150,53 @@ impl PostgresDriver {
         cfg
     }
 
+    fn build_tls_connector(
+        ssl_mode: DbSslMode,
+        ca_cert_path: Option<&str>,
+    ) -> Result<TlsConnector, AppError> {
+        let mut builder = TlsConnector::builder();
+        builder.danger_accept_invalid_certs(false);
+        if matches!(ssl_mode, DbSslMode::VerifyCa) {
+            builder.danger_accept_invalid_hostnames(true);
+        } else {
+            builder.danger_accept_invalid_hostnames(false);
+        }
+        if let Some(ca_path) = ca_cert_path.map(str::trim).filter(|s| !s.is_empty()) {
+            let pem = fs::read(ca_path).map_err(|e| {
+                AppError::new(
+                    ErrorCode::DbError,
+                    format!("Failed to read CA certificate {ca_path}: {e}"),
+                )
+            })?;
+            let cert = Certificate::from_pem(&pem).map_err(|e| {
+                AppError::new(
+                    ErrorCode::DbError,
+                    format!("Invalid PEM CA certificate {ca_path}: {e}"),
+                )
+            })?;
+            builder.add_root_certificate(cert);
+        }
+        builder
+            .build()
+            .map_err(|e| AppError::new(ErrorCode::DbError, e.to_string()))
+    }
+
     fn open_client(&self, read_only: bool) -> Result<Client, AppError> {
         let cfg = self.build_pg_config();
         let mut client = match self.ssl_mode {
             DbSslMode::Disable => cfg.connect(NoTls),
-            DbSslMode::Require => {
-                let connector = TlsConnector::builder()
-                    .danger_accept_invalid_certs(true)
-                    .build()
-                    .map_err(|e| AppError::new(ErrorCode::DbError, e.to_string()))?;
+            DbSslMode::Require | DbSslMode::VerifyCa | DbSslMode::VerifyFull => {
+                let connector =
+                    Self::build_tls_connector(self.ssl_mode, self.ca_cert_path.as_deref())?;
                 cfg.connect(MakeTlsConnector::new(connector))
             }
             DbSslMode::Prefer => {
-                let tls_res = TlsConnector::builder()
-                    .danger_accept_invalid_certs(true)
-                    .build()
-                    .map_err(|e| AppError::new(ErrorCode::DbError, e.to_string()))
-                    .and_then(|c| {
-                        cfg.connect(MakeTlsConnector::new(c))
-                            .map_err(|e| AppError::new(ErrorCode::DbError, e.to_string()))
-                    });
+                let tls_res =
+                    Self::build_tls_connector(self.ssl_mode, self.ca_cert_path.as_deref())
+                        .and_then(|c| {
+                            cfg.connect(MakeTlsConnector::new(c))
+                                .map_err(|e| AppError::new(ErrorCode::DbError, e.to_string()))
+                        });
                 match tls_res {
                     Ok(c) => Ok(c),
                     Err(_) => cfg.connect(NoTls),
@@ -151,14 +206,14 @@ impl PostgresDriver {
         .map_err(|e| {
             AppError::new(
                 ErrorCode::DbError,
-                format!("PostgreSQL connect failed: {e}"),
+                format!("PostgreSQL connect failed: {}", format_pg_error(&e)),
             )
         })?;
 
         if read_only {
             client
                 .batch_execute("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY;")
-                .map_err(|e| AppError::new(ErrorCode::DbError, e.to_string()))?;
+                .map_err(|e| AppError::new(ErrorCode::DbError, format_pg_error(&e)))?;
         }
         Ok(client)
     }
@@ -450,7 +505,7 @@ impl DbDriver for PostgresDriver {
                  ORDER BY table_schema, table_name",
                 &[],
             )
-            .map_err(|e| AppError::new(ErrorCode::DbError, e.to_string()))?;
+            .map_err(|e| AppError::new(ErrorCode::DbError, format_pg_error(&e)))?;
 
         let mut schema_map: HashMap<String, DbSchemaNode> = HashMap::new();
         for row in rows {
@@ -516,6 +571,14 @@ impl DbDriver for PostgresDriver {
     }
 
     fn query_table_page(&self, req: &TablePageRequest) -> Result<QueryResultSet, AppError> {
+        if let Some(sc) = req
+            .schema
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            validate_identifier(sc, "schema")?;
+        }
         validate_identifier(&req.table, "table")?;
         let start = Instant::now();
         let mut client = self.open_client(true)?;
@@ -523,55 +586,56 @@ impl DbDriver for PostgresDriver {
         let meta = fetch_pg_table_meta(&mut client, schema, &req.table, "table");
         let target = qualify_table(Some(schema), &req.table, SqlDialect::Postgres);
 
-        let where_sql = build_filter_where_literals(&req.filters, SqlDialect::Postgres)?
-            .map_or_else(String::new, |w| format!(" WHERE {w}"));
-        let order_sql = if let Some(sort) = &req.sort {
-            validate_identifier(&sort.column, "sort column")?;
-            let dir = if sort.descending { "DESC" } else { "ASC" };
-            format!(
-                " ORDER BY {} {dir}",
-                quote_ident(&sort.column, SqlDialect::Postgres)
-            )
-        } else {
-            String::new()
-        };
+        let (where_opt, filter_params) =
+            build_parameterized_filter_where(&req.filters, SqlDialect::Postgres)?;
+        let where_sql = where_opt.map_or_else(String::new, |w| format!(" WHERE {w}"));
+        let param_refs: Vec<&(dyn ToSql + Sync)> = filter_params
+            .iter()
+            .map(|p| &p.value as &(dyn ToSql + Sync))
+            .collect();
+        let order_sql = build_table_order_clause(req.sort.as_ref(), SqlDialect::Postgres)?;
 
         let count_sql = format!("SELECT COUNT(*) FROM {target}{where_sql}");
         let total_rows: Option<u64> = client
-            .query_one(&count_sql, &[])
+            .query_one(&count_sql, &param_refs)
             .ok()
             .and_then(|r| r.try_get::<_, i64>(0).ok())
             .and_then(|n| u64::try_from(n).ok());
 
         let page_size = req.page_size.clamp(1, 1000);
         let offset = req.page.saturating_mul(page_size);
-        let data_sql = format!(
-            "SELECT * FROM {target}{where_sql}{order_sql} LIMIT {page_size} OFFSET {offset};"
-        );
-        let msgs = client
-            .simple_query(&data_sql)
-            .map_err(|e| AppError::new(ErrorCode::DbError, e.to_string()))?;
+
         let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(0);
-        let mut sets = collect_simple_query_sets(
-            msgs,
-            usize::MAX,
-            elapsed_ms,
-            Some(&meta),
-            Some(schema),
-            Some(req.table.as_str()),
-        );
-        let mut out = sets.pop().unwrap_or(QueryResultSet {
-            columns: Vec::new(),
-            rows: Vec::new(),
-            affected_rows: 0,
+        if meta.columns.is_empty() && param_refs.is_empty() {
+            return query_table_page_fallback(
+                &mut client,
+                &meta,
+                schema,
+                &req.table,
+                &target,
+                &where_sql,
+                &order_sql,
+                page_size,
+                offset,
+                total_rows,
+                elapsed_ms,
+            );
+        }
+
+        query_table_page_parameterized(
+            &mut client,
+            &meta,
+            schema,
+            &req.table,
+            &target,
+            &where_sql,
+            &order_sql,
+            page_size,
+            offset,
             total_rows,
-            truncated: false,
             elapsed_ms,
-            source_table: Some(req.table.clone()),
-            source_schema: Some(schema.to_string()),
-        });
-        out.total_rows = total_rows;
-        Ok(out)
+            &param_refs,
+        )
     }
 
     fn execute_query(
@@ -582,14 +646,14 @@ impl DbDriver for PostgresDriver {
         read_only: bool,
     ) -> Result<DbQueryExecResult, AppError> {
         let start = Instant::now();
-        if read_only && is_write_sql(sql) {
+        if read_only && is_write_sql_for_engine(sql, DbEngine::Postgres) {
             return Err(AppError::new(
                 ErrorCode::DbReadOnlyBlocked,
                 "Write statement blocked by read-only protection",
             ));
         }
         if !opts.confirm_unsafe {
-            if let Some(finding) = detect_unsafe_query(sql) {
+            if let Some(finding) = detect_unsafe_query_for_engine(sql, DbEngine::Postgres) {
                 return Ok(DbQueryExecResult {
                     query_id: query_id.to_string(),
                     result_sets: Vec::new(),
@@ -614,7 +678,7 @@ impl DbDriver for PostgresDriver {
         let max_rows =
             usize::try_from(opts.max_rows.unwrap_or(2000).clamp(1, 50_000)).unwrap_or(2000);
         let exec_res = (|| -> Result<DbQueryExecResult, AppError> {
-            let statements = split_sql_statements(sql);
+            let statements = split_sql_statements_for_engine(sql, DbEngine::Postgres);
             if statements.is_empty() {
                 return Err(AppError::new(
                     ErrorCode::InvalidInput,
@@ -626,9 +690,16 @@ impl DbDriver for PostgresDriver {
             } else {
                 sql.to_string()
             };
-            let msgs = client
-                .simple_query(&target_sql)
-                .map_err(|e| AppError::new(ErrorCode::DbError, e.to_string()))?;
+            let single_stmt = (statements.len() == 1 && !opts.explain)
+                .then(|| statements[0].trim())
+                .filter(|s| {
+                    let upper = s.trim_start().to_ascii_uppercase();
+                    (upper.starts_with("SELECT")
+                        || upper.starts_with("WITH")
+                        || upper.starts_with("VALUES"))
+                        && !is_write_sql_for_engine(s, DbEngine::Postgres)
+                });
+            let msgs = fetch_pg_query_messages(&mut client, single_stmt, &target_sql, max_rows)?;
             let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(0);
             let result_sets =
                 collect_simple_query_sets(msgs, max_rows, elapsed_ms, None, None, None);
@@ -678,20 +749,40 @@ impl DbDriver for PostgresDriver {
         let mut client = self.open_client(false)?;
         let mut tx = client
             .transaction()
-            .map_err(|e| AppError::new(ErrorCode::DbError, e.to_string()))?;
+            .map_err(|e| AppError::new(ErrorCode::DbError, format_pg_error(&e)))?;
         let mut applied_rows = 0u64;
         let mut executed_sql = Vec::with_capacity(mutations.len());
 
         for mut_item in mutations {
-            let stmt_sql = build_mutation_sql_preview(mut_item, SqlDialect::Postgres)?;
+            let preview_sql = build_mutation_sql_preview(mut_item, SqlDialect::Postgres)?;
+            let (stmt_sql, raw_params) =
+                build_parameterized_mutation(mut_item, SqlDialect::Postgres)?;
+            let prepared = tx
+                .prepare(&stmt_sql)
+                .map_err(|e| AppError::new(ErrorCode::DbError, format_pg_error(&e)))?;
+            let param_types = prepared.params();
+            let mut bound: Vec<Box<dyn ToSql + Sync>> = Vec::with_capacity(raw_params.len());
+            let mut cast_targets: HashMap<usize, String> = HashMap::new();
+
+            for (idx, (_, cell)) in raw_params.iter().enumerate() {
+                let target_ty = param_types.get(idx).unwrap_or(&Type::TEXT);
+                let (val_box, cast_sql) = cell_to_pg_param(cell, target_ty)?;
+                bound.push(val_box);
+                if let Some(c) = cast_sql {
+                    cast_targets.insert(idx + 1, c);
+                }
+            }
+
+            let exec_sql = rewrite_pg_param_casts(&stmt_sql, &cast_targets);
+            let refs: Vec<&(dyn ToSql + Sync)> = bound.iter().map(AsRef::as_ref).collect();
             let affected = tx
-                .execute(stmt_sql.as_str(), &[])
-                .map_err(|e| AppError::new(ErrorCode::DbError, e.to_string()))?;
+                .execute(exec_sql.as_str(), &refs)
+                .map_err(|e| AppError::new(ErrorCode::DbError, format_pg_error(&e)))?;
             applied_rows += affected;
-            executed_sql.push(stmt_sql);
+            executed_sql.push(preview_sql);
         }
         tx.commit()
-            .map_err(|e| AppError::new(ErrorCode::DbError, e.to_string()))?;
+            .map_err(|e| AppError::new(ErrorCode::DbError, format_pg_error(&e)))?;
         Ok(MutationReceipt {
             applied_rows,
             executed_sql,
@@ -710,14 +801,342 @@ impl DbDriver for PostgresDriver {
                     let _ = tok.cancel_query(NoTls);
                 }
                 _ => {
-                    if let Ok(c) = TlsConnector::builder()
-                        .danger_accept_invalid_certs(true)
-                        .build()
+                    if let Ok(c) =
+                        Self::build_tls_connector(self.ssl_mode, self.ca_cert_path.as_deref())
                     {
                         let _ = tok.cancel_query(MakeTlsConnector::new(c));
                     }
                 }
             }
+        }
+        Ok(())
+    }
+}
+
+fn cell_to_pg_param(
+    cell: &DbCellValue,
+    target_ty: &Type,
+) -> Result<(Box<dyn ToSql + Sync>, Option<String>), AppError> {
+    let text = cell.text.as_deref().unwrap_or("");
+    let trimmed = text.trim();
+    match *target_ty {
+        Type::INT2 => {
+            let n = trimmed.parse::<i16>().map_err(|e| {
+                AppError::new(ErrorCode::InvalidInput, format!("Invalid INT2: {e}"))
+            })?;
+            Ok((Box::new(n), None))
+        }
+        Type::INT4 => {
+            let n = trimmed.parse::<i32>().map_err(|e| {
+                AppError::new(ErrorCode::InvalidInput, format!("Invalid INT4: {e}"))
+            })?;
+            Ok((Box::new(n), None))
+        }
+        Type::INT8 => {
+            let n = trimmed.parse::<i64>().map_err(|e| {
+                AppError::new(ErrorCode::InvalidInput, format!("Invalid INT8: {e}"))
+            })?;
+            Ok((Box::new(n), None))
+        }
+        Type::FLOAT4 => {
+            let f = trimmed
+                .parse::<f32>()
+                .ok()
+                .filter(|v| v.is_finite())
+                .ok_or_else(|| AppError::new(ErrorCode::InvalidInput, "Invalid finite FLOAT4"))?;
+            Ok((Box::new(f), None))
+        }
+        Type::FLOAT8 => {
+            let f = trimmed
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite())
+                .ok_or_else(|| AppError::new(ErrorCode::InvalidInput, "Invalid finite FLOAT8"))?;
+            Ok((Box::new(f), None))
+        }
+        Type::BOOL => {
+            let low = trimmed.to_ascii_lowercase();
+            let b = matches!(low.as_str(), "true" | "1" | "t");
+            Ok((Box::new(b), None))
+        }
+        Type::TEXT | Type::VARCHAR | Type::BPCHAR | Type::NAME => {
+            Ok((Box::new(text.to_string()), None))
+        }
+        _ => {
+            let schema = target_ty.schema();
+            let cast_name = if schema.is_empty() || schema == "pg_catalog" {
+                target_ty.name().to_string()
+            } else {
+                format!(
+                    "{}.{}",
+                    quote_ident(schema, SqlDialect::Postgres),
+                    quote_ident(target_ty.name(), SqlDialect::Postgres)
+                )
+            };
+            Ok((Box::new(text.to_string()), Some(cast_name)))
+        }
+    }
+}
+
+fn rewrite_pg_param_casts(sql: &str, casts: &HashMap<usize, String>) -> String {
+    if casts.is_empty() {
+        return sql.to_string();
+    }
+    let bytes = sql.as_bytes();
+    let mut out = String::with_capacity(sql.len() + casts.len() * 16);
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'$' {
+            let start = i + 1;
+            let mut end = start;
+            while end < bytes.len() && bytes[end].is_ascii_digit() {
+                end += 1;
+            }
+            if end > start {
+                if let Ok(idx) = sql[start..end].parse::<usize>() {
+                    if let Some(ty) = casts.get(&idx) {
+                        let _ = write!(out, "CAST(${idx}::text AS {ty})");
+                        i = end;
+                        continue;
+                    }
+                }
+            }
+        }
+        if let Some(ch) = sql[i..].chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn query_table_page_fallback(
+    client: &mut Client,
+    meta: &DbTableMeta,
+    schema: &str,
+    table: &str,
+    target: &str,
+    where_sql: &str,
+    order_sql: &str,
+    page_size: u32,
+    offset: u32,
+    total_rows: Option<u64>,
+    elapsed_ms: u64,
+) -> Result<QueryResultSet, AppError> {
+    let data_sql =
+        format!("SELECT * FROM {target}{where_sql}{order_sql} LIMIT {page_size} OFFSET {offset};");
+    let msgs = client
+        .simple_query(&data_sql)
+        .map_err(|e| AppError::new(ErrorCode::DbError, format_pg_error(&e)))?;
+    let mut sets = collect_simple_query_sets(
+        msgs,
+        usize::MAX,
+        elapsed_ms,
+        Some(meta),
+        Some(schema),
+        Some(table),
+    );
+    let mut out = sets.pop().unwrap_or_else(|| {
+        build_empty_result_set(elapsed_ms, total_rows, Some(schema), Some(table))
+    });
+    out.total_rows = total_rows;
+    Ok(out)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn query_table_page_parameterized(
+    client: &mut Client,
+    meta: &DbTableMeta,
+    schema: &str,
+    table: &str,
+    target: &str,
+    where_sql: &str,
+    order_sql: &str,
+    page_size: u32,
+    offset: u32,
+    total_rows: Option<u64>,
+    elapsed_ms: u64,
+    param_refs: &[&(dyn ToSql + Sync)],
+) -> Result<QueryResultSet, AppError> {
+    let select_cols = meta
+        .columns
+        .iter()
+        .map(|c| {
+            format!(
+                "CAST({} AS TEXT)",
+                quote_ident(&c.name, SqlDialect::Postgres)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let data_sql = if select_cols.is_empty() {
+        format!("SELECT 1 FROM {target}{where_sql}{order_sql} LIMIT {page_size} OFFSET {offset}")
+    } else {
+        format!(
+            "SELECT {select_cols} FROM {target}{where_sql}{order_sql} LIMIT {page_size} OFFSET {offset}"
+        )
+    };
+    let pg_rows = client
+        .query(&data_sql, param_refs)
+        .map_err(|e| AppError::new(ErrorCode::DbError, format_pg_error(&e)))?;
+    let col_defs: Vec<(String, String)> = meta
+        .columns
+        .iter()
+        .map(|c| (c.name.clone(), c.data_type.clone()))
+        .collect();
+    let rows: Vec<Vec<DbCellValue>> = if select_cols.is_empty() {
+        Vec::new()
+    } else {
+        pg_rows
+            .iter()
+            .map(|r| {
+                meta.columns
+                    .iter()
+                    .enumerate()
+                    .map(|(i, cm)| {
+                        let raw: Option<String> = r.try_get(i).ok().flatten();
+                        simple_val_to_cell(raw.as_deref(), &cm.name, &cm.data_type)
+                    })
+                    .collect()
+            })
+            .collect()
+    };
+    Ok(QueryResultSet {
+        columns: enrich_columns_with_table_meta(&col_defs, Some(meta)),
+        rows,
+        affected_rows: 0,
+        total_rows,
+        truncated: false,
+        elapsed_ms,
+        source_table: Some(table.to_string()),
+        source_schema: Some(schema.to_string()),
+    })
+}
+
+fn fetch_pg_query_messages(
+    client: &mut Client,
+    single_stmt: Option<&str>,
+    target_sql: &str,
+    max_rows: usize,
+) -> Result<Vec<SimpleQueryMessage>, AppError> {
+    if let Some(stmt) = single_stmt {
+        if client.batch_execute("BEGIN;").is_ok()
+            && client
+                .batch_execute(&format!("DECLARE _aiter_cur NO SCROLL CURSOR FOR {stmt};"))
+                .is_ok()
+        {
+            let res = client.simple_query(&format!(
+                "FETCH {} FROM _aiter_cur;",
+                max_rows.saturating_add(1)
+            ));
+            let _ = client.batch_execute("CLOSE _aiter_cur; COMMIT;");
+            return res.map_err(|e| AppError::new(ErrorCode::DbError, format_pg_error(&e)));
+        }
+        let _ = client.batch_execute("ROLLBACK;");
+    }
+    client
+        .simple_query(target_sql)
+        .map_err(|e| AppError::new(ErrorCode::DbError, format_pg_error(&e)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    fn closed_local_port() -> u16 {
+        TcpListener::bind("127.0.0.1:0")
+            .and_then(|listener| listener.local_addr().map(|addr| addr.port()))
+            .unwrap_or(1)
+    }
+
+    fn test_pg_config(host: &str, port: u16, database: &str, username: &str) -> DbConnectionConfig {
+        DbConnectionConfig {
+            id: "test-pg".to_string(),
+            name: "test-pg".to_string(),
+            engine: DbEngine::Postgres,
+            env_tag: crate::contracts::DbEnvTag::Dev,
+            host: Some(host.to_string()),
+            port: Some(port),
+            database: Some(database.to_string()),
+            username: Some(username.to_string()),
+            file_path: None,
+            ssl_mode: DbSslMode::Disable,
+            ca_cert_path: None,
+            ssh_host_id: None,
+            secret_ref_id: None,
+            tls_secret_ref_id: None,
+            read_only: true,
+            mcp_readonly_allowed: false,
+            pinned_project_roots: Vec::new(),
+            redis_db: None,
+            extra_params: HashMap::new(),
+        }
+    }
+
+    #[test]
+    fn postgres_connect_error_preserves_os_source_cause() {
+        let port = closed_local_port();
+        let cfg = test_pg_config("127.0.0.1", port, "postgres", "postgres");
+        let res = PostgresDriver::test_connection(&cfg, None, None, None);
+        assert!(!res.ok);
+        assert!(res.message.contains("PostgreSQL connect failed:"));
+        assert_ne!(
+            res.message,
+            "PostgreSQL connect failed: error connecting to server"
+        );
+    }
+
+    #[test]
+    #[ignore = "Requires live PostgreSQL endpoint via AITER_LIVE_PG_* env vars"]
+    fn live_postgres_readonly_smoke() -> Result<(), String> {
+        let host = std::env::var("AITER_LIVE_PG_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
+        let port = std::env::var("AITER_LIVE_PG_PORT")
+            .ok()
+            .and_then(|v| v.parse::<u16>().ok())
+            .unwrap_or(5432);
+        let db = std::env::var("AITER_LIVE_PG_DB").unwrap_or_else(|_| "postgres".to_string());
+        let user = std::env::var("AITER_LIVE_PG_USER").unwrap_or_else(|_| "postgres".to_string());
+        let pass = std::env::var("AITER_LIVE_PG_PASS").ok();
+        let cfg = test_pg_config(&host, port, &db, &user);
+
+        let test_res = PostgresDriver::test_connection(&cfg, pass.clone(), None, None);
+        if !test_res.ok {
+            return Err(format!("test_connection failed: {}", test_res.message));
+        }
+
+        let (drv, version) = PostgresDriver::connect_and_probe(&cfg, pass, None, None)
+            .map_err(|e| format!("connect_and_probe failed: {}", e.message))?;
+        assert!(!version.is_empty());
+
+        let tree = drv
+            .inspect_schema(None)
+            .map_err(|e| format!("inspect_schema failed: {}", e.message))?;
+        let query_res = drv
+            .execute_query("smoke-pg", "SELECT 1 AS ok", &ExecOptions::default(), true)
+            .map_err(|e| format!("execute_query failed: {}", e.message))?;
+        assert_eq!(query_res.result_sets.len(), 1);
+        assert_eq!(
+            query_res.result_sets[0].rows[0][0].text.as_deref(),
+            Some("1")
+        );
+
+        if let Some(first_table) = tree.schemas.iter().flat_map(|s| s.tables.iter()).next() {
+            let page = drv
+                .query_table_page(&TablePageRequest {
+                    connection_id: cfg.id.clone(),
+                    schema: Some(first_table.schema.clone()),
+                    table: first_table.name.clone(),
+                    page: 0,
+                    page_size: 10,
+                    sort: None,
+                    filters: Vec::new(),
+                })
+                .map_err(|e| format!("query_table_page failed: {}", e.message))?;
+            assert!(!page.columns.is_empty());
         }
         Ok(())
     }

@@ -1,4 +1,5 @@
 export { Dec2026FrameGate, registerDec2026Handler } from './dec2026';
+export { copyWithToast, useCopyFeedback } from './copyFeedback';
 export { parseOsc52ClipboardPayload } from './osc52';
 export { formatOscColorReplies, formatOscColorReply, resolveColorFgBg } from './oscColor';
 export type { OscDynamicColorCode, OscDynamicColors } from './oscColor';

@@ -56,4 +56,52 @@ export const peekIcons = {
       <path d="M8.8 2.5h4.7v4.7M13.5 2.5 8 8" stroke="var(--accent-alt)" />
     </NeonFrame>
   ),
+  'dock-left': (p) => (
+    <NeonFrame {...p}>
+      <path d="M2 4 3 3h11v9l-1 1H2z" />
+      <rect
+        x="3"
+        y="4"
+        width="3.8"
+        height="8"
+        fill="var(--accent)"
+        fillOpacity={0.45}
+        stroke="none"
+      />
+    </NeonFrame>
+  ),
+  'dock-right': (p) => (
+    <NeonFrame {...p}>
+      <path d="M2 4 3 3h11v9l-1 1H2z" />
+      <rect
+        x="9.2"
+        y="4"
+        width="3.8"
+        height="8"
+        fill="var(--accent)"
+        fillOpacity={0.45}
+        stroke="none"
+      />
+    </NeonFrame>
+  ),
+  'dock-bottom': (p) => (
+    <NeonFrame {...p}>
+      <path d="M2 4 3 3h11v9l-1 1H2z" />
+      <rect
+        x="3"
+        y="8.4"
+        width="10"
+        height="3.6"
+        fill="var(--accent)"
+        fillOpacity={0.45}
+        stroke="none"
+      />
+    </NeonFrame>
+  ),
+  'dock-float': (p) => (
+    <NeonFrame {...p}>
+      <path d="M2 4 3 3h11v9l-1 1H2z" strokeOpacity={0.55} />
+      <rect x="4.5" y="5" width="7" height="6" fill="var(--accent-alt)" fillOpacity={0.35} />
+    </NeonFrame>
+  ),
 } satisfies Record<string, SvgIconComponent>;

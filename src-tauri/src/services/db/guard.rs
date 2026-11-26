@@ -1,4 +1,4 @@
-use crate::contracts::DbQueryRiskKind;
+use crate::contracts::{DbEngine, DbQueryRiskKind};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnsafeQueryFinding {
@@ -6,15 +6,67 @@ pub struct UnsafeQueryFinding {
     pub preview_sql: String,
 }
 
-/// Split SQL text into statements while respecting quotes, dollar-quoted strings,
-/// `--` line comments, `#` line comments, and `/* ... */` block comments.
-#[must_use]
-pub fn split_sql_statements(sql: &str) -> Vec<String> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SqlDialect {
+    Generic,
+    Postgres,
+    Mysql,
+    Sqlite,
+}
+
+impl From<DbEngine> for SqlDialect {
+    fn from(engine: DbEngine) -> Self {
+        match engine {
+            DbEngine::Postgres => Self::Postgres,
+            DbEngine::Mysql => Self::Mysql,
+            DbEngine::Sqlite | DbEngine::Duckdb => Self::Sqlite,
+            _ => Self::Generic,
+        }
+    }
+}
+
+fn match_dollar_quote_tag(bytes: &[u8], pos: usize) -> Option<&[u8]> {
+    if bytes.get(pos) != Some(&b'$') {
+        return None;
+    }
+    let next = *bytes.get(pos + 1)?;
+    if next == b'$' {
+        return Some(&bytes[pos..=pos + 1]);
+    }
+    if !(next.is_ascii_alphabetic() || next == b'_') {
+        return None;
+    }
+    let mut j = pos + 2;
+    while j < bytes.len() {
+        let ch = bytes[j];
+        if ch == b'$' {
+            return Some(&bytes[pos..=j]);
+        }
+        if ch.is_ascii_alphanumeric() || ch == b'_' {
+            j += 1;
+            continue;
+        }
+        return None;
+    }
+    None
+}
+
+fn is_pg_escaped_string_prefix(bytes: &[u8], pos: usize) -> bool {
+    if pos == 0 || bytes.get(pos) != Some(&b'\'') {
+        return false;
+    }
+    let prev = bytes[pos - 1];
+    if prev != b'E' && prev != b'e' {
+        return false;
+    }
+    pos == 1 || !(bytes[pos - 2].is_ascii_alphanumeric() || bytes[pos - 2] == b'_')
+}
+
+fn has_mysql_conditional_comment(sql: &str, dialect: SqlDialect) -> bool {
     let bytes = sql.as_bytes();
-    let mut statements = Vec::new();
-    let mut start = 0usize;
     let mut i = 0usize;
-    let mut quote: Option<u8> = None;
+    let mut quote: Option<(u8, bool)> = None;
+    let mut dollar_tag: Option<&[u8]> = None;
     let mut in_line_comment = false;
     let mut in_block_comment = false;
 
@@ -36,8 +88,116 @@ pub fn split_sql_statements(sql: &str) -> Vec<String> {
             }
             continue;
         }
-        if let Some(q) = quote {
-            if b == b'\\' && q != b'"' && i + 1 < bytes.len() {
+        if let Some(tag) = dollar_tag {
+            if bytes[i..].starts_with(tag) {
+                i += tag.len();
+                dollar_tag = None;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        if let Some((q, esc)) = quote {
+            if esc && b == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                if bytes.get(i + 1) == Some(&q) {
+                    i += 2;
+                    continue;
+                }
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'-' && bytes.get(i + 1) == Some(&b'-') {
+            in_line_comment = true;
+            i += 2;
+            continue;
+        }
+        if b == b'#' {
+            in_line_comment = true;
+            i += 1;
+            continue;
+        }
+        if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            if bytes.get(i + 2) == Some(&b'!') {
+                return true;
+            }
+            in_block_comment = true;
+            i += 2;
+            continue;
+        }
+        if let Some(tag) = match_dollar_quote_tag(bytes, i) {
+            dollar_tag = Some(tag);
+            i += tag.len();
+            continue;
+        }
+        if b == b'\'' || b == b'"' || b == b'`' {
+            let esc = b == b'\''
+                && (dialect == SqlDialect::Mysql || is_pg_escaped_string_prefix(bytes, i));
+            quote = Some((b, esc));
+            i += 1;
+            continue;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Split SQL text into statements while respecting dialect quotes, dollar-quoted strings,
+/// `--` line comments, `#` line comments, and `/* ... */` block comments.
+#[must_use]
+pub fn split_sql_statements(sql: &str) -> Vec<String> {
+    split_sql_statements_dialect(sql, SqlDialect::Generic)
+}
+
+#[must_use]
+pub fn split_sql_statements_for_engine(sql: &str, engine: DbEngine) -> Vec<String> {
+    split_sql_statements_dialect(sql, SqlDialect::from(engine))
+}
+
+fn split_sql_statements_dialect(sql: &str, dialect: SqlDialect) -> Vec<String> {
+    let bytes = sql.as_bytes();
+    let mut statements = Vec::new();
+    let mut start = 0usize;
+    let mut i = 0usize;
+    let mut quote: Option<(u8, bool)> = None;
+    let mut dollar_tag: Option<&[u8]> = None;
+    let mut in_line_comment = false;
+    let mut in_block_comment = false;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_line_comment {
+            if b == b'\n' {
+                in_line_comment = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_block_comment {
+            if b == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                in_block_comment = false;
+                i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        if let Some(tag) = dollar_tag {
+            if bytes[i..].starts_with(tag) {
+                i += tag.len();
+                dollar_tag = None;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        if let Some((q, esc)) = quote {
+            if esc && b == b'\\' && i + 1 < bytes.len() {
                 i += 2;
                 continue;
             }
@@ -67,8 +227,15 @@ pub fn split_sql_statements(sql: &str) -> Vec<String> {
             i += 2;
             continue;
         }
+        if let Some(tag) = match_dollar_quote_tag(bytes, i) {
+            dollar_tag = Some(tag);
+            i += tag.len();
+            continue;
+        }
         if b == b'\'' || b == b'"' || b == b'`' {
-            quote = Some(b);
+            let esc = b == b'\''
+                && (dialect == SqlDialect::Mysql || is_pg_escaped_string_prefix(bytes, i));
+            quote = Some((b, esc));
             i += 1;
             continue;
         }
@@ -93,67 +260,125 @@ pub fn split_sql_statements(sql: &str) -> Vec<String> {
 /// cannot be fooled by strings or comments.
 #[must_use]
 pub fn strip_sql_comments_and_literals(sql: &str) -> String {
+    strip_sql_comments_and_literals_dialect(sql, SqlDialect::Generic)
+}
+
+#[must_use]
+pub fn strip_sql_comments_and_literals_for_engine(sql: &str, engine: DbEngine) -> String {
+    strip_sql_comments_and_literals_dialect(sql, SqlDialect::from(engine))
+}
+
+struct SqlStripState<'a> {
+    quote: Option<(u8, bool)>,
+    dollar_tag: Option<&'a [u8]>,
+    in_line_comment: bool,
+    in_block_comment: bool,
+    in_mysql_cond: bool,
+}
+
+fn step_active_sql_state(
+    bytes: &[u8],
+    i: &mut usize,
+    out: &mut String,
+    st: &mut SqlStripState<'_>,
+) -> bool {
+    let b = bytes[*i];
+    if st.in_line_comment {
+        if b == b'\n' {
+            st.in_line_comment = false;
+            out.push('\n');
+        }
+        *i += 1;
+        return true;
+    }
+    if st.in_block_comment || st.in_mysql_cond {
+        if b == b'*' && bytes.get(*i + 1) == Some(&b'/') {
+            st.in_block_comment = false;
+            st.in_mysql_cond = false;
+            out.push(' ');
+            *i += 2;
+        } else {
+            *i += 1;
+        }
+        return true;
+    }
+    if let Some(tag) = st.dollar_tag {
+        if bytes[*i..].starts_with(tag) {
+            *i += tag.len();
+            st.dollar_tag = None;
+            out.push(' ');
+        } else {
+            *i += 1;
+        }
+        return true;
+    }
+    if let Some((q, esc)) = st.quote {
+        if esc && b == b'\\' && *i + 1 < bytes.len() {
+            *i += 2;
+            return true;
+        }
+        if b == q {
+            if bytes.get(*i + 1) == Some(&q) {
+                *i += 2;
+                return true;
+            }
+            st.quote = None;
+            out.push(' ');
+        }
+        *i += 1;
+        return true;
+    }
+    false
+}
+
+fn strip_sql_comments_and_literals_dialect(sql: &str, dialect: SqlDialect) -> String {
     let bytes = sql.as_bytes();
     let mut out = String::with_capacity(sql.len());
     let mut i = 0usize;
-    let mut quote: Option<u8> = None;
-    let mut in_line_comment = false;
-    let mut in_block_comment = false;
+    let mut st = SqlStripState {
+        quote: None,
+        dollar_tag: None,
+        in_line_comment: false,
+        in_block_comment: false,
+        in_mysql_cond: false,
+    };
 
     while i < bytes.len() {
+        if step_active_sql_state(bytes, &mut i, &mut out, &mut st) {
+            continue;
+        }
         let b = bytes[i];
-        if in_line_comment {
-            if b == b'\n' {
-                in_line_comment = false;
-                out.push('\n');
-            }
-            i += 1;
-            continue;
-        }
-        if in_block_comment {
-            if b == b'*' && bytes.get(i + 1) == Some(&b'/') {
-                in_block_comment = false;
-                out.push(' ');
-                i += 2;
-            } else {
-                i += 1;
-            }
-            continue;
-        }
-        if let Some(q) = quote {
-            if b == b'\\' && i + 1 < bytes.len() {
-                i += 2;
-                continue;
-            }
-            if b == q {
-                if bytes.get(i + 1) == Some(&q) {
-                    i += 2;
-                    continue;
-                }
-                quote = None;
-                out.push(' ');
-            }
-            i += 1;
-            continue;
-        }
-
-        if b == b'-' && bytes.get(i + 1) == Some(&b'-') {
-            in_line_comment = true;
-            i += 2;
-            continue;
-        }
-        if b == b'#' {
-            in_line_comment = true;
-            i += 1;
+        if (b == b'-' && bytes.get(i + 1) == Some(&b'-')) || b == b'#' {
+            st.in_line_comment = true;
+            i += if b == b'#' { 1 } else { 2 };
             continue;
         }
         if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
-            in_block_comment = true;
-            i += 2;
+            if bytes.get(i + 2) == Some(&b'!')
+                && matches!(dialect, SqlDialect::Mysql | SqlDialect::Generic)
+            {
+                st.in_mysql_cond = true;
+                i += 3;
+                while i < bytes.len() && bytes[i].is_ascii_digit() {
+                    i += 1;
+                }
+            } else {
+                st.in_block_comment = true;
+                i += 2;
+            }
+            out.push(' ');
+            continue;
+        }
+        if let Some(tag) = match_dollar_quote_tag(bytes, i) {
+            st.dollar_tag = Some(tag);
+            out.push(' ');
+            i += tag.len();
             continue;
         }
         if b == b'\'' || b == b'"' || b == b'`' {
-            quote = Some(b);
+            let esc = b == b'\''
+                && (dialect == SqlDialect::Mysql || is_pg_escaped_string_prefix(bytes, i));
+            st.quote = Some((b, esc));
             out.push(' ');
             i += 1;
             continue;
@@ -174,6 +399,7 @@ pub fn strip_sql_comments(sql: &str) -> String {
     let mut out = String::with_capacity(sql.len());
     let mut i = 0usize;
     let mut quote: Option<u8> = None;
+    let mut dollar_tag: Option<&[u8]> = None;
     let mut in_line_comment = false;
     let mut in_block_comment = false;
 
@@ -194,6 +420,21 @@ pub fn strip_sql_comments(sql: &str) -> String {
                 i += 2;
             } else {
                 i += 1;
+            }
+            continue;
+        }
+        if let Some(tag) = dollar_tag {
+            if bytes[i..].starts_with(tag) {
+                out.push_str(&String::from_utf8_lossy(tag));
+                i += tag.len();
+                dollar_tag = None;
+                continue;
+            }
+            if let Some(ch) = sql[i..].chars().next() {
+                out.push(ch);
+                i += ch.len_utf8();
+            } else {
+                break;
             }
             continue;
         }
@@ -219,6 +460,12 @@ pub fn strip_sql_comments(sql: &str) -> String {
             i += 2;
             continue;
         }
+        if let Some(tag) = match_dollar_quote_tag(bytes, i) {
+            dollar_tag = Some(tag);
+            out.push_str(&String::from_utf8_lossy(tag));
+            i += tag.len();
+            continue;
+        }
         if b == b'\'' || b == b'"' || b == b'`' {
             quote = Some(b);
         }
@@ -232,8 +479,8 @@ pub fn strip_sql_comments(sql: &str) -> String {
     out
 }
 
-fn sql_tokens(sql: &str) -> Vec<String> {
-    let clean = strip_sql_comments_and_literals(sql);
+fn sql_tokens_dialect(sql: &str, dialect: SqlDialect) -> Vec<String> {
+    let clean = strip_sql_comments_and_literals_dialect(sql, dialect);
     clean
         .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
         .filter(|s| !s.is_empty())
@@ -241,16 +488,10 @@ fn sql_tokens(sql: &str) -> Vec<String> {
         .collect()
 }
 
-/// Returns true if any statement mutates data or schema, or starts a write transaction.
-#[must_use]
-pub fn is_write_sql(sql: &str) -> bool {
-    for stmt in split_sql_statements(sql) {
-        let tokens = sql_tokens(&stmt);
-        let Some(first) = tokens.first().map(String::as_str) else {
-            continue;
-        };
-        if matches!(
-            first,
+fn contains_write_keyword(tokens: &[String]) -> bool {
+    tokens.iter().any(|tok| {
+        matches!(
+            tok.as_str(),
             "INSERT"
                 | "UPDATE"
                 | "DELETE"
@@ -265,34 +506,77 @@ pub fn is_write_sql(sql: &str) -> bool {
                 | "REVOKE"
                 | "VACUUM"
                 | "REINDEX"
-                | "ANALYZE"
                 | "ATTACH"
                 | "DETACH"
                 | "CALL"
+                | "DO"
                 | "EXEC"
                 | "EXECUTE"
                 | "COPY"
                 | "LOCK"
-        ) {
-            return true;
+                | "OUTFILE"
+                | "DUMPFILE"
+        )
+    })
+}
+
+fn is_read_only_statement(stmt: &str, dialect: SqlDialect) -> bool {
+    let tokens = sql_tokens_dialect(stmt, dialect);
+    let Some(first) = tokens.first().map(String::as_str) else {
+        return true;
+    };
+    if contains_write_keyword(&tokens) {
+        return false;
+    }
+    match first {
+        "SELECT" => !tokens.iter().any(|t| t == "INTO"),
+        "VALUES" | "TABLE" | "SHOW" | "DESCRIBE" | "DESC" => true,
+        "WITH" => {
+            tokens
+                .iter()
+                .any(|t| matches!(t.as_str(), "SELECT" | "VALUES" | "TABLE"))
+                && !tokens.iter().any(|t| t == "INTO")
         }
-        // CTE write (`WITH ... INSERT/UPDATE/DELETE`)
-        if first == "WITH"
-            && tokens.iter().any(|tok| {
+        "EXPLAIN" => {
+            tokens.iter().skip(1).any(|t| {
                 matches!(
-                    tok.as_str(),
-                    "INSERT" | "UPDATE" | "DELETE" | "MERGE" | "DROP" | "ALTER" | "TRUNCATE"
+                    t.as_str(),
+                    "SELECT" | "VALUES" | "TABLE" | "WITH" | "SHOW" | "DESCRIBE" | "DESC"
                 )
-            })
-        {
-            return true;
+            }) && !tokens.iter().any(|t| t == "INTO")
         }
-        // `PRAGMA x = y` mutates SQLite pragma state
-        if first == "PRAGMA" && strip_sql_comments_and_literals(&stmt).contains('=') {
-            return true;
+        "PRAGMA" => {
+            !strip_sql_comments_and_literals_dialect(stmt, dialect).contains('=')
+                && !tokens.iter().any(|t| {
+                    matches!(
+                        t.as_str(),
+                        "OPTIMIZE" | "INCREMENTAL_VACUUM" | "SHRINK_MEMORY" | "WAL_CHECKPOINT"
+                    )
+                })
         }
-        // `SET` can mutate session read-only settings on prod
-        if first == "SET" {
+        _ => false,
+    }
+}
+
+/// Returns true if any statement mutates data, schema, or uses non-read-only SQL.
+#[must_use]
+pub fn is_write_sql(sql: &str) -> bool {
+    is_write_sql_dialect(sql, SqlDialect::Generic)
+}
+
+#[must_use]
+pub fn is_write_sql_for_engine(sql: &str, engine: DbEngine) -> bool {
+    is_write_sql_dialect(sql, SqlDialect::from(engine))
+}
+
+fn is_write_sql_dialect(sql: &str, dialect: SqlDialect) -> bool {
+    if matches!(dialect, SqlDialect::Mysql | SqlDialect::Generic)
+        && has_mysql_conditional_comment(sql, dialect)
+    {
+        return true;
+    }
+    for stmt in split_sql_statements_dialect(sql, dialect) {
+        if !is_read_only_statement(&stmt, dialect) {
             return true;
         }
     }
@@ -302,8 +586,17 @@ pub fn is_write_sql(sql: &str) -> bool {
 /// Detects high-risk statements that require explicit preview confirmation in any env.
 #[must_use]
 pub fn detect_unsafe_query(sql: &str) -> Option<UnsafeQueryFinding> {
-    for stmt in split_sql_statements(sql) {
-        let tokens = sql_tokens(&stmt);
+    detect_unsafe_query_dialect(sql, SqlDialect::Generic)
+}
+
+#[must_use]
+pub fn detect_unsafe_query_for_engine(sql: &str, engine: DbEngine) -> Option<UnsafeQueryFinding> {
+    detect_unsafe_query_dialect(sql, SqlDialect::from(engine))
+}
+
+fn detect_unsafe_query_dialect(sql: &str, dialect: SqlDialect) -> Option<UnsafeQueryFinding> {
+    for stmt in split_sql_statements_dialect(sql, dialect) {
+        let tokens = sql_tokens_dialect(&stmt, dialect);
         let Some(first) = tokens.first().map(String::as_str) else {
             continue;
         };
@@ -343,7 +636,91 @@ pub fn detect_unsafe_query(sql: &str) -> Option<UnsafeQueryFinding> {
     None
 }
 
-/// Returns true if a Redis command mutates data, TTL, ACLs, or server state.
+const REDIS_READ_ONLY_CMDS: &[&str] = &[
+    "GET",
+    "MGET",
+    "GETRANGE",
+    "SUBSTR",
+    "STRLEN",
+    "GETBIT",
+    "BITCOUNT",
+    "BITPOS",
+    "HGET",
+    "HMGET",
+    "HGETALL",
+    "HKEYS",
+    "HVALS",
+    "HLEN",
+    "HEXISTS",
+    "HSTRLEN",
+    "HSCAN",
+    "HRANDFIELD",
+    "LLEN",
+    "LRANGE",
+    "LINDEX",
+    "LPOS",
+    "SCARD",
+    "SMEMBERS",
+    "SISMEMBER",
+    "SMISMEMBER",
+    "SRANDMEMBER",
+    "SSCAN",
+    "ZCARD",
+    "ZRANGE",
+    "ZREVRANGE",
+    "ZRANGEBYSCORE",
+    "ZREVRANGEBYSCORE",
+    "ZRANGEBYLEX",
+    "ZREVRANGEBYLEX",
+    "ZSCORE",
+    "ZMSCORE",
+    "ZRANK",
+    "ZREVRANK",
+    "ZCOUNT",
+    "ZLEXCOUNT",
+    "ZSCAN",
+    "ZRANDMEMBER",
+    "KEYS",
+    "SCAN",
+    "TYPE",
+    "TTL",
+    "PTTL",
+    "EXPIRETIME",
+    "PEXPIRETIME",
+    "EXISTS",
+    "DBSIZE",
+    "RANDOMKEY",
+    "DUMP",
+    "PING",
+    "ECHO",
+    "INFO",
+    "TIME",
+    "XLEN",
+    "XRANGE",
+    "XREVRANGE",
+    "XINFO",
+    "XPENDING",
+    "XREAD",
+    "PFCOUNT",
+    "GEOPOS",
+    "GEODIST",
+    "GEOHASH",
+    "GEORADIUS_RO",
+    "GEORADIUSBYMEMBER_RO",
+    "GEOSEARCH",
+    "JSON.GET",
+    "JSON.MGET",
+    "JSON.TYPE",
+    "JSON.OBJLEN",
+    "JSON.OBJKEYS",
+    "JSON.ARRLEN",
+    "JSON.STRLEN",
+    "FT.SEARCH",
+    "FT.INFO",
+    "FT.EXPLAIN",
+];
+
+/// Returns true if a Redis command mutates data, TTL, ACLs, or server state (allowlist approach).
 #[must_use]
 pub fn is_redis_write_command(cmd_line: &str) -> bool {
     let mut parts = cmd_line.split_whitespace();
@@ -351,65 +728,38 @@ pub fn is_redis_write_command(cmd_line: &str) -> bool {
         return false;
     };
     let upper = first.to_ascii_uppercase();
-    if upper == "FLUSHALL"
-        || upper == "FLUSHDB"
-        || upper.starts_with("SET")
-        || upper.starts_with("DEL")
-        || upper.starts_with("UNLINK")
-        || upper.starts_with("EXPIRE")
-        || upper.starts_with("PERSIST")
-        || upper.starts_with("RENAME")
-        || upper.starts_with("MSET")
-        || upper.starts_with("INCR")
-        || upper.starts_with("DECR")
-        || upper.starts_with("APPEND")
-        || upper.starts_with("HSET")
-        || upper.starts_with("HDEL")
-        || upper.starts_with("HINCR")
-        || upper.starts_with("LPUSH")
-        || upper.starts_with("RPUSH")
-        || upper.starts_with("LPOP")
-        || upper.starts_with("RPOP")
-        || upper.starts_with("LSET")
-        || upper.starts_with("LREM")
-        || upper.starts_with("LTRIM")
-        || upper.starts_with("SADD")
-        || upper.starts_with("SREM")
-        || upper.starts_with("SPOP")
-        || upper.starts_with("ZADD")
-        || upper.starts_with("ZREM")
-        || upper.starts_with("ZINCRBY")
-        || upper.starts_with("XADD")
-        || upper.starts_with("XDEL")
-    {
-        return true;
+    let rest: Vec<String> = parts.map(str::to_ascii_uppercase).collect();
+    if upper == "SORT" {
+        return rest.iter().any(|tok| tok == "STORE");
     }
-    matches!(
-        upper.as_str(),
-        "EVAL"
-            | "EVALSHA"
-            | "FUNCTION"
-            | "FCALL"
-            | "MIGRATE"
-            | "RESTORE"
-            | "MOVE"
-            | "COPY"
-            | "SWAPDB"
-            | "SHUTDOWN"
-            | "BGSAVE"
-            | "BGREWRITEAOF"
-            | "SAVE"
-            | "SLAVEOF"
-            | "REPLICAOF"
-            | "ACL"
-            | "CONFIG"
-            | "FLUSH"
-            | "SCRIPT"
-            | "PEXPIRE"
-            | "PEXPIREAT"
-            | "GETDEL"
-            | "GETSET"
-    )
+    if upper == "SLOWLOG" {
+        return !matches!(rest.first().map(String::as_str), Some("GET" | "LEN"));
+    }
+    if upper == "COMMAND" {
+        return !matches!(
+            rest.first().map(String::as_str),
+            None | Some("COUNT" | "INFO" | "LIST" | "DOCS" | "GETKEYS")
+        );
+    }
+    if upper == "MEMORY" {
+        return !matches!(
+            rest.first().map(String::as_str),
+            Some("USAGE" | "STATS" | "DOCTOR")
+        );
+    }
+    if upper == "OBJECT" {
+        return !matches!(
+            rest.first().map(String::as_str),
+            Some("ENCODING" | "FREQ" | "IDLETIME" | "REFCOUNT")
+        );
+    }
+    if upper == "CLUSTER" {
+        return !matches!(
+            rest.first().map(String::as_str),
+            Some("INFO" | "NODES" | "SLOTS" | "SHARDS" | "KEYSLOT")
+        );
+    }
+    !REDIS_READ_ONLY_CMDS.contains(&upper.as_str())
 }
 
 #[cfg(test)]
@@ -503,6 +853,46 @@ mod tests {
         assert!(is_redis_write_command("EXPIRE foo 60"));
         assert!(is_redis_write_command(
             "EVAL \"return redis.call('SET','k','v')\" 0"
+        ));
+        assert!(is_redis_write_command("BITOP XOR dest k1 k2"));
+        assert!(is_redis_write_command("PFADD hll a b"));
+        assert!(is_redis_write_command("GEOADD places 1 2 home"));
+        assert!(is_redis_write_command("LMOVE src dst LEFT RIGHT"));
+        assert!(is_redis_write_command("ZUNIONSTORE out 2 z1 z2"));
+        assert!(is_redis_write_command("XGROUP CREATE mystream grp 0"));
+        assert!(is_redis_write_command("JSON.SET doc $ '{\"a\":1}'"));
+    }
+
+    #[test]
+    fn blocks_dialect_escape_dollar_tag_and_conditional_comment_bypass_vectors() {
+        // Postgres disables backslash escape in string literals
+        assert!(is_write_sql_for_engine(
+            "SELECT '\\'; DROP TABLE users; --",
+            DbEngine::Postgres
+        ));
+        // Dollar-quoted blocks cannot smuggle DML
+        assert!(is_write_sql_for_engine(
+            "DO $$ BEGIN DELETE FROM users; END $$;",
+            DbEngine::Postgres
+        ));
+        // MySQL conditional execution comments blocked in read-only mode
+        assert!(is_write_sql_for_engine(
+            "/*!50000 DELETE FROM users */",
+            DbEngine::Mysql
+        ));
+        // EXPLAIN ANALYZE on DML actually executes the statement in Postgres
+        assert!(is_write_sql_for_engine(
+            "EXPLAIN ANALYZE DELETE FROM users WHERE id = 1",
+            DbEngine::Postgres
+        ));
+        // SELECT INTO creates tables
+        assert!(is_write_sql_for_engine(
+            "SELECT * INTO backup_users FROM users",
+            DbEngine::Postgres
+        ));
+        assert!(!is_write_sql_for_engine(
+            "WITH top_users AS (SELECT id, name FROM users) SELECT * FROM top_users",
+            DbEngine::Postgres
         ));
     }
 }
