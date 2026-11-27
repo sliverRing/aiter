@@ -154,6 +154,40 @@ impl PlatformState {
     }
 }
 
+pub fn resolve_app_data_dir() -> PathBuf {
+    if let Ok(explicit) = std::env::var("AITER_DATA_DIR") {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+        PathBuf::from(home).join("Library/Application Support/com.sliver.aiter.desktop")
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            if !appdata.trim().is_empty() {
+                return PathBuf::from(appdata).join("com.sliver.aiter.desktop");
+            }
+        }
+        let home = std::env::var("USERPROFILE").unwrap_or_else(|_| "C:\\Temp".to_string());
+        PathBuf::from(home).join("AppData\\Roaming\\com.sliver.aiter.desktop")
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
+            if !xdg.trim().is_empty() {
+                return PathBuf::from(xdg).join("com.sliver.aiter.desktop");
+            }
+        }
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+        PathBuf::from(home).join(".local/share/com.sliver.aiter.desktop")
+    }
+}
+
 pub fn resolve_home_dir() -> String {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
@@ -240,19 +274,44 @@ pub fn parse_open_url(raw: &str) -> Option<OpenTarget> {
     if let Some(after_scheme) = trimmed.strip_prefix("file://") {
         let delim = [
             after_scheme.find('/'),
+            after_scheme.find('\\'),
             after_scheme
                 .as_bytes()
                 .windows(3)
-                .position(|w| w.eq_ignore_ascii_case(b"%2f")),
+                .position(|w| w.eq_ignore_ascii_case(b"%2f") || w.eq_ignore_ascii_case(b"%5c")),
         ]
         .into_iter()
         .flatten()
         .min()?;
         let host = &after_scheme[..delim];
-        if !host.is_empty() && !host.eq_ignore_ascii_case("localhost") && host != "127.0.0.1" {
+        let is_bare_drive = {
+            let hb = host.as_bytes();
+            (hb.len() == 2 && hb[0].is_ascii_alphabetic() && hb[1] == b':')
+                || (hb.len() == 4
+                    && hb[0].is_ascii_alphabetic()
+                    && hb[1..].eq_ignore_ascii_case(b"%3a"))
+        };
+        if !host.is_empty()
+            && !is_bare_drive
+            && !host.eq_ignore_ascii_case("localhost")
+            && host != "127.0.0.1"
+        {
             return None;
         }
-        let decoded = percent_decode_utf8(&after_scheme[delim..]);
+        let raw_path = if is_bare_drive {
+            after_scheme
+        } else {
+            &after_scheme[delim..]
+        };
+        let mut decoded = percent_decode_utf8(raw_path);
+        let db = decoded.as_bytes();
+        if db.len() >= 3
+            && (db[0] == b'/' || db[0] == b'\\')
+            && db[1].is_ascii_alphabetic()
+            && db[2] == b':'
+        {
+            decoded.remove(0);
+        }
         let path = PathBuf::from(decoded);
         return path.is_dir().then_some(OpenTarget::Project(path));
     }

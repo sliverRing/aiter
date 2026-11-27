@@ -62,6 +62,25 @@ fn is_pg_escaped_string_prefix(bytes: &[u8], pos: usize) -> bool {
     pos == 1 || !(bytes[pos - 2].is_ascii_alphanumeric() || bytes[pos - 2] == b'_')
 }
 
+fn mysql_conditional_prefix_len(bytes: &[u8], pos: usize) -> Option<usize> {
+    if bytes.get(pos) != Some(&b'/') || bytes.get(pos + 1) != Some(&b'*') {
+        return None;
+    }
+    let bang_idx = if bytes.get(pos + 2) == Some(&b'!') {
+        pos + 2
+    } else if matches!(bytes.get(pos + 2), Some(b'M' | b'm')) && bytes.get(pos + 3) == Some(&b'!') {
+        pos + 3
+    } else {
+        return None;
+    };
+    let mut cur = bang_idx + 1;
+    let max_digits_end = (cur + 6).min(bytes.len());
+    while cur < max_digits_end && bytes[cur].is_ascii_digit() {
+        cur += 1;
+    }
+    Some(cur - pos)
+}
+
 fn has_mysql_conditional_comment(sql: &str, dialect: SqlDialect) -> bool {
     let bytes = sql.as_bytes();
     let mut i = 0usize;
@@ -123,7 +142,7 @@ fn has_mysql_conditional_comment(sql: &str, dialect: SqlDialect) -> bool {
             continue;
         }
         if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
-            if bytes.get(i + 2) == Some(&b'!') {
+            if mysql_conditional_prefix_len(bytes, i).is_some() {
                 return true;
             }
             in_block_comment = true;
@@ -159,6 +178,7 @@ pub fn split_sql_statements_for_engine(sql: &str, engine: DbEngine) -> Vec<Strin
     split_sql_statements_dialect(sql, SqlDialect::from(engine))
 }
 
+#[allow(clippy::too_many_lines)]
 fn split_sql_statements_dialect(sql: &str, dialect: SqlDialect) -> Vec<String> {
     let bytes = sql.as_bytes();
     let mut statements = Vec::new();
@@ -223,7 +243,20 @@ fn split_sql_statements_dialect(sql: &str, dialect: SqlDialect) -> Vec<String> {
             continue;
         }
         if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            if let Some(prefix_len) = mysql_conditional_prefix_len(bytes, i)
+                .filter(|_| matches!(dialect, SqlDialect::Mysql | SqlDialect::Generic))
+            {
+                i += prefix_len;
+                continue;
+            }
             in_block_comment = true;
+            i += 2;
+            continue;
+        }
+        if matches!(dialect, SqlDialect::Mysql | SqlDialect::Generic)
+            && b == b'*'
+            && bytes.get(i + 1) == Some(&b'/')
+        {
             i += 2;
             continue;
         }
@@ -241,7 +274,11 @@ fn split_sql_statements_dialect(sql: &str, dialect: SqlDialect) -> Vec<String> {
         }
         if b == b';' {
             let slice = sql[start..i].trim();
-            if !slice.is_empty() && !strip_sql_comments(slice).trim().is_empty() {
+            if !slice.is_empty()
+                && !strip_sql_comments_and_literals_dialect(slice, dialect)
+                    .trim()
+                    .is_empty()
+            {
                 statements.push(slice.to_string());
             }
             start = i + 1;
@@ -250,7 +287,11 @@ fn split_sql_statements_dialect(sql: &str, dialect: SqlDialect) -> Vec<String> {
     }
 
     let tail = sql[start..].trim();
-    if !tail.is_empty() && !strip_sql_comments(tail).trim().is_empty() {
+    if !tail.is_empty()
+        && !strip_sql_comments_and_literals_dialect(tail, dialect)
+            .trim()
+            .is_empty()
+    {
         statements.push(tail.to_string());
     }
     statements
@@ -273,7 +314,7 @@ struct SqlStripState<'a> {
     dollar_tag: Option<&'a [u8]>,
     in_line_comment: bool,
     in_block_comment: bool,
-    in_mysql_cond: bool,
+    mysql_cond_depth: usize,
 }
 
 fn step_active_sql_state(
@@ -291,10 +332,9 @@ fn step_active_sql_state(
         *i += 1;
         return true;
     }
-    if st.in_block_comment || st.in_mysql_cond {
+    if st.in_block_comment {
         if b == b'*' && bytes.get(*i + 1) == Some(&b'/') {
             st.in_block_comment = false;
-            st.in_mysql_cond = false;
             out.push(' ');
             *i += 2;
         } else {
@@ -340,7 +380,7 @@ fn strip_sql_comments_and_literals_dialect(sql: &str, dialect: SqlDialect) -> St
         dollar_tag: None,
         in_line_comment: false,
         in_block_comment: false,
-        in_mysql_cond: false,
+        mysql_cond_depth: 0,
     };
 
     while i < bytes.len() {
@@ -348,20 +388,23 @@ fn strip_sql_comments_and_literals_dialect(sql: &str, dialect: SqlDialect) -> St
             continue;
         }
         let b = bytes[i];
+        if st.mysql_cond_depth > 0 && b == b'*' && bytes.get(i + 1) == Some(&b'/') {
+            st.mysql_cond_depth -= 1;
+            out.push(' ');
+            i += 2;
+            continue;
+        }
         if (b == b'-' && bytes.get(i + 1) == Some(&b'-')) || b == b'#' {
             st.in_line_comment = true;
             i += if b == b'#' { 1 } else { 2 };
             continue;
         }
         if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
-            if bytes.get(i + 2) == Some(&b'!')
-                && matches!(dialect, SqlDialect::Mysql | SqlDialect::Generic)
+            if let Some(prefix_len) = mysql_conditional_prefix_len(bytes, i)
+                .filter(|_| matches!(dialect, SqlDialect::Mysql | SqlDialect::Generic))
             {
-                st.in_mysql_cond = true;
-                i += 3;
-                while i < bytes.len() && bytes[i].is_ascii_digit() {
-                    i += 1;
-                }
+                st.mysql_cond_depth += 1;
+                i += prefix_len;
             } else {
                 st.in_block_comment = true;
                 i += 2;
@@ -720,17 +763,63 @@ const REDIS_READ_ONLY_CMDS: &[&str] = &[
     "FT.EXPLAIN",
 ];
 
+/// Canonical Redis CLI argument tokenizer (supports single/double quotes and backslash escapes).
+#[must_use]
+pub fn split_redis_args(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    let mut esc = false;
+    for ch in line.trim().chars() {
+        if esc {
+            current.push(ch);
+            esc = false;
+            continue;
+        }
+        if ch == '\\' && quote.is_some() {
+            esc = true;
+            continue;
+        }
+        if let Some(q) = quote {
+            if ch == q {
+                quote = None;
+            } else {
+                current.push(ch);
+            }
+            continue;
+        }
+        if ch == '"' || ch == '\'' {
+            quote = Some(ch);
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !current.is_empty() {
+                out.push(std::mem::take(&mut current));
+            }
+            continue;
+        }
+        current.push(ch);
+    }
+    if !current.is_empty() {
+        out.push(current);
+    }
+    out
+}
+
 /// Returns true if a Redis command mutates data, TTL, ACLs, or server state (allowlist approach).
 #[must_use]
 pub fn is_redis_write_command(cmd_line: &str) -> bool {
-    let mut parts = cmd_line.split_whitespace();
-    let Some(first) = parts.next() else {
+    let args = split_redis_args(cmd_line);
+    let Some(first) = args.first() else {
         return false;
     };
     let upper = first.to_ascii_uppercase();
-    let rest: Vec<String> = parts.map(str::to_ascii_uppercase).collect();
+    let rest: Vec<String> = args[1..].iter().map(|s| s.to_ascii_uppercase()).collect();
     if upper == "SORT" {
         return rest.iter().any(|tok| tok == "STORE");
+    }
+    if upper == "XREAD" {
+        return rest.iter().any(|tok| tok == "BLOCK");
     }
     if upper == "SLOWLOG" {
         return !matches!(rest.first().map(String::as_str), Some("GET" | "LEN"));
@@ -861,6 +950,11 @@ mod tests {
         assert!(is_redis_write_command("ZUNIONSTORE out 2 z1 z2"));
         assert!(is_redis_write_command("XGROUP CREATE mystream grp 0"));
         assert!(is_redis_write_command("JSON.SET doc $ '{\"a\":1}'"));
+        assert!(is_redis_write_command("SORT mylist \"STORE\" out_key"));
+        assert!(is_redis_write_command("SORT mylist 'store' out_key"));
+        assert!(!is_redis_write_command("SORT mylist BY weight_*"));
+        assert!(is_redis_write_command("XREAD BLOCK 0 STREAMS s 0"));
+        assert!(!is_redis_write_command("XREAD COUNT 10 STREAMS s 0"));
     }
 
     #[test]
@@ -875,11 +969,26 @@ mod tests {
             "DO $$ BEGIN DELETE FROM users; END $$;",
             DbEngine::Postgres
         ));
-        // MySQL conditional execution comments blocked in read-only mode
+        // MySQL & MariaDB conditional execution comments blocked in read-only mode
+        // AND still detected as destructive DDL / unsafe DML when unlocked!
         assert!(is_write_sql_for_engine(
             "/*!50000 DELETE FROM users */",
             DbEngine::Mysql
         ));
+        assert!(is_write_sql_for_engine(
+            "SELECT 1 /*M!100100 DROP TABLE users */",
+            DbEngine::Mysql
+        ));
+        assert_eq!(
+            detect_unsafe_query_for_engine("/*!50000 DROP TABLE users */", DbEngine::Mysql)
+                .map(|f| f.kind),
+            Some(DbQueryRiskKind::DestructiveDdl)
+        );
+        assert_eq!(
+            detect_unsafe_query_for_engine("/*M!100100 DELETE FROM users */", DbEngine::Mysql)
+                .map(|f| f.kind),
+            Some(DbQueryRiskKind::UnsafeDeleteWithoutWhere)
+        );
         // EXPLAIN ANALYZE on DML actually executes the statement in Postgres
         assert!(is_write_sql_for_engine(
             "EXPLAIN ANALYZE DELETE FROM users WHERE id = 1",

@@ -66,7 +66,7 @@ import {
   resolveInheritedCwd,
 } from './storeLayoutActions';
 import { getWorkbenchBridge } from './workbenchBridge';
-import { readPaneTailSync } from './xtermHelpers';
+import { focusPaneDomSync, readPaneTailSync } from './xtermHelpers';
 
 const encoder = new TextEncoder();
 const LAST_NOTIFY_MS = new Map<string, number>();
@@ -78,14 +78,16 @@ function maybeScheduleAutoCheckpoint(
   projectRoot: string | null,
   pane: PaneModel,
   setPaneCheckpoint: (paneId: string, checkpointId: string | null) => void,
+  force = false,
 ): void {
-  if (!projectRoot || pane.mode !== 'terminal' || isRemoteSshPane(pane)) return;
+  const effectiveRoot = pane.worktreeRoot ?? projectRoot;
+  if (!effectiveRoot || pane.mode !== 'terminal' || isRemoteSshPane(pane)) return;
   if (!pane.presetId || pane.presetId === 'shell') return;
   const now = Date.now();
   const prev = LAST_CHECKPOINT_MS.get(pane.id) ?? 0;
-  if (now - prev < CHECKPOINT_COOLDOWN_MS) return;
+  if (!force && now - prev < CHECKPOINT_COOLDOWN_MS) return;
   LAST_CHECKPOINT_MS.set(pane.id, now);
-  void gitCheckpointCreate(projectRoot, pane.id).then(
+  void gitCheckpointCreate(effectiveRoot, pane.id).then(
     (res) => {
       if (res.checkpoint?.id) {
         setPaneCheckpoint(pane.id, res.checkpoint.id);
@@ -204,7 +206,13 @@ interface TerminalState {
   resumePane: (paneId: string, preset: CliPreset, detectResult?: DetectResult) => void;
   showPaneLauncher: (paneId: string) => void;
   restartPane: (paneId: string) => void;
-  setPanePty: (paneId: string, ptyId: string, title: string, resolvedCwd?: string) => void;
+  setPanePty: (
+    paneId: string,
+    ptyId: string,
+    title: string,
+    resolvedCwd?: string,
+    assignedSessionId?: string | null,
+  ) => void;
   setPaneLiveCwd: (paneId: string, cwd: string) => void;
   setPaneOscTitle: (paneId: string, title: string) => void;
   setPaneCheckpoint: (paneId: string, checkpointId: string | null) => void;
@@ -214,7 +222,7 @@ interface TerminalState {
   clearPanePty: (paneId: string, ptyId: string) => void;
   applyStatusEvent: (event: PtyStatusEvent) => void;
   applyExitEvent: (event: PtyExitEvent) => void;
-  markPaneUserInput: (paneId: string) => void;
+  markPaneUserInput: (paneId: string, submitted?: boolean) => void;
   clearActivePane: () => void;
   setPaneSearchOpen: (paneId: string, open: boolean) => void;
   handleLayoutCommand: (event: LayoutCommandEvent) => void;
@@ -306,6 +314,9 @@ function applyPresetLaunchToState(
         resumeFallbackReason: null,
         title: resolvedTitle,
         customTitle: Boolean(existing.customTitle && existing.title.trim()),
+        promptTitled: false,
+        pendingPromptHint: null,
+        assignedSessionId: null,
         launchSpec: preserveCustomOrSkeletonTitle ? { ...spec, title: resolvedTitle } : spec,
         liveCwd: resolvedWorktreeRoot ?? existing.liveCwd,
         worktreeRoot: resolvedWorktreeRoot,
@@ -352,6 +363,8 @@ function hydrateSavedTab(
           presetId: leaf.presetId,
           resumePresetId: leaf.presetId,
           aiSessionId: leaf.aiSessionId,
+          worktreeRoot: leaf.worktreeRoot,
+          worktreeBranch: leaf.worktreeBranch,
         },
         presets,
         detectMap,
@@ -373,15 +386,18 @@ function hydrateSavedTab(
       ptyId: null,
       title: paneTitle,
       customTitle: leaf.customTitle,
+      promptTitled: false,
+      pendingPromptHint: null,
+      assignedSessionId: null,
       presetId: leaf.presetId,
       resumePresetId: leaf.presetId,
       resumeFallbackReason,
       launchSpec,
       status: launchSpec?.command ? 'running' : 'idle',
-      initialCwd: leaf.liveCwd,
-      liveCwd: leaf.liveCwd,
-      worktreeRoot: null,
-      worktreeBranch: null,
+      initialCwd: leaf.worktreeRoot ?? leaf.liveCwd,
+      liveCwd: leaf.worktreeRoot ?? leaf.liveCwd,
+      worktreeRoot: leaf.worktreeRoot,
+      worktreeBranch: leaf.worktreeBranch,
       aiSessionId: leaf.aiSessionId,
       ghostTailLines: leaf.ghostTailLines,
       activePorts: [],
@@ -811,6 +827,8 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
           presetId: top.presetId,
           resumePresetId: top.presetId,
           aiSessionId: top.aiSessionId,
+          worktreeRoot: top.worktreeRoot,
+          worktreeBranch: top.worktreeBranch,
         },
         cachedPresets,
         cachedDetectMap,
@@ -825,15 +843,17 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     }
 
     const restoredPane: PaneModel = {
-      ...makeEmptyPane(top.title, top.liveCwd),
+      ...makeEmptyPane(top.title, top.worktreeRoot ?? top.liveCwd),
       mode: paneMode,
       presetId: top.presetId,
       resumePresetId: top.presetId,
       resumeFallbackReason: fallbackReason,
       launchSpec: paneLaunchSpec,
       status: paneLaunchSpec?.command ? 'running' : 'idle',
-      initialCwd: top.liveCwd,
-      liveCwd: top.liveCwd,
+      initialCwd: top.worktreeRoot ?? top.liveCwd,
+      liveCwd: top.worktreeRoot ?? top.liveCwd,
+      worktreeRoot: top.worktreeRoot,
+      worktreeBranch: top.worktreeBranch,
       aiSessionId: top.aiSessionId,
       ghostTailLines: top.ghostTailLines,
     };
@@ -915,7 +935,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     });
   },
 
-  selectTab: (tabId) =>
+  selectTab: (tabId) => {
     set((state) => {
       const targetTab = state.tabs.find((t) => t.id === tabId);
       if (!targetTab) return { activeTabId: tabId };
@@ -954,7 +974,12 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
         };
       }
       return { activeTabId: tabId, panes: nextPanes };
-    }),
+    });
+    const switchedTab = get().tabs.find((t) => t.id === tabId);
+    if (switchedTab) {
+      focusPaneDomSync(switchedTab.focusedPaneId);
+    }
+  },
   selectTabByIndex: (oneBased) => {
     const tab = get().tabs[oneBased - 1];
     if (tab) get().selectTab(tab.id);
@@ -1014,6 +1039,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
             ...pane,
             title: fallback,
             customTitle: false,
+            promptTitled: false,
             launchSpec: pane.launchSpec ? { ...pane.launchSpec, title: fallback } : null,
           },
         },
@@ -1023,21 +1049,37 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
   setPanePromptTitle: (paneId, rawTitle) =>
     set((state) => {
       const pane = state.panes[paneId];
-      if (!pane || pane.customTitle || pane.aiSessionId) return state;
+      if (!pane || pane.customTitle) return state;
       const clean = rawTitle.trim().slice(0, 80);
-      if (!clean || clean === pane.title) return state;
+      if (!clean) return state;
       const preset = pane.presetId
         ? state.cachedPresets.find((item) => item.id === pane.presetId)
         : undefined;
       const isDefaultTitle =
-        pane.title === pane.launchSpec?.title ||
-        pane.title === preset?.shortLabel ||
-        pane.title === preset?.name;
-      if (!isDefaultTitle) return state;
+        !pane.promptTitled &&
+        !pane.aiSessionId &&
+        (pane.title === pane.launchSpec?.title ||
+          pane.title === preset?.shortLabel ||
+          pane.title === preset?.name ||
+          pane.title === translate()('terminal.newPaneTitle'));
+      if (!isDefaultTitle) {
+        if (pane.pendingPromptHint === clean) return state;
+        return {
+          panes: {
+            ...state.panes,
+            [paneId]: { ...pane, pendingPromptHint: clean },
+          },
+        };
+      }
       return {
         panes: {
           ...state.panes,
-          [paneId]: { ...pane, title: clean },
+          [paneId]: {
+            ...pane,
+            title: clean,
+            promptTitled: true,
+            pendingPromptHint: clean,
+          },
         },
       };
     }),
@@ -1110,7 +1152,10 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     const activeTab = tabs.find((t) => t.id === activeTabId);
     if (!activeTab) return;
     const paneId = collectLeafPaneIds(activeTab.root)[oneBased - 1];
-    if (paneId) get().focusPane(paneId);
+    if (paneId) {
+      get().focusPane(paneId);
+      focusPaneDomSync(paneId);
+    }
   },
 
   splitPane: (paneId, direction) => {
@@ -1229,15 +1274,38 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     set((state) => {
       const pane = state.panes[paneId];
       if (!pane) return state;
+      if (sessionId === null) {
+        if (pane.aiSessionId === null && !pane.promptTitled) return state;
+        return {
+          panes: {
+            ...state.panes,
+            [paneId]: { ...pane, aiSessionId: null, promptTitled: false },
+          },
+          tabs: state.tabs,
+        };
+      }
       const cleanTitle = sessionTitle?.trim() ? sessionTitle.trim() : null;
-      const allowAutoTitle = !pane.customTitle && cleanTitle !== null;
-      const titleChanged = allowAutoTitle && cleanTitle !== pane.title;
-      if (pane.aiSessionId === sessionId && !titleChanged) return state;
+      const sessionSwitched = Boolean(pane.aiSessionId && pane.aiSessionId !== sessionId);
+      const allowAutoTitle =
+        !pane.customTitle && cleanTitle !== null && (sessionSwitched || !pane.promptTitled);
       const nextTitle = allowAutoTitle ? cleanTitle : pane.title;
+      const nextPromptTitled = sessionSwitched ? false : Boolean(pane.promptTitled);
+      if (
+        pane.aiSessionId === sessionId &&
+        nextTitle === pane.title &&
+        nextPromptTitled === Boolean(pane.promptTitled)
+      ) {
+        return state;
+      }
       return {
         panes: {
           ...state.panes,
-          [paneId]: { ...pane, aiSessionId: sessionId, title: nextTitle },
+          [paneId]: {
+            ...pane,
+            aiSessionId: sessionId,
+            title: nextTitle,
+            promptTitled: nextPromptTitled,
+          },
         },
         tabs: state.tabs,
       };
@@ -1378,17 +1446,19 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
       };
     }),
 
-  setPanePty: (paneId, ptyId, title, resolvedCwd) =>
+  setPanePty: (paneId, ptyId, title, resolvedCwd, assignedSessionId) => {
     set((state) => {
       const pane = state.panes[paneId];
       if (!pane) return state;
-      const resolvedTitle = pane.customTitle ? pane.title : pane.launchSpec?.title || title;
+      const resolvedTitle =
+        pane.customTitle || pane.promptTitled ? pane.title : pane.launchSpec?.title || title;
       return {
         panes: {
           ...state.panes,
           [paneId]: {
             ...pane,
             ptyId,
+            assignedSessionId: assignedSessionId ?? pane.assignedSessionId ?? null,
             resumeFallbackReason: null,
             exitInfo: null,
             ptySpawnedAtMs: Date.now(),
@@ -1398,7 +1468,18 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
           },
         },
       };
-    }),
+    });
+    const after = get();
+    const spawnedPane = after.panes[paneId];
+    if (spawnedPane && !spawnedPane.latestCheckpointId) {
+      maybeScheduleAutoCheckpoint(
+        after.workspaceProjectRoot,
+        spawnedPane,
+        after.setPaneCheckpoint,
+        true,
+      );
+    }
+  },
 
   setPaneLiveCwd: (paneId, cwd) =>
     set((state) => {
@@ -1417,39 +1498,55 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
       const pane = state.panes[paneId];
       if (!pane) return state;
       const clean = rawTitle.trim().slice(0, 120) || null;
+      let nextOscTitle = clean;
       let nextPaneTitle = pane.title;
-      if (
-        clean &&
-        !pane.customTitle &&
-        !pane.aiSessionId &&
-        pane.presetId &&
-        pane.presetId !== 'shell'
-      ) {
+      if (clean) {
         const stripped = clean.replace(/^[^\p{L}\p{N}/~"'([{（【《「『]+/u, '').trim();
         const lower = stripped.toLowerCase();
-        const preset = state.cachedPresets.find((item) => item.id === pane.presetId);
-        const isGeneric =
+        const preset = pane.presetId
+          ? state.cachedPresets.find((item) => item.id === pane.presetId)
+          : undefined;
+        const cmdBase = preset?.command.trim().split('/').pop()?.toLowerCase() ?? '';
+        const isShellOrCmdBoilerplate =
           !stripped ||
           stripped.startsWith('~/') ||
           stripped.startsWith('/') ||
+          /^[a-z0-9._-]+@[a-z0-9._-]+[:\s]/i.test(stripped) ||
           lower === 'zsh' ||
           lower === '-zsh' ||
           lower === 'bash' ||
           lower === 'fish' ||
           lower === 'agy' ||
-          lower === pane.presetId.toLowerCase() ||
+          lower.startsWith('agy ') ||
+          lower.startsWith('claude ') ||
+          lower.startsWith('codex ') ||
+          lower.startsWith('aider ') ||
+          lower.startsWith('opencode ') ||
+          lower.startsWith('antigravity cli') ||
+          lower.startsWith('claude code') ||
+          lower.startsWith('codex cli') ||
+          (cmdBase.length > 0 && (lower === cmdBase || lower.startsWith(`${cmdBase} `))) ||
+          lower === pane.presetId?.toLowerCase() ||
           lower === preset?.name.toLowerCase() ||
-          lower === preset?.shortLabel.toLowerCase() ||
-          lower === preset?.command.toLowerCase();
-        if (!isGeneric) {
+          lower === preset?.shortLabel.toLowerCase();
+
+        if (isShellOrCmdBoilerplate) {
+          nextOscTitle = null;
+        } else if (
+          !pane.customTitle &&
+          !pane.aiSessionId &&
+          !pane.promptTitled &&
+          pane.presetId &&
+          pane.presetId !== 'shell'
+        ) {
           nextPaneTitle = stripped;
         }
       }
-      if (pane.oscTitle === clean && nextPaneTitle === pane.title) return state;
+      if (pane.oscTitle === nextOscTitle && nextPaneTitle === pane.title) return state;
       return {
         panes: {
           ...state.panes,
-          [paneId]: { ...pane, oscTitle: clean, title: nextPaneTitle },
+          [paneId]: { ...pane, oscTitle: nextOscTitle, title: nextPaneTitle },
         },
       };
     }),
@@ -1507,9 +1604,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
           : tab,
       ),
     }));
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new Event('aiter:focus-terminal'));
-    }
+    focusPaneDomSync(target.paneId);
     return true;
   },
 
@@ -1535,13 +1630,6 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     const isCurrentlyViewed = winFocused && activeTab?.focusedPaneId === entry.id;
     const hasAlert = event.state === 'attention' || event.bell || Boolean(event.notice);
     const unreadAttention = isCurrentlyViewed ? false : entry.unreadAttention || hasAlert;
-    if (
-      event.state === 'running' &&
-      (entry.status === 'idle' || entry.status === 'waiting') &&
-      prev.workspaceProjectRoot
-    ) {
-      maybeScheduleAutoCheckpoint(prev.workspaceProjectRoot, entry, prev.setPaneCheckpoint);
-    }
 
     const shouldNotify =
       !winFocused &&
@@ -1579,14 +1667,35 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
         ? (event.attentionKind ?? current.attentionKind ?? (hasAlert ? 'generic' : null))
         : null;
       const nextAttentionSinceMs = nextAttention ? (current.attentionSinceMs ?? Date.now()) : null;
+      const nextLastNotice = event.notice ?? event.statusDetail ?? current.lastNotice;
+      const portsSame =
+        current.activePorts.length === event.detectedPorts.length &&
+        current.activePorts.every((port, idx) => port === event.detectedPorts[idx]);
+      const progressSame =
+        current.progress === nextProgress ||
+        (current.progress !== null &&
+          nextProgress !== null &&
+          current.progress.state === nextProgress.state &&
+          current.progress.percent === nextProgress.percent);
+      if (
+        current.status === event.state &&
+        portsSame &&
+        current.lastNotice === nextLastNotice &&
+        current.unreadAttention === unreadAttention &&
+        progressSame &&
+        current.attentionKind === nextAttentionKind &&
+        current.attentionSinceMs === nextAttentionSinceMs
+      ) {
+        return state;
+      }
       return {
         panes: {
           ...state.panes,
           [entry.id]: {
             ...current,
             status: event.state,
-            activePorts: event.detectedPorts,
-            lastNotice: event.notice ?? event.statusDetail ?? current.lastNotice,
+            activePorts: portsSame ? current.activePorts : event.detectedPorts,
+            lastNotice: nextLastNotice,
             unreadAttention,
             progress: nextProgress,
             attentionKind: nextAttentionKind,
@@ -1597,10 +1706,15 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     });
   },
 
-  markPaneUserInput: (paneId) => {
+  markPaneUserInput: (paneId, submitted = false) => {
     const prev = get();
     const paneBefore = prev.panes[paneId];
-    if (paneBefore && prev.workspaceProjectRoot && paneBefore.status !== 'running') {
+    if (
+      paneBefore &&
+      submitted &&
+      paneBefore.attentionKind !== 'permission' &&
+      (paneBefore.status !== 'running' || !paneBefore.latestCheckpointId)
+    ) {
       maybeScheduleAutoCheckpoint(prev.workspaceProjectRoot, paneBefore, prev.setPaneCheckpoint);
     }
     set((state) => {
@@ -1737,6 +1851,8 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
         title: target.title,
         presetId: target.presetId ?? target.resumePresetId,
         liveCwd: target.liveCwd,
+        worktreeRoot: target.worktreeRoot,
+        worktreeBranch: target.worktreeBranch,
         aiSessionId: target.aiSessionId,
         ghostTailLines: syncTail.length > 0 ? syncTail : target.ghostTailLines,
       };
@@ -2052,6 +2168,15 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     const pane = activeTab ? get().panes[activeTab.focusedPaneId] : undefined;
     if (!pane?.ptyId || pane.mode !== 'terminal') return false;
     void ptyWrite(pane.ptyId, encoder.encode(wrapBracketedPaste(text)));
+    const cleanHint = text.replace(/\s+/g, ' ').trim().slice(0, 80);
+    if (cleanHint) {
+      set((s) => {
+        const cur = s.panes[pane.id];
+        return cur
+          ? { panes: { ...s.panes, [pane.id]: { ...cur, pendingPromptHint: cleanHint } } }
+          : s;
+      });
+    }
     get().markPaneUserInput(pane.id);
     return true;
   },
@@ -2060,8 +2185,8 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     const activeTab = get().tabs.find((t) => t.id === get().activeTabId);
     const pane = activeTab ? get().panes[activeTab.focusedPaneId] : undefined;
     if (!pane?.ptyId || pane.mode !== 'terminal') return false;
+    get().markPaneUserInput(pane.id, text.includes('\r') || text.includes('\n'));
     void ptyWrite(pane.ptyId, encoder.encode(text));
-    get().markPaneUserInput(pane.id);
     return true;
   },
 
@@ -2070,14 +2195,27 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     if (!activeTab) return 0;
     const panes = get().panes;
     const ptyIds: string[] = [];
+    const hitPaneIds: string[] = [];
     for (const id of collectLeafPaneIds(activeTab.root)) {
       const p = panes[id];
       if (p?.mode === 'terminal' && p.ptyId && (includeRemoteSsh || !isRemoteSshPane(p))) {
         ptyIds.push(p.ptyId);
+        hitPaneIds.push(p.id);
         get().markPaneUserInput(p.id);
       }
     }
     if (ptyIds.length === 0) return 0;
+    const cleanHint = text.replace(/\s+/g, ' ').trim().slice(0, 80);
+    if (cleanHint) {
+      set((s) => {
+        const nextPanes = { ...s.panes };
+        for (const pid of hitPaneIds) {
+          const cur = nextPanes[pid];
+          if (cur) nextPanes[pid] = { ...cur, pendingPromptHint: cleanHint };
+        }
+        return { panes: nextPanes };
+      });
+    }
     void ptyWriteBatch(ptyIds, encoder.encode(wrapBracketedPaste(text)));
     return ptyIds.length;
   },
@@ -2092,6 +2230,15 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     const pane = get().panes[target];
     if (pane?.mode === 'terminal' && pane.ptyId) {
       void ptyWrite(pane.ptyId, encoder.encode(wrapBracketedPaste(text)));
+      const cleanHint = text.replace(/\s+/g, ' ').trim().slice(0, 80);
+      if (cleanHint) {
+        set((s) => {
+          const cur = s.panes[target];
+          return cur
+            ? { panes: { ...s.panes, [target]: { ...cur, pendingPromptHint: cleanHint } } }
+            : s;
+        });
+      }
       get().markPaneUserInput(pane.id);
       return 1;
     }

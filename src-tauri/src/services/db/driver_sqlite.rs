@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -522,8 +523,26 @@ impl DbDriver for SqliteDriver {
 
         let conn = self.open(read_only)?;
         let handle = conn.get_interrupt_handle();
+        let watchdog_handle = conn.get_interrupt_handle();
         if let Ok(mut guard) = self.interrupts.lock() {
             guard.insert(query_id.to_string(), handle);
+        }
+        let done = Arc::new(AtomicBool::new(false));
+        let timed_out = Arc::new(AtomicBool::new(false));
+        if let Some(secs) = opts.timeout_secs {
+            let deadline = Instant::now() + Duration::from_secs(u64::from(secs.clamp(1, 300)));
+            let done_cl = Arc::clone(&done);
+            let timed_out_cl = Arc::clone(&timed_out);
+            std::thread::spawn(move || {
+                while !done_cl.load(Ordering::Acquire) {
+                    if Instant::now() >= deadline {
+                        timed_out_cl.store(true, Ordering::Release);
+                        watchdog_handle.interrupt();
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+            });
         }
 
         let max_rows =
@@ -576,8 +595,12 @@ impl DbDriver for SqliteDriver {
             })
         })();
 
+        done.store(true, Ordering::Release);
         if let Ok(mut guard) = self.interrupts.lock() {
             guard.remove(query_id);
+        }
+        if timed_out.load(Ordering::Acquire) && result.is_err() {
+            return Err(AppError::new(ErrorCode::Timeout, "SQLite query timed out"));
         }
         result
     }
@@ -781,6 +804,7 @@ mod tests {
             read_only: false,
             mcp_readonly_allowed: false,
             pinned_project_roots: vec![],
+            workbench_visible: false,
             redis_db: None,
             extra_params: HashMap::new(),
         };

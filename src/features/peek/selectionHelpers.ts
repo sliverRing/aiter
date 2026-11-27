@@ -12,9 +12,13 @@ export function extractPeekSelection(
   const text = view.state.sliceDoc(main.from, main.to);
   if (!text) return null;
 
-  const startLine = view.state.doc.lineAt(main.from).number;
+  const fromLine = view.state.doc.lineAt(main.from);
+  const startLine = fromLine.number;
+  const startCol = main.from - fromLine.from;
   const endPos = main.to > main.from ? main.to - 1 : main.to;
-  const endLine = view.state.doc.lineAt(endPos).number;
+  const toLine = view.state.doc.lineAt(endPos);
+  const endLine = toLine.number;
+  const endCol = main.to - toLine.from;
 
   const coords = view.coordsAtPos(main.from);
   const rect = container?.getBoundingClientRect();
@@ -29,7 +33,9 @@ export function extractPeekSelection(
 
   return {
     startLine: Math.min(startLine, endLine),
+    startCol,
     endLine: Math.max(startLine, endLine),
+    endCol,
     text,
     top,
     left,

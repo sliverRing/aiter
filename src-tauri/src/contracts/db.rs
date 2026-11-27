@@ -217,6 +217,8 @@ pub struct DbConnectionConfig {
     #[serde(default)]
     pub pinned_project_roots: Vec<String>,
     #[serde(default)]
+    pub workbench_visible: bool,
+    #[serde(default)]
     pub redis_db: Option<u32>,
     #[serde(default)]
     pub extra_params: HashMap<String, String>,
@@ -233,6 +235,8 @@ pub struct DbConnectionSaveRequest {
     pub tls_passphrase: Option<String>,
     #[serde(default)]
     pub clear_tls_passphrase: bool,
+    #[serde(default)]
+    pub discovered_source_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -279,6 +283,8 @@ pub struct DbDiscoveredSource {
     pub database: Option<String>,
     pub username: Option<String>,
     pub password: Option<String>,
+    #[serde(default)]
+    pub has_password: bool,
     pub suggested_env_tag: DbEnvTag,
 }
 

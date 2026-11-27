@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const TAURI_BIN = path.join(ROOT_DIR, 'node_modules', '.bin', 'tauri');
 
 function loadDotEnv(filePath) {
   if (!fs.existsSync(filePath)) return {};
@@ -32,8 +33,24 @@ function run(cmd, args, env = process.env) {
   }
 }
 
+function hasBin(name) {
+  return spawnSync('which', [name], { stdio: 'ignore' }).status === 0;
+}
+
+const args = new Set(process.argv.slice(2));
+const isAll = args.has('--all');
+const isUniversal = args.has('--universal');
+const skipVerify = args.has('--skip-verify');
+
+if (process.platform === 'linux' && isAll) {
+  const linuxArgs = [path.join(ROOT_DIR, 'scripts', 'build-linux-packages.mjs')];
+  if (!skipVerify) linuxArgs.push('--verify');
+  run(process.execPath, linuxArgs);
+  process.exit(0);
+}
+
 if (process.platform !== 'darwin') {
-  console.error('release-macos.mjs must be run on macOS.');
+  console.error('release-macos.mjs must be run on macOS (or Linux with --all).');
   process.exit(1);
 }
 
@@ -52,57 +69,113 @@ if (!buildEnv.APPLE_SIGNING_IDENTITY) {
   console.error('Missing APPLE_SIGNING_IDENTITY (check .secrets/notarize.env or environment).');
   process.exit(1);
 }
-
-const args = new Set(process.argv.slice(2));
-const isUniversal = args.has('--universal');
-const skipVerify = args.has('--skip-verify');
+if (!buildEnv.APPLE_API_KEY || !buildEnv.APPLE_API_ISSUER || !buildEnv.APPLE_API_KEY_PATH) {
+  console.error(
+    'Missing notarization credentials (APPLE_API_KEY, APPLE_API_ISSUER, APPLE_API_KEY_PATH).',
+  );
+  process.exit(1);
+}
 
 if (!skipVerify) {
   console.log('==> Running pre-release verification suite...');
   run(process.execPath, [path.join(ROOT_DIR, 'scripts', 'verify-all.mjs')]);
 }
 
-const tauriArgs = ['build', '--bundles', 'app,dmg'];
-if (isUniversal) {
-  tauriArgs.push('--target', 'universal-apple-darwin');
-}
+function releaseMacTarget(triple) {
+  const label = triple ?? process.arch;
+  console.log(`==> Staging aiter-mcp & aiter-ctl sidecar binaries (${label})...`);
+  const stageArgs = [path.join(ROOT_DIR, 'scripts', 'stage-sidecar-bins.mjs')];
+  if (triple === 'universal-apple-darwin') stageArgs.push('--universal');
+  else if (triple) stageArgs.push('--target', triple);
+  run(process.execPath, stageArgs, buildEnv);
 
-const tauriBin = path.join(ROOT_DIR, 'node_modules', '.bin', 'tauri');
-console.log(
-  `==> Building, signing, and notarizing Aiter (${isUniversal ? 'universal' : process.arch})...`,
-);
-run(tauriBin, tauriArgs, buildEnv);
+  const tauriArgs = ['build', '--bundles', 'app,dmg', '-c', 'src-tauri/tauri.sidecar.conf.json'];
+  if (triple) tauriArgs.push('--target', triple);
 
-const targetSubdir = isUniversal ? path.join('universal-apple-darwin', 'release') : 'release';
-const bundleRoot = path.join(ROOT_DIR, 'src-tauri', 'target', targetSubdir, 'bundle');
-const appPath = path.join(bundleRoot, 'macos', 'Aiter.app');
-const dmgDir = path.join(bundleRoot, 'dmg');
-const dmgFiles = fs.existsSync(dmgDir)
-  ? fs.readdirSync(dmgDir).filter((f) => f.endsWith('.dmg'))
-  : [];
+  console.log(`==> Building, signing, and notarizing Aiter (${label})...`);
+  run(TAURI_BIN, tauriArgs, buildEnv);
 
-console.log('==> Verifying signed & notarized artifacts...');
-run('codesign', ['--verify', '--deep', '--strict', '--verbose=2', appPath]);
+  const targetSubdir = triple ? path.join(triple, 'release') : 'release';
+  const bundleRoot = path.join(ROOT_DIR, 'src-tauri', 'target', targetSubdir, 'bundle');
+  const appPath = path.join(bundleRoot, 'macos', 'Aiter.app');
+  const mcpBinPath = path.join(appPath, 'Contents', 'MacOS', 'aiter-mcp');
+  if (!fs.existsSync(mcpBinPath)) {
+    console.error(`Missing bundled aiter-mcp binary inside ${appPath}`);
+    process.exit(1);
+  }
 
-if (buildEnv.APPLE_API_KEY && buildEnv.APPLE_API_ISSUER && buildEnv.APPLE_API_KEY_PATH) {
+  const dmgDir = path.join(bundleRoot, 'dmg');
+  const dmgFiles = fs.existsSync(dmgDir)
+    ? fs.readdirSync(dmgDir).filter((f) => f.endsWith('.dmg'))
+    : [];
+  if (dmgFiles.length === 0) {
+    console.error(`No DMG artifacts produced in ${dmgDir}`);
+    process.exit(1);
+  }
+
+  console.log(`==> Verifying signed & notarized artifacts (${label})...`);
+  run('codesign', ['--verify', '--deep', '--strict', '--verbose=2', appPath]);
   run('xcrun', ['stapler', 'validate', appPath]);
-}
 
-for (const dmgName of dmgFiles) {
-  const dmgPath = path.join(dmgDir, dmgName);
-  if (buildEnv.APPLE_API_KEY && buildEnv.APPLE_API_ISSUER && buildEnv.APPLE_API_KEY_PATH) {
+  for (const dmgName of dmgFiles) {
+    const dmgPath = path.join(dmgDir, dmgName);
     run('xcrun', ['stapler', 'validate', dmgPath]);
     run('spctl', ['-a', '-vvv', '-t', 'install', dmgPath]);
+    const digest = crypto.createHash('sha256').update(fs.readFileSync(dmgPath)).digest('hex');
+    fs.writeFileSync(`${dmgPath}.sha256`, `${digest}  ${dmgName}\n`, 'utf8');
+    console.log(`==> Artifact ready: ${dmgPath}`);
+    console.log(`==> SHA256: ${digest}`);
   }
-  const digest = crypto.createHash('sha256').update(fs.readFileSync(dmgPath)).digest('hex');
-  const sumPath = `${dmgPath}.sha256`;
-  fs.writeFileSync(sumPath, `${digest}  ${dmgName}\n`, 'utf8');
-  console.log(`==> Artifact ready: ${dmgPath}`);
-  console.log(`==> SHA256: ${digest}`);
+}
+
+if (isAll) {
+  for (const triple of ['aarch64-apple-darwin', 'x86_64-apple-darwin']) {
+    releaseMacTarget(triple);
+  }
+  if (hasBin('cargo-xwin') && hasBin('makensis')) {
+    console.log('==> Detected cargo-xwin + makensis; cross-building windows-x64 NSIS...');
+    run(
+      process.execPath,
+      [
+        path.join(ROOT_DIR, 'scripts', 'stage-sidecar-bins.mjs'),
+        '--target',
+        'x86_64-pc-windows-msvc',
+      ],
+      buildEnv,
+    );
+    run(
+      TAURI_BIN,
+      [
+        'build',
+        '--runner',
+        'cargo-xwin',
+        '--target',
+        'x86_64-pc-windows-msvc',
+        '--bundles',
+        'nsis',
+        '-c',
+        'src-tauri/tauri.sidecar.conf.json',
+      ],
+      buildEnv,
+    );
+  } else {
+    console.warn(
+      '==> [Windows Skip] 未检测到 cargo-xwin + makensis，已跳过本机交叉打包 Windows 安装包。',
+    );
+  }
+  run(
+    process.execPath,
+    [path.join(ROOT_DIR, 'scripts', 'build-linux-packages.mjs'), '--if-docker-ready'],
+    buildEnv,
+  );
+} else {
+  releaseMacTarget(isUniversal ? 'universal-apple-darwin' : null);
 }
 
 const websiteSync = path.join(ROOT_DIR, 'official-website', 'sync-releases.mjs');
 if (fs.existsSync(websiteSync)) {
-  console.log('==> Syncing notarized DMG into official-website/downloads/...');
+  console.log(
+    '==> Found official-website/; syncing notarized artifacts to official-website/downloads/...',
+  );
   run(process.execPath, [websiteSync]);
 }

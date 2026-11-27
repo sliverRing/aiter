@@ -38,6 +38,7 @@ export function DbTransferModal() {
   const close = useDatabaseStore((s) => s.closeTransferModal);
   const connections = useDatabaseStore((s) => s.connections);
   const schemas = useDatabaseStore((s) => s.schemas);
+  const connectAndInspect = useDatabaseStore((s) => s.connectAndInspect);
 
   const sqlConns = useMemo(() => connections.filter((c) => c.engine !== 'redis'), [connections]);
   const prevOpenRef = useRef(false);
@@ -61,10 +62,31 @@ export function DbTransferModal() {
     const cid = initialCtx?.connectionId ?? sqlConns[0]?.id ?? '';
     setConnectionId(cid);
     const tree = schemas[cid];
+    if (cid && !tree) {
+      void connectAndInspect(cid, true);
+    }
     const firstTbl = initialCtx?.table ?? tree?.schemas[0]?.tables[0]?.name ?? '';
     setTableName(firstTbl);
     setFilePath('');
-  }, [open, initialCtx, sqlConns, schemas]);
+  }, [open, initialCtx, sqlConns, schemas, connectAndInspect]);
+
+  const handleChangeConnection = (nextId: string) => {
+    setConnectionId(nextId);
+    const tree = schemas[nextId];
+    if (nextId && !tree) {
+      void connectAndInspect(nextId, true).then((loaded) => {
+        setTableName((cur) => {
+          if (direction === 'export' && format === 'sql') return '';
+          return cur || loaded?.schemas[0]?.tables[0]?.name || '';
+        });
+      });
+      setTableName('');
+      return;
+    }
+    setTableName(
+      direction === 'export' && format === 'sql' ? '' : (tree?.schemas[0]?.tables[0]?.name ?? ''),
+    );
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -214,7 +236,7 @@ export function DbTransferModal() {
               <span className="block text-[11px] text-secondary">{t('db.title')}</span>
               <Select
                 value={connectionId}
-                onChange={setConnectionId}
+                onChange={handleChangeConnection}
                 options={sqlConns.map((c) => ({ value: c.id, label: c.name }))}
                 ariaLabel={t('db.title')}
                 className="w-full"
@@ -227,7 +249,13 @@ export function DbTransferModal() {
               </span>
               <Select
                 value={format}
-                onChange={(val) => setFormat(val as DbExportFormat)}
+                onChange={(val) => {
+                  const nextFmt = val as DbExportFormat;
+                  setFormat(nextFmt);
+                  if (direction === 'export' && nextFmt !== 'sql' && !tableName && tables[0]) {
+                    setTableName(tables[0]);
+                  }
+                }}
                 options={[
                   { value: 'csv', label: 'CSV' },
                   { value: 'jsonl', label: 'JSON Lines (.jsonl)' },
@@ -241,11 +269,16 @@ export function DbTransferModal() {
 
           <div className="block space-y-1">
             <span className="block text-[11px] text-secondary">{t('db.openTable')}</span>
-            {tables.length > 0 ? (
+            {tables.length > 0 || (direction === 'export' && format === 'sql') ? (
               <Select
                 value={tableName}
                 onChange={setTableName}
-                options={tables.map((tbl) => ({ value: tbl, label: tbl }))}
+                options={[
+                  ...(direction === 'export' && format === 'sql'
+                    ? [{ value: '', label: t('db.transferAllTables') }]
+                    : []),
+                  ...tables.map((tbl) => ({ value: tbl, label: tbl })),
+                ]}
                 ariaLabel={t('db.openTable')}
                 className="w-full"
               />

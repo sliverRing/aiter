@@ -218,4 +218,10 @@
     border-color: rgba(194, 59, 34, 0.45);
     color: #c23b22;
   }
+
+  :root[data-chrome-style="paper"] .shortcut-keycap {
+    background: var(--bg-surface);
+    border-color: rgba(26, 24, 22, 0.18);
+    box-shadow: 0 1px 0 rgba(26, 24, 22, 0.1);
+  }
 }

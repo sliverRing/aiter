@@ -32,4 +32,26 @@ if (cargoNext === cargoRaw) {
 }
 fs.writeFileSync(cargoPath, cargoNext, 'utf8');
 
-console.log(`Synced version -> ${nextVersion} across package.json, tauri.conf.json, Cargo.toml`);
+const appMetaPath = path.join(ROOT_DIR, 'src', 'core', 'appMeta.ts');
+if (fs.existsSync(appMetaPath)) {
+  const metaRaw = fs.readFileSync(appMetaPath, 'utf8');
+  const metaNext = metaRaw.replace(
+    /(export\s+const\s+AITER_APP_VERSION\s*=\s*)['"][^'"]+['"]/,
+    `$1'${nextVersion}'`,
+  );
+  fs.writeFileSync(appMetaPath, metaNext, 'utf8');
+}
+
+const cargoLockPath = path.join(ROOT_DIR, 'src-tauri', 'Cargo.lock');
+if (fs.existsSync(cargoLockPath)) {
+  const lockRaw = fs.readFileSync(cargoLockPath, 'utf8');
+  const lockNext = lockRaw.replace(
+    /(name\s*=\s*"aiter"\r?\nversion\s*=\s*)"[^"]+"/,
+    `$1"${nextVersion}"`,
+  );
+  fs.writeFileSync(cargoLockPath, lockNext, 'utf8');
+}
+
+console.log(
+  `Synced version -> ${nextVersion} across package.json, tauri.conf.json, Cargo.toml, Cargo.lock, appMeta.ts`,
+);

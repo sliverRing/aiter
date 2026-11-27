@@ -103,10 +103,10 @@ fn reads_writes_and_detects_binary_or_truncated_files() -> Result<(), AppError> 
     let _ = fs::write(root.join("big.txt"), &large);
     let clipped = read_file(&root_str, "big.txt")?;
     assert!(clipped.truncated);
-    assert_eq!(
-        u64::try_from(clipped.content.len()).unwrap_or(0),
-        MAX_PEEK_READ_BYTES
-    );
+    assert!(!clipped.is_binary);
+    assert!(clipped.content.is_empty());
+    let first_chunk = read_file_chunk(&root_str, "big.txt", Some(0), Some(65_536), false)?;
+    assert_eq!(first_chunk.content.len(), 65_536);
 
     let err_write = write_file(&root_str, "../escape.txt", "nope").err();
     assert!(matches!(

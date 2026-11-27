@@ -11,13 +11,19 @@ use crate::contracts::{
 use crate::services::ansi::{strip_ansi, CompiledTrigger, TerminalStreamParser};
 use crate::services::shell_integration::shell_quote;
 
-const COALESCE_WINDOW: Duration = Duration::from_millis(12);
+const BURST_COALESCE_WINDOW: Duration = Duration::from_micros(2500);
+const INTERACTIVE_IDLE_RESET: Duration = Duration::from_millis(8);
+const INTERACTIVE_FAST_MAX_BYTES: usize = 4 * 1024;
+const BURST_ENTER_THRESHOLD_BYTES: usize = 8 * 1024;
 const COALESCE_MAX_BYTES: usize = 64 * 1024;
 const READ_BUF_BYTES: usize = 16 * 1024;
 const SILENCE_WAITING_THRESHOLD: Duration = Duration::from_millis(3000);
 const TRIGGER_COOLDOWN: Duration = Duration::from_secs(3);
 pub const MAX_RING_LINES: usize = 500;
 pub const MAX_PARTIAL_LINE_BYTES: usize = 4096;
+
+const DEC2026_BEGIN: &[u8] = b"\x1b[?2026h";
+const DEC2026_END: &[u8] = b"\x1b[?2026l";
 
 pub trait PtyOutputSink: Send + Sync + 'static {
     fn send(&self, chunk: Vec<u8>) -> bool;
@@ -161,20 +167,102 @@ fn map_agent_state_to_pane_status(state: AgentStatusState) -> PaneStatus {
     }
 }
 
-fn coalesce_chunk(rx: &mpsc::Receiver<Vec<u8>>, first: Vec<u8>) -> Vec<u8> {
-    let mut batch = first;
-    let deadline = Instant::now() + COALESCE_WINDOW;
-    while batch.len() < COALESCE_MAX_BYTES {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            break;
-        }
-        match rx.recv_timeout(remaining) {
-            Ok(more) => batch.extend_from_slice(&more),
-            Err(_) => break,
+fn rfind_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack
+        .windows(needle.len())
+        .rposition(|window| window == needle)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Dec2026BatchBoundary {
+    None,
+    OpenFrame,
+    ClosedFrame,
+}
+
+fn inspect_dec2026_boundary(buf: &[u8]) -> Dec2026BatchBoundary {
+    let last_begin = rfind_subslice(buf, DEC2026_BEGIN);
+    let last_end = rfind_subslice(buf, DEC2026_END);
+    match (last_begin, last_end) {
+        (Some(b), Some(e)) if b > e => Dec2026BatchBoundary::OpenFrame,
+        (Some(_), None) => Dec2026BatchBoundary::OpenFrame,
+        (_, Some(_)) => Dec2026BatchBoundary::ClosedFrame,
+        (None, None) => Dec2026BatchBoundary::None,
+    }
+}
+
+pub(crate) struct AdaptivePacer {
+    burst_window_bytes: usize,
+    last_flush_at: Option<Instant>,
+}
+
+impl AdaptivePacer {
+    pub(crate) fn new() -> Self {
+        Self {
+            burst_window_bytes: 0,
+            last_flush_at: None,
         }
     }
-    batch
+
+    pub(crate) fn coalesce_chunk(
+        &mut self,
+        rx: &mpsc::Receiver<Vec<u8>>,
+        first: Vec<u8>,
+        now: Instant,
+    ) -> Vec<u8> {
+        let mut batch = first;
+        while batch.len() < COALESCE_MAX_BYTES {
+            match rx.try_recv() {
+                Ok(more) => batch.extend_from_slice(&more),
+                Err(_) => break,
+            }
+        }
+
+        if self
+            .last_flush_at
+            .is_none_or(|prev| now.saturating_duration_since(prev) >= INTERACTIVE_IDLE_RESET)
+        {
+            self.burst_window_bytes = 0;
+        }
+        self.burst_window_bytes = self.burst_window_bytes.saturating_add(batch.len());
+
+        let boundary = inspect_dec2026_boundary(&batch);
+        let should_coalesce = match boundary {
+            Dec2026BatchBoundary::ClosedFrame => false,
+            Dec2026BatchBoundary::OpenFrame => batch.len() < COALESCE_MAX_BYTES,
+            Dec2026BatchBoundary::None => {
+                batch.len() > INTERACTIVE_FAST_MAX_BYTES
+                    || self.burst_window_bytes > BURST_ENTER_THRESHOLD_BYTES
+            }
+        };
+
+        if should_coalesce {
+            let deadline = Instant::now() + BURST_COALESCE_WINDOW;
+            while batch.len() < COALESCE_MAX_BYTES {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    break;
+                }
+                match rx.recv_timeout(remaining) {
+                    Ok(more) => {
+                        self.burst_window_bytes =
+                            self.burst_window_bytes.saturating_add(more.len());
+                        batch.extend_from_slice(&more);
+                        if inspect_dec2026_boundary(&batch) == Dec2026BatchBoundary::ClosedFrame {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+        }
+
+        self.last_flush_at = Some(Instant::now());
+        batch
+    }
 }
 
 fn process_batch(state: &mut OutputLoopState<'_>, batch: Vec<u8>) -> bool {
@@ -275,6 +363,8 @@ fn process_batch(state: &mut OutputLoopState<'_>, batch: Vec<u8>) -> bool {
     sink_alive
 }
 
+pub type PtyEofCallback = Box<dyn FnOnce(bool) -> (Option<i32>, Option<String>) + Send>;
+
 pub fn spawn_output_pipeline(
     pty_id: String,
     mut reader: Box<dyn Read + Send>,
@@ -282,7 +372,7 @@ pub fn spawn_output_pipeline(
     triggers: Vec<CompiledTrigger>,
     output_sink: Arc<dyn PtyOutputSink>,
     event_sink: Arc<dyn PtyEventSink>,
-    on_eof: Box<dyn FnOnce() -> (Option<i32>, Option<String>) + Send>,
+    on_eof: PtyEofCallback,
 ) {
     let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(64);
     thread::spawn(move || {
@@ -302,6 +392,7 @@ pub fn spawn_output_pipeline(
         let mut waiting_emitted = false;
         let mut last_output_at = Instant::now();
         let mut sink_alive = true;
+        let mut pacer = AdaptivePacer::new();
         let mut state = OutputLoopState {
             pty_id: &pty_id,
             stream_state: &stream_state,
@@ -350,7 +441,7 @@ pub fn spawn_output_pipeline(
                 }
             };
 
-            let batch = coalesce_chunk(&rx, first);
+            let batch = pacer.coalesce_chunk(&rx, first, Instant::now());
             has_output = true;
             waiting_emitted = false;
             last_output_at = Instant::now();
@@ -359,8 +450,8 @@ pub fn spawn_output_pipeline(
                 break;
             }
         }
+        let (exit_code, signal) = on_eof(sink_alive);
         if sink_alive {
-            let (exit_code, signal) = on_eof();
             event_sink.on_exit(PtyExitEvent {
                 pty_id,
                 exit_code,
@@ -384,4 +475,56 @@ fn merge_ports(target: &Mutex<Vec<u16>>, incoming: &[u16]) -> Vec<u16> {
         }
     }
     guard.clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interactive_keystroke_echo_flushes_immediately_without_coalesce_delay() {
+        let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(16);
+        let _ = tx.send(b"b".to_vec());
+        let mut pacer = AdaptivePacer::new();
+        let started = Instant::now();
+        let out = pacer.coalesce_chunk(&rx, b"a".to_vec(), started);
+        assert_eq!(out, b"ab");
+        assert!(started.elapsed() < Duration::from_millis(2));
+    }
+
+    #[test]
+    fn dec2026_open_frame_waits_briefly_and_breaks_immediately_on_frame_end() {
+        let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(16);
+        thread::spawn(move || {
+            thread::sleep(Duration::from_micros(600));
+            let _ = tx.send(b"frame-body\x1b[?2026l".to_vec());
+        });
+        let mut pacer = AdaptivePacer::new();
+        let started = Instant::now();
+        let out = pacer.coalesce_chunk(&rx, b"\x1b[?2026hheader-".to_vec(), started);
+        assert_eq!(out, b"\x1b[?2026hheader-frame-body\x1b[?2026l");
+        assert!(started.elapsed() < Duration::from_millis(8));
+    }
+
+    #[test]
+    fn high_throughput_burst_coalesces_stream_and_resets_after_idle_gap() {
+        let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(16);
+        let big_first = vec![b'x'; 5 * 1024];
+        thread::spawn(move || {
+            thread::sleep(Duration::from_micros(500));
+            let _ = tx.send(b"tail".to_vec());
+        });
+        let mut pacer = AdaptivePacer::new();
+        let t0 = Instant::now();
+        let merged = pacer.coalesce_chunk(&rx, big_first, t0);
+        assert_eq!(merged.len(), 5 * 1024 + 4);
+        assert!(merged.ends_with(b"tail"));
+
+        // After an idle gap >= 8ms, small interactive echo returns to 0ms fast-lane.
+        let t1 = Instant::now() + Duration::from_millis(12);
+        let started_fast = Instant::now();
+        let echo = pacer.coalesce_chunk(&rx, b"k".to_vec(), t1);
+        assert_eq!(echo, b"k");
+        assert!(started_fast.elapsed() < Duration::from_millis(2));
+    }
 }

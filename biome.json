@@ -6,6 +6,8 @@
       "dist",
       "node_modules",
       "official-website",
+      "playwright-report",
+      "test-results",
       "src-tauri/target",
       "src-tauri/gen",
       "src/core/contracts/generated"

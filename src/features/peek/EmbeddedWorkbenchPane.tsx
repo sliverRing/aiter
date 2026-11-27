@@ -1,7 +1,7 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 
 import { useI18n } from '@/core/i18n';
-import { useTerminalStore } from '@/features/terminal';
+import { registerPaneFocusTarget, useTerminalStore } from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
 import { GlassPeekTabBar } from './GlassPeekTabBar';
 import { GlassTabContent } from './GlassTabContent';
@@ -36,6 +36,7 @@ export function EmbeddedWorkbenchPane({
 
   const wbPane = useWorkbenchPanesStore((s) => s.panes[paneId]);
   const openFileInPane = useWorkbenchPanesStore((s) => s.openFileInPane);
+  const openDbTabInPane = useWorkbenchPanesStore((s) => s.openDbTabInPane);
   const selectTab = useWorkbenchPanesStore((s) => s.selectTab);
   const closeTab = useWorkbenchPanesStore((s) => s.closeTab);
   const reorderTab = useWorkbenchPanesStore((s) => s.reorderTab);
@@ -112,14 +113,47 @@ export function EmbeddedWorkbenchPane({
     closePaneForce(paneId);
   };
 
+  const containerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    return registerPaneFocusTarget(paneId, () => {
+      const el = containerRef.current;
+      if (!el) return;
+      if (typeof document !== 'undefined' && el.contains(document.activeElement)) return;
+      const cmContent = el.querySelector<HTMLElement>('.cm-content');
+      if (cmContent) {
+        cmContent.focus({ preventScroll: true });
+      } else {
+        el.focus({ preventScroll: true });
+      }
+    });
+  }, [paneId]);
+
+  useEffect(() => {
+    if (!isFocused) return;
+    setActiveWorkbenchSurface('workbench');
+    const el = containerRef.current;
+    if (!el || (typeof document !== 'undefined' && el.contains(document.activeElement))) return;
+    const cmContent = el.querySelector<HTMLElement>('.cm-content');
+    if (cmContent) {
+      cmContent.focus({ preventScroll: true });
+    } else {
+      el.focus({ preventScroll: true });
+    }
+  }, [isFocused]);
+
   return (
     <div
+      ref={containerRef}
+      tabIndex={-1}
       data-embedded-workbench-pane={paneId}
       data-focus-scope="editor"
       data-focused={isFocused ? 'true' : 'false'}
-      onMouseDownCapture={() => setActiveWorkbenchSurface('workbench')}
-      onMouseDown={() => focusPane(paneId)}
-      className="panel-island flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-skin-md bg-drawer transition-colors"
+      onMouseDownCapture={() => {
+        setActiveWorkbenchSurface('workbench');
+        focusPane(paneId);
+      }}
+      className="panel-island flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-skin-md bg-drawer outline-none transition-colors"
     >
       <GlassPeekTabBar
         tabs={wbPane.tabs}
@@ -170,6 +204,9 @@ export function EmbeddedWorkbenchPane({
           onSendSnippet={handleSendSnippet}
           onOpenRelPath={(targetPath, opts) => void openFileInPane(paneId, targetPath, opts)}
           onUpdateDbMeta={(patch) => updateDbTabMetaByTabId(activeTab.id, patch)}
+          onOpenDbTab={(req) => {
+            openDbTabInPane(paneId, req);
+          }}
         />
       ) : null}
     </div>

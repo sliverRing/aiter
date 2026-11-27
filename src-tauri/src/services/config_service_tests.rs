@@ -2,8 +2,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use crate::contracts::{
-    AppSettings, LocalePreference, ProjectConfigPatch, PromptSnippet, StartupBehavior,
-    TerminalCursorStyle,
+    AppSettings, LocalePreference, ProjectConfigPatch, PromptSnippet, TerminalCursorStyle,
 };
 use crate::error::AppError;
 use crate::services::env_probe::EnvService;
@@ -123,7 +122,6 @@ fn reads_default_settings_and_persists_updates() -> Result<(), AppError> {
         terminal_cursor_blink: false,
         copy_on_select: true,
         inherit_pane_cwd: false,
-        startup_behavior: StartupBehavior::RestoreLast,
         tray_enabled: false,
         quick_terminal_enabled: true,
         quick_terminal_hotkey: "Ctrl+`".to_string(),
@@ -172,7 +170,6 @@ fn reads_default_settings_and_persists_updates() -> Result<(), AppError> {
     assert!(!reloaded.terminal_cursor_blink);
     assert!(reloaded.copy_on_select);
     assert!(!reloaded.inherit_pane_cwd);
-    assert_eq!(reloaded.startup_behavior, StartupBehavior::RestoreLast);
     assert!(!reloaded.tray_enabled);
     assert_eq!(reloaded.quick_terminal_hotkey, "Ctrl+`");
     assert!(!reloaded.quick_terminal_hide_on_blur);

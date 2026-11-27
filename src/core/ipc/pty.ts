@@ -5,7 +5,7 @@ import type {
   PtySpawnResponse,
   PtyTailResponse,
 } from '@/core/contracts/generated';
-import { invokeCommand } from './client';
+import { invokeCommand, invokeRawCommand } from './client';
 
 type RawBinaryPayload = ArrayBuffer | Uint8Array | number[];
 
@@ -31,16 +31,16 @@ export async function ptySpawn(
 }
 
 export async function ptyWrite(ptyId: string, data: Uint8Array): Promise<void> {
-  await invokeCommand<void>('pty_write', {
-    ptyId,
-    data: Array.from(data),
+  if (data.byteLength === 0) return;
+  await invokeRawCommand<void>('pty_write', data, {
+    'x-pty-id': ptyId,
   });
 }
 
 export async function ptyWriteBatch(ptyIds: string[], data: Uint8Array): Promise<void> {
-  await invokeCommand<void>('pty_write_batch', {
-    ptyIds,
-    data: Array.from(data),
+  if (ptyIds.length === 0 || data.byteLength === 0) return;
+  await invokeRawCommand<void>('pty_write_batch', data, {
+    'x-pty-ids': ptyIds.join(','),
   });
 }
 

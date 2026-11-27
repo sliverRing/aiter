@@ -14,7 +14,14 @@ import {
   matchesKeycaps,
 } from '@/core/shortcuts/contextualShortcuts';
 import { type SemanticIconId, SkinIcon } from '@/design-system/icons';
-import { IconButton, Keycap, ModalShell, usePresence } from '@/design-system/primitives';
+import {
+  IconButton,
+  Keycap,
+  ModalShell,
+  pushEscapeLayer,
+  useHorizontalTabStrip,
+  usePresence,
+} from '@/design-system/primitives';
 import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
 import { executeAction } from './actionDispatcher';
@@ -57,29 +64,6 @@ const SUBGROUP_ORDER: readonly {
   { id: 'globalNav', titleKey: 'shortcuts.modal.groupGlobalNav', icon: 'command-palette' },
 ];
 
-function TactileKeycaps({ keys }: { keys: readonly string[] }) {
-  return (
-    <span className="inline-flex shrink-0 items-center gap-1 select-none">
-      {keys.map((raw) => {
-        const { text, isSymbol } = formatDisplayKeyToken(raw);
-        return (
-          <kbd
-            key={raw}
-            className={[
-              'shortcut-keycap inline-flex h-[21px] min-w-[22px] items-center justify-center px-1.5 leading-none',
-              isSymbol
-                ? 'font-ui text-[12px] font-medium'
-                : 'font-mono text-[10.5px] font-medium tabular-nums',
-            ].join(' ')}
-          >
-            {text}
-          </kbd>
-        );
-      })}
-    </span>
-  );
-}
-
 export function ShortcutsModal() {
   const { t, tPlain } = useI18n();
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
@@ -108,13 +92,17 @@ export function ShortcutsModal() {
 
   useEffect(() => {
     if (!open || !recordingKey) return;
+    const releaseEscape = pushEscapeLayer(
+      'shortcuts-key-capture',
+      () => setRecordingKey(false),
+      'capture',
+    );
     const onCapture = (e: KeyboardEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
       if (e.key === 'Escape' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
-        setRecordingKey(false);
         return;
       }
+      e.preventDefault();
+      e.stopPropagation();
       const captured = captureEventKeycaps(e);
       if (captured) {
         setRecordedKeys(captured);
@@ -122,7 +110,10 @@ export function ShortcutsModal() {
       }
     };
     window.addEventListener('keydown', onCapture, true);
-    return () => window.removeEventListener('keydown', onCapture, true);
+    return () => {
+      releaseEscape();
+      window.removeEventListener('keydown', onCapture, true);
+    };
   }, [open, recordingKey]);
 
   const hasSearchOrKeyFilter = query.trim().length > 0 || (recordedKeys?.length ?? 0) > 0;
@@ -157,6 +148,7 @@ export function ShortcutsModal() {
     }
     if (filterTab === 'contextual') {
       const contextual = SHORTCUT_SHEET_CATALOG.filter((e) => e.contexts.includes(activeScene));
+      if (activeScene === 'welcome') return contextual;
       const seen = new Set(contextual.map((e) => e.id));
       const globals = SHORTCUT_SHEET_CATALOG.filter((e) => e.essentialGlobal && !seen.has(e.id));
       return [...contextual, ...globals];
@@ -185,6 +177,10 @@ export function ShortcutsModal() {
   }, [activeEntries, activeScene, filterTab]);
 
   const { mounted, phase } = usePresence(open, 160);
+  const filterTabStrip = useHorizontalTabStrip({
+    activeId: filterTab,
+    itemCount: 6,
+  });
   if (!mounted) return null;
 
   const sceneMeta = SCENE_META[activeScene];
@@ -214,6 +210,8 @@ export function ShortcutsModal() {
     const label = tPlain(entry.descriptionKey);
     const actionId = entry.actionId;
     const isCurrentSceneMatch = hasSearchOrKeyFilter && entry.contexts.includes(activeScene);
+    const canExecuteNow =
+      Boolean(actionId) && (activeScene !== 'welcome' || entry.contexts.includes('welcome'));
 
     const content = (
       <>
@@ -223,11 +221,11 @@ export function ShortcutsModal() {
           ) : null}
           <span className="truncate text-[12.5px] text-primary">{label}</span>
         </div>
-        <TactileKeycaps keys={keycaps} />
+        <Keycap variant="tactile" keys={keycaps} />
       </>
     );
 
-    if (actionId) {
+    if (actionId && canExecuteNow) {
       return (
         <button
           key={entry.id}
@@ -320,7 +318,7 @@ export function ShortcutsModal() {
 
         {recordedKeys ? (
           <div className="inline-flex h-[26px] shrink-0 items-center gap-1.5 rounded-skin-sm border border-accent/45 bg-active px-2">
-            <TactileKeycaps keys={recordedKeys} />
+            <Keycap variant="tactile" keys={recordedKeys} />
             <button
               type="button"
               aria-label={t('shortcuts.modal.clearKeyBtn')}
@@ -353,7 +351,7 @@ export function ShortcutsModal() {
         </button>
 
         <span className="mx-0.5 h-3.5 w-px shrink-0 bg-subtle" />
-        <Keycap keys={['Esc']} />
+        <Keycap variant="tactile" keys={['Esc']} />
         <IconButton
           variant="ghost"
           label={t('common.close')}
@@ -365,16 +363,24 @@ export function ShortcutsModal() {
       </div>
 
       <div className="flex h-[38px] shrink-0 items-center justify-between gap-3 border-b border-subtle/65 bg-sidebar/35 px-4 select-none">
-        <div className="scrollbar-none flex min-w-0 items-center gap-1 overflow-x-auto">
+        <div
+          ref={filterTabStrip.stripRef}
+          data-overflow={filterTabStrip.overflowSide}
+          className="scrollbar-none tab-strip-scroll flex min-w-0 items-center gap-1 overflow-x-auto py-0.5"
+        >
           {filterTabs.map((tab) => {
             const active = filterTab === tab.id;
             return (
               <button
                 key={tab.id}
                 type="button"
+                data-strip-item={tab.id}
                 data-shortcut-tab={tab.id}
                 data-detected-scene={tab.isContextual ? activeScene : undefined}
-                onClick={() => setFilterTab(tab.id)}
+                onClick={() => {
+                  setFilterTab(tab.id);
+                  filterTabStrip.scrollItemIntoView(tab.id);
+                }}
                 className={[
                   'skin-tab inline-flex h-[25px] shrink-0 cursor-pointer items-center gap-1.5 rounded-skin-sm border border-transparent px-2.5 text-[11.5px] font-medium',
                   active ? 'text-primary' : 'text-secondary hover:text-primary',

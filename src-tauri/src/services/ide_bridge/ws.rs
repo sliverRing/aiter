@@ -1,5 +1,6 @@
-use std::io::{self, Read, Write};
+use std::io::{self, BufReader, Read, Write};
 use std::net::TcpStream;
+use std::time::Duration;
 
 const WS_MAGIC_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const MAX_WS_FRAME_LEN: usize = 512 * 1024;
@@ -120,13 +121,24 @@ pub fn write_ws_frame(stream: &mut TcpStream, opcode: u8, payload: &[u8]) -> io:
     stream.flush()
 }
 
-pub fn read_ws_frame(stream: &mut TcpStream) -> io::Result<Option<(u8, Vec<u8>)>> {
-    let mut head = [0u8; 2];
-    match stream.read_exact(&mut head) {
+pub fn read_ws_frame(
+    reader: &mut BufReader<TcpStream>,
+    idle_timeout: Duration,
+    frame_timeout: Duration,
+) -> io::Result<Option<(u8, Vec<u8>)>> {
+    if reader.buffer().is_empty() {
+        let _ = reader.get_ref().set_read_timeout(Some(idle_timeout));
+    }
+    let mut b0 = [0u8; 1];
+    match reader.read_exact(&mut b0) {
         Ok(()) => {}
         Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
         Err(err) => return Err(err),
     }
+    let _ = reader.get_ref().set_read_timeout(Some(frame_timeout));
+    let mut b1 = [0u8; 1];
+    reader.read_exact(&mut b1)?;
+    let head = [b0[0], b1[0]];
     let opcode = head[0] & 0x0F;
     let masked = (head[1] & 0x80) != 0;
     let raw_len = head[1] & 0x7F;
@@ -134,12 +146,12 @@ pub fn read_ws_frame(stream: &mut TcpStream) -> io::Result<Option<(u8, Vec<u8>)>
         0..=125 => usize::from(raw_len),
         126 => {
             let mut ext = [0u8; 2];
-            stream.read_exact(&mut ext)?;
+            reader.read_exact(&mut ext)?;
             usize::from(u16::from_be_bytes(ext))
         }
         _ => {
             let mut ext = [0u8; 8];
-            stream.read_exact(&mut ext)?;
+            reader.read_exact(&mut ext)?;
             usize::try_from(u64::from_be_bytes(ext))
                 .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "frame too large"))?
         }
@@ -152,13 +164,13 @@ pub fn read_ws_frame(stream: &mut TcpStream) -> io::Result<Option<(u8, Vec<u8>)>
     }
     let mask = if masked {
         let mut m = [0u8; 4];
-        stream.read_exact(&mut m)?;
+        reader.read_exact(&mut m)?;
         Some(m)
     } else {
         None
     };
     let mut data = vec![0u8; payload_len];
-    stream.read_exact(&mut data)?;
+    reader.read_exact(&mut data)?;
     if let Some(m) = mask {
         for (i, byte) in data.iter_mut().enumerate() {
             *byte ^= m[i % 4];

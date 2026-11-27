@@ -1,17 +1,13 @@
 import type { CSSProperties } from 'react';
 
 import { useI18n } from '@/core/i18n';
-import { getShortcutKeycaps } from '@/core/shortcuts/registry';
+import { getShortcutKeycaps, isMacPlatform } from '@/core/shortcuts/registry';
 import { abbreviatePath } from '@/core/utils';
 import { SkinBrandEmblem, SkinIcon } from '@/design-system/icons';
-import {
-  CustomBackgroundStage,
-  IconButton,
-  Keycap,
-  SkinAmbientStage,
-} from '@/design-system/primitives';
+import { IconButton, Keycap, SkinAmbientStage } from '@/design-system/primitives';
 import { useRemoteStore } from '@/features/remote';
-import { useSkinStore } from '@/skins';
+import { useWindowFullscreen } from '@/features/shell';
+import { CustomBackgroundStage, useSkinStore } from '@/skins';
 import { useWorkspaceStore } from './store';
 
 export interface WelcomeViewProps {
@@ -24,6 +20,8 @@ export interface WelcomeViewProps {
  */
 export function WelcomeView({ onOpenHistory }: WelcomeViewProps) {
   const { t } = useI18n();
+  const isFullscreen = useWindowFullscreen();
+  const showTrafficLights = isMacPlatform() && !isFullscreen;
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
   const chromeStyle = useSkinStore((s) => s.activeSkin.meta.chromeStyle);
   const activeSkinName = useSkinStore((s) => s.activeSkin.meta.name);
@@ -50,7 +48,10 @@ export function WelcomeView({ onOpenHistory }: WelcomeViewProps) {
       <SkinAmbientStage variant="hero" chromeStyle={chromeStyle} fxEnabled={fxEnabled} />
 
       <header className="relative z-20 flex h-titlebar w-full shrink-0 items-center pr-3 select-none">
-        <div data-tauri-drag-region className="h-full flex-1" />
+        <div
+          data-tauri-drag-region
+          className={['h-full flex-1', showTrafficLights ? 'min-w-traffic-safe' : ''].join(' ')}
+        />
         <div data-tauri-drag-region="false" className="flex shrink-0 items-center gap-1.5">
           {onOpenHistory ? (
             <IconButton

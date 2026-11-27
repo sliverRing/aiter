@@ -13,6 +13,42 @@ import type { TerminalHoverPopup } from './terminalHoverPopup';
 
 const encoder = new TextEncoder();
 const paneTailReaders = new Map<string, (maxLines: number) => string[]>();
+const paneFocusTargets = new Map<string, () => void>();
+
+export function registerPaneFocusTarget(paneId: string, focusFn: () => void): () => void {
+  paneFocusTargets.set(paneId, focusFn);
+  return () => {
+    if (paneFocusTargets.get(paneId) === focusFn) {
+      paneFocusTargets.delete(paneId);
+    }
+  };
+}
+
+export function focusPaneDomSync(paneId: string): boolean {
+  if (typeof document === 'undefined') return false;
+  const activeEl = document.activeElement as HTMLElement | null;
+  if (activeEl && activeEl !== document.body) {
+    const ownerSlot = activeEl.closest?.('[data-pane-slot]');
+    if (ownerSlot && ownerSlot.getAttribute('data-pane-slot') !== paneId) {
+      activeEl.blur();
+    }
+  }
+  const focusFn = paneFocusTargets.get(paneId);
+  if (focusFn) {
+    focusFn();
+  }
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(() => {
+      const currentActive = document.activeElement as HTMLElement | null;
+      if (currentActive?.closest?.('[role="dialog"]')) return;
+      const targetSlot = document.querySelector<HTMLElement>(`[data-pane-slot="${paneId}"]`);
+      if (!targetSlot || targetSlot.classList.contains('hidden')) return;
+      if (currentActive && targetSlot.contains(currentActive)) return;
+      paneFocusTargets.get(paneId)?.();
+    });
+  }
+  return Boolean(focusFn);
+}
 
 export function registerPaneTailReader(
   paneId: string,

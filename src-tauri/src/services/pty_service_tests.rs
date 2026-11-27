@@ -122,7 +122,7 @@ fn spawn_command_sets_terminal_defaults_before_request_overrides() {
         pixel_height: None,
     };
     let default_cmd =
-        super::build_spawn_command("/bin/zsh", &env_map, &base_req, Path::new("/tmp"));
+        super::build_spawn_command("/bin/zsh", &env_map, &base_req, Path::new("/tmp"), &[]);
     assert_eq!(
         default_cmd.get_env("TERM"),
         Some(OsStr::new("xterm-256color"))
@@ -149,7 +149,7 @@ fn spawn_command_sets_terminal_defaults_before_request_overrides() {
         ..base_req
     };
     let override_cmd =
-        super::build_spawn_command("/bin/zsh", &env_map, &override_req, Path::new("/tmp"));
+        super::build_spawn_command("/bin/zsh", &env_map, &override_req, Path::new("/tmp"), &[]);
     assert_eq!(
         override_cmd.get_env("TERM"),
         Some(OsStr::new("screen-256color"))

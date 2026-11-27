@@ -97,6 +97,8 @@ pub struct PtySpawnResponse {
     pub resolved_title: String,
     pub resolved_cwd: String,
     pub shell: String,
+    #[serde(default)]
+    pub assigned_session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

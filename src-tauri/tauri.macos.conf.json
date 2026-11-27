@@ -1,0 +1,23 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "app": {
+    "macOSPrivateApi": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "Aiter",
+        "width": 1240,
+        "height": 820,
+        "minWidth": 820,
+        "minHeight": 540,
+        "decorations": true,
+        "transparent": true,
+        "acceptFirstMouse": true,
+        "hiddenTitle": true,
+        "titleBarStyle": "Overlay",
+        "trafficLightPosition": { "x": 14, "y": 22 },
+        "theme": "Dark"
+      }
+    ]
+  }
+}

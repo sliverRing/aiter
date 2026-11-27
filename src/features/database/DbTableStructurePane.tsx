@@ -1,7 +1,7 @@
 import type { DbConnectionConfig, DbTableMeta } from '@/core/contracts/generated';
 import { useI18n } from '@/core/i18n';
 import { SkinIcon } from '@/design-system/icons';
-import { usePeekStore } from '@/features/peek';
+import { type OpenDbTabRequest, usePeekStore } from '@/features/peek';
 import { useSkinStore } from '@/skins';
 import { DbSqlCodeBlock } from './DbSqlCodeBlock';
 import { buildTableDdlSnippet } from './privacyMask';
@@ -11,6 +11,7 @@ export interface DbTableStructurePaneProps {
   connection: DbConnectionConfig;
   schemaName: string | null;
   tableMeta: DbTableMeta | null;
+  onOpenDbTab?: ((req: OpenDbTabRequest) => void) | undefined;
 }
 
 export function DbTableStructurePane({
@@ -18,10 +19,12 @@ export function DbTableStructurePane({
   connection,
   schemaName,
   tableMeta,
+  onOpenDbTab,
 }: DbTableStructurePaneProps) {
   const { t } = useI18n();
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
-  const openDbTab = usePeekStore((s) => s.openDbTab);
+  const peekOpenDbTab = usePeekStore((s) => s.openDbTab);
+  const openDbTab = onOpenDbTab ?? peekOpenDbTab;
 
   if (!tableMeta) {
     return (
@@ -54,9 +57,9 @@ export function DbTableStructurePane({
               <tr className="border-b border-subtle bg-sidebar/55 text-[10.5px] font-semibold text-muted">
                 <th className="w-[40px] px-3 py-2 text-center">#</th>
                 <th className="px-3 py-2">{t('remote.fieldName')}</th>
-                <th className="px-3 py-2">Type</th>
-                <th className="w-[90px] px-3 py-2">Nullable</th>
-                <th className="px-3 py-2">Default</th>
+                <th className="px-3 py-2">{t('db.colTypeHeader')}</th>
+                <th className="w-[90px] px-3 py-2">{t('db.colNullableHeader')}</th>
+                <th className="px-3 py-2">{t('db.colDefaultHeader')}</th>
                 <th className="px-3 py-2">{t('db.colCommentHeader')}</th>
               </tr>
             </thead>

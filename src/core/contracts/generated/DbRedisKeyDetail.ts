@@ -2,4 +2,4 @@
 import type { DbRedisFieldEntry } from "./DbRedisFieldEntry";
 import type { DbRedisValueType } from "./DbRedisValueType";
 
-export type DbRedisKeyDetail = { key: string, valueType: DbRedisValueType, ttlSecs: bigint, stringValue: string | null, entries: Array<DbRedisFieldEntry>, };
+export type DbRedisKeyDetail = { key: string, valueType: DbRedisValueType, ttlSecs: bigint, stringValue: string | null, entries: Array<DbRedisFieldEntry>, truncated: boolean, };

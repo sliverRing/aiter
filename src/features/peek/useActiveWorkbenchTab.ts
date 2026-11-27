@@ -21,6 +21,10 @@ export function setActiveWorkbenchSurface(surface: WorkbenchSurfaceKind): void {
   useActiveSurfaceStore.getState().setSurface(surface);
 }
 
+export function useActiveWorkbenchSurface(): WorkbenchSurfaceKind {
+  return useActiveSurfaceStore((s) => s.surface);
+}
+
 /**
  * Resolves the currently active file or database tab across both the floating/docked
  * `GlassPeekPanel` and any split `EmbeddedWorkbenchPane` in the active workspace tab.

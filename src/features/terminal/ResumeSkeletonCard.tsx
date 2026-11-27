@@ -1,3 +1,5 @@
+import { useEffect, useRef } from 'react';
+
 import type { CliPreset } from '@/core/contracts/generated';
 import { useI18n } from '@/core/i18n';
 import { CliBrandEmblem, SkinIcon } from '@/design-system/icons';
@@ -7,6 +9,7 @@ import { usePresetStore } from '@/features/presets';
 import { useSkinStore } from '@/skins';
 import { useTerminalStore } from './store';
 import type { ResumeFallbackReason } from './storeHelpers';
+import { registerPaneFocusTarget } from './xtermHelpers';
 
 export interface ResumeSkeletonCardProps {
   paneId: string;
@@ -56,8 +59,23 @@ export function ResumeSkeletonCard({
           ? t('launcher.fallbackMissingSession')
           : t('launcher.fallbackPaused');
 
+  const containerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    return registerPaneFocusTarget(paneId, () => {
+      const el = containerRef.current;
+      if (!el) return;
+      if (typeof document !== 'undefined' && el.contains(document.activeElement)) return;
+      el.focus({ preventScroll: true });
+    });
+  }, [paneId]);
+
   return (
-    <div className="relative flex h-full w-full flex-col overflow-hidden bg-terminal">
+    <div
+      ref={containerRef}
+      tabIndex={-1}
+      className="relative flex h-full w-full flex-col overflow-hidden bg-terminal outline-none"
+    >
       <div className="glass-surface relative z-10 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-subtle px-3 py-2">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <CliBrandEmblem icon={preset?.icon ?? 'cli-shell'} size="sm" />

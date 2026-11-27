@@ -25,8 +25,10 @@ import {
   dbQueryHistoryToggleFavorite,
   normalizeIpcError,
 } from '@/core/ipc';
+import { getShortcutKeycaps } from '@/core/shortcuts/registry';
 import { copyWithToast } from '@/core/utils';
-import { usePresence, useResizeDrag } from '@/design-system/primitives';
+import { SkinIcon } from '@/design-system/icons';
+import { IconButton, Keycap, usePresence, useResizeDrag } from '@/design-system/primitives';
 import {
   type DbGlassTabMeta,
   buildCodemirrorTheme,
@@ -275,9 +277,10 @@ export function DbConsoleTabView({ tabId, connection, meta, onUpdateMeta }: DbCo
             type="button"
             disabled={runningQueryId !== null}
             onClick={() => void runSql('selection', false, false)}
-            className="skin-btn-primary h-[24px] cursor-pointer px-2.5 font-medium disabled:opacity-50"
+            className="skin-btn-primary inline-flex h-[24px] cursor-pointer items-center gap-1.5 px-2.5 font-medium disabled:opacity-50"
           >
-            {t('db.runSelectionBtn')} (⌘↵)
+            <span>{t('db.runSelectionBtn')}</span>
+            <Keycap keys={getShortcutKeycaps('terminal.draftSend')} />
           </button>
           <button
             type="button"
@@ -359,13 +362,14 @@ export function DbConsoleTabView({ tabId, connection, meta, onUpdateMeta }: DbCo
               <span className="max-h-[40px] min-w-0 flex-1 overflow-y-auto break-words">
                 {errorMsg}
               </span>
-              <button
-                type="button"
+              <IconButton
+                variant="ghost"
+                label={t('pane.closeAria')}
                 onClick={() => setErrorMsg(null)}
-                className="shrink-0 cursor-pointer rounded-[3px] px-1 text-muted hover:bg-hover hover:text-primary"
+                className="h-[20px] w-[20px] shrink-0 px-0"
               >
-                ×
-              </button>
+                <SkinIcon name="close" size={14} />
+              </IconButton>
             </div>
           ) : null}
 
@@ -440,9 +444,7 @@ export function DbConsoleTabView({ tabId, connection, meta, onUpdateMeta }: DbCo
               </>
             ) : (
               <div className="flex flex-1 flex-col items-center justify-center gap-1.5 text-[11.5px] text-muted">
-                <span className="rounded-skin-sm border border-subtle bg-surface/65 px-2 py-0.5 font-mono text-[11px] text-secondary">
-                  ⌘ + Enter
-                </span>
+                <Keycap variant="tactile" keys={getShortcutKeycaps('terminal.draftSend')} />
                 <span>{t('db.runSelectionBtn')}</span>
               </div>
             )}
@@ -507,13 +509,14 @@ export function DbConsoleTabView({ tabId, connection, meta, onUpdateMeta }: DbCo
                       >
                         {h.favorite ? '★' : '☆'}
                       </button>
-                      <button
-                        type="button"
+                      <IconButton
+                        variant="ghost"
+                        label={t('pane.closeAria')}
                         onClick={() => void dbQueryHistoryDelete(h.id).then(() => loadHistory())}
-                        className="cursor-pointer hover:text-status-deleted"
+                        className="h-[18px] w-[18px] px-0 hover:text-status-deleted"
                       >
-                        ×
-                      </button>
+                        <SkinIcon name="close" size={14} />
+                      </IconButton>
                     </div>
                   </div>
                 </div>

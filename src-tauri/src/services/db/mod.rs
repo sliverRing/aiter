@@ -45,6 +45,20 @@ type InstantiatedDriver = (Arc<dyn DbDriver>, Option<Arc<RedisDriver>>, String);
 pub trait DbDriver: Send + Sync {
     fn capabilities(&self) -> DriverCapabilities;
     fn inspect_schema(&self, target: Option<&str>) -> Result<DbSchemaTree, AppError>;
+    fn inspect_table(
+        &self,
+        schema: Option<&str>,
+        table: &str,
+    ) -> Result<Option<crate::contracts::DbTableMeta>, AppError> {
+        let tree = self.inspect_schema(schema)?;
+        let target_sc = schema.filter(|s| !s.is_empty());
+        Ok(tree
+            .schemas
+            .into_iter()
+            .filter(|sc| target_sc.is_none_or(|t| sc.schema_name == t))
+            .flat_map(|sc| sc.tables)
+            .find(|t| t.name == table))
+    }
     fn query_table_page(&self, req: &TablePageRequest) -> Result<QueryResultSet, AppError>;
     fn execute_query(
         &self,
@@ -165,10 +179,19 @@ impl DbManager {
         self.store.get(id)
     }
 
+    fn resolve_discovered_password(req: &DbConnectionSaveRequest) -> Option<String> {
+        let src_id = req.discovered_source_id.as_deref()?;
+        let root = req.config.pinned_project_roots.first()?;
+        connections::resolve_discovered_env_password(Path::new(root), src_id)
+    }
+
     pub fn save_connection(
         &self,
-        req: DbConnectionSaveRequest,
+        mut req: DbConnectionSaveRequest,
     ) -> Result<DbConnectionConfig, AppError> {
+        if req.password.as_deref().is_none_or(str::is_empty) && !req.clear_password {
+            req.password = Self::resolve_discovered_password(&req);
+        }
         self.store.save(req)
     }
 
@@ -223,7 +246,10 @@ impl DbManager {
         let cfg = &req.config;
         let pw = match req.password.as_deref().filter(|s| !s.is_empty()) {
             Some(p) => Some(p.to_string()),
-            None => self.store.resolve_password(cfg)?,
+            None => match Self::resolve_discovered_password(req) {
+                Some(p) => Some(p),
+                None => self.store.resolve_password(cfg)?,
+            },
         };
         let (tunnel_id, eff_host, eff_port) = self.acquire_optional_tunnel(cfg, path_env)?;
         let res = match cfg.engine {
@@ -595,25 +621,21 @@ impl DbManager {
         let existing = if spec.is_new_table {
             None
         } else {
+            let target_name = spec
+                .original_table_name
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&spec.table_name);
             let drv = self
                 .sessions
                 .lock()
                 .ok()
                 .and_then(|g| g.get(&spec.connection_id).map(|s| Arc::clone(&s.driver)));
-            drv.and_then(|d| d.inspect_schema(spec.schema.as_deref()).ok())
-                .and_then(|tree| {
-                    let target_name = spec
-                        .original_table_name
-                        .as_deref()
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or(&spec.table_name);
-                    let target_sc = spec.schema.as_deref().filter(|s| !s.is_empty());
-                    tree.schemas
-                        .into_iter()
-                        .filter(|sc| target_sc.is_none_or(|t| sc.schema_name == t))
-                        .flat_map(|sc| sc.tables)
-                        .find(|t| t.name == target_name)
-                })
+            drv.and_then(|d| {
+                d.inspect_table(spec.schema.as_deref(), target_name)
+                    .ok()
+                    .flatten()
+            })
         };
         dba::preview_table_ddl_with_existing(spec, cfg.engine, existing.as_ref())
     }

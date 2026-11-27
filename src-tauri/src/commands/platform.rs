@@ -13,9 +13,11 @@ use crate::AppState;
 #[tauri::command]
 pub async fn window_get_boot_context(
     app: AppHandle,
+    window: tauri::Window,
     state: State<'_, AppState>,
-    window_label: String,
+    _window_label: Option<String>,
 ) -> Result<WindowBootContext, AppError> {
+    let window_label = window.label();
     let home_dir = resolve_home_dir();
     let cfg = state.config_service.clone();
     let last_project_path =
@@ -79,11 +81,22 @@ pub fn window_open_scratch(
 }
 
 #[tauri::command]
-pub fn window_mark_scratch(app: AppHandle, state: State<'_, AppState>, window_label: String) {
+pub fn window_mark_scratch(
+    app: AppHandle,
+    window: tauri::Window,
+    state: State<'_, AppState>,
+    _window_label: Option<String>,
+    cwd: Option<String>,
+) -> Result<(), AppError> {
+    let label = window.label();
     state
         .window_registry
-        .set_kind(&window_label, crate::contracts::WorkspaceKind::ScratchHome);
+        .set_kind(label, crate::contracts::WorkspaceKind::ScratchHome);
+    if cwd.is_some() {
+        state.window_registry.set_scratch_cwd(label, cwd.as_deref());
+    }
     crate::sync_live_window_session(&app);
+    Ok(())
 }
 
 #[tauri::command]
@@ -92,27 +105,35 @@ pub fn window_open_db_workbench(app: AppHandle) -> Result<WindowOpenDbWorkbenchR
 }
 
 #[tauri::command]
-pub fn window_mark_db_workbench(app: AppHandle, state: State<'_, AppState>, window_label: String) {
+pub fn window_mark_db_workbench(
+    app: AppHandle,
+    window: tauri::Window,
+    state: State<'_, AppState>,
+    _window_label: Option<String>,
+) -> Result<(), AppError> {
     state.window_registry.set_kind(
-        &window_label,
+        window.label(),
         crate::contracts::WorkspaceKind::DatabaseWorkbench,
     );
     crate::sync_live_window_session(&app);
+    Ok(())
 }
 
 #[tauri::command]
 pub fn window_set_title(
     app: AppHandle,
-    window_label: String,
+    window: tauri::Window,
+    _window_label: Option<String>,
     title: String,
 ) -> Result<(), AppError> {
     use tauri::Manager;
-    let win = app.get_webview_window(&window_label).ok_or_else(|| {
+    let label = window.label();
+    let win = app.get_webview_window(label).ok_or_else(|| {
         AppError::with_param(
             ErrorCode::WindowNotFound,
             "Target window not found",
             "windowLabel",
-            &window_label,
+            label,
         )
     })?;
     let _ = win.set_title(&title);
@@ -142,8 +163,9 @@ pub fn platform_quick_terminal_toggle(app: AppHandle) -> Result<bool, AppError> 
 }
 
 #[tauri::command]
-pub fn platform_quick_terminal_hide(app: AppHandle) {
+pub fn platform_quick_terminal_hide(app: AppHandle) -> Result<(), AppError> {
     quick_terminal::hide_quick_terminal(&app);
+    Ok(())
 }
 
 #[tauri::command]
@@ -195,6 +217,27 @@ pub async fn platform_uninstall_finder_action() -> Result<FinderActionStatus, Ap
 }
 
 #[tauri::command]
-pub fn ide_bridge_sync_context(state: State<'_, AppState>, req: IdeContextSyncRequest) {
+pub fn ide_bridge_sync_context(
+    window: tauri::Window,
+    state: State<'_, AppState>,
+    mut req: IdeContextSyncRequest,
+) -> Result<(), AppError> {
+    req.window_label = window.label().to_string();
+    if let Some(ref root) = req.project_root.clone() {
+        if !root.trim().is_empty()
+            && state
+                .window_registry
+                .authorize_project_root(window.label(), root)
+                .is_err()
+        {
+            req.project_root = None;
+            req.active_file = None;
+            req.selection = None;
+            req.selected_text = None;
+            req.open_tabs.clear();
+            req.diagnostics.clear();
+        }
+    }
     state.ide_bridge.sync_context(req);
+    Ok(())
 }

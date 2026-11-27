@@ -166,20 +166,5 @@ pub fn open_history_db(db_path: &Path) -> Result<Connection, AppError> {
     }
     conn.execute_batch(SCHEMA_SQL)
         .map_err(|err| map_sqlite_err(&err))?;
-    let user_version: i64 = conn
-        .query_row("PRAGMA user_version", [], |r| r.get(0))
-        .unwrap_or(0);
-    if user_version < 2 {
-        conn.execute_batch("UPDATE ai_sessions SET source_mtime = 0; PRAGMA user_version = 2;")
-            .map_err(|err| map_sqlite_err(&err))?;
-    }
-    if user_version < 5 {
-        conn.execute_batch(
-            "DELETE FROM ai_sessions WHERE cli_type NOT IN ('claude', 'codex', 'antigravity', 'aider', 'opencode');
-             DELETE FROM ai_sessions_fts WHERE id NOT IN (SELECT id FROM ai_sessions);
-             PRAGMA user_version = 5;",
-        )
-        .map_err(|err| map_sqlite_err(&err))?;
-    }
     Ok(conn)
 }

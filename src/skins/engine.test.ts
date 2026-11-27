@@ -5,6 +5,7 @@ import { cyberNeonSkin } from './presets/cyber-neon';
 import { famicomArcadeSkin } from './presets/famicom-arcade';
 import { obsidianProSkin } from './presets/obsidian-pro';
 import { BUILTIN_SKINS, SKIN_FAMILIES } from './presets/registry';
+import { titaniumFieldSkin } from './presets/titanium-field';
 import { useSkinStore } from './store';
 
 function relativeLuminance(hex: string): number {
@@ -78,8 +79,31 @@ describe('skin engine & store', () => {
     expect(darkScoped['--color-accent-alt']).toBe(cyberNeonSkin.tokens.accentAlt);
   });
 
+  it('projects Titanium Field warm tungsten palette, CNC chamfer radii, and mono badge font', () => {
+    const glassVars = projectSkinToCssVars(titaniumFieldSkin, {
+      glassEnabled: true,
+      fxEnabled: true,
+    });
+    expect(glassVars['--rgb-bg-app']).toBe('22 21 20');
+    expect(glassVars['--rgb-bg-terminal']).toBe('14 13 12');
+    expect(glassVars['--rgb-bg-surface']).toBe('34 32 30');
+    expect(glassVars['--rgb-accent']).toBe('235 94 40');
+    expect(glassVars['--rgb-accent-alt']).toBe('223 160 78');
+    expect(glassVars['--radius-sm']).toBe('4px');
+    expect(glassVars['--radius-md']).toBe('6px');
+    expect(glassVars['--font-badge']).toContain('JetBrains Mono');
+
+    const anodizedSolidVars = projectSkinToCssVars(titaniumFieldSkin, {
+      glassEnabled: false,
+      fxEnabled: false,
+    });
+    expect(anodizedSolidVars['--opacity-surface']).toBe('1');
+    expect(anodizedSolidVars['--glass-blur']).toBe('0px');
+  });
+
   it('groups skins into independent families with optional dual variants only for Obsidian', () => {
-    expect(SKIN_FAMILIES).toHaveLength(6);
+    expect(BUILTIN_SKINS).toHaveLength(12);
+    expect(SKIN_FAMILIES).toHaveLength(11);
     const obsidian = SKIN_FAMILIES.find((f) => f.id === 'obsidian');
     expect(obsidian?.variants).toHaveLength(2);
     for (const family of SKIN_FAMILIES.filter((f) => f.id !== 'obsidian')) {

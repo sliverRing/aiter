@@ -511,7 +511,8 @@ pub fn export_data<F>(
 where
     F: FnMut(DbTransferProgressEvent),
 {
-    if let Some(parent) = Path::new(&req.output_path).parent() {
+    let out_target = crate::services::fs_service::validate_safe_export_path(&req.output_path)?;
+    if let Some(parent) = out_target.parent() {
         fs::create_dir_all(parent).map_err(|e| AppError::new(ErrorCode::FsError, e.to_string()))?;
     }
 
@@ -562,12 +563,32 @@ where
                 write_result_set_to_file(&mut file, req.format, "query_result", rs, dialect, true)?;
         }
     } else {
-        let schema_tree = if req.include_ddl && req.format == DbExportFormat::Sql {
+        let need_schema =
+            req.tables.is_empty() || (req.include_ddl && req.format == DbExportFormat::Sql);
+        let schema_tree = if need_schema {
             driver.inspect_schema(req.schema.as_deref()).ok()
         } else {
             None
         };
-        for tbl_name in &req.tables {
+        let target_tables: Vec<String> = if req.tables.is_empty() {
+            schema_tree
+                .as_ref()
+                .map(|tree| {
+                    tree.schemas
+                        .iter()
+                        .filter(|s| {
+                            req.schema
+                                .as_deref()
+                                .is_none_or(|target| s.schema_name == target)
+                        })
+                        .flat_map(|s| s.tables.iter().map(|t| t.name.clone()))
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            req.tables.clone()
+        };
+        for tbl_name in &target_tables {
             if cancel_flag.load(Ordering::Acquire) {
                 return Err(AppError::new(ErrorCode::DbError, "Export cancelled"));
             }
@@ -1436,6 +1457,7 @@ mod tests {
             read_only: false,
             mcp_readonly_allowed: false,
             pinned_project_roots: vec![],
+            workbench_visible: false,
             redis_db: None,
             extra_params: HashMap::new(),
         };

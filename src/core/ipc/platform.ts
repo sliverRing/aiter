@@ -17,8 +17,14 @@ export async function windowOpenScratch(cwd?: string | null): Promise<WindowOpen
   return invokeCommand<WindowOpenScratchResult>('window_open_scratch', { cwd: cwd ?? null });
 }
 
-export async function windowMarkScratch(windowLabel: string): Promise<void> {
-  return invokeCommand<void>('window_mark_scratch', { windowLabel });
+export async function windowMarkScratch(
+  windowLabel: string,
+  scratchCwd?: string | null,
+): Promise<void> {
+  return invokeCommand<void>('window_mark_scratch', {
+    windowLabel,
+    scratchCwd: scratchCwd ?? null,
+  });
 }
 
 export async function windowOpenDbWorkbench(): Promise<WindowOpenDbWorkbenchResult> {

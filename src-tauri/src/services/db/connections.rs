@@ -31,8 +31,60 @@ fn connection_matches_scope(conn: &DbConnectionConfig, normalized_project: Optio
             .pinned_project_roots
             .iter()
             .any(|p| normalize_scope_path(p) == project),
-        None => conn.pinned_project_roots.is_empty(),
+        None => conn.pinned_project_roots.is_empty() || conn.workbench_visible,
     }
+}
+
+#[must_use]
+pub fn redact_uri_password(raw: &str) -> String {
+    let Some(scheme_sep) = raw.find("://") else {
+        return raw.to_string();
+    };
+    let after_scheme = &raw[scheme_sep + 3..];
+    let authority_end = after_scheme
+        .find(['/', '?', '#'])
+        .unwrap_or(after_scheme.len());
+    let authority = &after_scheme[..authority_end];
+    let Some(at_idx) = authority.rfind('@') else {
+        return raw.to_string();
+    };
+    let userinfo = &authority[..at_idx];
+    let Some(colon_idx) = userinfo.find(':') else {
+        return raw.to_string();
+    };
+    let user = &userinfo[..colon_idx];
+    let host_and_rest = &after_scheme[at_idx..];
+    format!("{}://{user}:***{host_and_rest}", &raw[..scheme_sep])
+}
+
+#[must_use]
+pub fn resolve_discovered_env_password(project_root: &Path, source_id: &str) -> Option<String> {
+    let rest = source_id.strip_prefix("env:")?;
+    let (env_name, target_key) = rest.split_once(':')?;
+    if !matches!(
+        env_name,
+        ".env" | ".env.local" | ".env.development" | ".env.staging"
+    ) {
+        return None;
+    }
+    let content = fs::read_to_string(project_root.join(env_name)).ok()?;
+    for line in content.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let line = line.strip_prefix("export ").unwrap_or(line).trim();
+        let Some((key, raw_val)) = line.split_once('=') else {
+            continue;
+        };
+        if key.trim().eq_ignore_ascii_case(target_key) {
+            let val = raw_val.trim().trim_matches('"').trim_matches('\'');
+            if let Ok(parsed) = parse_connection_uri(val) {
+                return parsed.password;
+            }
+        }
+    }
+    None
 }
 
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -90,15 +142,13 @@ impl DbConnectionStore {
             })
     }
 
+    #[allow(clippy::too_many_lines)]
     pub fn save(&self, mut req: DbConnectionSaveRequest) -> Result<DbConnectionConfig, AppError> {
         let _guard = self
             .lock
             .lock()
             .map_err(|_| AppError::new(ErrorCode::ConfigIoError, "DB connections lock poisoned"))?;
         let mut list = self.read_locked()?;
-        if req.config.id.trim().is_empty() {
-            req.config.id = format!("db-{}", Uuid::new_v4().simple());
-        }
         if req.config.name.trim().is_empty() {
             return Err(AppError::new(
                 ErrorCode::InvalidInput,
@@ -118,6 +168,43 @@ impl DbConnectionStore {
             .filter(|p| !p.is_empty())
             .map(normalize_scope_path)
             .collect();
+
+        if req.config.id.trim().is_empty() {
+            let candidate_tuple = connection_five_tuple(&req.config);
+            let trimmed_name = req.config.name.trim();
+            let matched_existing = list
+                .iter()
+                .find(|c| {
+                    connection_five_tuple(c) == candidate_tuple
+                        && c.name.trim().eq_ignore_ascii_case(trimmed_name)
+                })
+                .or_else(|| {
+                    list.iter().find(|c| {
+                        connection_five_tuple(c) == candidate_tuple
+                            && c.pinned_project_roots == req.config.pinned_project_roots
+                            && c.ssh_host_id == req.config.ssh_host_id
+                    })
+                });
+            if let Some(existing) = matched_existing {
+                req.config.id = existing.id.clone();
+                let had_unscoped = existing.pinned_project_roots.is_empty()
+                    || req.config.pinned_project_roots.is_empty();
+                for root in &existing.pinned_project_roots {
+                    if !req.config.pinned_project_roots.contains(root) {
+                        req.config.pinned_project_roots.push(root.clone());
+                    }
+                }
+                req.config.workbench_visible |= existing.workbench_visible || had_unscoped;
+                if req.config.secret_ref_id.is_none() && !req.clear_password {
+                    req.config.secret_ref_id = existing.secret_ref_id.clone();
+                }
+                if req.config.tls_secret_ref_id.is_none() && !req.clear_tls_passphrase {
+                    req.config.tls_secret_ref_id = existing.tls_secret_ref_id.clone();
+                }
+            } else {
+                req.config.id = format!("db-{}", Uuid::new_v4().simple());
+            }
+        }
 
         let pw_ref = format!("db:{}:password", req.config.id);
         if req.clear_password {
@@ -461,7 +548,7 @@ pub fn discover_project_sources(project_root: &Path) -> Vec<DbDiscoveredSource> 
     for env_name in [".env", ".env.local", ".env.development", ".env.staging"] {
         let env_path = project_root.join(env_name);
         if let Ok(content) = fs::read_to_string(&env_path) {
-            for (idx, line) in content.lines().enumerate() {
+            for line in content.lines() {
                 let line = line.trim();
                 if line.is_empty() || line.starts_with('#') {
                     continue;
@@ -487,18 +574,19 @@ pub fn discover_project_sources(project_root: &Path) -> Vec<DbDiscoveredSource> 
                 let val = raw_val.trim().trim_matches('"').trim_matches('\'');
                 if let Ok(parsed) = parse_connection_uri(val) {
                     found.push(DbDiscoveredSource {
-                        id: format!("env:{env_name}:{idx}"),
+                        id: format!("env:{env_name}:{key_upper}"),
                         origin: DbSourceOrigin::DotEnv,
                         source_file: env_name.to_string(),
                         label: format!("{key_upper} ({})", parsed.suggested_name),
                         engine: parsed.engine,
-                        raw_uri: Some(val.to_string()),
+                        raw_uri: Some(redact_uri_password(val)),
                         file_path: parsed.file_path,
                         host: parsed.host,
                         port: parsed.port,
                         database: parsed.database,
                         username: parsed.username,
-                        password: parsed.password,
+                        password: None,
+                        has_password: parsed.password.is_some(),
                         suggested_env_tag: parsed.suggested_env_tag,
                     });
                 }
@@ -566,6 +654,7 @@ fn parse_compose_db_services(file_name: &str, content: &str, out: &mut Vec<DbDis
             database: None,
             username: None,
             password: None,
+            has_password: false,
             suggested_env_tag: DbEnvTag::Dev,
         });
     };
@@ -674,6 +763,7 @@ fn scan_local_db_files(root: &Path, dir: &Path, depth: u8, out: &mut Vec<DbDisco
                 database: None,
                 username: None,
                 password: None,
+                has_password: false,
                 suggested_env_tag: DbEnvTag::Dev,
             });
         }
@@ -711,7 +801,47 @@ pub fn scan_competitor_connections(home_dir: &Path) -> Vec<DbImportedConnectionC
         }
     }
 
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|c| {
+        let key = (
+            format!("{:?}", c.engine),
+            c.host.as_deref().unwrap_or("").trim().to_ascii_lowercase(),
+            c.port.unwrap_or(0),
+            c.database
+                .as_deref()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase(),
+            c.file_path
+                .as_deref()
+                .or(c.username.as_deref())
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase(),
+        );
+        seen.insert(key)
+    });
+
     out
+}
+
+fn connection_five_tuple(c: &DbConnectionConfig) -> (String, String, u16, String, String) {
+    (
+        format!("{:?}", c.engine),
+        c.host.as_deref().unwrap_or("").trim().to_ascii_lowercase(),
+        c.port.unwrap_or(0),
+        c.database
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase(),
+        c.file_path
+            .as_deref()
+            .or(c.username.as_deref())
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase(),
+    )
 }
 
 #[allow(clippy::too_many_lines)]
@@ -968,6 +1098,7 @@ mod tests {
                 read_only: false,
                 mcp_readonly_allowed: true,
                 pinned_project_roots: vec![],
+                workbench_visible: false,
                 redis_db: None,
                 extra_params: HashMap::new(),
             },
@@ -975,6 +1106,7 @@ mod tests {
             clear_password: false,
             tls_passphrase: None,
             clear_tls_passphrase: false,
+            discovered_source_id: None,
         })?;
 
         assert!(saved.read_only);
@@ -1012,9 +1144,19 @@ mod tests {
             .map_err(|e| AppError::new(ErrorCode::FsError, e.to_string()))?;
 
         let sources = discover_project_sources(&dir);
-        assert!(sources
+        let pg_src = sources
             .iter()
-            .any(|s| s.origin == DbSourceOrigin::DotEnv && s.engine == DbEngine::Postgres));
+            .find(|s| s.origin == DbSourceOrigin::DotEnv && s.engine == DbEngine::Postgres);
+        assert!(pg_src.is_some());
+        if let Some(s) = pg_src {
+            assert!(s.password.is_none());
+            assert!(s.has_password);
+            assert!(!s.raw_uri.as_deref().unwrap_or("").contains(":pw@"));
+            assert_eq!(
+                resolve_discovered_env_password(&dir, &s.id).as_deref(),
+                Some("pw")
+            );
+        }
         assert!(sources
             .iter()
             .any(|s| s.origin == DbSourceOrigin::DotEnv && s.engine == DbEngine::Redis));
@@ -1055,6 +1197,7 @@ mod tests {
                 read_only: false,
                 mcp_readonly_allowed: false,
                 pinned_project_roots: roots,
+                workbench_visible: false,
                 redis_db: None,
                 extra_params: HashMap::new(),
             },
@@ -1062,6 +1205,7 @@ mod tests {
             clear_password: false,
             tls_passphrase: None,
             clear_tls_passphrase: false,
+            discovered_source_id: None,
         };
 
         store.save(mk_req(
@@ -1080,6 +1224,16 @@ mod tests {
         let list_standalone = store.list_scoped(None)?;
         assert_eq!(list_standalone.len(), 1);
         assert_eq!(list_standalone[0].name, "Standalone Global DB");
+
+        // Re-importing the same candidate across scopes merges roots + workbench_visible on one ID
+        let first_imp = store.save(mk_req(
+            "[TablePlus] app-pg",
+            vec!["/repo/project-b".to_string()],
+        ))?;
+        let second_imp = store.save(mk_req("[TablePlus] app-pg", vec![]))?;
+        assert_eq!(first_imp.id, second_imp.id);
+        assert!(second_imp.workbench_visible);
+        assert_eq!(store.list_scoped(Some("/repo/project-b"))?.len(), 1);
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())

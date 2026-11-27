@@ -30,8 +30,7 @@ vi.mock('@/core/ipc', () => ({
   settingsSave: ipcMocks.settingsSave,
 }));
 
-import { CustomBackgroundStage } from '@/design-system/primitives';
-import { useSkinStore } from '@/skins';
+import { CustomBackgroundStage, useSkinStore } from '@/skins';
 import { BackgroundSettingsSection } from './BackgroundSettingsSection';
 
 describe('BackgroundSettingsSection & CustomBackgroundStage', () => {

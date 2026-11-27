@@ -47,6 +47,7 @@ const PROD_CONN: DbConnectionConfig = {
   readOnly: true,
   mcpReadonlyAllowed: false,
   pinnedProjectRoots: ['/proj'],
+  workbenchVisible: false,
   redisDb: null,
   extraParams: {},
 };

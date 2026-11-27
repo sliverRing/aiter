@@ -33,11 +33,10 @@ aiter ctl notify --title "CI" "Pass" # Send a desktop/in-app notification from a
 
 ## 2. Multi-Pane Terminal & CLI Presets
 
-### Splits, Broadcast Input & Draft Composer
+### Splits, Multi-Pane Dispatch & Draft Composer
 
-- **Splits & Zoom**: Press `Cmd+D` to split right, `Cmd+Shift+D` to split down, drag dividers to resize, and press `Cmd+Shift+Enter` to zoom the focused pane full-window (press again to restore).
-- **Broadcast Input**: Toggle the broadcast button in the titlebar to type into multiple terminal panes inside the active tab simultaneously.
-- **Multi-Line Draft Box (`Cmd+E`)**: Compose long multi-line prompts or shell commands without worrying about an accidental `Enter` firing prematurely. Press `Cmd+Enter` to dispatch, and retrieve past drafts anytime in `History Center (Cmd+Shift+H)`.
+- **Splits, Zoom & Cheat Sheet**: Press `Cmd+D` to split right, `Cmd+Shift+D` to split down, drag dividers to resize, press `Cmd+Shift+Enter` to zoom the focused pane full-window, and press `Cmd+/` (`Ctrl+/`) anytime for the context-aware Shortcuts Sheet.
+- **Multi-Line Draft Box & Broadcast (`Cmd+E`)**: Compose multi-line prompts or shell commands without an accidental `Enter` firing prematurely. Target either the **focused pane** or **all running panes in the active tab**, press `Cmd+Enter` to dispatch, and retrieve past drafts in `History Center (Cmd+Shift+H)`.
 - **Direct Screenshot Paste**: When an image is on your system clipboard, pasting into a terminal pane saves a temporary image file and inserts the path formatted for the active CLI preset.
 
 ### CLI Presets & Local Session Resume
@@ -45,7 +44,7 @@ aiter ctl notify --title "CI" "Pass" # Send a desktop/in-app notification from a
 Every new pane can launch **Claude Code**, **Codex CLI**, **Antigravity CLI**, **Aider**, **OpenCode**, **Default Shell**, or your own custom CLI preset:
 
 - Each preset defines its own binary, launch arguments, file-reference template (e.g., `@{{relPath}}`), line-range template (e.g., `@{{relPath}}:{{startLine}}-{{endLine}}`), and newline escape sequence.
-- Open `History Center (Cmd+Shift+H)` to scan local Claude Code and Codex CLI conversation histories on disk and resume any previous session in one click.
+- Open `History Center (Cmd+Shift+H)` to scan local **Claude Code, Codex CLI, OpenCode, Aider, and Antigravity** conversation histories on disk, with one-click resume, read-only transcript view, pin-archiving, and cross-project window launch.
 
 ---
 
@@ -53,16 +52,16 @@ Every new pane can launch **Claude Code**, **Codex CLI**, **Antigravity CLI**, *
 
 ### Fast Code Inspection & Context Injection
 
-- Toggle the left sidebar (`Cmd+B`) between the **File Tree** and **Git Changes**; press `Cmd+P` for fuzzy file jump, or `Cmd+Shift+F` for project-wide regex/case-sensitive search and replace.
-- The Glass Peek editor (CodeMirror 6) can dock left, right, bottom, float, or detach into a secondary monitor window. If language servers (`typescript-language-server`, `rust-analyzer`, `pyright`, `gopls`, `clangd`, etc.) are installed on your machine, Aiter attaches them on demand and stops idle servers automatically.
-- Select lines in Glass Peek and send context directly to the focused terminal:
+- Toggle the left sidebar (`Cmd+B`) across its **4 views: File Tree, Git Changes, Project Search (`Cmd+Shift+F`), and Database (`Cmd+Opt+B`)**; press `Cmd+P` for fuzzy file jump.
+- The Glass Peek editor (CodeMirror 6) can dock left, right, bottom, float, or detach into a secondary monitor window (`Opt+Z` / `Alt+Z` toggles word wrap). If language servers (`typescript-language-server`, `rust-analyzer`, `pyright`, `gopls`, `clangd`, etc.) are installed on your machine, Aiter attaches them on demand and stops idle servers automatically.
+- Select lines in Glass Peek and send context directly to terminals:
   - `Cmd+L` (`Ctrl+L`): Inserts a formatted file + line-range reference (`@path/to/file:10-25`).
-  - `Cmd+Shift+L` (`Ctrl+Shift+L`): Inserts the selected code snippet itself.
+  - `Cmd+Shift+L` (`Ctrl+Shift+L`): Inserts the selected code snippet itself (or pick any specific pane / all CLI panes from the selection capsule).
 
-### Git Staging, Worktrees & Checkpoints
+### Git Staging, Worktrees & Per-Pane Checkpoints (`Undo Turn`)
 
-- Stage/unstage whole files or individual diff hunks, commit, sync, manage stashes, switch branches, and create or remove Git worktrees.
-- **Git Checkpoints**: Before letting a CLI tool perform a sweeping refactor, snapshot the working tree with one click. Preview checkpoint diffs and roll back cleanly at any time without polluting your commit graph.
+- Stage/unstage whole files or individual diff hunks, commit, sync, manage stashes, switch branches, and isolate panes in Git worktrees.
+- **Git Checkpoints**: Before letting a CLI tool perform a sweeping refactor, click the snapshot button in the terminal pane header to record a zero-pollution local checkpoint. Preview changed files and roll back cleanly in one click without polluting your commit graph.
 
 ---
 
@@ -79,7 +78,7 @@ Press `Cmd+Shift+S` (`Ctrl+Shift+S`) to open the Remote Manager:
 
 ## 5. Database Workbench & Read-Only `aiter-mcp`
 
-Press `Cmd+Opt+B` (`Ctrl+Alt+B`) to open the Database Workbench:
+Launch the **standalone Database Workbench window** directly from the Welcome screen, or press `Cmd+Opt+B` (`Ctrl+Alt+B`) inside any project window to open the Database sidebar:
 
 - **Supported Engines**: Built-in native drivers for **PostgreSQL, MySQL, SQLite, and Redis**, plus optional sidecar support for **DuckDB, ClickHouse, MongoDB, and SQL Server**.
 - **Zero-Setup Auto-Discovery**: Automatically detects database credentials and local DB files from project `.env` files, `docker-compose.yml`, and `.sqlite`/`.db` files; also supports URI parsing and SSH tunnel routing.

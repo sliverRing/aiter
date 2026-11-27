@@ -14,7 +14,13 @@ export { FILE_ICON_KINDS, FILE_ICON_META, resolveFileIconKind } from './fileType
 export type { FileIconKind, FileIconTone } from './fileTypeResolver';
 export { SkinBrandEmblem } from './SkinBrandEmblem';
 export type { SkinBrandEmblemProps } from './SkinBrandEmblem';
-export { ICON_PACKS, REGISTERED_ICON_PACK_IDS, SkinIcon } from './SkinIcon';
+export {
+  ICON_PACKS,
+  IconPackContext,
+  IconPackProvider,
+  REGISTERED_ICON_PACK_IDS,
+  SkinIcon,
+} from './SkinIcon';
 export type { SkinIconProps } from './SkinIcon';
 export { SEMANTIC_ICON_IDS } from './types';
 export type { IconPack, SemanticIconId, SvgIconComponent, SvgIconProps } from './types';

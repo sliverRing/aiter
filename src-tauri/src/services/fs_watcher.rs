@@ -6,11 +6,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use notify_debouncer_mini::{new_debouncer, notify::RecommendedWatcher, notify::RecursiveMode};
-use tauri::{AppHandle, Emitter, Manager};
 
 use crate::contracts::{FsChangedEvent, GitStatusChangedEvent};
 use crate::services::git_service;
-use crate::AppState;
+
+pub trait FsWatchEventSink: Send + Sync + 'static {
+    fn on_fs_changed(&self, window_label: &str, event: FsChangedEvent);
+    fn on_git_status_changed(&self, window_label: &str, event: GitStatusChangedEvent);
+}
 
 struct ActiveWatcher {
     cancelled: Arc<AtomicBool>,
@@ -76,7 +79,8 @@ fn should_continue_worker(
 }
 
 fn spawn_git_refresh(
-    app: &AppHandle,
+    sink: &Arc<dyn FsWatchEventSink>,
+    path_env: Option<&str>,
     window_label: &str,
     project_root: &str,
     inflight: &Arc<AtomicBool>,
@@ -86,18 +90,17 @@ fn spawn_git_refresh(
     if !should_start_worker(inflight, pending, cancelled) {
         return;
     }
-    let app_handle = app.clone();
+    let sink_clone = Arc::clone(sink);
+    let path_owned = path_env.map(str::to_string);
     let label = window_label.to_string();
     let root = project_root.to_string();
     let busy = Arc::clone(inflight);
     let dirty = Arc::clone(pending);
     let cancel = Arc::clone(cancelled);
-    let env_service = app.state::<AppState>().env_service.clone();
 
-    tauri::async_runtime::spawn_blocking(move || {
-        let path_env = env_service.get_or_probe().env_map.get("PATH").cloned();
+    std::thread::spawn(move || {
         while should_continue_worker(&busy, &dirty, &cancel) {
-            if let Ok(snapshot) = git_service::get_status_with_path(&root, path_env.as_deref()) {
+            if let Ok(snapshot) = git_service::get_status_with_path(&root, path_owned.as_deref()) {
                 if cancel.load(Ordering::Acquire) {
                     break;
                 }
@@ -105,14 +108,20 @@ fn spawn_git_refresh(
                     project_root: root.clone(),
                     snapshot,
                 };
-                let _ = app_handle.emit_to(&label, "git-status-changed", payload);
+                sink_clone.on_git_status_changed(&label, payload);
             }
         }
     });
 }
 
 impl FsWatcherManager {
-    pub fn watch_project(&self, app: &AppHandle, window_label: &str, project_root: &str) {
+    pub fn watch_project(
+        &self,
+        window_label: &str,
+        project_root: &str,
+        path_env: Option<String>,
+        sink: Arc<dyn FsWatchEventSink>,
+    ) {
         self.unwatch_window(window_label);
         let Ok(canon_root) = fs::canonicalize(project_root) else {
             return;
@@ -124,7 +133,6 @@ impl FsWatcherManager {
         let git_pending = Arc::new(AtomicBool::new(false));
         let cancelled = Arc::new(AtomicBool::new(false));
         let cb_cancelled = Arc::clone(&cancelled);
-        let app_cb = app.clone();
 
         let Ok(mut debouncer) = new_debouncer(
             Duration::from_millis(150),
@@ -166,11 +174,12 @@ impl FsWatcherManager {
                         created: Vec::new(),
                         removed: removed.into_iter().collect(),
                     };
-                    let _ = app_cb.emit_to(&label, "fs-changed", payload);
+                    sink.on_fs_changed(&label, payload);
                 }
                 if trigger_git {
                     spawn_git_refresh(
-                        &app_cb,
+                        &sink,
+                        path_env.as_deref(),
                         &label,
                         &root_for_cb,
                         &git_inflight,

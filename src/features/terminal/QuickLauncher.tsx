@@ -1,4 +1,4 @@
-import { type CSSProperties, useCallback, useEffect, useMemo, useState } from 'react';
+import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { CliPreset, DetectResult } from '@/core/contracts/generated';
 import { formatAppError, useI18n } from '@/core/i18n';
@@ -14,6 +14,7 @@ import { useSkinStore } from '@/skins';
 import { ResumeSkeletonCard } from './ResumeSkeletonCard';
 import { useDraftStore } from './draftStore';
 import { useTerminalStore } from './store';
+import { registerPaneFocusTarget } from './xtermHelpers';
 
 export interface QuickLauncherProps {
   paneId: string;
@@ -149,6 +150,26 @@ export function QuickLauncher({ paneId, isFocused }: QuickLauncherProps) {
     [installedPresets, enabledCustom, shellPreset],
   );
 
+  const containerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (pane?.mode !== 'launcher') return;
+    return registerPaneFocusTarget(paneId, () => {
+      const el = containerRef.current;
+      if (!el) return;
+      if (typeof document !== 'undefined' && el.contains(document.activeElement)) return;
+      el.focus({ preventScroll: true });
+    });
+  }, [pane?.mode, paneId]);
+
+  useEffect(() => {
+    if (!isFocused || pane?.mode !== 'launcher') return;
+    const el = containerRef.current;
+    if (el && typeof document !== 'undefined' && !el.contains(document.activeElement)) {
+      el.focus({ preventScroll: true });
+    }
+  }, [isFocused, pane?.mode]);
+
   useEffect(() => {
     if (!isFocused || pane?.mode !== 'launcher') return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -207,7 +228,11 @@ export function QuickLauncher({ paneId, isFocused }: QuickLauncherProps) {
   }
 
   return (
-    <div className="relative flex h-full w-full flex-col overflow-auto px-6 py-8">
+    <div
+      ref={containerRef}
+      tabIndex={-1}
+      className="relative flex h-full w-full flex-col overflow-auto px-6 py-8 outline-none"
+    >
       <SkinAmbientStage variant="subtle" chromeStyle={chromeStyle} fxEnabled={fxEnabled} />
       <div className="relative z-10 mx-auto my-auto flex w-full max-w-[660px] flex-col gap-5">
         <div className="flex items-center justify-between gap-4 px-1">

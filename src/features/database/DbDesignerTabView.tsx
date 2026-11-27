@@ -9,7 +9,8 @@ import type {
 import { formatAppError, useI18n } from '@/core/i18n';
 import { dbDdlPreview, dbQueryExec, normalizeIpcError } from '@/core/ipc';
 import { useToastStore } from '@/core/toast';
-import { Checkbox } from '@/design-system/primitives';
+import { SkinIcon } from '@/design-system/icons';
+import { Checkbox, IconButton } from '@/design-system/primitives';
 import type { DbGlassTabMeta } from '@/features/peek';
 import { useWorkspaceStore } from '@/features/workspace';
 import { DbFeedMenu } from './DbFeedMenu';
@@ -20,6 +21,7 @@ import { useDatabaseStore } from './store';
 export interface DbDesignerTabViewProps {
   connection: DbConnectionConfig;
   meta: DbGlassTabMeta;
+  onUpdateMeta?: ((patch: Partial<DbGlassTabMeta>) => void) | undefined;
 }
 
 interface DesignerCol extends DbDesignerColumn {
@@ -38,7 +40,7 @@ function nextDesignerUid(): string {
   return `d_${designerUid}`;
 }
 
-export function DbDesignerTabView({ connection, meta }: DbDesignerTabViewProps) {
+export function DbDesignerTabView({ connection, meta, onUpdateMeta }: DbDesignerTabViewProps) {
   const { t } = useI18n();
   const showToast = useToastStore((s) => s.showToast);
   const requestConfirm = useWorkspaceStore((s) => s.requestConfirm);
@@ -160,7 +162,11 @@ export function DbDesignerTabView({ connection, meta }: DbDesignerTabViewProps) 
           explain: false,
         }).then(
           () => {
+            const committedName = tableName.trim();
             setDirty(false);
+            if (committedName) {
+              onUpdateMeta?.({ tableName: committedName });
+            }
             showToast(t('db.designerAppliedToast'), 'info');
             void refreshSchemaSilent(connection.id);
           },
@@ -279,13 +285,13 @@ export function DbDesignerTabView({ connection, meta }: DbDesignerTabViewProps) 
         <table className="min-w-full border-collapse font-mono">
           <thead>
             <tr className="border-b border-strong text-left text-secondary">
-              <th className="px-2 py-1">Name</th>
-              <th className="px-2 py-1">Type</th>
-              <th className="px-2 py-1">Len</th>
-              <th className="px-2 py-1 text-center">Null</th>
-              <th className="px-2 py-1 text-center">PK</th>
-              <th className="px-2 py-1 text-center">AI</th>
-              <th className="px-2 py-1">Default</th>
+              <th className="px-2 py-1">{t('remote.fieldName')}</th>
+              <th className="px-2 py-1">{t('db.colTypeHeader')}</th>
+              <th className="px-2 py-1">{t('db.colLengthHeader')}</th>
+              <th className="px-2 py-1 text-center">{t('db.colNullableHeader')}</th>
+              <th className="px-2 py-1 text-center">{t('db.colPkHeader')}</th>
+              <th className="px-2 py-1 text-center">{t('db.colAutoIncHeader')}</th>
+              <th className="px-2 py-1">{t('db.colDefaultHeader')}</th>
               <th className="px-2 py-1" />
             </tr>
           </thead>
@@ -392,17 +398,18 @@ export function DbDesignerTabView({ connection, meta }: DbDesignerTabViewProps) 
                   />
                 </td>
                 <td className="px-1.5 py-1">
-                  <button
-                    type="button"
+                  <IconButton
+                    variant="ghost"
+                    label={t('common.close')}
                     disabled={effectiveReadOnly}
                     onClick={() => {
                       setDirty(true);
                       setColumns((p) => p.filter((_, i) => i !== idx));
                     }}
-                    className="cursor-pointer text-status-deleted disabled:cursor-not-allowed disabled:opacity-40"
+                    className="h-[22px] w-[22px] px-0 text-status-deleted hover:text-status-deleted"
                   >
-                    ×
-                  </button>
+                    <SkinIcon name="close" size={14} />
+                  </IconButton>
                 </td>
               </tr>
             ))}
@@ -459,6 +466,19 @@ export function DbDesignerTabView({ connection, meta }: DbDesignerTabViewProps) 
                   />
                   <span>UNIQUE</span>
                 </div>
+                {!effectiveReadOnly ? (
+                  <IconButton
+                    variant="ghost"
+                    label={t('common.close')}
+                    onClick={() => {
+                      setDirty(true);
+                      setIndexes((p) => p.filter((_, j) => j !== i));
+                    }}
+                    className="h-[22px] w-[22px] px-0 text-status-deleted hover:text-status-deleted"
+                  >
+                    <SkinIcon name="close" size={14} />
+                  </IconButton>
+                ) : null}
               </div>
             ))}
           </div>
@@ -505,6 +525,19 @@ export function DbDesignerTabView({ connection, meta }: DbDesignerTabViewProps) 
                   }}
                   className="skin-input h-[24px] w-[100px] px-1.5 text-primary outline-none disabled:opacity-60"
                 />
+                {!effectiveReadOnly ? (
+                  <IconButton
+                    variant="ghost"
+                    label={t('common.close')}
+                    onClick={() => {
+                      setDirty(true);
+                      setForeignKeys((p) => p.filter((_, j) => j !== i));
+                    }}
+                    className="h-[22px] w-[22px] px-0 text-status-deleted hover:text-status-deleted"
+                  >
+                    <SkinIcon name="close" size={14} />
+                  </IconButton>
+                ) : null}
               </div>
             ))}
           </div>

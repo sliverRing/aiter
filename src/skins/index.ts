@@ -5,7 +5,12 @@ export {
   projectScopedSkinVars,
   projectSkinToCssVars,
 } from './engine';
+export { botanicalMossSkin } from './presets/botanical-moss';
+export { cartaEinkSkin } from './presets/carta-eink';
+export { nordicFrostSkin } from './presets/nordic-frost';
 export { obsidianProSkin } from './presets/obsidian-pro';
+export { roseDuskSkin } from './presets/rose-dusk';
+export { titaniumFieldSkin } from './presets/titanium-field';
 export {
   BUILTIN_SKINS,
   SKIN_FAMILIES,
@@ -22,6 +27,11 @@ export {
   getAnsiPaletteColor,
   resolveEffectiveMinContrast,
 } from './terminalTheme';
+export {
+  CustomBackgroundStage,
+  releaseCachedBackgroundUrlIfUnused,
+} from './CustomBackgroundStage';
+export type { CustomBackgroundStageProps } from './CustomBackgroundStage';
 export {
   DEFAULT_QUICK_TERMINAL_HEIGHT,
   DEFAULT_QUICK_TERMINAL_HOTKEY,

@@ -4,9 +4,9 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 
-use tauri::{
-    AppHandle, Emitter, Manager, State, Theme, TitleBarStyle, WebviewUrl, WebviewWindowBuilder,
-};
+#[cfg(target_os = "macos")]
+use tauri::TitleBarStyle;
+use tauri::{AppHandle, Emitter, Manager, State, Theme, WebviewUrl, WebviewWindowBuilder};
 
 use crate::contracts::{
     HotExitState, PeekDetachedClosedEvent, PeekInjectEvent, PeekOpenFileEvent, PeekViewMode,
@@ -22,20 +22,22 @@ use crate::AppState;
 #[tauri::command]
 pub fn window_set_vibrancy(
     app: AppHandle,
-    window_label: String,
+    window: tauri::Window,
+    _window_label: Option<String>,
     material: VibrancyMaterial,
     enabled: bool,
     mode: SkinMode,
 ) -> Result<(), AppError> {
-    let window = app.get_webview_window(&window_label).ok_or_else(|| {
+    let label = window.label();
+    let target = app.get_webview_window(label).ok_or_else(|| {
         AppError::with_param(
             ErrorCode::WindowNotFound,
             "Target window not found",
             "windowLabel",
-            &window_label,
+            label,
         )
     })?;
-    set_window_vibrancy(&window, material, enabled, mode)
+    set_window_vibrancy(&target, material, enabled, mode)
 }
 
 #[tauri::command]
@@ -144,14 +146,14 @@ pub async fn window_detach_peek(
         .title("Aiter")
         .inner_size(920.0, 720.0)
         .min_inner_size(480.0, 380.0)
-        .transparent(true)
-        .hidden_title(true)
-        .title_bar_style(TitleBarStyle::Overlay)
         .theme(Some(Theme::Dark));
     #[cfg(target_os = "macos")]
     let builder = builder
+        .transparent(true)
+        .hidden_title(true)
+        .title_bar_style(TitleBarStyle::Overlay)
         .accept_first_mouse(true)
-        .traffic_light_position(tauri::LogicalPosition::new(14.0, 20.0));
+        .traffic_light_position(tauri::LogicalPosition::new(14.0, 22.0));
     let win = builder
         .build()
         .map_err(|err| AppError::new(ErrorCode::InternalError, err.to_string()))?;
@@ -195,10 +197,11 @@ pub async fn window_detach_peek(
 
 #[tauri::command]
 pub fn window_take_peek_payload(
+    window: tauri::Window,
     state: State<'_, AppState>,
-    window_label: String,
+    _window_label: Option<String>,
 ) -> Result<Option<HotExitState>, AppError> {
-    Ok(state.window_registry.take_peek_payload(&window_label))
+    Ok(state.window_registry.take_peek_payload(window.label()))
 }
 
 #[tauri::command]

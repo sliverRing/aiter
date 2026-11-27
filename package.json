@@ -8,7 +8,11 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "build:app": "node scripts/build-macos-app.mjs",
+    "build:linux": "node scripts/build-linux-packages.mjs",
+    "build:all": "node scripts/build-macos-app.mjs --all",
     "release:macos": "node scripts/release-macos.mjs",
+    "release:linux": "node scripts/build-linux-packages.mjs --verify",
+    "release:all": "node scripts/release-macos.mjs --all",
     "version:bump": "node scripts/bump-version.mjs",
     "tauri": "tauri",
     "types:gen": "rm -rf src/core/contracts/generated && cargo test --manifest-path src-tauri/Cargo.toml export_bindings -- --nocapture && node scripts/gen-contracts.mjs --postprocess",
@@ -19,10 +23,12 @@
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
     "test:fe": "vitest run",
+    "test:e2e": "playwright test",
+    "test:e2e:headed": "playwright test --headed",
     "test:be": "cargo test --manifest-path src-tauri/Cargo.toml",
     "check:be": "cargo fmt --manifest-path src-tauri/Cargo.toml --check && cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings && cargo test --manifest-path src-tauri/Cargo.toml",
     "verify": "node scripts/verify-all.mjs",
-    "check": "pnpm types:verify && pnpm i18n:verify && pnpm arch:verify && pnpm typecheck && pnpm lint && pnpm test:fe && pnpm check:be"
+    "check": "node scripts/verify-all.mjs"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.4",
@@ -64,6 +70,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "^1.9.4",
+    "@playwright/test": "^1.65.1",
     "@tailwindcss/vite": "^4.1.0",
     "@tauri-apps/cli": "^2.9.0",
     "@types/node": "^22.10.0",

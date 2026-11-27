@@ -9,6 +9,7 @@ use crate::error::{AppError, ErrorCode};
 use crate::services::platform::resolve_home_dir;
 
 pub const CLI_MARKER: &str = "# Aiter CLI launcher (managed by Aiter)";
+pub const CLI_MARKER_CMD: &str = "REM Aiter CLI launcher (managed by Aiter)";
 const WORKFLOW_NAME: &str = "Open in Aiter.workflow";
 
 pub fn detect_app_bundle_path() -> Option<PathBuf> {
@@ -56,7 +57,28 @@ pub fn render_cli_script(app_target: &Path) -> String {
     )
 }
 
+pub fn render_cli_cmd_script(app_target: &Path) -> String {
+    let target_str = app_target.to_string_lossy().replace('"', "");
+    let ctl_target = app_target
+        .parent()
+        .map(|dir| dir.join("aiter-ctl.exe"))
+        .filter(|p| p.exists())
+        .map_or_else(
+            || target_str.clone(),
+            |p| p.to_string_lossy().replace('"', ""),
+        );
+    format!(
+        "@echo off\r\n{CLI_MARKER_CMD}\r\nset \"APP_TARGET={target_str}\"\r\nset \"CTL_TARGET={ctl_target}\"\r\nif \"%~1\"==\"ctl\" (\r\n  shift\r\n  \"%CTL_TARGET%\" %*\r\n  exit /b %ERRORLEVEL%\r\n)\r\nstart \"\" \"%APP_TARGET%\" %*\r\n"
+    )
+}
+
 pub fn candidate_cli_paths(home_dir: &str) -> Vec<PathBuf> {
+    if cfg!(windows) {
+        return vec![PathBuf::from(home_dir)
+            .join(".local")
+            .join("bin")
+            .join("aiter.cmd")];
+    }
     vec![
         PathBuf::from("/opt/homebrew/bin/aiter"),
         PathBuf::from("/usr/local/bin/aiter"),
@@ -65,15 +87,13 @@ pub fn candidate_cli_paths(home_dir: &str) -> Vec<PathBuf> {
 }
 
 fn is_managed_cli(path: &Path) -> bool {
-    fs::read_to_string(path).is_ok_and(|content| content.contains(CLI_MARKER))
+    fs::read_to_string(path)
+        .is_ok_and(|content| content.contains(CLI_MARKER) || content.contains(CLI_MARKER_CMD))
 }
 
 fn dir_in_path(dir: &Path, path_env: Option<&str>) -> bool {
-    let target = dir.to_string_lossy();
-    path_env
-        .unwrap_or_default()
-        .split(':')
-        .any(|entry| !entry.is_empty() && Path::new(entry) == Path::new(target.as_ref()))
+    std::env::split_paths(path_env.unwrap_or_default())
+        .any(|entry| !entry.as_os_str().is_empty() && entry == dir)
 }
 
 fn can_write_dir(dir: &Path) -> bool {
@@ -152,7 +172,15 @@ pub fn install_cli_at(
             ),
         ));
     }
-    let script = render_cli_script(app_target);
+    let is_cmd = target
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("cmd"));
+    let script = if is_cmd {
+        render_cli_cmd_script(app_target)
+    } else {
+        render_cli_script(app_target)
+    };
     fs::write(&target, script).map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?;
     #[cfg(unix)]
     fs::set_permissions(&target, fs::Permissions::from_mode(0o755))
@@ -163,7 +191,11 @@ pub fn install_cli_at(
 pub fn install_cli(path_env: Option<&str>) -> Result<CliInstallStatus, AppError> {
     let home = resolve_home_dir();
     let candidates = candidate_cli_paths(&home);
-    let fallback = PathBuf::from(&home).join(".local/bin/aiter");
+    let fallback_name = if cfg!(windows) { "aiter.cmd" } else { "aiter" };
+    let fallback = PathBuf::from(&home)
+        .join(".local")
+        .join("bin")
+        .join(fallback_name);
     let app_target = detect_app_bundle_path()
         .ok_or_else(|| AppError::new(ErrorCode::InternalError, "Cannot resolve Aiter binary"))?;
     install_cli_at(&candidates, &fallback, &app_target, path_env)

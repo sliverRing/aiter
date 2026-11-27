@@ -2,7 +2,12 @@ import type { GitDiffScope, PeekViewMode } from '@/core/contracts/generated';
 import { useI18n } from '@/core/i18n';
 import { getShortcutKeycaps } from '@/core/shortcuts/registry';
 import { SkinIcon } from '@/design-system/icons';
-import { SegmentedControl, Select, encodeTooltipKeys } from '@/design-system/primitives';
+import {
+  SegmentedControl,
+  Select,
+  encodeTooltipKeys,
+  useHorizontalTabStrip,
+} from '@/design-system/primitives';
 import { useSkinStore } from '@/skins';
 import { isBinaryImagePath, resolvePreviewKind } from './previewHelpers';
 import type { PeekDiffLayout } from './store';
@@ -64,9 +69,17 @@ export function GlassPeekHeader({
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
   const previewKind = resolvePreviewKind(relPath);
   const hideCodeTab = isBinaryImagePath(relPath);
+  const headerStrip = useHorizontalTabStrip({
+    activeId: viewMode,
+    itemCount: secondaryTabOptions?.length ?? 0,
+  });
 
   return (
-    <div className="scrollbar-none flex h-[32px] shrink-0 items-center gap-1.5 overflow-x-auto border-b border-subtle bg-sidebar/35 px-2.5 select-none">
+    <div
+      ref={headerStrip.stripRef}
+      data-overflow={headerStrip.overflowSide}
+      className="scrollbar-none tab-strip-scroll flex h-pane-header shrink-0 items-center gap-1.5 overflow-x-auto border-b border-subtle bg-sidebar/35 px-2.5 select-none"
+    >
       {commitShortHash ? (
         <span className="shrink-0 rounded-[4px] bg-active/70 px-1.5 py-0.5 font-mono text-[10px] font-medium text-accent-alt">
           @{commitShortHash}

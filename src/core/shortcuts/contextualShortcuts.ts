@@ -37,6 +37,7 @@ const MAC_KEY_GLYPHS: Record<string, string> = {
   Cmd: '⌘',
   Shift: '⇧',
   Opt: '⌥',
+  Alt: '⌥',
   Ctrl: '⌃',
   Enter: '↵',
   Backspace: '⌫',

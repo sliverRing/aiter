@@ -1,7 +1,6 @@
 import { type MouseEvent as ReactMouseEvent, useEffect, useMemo, useRef, useState } from 'react';
 
 import { useI18n } from '@/core/i18n';
-import { ideBridgeSyncContext } from '@/core/ipc';
 import { useToastStore } from '@/core/toast';
 import { usePresence, useResizeDrag } from '@/design-system/primitives';
 import { DatabaseEmptyStage } from '@/features/database';
@@ -30,7 +29,6 @@ export interface GlassPeekPanelProps {
 export function GlassPeekPanel({ standaloneCanvas = false }: GlassPeekPanelProps = {}) {
   const { t } = useI18n();
   const trackResize = useResizeDrag();
-  const windowLabel = useWorkspaceStore((s) => s.windowLabel);
   const workspaceKind = useWorkspaceStore((s) => s.workspaceKind);
   const projectRoot = useWorkspaceStore((s) => s.projectRoot) ?? '';
   const isRemoteSftp = workspaceKind === 'remote-sftp';
@@ -127,35 +125,6 @@ export function GlassPeekPanel({ standaloneCanvas = false }: GlassPeekPanelProps
       setActiveWorkbenchSurface('peek');
     }
   }, [isOpen, activePeekTabId]);
-
-  useEffect(() => {
-    if (isRemoteSftp || !projectRoot) return;
-    const timer = window.setTimeout(() => {
-      const openTabs = tabsState
-        .filter((tab) => !tab.kind.startsWith('db-'))
-        .map((tab) => tab.relPath);
-      void ideBridgeSyncContext({
-        windowLabel,
-        projectRoot,
-        activeFile:
-          isOpen && primaryTab && !primaryTab.kind.startsWith('db-') ? primaryTab.relPath : null,
-        selection:
-          isOpen && activeSelection
-            ? {
-                startLine: activeSelection.startLine,
-                startCol: 0,
-                endLine: activeSelection.endLine,
-                endCol: 0,
-              }
-            : null,
-        selectedText: isOpen ? (activeSelection?.text ?? null) : null,
-        openTabs: isOpen ? openTabs : [],
-        diagnostics: [],
-        muted: false,
-      }).catch(() => {});
-    }, 150);
-    return () => window.clearTimeout(timer);
-  }, [isOpen, isRemoteSftp, projectRoot, windowLabel, primaryTab, activeSelection, tabsState]);
 
   const handleSendToRivalReview = (tab: (typeof tabsState)[number]) => {
     const term = useTerminalStore.getState();
@@ -536,12 +505,12 @@ export function GlassPeekPanel({ standaloneCanvas = false }: GlassPeekPanelProps
             tabIndex={0}
             onMouseDown={startPinnedResize}
             className={[
-              'absolute z-10 m-0 flex items-center justify-center border-0 bg-transparent after:rounded-full after:bg-accent-alt after:opacity-0 after:transition-opacity after:content-[""] hover:after:opacity-80',
+              'absolute z-20 m-0 flex items-center justify-center border-0 bg-transparent after:rounded-full after:bg-accent-alt after:opacity-0 after:transition-opacity after:content-[""] hover:after:opacity-80',
               isBottom
-                ? '-top-[8px] left-0 h-[8px] w-full cursor-row-resize after:h-[2px] after:w-10'
+                ? 'top-0 left-0 h-[6px] w-full cursor-row-resize after:h-[2px] after:w-10'
                 : isLeft
-                  ? '-right-[8px] top-0 h-full w-[8px] cursor-col-resize after:h-10 after:w-[2px]'
-                  : '-left-[8px] top-0 h-full w-[8px] cursor-col-resize after:h-10 after:w-[2px]',
+                  ? 'top-0 right-0 h-full w-[6px] cursor-col-resize after:h-10 after:w-[2px]'
+                  : 'top-0 left-0 h-full w-[6px] cursor-col-resize after:h-10 after:w-[2px]',
             ].join(' ')}
           />
           {panelInner}
@@ -586,42 +555,42 @@ export function GlassPeekPanel({ standaloneCanvas = false }: GlassPeekPanelProps
         <div
           role="presentation"
           onMouseDown={(e) => startFloatingResize('n', e)}
-          className="-top-1 absolute right-2 left-2 h-2 cursor-row-resize"
+          className="top-0 absolute right-2 left-2 z-20 h-[6px] cursor-row-resize"
         />
         <div
           role="presentation"
           onMouseDown={(e) => startFloatingResize('s', e)}
-          className="-bottom-1 absolute right-2 left-2 h-2 cursor-row-resize"
+          className="bottom-0 absolute right-2 left-2 z-20 h-[6px] cursor-row-resize"
         />
         <div
           role="presentation"
           onMouseDown={(e) => startFloatingResize('w', e)}
-          className="-left-1 absolute top-2 bottom-2 w-2 cursor-col-resize"
+          className="left-0 absolute top-2 bottom-2 z-20 w-[6px] cursor-col-resize"
         />
         <div
           role="presentation"
           onMouseDown={(e) => startFloatingResize('e', e)}
-          className="-right-1 absolute top-2 bottom-2 w-2 cursor-col-resize"
+          className="right-0 absolute top-2 bottom-2 z-20 w-[6px] cursor-col-resize"
         />
         <div
           role="presentation"
           onMouseDown={(e) => startFloatingResize('nw', e)}
-          className="-top-1 -left-1 absolute h-3 w-3 cursor-nwse-resize"
+          className="top-0 left-0 absolute z-20 h-3 w-3 cursor-nwse-resize"
         />
         <div
           role="presentation"
           onMouseDown={(e) => startFloatingResize('ne', e)}
-          className="-top-1 -right-1 absolute h-3 w-3 cursor-nesw-resize"
+          className="top-0 right-0 absolute z-20 h-3 w-3 cursor-nesw-resize"
         />
         <div
           role="presentation"
           onMouseDown={(e) => startFloatingResize('sw', e)}
-          className="-bottom-1 -left-1 absolute h-3 w-3 cursor-nesw-resize"
+          className="bottom-0 left-0 absolute z-20 h-3 w-3 cursor-nesw-resize"
         />
         <div
           role="presentation"
           onMouseDown={(e) => startFloatingResize('se', e)}
-          className="-right-1 -bottom-1 absolute h-3 w-3 cursor-nwse-resize"
+          className="right-0 bottom-0 absolute z-20 h-3 w-3 cursor-nwse-resize"
         />
       </div>
     </>

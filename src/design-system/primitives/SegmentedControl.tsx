@@ -47,7 +47,7 @@ export function SegmentedControl<T extends string = string>({
     >
       <span
         aria-hidden="true"
-        className="skin-segmented-thumb pointer-events-none absolute top-0.5 bottom-0.5 left-0.5 rounded-skin-sm"
+        className="skin-segmented-thumb pointer-events-none absolute top-0.5 bottom-0.5 left-0.5"
         style={{
           width: `calc((100% - 4px) / ${count})`,
           transform: `translate3d(calc(${activeIdx} * 100%), 0, 0)`,

@@ -20,11 +20,7 @@
         "minWidth": 820,
         "minHeight": 540,
         "decorations": true,
-        "transparent": true,
-        "acceptFirstMouse": true,
-        "hiddenTitle": true,
-        "titleBarStyle": "Overlay",
-        "trafficLightPosition": { "x": 14, "y": 22 },
+        "transparent": false,
         "theme": "Dark"
       }
     ],

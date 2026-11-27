@@ -43,6 +43,7 @@ export function FileSidebar() {
   const [menu, setMenu] = useState<ContextMenuState | null>(null);
   const [createInput, setCreateInput] = useState('');
   const [branchPopoverOpen, setBranchPopoverOpen] = useState(false);
+  const branchBtnRef = useRef<HTMLButtonElement | null>(null);
   const activeSkinId = useSkinStore((s) => s.activeSkin.meta.id);
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
 
@@ -226,6 +227,7 @@ export function FileSidebar() {
                 readOnly: false,
                 mcpReadonlyAllowed: false,
                 pinnedProjectRoots: [projectRoot],
+                workbenchVisible: false,
                 redisDb: null,
                 extraParams: {},
               },
@@ -233,6 +235,7 @@ export function FileSidebar() {
               clearPassword: false,
               tlsPassphrase: null,
               clearTlsPassphrase: false,
+              discoveredSourceId: null,
             }));
           const tree = await dbStore.connectAndInspect(conn.id);
           const firstTbl = tree?.schemas[0]?.tables[0];
@@ -535,8 +538,9 @@ export function FileSidebar() {
 
           {projectRoot ? (
             <SidebarViewTabs
-              activeView={activeView}
+              activeView={isRemoteSftp && activeView === 'database' ? 'tree' : activeView}
               isGitRepo={isGitRepo}
+              showDatabase={!isRemoteSftp}
               changeCount={changeCount}
               packId={packId}
               t={t}
@@ -638,7 +642,7 @@ export function FileSidebar() {
             </div>
           ) : null}
 
-          {!projectRoot || activeView === 'database' ? (
+          {!projectRoot || (!isRemoteSftp && activeView === 'database') ? (
             <div key="database" className={`${viewMotionClass} min-h-0 flex-1 overflow-hidden`}>
               <DatabaseSidebarPane />
             </div>
@@ -745,6 +749,7 @@ export function FileSidebar() {
                 <GitBranchPopover
                   projectRoot={projectRoot}
                   currentBranch={gitBranch}
+                  anchorRef={branchBtnRef}
                   onClose={() => setBranchPopoverOpen(false)}
                   onBranchChanged={() => {
                     void refreshGitStatus();
@@ -754,6 +759,7 @@ export function FileSidebar() {
               ) : null}
               <div className="flex h-[24px] items-center gap-1">
                 <button
+                  ref={branchBtnRef}
                   type="button"
                   data-tooltip={t('git.branchPopoverTitle')}
                   data-tooltip-side="top"

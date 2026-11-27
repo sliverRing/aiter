@@ -1,7 +1,6 @@
 import { type KeyboardEvent, useId, useRef, useState } from 'react';
 
 import { SkinIcon } from '@/design-system/icons';
-import { useSkinStore } from '@/skins';
 import { FloatingMenu } from './FloatingMenu';
 
 export interface SelectOption<T extends string = string> {
@@ -35,7 +34,6 @@ export function Select<T extends string = string>({
   className,
   menuClassName,
 }: SelectProps<T>) {
-  const packId = useSkinStore((s) => s.activeSkin.icons.packId);
   const anchorRef = useRef<HTMLButtonElement | null>(null);
   const listboxId = useId();
   const [open, setOpen] = useState(false);
@@ -88,7 +86,7 @@ export function Select<T extends string = string>({
         <span className={selected ? 'min-w-0 truncate' : 'min-w-0 truncate text-muted'}>
           {selected?.label ?? placeholder ?? value}
         </span>
-        <SkinIcon name="chevron-down" size={14} packId={packId} className="shrink-0 text-muted" />
+        <SkinIcon name="chevron-down" size={14} className="shrink-0 text-muted" />
       </button>
 
       <FloatingMenu

@@ -13,16 +13,71 @@ interface PoolEntry {
 
 const activeEntries = new Map<string, PoolEntry>();
 const lostPanes = new Set<string>();
+const patchedPrototypes = new WeakSet<object>();
 let accessSeq = 0;
 
+const GL_TEXTURE_2D = 0x0de1;
+const GL_TEXTURE_MIN_FILTER = 0x2801;
+const GL_TEXTURE_MAG_FILTER = 0x2800;
+const GL_LINEAR = 0x2601;
+
 /**
- * `@xterm/addon-webgl@0.18.0` uses `precision lowp float` in its WebGL2 fragment
- * shader and dynamic glyph atlas uploads, which shreds CJK/dim glyphs on macOS
- * WKWebView (Metal ANGLE). Fall back to xterm's native CoreText DOM renderer there.
+ * `@xterm/addon-webgl` hardcodes `precision lowp float;` in its WebGL2 fragment
+ * shaders (`GlyphRenderer` and `RectangleRenderer`). On Apple Silicon WKWebView
+ * (Metal ANGLE), `lowp` quantizes `v_texcoord` to <=10-bit precision, shredding
+ * 1px CJK strokes once the glyph atlas merges past 1024px. Promoting fragment
+ * float precision to `highp` (32-bit IEEE 754) preserves exact texel addressing
+ * on 4096x4096 atlases without disabling GPU acceleration.
  */
-export function isWebkitWebglAtlasUnsafe(userAgent?: string): boolean {
-  const ua = userAgent ?? (typeof navigator !== 'undefined' ? navigator.userAgent : '');
-  return /AppleWebKit/i.test(ua) && !/Chrome|Chromium|Edg|OPR|Firefox/i.test(ua);
+export function upgradeWebgl2FragmentPrecision(source: string): string {
+  if (!source.includes('#version 300 es') || !source.includes('precision lowp float;')) {
+    return source;
+  }
+  return source.replace(/precision\s+lowp\s+float\s*;/g, 'precision highp float;');
+}
+
+export interface PatchableWebgl2Proto {
+  shaderSource?: (shader: WebGLShader, source: string) => void;
+  generateMipmap?: (target: number) => void;
+  texParameteri?: (target: number, pname: number, param: number) => void;
+}
+
+export function installWebgl2PrecisionPatch(targetProto?: PatchableWebgl2Proto | null): boolean {
+  const proto =
+    targetProto ??
+    (typeof globalThis !== 'undefined'
+      ? (globalThis as { WebGL2RenderingContext?: { prototype?: PatchableWebgl2Proto } })
+          .WebGL2RenderingContext?.prototype
+      : undefined) ??
+    null;
+  if (!proto || typeof proto.shaderSource !== 'function') return false;
+  if (patchedPrototypes.has(proto)) return true;
+
+  const origShaderSource = proto.shaderSource;
+  proto.shaderSource = function patchedShaderSource(
+    this: WebGL2RenderingContext,
+    shader: WebGLShader,
+    source: string,
+  ): void {
+    origShaderSource.call(this, shader, upgradeWebgl2FragmentPrecision(source));
+  };
+
+  if (typeof proto.generateMipmap === 'function') {
+    const origGenerateMipmap = proto.generateMipmap;
+    proto.generateMipmap = function patchedGenerateMipmap(
+      this: WebGL2RenderingContext,
+      target: number,
+    ): void {
+      origGenerateMipmap.call(this, target);
+      if (target === GL_TEXTURE_2D && typeof this.texParameteri === 'function') {
+        this.texParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        this.texParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+      }
+    };
+  }
+
+  patchedPrototypes.add(proto);
+  return true;
 }
 
 export function isWebglBlocked(paneId: string): boolean {
@@ -66,6 +121,7 @@ export function acquireWebgl<T extends DisposableWebglLike>(
     oldest.onEvict();
   }
 
+  installWebgl2PrecisionPatch();
   const addon = factory();
   if (!addon) return null;
   accessSeq += 1;

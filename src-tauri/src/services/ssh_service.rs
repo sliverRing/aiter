@@ -445,23 +445,35 @@ pub fn expand_tilde_path(raw: &str) -> String {
 }
 
 pub fn ensure_askpass_helper() -> Result<PathBuf, AppError> {
-    let helper = std::env::temp_dir().join("aiter-ssh-askpass.sh");
+    let bin_dir = crate::services::platform::resolve_app_data_dir().join("bin");
+    fs::create_dir_all(&bin_dir)
+        .map_err(|err| AppError::new(ErrorCode::SshError, err.to_string()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&bin_dir, fs::Permissions::from_mode(0o700));
+    }
+    let helper = bin_dir.join("aiter-ssh-askpass.sh");
     let body = "#!/bin/sh\nprintf '%s\\n' \"$AITER_ASKPASS_VALUE\"\n";
-    let needs_write = fs::read_to_string(&helper).ok().as_deref() != Some(body);
+    let is_symlink = fs::symlink_metadata(&helper).is_ok_and(|m| m.file_type().is_symlink());
+    let needs_write = is_symlink || fs::read_to_string(&helper).ok().as_deref() != Some(body);
     if needs_write {
-        let mut file = OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .open(&helper)
-            .map_err(|err| AppError::new(ErrorCode::SshError, err.to_string()))?;
-        file.write_all(body.as_bytes())
-            .map_err(|err| AppError::new(ErrorCode::SshError, err.to_string()))?;
+        let tmp_helper = bin_dir.join(format!("aiter-ssh-askpass.tmp.{}", Uuid::new_v4().simple()));
+        let mut opts = OpenOptions::new();
+        opts.create_new(true).write(true);
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&helper, fs::Permissions::from_mode(0o700));
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o700);
         }
+        let mut file = opts
+            .open(&tmp_helper)
+            .map_err(|err| AppError::new(ErrorCode::SshError, err.to_string()))?;
+        file.write_all(body.as_bytes())
+            .and_then(|()| file.sync_all())
+            .map_err(|err| AppError::new(ErrorCode::SshError, err.to_string()))?;
+        fs::rename(&tmp_helper, &helper)
+            .map_err(|err| AppError::new(ErrorCode::SshError, err.to_string()))?;
     }
     Ok(helper)
 }

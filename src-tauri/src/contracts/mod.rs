@@ -43,19 +43,19 @@ mod bindings {
     use crate::error::{AppErrorPayload, ErrorCode};
 
     use super::{
-        AgentAttentionKind, AgentStatusState, AiSessionDetail, AiSessionMessage, AiSessionSummary,
-        AppSettings, BackgroundCoverage, BackgroundFit, BackgroundMediaKind, BackgroundMediaMeta,
-        CellMutation, CliIconId, CliInstallStatus, CliPreset, CommandHistoryEntry,
-        ContentReplaceFileSummary, ContentReplaceRequest, ContentReplaceResult,
-        ContentSearchFileGroup, ContentSearchMatch, ContentSearchRequest, ContentSearchResult,
-        CtlCommandEvent, DbCellType, DbCellValue, DbColumnMeta, DbCompetitorApp,
-        DbConnectionConfig, DbConnectionSaveRequest, DbConnectionTestResult, DbDdlPreviewResult,
-        DbDesignerColumn, DbDesignerForeignKey, DbDesignerIndex, DbDiffChangeKind,
-        DbDiscoveredSource, DbDriverStatusItem, DbDriverTier, DbEngine, DbEnvTag, DbExportFormat,
-        DbExportRequest, DbExportResult, DbFilterCondition, DbFilterOp, DbForeignKeyMeta,
-        DbImportFormat, DbImportRequest, DbImportResult, DbImportedConnectionCandidate,
-        DbIndexMeta, DbMcpStatus, DbMutationKind, DbMutationPreview, DbParsedUri,
-        DbQueryExecResult, DbQueryHistoryEntry, DbQueryRiskKind, DbRedisCommandResult,
+        AgentAttentionKind, AgentStatusState, AiSessionBindRequest, AiSessionDetail,
+        AiSessionMessage, AiSessionSummary, AppSettings, BackgroundCoverage, BackgroundFit,
+        BackgroundMediaKind, BackgroundMediaMeta, CellMutation, CliIconId, CliInstallStatus,
+        CliPreset, CommandHistoryEntry, ContentReplaceFileSummary, ContentReplaceRequest,
+        ContentReplaceResult, ContentSearchFileGroup, ContentSearchMatch, ContentSearchRequest,
+        ContentSearchResult, CtlCommandEvent, DbCellType, DbCellValue, DbColumnMeta,
+        DbCompetitorApp, DbConnectionConfig, DbConnectionSaveRequest, DbConnectionTestResult,
+        DbDdlPreviewResult, DbDesignerColumn, DbDesignerForeignKey, DbDesignerIndex,
+        DbDiffChangeKind, DbDiscoveredSource, DbDriverStatusItem, DbDriverTier, DbEngine, DbEnvTag,
+        DbExportFormat, DbExportRequest, DbExportResult, DbFilterCondition, DbFilterOp,
+        DbForeignKeyMeta, DbImportFormat, DbImportRequest, DbImportResult,
+        DbImportedConnectionCandidate, DbIndexMeta, DbMcpStatus, DbMutationKind, DbMutationPreview,
+        DbParsedUri, DbQueryExecResult, DbQueryHistoryEntry, DbQueryRiskKind, DbRedisCommandResult,
         DbRedisFieldEntry, DbRedisKeyDetail, DbRedisKeyEntry, DbRedisScanRequest,
         DbRedisScanResult, DbRedisUpdateRequest, DbRedisValueType, DbRoutineMeta, DbSchemaDiffItem,
         DbSchemaDiffRequest, DbSchemaDiffResult, DbSchemaNode, DbSchemaTree, DbSessionStatus,
@@ -80,7 +80,7 @@ mod bindings {
         RemoteSendToAiEvent, SavedClipboardImage, SavedWindowEntry, SessionCliKind,
         SftpTransferResult, SkinDefinition, SplitLayoutNode, SshAuthMethod, SshEnvTag,
         SshHostConfig, SshHostSaveRequest, SshHostSource, SshHostStats, SshHostTestResult,
-        SshTunnelAcquireRequest, SshTunnelInfo, SshTunnelStatus, StartupBehavior, TablePageRequest,
+        SshTunnelAcquireRequest, SshTunnelInfo, SshTunnelStatus, TablePageRequest,
         TerminalCursorStyle, TurnCheckpoint, TurnCheckpointCreateResult, TurnCheckpointDiffEntry,
         TurnCheckpointPreview, VibrancyMaterial, WindowBootContext, WindowOpenDbWorkbenchResult,
         WindowOpenProjectResult, WindowOpenRemoteSftpResult, WindowOpenScratchResult,
@@ -126,7 +126,6 @@ mod bindings {
         LayoutCommandEvent::export_all(&cfg)?;
         LocalePreference::export_all(&cfg)?;
         TerminalCursorStyle::export_all(&cfg)?;
-        StartupBehavior::export_all(&cfg)?;
         BackgroundMediaKind::export_all(&cfg)?;
         BackgroundCoverage::export_all(&cfg)?;
         BackgroundFit::export_all(&cfg)?;
@@ -160,6 +159,7 @@ mod bindings {
         SessionCliKind::export_all(&cfg)?;
         HistoryScope::export_all(&cfg)?;
         AiSessionSummary::export_all(&cfg)?;
+        AiSessionBindRequest::export_all(&cfg)?;
         AiSessionMessage::export_all(&cfg)?;
         AiSessionDetail::export_all(&cfg)?;
         CommandHistoryEntry::export_all(&cfg)?;

@@ -59,6 +59,10 @@ impl CtlServerHandle {
     pub fn shutdown(&self) {
         self.stop.store(true, Ordering::Release);
         if let Some(ref path) = self.socket_path {
+            #[cfg(unix)]
+            {
+                let _ = std::os::unix::net::UnixStream::connect(path);
+            }
             let _ = std::fs::remove_file(path);
         }
     }
@@ -174,7 +178,10 @@ pub fn start_ctl_server(app_handle: AppHandle) -> Result<CtlServerHandle, AppErr
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
+    use std::sync::atomic::AtomicUsize;
     use std::time::Duration;
+
+    const MAX_CONCURRENT_CTL_CLIENTS: usize = 16;
 
     let candidate = std::env::temp_dir().join(format!("aiter-ctl-{}.sock", std::process::id()));
     let socket_path = if candidate.as_os_str().len() <= 96 {
@@ -187,37 +194,49 @@ pub fn start_ctl_server(app_handle: AppHandle) -> Result<CtlServerHandle, AppErr
         .map_err(|e| AppError::new(ErrorCode::InternalError, e.to_string()))?;
     std::fs::set_permissions(&socket_path, std::fs::Permissions::from_mode(0o600))
         .map_err(|e| AppError::new(ErrorCode::InternalError, e.to_string()))?;
-    listener
-        .set_nonblocking(true)
-        .map_err(|e| AppError::new(ErrorCode::InternalError, e.to_string()))?;
 
     let token = Uuid::new_v4().simple().to_string();
     let stop = Arc::new(AtomicBool::new(false));
     let thread_stop = Arc::clone(&stop);
-    let thread_token = token.clone();
+    let thread_token = Arc::new(token.clone());
+    let active_workers = Arc::new(AtomicUsize::new(0));
 
     std::thread::spawn(move || {
         while !thread_stop.load(Ordering::Acquire) {
             match listener.accept() {
                 Ok((mut stream, _)) => {
-                    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-                    let mut line = String::new();
-                    let read_res = {
-                        let mut reader = BufReader::new(&stream);
-                        reader.read_line(&mut line)
-                    };
-                    if read_res.is_ok() && !line.trim().is_empty() {
-                        let out = handle_ctl_payload(&line, &thread_token, |req| {
-                            dispatch_app_ctl(&app_handle, req)
-                        });
-                        let _ = stream.write_all(out.as_bytes());
-                        let _ = stream.write_all(b"\n");
-                        let _ = stream.flush();
+                    if thread_stop.load(Ordering::Acquire) {
+                        break;
                     }
+                    let prev = active_workers.fetch_add(1, Ordering::AcqRel);
+                    if prev >= MAX_CONCURRENT_CTL_CLIENTS {
+                        active_workers.fetch_sub(1, Ordering::AcqRel);
+                        let _ = stream.write_all(b"{\"ok\":false,\"error\":\"busy\"}\n");
+                        continue;
+                    }
+                    let app_clone = app_handle.clone();
+                    let tok_clone = Arc::clone(&thread_token);
+                    let workers_clone = Arc::clone(&active_workers);
+                    std::thread::spawn(move || {
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                        let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+                        let mut line = String::new();
+                        let read_res = {
+                            let mut reader = BufReader::new(&stream);
+                            reader.read_line(&mut line)
+                        };
+                        if read_res.is_ok() && !line.trim().is_empty() {
+                            let out = handle_ctl_payload(&line, &tok_clone, |req| {
+                                dispatch_app_ctl(&app_clone, req)
+                            });
+                            let _ = stream.write_all(out.as_bytes());
+                            let _ = stream.write_all(b"\n");
+                            let _ = stream.flush();
+                        }
+                        workers_clone.fetch_sub(1, Ordering::AcqRel);
+                    });
                 }
-                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(30));
-                }
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(_) => break,
             }
         }

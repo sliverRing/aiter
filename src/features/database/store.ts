@@ -203,6 +203,7 @@ export const useDatabaseStore = create<DatabaseState>((set, get) => ({
       clearPassword: false,
       tlsPassphrase: null,
       clearTlsPassphrase: false,
+      discoveredSourceId: null,
     });
   },
 

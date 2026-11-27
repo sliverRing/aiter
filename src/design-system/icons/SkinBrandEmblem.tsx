@@ -8,6 +8,11 @@ export interface SkinBrandEmblemProps {
 
 const RADIUS_CLASS: Record<ChromeStyle, string> = {
   modern: 'rounded-[14px]',
+  field: 'rounded-[6px]',
+  frost: 'rounded-[9px]',
+  moss: 'rounded-[9px]',
+  dusk: 'rounded-[12px]',
+  eink: 'rounded-[4px]',
   arcade: 'rounded-[6px]',
   pixel: 'rounded-[2px]',
   neon: 'rounded-[6px]',
@@ -173,6 +178,176 @@ export function SkinBrandEmblem({
             fill="var(--accent)"
             className="emblem-cursor"
           />
+        </svg>
+      ) : null}
+
+      {chromeStyle === 'field' ? (
+        <svg
+          width={innerSize}
+          height={innerSize}
+          viewBox="0 0 32 32"
+          fill="none"
+          aria-hidden="true"
+          className="relative z-10 text-primary"
+        >
+          <polygon
+            points="6,3.5 26,3.5 28.5,6 28.5,26 26,28.5 6,28.5 3.5,26 3.5,6"
+            stroke="var(--accent-alt)"
+            strokeOpacity="0.52"
+            strokeWidth="1.4"
+            fill="var(--accent-alt)"
+            fillOpacity="0.06"
+          />
+          <circle cx="24" cy="8" r="2.1" fill="var(--accent)" className="emblem-cursor" />
+          <path d="M7 8h8" stroke="var(--accent-alt)" strokeOpacity="0.55" strokeWidth="1.4" />
+          <path
+            d="m8.5 14 5.5 4.2-5.5 4.2"
+            stroke="currentColor"
+            strokeWidth="2.3"
+            strokeLinecap="butt"
+            strokeLinejoin="bevel"
+          />
+          <rect x="16.5" y="21" width="7.5" height="2.2" fill="var(--accent-alt)" />
+        </svg>
+      ) : null}
+
+      {chromeStyle === 'frost' ? (
+        <svg
+          width={innerSize}
+          height={innerSize}
+          viewBox="0 0 32 32"
+          fill="none"
+          aria-hidden="true"
+          className="relative z-10 text-primary"
+        >
+          <polygon
+            points="16,3 28,9.5 28,22.5 16,29 4,22.5 4,9.5"
+            stroke="var(--accent-alt)"
+            strokeOpacity="0.45"
+            strokeWidth="1.4"
+            fill="var(--accent)"
+            fillOpacity="0.07"
+          />
+          <path
+            d="m9.5 12 5.5 4-5.5 4"
+            stroke="currentColor"
+            strokeWidth="2.2"
+            strokeLinecap="round"
+            strokeLinejoin="miter"
+          />
+          <polygon
+            points="20.5,11.5 24,16 20.5,20.5 17,16"
+            fill="var(--accent)"
+            className="emblem-cursor"
+          />
+        </svg>
+      ) : null}
+
+      {chromeStyle === 'moss' ? (
+        <svg
+          width={innerSize}
+          height={innerSize}
+          viewBox="0 0 32 32"
+          fill="none"
+          aria-hidden="true"
+          className="relative z-10 text-primary"
+        >
+          <rect
+            x="4"
+            y="4"
+            width="24"
+            height="24"
+            rx="6"
+            stroke="var(--accent)"
+            strokeOpacity="0.45"
+            strokeWidth="1.4"
+            fill="var(--accent)"
+            fillOpacity="0.07"
+          />
+          <path
+            d="m9 12 5.5 4-5.5 4"
+            stroke="currentColor"
+            strokeWidth="2.2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M17.5 20.5C17.5 15 20.8 11.8 25 11.8c0 4.2-3.2 8.7-7.5 8.7Z"
+            fill="var(--accent)"
+            className="emblem-cursor"
+          />
+          <circle cx="23.5" cy="9" r="1.4" fill="var(--accent-alt)" />
+        </svg>
+      ) : null}
+
+      {chromeStyle === 'dusk' ? (
+        <svg
+          width={innerSize}
+          height={innerSize}
+          viewBox="0 0 32 32"
+          fill="none"
+          aria-hidden="true"
+          className="relative z-10 text-primary"
+        >
+          <circle
+            cx="16"
+            cy="16"
+            r="12"
+            stroke="var(--accent)"
+            strokeOpacity="0.42"
+            strokeWidth="1.35"
+            fill="var(--accent)"
+            fillOpacity="0.06"
+          />
+          <path
+            d="m9.5 12 5.5 4-5.5 4"
+            stroke="currentColor"
+            strokeWidth="2.2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M20.5 11 Q21.3 15.2 25.5 16 Q21.3 16.8 20.5 21 Q19.7 16.8 15.5 16 Q19.7 15.2 20.5 11 Z"
+            fill="var(--accent-alt)"
+            className="emblem-cursor"
+          />
+        </svg>
+      ) : null}
+
+      {chromeStyle === 'eink' ? (
+        <svg
+          width={innerSize}
+          height={innerSize}
+          viewBox="0 0 32 32"
+          fill="none"
+          aria-hidden="true"
+          className="relative z-10 text-primary"
+        >
+          <rect
+            x="4"
+            y="4"
+            width="24"
+            height="24"
+            stroke="currentColor"
+            strokeOpacity="0.55"
+            strokeWidth="1.4"
+          />
+          <rect
+            x="21.5"
+            y="6.5"
+            width="4"
+            height="4"
+            fill="var(--accent)"
+            className="emblem-cursor"
+          />
+          <path
+            d="m8.5 12.5 5.5 4-5.5 4"
+            stroke="currentColor"
+            strokeWidth="2.3"
+            strokeLinecap="butt"
+            strokeLinejoin="miter"
+          />
+          <rect x="16" y="19.2" width="7" height="2" fill="var(--accent-alt)" />
         </svg>
       ) : null}
 

@@ -21,16 +21,141 @@ pub struct AgyHint {
     pub is_child: bool,
 }
 
+pub fn decode_file_uri_to_path(raw_uri: &str) -> Option<String> {
+    let trimmed = raw_uri.trim();
+    let rest = trimmed
+        .strip_prefix("file://localhost")
+        .or_else(|| trimmed.strip_prefix("file://"))?;
+    if rest.is_empty() {
+        return None;
+    }
+    let bytes = rest.as_bytes();
+    let mut decoded: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hi = (bytes[i + 1] as char).to_digit(16);
+            let lo = (bytes[i + 2] as char).to_digit(16);
+            if let (Some(h), Some(l)) = (hi, lo) {
+                if let Ok(b) = u8::try_from((h << 4) | l) {
+                    decoded.push(b);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        decoded.push(bytes[i]);
+        i += 1;
+    }
+    let mut path_str = String::from_utf8(decoded).ok()?;
+    if path_str.len() >= 3
+        && path_str.starts_with('/')
+        && path_str.as_bytes()[1].is_ascii_alphabetic()
+        && path_str.as_bytes()[2] == b':'
+    {
+        path_str.remove(0);
+    }
+    let clean = path_str.trim_end_matches('/').to_string();
+    (!clean.is_empty()).then_some(clean)
+}
+
+fn first_workspace_path_from_uris_json(raw_json: &str) -> Option<String> {
+    let trimmed = raw_json.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let val: Value = serde_json::from_str(trimmed).ok()?;
+    let arr = val.as_array()?;
+    for item in arr {
+        if let Some(uri) = item.as_str() {
+            if let Some(path) = decode_file_uri_to_path(uri) {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+pub fn extract_active_agy_conversation_from_log(log_path: &Path) -> Option<String> {
+    let file = File::open(log_path).ok()?;
+    let mut latest_cid: Option<String> = None;
+    for line in BufReader::new(file).lines().map_while(Result::ok) {
+        for marker in [
+            "Created conversation ",
+            "Resuming conversation ",
+            "Streaming conversation ",
+        ] {
+            if let Some(idx) = line.find(marker) {
+                let after = &line[idx + marker.len()..];
+                let token: String = after
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                    .collect();
+                if token.len() >= 8 {
+                    latest_cid = Some(token);
+                }
+            }
+        }
+    }
+    latest_cid
+}
+
+#[allow(clippy::too_many_lines)]
 pub fn load_antigravity_hints(home_dir: &Path) -> HashMap<String, AgyHint> {
     let mut map: HashMap<String, AgyHint> = HashMap::new();
-    for rel in [
-        ".gemini/antigravity-cli/history.jsonl",
-        ".gemini/antigravity/history.jsonl",
-    ] {
-        let p = home_dir.join(rel);
-        let Ok(file) = File::open(&p) else {
-            continue;
-        };
+
+    let summary_db = home_dir.join(".gemini/antigravity-cli/conversation_summaries.db");
+    if summary_db.is_file() {
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        if let Ok(conn) = Connection::open_with_flags(&summary_db, flags) {
+            let _ = conn.busy_timeout(std::time::Duration::from_millis(1500));
+            if let Ok(mut pstmt) = conn.prepare("SELECT conversation_id FROM conversation_parents")
+            {
+                if let Ok(rows) = pstmt.query_map([], |r| r.get::<_, String>(0)) {
+                    for cid in rows.flatten() {
+                        if !cid.trim().is_empty() {
+                            map.entry(cid.trim().to_string()).or_default().is_child = true;
+                        }
+                    }
+                }
+            }
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT conversation_id, title, workspace_uris, parent_conversation_id, nesting_depth
+                 FROM conversation_summaries",
+            ) {
+                if let Ok(rows) = stmt.query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, i64>(4)?,
+                    ))
+                }) {
+                    for (cid, title, ws_uris, parent_id, depth) in rows.flatten() {
+                        let cid_clean = cid.trim();
+                        if cid_clean.is_empty() {
+                            continue;
+                        }
+                        let entry = map.entry(cid_clean.to_string()).or_default();
+                        if depth > 0 || !parent_id.trim().is_empty() {
+                            entry.is_child = true;
+                        }
+                        if let Some(ws) = first_workspace_path_from_uris_json(&ws_uris) {
+                            entry.cwd = Some(ws);
+                        }
+                        let t_clean = title.trim();
+                        if !t_clean.is_empty() {
+                            entry.title = Some(t_clean.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let p = home_dir.join(".gemini/antigravity-cli/history.jsonl");
+    if let Ok(file) = File::open(&p) {
         for line in BufReader::new(file).lines().map_while(Result::ok) {
             let Ok(val) = serde_json::from_str::<Value>(line.trim()) else {
                 continue;
@@ -45,24 +170,28 @@ pub fn load_antigravity_hints(home_dir: &Path) -> HashMap<String, AgyHint> {
                 continue;
             };
             let entry = map.entry(cid.to_string()).or_default();
-            if let Some(ws) = val
-                .get("workspace")
-                .or_else(|| val.get("cwd"))
-                .or_else(|| val.get("projectRoot"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                entry.cwd = Some(ws.to_string());
+            if entry.cwd.is_none() {
+                if let Some(ws) = val
+                    .get("workspace")
+                    .or_else(|| val.get("cwd"))
+                    .or_else(|| val.get("projectRoot"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    entry.cwd = Some(ws.to_string());
+                }
             }
-            if let Some(t) = val
-                .get("title")
-                .or_else(|| val.get("summary"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                entry.title = Some(t.to_string());
+            if entry.title.is_none() {
+                if let Some(t) = val
+                    .get("title")
+                    .or_else(|| val.get("summary"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    entry.title = Some(t.to_string());
+                }
             }
             if val
                 .get("parentConversationId")
@@ -376,6 +505,11 @@ pub fn split_aider_history_sessions(
         return Vec::new();
     }
     let _ = fs::create_dir_all(slices_dir);
+    let resumed_dir = slices_dir
+        .parent()
+        .unwrap_or(slices_dir)
+        .join("aider-resumed");
+    let _ = fs::create_dir_all(&resumed_dir);
     let cwd_hash = short_path_hash(repo_cwd);
     let total = valid_blocks.len();
     let mut out = Vec::with_capacity(total);
@@ -387,12 +521,16 @@ pub fn split_aider_history_sessions(
         } else {
             format!("aider-{cwd_hash}-{idx}.md")
         };
-        let slice_path = slices_dir.join(slice_name);
+        let slice_path = slices_dir.join(&slice_name);
         let _ = fs::write(&slice_path, &blk_text);
         let session_id = if is_latest {
             format!("latest:{cwd_hash}")
         } else {
-            slice_path.to_string_lossy().to_string()
+            let resumed_path = resumed_dir.join(&slice_name);
+            if !resumed_path.exists() {
+                let _ = fs::write(&resumed_path, &blk_text);
+            }
+            resumed_path.to_string_lossy().to_string()
         };
         if let Some(parsed) = finalize_parsed(
             SessionMetaInput {
@@ -442,6 +580,7 @@ pub fn read_opencode_session_messages(db_path: &Path, session_id: &str) -> Vec<A
     let Ok(conn) = Connection::open_with_flags(db_path, flags) else {
         return Vec::new();
     };
+    let _ = conn.busy_timeout(std::time::Duration::from_millis(1500));
 
     let mut parts_by_msg: HashMap<String, Vec<String>> = HashMap::new();
     if let Ok(mut part_stmt) = conn.prepare(

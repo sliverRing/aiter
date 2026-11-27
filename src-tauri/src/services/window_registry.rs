@@ -10,6 +10,7 @@ use crate::services::sftp_provider::SftpFsProvider;
 struct WindowEntry {
     kind: WorkspaceKind,
     project_root: Option<String>,
+    scratch_cwd: Option<String>,
     remote_host_id: Option<String>,
     fs_provider: Option<Arc<dyn WorkspaceFsProvider>>,
     sftp_provider: Option<Arc<SftpFsProvider>>,
@@ -36,6 +37,7 @@ impl WindowRegistry {
             WindowEntry {
                 kind: WorkspaceKind::Welcome,
                 project_root: None,
+                scratch_cwd: None,
                 remote_host_id: None,
                 fs_provider: None,
                 sftp_provider: None,
@@ -53,16 +55,30 @@ impl WindowRegistry {
     pub fn set_kind(&self, label: &str, kind: WorkspaceKind) {
         if let Ok(mut guard) = self.inner.lock() {
             match kind {
-                WorkspaceKind::Welcome
-                | WorkspaceKind::ScratchHome
-                | WorkspaceKind::DatabaseWorkbench => {
+                WorkspaceKind::Welcome | WorkspaceKind::DatabaseWorkbench => {
                     guard.windows.insert(
                         label.to_string(),
                         WindowEntry {
                             kind,
                             project_root: None,
+                            scratch_cwd: None,
                             remote_host_id: None,
                             fs_provider: None,
+                            sftp_provider: None,
+                        },
+                    );
+                }
+                WorkspaceKind::ScratchHome => {
+                    let home = crate::services::platform::resolve_home_dir();
+                    let prev_cwd = guard.windows.get(label).and_then(|e| e.scratch_cwd.clone());
+                    guard.windows.insert(
+                        label.to_string(),
+                        WindowEntry {
+                            kind,
+                            project_root: None,
+                            scratch_cwd: prev_cwd,
+                            remote_host_id: None,
+                            fs_provider: Some(Arc::new(LocalFsProvider::new(&home))),
                             sftp_provider: None,
                         },
                     );
@@ -74,6 +90,7 @@ impl WindowRegistry {
                         WindowEntry {
                             kind,
                             project_root: existing.as_ref().and_then(|e| e.project_root.clone()),
+                            scratch_cwd: None,
                             remote_host_id: existing
                                 .as_ref()
                                 .and_then(|e| e.remote_host_id.clone()),
@@ -86,6 +103,24 @@ impl WindowRegistry {
         }
     }
 
+    pub fn set_scratch_cwd(&self, label: &str, cwd: Option<&str>) {
+        if let Ok(mut guard) = self.inner.lock() {
+            if let Some(entry) = guard.windows.get_mut(label) {
+                entry.scratch_cwd = cwd
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+            }
+        }
+    }
+
+    pub fn window_scratch_cwd(&self, label: &str) -> Option<String> {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|g| g.windows.get(label).and_then(|e| e.scratch_cwd.clone()))
+    }
+
     pub fn register_local_project(&self, label: &str, canonical_root: &str) {
         if let Ok(mut guard) = self.inner.lock() {
             guard.windows.insert(
@@ -93,6 +128,7 @@ impl WindowRegistry {
                 WindowEntry {
                     kind: WorkspaceKind::LocalProject,
                     project_root: Some(canonical_root.to_string()),
+                    scratch_cwd: None,
                     remote_host_id: None,
                     fs_provider: Some(Arc::new(LocalFsProvider::new(canonical_root))),
                     sftp_provider: None,
@@ -110,6 +146,7 @@ impl WindowRegistry {
                 WindowEntry {
                     kind: WorkspaceKind::RemoteSftp,
                     project_root: Some(root),
+                    scratch_cwd: None,
                     remote_host_id: Some(host_id.to_string()),
                     fs_provider: Some(dyn_provider),
                     sftp_provider: Some(provider),
@@ -308,6 +345,70 @@ impl WindowRegistry {
             .map(|(lbl, _)| lbl.clone())
     }
 
+    pub fn authorize_project_root(
+        &self,
+        label: &str,
+        requested_root: &str,
+    ) -> Result<(), AppError> {
+        let req_trimmed = requested_root.trim();
+        if req_trimmed.is_empty() {
+            return Err(AppError::new(
+                ErrorCode::InvalidInput,
+                "Workspace root path is empty",
+            ));
+        }
+        let guard = self.inner.lock().map_err(|_| {
+            AppError::new(ErrorCode::InternalError, "Window registry lock poisoned")
+        })?;
+        let Some(entry) = guard.windows.get(label) else {
+            return Err(AppError::new(
+                ErrorCode::PathOutOfBounds,
+                "Window is not bound to an active workspace",
+            ));
+        };
+        if entry.kind != WorkspaceKind::LocalProject {
+            return Err(AppError::new(
+                ErrorCode::PathOutOfBounds,
+                "Window is not bound to a local project workspace",
+            ));
+        }
+        let Some(bound_raw) = entry.project_root.as_deref() else {
+            return Err(AppError::new(
+                ErrorCode::PathOutOfBounds,
+                "Window has no bound project root",
+            ));
+        };
+        let norm_req = std::fs::canonicalize(req_trimmed).map_or_else(
+            |_| req_trimmed.trim_end_matches(['/', '\\']).to_string(),
+            |p| p.to_string_lossy().to_string(),
+        );
+        let norm_bound = std::fs::canonicalize(bound_raw).map_or_else(
+            |_| bound_raw.trim_end_matches(['/', '\\']).to_string(),
+            |p| p.to_string_lossy().to_string(),
+        );
+        if norm_req == norm_bound
+            || norm_req.starts_with(&format!("{norm_bound}/"))
+            || norm_req.starts_with(&format!("{norm_bound}\\"))
+        {
+            return Ok(());
+        }
+        // Allow sibling git worktrees managed under <parent>/.worktrees/ or <repo>-worktrees
+        if let (Some(req_parent), Some(bound_parent)) = (
+            std::path::Path::new(&norm_req).parent(),
+            std::path::Path::new(&norm_bound).parent(),
+        ) {
+            if req_parent == bound_parent
+                || req_parent.ends_with(".worktrees") && req_parent.parent() == Some(bound_parent)
+            {
+                return Ok(());
+            }
+        }
+        Err(AppError::new(
+            ErrorCode::PathOutOfBounds,
+            "Requested project root is outside window workspace",
+        ))
+    }
+
     pub fn resolve_fs_provider(
         &self,
         window_label: Option<&str>,
@@ -324,37 +425,38 @@ impl WindowRegistry {
                     "Window is not bound to an active workspace",
                 ));
             };
-            if let Some(provider) = entry.fs_provider.as_ref() {
-                if req_trimmed.is_empty() || provider.root() == req_trimmed {
-                    return Ok(Arc::clone(provider));
-                }
-                let norm_req = std::fs::canonicalize(req_trimmed).map_or_else(
-                    |_| req_trimmed.to_string(),
-                    |p| p.to_string_lossy().to_string(),
-                );
-                let norm_prov = std::fs::canonicalize(provider.root()).map_or_else(
-                    |_| provider.root().to_string(),
-                    |p| p.to_string_lossy().to_string(),
-                );
-                if norm_req == norm_prov {
-                    return Ok(Arc::clone(provider));
-                }
-                return Err(AppError::new(
-                    ErrorCode::PathOutOfBounds,
-                    "Requested workspace root does not match window workspace",
-                ));
-            }
-            if label.starts_with("peek-")
-                || matches!(
-                    entry.kind,
-                    WorkspaceKind::Welcome | WorkspaceKind::RemoteSftp
-                )
-            {
+            let Some(provider) = entry.fs_provider.as_ref() else {
                 return Err(AppError::new(
                     ErrorCode::PathOutOfBounds,
                     "Window has no bound filesystem provider",
                 ));
+            };
+            if req_trimmed.is_empty() || provider.root() == req_trimmed {
+                return Ok(Arc::clone(provider));
             }
+            let norm_req = std::fs::canonicalize(req_trimmed).map_or_else(
+                |_| req_trimmed.trim_end_matches(['/', '\\']).to_string(),
+                |p| p.to_string_lossy().to_string(),
+            );
+            let norm_prov = std::fs::canonicalize(provider.root()).map_or_else(
+                |_| provider.root().trim_end_matches(['/', '\\']).to_string(),
+                |p| p.to_string_lossy().to_string(),
+            );
+            if norm_req == norm_prov {
+                return Ok(Arc::clone(provider));
+            }
+            if matches!(
+                entry.kind,
+                WorkspaceKind::ScratchHome | WorkspaceKind::LocalProject
+            ) && (norm_req.starts_with(&format!("{norm_prov}/"))
+                || norm_req.starts_with(&format!("{norm_prov}\\")))
+            {
+                return Ok(Arc::new(LocalFsProvider::new(&norm_req)));
+            }
+            return Err(AppError::new(
+                ErrorCode::PathOutOfBounds,
+                "Requested workspace root does not match window workspace",
+            ));
         }
         if req_trimmed.is_empty() {
             return Err(AppError::new(
@@ -383,6 +485,7 @@ impl WindowRegistry {
                     WindowEntry {
                         kind: src.kind,
                         project_root: root,
+                        scratch_cwd: None,
                         remote_host_id: src.remote_host_id,
                         fs_provider: provider,
                         sftp_provider: src.sftp_provider,

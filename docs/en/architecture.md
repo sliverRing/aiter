@@ -26,8 +26,8 @@ Aiter is built on **Tauri v2 + Rust + React 19** around two strict invariants:
 ```text
 src/
 ├── core/            # Infrastructure: IPC gateway, generated contracts, shortcuts, i18n, protocol parsers
-├── design-system/   # Design primitives: semantic CSS tokens, UI primitives, 6 semantic SVG icon packs
-├── skins/           # Theme engine: 7 built-in skin definitions, terminal ANSI mapping, background stage
+├── design-system/   # Design primitives: semantic CSS tokens, UI primitives, 11 semantic SVG icon packs
+├── skins/           # Theme engine: 12 built-in skin definitions, terminal ANSI mapping, background stage
 └── features/        # Domain slices: terminal / peek / sidebar / remote / database / history / settings ...
 ```
 
@@ -59,7 +59,7 @@ To eliminate manual drift between Rust, TypeScript, CSS, and documentation, five
 
 1. **IPC Data Contracts**: `src-tauri/src/contracts/*.rs` and `error.rs` generate `src/core/contracts/generated/*.ts` via `ts-rs`. Hand-written DTO duplicates in TypeScript are prohibited.
 2. **Colors & Skin Tokens**: Color literals exist only inside `src/skins/presets/` and `src/design-system/tokens/`. Raw `#hex`, `rgb()`, or Tailwind palette utilities (e.g., `bg-slate-900`) in feature components fail the architecture check.
-3. **Semantic SVG Icons**: `SEMANTIC_ICON_IDS` enumerates every icon in the app; all 6 icon packs are checked for exhaustive parity at TypeScript compile time. Unicode emojis and third-party icon fonts are banned.
+3. **Semantic SVG Icons**: `SEMANTIC_ICON_IDS` enumerates every icon in the app; all 11 icon packs are checked for exhaustive parity at TypeScript compile time. Unicode emojis and third-party icon fonts are banned.
 4. **Shortcut Registry**: `src/core/shortcuts/registry.ts` owns every `ActionId`, `FocusScope`, and macOS/Windows keycap binding rendered across menus, tooltips, and the command palette.
 5. **Bilingual Dictionaries (i18n)**: `zh-CN.ts` and `en-US.ts` are verified in CI for 100% key and `{placeholder}` parity, and backend `ErrorCode` values are localized cleanly on the client.
 

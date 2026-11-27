@@ -39,7 +39,7 @@ export function DbCellContextMenu({
       onClose={onClose}
       position={target ? { left: target.x, top: target.y } : null}
       minWidth={176}
-      ariaLabel="Table cell actions"
+      ariaLabel={t('db.ctxCopyValue')}
     >
       {hasCell ? (
         <button

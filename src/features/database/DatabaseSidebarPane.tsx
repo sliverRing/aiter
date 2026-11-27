@@ -9,7 +9,7 @@ import { formatAppError, useI18n } from '@/core/i18n';
 import { clipboardWriteText, normalizeIpcError } from '@/core/ipc';
 import { useToastStore } from '@/core/toast';
 import { DbTableIcon, SkinIcon } from '@/design-system/icons';
-import { FloatingMenu } from '@/design-system/primitives';
+import { Badge, FloatingMenu } from '@/design-system/primitives';
 import { useActiveWorkbenchTab, usePeekStore } from '@/features/peek';
 import { useTerminalStore } from '@/features/terminal';
 import { useSkinStore } from '@/skins';
@@ -45,6 +45,7 @@ export function DatabaseSidebarPane() {
   const loadingSchemas = useDatabaseStore((s) => s.loadingSchemas);
   const loadConnections = useDatabaseStore((s) => s.loadConnections);
   const saveConnection = useDatabaseStore((s) => s.saveConnection);
+  const togglePinToProject = useDatabaseStore((s) => s.togglePinToProject);
   const connectAndInspect = useDatabaseStore((s) => s.connectAndInspect);
   const disconnectConnection = useDatabaseStore((s) => s.disconnectConnection);
   const openConnectionModal = useDatabaseStore((s) => s.openConnectionModal);
@@ -131,6 +132,7 @@ export function DatabaseSidebarPane() {
             readOnly: false,
             mcpReadonlyAllowed: false,
             pinnedProjectRoots: projectRoot ? [projectRoot] : [],
+            workbenchVisible: false,
             redisDb: null,
             extraParams: {},
           },
@@ -138,6 +140,7 @@ export function DatabaseSidebarPane() {
           clearPassword: false,
           tlsPassphrase: null,
           clearTlsPassphrase: false,
+          discoveredSourceId: src.id,
         });
         setExpandedConns((prev) => ({ ...prev, [saved.id]: true }));
         await connectAndInspect(saved.id);
@@ -320,18 +323,19 @@ export function DatabaseSidebarPane() {
                           : conn.engine}
                     </span>
                   </button>
-                  <span
-                    className={[
-                      'shrink-0 rounded-skin-sm px-1 py-0.5 font-mono text-[9.5px] font-semibold uppercase',
+                  <Badge
+                    mono
+                    tone={
                       conn.envTag === 'prod'
-                        ? 'bg-status-deleted/15 text-status-deleted'
+                        ? 'deleted'
                         : conn.envTag === 'staging'
-                          ? 'bg-status-modified/15 text-status-modified'
-                          : 'bg-status-added/15 text-status-added',
-                    ].join(' ')}
+                          ? 'modified'
+                          : 'added'
+                    }
+                    className="uppercase"
                   >
                     {conn.envTag}
-                  </span>
+                  </Badge>
                   {isPinned ? (
                     <SkinIcon
                       name="pin"
@@ -717,6 +721,44 @@ export function DatabaseSidebarPane() {
                 className="flex w-full cursor-pointer items-center gap-2 rounded-[4px] px-2 py-1 text-left text-secondary hover:bg-hover hover:text-primary"
               >
                 {t('db.refreshSchema')}
+              </button>
+              {projectRoot ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void togglePinToProject(lastMenuRef.conn, projectRoot);
+                    setMenu(null);
+                  }}
+                  className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-[4px] px-2 py-1 text-left text-secondary hover:bg-hover hover:text-primary"
+                >
+                  <span>{t('db.pinToggle')}</span>
+                  {lastMenuRef.conn.pinnedProjectRoots.includes(projectRoot) ? (
+                    <SkinIcon name="pin" size={14} packId={packId} className="text-accent-alt" />
+                  ) : null}
+                </button>
+              ) : null}
+              <button
+                type="button"
+                onClick={() => {
+                  void saveConnection({
+                    config: {
+                      ...lastMenuRef.conn,
+                      workbenchVisible: !lastMenuRef.conn.workbenchVisible,
+                    },
+                    password: null,
+                    clearPassword: false,
+                    tlsPassphrase: null,
+                    clearTlsPassphrase: false,
+                    discoveredSourceId: null,
+                  });
+                  setMenu(null);
+                }}
+                className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-[4px] px-2 py-1 text-left text-secondary hover:bg-hover hover:text-primary"
+              >
+                <span>{t('db.workbenchVisibleLabel')}</span>
+                {lastMenuRef.conn.workbenchVisible ? (
+                  <SkinIcon name="database" size={14} packId={packId} className="text-accent-alt" />
+                ) : null}
               </button>
               <button
                 type="button"

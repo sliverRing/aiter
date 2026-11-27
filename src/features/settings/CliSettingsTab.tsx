@@ -1,6 +1,6 @@
 import { useState } from 'react';
 
-import type { CliPreset } from '@/core/contracts/generated';
+import type { CliPreset, PromptSnippet } from '@/core/contracts/generated';
 import { formatAppError, useI18n } from '@/core/i18n';
 import { normalizeIpcError, pickExecutableFile } from '@/core/ipc';
 import { isImeComposing } from '@/core/shortcuts/ime';
@@ -9,7 +9,6 @@ import { CliBrandEmblem, SkinIcon } from '@/design-system/icons';
 import { Select, Switch } from '@/design-system/primitives';
 import { usePresetStore } from '@/features/presets';
 import { useDraftStore, useTerminalStore } from '@/features/terminal';
-import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
 
 const NEWLINE_OPTIONS = [
@@ -76,14 +75,61 @@ export function CliSettingsTab() {
 
   const snippets = useDraftStore((s) => s.snippets);
   const saveSnippets = useDraftStore((s) => s.saveSnippets);
-  const openDraft = useDraftStore((s) => s.openDraft);
-  const projectRoot = useWorkspaceStore((s) => s.projectRoot);
-  const workspaceKind = useWorkspaceStore((s) => s.workspaceKind);
-  const closeSettings = useWorkspaceStore((s) => s.closeSettings);
-  const isWorkspaceActive = projectRoot !== null || workspaceKind === 'scratch-home';
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [triggerDrafts, setTriggerDrafts] = useState<Record<string, string>>({});
   const [titleDrafts, setTitleDrafts] = useState<Record<string, string>>({});
+  const [editingSnippetId, setEditingSnippetId] = useState<string | null>(null);
+  const [snippetTrigger, setSnippetTrigger] = useState('');
+  const [snippetTitle, setSnippetTitle] = useState('');
+  const [snippetBody, setSnippetBody] = useState('');
+
+  const startNewSnippet = () => {
+    setEditingSnippetId('__new__');
+    setSnippetTrigger('');
+    setSnippetTitle('');
+    setSnippetBody('');
+  };
+
+  const startEditSnippet = (snippet: PromptSnippet) => {
+    setEditingSnippetId(snippet.id);
+    setSnippetTrigger(snippet.trigger);
+    setSnippetTitle(snippet.title);
+    setSnippetBody(snippet.body);
+  };
+
+  const cancelSnippetEdit = () => {
+    setEditingSnippetId(null);
+    setSnippetTrigger('');
+    setSnippetTitle('');
+    setSnippetBody('');
+  };
+
+  const submitSnippetEdit = async () => {
+    const cleanTrigger = snippetTrigger.trim().replace(/^\/+/, '');
+    const cleanTitle = snippetTitle.trim();
+    const cleanBody = snippetBody.trim();
+    if (!cleanTrigger || !cleanTitle || !cleanBody || !editingSnippetId) return;
+    if (editingSnippetId === '__new__') {
+      await saveSnippets([
+        ...snippets,
+        {
+          id: `custom-${Date.now()}`,
+          trigger: cleanTrigger,
+          title: cleanTitle,
+          body: cleanBody,
+        },
+      ]);
+    } else {
+      await saveSnippets(
+        snippets.map((item) =>
+          item.id === editingSnippetId
+            ? { ...item, trigger: cleanTrigger, title: cleanTitle, body: cleanBody }
+            : item,
+        ),
+      );
+    }
+    cancelSnippetEdit();
+  };
 
   const sortedPresets = [...presets].sort((a, b) => a.order - b.order);
   const installedPresets = sortedPresets.filter(
@@ -503,47 +549,175 @@ export function CliSettingsTab() {
           <h3 className="text-[11px] font-semibold text-muted">
             {t('settings.cli.snippetsTitle')}
           </h3>
-          {isWorkspaceActive ? (
-            <button
-              type="button"
-              onClick={() => {
-                closeSettings();
-                openDraft();
-              }}
-              className="glass-pill h-[24px] cursor-pointer rounded-skin-sm px-2.5 text-[11px] font-medium text-accent-alt hover:text-primary"
-            >
-              {t('settings.cli.openDraftAction')}
-            </button>
-          ) : null}
+          <button
+            type="button"
+            onClick={startNewSnippet}
+            className="glass-pill inline-flex h-[24px] cursor-pointer items-center gap-1 rounded-skin-sm px-2.5 text-[11px] font-medium text-accent-alt hover:text-primary"
+          >
+            <SkinIcon name="plus" size={14} packId={packId} />
+            <span>{t('draft.snippetNewToggle')}</span>
+          </button>
         </div>
         <div className="skin-card-section divide-y divide-subtle/45 overflow-hidden">
-          {snippets.length === 0 ? (
+          {editingSnippetId === '__new__' ? (
+            <div
+              className="space-y-2 bg-sidebar/35 px-4 py-3"
+              onKeyDown={(e) => {
+                if (!isImeComposing(e) && e.key === 'Escape') {
+                  e.stopPropagation();
+                  cancelSnippetEdit();
+                }
+              }}
+            >
+              <div className="flex items-center gap-2">
+                <div className="skin-input flex h-[28px] w-[150px] items-center px-2.5 text-[11px]">
+                  <span className="mr-0.5 font-mono text-muted">/</span>
+                  <input
+                    type="text"
+                    value={snippetTrigger}
+                    onChange={(e) => setSnippetTrigger(e.target.value)}
+                    placeholder={t('draft.snippetTriggerPlaceholder')}
+                    className="min-w-0 flex-1 bg-transparent font-mono text-primary placeholder:text-muted outline-none"
+                  />
+                </div>
+                <input
+                  type="text"
+                  value={snippetTitle}
+                  onChange={(e) => setSnippetTitle(e.target.value)}
+                  placeholder={t('draft.snippetTitlePlaceholder')}
+                  className="skin-input h-[28px] min-w-0 flex-1 px-2.5 text-[11px] text-primary placeholder:text-muted outline-none"
+                />
+              </div>
+              <textarea
+                rows={3}
+                value={snippetBody}
+                onChange={(e) => setSnippetBody(e.target.value)}
+                placeholder={t('draft.snippetBodyPlaceholder')}
+                className="skin-input w-full resize-y px-2.5 py-1.5 text-[11px] leading-relaxed text-primary placeholder:text-muted outline-none"
+              />
+              <div className="flex items-center justify-end gap-1.5">
+                <button
+                  type="button"
+                  onClick={cancelSnippetEdit}
+                  className="glass-pill h-[26px] cursor-pointer rounded-skin-sm px-2.5 text-[11px] text-secondary hover:text-primary"
+                >
+                  {t('confirm.cancel')}
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    !snippetTrigger.trim().replace(/^\/+/, '') ||
+                    !snippetTitle.trim() ||
+                    !snippetBody.trim()
+                  }
+                  onClick={() => void submitSnippetEdit()}
+                  className="skin-btn-primary h-[26px] cursor-pointer px-3 text-[11px] font-medium disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  {t('draft.snippetSave')}
+                </button>
+              </div>
+            </div>
+          ) : null}
+          {snippets.length === 0 && editingSnippetId !== '__new__' ? (
             <div className="px-4 py-4 text-center text-[11px] text-muted">
               {t('settings.cli.emptySnippets')}
             </div>
           ) : (
-            snippets.map((snippet) => (
-              <div key={snippet.id} className="flex items-center justify-between gap-3 px-4 py-2.5">
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono text-[11px] text-accent-alt">
-                      /{snippet.trigger}
-                    </span>
-                    <span className="truncate font-medium text-primary">{snippet.title}</span>
-                  </div>
-                  <p className="mt-0.5 truncate text-[11px] text-muted">{snippet.body}</p>
-                </div>
-                <button
-                  type="button"
-                  aria-label={t('settings.cli.deleteSnippetAria')}
-                  data-tooltip={t('settings.cli.deleteSnippetAria')}
-                  onClick={() => void saveSnippets(snippets.filter((s) => s.id !== snippet.id))}
-                  className="shrink-0 cursor-pointer rounded-[4px] p-1 text-muted hover:bg-hover hover:text-status-deleted"
+            snippets.map((snippet) =>
+              editingSnippetId === snippet.id ? (
+                <div
+                  key={snippet.id}
+                  className="space-y-2 bg-sidebar/35 px-4 py-3"
+                  onKeyDown={(e) => {
+                    if (!isImeComposing(e) && e.key === 'Escape') {
+                      e.stopPropagation();
+                      cancelSnippetEdit();
+                    }
+                  }}
                 >
-                  <SkinIcon name="trash" size={14} packId={packId} />
-                </button>
-              </div>
-            ))
+                  <div className="flex items-center gap-2">
+                    <div className="skin-input flex h-[28px] w-[150px] items-center px-2.5 text-[11px]">
+                      <span className="mr-0.5 font-mono text-muted">/</span>
+                      <input
+                        type="text"
+                        value={snippetTrigger}
+                        onChange={(e) => setSnippetTrigger(e.target.value)}
+                        placeholder={t('draft.snippetTriggerPlaceholder')}
+                        className="min-w-0 flex-1 bg-transparent font-mono text-primary placeholder:text-muted outline-none"
+                      />
+                    </div>
+                    <input
+                      type="text"
+                      value={snippetTitle}
+                      onChange={(e) => setSnippetTitle(e.target.value)}
+                      placeholder={t('draft.snippetTitlePlaceholder')}
+                      className="skin-input h-[28px] min-w-0 flex-1 px-2.5 text-[11px] text-primary placeholder:text-muted outline-none"
+                    />
+                  </div>
+                  <textarea
+                    rows={3}
+                    value={snippetBody}
+                    onChange={(e) => setSnippetBody(e.target.value)}
+                    placeholder={t('draft.snippetBodyPlaceholder')}
+                    className="skin-input w-full resize-y px-2.5 py-1.5 text-[11px] leading-relaxed text-primary placeholder:text-muted outline-none"
+                  />
+                  <div className="flex items-center justify-end gap-1.5">
+                    <button
+                      type="button"
+                      onClick={cancelSnippetEdit}
+                      className="glass-pill h-[26px] cursor-pointer rounded-skin-sm px-2.5 text-[11px] text-secondary hover:text-primary"
+                    >
+                      {t('confirm.cancel')}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={
+                        !snippetTrigger.trim().replace(/^\/+/, '') ||
+                        !snippetTitle.trim() ||
+                        !snippetBody.trim()
+                      }
+                      onClick={() => void submitSnippetEdit()}
+                      className="skin-btn-primary h-[26px] cursor-pointer px-3 text-[11px] font-medium disabled:cursor-not-allowed disabled:opacity-45"
+                    >
+                      {t('draft.snippetSave')}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div
+                  key={snippet.id}
+                  className="flex items-center justify-between gap-3 px-4 py-2.5"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-[11px] text-accent-alt">
+                        /{snippet.trigger}
+                      </span>
+                      <span className="truncate font-medium text-primary">{snippet.title}</span>
+                    </div>
+                    <p className="mt-0.5 truncate text-[11px] text-muted">{snippet.body}</p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => startEditSnippet(snippet)}
+                      className="glass-pill h-[24px] cursor-pointer rounded-skin-sm px-2 text-[11px] text-secondary hover:text-primary"
+                    >
+                      {t('settings.cli.editSnippetBtn')}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={t('settings.cli.deleteSnippetAria')}
+                      data-tooltip={t('settings.cli.deleteSnippetAria')}
+                      onClick={() => void saveSnippets(snippets.filter((s) => s.id !== snippet.id))}
+                      className="cursor-pointer rounded-[4px] p-1 text-muted hover:bg-hover hover:text-status-deleted"
+                    >
+                      <SkinIcon name="trash" size={14} packId={packId} />
+                    </button>
+                  </div>
+                </div>
+              ),
+            )
           )}
         </div>
       </section>

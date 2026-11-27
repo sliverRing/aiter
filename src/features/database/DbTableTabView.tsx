@@ -23,11 +23,14 @@ import type {
 import { formatAppError, useI18n } from '@/core/i18n';
 import { dbApplyMutations, dbPreviewMutations, dbTablePage, normalizeIpcError } from '@/core/ipc';
 import { isImeComposing } from '@/core/shortcuts/ime';
+import { getShortcutKeycaps } from '@/core/shortcuts/registry';
 import { useToastStore } from '@/core/toast';
 import { copyWithToast } from '@/core/utils';
 import { SkinIcon } from '@/design-system/icons';
 import {
   FloatingMenu,
+  IconButton,
+  Keycap,
   SegmentedControl,
   Select,
   usePresence,
@@ -35,6 +38,7 @@ import {
   useVirtualRows,
 } from '@/design-system/primitives';
 import { type DbGlassTabMeta, usePeekStore } from '@/features/peek';
+import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
 import { DbCellContextMenu, type DbCellContextTarget } from './DbCellContextMenu';
 import { DbCellValueBadge } from './DbCellValueBadge';
@@ -71,6 +75,7 @@ export interface DbTableTabViewProps {
   connection: DbConnectionConfig;
   meta: DbGlassTabMeta;
   onUpdateMeta?: ((patch: Partial<DbGlassTabMeta>) => void) | undefined;
+  onOpenDbTab?: ((req: import('@/features/peek').OpenDbTabRequest) => void) | undefined;
 }
 
 const FILTER_OPS: { id: DbFilterOp; label: string }[] = [
@@ -86,15 +91,23 @@ const FILTER_OPS: { id: DbFilterOp; label: string }[] = [
   { id: 'lte', label: '<=' },
 ];
 
-export function DbTableTabView({ tabId, connection, meta, onUpdateMeta }: DbTableTabViewProps) {
+export function DbTableTabView({
+  tabId,
+  connection,
+  meta,
+  onUpdateMeta,
+  onOpenDbTab,
+}: DbTableTabViewProps) {
   const { t } = useI18n();
   const trackResize = useResizeDrag();
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
   const showToast = useToastStore((s) => s.showToast);
+  const requestConfirm = useWorkspaceStore((s) => s.requestConfirm);
   const session = useDatabaseStore((s) => s.sessions[connection.id]);
   const schemaTree = useDatabaseStore((s) => s.schemas[connection.id]);
   const refreshSchemaSilent = useDatabaseStore((s) => s.refreshSchemaSilent);
-  const openDbTab = usePeekStore((s) => s.openDbTab);
+  const peekOpenDbTab = usePeekStore((s) => s.openDbTab);
+  const openDbTab = onOpenDbTab ?? peekOpenDbTab;
   const storeUpdateDbTabMeta = usePeekStore((s) => s.updateDbTabMeta);
   const updateMetaRef =
     useRef<(id: string, patch: Partial<DbGlassTabMeta>) => void>(storeUpdateDbTabMeta);
@@ -372,14 +385,43 @@ export function DbTableTabView({ tabId, connection, meta, onUpdateMeta }: DbTabl
     }));
   };
 
-  const toMutations = (): CellMutation[] =>
-    Object.values(staged).map((item) => ({
+  const toMutationsFromMap = (map: Record<string, StagedEdit>): CellMutation[] =>
+    Object.values(map).map((item) => ({
       kind: item.kind,
       schema: schemaName,
       table: tableName,
       primaryKeys: item.primaryKeys,
       values: item.changes,
     }));
+
+  const toMutations = (): CellMutation[] => toMutationsFromMap(staged);
+
+  const resetRowSelectionAndScroll = () => {
+    setSelectedRows({});
+    lastClickedRowRef.current = null;
+    scrollEl?.scrollTo({ top: 0 });
+  };
+
+  const runWithStagedGuard = (action: () => void) => {
+    const count = Object.keys(staged).length + (editingCellRef.current ? 1 : 0);
+    if (count === 0) {
+      resetRowSelectionAndScroll();
+      action();
+      return;
+    }
+    requestConfirm({
+      title: t('confirm.closeTitle'),
+      body: `${t('db.stagedCount', { count })} — ${t('db.rollbackMutationsBtn')}?`,
+      onConfirm: () => {
+        editingCellRef.current = null;
+        setEditingCell(null);
+        setStaged({});
+        setSqlPreview(null);
+        resetRowSelectionAndScroll();
+        action();
+      },
+    });
+  };
 
   const handlePreviewSql = async () => {
     try {
@@ -390,19 +432,22 @@ export function DbTableTabView({ tabId, connection, meta, onUpdateMeta }: DbTabl
     }
   };
 
-  const handleCommitStaged = async () => {
+  const commitMutationsMap = async (map: Record<string, StagedEdit>) => {
     try {
-      const receipt = await dbApplyMutations(connection.id, toMutations());
+      const receipt = await dbApplyMutations(connection.id, toMutationsFromMap(map));
       showToast(t('db.mutationsCommittedToast', { count: Number(receipt.appliedRows) }), 'info');
       setStaged({});
       setSqlPreview(null);
       setSelectedRows({});
+      lastClickedRowRef.current = null;
       await fetchPage();
       void refreshSchemaSilent(connection.id);
     } catch (err: unknown) {
       showToast(formatAppError(normalizeIpcError(err), t), 'error');
     }
   };
+
+  const handleCommitStaged = async () => commitMutationsMap(staged);
 
   const resolveEffectiveRow = (rIdx: number): DbCellValue[] => {
     const baseRow = rows[rIdx] ?? [];
@@ -546,13 +591,53 @@ export function DbTableTabView({ tabId, connection, meta, onUpdateMeta }: DbTabl
   const totalPages = Math.max(1, Math.ceil(totalRows / pageSize));
   const showFilterDrawer = viewMode === 'data' && (filterBarOpen || filters.length > 0);
 
-  const handleGridKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (editingCellRef.current) return;
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's' && stagedCount > 0) {
-      e.preventDefault();
-      void handleCommitStaged();
-      return;
+  const ensureVisIdxVisible = (targetVisIdx: number) => {
+    if (!scrollEl) return;
+    const headerH = 30;
+    const rowTop = targetVisIdx * 30;
+    const rowBottom = rowTop + 30;
+    const viewTop = scrollEl.scrollTop;
+    const viewBottom = viewTop + Math.max(30, scrollEl.clientHeight - headerH);
+    if (rowTop < viewTop) {
+      scrollEl.scrollTo({ top: rowTop });
+    } else if (rowBottom > viewBottom) {
+      scrollEl.scrollTo({ top: rowBottom - Math.max(30, scrollEl.clientHeight - headerH) });
     }
+  };
+
+  const handleGridKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+      if (editingCellRef.current) {
+        e.preventDefault();
+        const { rowIdx, colName, draft } = editingCellRef.current;
+        const key = `row:${rowIdx}`;
+        const nextVal: DbCellValue = { cellType: 'text', text: draft, isNull: false };
+        const cur = staged[key];
+        const merged: Record<string, StagedEdit> = {
+          ...staged,
+          [key]: cur
+            ? { ...cur, changes: { ...cur.changes, [colName]: nextVal } }
+            : {
+                rowKey: key,
+                rowIdx,
+                kind: 'update',
+                primaryKeys: extractPkMap(rowIdx),
+                changes: { [colName]: nextVal },
+              },
+        };
+        editingCellRef.current = null;
+        setEditingCell(null);
+        setStaged(merged);
+        void commitMutationsMap(merged);
+        return;
+      }
+      if (stagedCount > 0) {
+        e.preventDefault();
+        void handleCommitStaged();
+        return;
+      }
+    }
+    if (editingCellRef.current) return;
     if (!activeCell || filteredRowEntries.length === 0 || columns.length === 0) return;
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'c') {
       e.preventDefault();
@@ -586,12 +671,20 @@ export function DbTableTabView({ tabId, connection, meta, onUpdateMeta }: DbTabl
     const curVis = visIdx >= 0 ? visIdx : 0;
     if (e.key === 'ArrowDown') {
       e.preventDefault();
-      const nextEntry = filteredRowEntries[Math.min(filteredRowEntries.length - 1, curVis + 1)];
-      if (nextEntry) setActiveCell({ rowIdx: nextEntry.origIdx, colIdx: activeCell.colIdx });
+      const nextVis = Math.min(filteredRowEntries.length - 1, curVis + 1);
+      const nextEntry = filteredRowEntries[nextVis];
+      if (nextEntry) {
+        setActiveCell({ rowIdx: nextEntry.origIdx, colIdx: activeCell.colIdx });
+        ensureVisIdxVisible(nextVis);
+      }
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
-      const prevEntry = filteredRowEntries[Math.max(0, curVis - 1)];
-      if (prevEntry) setActiveCell({ rowIdx: prevEntry.origIdx, colIdx: activeCell.colIdx });
+      const prevVis = Math.max(0, curVis - 1);
+      const prevEntry = filteredRowEntries[prevVis];
+      if (prevEntry) {
+        setActiveCell({ rowIdx: prevEntry.origIdx, colIdx: activeCell.colIdx });
+        ensureVisIdxVisible(prevVis);
+      }
     } else if (e.key === 'ArrowRight') {
       e.preventDefault();
       setActiveCell({
@@ -654,10 +747,11 @@ export function DbTableTabView({ tabId, connection, meta, onUpdateMeta }: DbTabl
                 {quickSearch ? (
                   <button
                     type="button"
+                    aria-label={t('pane.closeAria')}
                     onClick={() => setQuickSearch('')}
-                    className="cursor-pointer text-muted hover:text-primary"
+                    className="inline-flex cursor-pointer items-center text-muted hover:text-primary"
                   >
-                    ×
+                    <SkinIcon name="close" size={14} packId={packId} />
                   </button>
                 ) : null}
               </div>
@@ -803,22 +897,24 @@ export function DbTableTabView({ tabId, connection, meta, onUpdateMeta }: DbTabl
                 }
               />
               {viewMode === 'structure' ? (
-                <button
-                  type="button"
-                  onClick={() =>
-                    openDbTab({
-                      kind: 'db-designer',
-                      title: `Design · ${tableName}`,
-                      connectionId: connection.id,
-                      schemaName,
-                      tableName,
-                      envTag: connection.envTag,
-                    })
-                  }
-                  className="skin-btn-secondary h-[26px] cursor-pointer px-2.5 text-[11px] font-medium"
-                >
-                  {t('db.editTableStructureBtn')}
-                </button>
+                !effectiveReadOnly ? (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openDbTab({
+                        kind: 'db-designer',
+                        title: t('db.designerTabTitle', { table: tableName }),
+                        connectionId: connection.id,
+                        schemaName,
+                        tableName,
+                        envTag: connection.envTag,
+                      })
+                    }
+                    className="skin-btn-secondary h-[26px] cursor-pointer px-2.5 text-[11px] font-medium"
+                  >
+                    {t('db.editTableStructureBtn')}
+                  </button>
+                ) : null
               ) : (
                 <button
                   type="button"
@@ -870,7 +966,7 @@ export function DbTableTabView({ tabId, connection, meta, onUpdateMeta }: DbTabl
               value={draftOp}
               onChange={(val) => setDraftOp(val as DbFilterOp)}
               size="sm"
-              ariaLabel="Filter operator"
+              ariaLabel={t('db.filterToggleBtn')}
               options={FILTER_OPS.map((op) => ({ value: op.id, label: op.label }))}
             />
             {draftOp !== 'is-null' && draftOp !== 'is-not-null' ? (
@@ -896,9 +992,14 @@ export function DbTableTabView({ tabId, connection, meta, onUpdateMeta }: DbTabl
               type="button"
               onClick={() => {
                 if (!draftCol) return;
-                setFilters((prev) => [...prev, { column: draftCol, op: draftOp, value: draftVal }]);
-                setDraftVal('');
-                setPage(0);
+                runWithStagedGuard(() => {
+                  setFilters((prev) => [
+                    ...prev,
+                    { column: draftCol, op: draftOp, value: draftVal },
+                  ]);
+                  setDraftVal('');
+                  setPage(0);
+                });
               }}
               className="skin-btn-primary h-[24px] cursor-pointer px-2.5 text-[11px] font-medium"
             >
@@ -915,13 +1016,16 @@ export function DbTableTabView({ tabId, connection, meta, onUpdateMeta }: DbTabl
                 <span>{f.value}</span>
                 <button
                   type="button"
-                  onClick={() => {
-                    setFilters((prev) => prev.filter((_, i) => i !== idx));
-                    setPage(0);
-                  }}
-                  className="ml-0.5 cursor-pointer text-muted hover:text-primary"
+                  aria-label={t('pane.closeAria')}
+                  onClick={() =>
+                    runWithStagedGuard(() => {
+                      setFilters((prev) => prev.filter((_, i) => i !== idx));
+                      setPage(0);
+                    })
+                  }
+                  className="ml-0.5 inline-flex cursor-pointer items-center text-muted hover:text-primary"
                 >
-                  ×
+                  <SkinIcon name="close" size={14} packId={packId} />
                 </button>
               </span>
             ))}
@@ -929,10 +1033,12 @@ export function DbTableTabView({ tabId, connection, meta, onUpdateMeta }: DbTabl
             {filters.length > 0 ? (
               <button
                 type="button"
-                onClick={() => {
-                  setFilters([]);
-                  setPage(0);
-                }}
+                onClick={() =>
+                  runWithStagedGuard(() => {
+                    setFilters([]);
+                    setPage(0);
+                  })
+                }
                 className="cursor-pointer rounded-skin-sm px-2 py-0.5 text-[10.5px] text-muted hover:bg-hover hover:text-primary"
               >
                 {t('db.filterClearAllBtn')}
@@ -948,6 +1054,7 @@ export function DbTableTabView({ tabId, connection, meta, onUpdateMeta }: DbTabl
           connection={connection}
           schemaName={schemaName}
           tableMeta={tableMeta}
+          onOpenDbTab={openDbTab}
         />
       ) : (
         <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -1017,16 +1124,18 @@ export function DbTableTabView({ tabId, connection, meta, onUpdateMeta }: DbTabl
                               colName: col.name,
                             });
                           }}
-                          onClick={() => {
-                            setSort((prev) =>
-                              prev?.column === col.name
-                                ? prev.descending
-                                  ? null
-                                  : { column: col.name, descending: true }
-                                : { column: col.name, descending: false },
-                            );
-                            setPage(0);
-                          }}
+                          onClick={() =>
+                            runWithStagedGuard(() => {
+                              setSort((prev) =>
+                                prev?.column === col.name
+                                  ? prev.descending
+                                    ? null
+                                    : { column: col.name, descending: true }
+                                  : { column: col.name, descending: false },
+                              );
+                              setPage(0);
+                            })
+                          }
                           className="flex h-full min-w-0 flex-1 cursor-pointer items-center justify-between gap-1.5 px-2.5 text-left hover:bg-hover"
                         >
                           <span className="flex min-w-0 items-center gap-1.5">
@@ -1078,7 +1187,7 @@ export function DbTableTabView({ tabId, connection, meta, onUpdateMeta }: DbTabl
                     >
                       <button
                         type="button"
-                        title={t('db.rollbackMutationsBtn')}
+                        data-tooltip={t('db.rollbackMutationsBtn')}
                         onClick={() =>
                           setStaged((prev) => {
                             const next = { ...prev };
@@ -1151,7 +1260,7 @@ export function DbTableTabView({ tabId, connection, meta, onUpdateMeta }: DbTabl
                             className={[
                               'db-grid-row flex h-[30px] items-stretch text-[12px]',
                               stagedRow?.kind === 'delete'
-                                ? 'bg-status-deleted/15 line-through'
+                                ? 'bg-status-deleted/15'
                                 : stagedRow
                                   ? 'bg-status-modified/10'
                                   : '',
@@ -1161,17 +1270,25 @@ export function DbTableTabView({ tabId, connection, meta, onUpdateMeta }: DbTabl
                               type="button"
                               onClick={(e) => {
                                 if (e.shiftKey && lastClickedRowRef.current !== null) {
-                                  const a = Math.min(lastClickedRowRef.current, rowIdx);
-                                  const b = Math.max(lastClickedRowRef.current, rowIdx);
-                                  setSelectedRows((prev) => {
-                                    const next = { ...prev };
-                                    for (let k = a; k <= b; k += 1) next[k] = true;
-                                    return next;
-                                  });
-                                } else {
-                                  setSelectedRows((prev) => ({ ...prev, [rowIdx]: !prev[rowIdx] }));
-                                  lastClickedRowRef.current = rowIdx;
+                                  const anchorVisIdx = filteredRowEntries.findIndex(
+                                    (item) => item.origIdx === lastClickedRowRef.current,
+                                  );
+                                  if (anchorVisIdx >= 0) {
+                                    const a = Math.min(anchorVisIdx, visIdx);
+                                    const b = Math.max(anchorVisIdx, visIdx);
+                                    setSelectedRows((prev) => {
+                                      const next = { ...prev };
+                                      for (let k = a; k <= b; k += 1) {
+                                        const item = filteredRowEntries[k];
+                                        if (item) next[item.origIdx] = true;
+                                      }
+                                      return next;
+                                    });
+                                    return;
+                                  }
                                 }
+                                setSelectedRows((prev) => ({ ...prev, [rowIdx]: !prev[rowIdx] }));
+                                lastClickedRowRef.current = rowIdx;
                               }}
                               onContextMenu={(e) => {
                                 e.preventDefault();
@@ -1253,6 +1370,7 @@ export function DbTableTabView({ tabId, connection, meta, onUpdateMeta }: DbTabl
                                   style={{ width: `${resolveColWidth(col)}px` }}
                                   className={[
                                     'db-grid-cell flex shrink-0 items-center gap-1 px-2.5',
+                                    stagedRow?.kind === 'delete' ? 'line-through opacity-75' : '',
                                     !isEditing && !hasFkBtn && isNumeric && cell && !cell.isNull
                                       ? 'justify-end'
                                       : 'justify-between',
@@ -1372,13 +1490,14 @@ export function DbTableTabView({ tabId, connection, meta, onUpdateMeta }: DbTabl
                   >
                     {t('db.ctxCopyValue')}
                   </button>
-                  <button
-                    type="button"
+                  <IconButton
+                    variant="ghost"
+                    label={t('pane.closeAria')}
                     onClick={() => setInspectorOpen(false)}
-                    className="cursor-pointer rounded-skin-sm px-1 text-muted hover:bg-hover hover:text-primary"
+                    className="h-[22px] w-[22px] px-0"
                   >
-                    ×
-                  </button>
+                    <SkinIcon name="close" size={14} packId={packId} />
+                  </IconButton>
                 </div>
               </div>
               <div className="flex-1 space-y-2.5 overflow-y-auto p-3 font-mono text-[11px] text-primary">
@@ -1400,9 +1519,13 @@ export function DbTableTabView({ tabId, connection, meta, onUpdateMeta }: DbTabl
                     {formatTimestampDual(activeInspector.value.text ?? '') ? (
                       <div className="skin-card-section space-y-0.5 p-2 text-[10.5px] text-accent-alt">
                         <div>
-                          Local: {formatTimestampDual(activeInspector.value.text ?? '')?.local}
+                          {t('db.inspectorLocalLabel')}:{' '}
+                          {formatTimestampDual(activeInspector.value.text ?? '')?.local}
                         </div>
-                        <div>UTC: {formatTimestampDual(activeInspector.value.text ?? '')?.utc}</div>
+                        <div>
+                          {t('db.inspectorUtcLabel')}:{' '}
+                          {formatTimestampDual(activeInspector.value.text ?? '')?.utc}
+                        </div>
                       </div>
                     ) : null}
                     <pre className="skin-card-section whitespace-pre-wrap break-all p-2.5 select-text">
@@ -1467,9 +1590,10 @@ export function DbTableTabView({ tabId, connection, meta, onUpdateMeta }: DbTabl
               <button
                 type="button"
                 onClick={() => void handleCommitStaged()}
-                className="skin-btn-primary h-[22px] cursor-pointer px-2.5 text-[10.5px] font-medium"
+                className="skin-btn-primary inline-flex h-[22px] cursor-pointer items-center gap-1.5 px-2.5 text-[10.5px] font-medium"
               >
-                {t('db.commitMutationsBtn')} (⌘S)
+                <span>{t('db.commitMutationsBtn')}</span>
+                <Keycap keys={getShortcutKeycaps('peek.save')} />
               </button>
               <button
                 type="button"
@@ -1505,10 +1629,12 @@ export function DbTableTabView({ tabId, connection, meta, onUpdateMeta }: DbTabl
           <div className="flex items-center gap-2 font-mono">
             <Select
               value={String(pageSize)}
-              onChange={(val) => {
-                setPageSize(Number(val));
-                setPage(0);
-              }}
+              onChange={(val) =>
+                runWithStagedGuard(() => {
+                  setPageSize(Number(val));
+                  setPage(0);
+                })
+              }
               size="sm"
               ariaLabel={t('db.rowsPerPageAria')}
               options={[50, 100, 200, 500].map((sz) => ({
@@ -1519,24 +1645,24 @@ export function DbTableTabView({ tabId, connection, meta, onUpdateMeta }: DbTabl
             <span className="tabular-nums-strict">
               {t('db.pageInfo', { page: page + 1, totalPages, total: totalRows })}
             </span>
-            <button
-              type="button"
-              aria-label="Previous page"
+            <IconButton
+              variant="ghost"
+              label={t('db.pagePrevAria')}
               disabled={page === 0}
-              onClick={() => setPage((p) => Math.max(0, p - 1))}
-              className="cursor-pointer rounded-skin-sm border border-subtle px-1.5 py-0.5 text-secondary hover:bg-hover disabled:opacity-40"
+              onClick={() => runWithStagedGuard(() => setPage((p) => Math.max(0, p - 1)))}
+              className="h-[22px] w-[22px] border border-subtle px-0"
             >
-              &lt;
-            </button>
-            <button
-              type="button"
-              aria-label="Next page"
+              <SkinIcon name="chevron-right" size={14} packId={packId} className="rotate-180" />
+            </IconButton>
+            <IconButton
+              variant="ghost"
+              label={t('db.pageNextAria')}
               disabled={page + 1 >= totalPages}
-              onClick={() => setPage((p) => p + 1)}
-              className="cursor-pointer rounded-skin-sm border border-subtle px-1.5 py-0.5 text-secondary hover:bg-hover disabled:opacity-40"
+              onClick={() => runWithStagedGuard(() => setPage((p) => p + 1))}
+              className="h-[22px] w-[22px] border border-subtle px-0"
             >
-              &gt;
-            </button>
+              <SkinIcon name="chevron-right" size={14} packId={packId} />
+            </IconButton>
           </div>
         ) : null}
       </div>

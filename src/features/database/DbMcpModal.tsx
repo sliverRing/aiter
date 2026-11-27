@@ -1,17 +1,28 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 
 import { useI18n } from '@/core/i18n';
 import { clipboardWriteText } from '@/core/ipc';
 import { useToastStore } from '@/core/toast';
 import { SkinIcon } from '@/design-system/icons';
-import { ModalShell, usePresence } from '@/design-system/primitives';
+import { ModalShell, SegmentedControl, usePresence } from '@/design-system/primitives';
+import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
 import { useDatabaseStore } from './store';
+
+type McpSnippetFormat = 'claude' | 'codex' | 'json';
+
+function shellQuote(arg: string): string {
+  if (/^[A-Za-z0-9_./:-]+$/.test(arg)) return arg;
+  return `'${arg.replace(/'/g, `'\\''`)}'`;
+}
 
 export function DbMcpModal() {
   const { t } = useI18n();
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
   const showToast = useToastStore((s) => s.showToast);
+  const projectRoot = useWorkspaceStore((s) => s.projectRoot);
+  const workspaceKind = useWorkspaceStore((s) => s.workspaceKind);
+  const [format, setFormat] = useState<McpSnippetFormat>('claude');
 
   const open = useDatabaseStore((s) => s.mcpModalOpen);
   const setOpen = useDatabaseStore((s) => s.setMcpModalOpen);
@@ -27,18 +38,27 @@ export function DbMcpModal() {
   if (!mounted) return null;
 
   const binPath = mcpStatus?.binaryPath || 'aiter-mcp';
-  const snippet = JSON.stringify(
-    {
-      mcpServers: {
-        aiterDbReadonly: {
-          command: binPath,
-          args: [],
-        },
-      },
-    },
-    null,
-    2,
-  );
+  const isLocalProject = workspaceKind === 'local-project' && Boolean(projectRoot);
+  const mcpArgs = isLocalProject && projectRoot ? ['--project-root', projectRoot] : ['--workbench'];
+  const cliArgTail = mcpArgs.map(shellQuote).join(' ');
+
+  const snippet =
+    format === 'claude'
+      ? `claude mcp add aiterDbReadonly -- ${shellQuote(binPath)} ${cliArgTail}`
+      : format === 'codex'
+        ? `[mcp_servers.aiterDbReadonly]\ncommand = ${JSON.stringify(binPath)}\nargs = ${JSON.stringify(mcpArgs)}`
+        : JSON.stringify(
+            {
+              mcpServers: {
+                aiterDbReadonly: {
+                  command: binPath,
+                  args: mcpArgs,
+                },
+              },
+            },
+            null,
+            2,
+          );
   const authorizedNames = connections
     .filter((c) => c.mcpReadonlyAllowed && c.envTag !== 'prod')
     .map((c) => `${c.name} (${c.envTag.toUpperCase()})`);
@@ -74,8 +94,17 @@ export function DbMcpModal() {
         </div>
 
         <div className="space-y-1.5">
-          <div className="flex items-center justify-between">
-            <span className="font-mono text-[10.5px] text-muted">{binPath}</span>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <SegmentedControl
+              value={format}
+              onChange={setFormat}
+              ariaLabel={t('db.mcpTitle')}
+              options={[
+                { id: 'claude', label: 'Claude CLI' },
+                { id: 'codex', label: 'Codex (TOML)' },
+                { id: 'json', label: 'JSON' },
+              ]}
+            />
             <button
               type="button"
               onClick={() => {
@@ -87,6 +116,7 @@ export function DbMcpModal() {
               {t('db.mcpCopySnippet')}
             </button>
           </div>
+          <div className="truncate font-mono text-[10.5px] text-muted">{binPath}</div>
           <pre className="overflow-x-auto rounded-skin-sm border border-subtle bg-terminal/70 p-2.5 font-mono text-[11px] text-primary">
             {snippet}
           </pre>

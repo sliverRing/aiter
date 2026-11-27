@@ -14,6 +14,11 @@ pub enum SkinMode {
 #[ts(export)]
 pub enum ChromeStyle {
     Modern,
+    Field,
+    Frost,
+    Moss,
+    Dusk,
+    Eink,
     Arcade,
     Pixel,
     Crt,
@@ -26,6 +31,16 @@ pub enum ChromeStyle {
 pub enum ShadowStyle {
     #[serde(rename = "glass-soft")]
     GlassSoft,
+    #[serde(rename = "field-glass")]
+    FieldGlass,
+    #[serde(rename = "frost-glass")]
+    FrostGlass,
+    #[serde(rename = "moss-glass")]
+    MossGlass,
+    #[serde(rename = "dusk-glass")]
+    DuskGlass,
+    #[serde(rename = "eink-flat")]
+    EinkFlat,
     #[serde(rename = "flat")]
     Flat,
     #[serde(rename = "arcade-glass")]

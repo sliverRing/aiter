@@ -16,7 +16,7 @@ import { useWorkspaceStore } from '@/features/workspace';
 import { lspClient } from './lspClient';
 import { loadPeekPayload } from './peekLoader';
 import { isBinaryImagePath } from './previewHelpers';
-import type { PeekSelection } from './store';
+import type { OpenDbTabRequest, PeekSelection } from './store';
 import { usePeekStore } from './store';
 import {
   type TabControllerAdapter,
@@ -71,6 +71,7 @@ interface WorkbenchPanesState {
     relPath: string,
     opts?: { mode?: PeekViewMode; line?: number | null },
   ) => Promise<void>;
+  openDbTabInPane: (paneId: string, req: OpenDbTabRequest) => string;
   closeTab: (paneId: string, tabId: string, force?: boolean) => void;
   reorderTab: (paneId: string, fromTabId: string, toTabId: string) => void;
   updateTabDraft: (paneId: string, tabId: string, content: string) => void;
@@ -357,6 +358,95 @@ export const useWorkbenchPanesStore = create<WorkbenchPanesState>((set, get) => 
       }
     }
     set({ panes: {} });
+  },
+
+  openDbTabInPane: (paneId, req) => {
+    const key =
+      req.kind === 'db-table' || req.kind === 'db-designer'
+        ? `db:${req.connectionId}:${req.kind}:${req.schemaName ?? ''}:${req.tableName ?? ''}`
+        : `db:${req.connectionId}:${req.kind}:${req.forceNew ? Date.now() : 'singleton'}`;
+    const currPane = get().panes[paneId];
+    if (!currPane) {
+      return usePeekStore.getState().openDbTab(req);
+    }
+    const existing = !req.forceNew ? currPane.tabs.find((t) => t.relPath === key) : undefined;
+    if (existing) {
+      set((s) => ({
+        panes: updateWorkbenchPane(s.panes, paneId, (curr) => ({
+          ...curr,
+          activeTabId: existing.id,
+          activeSelection: null,
+          tabs: curr.tabs.map((t) =>
+            t.id !== existing.id
+              ? t
+              : {
+                  ...t,
+                  title: req.title,
+                  dbMeta: {
+                    connectionId: req.connectionId,
+                    schemaName: req.schemaName ?? t.dbMeta?.schemaName ?? null,
+                    tableName: req.tableName ?? t.dbMeta?.tableName ?? null,
+                    draftSql: req.draftSql ?? t.dbMeta?.draftSql ?? '',
+                    initialFilters: req.initialFilters ?? t.dbMeta?.initialFilters,
+                    initialSort:
+                      req.initialSort !== undefined ? req.initialSort : t.dbMeta?.initialSort,
+                    initialViewMode: req.initialViewMode ?? t.dbMeta?.initialViewMode,
+                    viewModeNonce:
+                      req.initialViewMode !== undefined
+                        ? (t.dbMeta?.viewModeNonce ?? 0) + 1
+                        : t.dbMeta?.viewModeNonce,
+                    envTag: req.envTag ?? t.dbMeta?.envTag,
+                  },
+                },
+          ),
+        })),
+      }));
+      return existing.id;
+    }
+    const newId = `wb-tab-${++wbTabSeq}`;
+    const newTab: GlassTabState = {
+      id: newId,
+      kind: req.kind,
+      title: req.title,
+      relPath: key,
+      viewMode: 'code',
+      diffLayout: 'unified',
+      diffScope: 'head',
+      commitHash: null,
+      commitShortHash: null,
+      targetLine: null,
+      jumpNonce: 0,
+      loading: false,
+      saving: false,
+      error: null,
+      fileData: null,
+      diffData: null,
+      draftContent: '',
+      savedContent: '',
+      isDirty: false,
+      diskChangedWhileDirty: false,
+      chunkState: null,
+      dbMeta: {
+        connectionId: req.connectionId,
+        schemaName: req.schemaName ?? null,
+        tableName: req.tableName ?? null,
+        draftSql: req.draftSql ?? '',
+        initialFilters: req.initialFilters,
+        initialSort: req.initialSort,
+        initialViewMode: req.initialViewMode,
+        viewModeNonce: req.initialViewMode ? 1 : 0,
+        envTag: req.envTag,
+      },
+    };
+    set((s) => ({
+      panes: updateWorkbenchPane(s.panes, paneId, (curr) => ({
+        ...curr,
+        tabs: [...curr.tabs, newTab],
+        activeTabId: newId,
+        activeSelection: null,
+      })),
+    }));
+    return newId;
   },
 
   selectTab: (paneId, tabId) =>

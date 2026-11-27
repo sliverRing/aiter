@@ -21,6 +21,7 @@ import type {
 
 export type { UnlistenFn };
 export type MenuOpenProjectMode = 'auto' | 'new-window';
+export type MenuCloseActionMode = 'active' | 'window';
 
 export async function onPtyStatus(handler: (event: PtyStatusEvent) => void): Promise<UnlistenFn> {
   return getCurrentWindow().listen<PtyStatusEvent>('pty-status', (e) => handler(e.payload));
@@ -50,6 +51,14 @@ export async function onMenuOpenProject(
   handler: (mode: MenuOpenProjectMode) => void,
 ): Promise<UnlistenFn> {
   return getCurrentWindow().listen<MenuOpenProjectMode>('menu-open-project', (e) =>
+    handler(e.payload),
+  );
+}
+
+export async function onMenuCloseAction(
+  handler: (mode: MenuCloseActionMode) => void,
+): Promise<UnlistenFn> {
+  return getCurrentWindow().listen<MenuCloseActionMode>('menu-close-action', (e) =>
     handler(e.payload),
   );
 }

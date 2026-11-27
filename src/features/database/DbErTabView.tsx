@@ -9,13 +9,16 @@ import {
   ptyExportText,
 } from '@/core/ipc';
 import { useToastStore } from '@/core/toast';
-import { usePeekStore } from '@/features/peek';
+import { SkinIcon } from '@/design-system/icons';
+import { IconButton } from '@/design-system/primitives';
+import { type OpenDbTabRequest, usePeekStore } from '@/features/peek';
 import { DbFeedMenu } from './DbFeedMenu';
 import { buildTableDdlSnippet } from './privacyMask';
 import { useDatabaseStore } from './store';
 
 export interface DbErTabViewProps {
   connection: DbConnectionConfig;
+  onOpenDbTab?: ((req: OpenDbTabRequest) => void) | undefined;
 }
 
 type DragSession =
@@ -81,11 +84,12 @@ function serializeSvgWithComputedColors(el: SVGSVGElement): string {
   return new XMLSerializer().serializeToString(clone);
 }
 
-export function DbErTabView({ connection }: DbErTabViewProps) {
+export function DbErTabView({ connection, onOpenDbTab }: DbErTabViewProps) {
   const { t } = useI18n();
   const showToast = useToastStore((s) => s.showToast);
   const schemaTree = useDatabaseStore((s) => s.schemas[connection.id]);
-  const openDbTab = usePeekStore((s) => s.openDbTab);
+  const peekOpenDbTab = usePeekStore((s) => s.openDbTab);
+  const openDbTab = onOpenDbTab ?? peekOpenDbTab;
   const svgRef = useRef<SVGSVGElement | null>(null);
   const dragMovedRef = useRef(false);
 
@@ -405,49 +409,49 @@ export function DbErTabView({ connection }: DbErTabViewProps) {
           </g>
         </svg>
 
-        <div className="absolute right-3 bottom-3 flex gap-1">
-          <button
-            type="button"
-            aria-label="Pan left"
+        <div className="absolute right-3 bottom-3 flex items-center gap-1">
+          <IconButton
+            variant="ghost"
+            label={t('db.erPanLeftAria')}
             onClick={() => setPan((p) => ({ ...p, x: p.x + 40 }))}
-            className="cursor-pointer rounded-[4px] border border-subtle bg-surface/80 px-2 py-0.5 text-[10px] text-secondary hover:text-primary"
+            className="border border-subtle bg-surface/80"
           >
-            &lt;
-          </button>
-          <button
-            type="button"
-            aria-label="Pan up"
+            <SkinIcon name="chevron-right" size={14} className="rotate-180" />
+          </IconButton>
+          <IconButton
+            variant="ghost"
+            label={t('db.erPanUpAria')}
             onClick={() => setPan((p) => ({ ...p, y: p.y + 40 }))}
-            className="cursor-pointer rounded-[4px] border border-subtle bg-surface/80 px-2 py-0.5 text-[10px] text-secondary hover:text-primary"
+            className="border border-subtle bg-surface/80"
           >
-            ^
-          </button>
+            <SkinIcon name="chevron-down" size={14} className="rotate-180" />
+          </IconButton>
           <button
             type="button"
             onClick={() => {
               setPan({ x: 24, y: 24 });
               setZoom(1);
             }}
-            className="cursor-pointer rounded-[4px] border border-subtle bg-surface/80 px-2 py-0.5 text-[10px] text-secondary hover:text-primary"
+            className="h-[24px] cursor-pointer rounded-skin-sm border border-subtle bg-surface/80 px-2 text-[10.5px] text-secondary hover:bg-hover hover:text-primary"
           >
-            Reset
+            {t('db.erResetViewBtn')}
           </button>
-          <button
-            type="button"
-            aria-label="Pan down"
+          <IconButton
+            variant="ghost"
+            label={t('db.erPanDownAria')}
             onClick={() => setPan((p) => ({ ...p, y: p.y - 40 }))}
-            className="cursor-pointer rounded-[4px] border border-subtle bg-surface/80 px-2 py-0.5 text-[10px] text-secondary hover:text-primary"
+            className="border border-subtle bg-surface/80"
           >
-            v
-          </button>
-          <button
-            type="button"
-            aria-label="Pan right"
+            <SkinIcon name="chevron-down" size={14} />
+          </IconButton>
+          <IconButton
+            variant="ghost"
+            label={t('db.erPanRightAria')}
             onClick={() => setPan((p) => ({ ...p, x: p.x - 40 }))}
-            className="cursor-pointer rounded-[4px] border border-subtle bg-surface/80 px-2 py-0.5 text-[10px] text-secondary hover:text-primary"
+            className="border border-subtle bg-surface/80"
           >
-            &gt;
-          </button>
+            <SkinIcon name="chevron-right" size={14} />
+          </IconButton>
         </div>
       </div>
     </div>

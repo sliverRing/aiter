@@ -1,9 +1,11 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+#[cfg(target_os = "macos")]
+use tauri::TitleBarStyle;
 use tauri::{
-    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Theme, TitleBarStyle, WebviewUrl,
-    WebviewWindow, WebviewWindowBuilder, WindowEvent,
+    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Theme, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder, WindowEvent,
 };
 use uuid::Uuid;
 
@@ -26,12 +28,12 @@ pub fn build_workspace_window(
         .title(title)
         .inner_size(1240.0, 820.0)
         .min_inner_size(820.0, 540.0)
-        .transparent(true)
-        .hidden_title(true)
-        .title_bar_style(TitleBarStyle::Overlay)
         .theme(Some(Theme::Dark));
     #[cfg(target_os = "macos")]
     let builder = builder
+        .transparent(true)
+        .hidden_title(true)
+        .title_bar_style(TitleBarStyle::Overlay)
         .accept_first_mouse(true)
         .traffic_light_position(LogicalPosition::new(14.0, 22.0));
     let win = builder

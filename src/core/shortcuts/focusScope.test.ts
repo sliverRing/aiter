@@ -57,11 +57,14 @@ describe('Focus-Scoped shortcuts', () => {
     ).toBe('terminal');
   });
 
-  it('prevents terminal Cmd+D, Cmd+F, and Cmd+W from overriding editor focus', () => {
+  it('prevents terminal-only splits/find from overriding editor focus while routing Cmd+W/Cmd+T in tab windows', () => {
     expect(isActionAllowedInScope('terminal.splitRight', 'editor')).toBe(false);
     expect(isActionAllowedInScope('terminal.splitDown', 'editor')).toBe(false);
     expect(isActionAllowedInScope('terminal.find', 'editor')).toBe(false);
-    expect(isActionAllowedInScope('terminal.closePane', 'editor')).toBe(false);
+    expect(isActionAllowedInScope('terminal.closePane', 'modal')).toBe(false);
+    expect(isActionAllowedInScope('terminal.closePane', 'editor')).toBe(true);
+    expect(isActionAllowedInScope('terminal.closePane', 'grid')).toBe(true);
+    expect(isActionAllowedInScope('peek.toggleWordWrap', 'editor')).toBe(true);
 
     expect(isActionAllowedInScope('terminal.splitRight', 'terminal')).toBe(true);
     expect(isActionAllowedInScope('terminal.find', 'terminal')).toBe(true);

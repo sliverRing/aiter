@@ -207,14 +207,14 @@ export function BackgroundSettingsSection() {
                 <div className="flex w-[240px] max-w-full items-center gap-2.5">
                   <Slider
                     min={5}
-                    max={100}
+                    max={75}
                     step={1}
-                    value={Math.round(opacity * 100)}
+                    value={Math.min(75, Math.round(opacity * 100))}
                     ariaLabel={t('settings.appearance.bgOpacityLabel')}
                     onChange={(pct) => setOpacity(pct / 100)}
                   />
                   <span className="w-[38px] shrink-0 text-right font-mono text-[11px] text-primary tabular-nums-strict">
-                    {Math.round(opacity * 100)}%
+                    {Math.min(75, Math.round(opacity * 100))}%
                   </span>
                 </div>
               </div>

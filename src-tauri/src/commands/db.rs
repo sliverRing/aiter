@@ -25,17 +25,48 @@ pub async fn db_connections_list(
 ) -> Result<Vec<DbConnectionConfig>, AppError> {
     let mgr = Arc::clone(&state.db_manager);
     tauri::async_runtime::spawn_blocking(move || {
-        mgr.list_connections_scoped(project_root.as_deref())
+        if project_root.as_deref() == Some("*") {
+            mgr.list_connections()
+        } else {
+            mgr.list_connections_scoped(project_root.as_deref())
+        }
     })
     .await
     .map_err(|e| AppError::new(crate::error::ErrorCode::InternalError, e.to_string()))?
 }
 
+fn authorize_discovered_source_roots(
+    window: &tauri::Window,
+    state: &AppState,
+    req: &DbConnectionSaveRequest,
+) -> Result<(), AppError> {
+    if req
+        .discovered_source_id
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+    {
+        if req.config.pinned_project_roots.is_empty() {
+            return Err(AppError::new(
+                crate::error::ErrorCode::PathOutOfBounds,
+                "Discovered source requires an authorized project root",
+            ));
+        }
+        for root in &req.config.pinned_project_roots {
+            state
+                .window_registry
+                .authorize_project_root(window.label(), root)?;
+        }
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn db_connection_save(
+    window: tauri::Window,
     state: State<'_, AppState>,
     req: DbConnectionSaveRequest,
 ) -> Result<DbConnectionConfig, AppError> {
+    authorize_discovered_source_roots(&window, &state, &req)?;
     let mgr = Arc::clone(&state.db_manager);
     tauri::async_runtime::spawn_blocking(move || mgr.save_connection(req))
         .await
@@ -52,9 +83,11 @@ pub async fn db_connection_delete(state: State<'_, AppState>, id: String) -> Res
 
 #[tauri::command]
 pub async fn db_connection_test(
+    window: tauri::Window,
     state: State<'_, AppState>,
     req: DbConnectionSaveRequest,
 ) -> Result<DbConnectionTestResult, AppError> {
+    authorize_discovered_source_roots(&window, &state, &req)?;
     let mgr = Arc::clone(&state.db_manager);
     tauri::async_runtime::spawn_blocking(move || mgr.test_connection(&req, None))
         .await
@@ -71,9 +104,13 @@ pub async fn db_parse_uri(
 
 #[tauri::command]
 pub async fn db_discover_project_sources(
+    window: tauri::Window,
     state: State<'_, AppState>,
     project_root: String,
 ) -> Result<Vec<DbDiscoveredSource>, AppError> {
+    state
+        .window_registry
+        .authorize_project_root(window.label(), &project_root)?;
     let mgr = Arc::clone(&state.db_manager);
     tauri::async_runtime::spawn_blocking(move || Ok(mgr.discover_project_sources(&project_root)))
         .await
@@ -145,8 +182,11 @@ pub async fn db_disconnect(
 }
 
 #[tauri::command]
-pub fn db_session_status(state: State<'_, AppState>, connection_id: String) -> DbSessionStatus {
-    state.db_manager.session_status(&connection_id)
+pub fn db_session_status(
+    state: State<'_, AppState>,
+    connection_id: String,
+) -> Result<DbSessionStatus, AppError> {
+    Ok(state.db_manager.session_status(&connection_id))
 }
 
 #[tauri::command]
@@ -263,14 +303,15 @@ pub async fn db_query_cancel(
 }
 
 #[tauri::command]
-pub fn db_preview_mutations(
+pub async fn db_preview_mutations(
     state: State<'_, AppState>,
     connection_id: String,
     mutations: Vec<CellMutation>,
 ) -> Result<DbMutationPreview, AppError> {
-    state
-        .db_manager
-        .preview_mutations(&connection_id, &mutations)
+    let mgr = Arc::clone(&state.db_manager);
+    tauri::async_runtime::spawn_blocking(move || mgr.preview_mutations(&connection_id, &mutations))
+        .await
+        .map_err(|e| AppError::new(crate::error::ErrorCode::InternalError, e.to_string()))?
 }
 
 #[tauri::command]
@@ -387,11 +428,14 @@ pub async fn db_query_history_delete(
 }
 
 #[tauri::command]
-pub fn db_ddl_preview(
+pub async fn db_ddl_preview(
     state: State<'_, AppState>,
     spec: DbTableDesignSpec,
 ) -> Result<DbDdlPreviewResult, AppError> {
-    state.db_manager.preview_ddl(&spec)
+    let mgr = Arc::clone(&state.db_manager);
+    tauri::async_runtime::spawn_blocking(move || mgr.preview_ddl(&spec))
+        .await
+        .map_err(|e| AppError::new(crate::error::ErrorCode::InternalError, e.to_string()))?
 }
 
 #[tauri::command]
@@ -442,8 +486,9 @@ pub async fn db_import_data(
 }
 
 #[tauri::command]
-pub fn db_transfer_cancel(state: State<'_, AppState>, transfer_id: String) {
+pub fn db_transfer_cancel(state: State<'_, AppState>, transfer_id: String) -> Result<(), AppError> {
     state.db_manager.cancel_transfer(&transfer_id);
+    Ok(())
 }
 
 #[tauri::command]

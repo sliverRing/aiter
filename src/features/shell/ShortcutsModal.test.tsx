@@ -84,7 +84,7 @@ describe('ShortcutsModal, Titlebar button replacement, and SettingsModal tab cle
 
     // Windowed macOS reserves traffic-light space; fullscreen collapses it cleanly
     const trafficSpacer = host.querySelector<HTMLDivElement>('[data-traffic-spacer="true"]');
-    expect(trafficSpacer?.style.width).toBe('76px');
+    expect(trafficSpacer?.style.width).toBe('var(--dim-traffic-lights-safe-w, 76px)');
     fullscreenMock = true;
     await act(async () => {
       window.dispatchEvent(new Event('resize'));

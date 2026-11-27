@@ -5,7 +5,8 @@ import { clipboardWriteText } from '@/core/ipc';
 import { useToastStore } from '@/core/toast';
 import { SkinIcon } from '@/design-system/icons';
 import { FloatingMenu } from '@/design-system/primitives';
-import { collectLeafPaneIds, useTerminalStore } from '@/features/terminal';
+import { collectLeafPaneIds, useDraftStore, useTerminalStore } from '@/features/terminal';
+import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
 
 export interface DbFeedMenuProps {
@@ -19,6 +20,11 @@ export function DbFeedMenu({ label, buildPayload, compact = false }: DbFeedMenuP
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
   const [open, setOpen] = useState(false);
   const anchorRef = useRef<HTMLButtonElement | null>(null);
+
+  const workspaceKind = useWorkspaceStore((s) => s.workspaceKind);
+  const dbTerminalOpen = useWorkspaceStore((s) => s.dbTerminalOpen);
+  const setDbTerminalOpen = useWorkspaceStore((s) => s.setDbTerminalOpen);
+  const terminalHiddenInDb = workspaceKind === 'database-workbench' && !dbTerminalOpen;
 
   const runningKey = useTerminalStore((s) => {
     const active = s.tabs.find((tab) => tab.id === s.activeTabId);
@@ -88,35 +94,70 @@ export function DbFeedMenu({ label, buildPayload, compact = false }: DbFeedMenuP
         align="end"
         minWidth={200}
       >
-        <button
-          type="button"
-          role="menuitem"
-          onClick={() => void sendTo('active')}
-          className="flex w-full cursor-pointer items-center justify-between rounded-skin-sm px-2 py-1 text-left text-[11px] text-primary hover:bg-hover"
-        >
-          <span>{t('db.feedTargetActive')}</span>
-        </button>
-        {runningPanes.map((pane) => (
-          <button
-            key={pane.id}
-            type="button"
-            role="menuitem"
-            onClick={() => void sendTo(pane.id)}
-            className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-skin-sm px-2 py-1 text-left text-[11px] text-secondary hover:bg-hover hover:text-primary"
-          >
-            <span className="truncate">
-              [{pane.index}] {pane.title}
-            </span>
-          </button>
-        ))}
-        <button
-          type="button"
-          role="menuitem"
-          onClick={() => void sendTo('all')}
-          className="mt-0.5 flex w-full cursor-pointer items-center justify-between border-t border-subtle rounded-skin-sm px-2 pt-1.5 pb-1 text-left text-[11px] text-accent-alt hover:bg-hover"
-        >
-          <span>{t('db.feedTargetAll')}</span>
-        </button>
+        {terminalHiddenInDb ? (
+          <>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setOpen(false);
+                const payload = buildPayload();
+                if (!payload.trim()) return;
+                setDbTerminalOpen(true);
+                useDraftStore.getState().openDraft(payload);
+              }}
+              className="flex w-full cursor-pointer items-center justify-between rounded-skin-sm px-2 py-1 text-left text-[11px] text-accent-alt hover:bg-hover"
+            >
+              <span>{t('db.feedOpenTerminalAndInject')}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setOpen(false);
+                const payload = buildPayload();
+                if (!payload.trim()) return;
+                void clipboardWriteText(payload).catch(() => {});
+                showToast(t('db.feedCopiedToast'), 'info');
+              }}
+              className="mt-0.5 flex w-full cursor-pointer items-center justify-between border-t border-subtle rounded-skin-sm px-2 pt-1.5 pb-1 text-left text-[11px] text-primary hover:bg-hover"
+            >
+              <span>{t('common.copy')}</span>
+            </button>
+          </>
+        ) : (
+          <>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => void sendTo('active')}
+              className="flex w-full cursor-pointer items-center justify-between rounded-skin-sm px-2 py-1 text-left text-[11px] text-primary hover:bg-hover"
+            >
+              <span>{t('db.feedTargetActive')}</span>
+            </button>
+            {runningPanes.map((pane) => (
+              <button
+                key={pane.id}
+                type="button"
+                role="menuitem"
+                onClick={() => void sendTo(pane.id)}
+                className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-skin-sm px-2 py-1 text-left text-[11px] text-secondary hover:bg-hover hover:text-primary"
+              >
+                <span className="truncate">
+                  [{pane.index}] {pane.title}
+                </span>
+              </button>
+            ))}
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => void sendTo('all')}
+              className="mt-0.5 flex w-full cursor-pointer items-center justify-between border-t border-subtle rounded-skin-sm px-2 pt-1.5 pb-1 text-left text-[11px] text-accent-alt hover:bg-hover"
+            >
+              <span>{t('db.feedTargetAll')}</span>
+            </button>
+          </>
+        )}
       </FloatingMenu>
     </div>
   );

@@ -84,6 +84,8 @@ fn transform_split_node(node: &SplitLayoutNode, keep_tail: bool) -> SplitLayoutN
             title,
             custom_title,
             live_cwd,
+            worktree_root,
+            worktree_branch,
             ai_session_id,
             ghost_tail_lines,
             workbench_state: _,
@@ -92,6 +94,8 @@ fn transform_split_node(node: &SplitLayoutNode, keep_tail: bool) -> SplitLayoutN
             title: title.clone(),
             custom_title: *custom_title,
             live_cwd: live_cwd.clone(),
+            worktree_root: worktree_root.clone(),
+            worktree_branch: worktree_branch.clone(),
             ai_session_id: ai_session_id.clone(),
             ghost_tail_lines: if keep_tail {
                 redact_lines(ghost_tail_lines, MAX_GHOST_TAIL_LINES)

@@ -82,10 +82,12 @@ pub fn close_orphan_peek_windows(app: &AppHandle, owner_label: &str) {
 #[tauri::command]
 pub async fn window_register_project(
     app: AppHandle,
+    window: tauri::Window,
     state: State<'_, AppState>,
-    window_label: String,
+    _window_label: Option<String>,
     project_root: Option<String>,
 ) -> Result<Option<ProjectConfig>, AppError> {
+    let window_label = window.label().to_string();
     let Some(root) = project_root.filter(|s| !s.trim().is_empty()) else {
         state
             .window_registry
@@ -109,9 +111,18 @@ pub async fn window_register_project(
     state
         .ide_bridge
         .sync_open_workspaces(&state.window_registry.list_local_project_roots());
-    state
-        .fs_watcher
-        .watch_project(&app, &window_label, &cfg.path);
+    let path_env = state
+        .env_service
+        .get_or_probe()
+        .env_map
+        .get("PATH")
+        .cloned();
+    state.fs_watcher.watch_project(
+        &window_label,
+        &cfg.path,
+        path_env,
+        Arc::new(crate::TauriFsWatchSink { app: app.clone() }),
+    );
     if let Some(win) = app.get_webview_window(&window_label) {
         let _ = win.set_title(&format!("Aiter — {}", cfg.name));
     }
@@ -197,9 +208,18 @@ pub fn open_or_focus_project_window(
             state
                 .window_registry
                 .register_local_project(&target_label, &cfg.path);
-            state
-                .fs_watcher
-                .watch_project(app, &target_label, &cfg.path);
+            let path_env = state
+                .env_service
+                .get_or_probe()
+                .env_map
+                .get("PATH")
+                .cloned();
+            state.fs_watcher.watch_project(
+                &target_label,
+                &cfg.path,
+                path_env,
+                Arc::new(crate::TauriFsWatchSink { app: app.clone() }),
+            );
             let _ = win.set_title(&format!("Aiter — {}", cfg.name));
             crate::sync_live_window_session(app);
             return Ok(WindowOpenProjectResult {
@@ -243,12 +263,15 @@ pub async fn window_open_project(
 #[tauri::command]
 pub async fn window_close_cleanup(
     app: AppHandle,
+    window: tauri::Window,
     state: State<'_, AppState>,
-    window_label: String,
+    _window_label: Option<String>,
 ) -> Result<(), AppError> {
+    let window_label = window.label().to_string();
     close_orphan_peek_windows(&app, &window_label);
     state.fs_watcher.unwatch_window(&window_label);
     state.window_registry.remove_window(&window_label);
+    state.ide_bridge.remove_window(&window_label);
     crate::sync_live_window_session(&app);
     let pty_manager = Arc::clone(&state.pty_manager);
     tauri::async_runtime::spawn_blocking(move || pty_manager.kill_by_window(&window_label))
@@ -260,17 +283,19 @@ pub async fn window_close_cleanup(
 #[tauri::command]
 pub fn window_close_check_return_welcome(
     app: AppHandle,
+    window: tauri::Window,
     state: State<'_, AppState>,
-    window_label: String,
-) -> bool {
-    let (kind, _) = state.window_registry.window_snapshot(&window_label);
+    _window_label: Option<String>,
+) -> Result<bool, AppError> {
+    let window_label = window.label();
+    let (kind, _) = state.window_registry.window_snapshot(window_label);
     if kind == WorkspaceKind::Welcome {
-        return false;
+        return Ok(false);
     }
     let has_other_window = app.webview_windows().keys().any(|lbl| {
-        lbl != &window_label
+        lbl != window_label
             && lbl != crate::services::platform::quick_terminal::QUICK_TERMINAL_LABEL
             && !lbl.starts_with("peek-")
     });
-    !has_other_window
+    Ok(!has_other_window)
 }

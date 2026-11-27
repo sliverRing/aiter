@@ -20,7 +20,11 @@ import { usePeekStore } from '@/features/peek';
 import { usePresetStore } from '@/features/presets';
 import { useRemoteStore } from '@/features/remote';
 import { useSearchStore } from '@/features/search';
-import { captureCurrentShortcutContext, requestCloseCurrentWorkspace } from '@/features/shell';
+import {
+  captureCurrentShortcutContext,
+  executeAction,
+  requestCloseCurrentWorkspace,
+} from '@/features/shell';
 import { useTreeStore } from '@/features/sidebar';
 import { useDraftStore, useTerminalStore } from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
@@ -60,7 +64,6 @@ export function CommandPaletteModal() {
   const activeTabId = useTerminalStore((s) => s.activeTabId);
   const panes = useTerminalStore((s) => s.panes);
   const createTab = useTerminalStore((s) => s.createTab);
-  const reopenLastClosed = useTerminalStore((s) => s.reopenLastClosed);
   const splitPane = useTerminalStore((s) => s.splitPane);
   const toggleZoomPane = useTerminalStore((s) => s.toggleZoomPane);
   const showToast = useToastStore((s) => s.showToast);
@@ -143,13 +146,13 @@ export function CommandPaletteModal() {
       keycaps: getShortcutKeycaps('terminal.draftBox'),
       run: wrap(() => openDraft()),
     },
-    ...(hasProject
+    ...(hasWorkspace
       ? [
           {
             id: 'quick-open',
             category: t('palette.catWorkspace'),
             label: t('palette.cmdQuickOpen'),
-            search: 'quick open file search inject',
+            search: 'quick open file database table ssh search inject',
             icon: 'search' as SemanticIconId,
             keycaps: getShortcutKeycaps('workspace.quickOpen'),
             run: wrap(() => setQuickOpenVisible(true)),
@@ -173,8 +176,7 @@ export function CommandPaletteModal() {
       icon: 'resume-session',
       keycaps: getShortcutKeycaps('terminal.reopenClosed'),
       run: wrap(() => {
-        const ok = reopenLastClosed();
-        showToast(t(ok ? 'toast.reopenedClosed' : 'toast.reopenEmpty'), 'info');
+        void executeAction('terminal.reopenClosed');
       }),
     },
     {
@@ -361,18 +363,22 @@ export function CommandPaletteModal() {
               useSearchStore.getState().requestFocus();
             }),
           },
-          {
-            id: 'toggle-git-changes',
-            category: t('palette.catWorkspace'),
-            label: t('palette.cmdToggleChanges'),
-            search: 'git changes diff sidebar explorer view',
-            icon: 'git-changes' as SemanticIconId,
-            run: wrap(() => {
-              if (useWorkspaceStore.getState().sidebarCollapsed) toggleSidebar();
-              const tree = useTreeStore.getState();
-              tree.setActiveView(tree.activeView === 'changes' ? 'tree' : 'changes');
-            }),
-          },
+          ...(isGitRepo && workspaceKind !== 'remote-sftp'
+            ? [
+                {
+                  id: 'toggle-git-changes',
+                  category: t('palette.catWorkspace'),
+                  label: t('palette.cmdToggleChanges'),
+                  search: 'git changes diff sidebar explorer view',
+                  icon: 'git-changes' as SemanticIconId,
+                  run: wrap(() => {
+                    if (useWorkspaceStore.getState().sidebarCollapsed) toggleSidebar();
+                    const tree = useTreeStore.getState();
+                    tree.setActiveView(tree.activeView === 'changes' ? 'tree' : 'changes');
+                  }),
+                },
+              ]
+            : []),
         ]
       : []),
     ...(hasProject && peekOpen
@@ -401,28 +407,37 @@ export function CommandPaletteModal() {
               if (peek.isOpen) peek.toggleExpanded();
             }),
           },
-          {
-            id: 'peek-toggle-mode',
-            category: t('palette.catWorkspace'),
-            label: t('palette.cmdPeekToggleMode'),
-            search: 'glass peek code diff view switch',
-            icon: 'view-diff' as SemanticIconId,
-            run: wrap(() => {
-              const peek = usePeekStore.getState();
-              if (peek.isOpen) void peek.setViewMode(peek.viewMode === 'diff' ? 'code' : 'diff');
-            }),
-          },
-          {
-            id: 'format-file',
-            category: t('palette.catWorkspace'),
-            label: t('palette.cmdFormatFile'),
-            search: 'format code biome prettier rustfmt gofmt ruff',
-            icon: 'view-code' as SemanticIconId,
-            run: wrap(() => {
-              const peek = usePeekStore.getState();
-              if (peek.isOpen) void peek.formatActiveFile();
-            }),
-          },
+          ...(isGitRepo && workspaceKind !== 'remote-sftp'
+            ? [
+                {
+                  id: 'peek-toggle-mode',
+                  category: t('palette.catWorkspace'),
+                  label: t('palette.cmdPeekToggleMode'),
+                  search: 'glass peek code diff view switch',
+                  icon: 'view-diff' as SemanticIconId,
+                  run: wrap(() => {
+                    const peek = usePeekStore.getState();
+                    if (peek.isOpen)
+                      void peek.setViewMode(peek.viewMode === 'diff' ? 'code' : 'diff');
+                  }),
+                },
+              ]
+            : []),
+          ...(workspaceKind !== 'remote-sftp'
+            ? [
+                {
+                  id: 'format-file',
+                  category: t('palette.catWorkspace'),
+                  label: t('palette.cmdFormatFile'),
+                  search: 'format code biome prettier rustfmt gofmt ruff',
+                  icon: 'view-code' as SemanticIconId,
+                  run: wrap(() => {
+                    const peek = usePeekStore.getState();
+                    if (peek.isOpen) void peek.formatActiveFile();
+                  }),
+                },
+              ]
+            : []),
           {
             id: 'toggle-word-wrap',
             category: t('palette.catWorkspace'),
@@ -434,17 +449,21 @@ export function CommandPaletteModal() {
               if (peek.isOpen) peek.toggleWordWrap();
             }),
           },
-          {
-            id: 'peek-detach',
-            category: t('palette.catWorkspace'),
-            label: t('palette.cmdPeekDetach'),
-            search: 'glass peek detach popout window secondary monitor',
-            icon: 'detach-window' as SemanticIconId,
-            run: wrap(() => {
-              const peek = usePeekStore.getState();
-              if (peek.isOpen) void peek.detachToWindow();
-            }),
-          },
+          ...(workspaceKind !== 'remote-sftp'
+            ? [
+                {
+                  id: 'peek-detach',
+                  category: t('palette.catWorkspace'),
+                  label: t('palette.cmdPeekDetach'),
+                  search: 'glass peek detach popout window secondary monitor',
+                  icon: 'detach-window' as SemanticIconId,
+                  run: wrap(() => {
+                    const peek = usePeekStore.getState();
+                    if (peek.isOpen) void peek.detachToWindow();
+                  }),
+                },
+              ]
+            : []),
         ]
       : []),
     ...(hasProject && isGitRepo

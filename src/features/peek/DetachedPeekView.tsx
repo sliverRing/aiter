@@ -7,6 +7,7 @@ import {
   getCurrentWindowLabel,
   normalizeIpcError,
   onFsChanged,
+  onMenuCloseAction,
   onPeekOpenFile,
   onSettingsChanged,
   onWindowCloseRequested,
@@ -15,9 +16,10 @@ import {
   windowEmitPeekInject,
   windowTakePeekPayload,
 } from '@/core/ipc';
-import { isMacPlatform } from '@/core/shortcuts/registry';
+import { isMacPlatform, matchDetachedPeekAction } from '@/core/shortcuts/registry';
 import { useToastStore } from '@/core/toast';
-import { SkinAmbientStage, useWindowFullscreen } from '@/design-system/primitives';
+import { SkinAmbientStage } from '@/design-system/primitives';
+import { useWindowFullscreen } from '@/features/shell';
 import { useWorkspaceStore } from '@/features/workspace';
 import { applySkin, useSkinStore } from '@/skins';
 import { GlassPeekTabBar } from './GlassPeekTabBar';
@@ -172,6 +174,14 @@ export function DetachedPeekView() {
         }).catch(() => {});
         return true;
       }),
+      onMenuCloseAction((closeMode) => {
+        const cur = usePeekStore.getState();
+        if (closeMode === 'active' && cur.activeTabId) {
+          cur.closeTab(cur.activeTabId);
+          return;
+        }
+        void destroyCurrentWindow();
+      }),
     ]).then((fns) => {
       if (cancelled) {
         for (const fn of fns) fn();
@@ -181,27 +191,29 @@ export function DetachedPeekView() {
     });
 
     const onKeyDown = (e: KeyboardEvent) => {
-      const mod = isMacPlatform() ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
-      if (!mod) return;
-      const key = e.key.toLowerCase();
+      const action = matchDetachedPeekAction(e);
+      if (!action) return;
       const cur = usePeekStore.getState();
-      if (key === 's' && !e.shiftKey && !e.altKey) {
+      if (action === 'peek.toggleWordWrap') {
+        e.preventDefault();
+        cur.toggleWordWrap();
+      } else if (action === 'peek.save') {
         if (cur.activeTabId) {
           e.preventDefault();
           void cur.saveTabById(cur.activeTabId);
         }
-      } else if (key === 'w' && !e.shiftKey && !e.altKey) {
+      } else if (action === 'terminal.closePane') {
         if (cur.activeTabId) {
           e.preventDefault();
           cur.closeTab(cur.activeTabId);
         }
-      } else if (e.shiftKey && !e.altKey && (e.key === '[' || e.key === ']')) {
+      } else if (action === 'terminal.prevTab' || action === 'terminal.nextTab') {
         if (cur.tabs.length > 1 && cur.activeTabId) {
           e.preventDefault();
           const idx = cur.tabs.findIndex((tab) => tab.id === cur.activeTabId);
           if (idx !== -1) {
             const nextIdx =
-              e.key === '['
+              action === 'terminal.prevTab'
                 ? (idx - 1 + cur.tabs.length) % cur.tabs.length
                 : (idx + 1) % cur.tabs.length;
             const target = cur.tabs[nextIdx];
@@ -349,10 +361,10 @@ export function DetachedPeekView() {
   return (
     <div className="app-shell relative flex h-screen w-screen flex-col overflow-hidden">
       <SkinAmbientStage variant="workspace" chromeStyle={chromeStyle} fxEnabled={fxEnabled} />
-      <header className="glass-chrome flex h-titlebar shrink-0 items-center gap-2 px-2 select-none">
+      <header className="glass-chrome relative z-20 flex h-titlebar shrink-0 items-center gap-2 px-2 select-none">
         <div
           data-tauri-drag-region
-          style={{ width: showTrafficLights ? '76px' : '4px' }}
+          style={{ width: showTrafficLights ? 'var(--dim-traffic-lights-safe-w, 76px)' : '4px' }}
           className="titlebar-sidebar-spacer h-full shrink-0"
         />
         <div
@@ -362,10 +374,10 @@ export function DetachedPeekView() {
           {titleLabel}
         </div>
         <div data-tauri-drag-region className="shrink-0 pr-2 font-mono text-[10.5px] text-muted">
-          {tabsState.length > 1 ? `${tabsState.length} tabs` : ''}
+          {tabsState.length > 1 ? t('peek.detachedTabsCount', { count: tabsState.length }) : ''}
         </div>
       </header>
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-2 pb-2">
+      <div className="relative z-10 flex min-h-0 flex-1 flex-col overflow-hidden px-2 pb-2">
         <div
           data-focus-scope="editor"
           className="glass-peek-panel flex min-h-0 flex-1 flex-col overflow-hidden rounded-skin-md"

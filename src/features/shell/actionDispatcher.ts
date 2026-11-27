@@ -221,7 +221,7 @@ export async function executeAction(actionId: ActionId): Promise<boolean> {
         ws.toggleSidebar();
         return true;
       }
-      if (!inWorkspace) return false;
+      if (!inWorkspace || ws.workspaceKind === 'remote-sftp') return false;
       if (ws.sidebarCollapsed) ws.toggleSidebar();
       useTreeStore.getState().setActiveView('database');
       return true;
@@ -275,6 +275,10 @@ export async function executeAction(actionId: ActionId): Promise<boolean> {
     case 'peek.toggleExpand':
       if (!inWorkspace || !peek.isOpen) return false;
       peek.toggleExpanded();
+      return true;
+    case 'peek.toggleWordWrap':
+      if (!inWorkspace || !peek.isOpen) return false;
+      peek.toggleWordWrap();
       return true;
     case 'peek.save': {
       if (!hasProject) return false;
@@ -375,7 +379,10 @@ export async function executeAction(actionId: ActionId): Promise<boolean> {
       if (!inWorkspace) return false;
       return term.jumpNextAttention();
     case 'terminal.closePane': {
-      if (!inWorkspace) return false;
+      if (!inWorkspace) {
+        await destroyCurrentWindow();
+        return true;
+      }
       const embeddedPaneEl = (document.activeElement as HTMLElement | null)?.closest(
         '[data-embedded-workbench-pane]',
       );
@@ -388,7 +395,10 @@ export async function executeAction(actionId: ActionId): Promise<boolean> {
         }
       }
       if (
-        (focusScope === 'editor' || peek.presentation === 'expanded') &&
+        (focusScope === 'editor' ||
+          focusScope === 'grid' ||
+          peek.presentation === 'expanded' ||
+          (ws.workspaceKind === 'database-workbench' && !ws.dbTerminalOpen)) &&
         peek.isOpen &&
         peek.activeTabId
       ) {
@@ -398,17 +408,26 @@ export async function executeAction(actionId: ActionId): Promise<boolean> {
         }
         return true;
       }
-      if (!activeTab) return false;
-      if (!canClosePaneInWorkspace(term.tabs, term.panes, activeTab.focusedPaneId)) return false;
-      const busy = term.countBusyInPane(activeTab.focusedPaneId);
-      if (busy === 0) {
-        term.closePaneForce(activeTab.focusedPaneId);
-      } else {
-        ws.requestConfirm({
-          title: translate()('confirm.closeTitle'),
-          body: translate()('confirm.closePaneBody', { count: busy }),
-          onConfirm: () => term.closePaneForce(activeTab.focusedPaneId),
-        });
+      if (
+        activeTab &&
+        !(ws.workspaceKind === 'database-workbench' && !ws.dbTerminalOpen) &&
+        canClosePaneInWorkspace(term.tabs, term.panes, activeTab.focusedPaneId)
+      ) {
+        const busy = term.countBusyInPane(activeTab.focusedPaneId);
+        if (busy === 0) {
+          term.closePaneForce(activeTab.focusedPaneId);
+        } else {
+          ws.requestConfirm({
+            title: translate()('confirm.closeTitle'),
+            body: translate()('confirm.closePaneBody', { count: busy }),
+            onConfirm: () => term.closePaneForce(activeTab.focusedPaneId),
+          });
+        }
+        return true;
+      }
+      const shouldDestroy = await requestCloseCurrentWorkspace();
+      if (shouldDestroy) {
+        await destroyCurrentWindow();
       }
       return true;
     }

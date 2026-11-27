@@ -57,6 +57,7 @@ vi.mock('@/core/ipc', () => ({
     ttlSecs: 60n,
     stringValue: 'ok',
     entries: [],
+    truncated: false,
   })),
   dbRedisUpdate: vi.fn(async () => {}),
   dbRedisDelete: vi.fn(async () => {}),
@@ -97,6 +98,7 @@ const TEST_CONN: DbConnectionConfig = {
   readOnly: false,
   mcpReadonlyAllowed: true,
   pinnedProjectRoots: ['/repo/aiter'],
+  workbenchVisible: false,
   redisDb: null,
   extraParams: {},
 };

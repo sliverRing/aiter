@@ -27,6 +27,8 @@ export type ClosedItem =
       title: string;
       presetId: string | null;
       liveCwd: string | null;
+      worktreeRoot: string | null;
+      worktreeBranch: string | null;
       aiSessionId: string | null;
       ghostTailLines: string[];
     }
@@ -79,6 +81,9 @@ export interface PaneModel {
   ptyId: string | null;
   title: string;
   customTitle?: boolean | undefined;
+  promptTitled?: boolean | undefined;
+  pendingPromptHint?: string | null | undefined;
+  assignedSessionId?: string | null | undefined;
   presetId: string | null;
   resumePresetId: string | null;
   resumeFallbackReason: ResumeFallbackReason | null;
@@ -224,7 +229,10 @@ export type AutoResumeBuildResult =
  * AI CLI presets require an exact `aiSessionId` so multi-pane sessions never collide on `--last`.
  */
 export function tryBuildAutoResumeLaunchSpec(
-  pane: Pick<PaneModel, 'title' | 'presetId' | 'resumePresetId' | 'aiSessionId'>,
+  pane: Pick<
+    PaneModel,
+    'title' | 'presetId' | 'resumePresetId' | 'aiSessionId' | 'worktreeRoot' | 'worktreeBranch'
+  >,
   presets: readonly CliPreset[],
   detectMap?: Record<string, DetectResult>,
 ): AutoResumeBuildResult {
@@ -234,6 +242,10 @@ export function tryBuildAutoResumeLaunchSpec(
   }
   if (targetPresetId === 'shell') {
     const shellSpec = buildRestoredShellLaunchSpec(presets, pane.title, detectMap);
+    if (pane.worktreeRoot) {
+      shellSpec.cwdOverride = pane.worktreeRoot;
+      shellSpec.worktreeBranch = pane.worktreeBranch ?? null;
+    }
     shellSpec.autoResumed = true;
     return { ok: true, presetId: 'shell', launchSpec: shellSpec };
   }
@@ -250,6 +262,10 @@ export function tryBuildAutoResumeLaunchSpec(
     return { ok: false, reason: 'missing-session-id' };
   }
   const spec = createLaunchSpec(preset, true, detect, sessionId, false);
+  if (pane.worktreeRoot) {
+    spec.cwdOverride = pane.worktreeRoot;
+    spec.worktreeBranch = pane.worktreeBranch ?? null;
+  }
   const trimmedTitle = pane.title.trim();
   if (trimmedTitle && trimmedTitle !== preset.name && trimmedTitle !== preset.shortLabel) {
     spec.title = trimmedTitle;

@@ -15,6 +15,10 @@ path = "src/main.rs"
 name = "aiter-mcp"
 path = "src/bin/aiter_mcp.rs"
 
+[[bin]]
+name = "aiter-ctl"
+path = "src/bin/aiter_ctl.rs"
+
 [lib]
 name = "aiter_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]

@@ -11,9 +11,13 @@ use crate::AppState;
 
 #[tauri::command]
 pub async fn lsp_detect(
+    window: Window,
     state: State<'_, AppState>,
     project_root: String,
 ) -> Result<Vec<LspDetectItem>, AppError> {
+    state
+        .window_registry
+        .authorize_project_root(window.label(), &project_root)?;
     let env_service = state.env_service.clone();
     let cfg_service = state.config_service.clone();
     let lsp = Arc::clone(&state.lsp_manager);
@@ -35,6 +39,9 @@ pub async fn lsp_start(
     server_id: LspServerId,
 ) -> Result<LspStartResult, AppError> {
     let window_label = window.label().to_string();
+    state
+        .window_registry
+        .authorize_project_root(&window_label, &project_root)?;
     let env_service = state.env_service.clone();
     let cfg_service = state.config_service.clone();
     let lsp = Arc::clone(&state.lsp_manager);

@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 
-import type { DbGlassTabKind, DbGlassTabMeta } from '@/features/peek';
+import { useI18n } from '@/core/i18n';
+import type { DbGlassTabKind, DbGlassTabMeta, OpenDbTabRequest } from '@/features/peek';
 import { DbConsoleTabView } from './DbConsoleTabView';
 import { DbDesignerTabView } from './DbDesignerTabView';
 import { DbErTabView } from './DbErTabView';
@@ -13,6 +14,7 @@ export interface DatabaseGlassTabViewProps {
   kind: DbGlassTabKind;
   meta: DbGlassTabMeta;
   onUpdateMeta?: ((patch: Partial<DbGlassTabMeta>) => void) | undefined;
+  onOpenDbTab?: ((req: OpenDbTabRequest) => void) | undefined;
 }
 
 export function DatabaseGlassTabView({
@@ -20,7 +22,9 @@ export function DatabaseGlassTabView({
   kind,
   meta,
   onUpdateMeta,
+  onOpenDbTab,
 }: DatabaseGlassTabViewProps) {
+  const { t } = useI18n();
   const connection = useDatabaseStore((s) => s.connections.find((c) => c.id === meta.connectionId));
   const loadConnections = useDatabaseStore((s) => s.loadConnections);
 
@@ -33,7 +37,7 @@ export function DatabaseGlassTabView({
   if (!connection) {
     return (
       <div className="flex h-full items-center justify-center text-[12px] text-muted">
-        Connection not found
+        {t('db.connectionNotFound')}
       </div>
     );
   }
@@ -47,6 +51,7 @@ export function DatabaseGlassTabView({
           connection={connection}
           meta={meta}
           onUpdateMeta={onUpdateMeta}
+          onOpenDbTab={onOpenDbTab}
         />
       );
     }
@@ -65,9 +70,16 @@ export function DatabaseGlassTabView({
       return <DbRedisTabView key={tabId} connection={connection} />;
     }
     if (kind === 'db-designer') {
-      return <DbDesignerTabView key={tabId} connection={connection} meta={meta} />;
+      return (
+        <DbDesignerTabView
+          key={tabId}
+          connection={connection}
+          meta={meta}
+          onUpdateMeta={onUpdateMeta}
+        />
+      );
     }
-    return <DbErTabView key={tabId} connection={connection} />;
+    return <DbErTabView key={tabId} connection={connection} onOpenDbTab={onOpenDbTab} />;
   })();
 
   return (

@@ -4,7 +4,14 @@ import type { Text } from '@codemirror/state';
 
 import type { LspDetectItem, LspRpcRecvEvent, LspServerId } from '@/core/contracts/generated';
 import { resolveFileMetadata } from '@/core/fileRegistry';
-import { lspDetect, lspRpcSend, lspStart, lspStop, onLspRpcRecv } from '@/core/ipc';
+import {
+  getCurrentWindowLabel,
+  lspDetect,
+  lspRpcSend,
+  lspStart,
+  lspStop,
+  onLspRpcRecv,
+} from '@/core/ipc';
 
 export type LspUiStatus =
   | { state: 'off' }
@@ -207,6 +214,7 @@ interface SessionEntry {
 }
 
 interface PendingRpc {
+  sessionId: string;
   resolve: (val: unknown) => void;
   reject: (err: Error) => void;
   timer: ReturnType<typeof setTimeout>;
@@ -225,8 +233,9 @@ const SERVER_LABELS: Record<LspServerId, string> = {
 class LspClientManager {
   private detectCache = new Map<string, Promise<LspDetectItem[]>>();
   private sessions = new Map<string, SessionEntry>();
+  private desiredRefCounts = new Map<string, number>();
   private rpcSeq = 1;
-  private pending = new Map<number, PendingRpc>();
+  private pending = new Map<string, PendingRpc>();
   private diagnosticsByUri = new Map<string, LspRawDiagnostic[]>();
   private diagListeners = new Map<string, Set<(items: LspRawDiagnostic[]) => void>>();
   private statusListeners = new Set<(key: string, status: LspUiStatus) => void>();
@@ -236,6 +245,10 @@ class LspClientManager {
 
   private sessionKey(projectRoot: string, serverId: LspServerId): string {
     return `${projectRoot}::${serverId}`;
+  }
+
+  private docRefKey(projectRoot: string, serverId: LspServerId, uri: string): string {
+    return `${projectRoot}::${serverId}::${uri}`;
   }
 
   private async ensureListener(): Promise<void> {
@@ -261,10 +274,11 @@ class LspClientManager {
       return;
     }
 
-    if (typeof msg.id === 'number' && !msg.method) {
-      const pending = this.pending.get(msg.id);
-      if (!pending) return;
-      this.pending.delete(msg.id);
+    if ((typeof msg.id === 'string' || typeof msg.id === 'number') && !msg.method) {
+      const idKey = String(msg.id);
+      const pending = this.pending.get(idKey);
+      if (!pending || pending.sessionId !== evt.sessionId) return;
+      this.pending.delete(idKey);
       clearTimeout(pending.timer);
       if (msg.error && typeof msg.error === 'object') {
         const errMsg = String((msg.error as { message?: unknown }).message ?? 'LSP request failed');
@@ -390,13 +404,13 @@ class LspClientManager {
   }
 
   private sendRequestRaw(sessionId: string, method: string, params: unknown): Promise<unknown> {
-    const id = this.rpcSeq++;
+    const id = `${getCurrentWindowLabel()}:${sessionId}:${this.rpcSeq++}`;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error(`LSP timeout: ${method}`));
       }, 6000);
-      this.pending.set(id, { resolve, reject, timer });
+      this.pending.set(id, { sessionId, resolve, reject, timer });
       void lspRpcSend(sessionId, JSON.stringify({ jsonrpc: '2.0', id, method, params })).catch(
         (err: unknown) => {
           const entry = this.pending.get(id);
@@ -468,18 +482,27 @@ class LspClientManager {
     };
   }
 
+  getCachedDiagnostics(projectRoot: string, relPath: string): LspRawDiagnostic[] {
+    return this.diagnosticsByUri.get(toFileUri(projectRoot, relPath)) ?? [];
+  }
+
   async openDocument(projectRoot: string, relPath: string, text: string): Promise<void> {
     const serverId = detectLspServerForPath(relPath);
     if (!serverId) return;
-    const entry = await this.ensureSession(projectRoot, serverId);
-    if (!entry?.sessionId) return;
     const uri = toFileUri(projectRoot, relPath);
+    const refKey = this.docRefKey(projectRoot, serverId, uri);
+    this.desiredRefCounts.set(refKey, (this.desiredRefCounts.get(refKey) ?? 0) + 1);
+
+    const entry = await this.ensureSession(projectRoot, serverId);
+    const desired = this.desiredRefCounts.get(refKey) ?? 0;
+    if (!entry?.sessionId || desired <= 0) return;
+
     const existing = entry.openDocs.get(uri);
     if (existing) {
-      existing.refCount += 1;
+      existing.refCount = desired;
       return;
     }
-    entry.openDocs.set(uri, { version: 1, refCount: 1 });
+    entry.openDocs.set(uri, { version: 1, refCount: desired });
     await this.sendNotificationRaw(entry.sessionId, 'textDocument/didOpen', {
       textDocument: {
         uri,
@@ -526,9 +549,17 @@ class LspClientManager {
   closeDocument(projectRoot: string, relPath: string): void {
     const serverId = detectLspServerForPath(relPath);
     if (!serverId) return;
+    const uri = toFileUri(projectRoot, relPath);
+    const refKey = this.docRefKey(projectRoot, serverId, uri);
+    const nextDesired = (this.desiredRefCounts.get(refKey) ?? 0) - 1;
+    if (nextDesired > 0) {
+      this.desiredRefCounts.set(refKey, nextDesired);
+    } else {
+      this.desiredRefCounts.delete(refKey);
+    }
+
     const entry = this.sessions.get(this.sessionKey(projectRoot, serverId));
     if (!entry) return;
-    const uri = toFileUri(projectRoot, relPath);
     const timer = entry.changeTimers.get(uri);
     if (timer) {
       clearTimeout(timer);
@@ -536,8 +567,10 @@ class LspClientManager {
     }
     const doc = entry.openDocs.get(uri);
     if (!doc) return;
-    doc.refCount -= 1;
-    if (doc.refCount > 0) return;
+    if (nextDesired > 0) {
+      doc.refCount = nextDesired;
+      return;
+    }
     entry.openDocs.delete(uri);
     if (entry.sessionId && entry.ready) {
       void this.sendNotificationRaw(entry.sessionId, 'textDocument/didClose', {

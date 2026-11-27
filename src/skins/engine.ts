@@ -31,7 +31,9 @@ export function projectSkinToCssVars(
   const fontBadge =
     skin.meta.chromeStyle === 'arcade' || skin.meta.chromeStyle === 'pixel'
       ? '"Silkscreen", "PingFang SC", sans-serif'
-      : skin.typography.displayFont;
+      : skin.meta.chromeStyle === 'field' || skin.meta.chromeStyle === 'eink'
+        ? '"JetBrains Mono", "SF Mono", ui-monospace, Menlo, monospace'
+        : skin.typography.displayFont;
 
   return {
     '--rgb-bg-app': hexToRgbChannels(skin.tokens.bgApp),
@@ -183,6 +185,13 @@ export function syncCustomBackgroundDom(
 ): void {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
+  if (typeof window !== 'undefined') {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('quick') === '1' || params.get('peek') === '1') {
+      root.removeAttribute('data-custom-bg');
+      return;
+    }
+  }
   if (enabled && hasMedia) {
     root.setAttribute('data-custom-bg', coverage);
   } else {

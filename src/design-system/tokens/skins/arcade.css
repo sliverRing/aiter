@@ -89,16 +89,27 @@
 
   :root[data-chrome-style="arcade"] .skin-tab[data-active="true"],
   [data-skin-preview="arcade"] .skin-preview-tab {
+    --text-primary: #fffbf2;
+    --text-secondary: #f6e7c1;
+    --text-muted: #e8d29c;
+    --accent-alt: #f6e7c1;
     background: #8e1b2a;
     border-color: #8e1b2a;
     color: #fffbf2;
     box-shadow: inset 0 -2px 0 #d4ab54;
   }
 
-  :root[data-chrome-style="arcade"] .skin-tab[data-active="true"] > span:not([data-badge="true"]),
-  :root[data-chrome-style="arcade"] .skin-tab[data-active="true"] > button,
-  :root[data-chrome-style="arcade"] .skin-tab[data-active="true"] > svg {
+  :root[data-chrome-style="arcade"] .skin-tab[data-active="true"] span:not([data-badge="true"]),
+  :root[data-chrome-style="arcade"] .skin-tab[data-active="true"] button,
+  :root[data-chrome-style="arcade"] .skin-tab[data-active="true"] input,
+  :root[data-chrome-style="arcade"] .skin-tab[data-active="true"] svg {
     color: #fffbf2;
+  }
+
+  :root[data-chrome-style="arcade"] .skin-tab[data-active="true"] [data-badge="true"] {
+    background: #fffbf2;
+    color: #8e1b2a;
+    border-color: rgba(255, 251, 242, 0.85);
   }
 
   :root[data-chrome-style="arcade"] .skin-pane-header {
@@ -142,6 +153,7 @@
   }
 
   :root[data-chrome-style="arcade"] .keycap-flat,
+  :root[data-chrome-style="arcade"] .shortcut-keycap,
   [data-skin-preview="arcade"] .skin-preview-keycap {
     border-radius: 5px;
     font-size: 9px;

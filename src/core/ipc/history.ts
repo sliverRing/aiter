@@ -1,4 +1,5 @@
 import type {
+  AiSessionBindRequest,
   AiSessionDetail,
   AiSessionSummary,
   CommandHistoryEntry,
@@ -106,12 +107,10 @@ export async function historyAiSessionTogglePin(id: string): Promise<AiSessionSu
 }
 
 export async function historyAiSessionBindLatest(
-  cliType: SessionCliKind,
-  cwd: string,
+  req: AiSessionBindRequest,
 ): Promise<AiSessionSummary | null> {
   return invokeCommand<AiSessionSummary | null>('history_ai_session_bind_latest', {
-    cliType,
-    cwd,
+    req,
   });
 }
 

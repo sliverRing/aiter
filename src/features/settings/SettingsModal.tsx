@@ -53,8 +53,8 @@ export function SettingsModal() {
       onClose={closeSettings}
       hideHeader
       phase={phase}
-      maxWidthClassName="max-w-[780px]"
-      sheetClassName="h-[600px] max-h-[85vh] !flex-row"
+      maxWidthClassName="max-w-[900px]"
+      sheetClassName="h-[620px] max-h-[86vh] !flex-row"
       ariaLabel={t('settings.title')}
     >
       <aside className="flex w-[196px] shrink-0 flex-col gap-1 border-r border-subtle/50 bg-sidebar/75 p-3.5 select-none">

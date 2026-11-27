@@ -1,6 +1,7 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 
 import type { GitDiffScope, GitHunkAction, PeekViewMode } from '@/core/contracts/generated';
+import { translate } from '@/core/i18n';
 import { DatabaseGlassTabView } from '@/features/database';
 import { GlassPeekBody } from './GlassPeekBody';
 import { GlassPeekHeader } from './GlassPeekHeader';
@@ -44,7 +45,7 @@ class GlassTabErrorBoundary extends Component<TabBoundaryProps, TabBoundaryState
             onClick={() => this.setState({ error: null })}
             className="glass-pill cursor-pointer rounded-skin-sm px-3 py-1 text-[11px] text-secondary hover:text-primary"
           >
-            Retry
+            {translate()('peek.errorRetry')}
           </button>
         </div>
       );
@@ -98,6 +99,7 @@ export interface GlassTabContentProps {
     | ((targetPath: string, opts?: { mode?: PeekViewMode; line?: number | null }) => void)
     | undefined;
   onUpdateDbMeta?: ((patch: Partial<import('./tabHelpers').DbGlassTabMeta>) => void) | undefined;
+  onOpenDbTab?: ((req: import('./store').OpenDbTabRequest) => void) | undefined;
 }
 
 export function GlassTabContent({
@@ -137,6 +139,7 @@ export function GlassTabContent({
   onSendSnippet,
   onOpenRelPath,
   onUpdateDbMeta,
+  onOpenDbTab,
 }: GlassTabContentProps) {
   if (tab.kind.startsWith('db-') && tab.dbMeta) {
     return (
@@ -150,6 +153,7 @@ export function GlassTabContent({
             kind={tab.kind as DbGlassTabKind}
             meta={tab.dbMeta}
             onUpdateMeta={onUpdateDbMeta}
+            onOpenDbTab={onOpenDbTab}
           />
         </GlassTabErrorBoundary>
       </div>

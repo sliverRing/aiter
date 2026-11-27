@@ -311,6 +311,7 @@ fn extract_codex_fallback_id(path: &Path) -> String {
     stem.to_string()
 }
 
+#[allow(clippy::too_many_lines)]
 pub fn parse_codex_jsonl<S: BuildHasher>(
     path: &Path,
     codex_titles: &HashMap<String, String, S>,
@@ -342,6 +343,20 @@ pub fn parse_codex_jsonl<S: BuildHasher>(
             continue;
         };
         if kind == "session_meta" {
+            if let Some(src_val) = payload.get("source") {
+                let is_subagent = src_val
+                    .as_object()
+                    .is_some_and(|obj| obj.contains_key("subagent"))
+                    || src_val
+                        .as_str()
+                        .is_some_and(|s| s.to_ascii_lowercase().contains("subagent"));
+                if is_subagent {
+                    return None;
+                }
+            }
+            if non_empty_str(payload.get("attached_thread_parent_id")).is_some() {
+                return None;
+            }
             if let Some(id) = non_empty_str(payload.get("id")) {
                 session_id = id;
             }

@@ -3,12 +3,15 @@ use std::sync::Arc;
 
 use tauri::{Emitter, Manager, RunEvent, WindowEvent};
 
-use crate::contracts::{SavedWindowEntry, WorkspaceKind};
+use crate::contracts::{
+    FsChangedEvent, GitStatusChangedEvent, IdeBridgeActionEvent, SavedWindowEntry, WorkspaceKind,
+};
 use crate::services::config_service::ConfigService;
 use crate::services::db::DbManager;
 use crate::services::env_probe::EnvService;
-use crate::services::fs_watcher::FsWatcherManager;
+use crate::services::fs_watcher::{FsWatchEventSink, FsWatcherManager};
 use crate::services::history::HistoryService;
+use crate::services::ide_bridge::IdeBridgeEventSink;
 use crate::services::lsp_manager::LspManager;
 use crate::services::platform::{
     self, secret_store::default_secret_store, OpenTarget, PlatformState,
@@ -55,6 +58,27 @@ fn handle_menu_event(app: &tauri::AppHandle, event: &tauri::menu::MenuEvent) {
         let _ = platform::quick_terminal::open_db_workbench_window(app);
         return;
     }
+    if id == "file.close-active" || id == "window.close-window" {
+        let action = if id == "window.close-window" {
+            "window"
+        } else {
+            "active"
+        };
+        if let Some(win) = app
+            .webview_windows()
+            .into_values()
+            .find(|w| w.is_focused().unwrap_or(false))
+        {
+            if win.label() == platform::quick_terminal::QUICK_TERMINAL_LABEL {
+                platform::quick_terminal::hide_quick_terminal(app);
+            } else if win.label().starts_with("peek-") && action == "window" {
+                let _ = win.close();
+            } else {
+                let _ = app.emit_to(win.label(), "menu-close-action", action);
+            }
+        }
+        return;
+    }
     let Some(mode) = handle_menu_event_id(id) else {
         return;
     };
@@ -81,6 +105,50 @@ fn handle_menu_event(app: &tauri::AppHandle, event: &tauri::menu::MenuEvent) {
     }
 }
 
+pub(crate) struct TauriFsWatchSink {
+    pub app: tauri::AppHandle,
+}
+
+impl FsWatchEventSink for TauriFsWatchSink {
+    fn on_fs_changed(&self, window_label: &str, event: FsChangedEvent) {
+        let _ = self.app.emit_to(window_label, "fs-changed", event);
+    }
+
+    fn on_git_status_changed(&self, window_label: &str, event: GitStatusChangedEvent) {
+        let _ = self.app.emit_to(window_label, "git-status-changed", event);
+    }
+}
+
+struct TauriIdeBridgeSink {
+    app: tauri::AppHandle,
+}
+
+impl IdeBridgeEventSink for TauriIdeBridgeSink {
+    fn emit_action(&self, target_window_label: Option<&str>, event: IdeBridgeActionEvent) {
+        let resolved = target_window_label
+            .and_then(|lbl| {
+                self.app
+                    .get_webview_window(lbl)
+                    .map(|w| w.label().to_string())
+            })
+            .or_else(|| {
+                self.app
+                    .webview_windows()
+                    .values()
+                    .find(|w| w.is_focused().unwrap_or(false) && !w.label().starts_with("peek-"))
+                    .map(|w| w.label().to_string())
+            })
+            .or_else(|| {
+                self.app
+                    .get_webview_window("main")
+                    .map(|w| w.label().to_string())
+            });
+        if let Some(lbl) = resolved {
+            let _ = self.app.emit_to(&lbl, "ide-bridge-action", event);
+        }
+    }
+}
+
 pub struct AppState {
     pub env_service: EnvService,
     pub pty_manager: Arc<dyn PtyManager>,
@@ -103,7 +171,7 @@ pub(crate) fn collect_open_workspace_windows(
     app_handle: &tauri::AppHandle,
 ) -> Vec<SavedWindowEntry> {
     let state = app_handle.state::<AppState>();
-    app_handle
+    let mut entries: Vec<SavedWindowEntry> = app_handle
         .webview_windows()
         .into_iter()
         .filter(|(lbl, _)| {
@@ -127,7 +195,9 @@ pub(crate) fn collect_open_workspace_windows(
                 project_root: (kind == WorkspaceKind::LocalProject)
                     .then_some(project_root.clone())
                     .flatten(),
-                scratch_cwd: None,
+                scratch_cwd: (kind == WorkspaceKind::ScratchHome)
+                    .then(|| state.window_registry.window_scratch_cwd(&lbl))
+                    .flatten(),
                 remote_host_id: (kind == WorkspaceKind::RemoteSftp)
                     .then_some(remote_host_id)
                     .flatten(),
@@ -141,7 +211,15 @@ pub(crate) fn collect_open_workspace_windows(
                 height: size.map(|s| s.height),
             })
         })
-        .collect()
+        .collect();
+    entries.sort_by(|a, b| {
+        let a_main = a.window_label == "main";
+        let b_main = b.window_label == "main";
+        b_main
+            .cmp(&a_main)
+            .then_with(|| a.window_label.cmp(&b.window_label))
+    });
+    entries
 }
 
 pub fn quit_application(app_handle: &tauri::AppHandle) {
@@ -171,6 +249,7 @@ fn cleanup_window_resources(window: &tauri::Window) {
     let state = window.state::<AppState>();
     state.fs_watcher.unwatch_window(&label);
     state.window_registry.remove_window(&label);
+    state.ide_bridge.remove_window(&label);
     state
         .ide_bridge
         .sync_open_workspaces(&state.window_registry.list_local_project_roots());
@@ -288,15 +367,22 @@ fn setup_app(
         platform_state.enqueue_pending_if_unbooted(cli_targets);
     }
     std::thread::spawn(|| {
+        let tmp = std::env::temp_dir();
         let _ = crate::services::clipboard_service::cleanup_stale_clips(
-            &std::env::temp_dir(),
+            &tmp,
             std::time::Duration::from_secs(24 * 3600),
+        );
+        crate::services::pty_service::cleanup_stale_agy_logs(
+            &tmp,
+            std::time::Duration::from_secs(6 * 3600),
         );
     });
     let ctl_server = platform::ctl_server::start_ctl_server(app.handle().clone())
         .unwrap_or_else(|_| platform::ctl_server::CtlServerHandle::disabled());
-    let ide_bridge = services::ide_bridge::IdeBridgeHandle::start(app.handle().clone())
-        .unwrap_or_else(|_| services::ide_bridge::IdeBridgeHandle::disabled());
+    let ide_bridge = services::ide_bridge::IdeBridgeHandle::start(Arc::new(TauriIdeBridgeSink {
+        app: app.handle().clone(),
+    }))
+    .unwrap_or_else(|_| services::ide_bridge::IdeBridgeHandle::disabled());
     app.manage(AppState {
         env_service,
         pty_manager,

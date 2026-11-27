@@ -7,6 +7,7 @@ import type { SidebarViewMode } from './store';
 export interface SidebarViewTabsProps {
   activeView: SidebarViewMode;
   isGitRepo: boolean;
+  showDatabase?: boolean | undefined;
   changeCount: number;
   packId: SkinIconProps['packId'];
   t: TranslateFn;
@@ -43,6 +44,7 @@ function isReducedMotionPreferred(): boolean {
 export function SidebarViewTabs({
   activeView,
   isGitRepo,
+  showDatabase = true,
   changeCount,
   packId,
   t,
@@ -85,13 +87,17 @@ export function SidebarViewTabs({
       tooltip: t('sidebar.searchTab'),
       badge: null,
     },
-    {
-      id: 'database',
-      icon: 'database',
-      label: t('sidebar.databaseTab'),
-      tooltip: t('sidebar.databaseTab'),
-      badge: null,
-    },
+    ...(showDatabase
+      ? [
+          {
+            id: 'database' as const,
+            icon: 'database' as const,
+            label: t('sidebar.databaseTab'),
+            tooltip: t('sidebar.databaseTab'),
+            badge: null,
+          },
+        ]
+      : []),
   ];
 
   const measureSnapshot = useCallback(

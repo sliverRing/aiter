@@ -84,7 +84,7 @@ export function HistoryCenterModal() {
     }
   }, [open, initialQuery]);
 
-  const effectiveScope = projectRoot ? (scope === 'global' ? 'project' : scope) : 'global';
+  const effectiveScope = projectRoot ? scope : 'global';
 
   const triggerReload = useCallback(() => {
     if (activeTab === 'sessions') {

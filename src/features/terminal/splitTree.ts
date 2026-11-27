@@ -31,6 +31,8 @@ export interface HydratedLeaf {
   title: string | null;
   customTitle: boolean;
   liveCwd: string | null;
+  worktreeRoot: string | null;
+  worktreeBranch: string | null;
   aiSessionId: string | null;
   ghostTailLines: string[];
   workbenchState: HotExitState | null;
@@ -384,6 +386,8 @@ export interface SerializedPaneMeta {
   title: string;
   customTitle?: boolean | undefined;
   liveCwd?: string | null | undefined;
+  worktreeRoot?: string | null | undefined;
+  worktreeBranch?: string | null | undefined;
   aiSessionId?: string | null | undefined;
   ghostTailLines?: string[] | undefined;
   workbenchState?: HotExitState | null | undefined;
@@ -401,6 +405,8 @@ export function serializeLayout(
       title: pane?.title ?? null,
       customTitle: Boolean(pane?.customTitle),
       liveCwd: pane?.liveCwd ?? null,
+      worktreeRoot: pane?.worktreeRoot ?? null,
+      worktreeBranch: pane?.worktreeBranch ?? null,
       aiSessionId: pane?.aiSessionId ?? null,
       ghostTailLines: pane?.ghostTailLines ?? [],
       workbenchState: pane?.workbenchState ?? null,
@@ -430,6 +436,8 @@ export function hydrateLayout(
           title: saved.title,
           customTitle: Boolean(saved.customTitle),
           liveCwd: saved.liveCwd ?? null,
+          worktreeRoot: saved.worktreeRoot ?? null,
+          worktreeBranch: saved.worktreeBranch ?? null,
           aiSessionId: saved.aiSessionId ?? null,
           ghostTailLines: saved.ghostTailLines ?? [],
           workbenchState: saved.workbenchState ?? null,

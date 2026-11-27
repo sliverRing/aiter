@@ -36,6 +36,7 @@ export type ActionId =
   | 'terminal.jumpNextAttention'
   | 'peek.togglePin'
   | 'peek.toggleExpand'
+  | 'peek.toggleWordWrap'
   | 'peek.save'
   | 'peek.sendLineRef'
   | 'peek.sendSnippet'
@@ -169,7 +170,7 @@ export const ACTION_SHORTCUTS: Record<ActionId, ShortcutBinding> = {
     macKeycap: ['Cmd', 'W'],
     winKeycap: ['Ctrl', 'W'],
     descriptionKey: 'pane.closeAria',
-    scopes: TERMINAL_ONLY_SCOPES,
+    scopes: TAB_WINDOW_SCOPES,
   },
   'terminal.prevTab': {
     id: 'terminal.prevTab',
@@ -304,6 +305,13 @@ export const ACTION_SHORTCUTS: Record<ActionId, ShortcutBinding> = {
     descriptionKey: 'peek.expandToggleAria',
     scopes: PEEK_SCOPES,
   },
+  'peek.toggleWordWrap': {
+    id: 'peek.toggleWordWrap',
+    macKeycap: ['Opt', 'Z'],
+    winKeycap: ['Alt', 'Z'],
+    descriptionKey: 'shortcuts.peekToggleWordWrap',
+    scopes: PEEK_SCOPES,
+  },
   'peek.save': {
     id: 'peek.save',
     macKeycap: ['Cmd', 'S'],
@@ -356,4 +364,30 @@ export function isMacPlatform(): boolean {
 export function getShortcutKeycaps(id: ActionId): string[] {
   const entry = ACTION_SHORTCUTS[id];
   return isMacPlatform() ? entry.macKeycap : entry.winKeycap;
+}
+
+export function matchDetachedPeekAction(
+  e: Pick<KeyboardEvent, 'key' | 'code' | 'metaKey' | 'ctrlKey' | 'shiftKey' | 'altKey'>,
+): ActionId | null {
+  const isMac = isMacPlatform();
+  const key = e.key.toLowerCase();
+  if (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && (key === 'z' || e.code === 'KeyZ')) {
+    return 'peek.toggleWordWrap';
+  }
+  const mod = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+  if (!mod || e.altKey) return null;
+  if (!e.shiftKey && (key === 's' || e.code === 'KeyS')) {
+    return 'peek.save';
+  }
+  if (!e.shiftKey && (key === 'w' || e.code === 'KeyW')) {
+    return 'terminal.closePane';
+  }
+  if (isMac) {
+    if (!e.shiftKey && (e.key === '[' || e.code === 'BracketLeft')) return 'terminal.prevTab';
+    if (!e.shiftKey && (e.key === ']' || e.code === 'BracketRight')) return 'terminal.nextTab';
+  } else {
+    if (!e.shiftKey && e.key === 'PageUp') return 'terminal.prevTab';
+    if (!e.shiftKey && e.key === 'PageDown') return 'terminal.nextTab';
+  }
+  return null;
 }

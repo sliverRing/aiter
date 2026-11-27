@@ -6,7 +6,6 @@ import type {
   BackgroundFit,
   BackgroundMediaKind,
   SkinDefinition,
-  StartupBehavior,
   TerminalCursorStyle,
 } from '@/core/contracts/generated';
 import { useI18nStore } from '@/core/i18n';
@@ -37,7 +36,6 @@ interface SkinState {
   terminalCursorBlink: boolean;
   copyOnSelect: boolean;
   inheritPaneCwd: boolean;
-  startupBehavior: StartupBehavior;
   trayEnabled: boolean;
   quickTerminalEnabled: boolean;
   quickTerminalHotkey: string;
@@ -76,7 +74,6 @@ interface SkinState {
   setTerminalCursorBlink: (blink: boolean) => void;
   setCopyOnSelect: (enabled: boolean) => void;
   setInheritPaneCwd: (enabled: boolean) => void;
-  setStartupBehavior: (behavior: StartupBehavior) => void;
   setTrayEnabled: (enabled: boolean) => Promise<void>;
   setQuickTerminalEnabled: (enabled: boolean) => Promise<void>;
   setQuickTerminalHotkey: (hotkey: string) => Promise<void>;
@@ -140,7 +137,7 @@ function clampBgBlur(px: number): number {
 
 function clampBgOpacity(opacity: number): number {
   if (!Number.isFinite(opacity)) return 0.28;
-  return Math.round(Math.min(1, Math.max(0.05, opacity)) * 100) / 100;
+  return Math.round(Math.min(0.75, Math.max(0.05, opacity)) * 100) / 100;
 }
 
 function buildSettingsSnapshot(state: SkinState): AppSettings {
@@ -158,7 +155,6 @@ function buildSettingsSnapshot(state: SkinState): AppSettings {
     terminalCursorBlink: state.terminalCursorBlink,
     copyOnSelect: state.copyOnSelect,
     inheritPaneCwd: state.inheritPaneCwd,
-    startupBehavior: state.startupBehavior,
     trayEnabled: state.trayEnabled,
     quickTerminalEnabled: state.quickTerminalEnabled,
     quickTerminalHotkey: state.quickTerminalHotkey,
@@ -218,7 +214,6 @@ export const useSkinStore = create<SkinState>((set, get) => ({
   terminalCursorBlink: true,
   copyOnSelect: false,
   inheritPaneCwd: true,
-  startupBehavior: 'restore-last',
   trayEnabled: true,
   quickTerminalEnabled: true,
   quickTerminalHotkey: DEFAULT_QUICK_TERMINAL_HOTKEY,
@@ -270,7 +265,6 @@ export const useSkinStore = create<SkinState>((set, get) => ({
       terminalCursorBlink: settings.terminalCursorBlink ?? true,
       copyOnSelect: settings.copyOnSelect ?? false,
       inheritPaneCwd: settings.inheritPaneCwd ?? true,
-      startupBehavior: settings.startupBehavior ?? 'restore-last',
       trayEnabled: settings.trayEnabled ?? true,
       quickTerminalEnabled: settings.quickTerminalEnabled ?? true,
       quickTerminalHotkey: hotkey,
@@ -410,11 +404,6 @@ export const useSkinStore = create<SkinState>((set, get) => ({
 
   setInheritPaneCwd: (inheritPaneCwd) => {
     set({ inheritPaneCwd });
-    void persistSnapshot(get());
-  },
-
-  setStartupBehavior: (startupBehavior) => {
-    set({ startupBehavior });
     void persistSnapshot(get());
   },
 

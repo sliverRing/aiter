@@ -2,7 +2,7 @@ import { type CSSProperties, useEffect, useRef, useState } from 'react';
 
 import type { BackgroundFit } from '@/core/contracts/generated';
 import { settingsInspectBackgroundMedia, settingsReadBackgroundBytes } from '@/core/ipc';
-import { useSkinStore } from '@/skins';
+import { useSkinStore } from './store';
 
 interface CachedMediaEntry {
   path: string;

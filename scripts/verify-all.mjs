@@ -25,12 +25,17 @@ function walkFiles(target, exts) {
 function checkBrandHygiene() {
   const targets = [
     ['src', new Set(['.ts', '.tsx', '.css'])],
+    ['e2e', new Set(['.ts'])],
     ['src-tauri/src', new Set(['.rs'])],
     ['src-tauri/tauri.conf.json', null],
     ['src-tauri/Cargo.toml', null],
     ['src-tauri/capabilities', new Set(['.json'])],
     ['index.html', null],
     ['package.json', null],
+    ['README.md', null],
+    ['README.zh-CN.md', null],
+    ['docs', new Set(['.md', '.svg'])],
+    ['.github', new Set(['.yml', '.yaml', '.md'])],
   ];
   const brandViolations = [];
   const forbiddenCliViolations = [];
@@ -61,6 +66,94 @@ function checkBrandHygiene() {
   console.log('[1/9] Brand & forbidden-CLI hygiene verified (zero aicli/gemini leftovers).');
 }
 
+function matchesWindowPattern(pattern, label) {
+  if (pattern === '*') return true;
+  if (pattern.endsWith('*')) return label.startsWith(pattern.slice(0, -1));
+  return pattern === label;
+}
+
+function checkStaticReleaseGates() {
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
+  const tauriConf = JSON.parse(
+    fs.readFileSync(path.join(ROOT_DIR, 'src-tauri/tauri.conf.json'), 'utf8'),
+  );
+  const cargoToml = fs.readFileSync(path.join(ROOT_DIR, 'src-tauri/Cargo.toml'), 'utf8');
+  const cargoVerMatch = cargoToml.match(/^\[package\][\s\S]*?^version\s*=\s*"([^"]+)"/m);
+  const appMeta = fs.readFileSync(path.join(ROOT_DIR, 'src/core/appMeta.ts'), 'utf8');
+  const metaVerMatch = appMeta.match(/AITER_APP_VERSION\s*=\s*'([^']+)'/);
+
+  const versions = {
+    'package.json': pkg.version,
+    'src-tauri/tauri.conf.json': tauriConf.version,
+    'src-tauri/Cargo.toml': cargoVerMatch?.[1] ?? '',
+    'src/core/appMeta.ts': metaVerMatch?.[1] ?? '',
+  };
+  const distinct = new Set(Object.values(versions));
+  if (distinct.size !== 1 || distinct.has('')) {
+    console.error('Version SSOT mismatch detected:', versions);
+    process.exit(1);
+  }
+
+  const capPatterns = [];
+  for (const capFile of walkFiles('src-tauri/capabilities', new Set(['.json']))) {
+    const cap = JSON.parse(fs.readFileSync(capFile, 'utf8'));
+    if (Array.isArray(cap.windows)) capPatterns.push(...cap.windows);
+  }
+  const sampleLabels = new Set(
+    (tauriConf.app?.windows ?? []).map((w) => w.label).concat(['quick-terminal']),
+  );
+  const winSources = [
+    ...walkFiles('src-tauri/src/commands', new Set(['.rs'])),
+    ...walkFiles('src-tauri/src/services/platform', new Set(['.rs'])),
+  ];
+  for (const rsFile of winSources) {
+    const prodSrc = fs.readFileSync(rsFile, 'utf8').split('#[cfg(test)]')[0] ?? '';
+    for (const m of prodSrc.matchAll(
+      /format!\(\s*"((?:project|scratch|sftp|db|peek|quick)[a-z0-9-]*-)\{/g,
+    )) {
+      sampleLabels.add(`${m[1]}sample`);
+    }
+    for (const m of prodSrc.matchAll(
+      /let\s+(?:mut\s+)?(?:\w+_)?label\s*=\s*format!\(\s*"([a-z][a-z0-9-]*-)\{/g,
+    )) {
+      sampleLabels.add(`${m[1]}sample`);
+    }
+  }
+  for (const label of sampleLabels) {
+    if (!capPatterns.some((pat) => matchesWindowPattern(pat, label))) {
+      console.error(
+        `Tauri capability coverage failed: window label "${label}" not matched by [${capPatterns.join(', ')}]`,
+      );
+      process.exit(1);
+    }
+  }
+
+  const sidecarConf = JSON.parse(
+    fs.readFileSync(path.join(ROOT_DIR, 'src-tauri/tauri.sidecar.conf.json'), 'utf8'),
+  );
+  const extBins = sidecarConf.bundle?.externalBin ?? [];
+  if (!extBins.includes('binaries/aiter-mcp') || !extBins.includes('binaries/aiter-ctl')) {
+    console.error('Sidecar packaging gate failed: externalBin missing aiter-mcp or aiter-ctl');
+    process.exit(1);
+  }
+  const buildScript = fs.readFileSync(path.join(ROOT_DIR, 'scripts/build-macos-app.mjs'), 'utf8');
+  const releaseScript = fs.readFileSync(path.join(ROOT_DIR, 'scripts/release-macos.mjs'), 'utf8');
+  if (
+    !buildScript.includes('aiter-mcp') ||
+    !buildScript.includes("'runtime'") ||
+    !releaseScript.includes('aiter-mcp') ||
+    !releaseScript.includes("'stapler'")
+  ) {
+    console.error(
+      'Packaging script integrity gate failed: missing aiter-mcp/runtime/stapler guard',
+    );
+    process.exit(1);
+  }
+  console.log(
+    `[1b/9] Version SSOT (${pkg.version}), capability coverage (${sampleLabels.size} window classes), & sidecar packaging verified.`,
+  );
+}
+
 function runStep(label, cmd, args, extraEnv = {}) {
   console.log(`\n==> Running ${label}...`);
   const res = spawnSync(cmd, args, {
@@ -79,31 +172,32 @@ const cargoManifest = ['--manifest-path', path.join(ROOT_DIR, 'src-tauri', 'Carg
 const tmpContracts = path.join(ROOT_DIR, '.tmp-contracts');
 
 checkBrandHygiene();
+checkStaticReleaseGates();
 
 fs.rmSync(tmpContracts, { recursive: true, force: true });
 runStep(
-  '[2/9] Export Rust SSOT contracts',
+  '[2/10] Export Rust SSOT contracts',
   'cargo',
   ['test', ...cargoManifest, 'export_bindings', '--', '--nocapture'],
   { TS_RS_EXPORT_DIR: tmpContracts },
 );
-runStep('[2/9] Compare TS contracts', process.execPath, [
+runStep('[2/10] Compare TS contracts', process.execPath, [
   path.join(ROOT_DIR, 'scripts', 'gen-contracts.mjs'),
   '--compare',
   tmpContracts,
 ]);
-runStep('[3/9] i18n dictionary parity', process.execPath, [
+runStep('[3/10] i18n dictionary parity', process.execPath, [
   path.join(ROOT_DIR, 'scripts', 'check-i18n.mjs'),
 ]);
-runStep('[4/9] Architecture boundaries', process.execPath, [
+runStep('[4/10] Architecture boundaries', process.execPath, [
   path.join(ROOT_DIR, 'scripts', 'check-architecture.mjs'),
 ]);
-runStep('[5/9] TypeScript check', bin('tsc'), ['--noEmit']);
-runStep('[6/9] Biome lint & format', bin('biome'), ['check', '.']);
-runStep('[7/9] Frontend unit & DOM mount lifecycle tests', bin('vitest'), ['run']);
-runStep('[8/9] Production bundle & Rollup chunk-cycle gate', bin('vite'), ['build']);
-runStep('[9/9] Rust fmt check', 'cargo', ['fmt', ...cargoManifest, '--check']);
-runStep('[9/9] Rust clippy check', 'cargo', [
+runStep('[5/10] TypeScript check', bin('tsc'), ['--noEmit']);
+runStep('[6/10] Biome lint & format', bin('biome'), ['check', '.']);
+runStep('[7/10] Frontend unit & DOM mount lifecycle tests', bin('vitest'), ['run']);
+runStep('[8/10] Production bundle & Rollup chunk-cycle gate', bin('vite'), ['build']);
+runStep('[9/10] Rust fmt check', 'cargo', ['fmt', ...cargoManifest, '--check']);
+runStep('[9/10] Rust clippy check', 'cargo', [
   'clippy',
   ...cargoManifest,
   '--all-targets',
@@ -111,6 +205,12 @@ runStep('[9/9] Rust clippy check', 'cargo', [
   '-D',
   'warnings',
 ]);
-runStep('[9/9] Rust unit & integration tests', 'cargo', ['test', ...cargoManifest]);
+runStep('[9/10] Rust unit & integration tests', 'cargo', ['test', ...cargoManifest]);
 
-console.log('\nAll 9 verification gates passed.');
+if (process.platform === 'darwin' && !process.argv.includes('--skip-e2e')) {
+  runStep('[10/10] Real-viewport WebKit E2E UI & CLI compatibility tests', bin('playwright'), [
+    'test',
+  ]);
+}
+
+console.log('\nAll verification gates passed.');

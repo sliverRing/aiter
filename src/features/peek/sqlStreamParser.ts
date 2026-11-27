@@ -2,10 +2,12 @@ import { StreamLanguage, type StringStream } from '@codemirror/language';
 
 interface SqlStreamState {
   inComment: boolean;
+  dollarTag: string | null;
   parenDepth: number;
   inCreateTable: boolean;
   expectObjectName: boolean;
   lineFirstWord: boolean;
+  lastKeyword: string | null;
 }
 
 const SQL_CONSTANTS = new Set([
@@ -301,16 +303,30 @@ export const sqlLanguage = StreamLanguage.define<SqlStreamState>({
   name: 'sql',
   startState: () => ({
     inComment: false,
+    dollarTag: null,
     parenDepth: 0,
     inCreateTable: false,
     expectObjectName: false,
     lineFirstWord: true,
+    lastKeyword: null,
   }),
   blankLine(state) {
     state.lineFirstWord = true;
   },
   token(stream: StringStream, state: SqlStreamState) {
     if (stream.sol()) state.lineFirstWord = true;
+
+    if (state.dollarTag !== null) {
+      if (stream.skipTo(state.dollarTag)) {
+        stream.match(state.dollarTag);
+        state.dollarTag = null;
+      } else {
+        stream.skipToEnd();
+      }
+      state.lineFirstWord = false;
+      state.expectObjectName = false;
+      return 'string';
+    }
 
     if (state.inComment) {
       if (stream.skipTo('*/')) {
@@ -359,9 +375,23 @@ export const sqlLanguage = StreamLanguage.define<SqlStreamState>({
       return 'propertyName';
     }
 
-    if (ch === '$' && stream.match(/^\$[0-9]+/)) {
-      state.lineFirstWord = false;
-      return 'special.brace';
+    if (ch === '$') {
+      if (stream.match(/^\$[0-9]+/)) {
+        state.lineFirstWord = false;
+        return 'special.brace';
+      }
+      if (stream.match(/^\$(?:[A-Za-z_\u0080-\uffff][A-Za-z0-9_\u0080-\uffff]*)?\$/)) {
+        const tag = stream.current();
+        if (stream.skipTo(tag)) {
+          stream.match(tag);
+        } else {
+          stream.skipToEnd();
+          state.dollarTag = tag;
+        }
+        state.lineFirstWord = false;
+        state.expectObjectName = false;
+        return 'string';
+      }
     }
 
     if (stream.match(/^(?:0x[0-9a-fA-F_]+|\d[\d_]*(?:\.[\d_]+)?(?:[eE][+-]?\d+)?)/)) {
@@ -397,6 +427,7 @@ export const sqlLanguage = StreamLanguage.define<SqlStreamState>({
       state.inCreateTable = false;
       state.expectObjectName = false;
       state.lineFirstWord = false;
+      state.lastKeyword = null;
       return 'punctuation';
     }
 
@@ -438,7 +469,9 @@ export const sqlLanguage = StreamLanguage.define<SqlStreamState>({
 
       if (SQL_KEYWORDS.has(lower)) {
         if (lower === 'table') {
-          state.inCreateTable = true;
+          if (state.lastKeyword === 'create') {
+            state.inCreateTable = true;
+          }
           state.expectObjectName = true;
         } else if (SQL_OBJECT_TARGET_KEYWORDS.has(lower)) {
           state.expectObjectName = true;
@@ -449,6 +482,9 @@ export const sqlLanguage = StreamLanguage.define<SqlStreamState>({
           )
         ) {
           state.expectObjectName = false;
+        }
+        if (lower !== 'temporary' && lower !== 'temp' && lower !== 'unlogged') {
+          state.lastKeyword = lower;
         }
         return 'keyword';
       }

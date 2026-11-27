@@ -31,6 +31,7 @@ pub struct MysqlDriver {
     password: String,
     ssl_mode: DbSslMode,
     ca_cert_path: Option<String>,
+    ro_conn: Mutex<Option<Conn>>,
     active_conn_ids: Arc<Mutex<HashMap<String, u64>>>,
 }
 
@@ -73,6 +74,7 @@ impl MysqlDriver {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_string),
+            ro_conn: Mutex::new(None),
             active_conn_ids: Arc::new(Mutex::new(HashMap::new())),
         })
     }
@@ -84,10 +86,13 @@ impl MysqlDriver {
         override_port: Option<u16>,
     ) -> Result<(Self, String), AppError> {
         let drv = Self::from_config(config, password, override_host, override_port)?;
-        let mut conn = drv.open_conn(true)?;
+        let mut conn = drv.open_conn_with_timeout(true, None)?;
         let ver: Option<String> = conn
             .query_first("SELECT VERSION()")
             .map_err(|e| AppError::new(ErrorCode::DbError, format_std_error_chain(&e)))?;
+        if let Ok(mut guard) = drv.ro_conn.lock() {
+            *guard = Some(conn);
+        }
         Ok((drv, format!("MySQL {}", ver.unwrap_or_default())))
     }
 
@@ -114,13 +119,18 @@ impl MysqlDriver {
         }
     }
 
-    fn build_opts(&self, ssl_mode: DbSslMode) -> OptsBuilder {
+    fn build_opts_with_timeout(
+        &self,
+        ssl_mode: DbSslMode,
+        timeout_secs: Option<u32>,
+    ) -> OptsBuilder {
+        let rw_secs = u64::from(timeout_secs.unwrap_or(30).clamp(1, 300));
         let mut builder = OptsBuilder::new()
             .ip_or_hostname(Some(self.host.as_str()))
             .tcp_port(self.port)
             .tcp_connect_timeout(Some(std::time::Duration::from_secs(8)))
-            .read_timeout(Some(std::time::Duration::from_secs(30)))
-            .write_timeout(Some(std::time::Duration::from_secs(30)))
+            .read_timeout(Some(std::time::Duration::from_secs(rw_secs)))
+            .write_timeout(Some(std::time::Duration::from_secs(rw_secs)))
             .user(Some(self.username.as_str()))
             .pass((!self.password.is_empty()).then_some(self.password.as_str()));
         if !self.database.is_empty() {
@@ -148,10 +158,20 @@ impl MysqlDriver {
     }
 
     fn open_conn(&self, read_only: bool) -> Result<Conn, AppError> {
+        self.open_conn_with_timeout(read_only, None)
+    }
+
+    fn open_conn_with_timeout(
+        &self,
+        read_only: bool,
+        timeout_secs: Option<u32>,
+    ) -> Result<Conn, AppError> {
         let mut conn = match self.ssl_mode {
-            DbSslMode::Prefer => Conn::new(self.build_opts(DbSslMode::Require))
-                .or_else(|_| Conn::new(self.build_opts(DbSslMode::Disable))),
-            mode => Conn::new(self.build_opts(mode)),
+            DbSslMode::Prefer => Conn::new(
+                self.build_opts_with_timeout(DbSslMode::Require, timeout_secs),
+            )
+            .or_else(|_| Conn::new(self.build_opts_with_timeout(DbSslMode::Disable, timeout_secs))),
+            mode => Conn::new(self.build_opts_with_timeout(mode, timeout_secs)),
         }
         .map_err(|e| {
             AppError::new(
@@ -165,7 +185,35 @@ impl MysqlDriver {
             conn.query_drop("SET SESSION TRANSACTION READ ONLY")
                 .map_err(|e| AppError::new(ErrorCode::DbError, format_std_error_chain(&e)))?;
         }
+        if let Some(secs) = timeout_secs {
+            let ms = u64::from(secs.clamp(1, 300)) * 1000;
+            let _ = conn.query_drop(format!("SET SESSION max_execution_time = {ms}"));
+        }
         Ok(conn)
+    }
+
+    fn with_ro_conn<T, F>(&self, f: F) -> Result<T, AppError>
+    where
+        F: FnOnce(&mut Conn) -> Result<T, AppError>,
+    {
+        let cached = self.ro_conn.lock().ok().and_then(|mut g| g.take());
+        let mut conn = match cached {
+            Some(mut c) => {
+                if c.ping().is_ok() {
+                    c
+                } else {
+                    self.open_conn(true)?
+                }
+            }
+            None => self.open_conn(true)?,
+        };
+        let res = f(&mut conn);
+        if res.is_ok() {
+            if let Ok(mut g) = self.ro_conn.lock() {
+                *g = Some(conn);
+            }
+        }
+        res
     }
 }
 
@@ -312,7 +360,7 @@ fn collect_mysql_query_result<P: mysql::prelude::Protocol>(
                 .map_err(|e| AppError::new(ErrorCode::DbError, format_std_error_chain(&e)))?;
             if rows_out.len() >= max_rows {
                 truncated = true;
-                continue;
+                break;
             }
             let cells = (0..col_defs.len())
                 .map(|i| {
@@ -322,6 +370,7 @@ fn collect_mysql_query_result<P: mysql::prelude::Protocol>(
                 .collect();
             rows_out.push(cells);
         }
+        drop(res);
     }
 
     Ok(QueryResultSet {
@@ -448,6 +497,29 @@ fn fetch_mysql_table_meta(conn: &mut Conn, schema: &str, table: &str, kind: &str
     }
 }
 
+type MysqlColumnRow = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+);
+type MysqlFkRow = (
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    String,
+    String,
+);
+type MysqlIndexRow = (String, String, String, i64, String, String);
+type MysqlTriggerRow = (String, String, String, String, String, Option<String>);
+
 impl DbDriver for MysqlDriver {
     fn capabilities(&self) -> DriverCapabilities {
         DriverCapabilities {
@@ -461,84 +533,231 @@ impl DbDriver for MysqlDriver {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     fn inspect_schema(&self, target: Option<&str>) -> Result<DbSchemaTree, AppError> {
-        let mut conn = self.open_conn(true)?;
-        let scoped_schema = target
-            .filter(|s| !s.is_empty())
-            .or((!self.database.is_empty()).then_some(self.database.as_str()));
-        let rows: Vec<(String, String, String)> = if let Some(sc) = scoped_schema {
-            conn.exec(
-                "SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE
-                 FROM information_schema.TABLES
-                 WHERE TABLE_SCHEMA = ?
-                 ORDER BY TABLE_SCHEMA, TABLE_NAME",
-                (sc,),
-            )
-        } else {
-            conn.query(
-                "SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE
-                 FROM information_schema.TABLES
-                 WHERE TABLE_SCHEMA NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys')
-                 ORDER BY TABLE_SCHEMA, TABLE_NAME",
-            )
-        }
-        .map_err(|e| AppError::new(ErrorCode::DbError, format_std_error_chain(&e)))?;
-
-        let mut map: HashMap<String, DbSchemaNode> = HashMap::new();
-        for (sc, name, ttype) in rows {
-            let kind = if ttype.contains("VIEW") {
-                "view"
+        self.with_ro_conn(|conn| {
+            let scoped_schema = target
+                .filter(|s| !s.is_empty())
+                .or((!self.database.is_empty()).then_some(self.database.as_str()));
+            let rows: Vec<(String, String, String)> = if let Some(sc) = scoped_schema {
+                conn.exec(
+                    "SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE
+                     FROM information_schema.TABLES
+                     WHERE TABLE_SCHEMA = ?
+                     ORDER BY TABLE_SCHEMA, TABLE_NAME",
+                    (sc,),
+                )
             } else {
-                "table"
-            };
-            let meta = fetch_mysql_table_meta(&mut conn, &sc, &name, kind);
-            let node = map.entry(sc.clone()).or_insert_with(|| DbSchemaNode {
-                schema_name: sc,
-                tables: Vec::new(),
-                views: Vec::new(),
-                routines: Vec::new(),
-            });
-            if kind == "view" {
-                node.views.push(meta);
-            } else {
-                node.tables.push(meta);
+                conn.query(
+                    "SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE
+                     FROM information_schema.TABLES
+                     WHERE TABLE_SCHEMA NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys')
+                     ORDER BY TABLE_SCHEMA, TABLE_NAME",
+                )
             }
-        }
+            .map_err(|e| AppError::new(ErrorCode::DbError, format_std_error_chain(&e)))?;
 
-        let rrows_res: Result<Vec<(String, String, String)>, _> = if let Some(sc) = scoped_schema {
-            conn.exec(
-                "SELECT ROUTINE_SCHEMA, ROUTINE_NAME, ROUTINE_TYPE
-                 FROM information_schema.ROUTINES
-                 WHERE ROUTINE_SCHEMA = ?",
-                (sc,),
-            )
-        } else {
-            conn.query(
-                "SELECT ROUTINE_SCHEMA, ROUTINE_NAME, ROUTINE_TYPE
-                 FROM information_schema.ROUTINES
-                 WHERE ROUTINE_SCHEMA NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys')",
-            )
-        };
-        if let Ok(rrows) = rrows_res {
-            for (sc, name, rtype) in rrows {
-                if let Some(node) = map.get_mut(&sc) {
-                    node.routines.push(DbRoutineMeta {
+            let mut cols_by_tbl: HashMap<(String, String), Vec<DbColumnMeta>> = HashMap::new();
+            let col_rows_res: Result<Vec<MysqlColumnRow>, _> = if let Some(sc) = scoped_schema {
+                conn.exec(
+                    "SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_KEY, EXTRA, COLUMN_DEFAULT, COLUMN_COMMENT
+                     FROM information_schema.COLUMNS
+                     WHERE TABLE_SCHEMA = ?
+                     ORDER BY TABLE_SCHEMA, TABLE_NAME, ORDINAL_POSITION",
+                    (sc,),
+                )
+            } else {
+                conn.query(
+                    "SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_KEY, EXTRA, COLUMN_DEFAULT, COLUMN_COMMENT
+                     FROM information_schema.COLUMNS
+                     WHERE TABLE_SCHEMA NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys')
+                     ORDER BY TABLE_SCHEMA, TABLE_NAME, ORDINAL_POSITION",
+                )
+            };
+            if let Ok(col_rows) = col_rows_res {
+                for (sc, tbl, name, data_type, nullable, key, extra, default_value, comment) in col_rows {
+                    cols_by_tbl.entry((sc, tbl)).or_default().push(DbColumnMeta {
                         name,
-                        kind: rtype.to_ascii_lowercase(),
-                        definition: None,
+                        data_type,
+                        nullable: nullable == "YES",
+                        is_primary_key: key == "PRI",
+                        is_auto_increment: extra.contains("auto_increment"),
+                        default_value,
+                        comment: comment.filter(|c| !c.is_empty()),
                     });
                 }
             }
-        }
 
-        let mut schemas: Vec<DbSchemaNode> = map.into_values().collect();
-        schemas.sort_by(|a, b| a.schema_name.cmp(&b.schema_name));
-        Ok(DbSchemaTree {
-            connection_id: self.connection_id.clone(),
-            engine: DbEngine::Mysql,
-            database_name: (!self.database.is_empty()).then_some(self.database.clone()),
-            schemas,
-            fetched_at_epoch: Utc::now().timestamp(),
+            let mut fks_by_tbl: HashMap<(String, String), Vec<DbForeignKeyMeta>> = HashMap::new();
+            let fk_rows_res: Result<Vec<MysqlFkRow>, _> =
+                if let Some(sc) = scoped_schema {
+                    conn.exec(
+                        "SELECT TABLE_SCHEMA, TABLE_NAME, CONSTRAINT_NAME, COLUMN_NAME, REFERENCED_TABLE_SCHEMA, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME
+                         FROM information_schema.KEY_COLUMN_USAGE
+                         WHERE TABLE_SCHEMA = ? AND REFERENCED_TABLE_NAME IS NOT NULL",
+                        (sc,),
+                    )
+                } else {
+                    conn.query(
+                        "SELECT TABLE_SCHEMA, TABLE_NAME, CONSTRAINT_NAME, COLUMN_NAME, REFERENCED_TABLE_SCHEMA, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME
+                         FROM information_schema.KEY_COLUMN_USAGE
+                         WHERE TABLE_SCHEMA NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys') AND REFERENCED_TABLE_NAME IS NOT NULL",
+                    )
+                };
+            if let Ok(fk_rows) = fk_rows_res {
+                for (sc, tbl, name, column_name, ref_schema, ref_table, ref_column) in fk_rows {
+                    fks_by_tbl.entry((sc, tbl)).or_default().push(DbForeignKeyMeta {
+                        name,
+                        column_name,
+                        ref_schema,
+                        ref_table,
+                        ref_column,
+                        on_update: None,
+                        on_delete: None,
+                    });
+                }
+            }
+
+            let mut idx_by_tbl: HashMap<(String, String), Vec<DbIndexMeta>> = HashMap::new();
+            let idx_rows_res: Result<Vec<MysqlIndexRow>, _> =
+                if let Some(sc) = scoped_schema {
+                    conn.exec(
+                        "SELECT TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, NON_UNIQUE, COLUMN_NAME, INDEX_TYPE
+                         FROM information_schema.STATISTICS
+                         WHERE TABLE_SCHEMA = ?
+                         ORDER BY TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX",
+                        (sc,),
+                    )
+                } else {
+                    conn.query(
+                        "SELECT TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, NON_UNIQUE, COLUMN_NAME, INDEX_TYPE
+                         FROM information_schema.STATISTICS
+                         WHERE TABLE_SCHEMA NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys')
+                         ORDER BY TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX",
+                    )
+                };
+            if let Ok(idx_rows) = idx_rows_res {
+                for (sc, tbl, name, non_unique, col, index_type) in idx_rows {
+                    let list = idx_by_tbl.entry((sc, tbl)).or_default();
+                    if let Some(existing) = list.iter_mut().find(|i| i.name == name) {
+                        existing.columns.push(col);
+                    } else {
+                        list.push(DbIndexMeta {
+                            primary: name == "PRIMARY",
+                            unique: non_unique == 0,
+                            index_type,
+                            name,
+                            columns: vec![col],
+                        });
+                    }
+                }
+            }
+
+            let mut trig_by_tbl: HashMap<(String, String), Vec<DbTriggerMeta>> = HashMap::new();
+            let trig_rows_res: Result<Vec<MysqlTriggerRow>, _> =
+                if let Some(sc) = scoped_schema {
+                    conn.exec(
+                        "SELECT EVENT_OBJECT_SCHEMA, EVENT_OBJECT_TABLE, TRIGGER_NAME, ACTION_TIMING, EVENT_MANIPULATION, ACTION_STATEMENT
+                         FROM information_schema.TRIGGERS
+                         WHERE EVENT_OBJECT_SCHEMA = ?",
+                        (sc,),
+                    )
+                } else {
+                    conn.query(
+                        "SELECT EVENT_OBJECT_SCHEMA, EVENT_OBJECT_TABLE, TRIGGER_NAME, ACTION_TIMING, EVENT_MANIPULATION, ACTION_STATEMENT
+                         FROM information_schema.TRIGGERS
+                         WHERE EVENT_OBJECT_SCHEMA NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys')",
+                    )
+                };
+            if let Ok(trig_rows) = trig_rows_res {
+                for (sc, tbl, name, timing, event, definition) in trig_rows {
+                    trig_by_tbl.entry((sc, tbl.clone())).or_default().push(DbTriggerMeta {
+                        name,
+                        timing,
+                        event,
+                        table_name: tbl,
+                        definition,
+                    });
+                }
+            }
+
+            let mut map: HashMap<String, DbSchemaNode> = HashMap::new();
+            for (sc, name, ttype) in rows {
+                let kind = if ttype.contains("VIEW") { "view" } else { "table" };
+                let key = (sc.clone(), name.clone());
+                let meta = DbTableMeta {
+                    schema: sc.clone(),
+                    name,
+                    kind: kind.to_string(),
+                    columns: cols_by_tbl.remove(&key).unwrap_or_default(),
+                    foreign_keys: fks_by_tbl.remove(&key).unwrap_or_default(),
+                    indexes: idx_by_tbl.remove(&key).unwrap_or_default(),
+                    triggers: trig_by_tbl.remove(&key).unwrap_or_default(),
+                    ddl: None,
+                    estimated_rows: None,
+                };
+                let node = map.entry(sc.clone()).or_insert_with(|| DbSchemaNode {
+                    schema_name: sc,
+                    tables: Vec::new(),
+                    views: Vec::new(),
+                    routines: Vec::new(),
+                });
+                if kind == "view" {
+                    node.views.push(meta);
+                } else {
+                    node.tables.push(meta);
+                }
+            }
+
+            let rrows_res: Result<Vec<(String, String, String)>, _> = if let Some(sc) = scoped_schema {
+                conn.exec(
+                    "SELECT ROUTINE_SCHEMA, ROUTINE_NAME, ROUTINE_TYPE
+                     FROM information_schema.ROUTINES
+                     WHERE ROUTINE_SCHEMA = ?",
+                    (sc,),
+                )
+            } else {
+                conn.query(
+                    "SELECT ROUTINE_SCHEMA, ROUTINE_NAME, ROUTINE_TYPE
+                     FROM information_schema.ROUTINES
+                     WHERE ROUTINE_SCHEMA NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys')",
+                )
+            };
+            if let Ok(rrows) = rrows_res {
+                for (sc, name, rtype) in rrows {
+                    if let Some(node) = map.get_mut(&sc) {
+                        node.routines.push(DbRoutineMeta {
+                            name,
+                            kind: rtype.to_ascii_lowercase(),
+                            definition: None,
+                        });
+                    }
+                }
+            }
+
+            let mut schemas: Vec<DbSchemaNode> = map.into_values().collect();
+            schemas.sort_by(|a, b| a.schema_name.cmp(&b.schema_name));
+            Ok(DbSchemaTree {
+                connection_id: self.connection_id.clone(),
+                engine: DbEngine::Mysql,
+                database_name: (!self.database.is_empty()).then_some(self.database.clone()),
+                schemas,
+                fetched_at_epoch: Utc::now().timestamp(),
+            })
+        })
+    }
+
+    fn inspect_table(
+        &self,
+        schema: Option<&str>,
+        table: &str,
+    ) -> Result<Option<DbTableMeta>, AppError> {
+        let sc = schema
+            .filter(|s| !s.is_empty())
+            .unwrap_or(self.database.as_str());
+        self.with_ro_conn(|conn| {
+            let meta = fetch_mysql_table_meta(conn, sc, table, "table");
+            Ok((!meta.columns.is_empty()).then_some(meta))
         })
     }
 
@@ -553,65 +772,66 @@ impl DbDriver for MysqlDriver {
         }
         validate_identifier(&req.table, "table")?;
         let start = Instant::now();
-        let mut conn = self.open_conn(true)?;
         let schema = req
             .schema
             .as_deref()
             .filter(|s| !s.is_empty())
             .unwrap_or(self.database.as_str());
-        let meta = fetch_mysql_table_meta(&mut conn, schema, &req.table, "table");
-        let target = qualify_table(
-            Some(schema).filter(|s| !s.is_empty()),
-            &req.table,
-            SqlDialect::Mysql,
-        );
+        self.with_ro_conn(|conn| {
+            let meta = fetch_mysql_table_meta(conn, schema, &req.table, "table");
+            let target = qualify_table(
+                Some(schema).filter(|s| !s.is_empty()),
+                &req.table,
+                SqlDialect::Mysql,
+            );
 
-        let (where_opt, filter_params) =
-            build_parameterized_filter_where(&req.filters, SqlDialect::Mysql)?;
-        let where_sql = where_opt.map_or_else(String::new, |w| format!(" WHERE {w}"));
-        let mysql_params: Vec<MysqlValue> = filter_params
-            .iter()
-            .map(|p| MysqlValue::Bytes(p.value.as_bytes().to_vec()))
-            .collect();
-        let order_sql = if let Some(sort) = &req.sort {
-            validate_identifier(&sort.column, "sort column")?;
-            let dir = if sort.descending { "DESC" } else { "ASC" };
-            format!(
-                " ORDER BY {} {dir}",
-                quote_ident(&sort.column, SqlDialect::Mysql)
-            )
-        } else {
-            String::new()
-        };
+            let (where_opt, filter_params) =
+                build_parameterized_filter_where(&req.filters, SqlDialect::Mysql)?;
+            let where_sql = where_opt.map_or_else(String::new, |w| format!(" WHERE {w}"));
+            let mysql_params: Vec<MysqlValue> = filter_params
+                .iter()
+                .map(|p| MysqlValue::Bytes(p.value.as_bytes().to_vec()))
+                .collect();
+            let order_sql = if let Some(sort) = &req.sort {
+                validate_identifier(&sort.column, "sort column")?;
+                let dir = if sort.descending { "DESC" } else { "ASC" };
+                format!(
+                    " ORDER BY {} {dir}",
+                    quote_ident(&sort.column, SqlDialect::Mysql)
+                )
+            } else {
+                String::new()
+            };
 
-        let count_sql = format!("SELECT COUNT(*) FROM {target}{where_sql}");
-        let total_rows: Option<u64> = conn
-            .exec_first(count_sql, Params::Positional(mysql_params.clone()))
-            .ok()
-            .flatten();
+            let count_sql = format!("SELECT COUNT(*) FROM {target}{where_sql}");
+            let total_rows: Option<u64> = conn
+                .exec_first(count_sql, Params::Positional(mysql_params.clone()))
+                .ok()
+                .flatten();
 
-        let page_size = req.page_size.clamp(1, 1000);
-        let offset = req.page.saturating_mul(page_size);
-        let data_sql = format!(
-            "SELECT * FROM {target}{where_sql}{order_sql} LIMIT {page_size} OFFSET {offset}"
-        );
-        let mut res = exec_mysql_stmt_params(
-            &mut conn,
-            &data_sql,
-            Params::Positional(mysql_params),
-            usize::MAX,
-        )?;
-        let pairs: Vec<(String, String)> = res
-            .columns
-            .iter()
-            .map(|c| (c.name.clone(), c.data_type.clone()))
-            .collect();
-        res.columns = enrich_columns_with_table_meta(&pairs, Some(&meta));
-        res.total_rows = total_rows;
-        res.elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(0);
-        res.source_table = Some(req.table.clone());
-        res.source_schema = (!schema.is_empty()).then(|| schema.to_string());
-        Ok(res)
+            let page_size = req.page_size.clamp(1, 1000);
+            let offset = req.page.saturating_mul(page_size);
+            let data_sql = format!(
+                "SELECT * FROM {target}{where_sql}{order_sql} LIMIT {page_size} OFFSET {offset}"
+            );
+            let mut res = exec_mysql_stmt_params(
+                conn,
+                &data_sql,
+                Params::Positional(mysql_params),
+                usize::MAX,
+            )?;
+            let pairs: Vec<(String, String)> = res
+                .columns
+                .iter()
+                .map(|c| (c.name.clone(), c.data_type.clone()))
+                .collect();
+            res.columns = enrich_columns_with_table_meta(&pairs, Some(&meta));
+            res.total_rows = total_rows;
+            res.elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(0);
+            res.source_table = Some(req.table.clone());
+            res.source_schema = (!schema.is_empty()).then(|| schema.to_string());
+            Ok(res)
+        })
     }
 
     fn execute_query(
@@ -642,7 +862,7 @@ impl DbDriver for MysqlDriver {
             }
         }
 
-        let mut conn = self.open_conn(read_only)?;
+        let mut conn = self.open_conn_with_timeout(read_only, opts.timeout_secs)?;
         let cid: u64 = conn.connection_id().into();
         if let Ok(mut guard) = self.active_conn_ids.lock() {
             guard.insert(query_id.to_string(), cid);
@@ -788,6 +1008,7 @@ mod tests {
             read_only: true,
             mcp_readonly_allowed: false,
             pinned_project_roots: Vec::new(),
+            workbench_visible: false,
             redis_db: None,
             extra_params: HashMap::new(),
         }

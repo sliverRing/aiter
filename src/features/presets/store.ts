@@ -36,7 +36,10 @@ interface PresetState {
   openInstallModal: (paneId: string | null, preset: CliPreset) => void;
   closeInstallModal: () => void;
   isPresetModalOpen: () => boolean;
-  getPresetById: (id: string | null | undefined, customPresets?: CliPreset[]) => CliPreset | null;
+  getPresetById: (
+    id: string | null | undefined,
+    customPresets?: readonly CliPreset[] | null,
+  ) => CliPreset | null;
 }
 
 export const usePresetStore = create<PresetState>((set, get) => ({
@@ -108,8 +111,12 @@ export const usePresetStore = create<PresetState>((set, get) => ({
     const state = get();
     return state.pathRegisterTargetDir !== null || state.installModalTarget !== null;
   },
-  getPresetById: (id, customPresets = []) => {
+  getPresetById: (id, customPresets) => {
     if (!id) return null;
-    return customPresets.find((p) => p.id === id) ?? get().presets.find((p) => p.id === id) ?? null;
+    return (
+      (customPresets ?? []).find((p) => p.id === id) ??
+      get().presets.find((p) => p.id === id) ??
+      null
+    );
   },
 }));

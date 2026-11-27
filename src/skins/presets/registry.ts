@@ -1,10 +1,15 @@
 import type { SkinDefinition } from '@/core/contracts/generated';
+import { botanicalMossSkin } from './botanical-moss';
+import { cartaEinkSkin } from './carta-eink';
 import { crtHackerSkin } from './crt-hacker';
 import { cyberNeonSkin } from './cyber-neon';
 import { famicomArcadeSkin } from './famicom-arcade';
+import { nordicFrostSkin } from './nordic-frost';
 import { obsidianDaySkin } from './obsidian-day';
 import { obsidianProSkin } from './obsidian-pro';
 import { retroPixelSkin } from './retro-pixel';
+import { roseDuskSkin } from './rose-dusk';
+import { titaniumFieldSkin } from './titanium-field';
 import { warmPaperSkin } from './warm-paper';
 
 export interface SkinFamily {
@@ -16,11 +21,16 @@ export interface SkinFamily {
 export const BUILTIN_SKINS: SkinDefinition[] = [
   obsidianProSkin,
   obsidianDaySkin,
+  titaniumFieldSkin,
+  nordicFrostSkin,
+  botanicalMossSkin,
+  roseDuskSkin,
+  cartaEinkSkin,
+  warmPaperSkin,
   famicomArcadeSkin,
   retroPixelSkin,
   cyberNeonSkin,
   crtHackerSkin,
-  warmPaperSkin,
 ];
 
 const OBSIDIAN_FAMILY: SkinFamily = {
@@ -31,6 +41,36 @@ const OBSIDIAN_FAMILY: SkinFamily = {
 
 export const SKIN_FAMILIES: SkinFamily[] = [
   OBSIDIAN_FAMILY,
+  {
+    id: 'titanium-field',
+    name: 'Titanium Field',
+    variants: [titaniumFieldSkin],
+  },
+  {
+    id: 'nordic-frost',
+    name: 'Nordic Frost',
+    variants: [nordicFrostSkin],
+  },
+  {
+    id: 'botanical-moss',
+    name: 'Botanical Moss',
+    variants: [botanicalMossSkin],
+  },
+  {
+    id: 'rose-dusk',
+    name: 'Rosé Dusk',
+    variants: [roseDuskSkin],
+  },
+  {
+    id: 'carta-eink',
+    name: 'Carta E-Ink',
+    variants: [cartaEinkSkin],
+  },
+  {
+    id: 'warm-paper',
+    name: 'Warm Paper',
+    variants: [warmPaperSkin],
+  },
   {
     id: 'famicom-arcade',
     name: 'Famicom Arcade',
@@ -50,11 +90,6 @@ export const SKIN_FAMILIES: SkinFamily[] = [
     id: 'crt-hacker',
     name: 'CRT Hacker',
     variants: [crtHackerSkin],
-  },
-  {
-    id: 'warm-paper',
-    name: 'Warm Paper',
-    variants: [warmPaperSkin],
   },
 ];
 

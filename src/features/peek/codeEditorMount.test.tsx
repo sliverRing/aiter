@@ -58,7 +58,7 @@ import { BUILTIN_SKINS, useSkinStore } from '@/skins';
 import { GlassPeekPanel } from './GlassPeekPanel';
 import { usePeekStore } from './store';
 
-describe('Real DOM client mount for CodeMirror editor, diff view, and settings across all 7 skins', () => {
+describe('Real DOM client mount for CodeMirror editor, diff view, and settings across all 8 skins', () => {
   let host: HTMLDivElement;
   let root: Root;
 
@@ -83,7 +83,7 @@ describe('Real DOM client mount for CodeMirror editor, diff view, and settings a
     host.remove();
   });
 
-  it('mounts CodeMirrorEditor, CodeMirrorDiffView, SettingsModal, and hot-swaps all 7 skins cleanly', async () => {
+  it('mounts CodeMirrorEditor, CodeMirrorDiffView, SettingsModal, and hot-swaps all 12 skins cleanly', async () => {
     await act(async () => {
       usePeekStore.setState({ projectRoot: '/repo/aiter' });
       await usePeekStore.getState().openFile('src/main.ts', { mode: 'code', line: 2 });

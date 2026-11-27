@@ -33,11 +33,10 @@ aiter ctl notify --title "CI" "通过"  # 向 Aiter 发送任务完成通知
 
 ## 2. 多屏终端与 CLI 预设
 
-### 分屏、标签与广播输入
+### 分屏、标签与多面板投递
 
-- **分屏**：`Cmd+D` 向右分屏，`Cmd+Shift+D` 向下分屏；拖拽分割线调整比例；`Cmd+Shift+Enter` 将当前面板临时放大占满工作区，再按一次还原。
-- **广播输入**：点击标题栏广播图标后，键盘输入会同步发往当前标签内的多个终端面板（适合多节点或多环境同时跑同一条检查命令）。
-- **多行草稿箱（`Cmd+E`）**：写长 Prompt 或复杂多行 Shell 命令时不怕误按回车直接发出；写完按 `Cmd+Enter` 一次性发往当前面板，历史草稿可在 `历史中心 (Cmd+Shift+H)` 找回。
+- **分屏与速查**：`Cmd+D` 向右分屏，`Cmd+Shift+D` 向下分屏；拖拽分割线调整比例；`Cmd+Shift+Enter` 将当前面板临时放大占满工作区，再按一次还原；按 `Cmd+/`（`Ctrl+/`）随时呼出场景感知快捷键速查表。
+- **多行草稿箱与广播投递（`Cmd+E`）**：写长 Prompt 或复杂多行 Shell 命令时不怕误按回车直接发出；可选择投递到**当前焦点分屏**或**当前标签内所有运行中的分屏**，写完按 `Cmd+Enter` 一次性发出，历史草稿可在 `历史中心 (Cmd+Shift+H)` 找回。
 - **截图直贴**：系统剪贴板里有截图时，直接在终端粘贴即可自动落盘临时图片并按当前 CLI 支持的引用格式填入路径。
 
 ### CLI 预设与历史会话续接
@@ -45,7 +44,7 @@ aiter ctl notify --title "CI" "通过"  # 向 Aiter 发送任务完成通知
 新建面板时可直接选择内置预设：**Claude Code**、**Codex CLI**、**Antigravity CLI**、**Aider**、**OpenCode** 或 **Default Shell**，也可以在设置中添加自定义 CLI：
 
 - 每个预设可单独配置启动参数、文件引用模板（如 `@{{relPath}}`）、行号区间模板（如 `@{{relPath}}:{{startLine}}-{{endLine}}`）以及换行转义序列。
-- 打开 `历史中心 (Cmd+Shift+H)`，Aiter 会直接扫描本机 Claude Code 与 Codex CLI 的历史对话记录，选中后即可带着上下文继续上次会话。
+- 打开 `历史中心 (Cmd+Shift+H)`，Aiter 会只读扫描本机 **Claude Code、Codex CLI、OpenCode、Aider 与 Antigravity** 的历史对话记录，支持一键续接、只读回看、星标归档或跨项目新窗口恢复。
 
 ---
 
@@ -53,16 +52,16 @@ aiter ctl notify --title "CI" "通过"  # 向 Aiter 发送任务完成通知
 
 ### 看代码与发引用
 
-- 左侧边栏（`Cmd+B`）可在**文件树**与**Git 变更**之间切换；`Cmd+P` 按文件名模糊跳转，`Cmd+Shift+F` 全仓正则/大小写搜索与批量替换。
-- 打开文件后，Glass 面板支持停靠在左侧、右侧、底部、悬浮，或拆出为独立副屏窗口；若本机已安装对应语言服务器（`typescript-language-server`、`rust-analyzer`、`pyright`、`gopls`、`clangd` 等），会按需挂载诊断与跳转能力，空闲超时自动回收。
+- 左侧边栏（`Cmd+B`）提供 **文件树、Git 变更、全仓搜索（`Cmd+Shift+F`）与数据库（`Cmd+Opt+B`）** 四大视图；`Cmd+P` 按文件名模糊跳转。
+- 打开文件后，Glass 面板支持停靠在左侧、右侧、底部、悬浮，或拆出为独立副屏窗口（按 `Opt+Z` / `Alt+Z` 切换自动换行）；若本机已安装对应语言服务器（`typescript-language-server`、`rust-analyzer`、`pyright`、`gopls`、`clangd` 等），会按需挂载诊断与跳转能力，空闲超时自动回收。
 - 在编辑器中选中几行代码：
   - 按 `Cmd+L`（`Ctrl+L`）：把 `@path/to/file:10-25` 发进当前焦点终端。
-  - 按 `Cmd+Shift+L`（`Ctrl+Shift+L`）：把选中的代码片段内容发进当前终端。
+  - 按 `Cmd+Shift+L`（`Ctrl+Shift+L`）：把选中的代码片段内容发进当前终端（也可通过悬浮胶囊定向发往任意分屏或全部 CLI 分屏）。
 
-### Git 日常操作与 Checkpoint
+### Git 日常操作与分屏检查点（`Undo Turn`）
 
-- 支持文件级 Stage / Unstage、Diff 视图内单块（Hunk）暂存或丢弃、提交、同步、Stash 管理、分支切换及 Git Worktree 创建/清理。
-- **Git Checkpoint（检查点）**：让 CLI 大改代码前，可在侧边栏一键打一个本地检查点；改坏了随时预览差异并一键恢复工作区，无需手动污染正式提交历史。
+- 支持文件级 Stage / Unstage、Diff 视图内单块（Hunk）暂存或丢弃、提交、同步、Stash 管理、分支切换及分屏级 Git Worktree 隔离。
+- **Git Checkpoint（回合检查点）**：让 CLI 大改代码前，可在终端分屏顶栏点击快照按钮打一个零污染本地检查点；改坏了随时点击回退按钮预览变更文件差异并一键恢复工作区，无需污染正式提交历史。
 
 ---
 
@@ -77,9 +76,9 @@ aiter ctl notify --title "CI" "通过"  # 向 Aiter 发送任务完成通知
 
 ---
 
-## 5. 数据库面板与只读 `aiter-mcp`
+## 5. 数据库工作台与只读 `aiter-mcp`
 
-按 `Cmd+Opt+B`（`Ctrl+Alt+B`）打开数据库面板：
+可从欢迎页直接进入**独立数据库工作台窗口**，或在项目窗口按 `Cmd+Opt+B`（`Ctrl+Alt+B`）切换到数据库侧栏：
 
 - **支持引擎**：内置直连 **PostgreSQL、MySQL、SQLite、Redis**；另支持通过本地驱动扩展 **DuckDB、ClickHouse、MongoDB、SQL Server**。
 - **自动发现连接**：打开项目后自动扫描 `.env`、`docker-compose.yml` 及项目内 `.sqlite` / `.db` 文件，省去手填连接串；也支持直接粘贴数据库 URI 解析或经由 SSH 隧道连接。

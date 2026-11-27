@@ -9,8 +9,10 @@ import type {
 import { isLocalDbFilePath } from '@/core/fileRegistry';
 import { formatAppError, translate, useI18nStore } from '@/core/i18n';
 import {
+  destroyCurrentWindow,
   envGetSummary,
   getCurrentWindowLabel,
+  gitWorktreeCreate,
   historyHeartbeatAck,
   historyHotExitSave,
   historyWindowsRestorePlan,
@@ -20,6 +22,7 @@ import {
   onGitStatusChanged,
   onIdeBridgeAction,
   onLayoutCommand,
+  onMenuCloseAction,
   onMenuOpenProject,
   onOpenProjectPath,
   onOpenSshHost,
@@ -36,13 +39,16 @@ import {
   sftpSetRoot,
   sftpUpload,
   windowGetBootContext,
+  windowMarkScratch,
+  windowNotify,
   windowOpenDbWorkbench,
   windowOpenProject,
   windowOpenRemoteSftp,
   windowOpenScratch,
 } from '@/core/ipc';
 import { showToast } from '@/core/toast';
-import { CustomBackgroundStage, SkinAmbientStage, TooltipLayer } from '@/design-system/primitives';
+import { IconPackProvider } from '@/design-system/icons';
+import { SkinAmbientStage, TooltipLayer } from '@/design-system/primitives';
 import { CommandPaletteModal, QuickOpenModal } from '@/features/command-palette';
 import {
   DbConnectionModal,
@@ -55,6 +61,7 @@ import { HistoryCenterModal, useHistoryStore } from '@/features/history';
 import {
   DetachedPeekView,
   GlassPeekPanel,
+  useIdeBridgeContextSync,
   usePeekStore,
   useWorkbenchPanesStore,
 } from '@/features/peek';
@@ -66,6 +73,7 @@ import {
   ShortcutsModal,
   Titlebar,
   ToastOverlay,
+  executeAction,
   requestCloseCurrentWorkspace,
   useGlobalShortcuts,
 } from '@/features/shell';
@@ -80,10 +88,11 @@ import {
   useTerminalStore,
 } from '@/features/terminal';
 import { ConfirmModal, WelcomeView, useWorkspaceStore } from '@/features/workspace';
-import { applySkin, useSkinStore } from '@/skins';
+import { CustomBackgroundStage, applySkin, useSkinStore } from '@/skins';
 
 function WorkspaceApp() {
   useGlobalShortcuts();
+  useIdeBridgeContextSync();
 
   const workspaceKind = useWorkspaceStore((s) => s.workspaceKind);
   const dbTerminalOpen = useWorkspaceStore((s) => s.dbTerminalOpen);
@@ -206,6 +215,7 @@ function WorkspaceApp() {
             const primary =
               restorePlan.windows.find((w) => w.focused) ?? restorePlan.windows[0] ?? null;
             const others = restorePlan.windows.filter((w) => w !== primary);
+            let closeIdleMainAfterSpawn = false;
             if (primary?.workspaceKind === 'scratch-home') {
               ws.enterScratchHome(bootCtx?.homeDir || '/', primary.scratchCwd);
             } else if (primary?.workspaceKind === 'database-workbench') {
@@ -213,8 +223,15 @@ function WorkspaceApp() {
             } else if (primary?.workspaceKind === 'local-project' && primary.projectRoot) {
               await ws.initWindow(primary.projectRoot).catch(() => ws.initWindow(null));
             } else if (primary?.workspaceKind === 'remote-sftp' && primary.remoteHostId) {
-              await ws.initWindow(null);
-              void windowOpenRemoteSftp(primary.remoteHostId, primary.remoteRoot).catch(() => {});
+              const opened = await windowOpenRemoteSftp(
+                primary.remoteHostId,
+                primary.remoteRoot,
+              ).catch(() => null);
+              if (opened && opened.windowLabel !== windowLabel) {
+                closeIdleMainAfterSpawn = true;
+              } else {
+                await ws.initWindow(null);
+              }
             } else {
               await ws.initWindow(null);
             }
@@ -229,8 +246,10 @@ function WorkspaceApp() {
                 void windowOpenRemoteSftp(extra.remoteHostId, extra.remoteRoot).catch(() => {});
               }
             }
-          } else if (saved?.startupBehavior === 'scratch-home') {
-            ws.enterScratchHome(bootCtx?.homeDir || '/');
+            if (closeIdleMainAfterSpawn) {
+              void destroyCurrentWindow().catch(() => {});
+              return;
+            }
           } else {
             await ws.initWindow(null);
           }
@@ -279,9 +298,20 @@ function WorkspaceApp() {
     void Promise.all([
       onPtyStatus((evt) => useTerminalStore.getState().applyStatusEvent(evt)),
       onPtyOscCwd((evt) => {
-        useTerminalStore.getState().applyOscCwdEvent(evt);
+        const term = useTerminalStore.getState();
+        term.applyOscCwdEvent(evt);
+        const activeTab = term.tabs.find((t) => t.id === term.activeTabId);
+        const focusedPane = activeTab ? term.panes[activeTab.focusedPaneId] : undefined;
+        const isFocusedPty = focusedPane?.ptyId === evt.ptyId;
         const ws = useWorkspaceStore.getState();
-        if (ws.workspaceKind === 'remote-sftp' && ws.followTerminalCwd && evt.cwd.startsWith('/')) {
+        if (ws.workspaceKind === 'scratch-home' && isFocusedPty && evt.cwd.startsWith('/')) {
+          void windowMarkScratch(ws.windowLabel, evt.cwd).catch(() => {});
+        } else if (
+          ws.workspaceKind === 'remote-sftp' &&
+          isFocusedPty &&
+          ws.followTerminalCwd &&
+          evt.cwd.startsWith('/')
+        ) {
           void sftpSetRoot(evt.cwd)
             .then((updated) => {
               if (useWorkspaceStore.getState().projectRoot !== updated) {
@@ -304,14 +334,29 @@ function WorkspaceApp() {
         const resolveRel = (raw: string | null | undefined): string | null => {
           const clean = (raw ?? '').trim();
           if (!clean) return null;
-          if (wsRoot && clean.startsWith(`${wsRoot}/`)) {
-            return clean.slice(wsRoot.length + 1);
+          const isAbs = clean.startsWith('/') || /^[A-Za-z]:[\\/]/.test(clean);
+          if (isAbs) {
+            if (wsRoot && (clean.startsWith(`${wsRoot}/`) || clean.startsWith(`${wsRoot}\\`))) {
+              return clean.slice(wsRoot.length + 1).replace(/\\/g, '/');
+            }
+            return null;
           }
-          return clean.replace(/^\/+/, '');
+          return clean.replace(/^\.\/+/, '');
         };
         if (evt.action === 'peek' || evt.action === 'diff') {
           const rel = resolveRel(evt.path);
-          if (!rel || !wsRoot) return;
+          if (!rel || !wsRoot) {
+            if (evt.path) {
+              showToast(
+                formatAppError(
+                  { code: 'PATH_OUT_OF_BOUNDS', message: evt.path, params: null },
+                  translate(),
+                ),
+                'error',
+              );
+            }
+            return;
+          }
           void usePeekStore.getState().openFile(rel, {
             mode: evt.action === 'diff' ? 'diff' : 'code',
             line: evt.line ?? null,
@@ -321,23 +366,49 @@ function WorkspaceApp() {
           const targetId = evt.paneId || activeTab?.focusedPaneId;
           if (!targetId) return;
           const dir = evt.direction === 'vertical' ? 'vertical' : 'horizontal';
-          if (term.splitPane(targetId, dir) && evt.presetId) {
+          const launchSplitWithWorktree = async () => {
+            let wtInfo: { root: string; branch: string } | null = null;
+            if (evt.worktreeBranch && wsRoot) {
+              try {
+                const created = await gitWorktreeCreate({
+                  projectRoot: wsRoot,
+                  branchName: evt.worktreeBranch,
+                  baseRef: null,
+                });
+                wtInfo = { root: created.path, branch: created.branch };
+              } catch (err: unknown) {
+                showToast(formatAppError(normalizeIpcError(err), translate()), 'error');
+                return;
+              }
+            }
+            if (!useTerminalStore.getState().splitPane(targetId, dir)) return;
             const after = useTerminalStore.getState();
             const afterTab = after.tabs.find((t) => t.id === after.activeTabId);
             const newPaneId = afterTab?.focusedPaneId;
-            const preset = usePresetStore.getState().presets.find((p) => p.id === evt.presetId);
-            if (newPaneId && preset) {
+            if (!newPaneId) return;
+            const presetId = evt.presetId || (wtInfo ? 'shell' : null);
+            const preset = presetId
+              ? usePresetStore.getState().presets.find((p) => p.id === presetId)
+              : undefined;
+            if (preset) {
               after.launchPanePreset(
                 newPaneId,
                 preset,
                 false,
                 usePresetStore.getState().detectMap[preset.id],
+                undefined,
+                false,
+                wtInfo,
               );
             }
-          }
+          };
+          void launchSplitWithWorktree();
         } else if (evt.action === 'notify' && evt.message) {
           const text = evt.title ? `${evt.title}: ${evt.message}` : evt.message;
           showToast(text, 'info');
+          if (!document.hasFocus()) {
+            void windowNotify(evt.title || 'Aiter', evt.message).catch(() => {});
+          }
         }
       }),
       onIdeBridgeAction((evt) => {
@@ -345,9 +416,12 @@ function WorkspaceApp() {
         if (!wsRoot) return;
         const clean = evt.path.trim();
         if (!clean) return;
-        const rel = clean.startsWith(`${wsRoot}/`)
-          ? clean.slice(wsRoot.length + 1)
-          : clean.replace(/^\/+/, '');
+        const isAbs = clean.startsWith('/') || /^[A-Za-z]:[\\/]/.test(clean);
+        const rel = isAbs
+          ? clean.startsWith(`${wsRoot}/`) || clean.startsWith(`${wsRoot}\\`)
+            ? clean.slice(wsRoot.length + 1).replace(/\\/g, '/')
+            : ''
+          : clean.replace(/^\.\/+/, '');
         if (!rel) return;
         void usePeekStore.getState().openFile(rel, {
           mode: evt.action === 'openDiff' ? 'diff' : 'code',
@@ -451,6 +525,15 @@ function WorkspaceApp() {
         void ws.browseAndOpenProject(mode).catch((err: unknown) => {
           showToast(formatAppError(normalizeIpcError(err), translate()), 'error');
         });
+      }),
+      onMenuCloseAction((closeMode) => {
+        if (closeMode === 'window') {
+          void requestCloseCurrentWorkspace().then((shouldDestroy) => {
+            if (shouldDestroy) void destroyCurrentWindow();
+          });
+          return;
+        }
+        void executeAction('terminal.closePane');
       }),
       onOpenProjectPath((targetPath) => {
         const ws = useWorkspaceStore.getState();
@@ -574,12 +657,18 @@ function WorkspaceApp() {
         }
       });
     }
-    if (dbTerminalOpen && presetsLoaded && !dbTerminalInitializedRef.current) {
-      dbTerminalInitializedRef.current = true;
-      const ws = useWorkspaceStore.getState();
-      useTerminalStore
-        .getState()
-        .initForScratch(usePresetStore.getState().presets, ws.homeDir || '/');
+    if (dbTerminalOpen) {
+      const peekState = usePeekStore.getState();
+      if (peekState.presentation === 'expanded') {
+        peekState.setDockSide(peekState.dockSide);
+      }
+      if (presetsLoaded && !dbTerminalInitializedRef.current) {
+        dbTerminalInitializedRef.current = true;
+        const ws = useWorkspaceStore.getState();
+        useTerminalStore
+          .getState()
+          .initForScratch(usePresetStore.getState().presets, ws.homeDir || '/');
+      }
     }
   }, [workspaceKind, projectRoot, dbTerminalOpen, presetsLoaded, bootReady]);
 
@@ -616,59 +705,106 @@ function WorkspaceApp() {
     let timer: ReturnType<typeof setTimeout> | null = null;
     let peekTimer: ReturnType<typeof setTimeout> | null = null;
     const initTerm = useTerminalStore.getState();
+    let prevTabs = initTerm.tabs;
+    let prevActiveId = initTerm.activeTabId;
+    let prevPanes = initTerm.panes;
     let lastJson = JSON.stringify(
       buildLastLayout(initTerm.tabs, initTerm.activeTabId, initTerm.panes),
     );
     let lastHotExitJson = JSON.stringify(usePeekStore.getState().buildHotExitState());
+    const buildSessionSignature = (
+      panesMap: typeof initTerm.panes,
+      tabsList: typeof initTerm.tabs,
+    ) =>
+      `${tabsList.length}:${Object.values(panesMap)
+        .map((p) => `${p.id}=${p.presetId ?? ''}:${p.aiSessionId ?? ''}`)
+        .join('|')}`;
+    const buildPaneLayoutSignature = (panesMap: typeof initTerm.panes) =>
+      Object.values(panesMap)
+        .map(
+          (p) =>
+            `${p.id}:${p.mode}:${p.title}:${p.customTitle ? 1 : 0}:${p.promptTitled ? 1 : 0}:${p.liveCwd ?? ''}:${p.presetId ?? ''}:${p.aiSessionId ?? ''}:${p.worktreeRoot ?? ''}:${p.worktreeBranch ?? ''}`,
+        )
+        .join('|');
+    let lastSessionSig = buildSessionSignature(initTerm.panes, initTerm.tabs);
+    let prevPaneLayoutSig = buildPaneLayoutSignature(initTerm.panes);
     const flushWithGhost = () => {
       const state = useTerminalStore.getState();
       if (state.tabs.length > 0) {
         const layout = captureLayoutSyncWithGhostTails(state.tabs, state.activeTabId, state.panes);
-        void useWorkspaceStore.getState().persistLastLayout(layout);
+        lastJson = JSON.stringify(buildLastLayout(state.tabs, state.activeTabId, state.panes));
+        void useWorkspaceStore.getState().persistLastLayout(enrichedOrPlain(layout));
       }
       const hotExit = usePeekStore.getState().buildHotExitState();
+      lastHotExitJson = JSON.stringify(hotExit);
       void historyHotExitSave(projectRoot, hotExit).catch(() => {});
     };
-    const unsub = useTerminalStore.subscribe((state) => {
-      if (state.tabs.length === 0) return;
-      const layout = buildLastLayout(state.tabs, state.activeTabId, state.panes);
-      const nextJson = JSON.stringify(layout);
-      if (nextJson === lastJson) return;
-      lastJson = nextJson;
+    const enrichedOrPlain = <T,>(val: T): T => val;
+    const scheduleDebouncedLayoutSave = () => {
       if (timer !== null) clearTimeout(timer);
       timer = setTimeout(() => {
+        timer = null;
         const cur = useTerminalStore.getState();
-        if (cur.tabs.length > 0) {
-          const enriched = captureLayoutSyncWithGhostTails(cur.tabs, cur.activeTabId, cur.panes);
-          void useWorkspaceStore.getState().persistLastLayout(enriched);
-        }
+        if (cur.tabs.length === 0) return;
+        const nextJson = JSON.stringify(buildLastLayout(cur.tabs, cur.activeTabId, cur.panes));
+        if (nextJson === lastJson) return;
+        lastJson = nextJson;
+        const enriched = captureLayoutSyncWithGhostTails(cur.tabs, cur.activeTabId, cur.panes);
+        void useWorkspaceStore.getState().persistLastLayout(enriched);
       }, 500);
+    };
+    const unsub = useTerminalStore.subscribe((state) => {
+      if (
+        state.tabs === prevTabs &&
+        state.activeTabId === prevActiveId &&
+        state.panes === prevPanes
+      ) {
+        return;
+      }
+      const tabsOrActiveChanged = state.tabs !== prevTabs || state.activeTabId !== prevActiveId;
+      prevTabs = state.tabs;
+      prevActiveId = state.activeTabId;
+      prevPanes = state.panes;
+      if (state.tabs.length === 0) return;
+      const nextPaneLayoutSig = buildPaneLayoutSignature(state.panes);
+      if (!tabsOrActiveChanged && nextPaneLayoutSig === prevPaneLayoutSig) {
+        return;
+      }
+      prevPaneLayoutSig = nextPaneLayoutSig;
+      const nextSessionSig = buildSessionSignature(state.panes, state.tabs);
+      const sessionOrStructureChanged = nextSessionSig !== lastSessionSig;
+      lastSessionSig = nextSessionSig;
+      if (sessionOrStructureChanged) {
+        if (timer !== null) clearTimeout(timer);
+        timer = null;
+        const nextJson = JSON.stringify(
+          buildLastLayout(state.tabs, state.activeTabId, state.panes),
+        );
+        if (nextJson === lastJson) return;
+        lastJson = nextJson;
+        const enriched = captureLayoutSyncWithGhostTails(
+          state.tabs,
+          state.activeTabId,
+          state.panes,
+        );
+        void useWorkspaceStore.getState().persistLastLayout(enriched);
+        return;
+      }
+      scheduleDebouncedLayoutSave();
     });
     const unsubPeek = usePeekStore.subscribe(() => {
-      const hotExit = usePeekStore.getState().buildHotExitState();
-      const nextJson = JSON.stringify(hotExit);
-      if (nextJson === lastHotExitJson) return;
-      lastHotExitJson = nextJson;
       if (peekTimer !== null) clearTimeout(peekTimer);
       peekTimer = setTimeout(() => {
+        peekTimer = null;
+        const hotExit = usePeekStore.getState().buildHotExitState();
+        const nextJson = JSON.stringify(hotExit);
+        if (nextJson === lastHotExitJson) return;
+        lastHotExitJson = nextJson;
         void historyHotExitSave(projectRoot, hotExit).catch(() => {});
       }, 500);
     });
     const unsubWorkbench = useWorkbenchPanesStore.subscribe(() => {
-      const state = useTerminalStore.getState();
-      if (state.tabs.length === 0) return;
-      const layout = buildLastLayout(state.tabs, state.activeTabId, state.panes);
-      const nextJson = JSON.stringify(layout);
-      if (nextJson === lastJson) return;
-      lastJson = nextJson;
-      if (timer !== null) clearTimeout(timer);
-      timer = setTimeout(() => {
-        const cur = useTerminalStore.getState();
-        if (cur.tabs.length > 0) {
-          const enriched = captureLayoutSyncWithGhostTails(cur.tabs, cur.activeTabId, cur.panes);
-          void useWorkspaceStore.getState().persistLastLayout(enriched);
-        }
-      }, 500);
+      scheduleDebouncedLayoutSave();
     });
     const onVisibilityChange = () => {
       if (document.visibilityState === 'hidden') flushWithGhost();
@@ -796,7 +932,9 @@ function WorkspaceApp() {
           )}
         </main>
       </div>
-      {projectRoot || workspaceKind === 'scratch-home' ? <QuickOpenModal /> : null}
+      {projectRoot || workspaceKind === 'scratch-home' || workspaceKind === 'database-workbench' ? (
+        <QuickOpenModal />
+      ) : null}
       <CommandPaletteModal />
       <DraftBoxModal />
       <HistoryCenterModal />
@@ -815,15 +953,16 @@ function WorkspaceApp() {
 }
 
 export function App() {
+  const packId = useSkinStore((s) => s.activeSkin.icons.packId);
   const params = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
   const isQuick = params?.get('quick') === '1';
   const isDetachedPeek = params?.get('peek') === '1';
   return (
-    <>
+    <IconPackProvider value={packId}>
       {isQuick ? <QuickTerminalView /> : isDetachedPeek ? <DetachedPeekView /> : <WorkspaceApp />}
       <ConfirmModal />
       <ToastOverlay />
       <TooltipLayer />
-    </>
+    </IconPackProvider>
   );
 }

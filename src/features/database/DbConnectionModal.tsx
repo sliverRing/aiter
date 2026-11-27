@@ -11,6 +11,7 @@ import type {
 import { formatAppError, useI18n } from '@/core/i18n';
 import {
   dbConnectionTest,
+  dbConnectionsList,
   dbDriverInstall,
   dbImportCompetitorScan,
   dbParseUri,
@@ -66,7 +67,7 @@ export function DbConnectionModal() {
   const sshHosts = useRemoteStore((s) => s.hosts);
   const loadSshHosts = useRemoteStore((s) => s.loadHosts);
 
-  const [tab, setTab] = useState<'form' | 'import'>('form');
+  const [tab, setTab] = useState<'form' | 'import' | 'link'>('form');
   const [uriInput, setUriInput] = useState('');
   const [name, setName] = useState('');
   const [engine, setEngine] = useState<DbEngine>('postgres');
@@ -80,8 +81,10 @@ export function DbConnectionModal() {
   const [sslMode, setSslMode] = useState<DbSslMode>('disable');
   const [caCertPath, setCaCertPath] = useState('');
   const [sshHostId, setSshHostId] = useState('');
+  const [redisDb, setRedisDb] = useState('0');
   const [readOnly, setReadOnly] = useState(false);
   const [mcpAllowed, setMcpAllowed] = useState(false);
+  const [workbenchVisible, setWorkbenchVisible] = useState(false);
   const [testing, setTesting] = useState(false);
 
   const [sidecarSource, setSidecarSource] = useState('');
@@ -90,6 +93,7 @@ export function DbConnectionModal() {
 
   const [importedList, setImportedList] = useState<DbImportedConnectionCandidate[]>([]);
   const [scanningImport, setScanningImport] = useState(false);
+  const [linkableList, setLinkableList] = useState<DbConnectionConfig[]>([]);
 
   useEffect(() => {
     if (!open) return;
@@ -110,8 +114,10 @@ export function DbConnectionModal() {
       setSslMode(editing.sslMode);
       setCaCertPath(editing.caCertPath ?? '');
       setSshHostId(editing.sshHostId ?? '');
+      setRedisDb(String(editing.redisDb ?? 0));
       setReadOnly(editing.readOnly);
       setMcpAllowed(editing.mcpReadonlyAllowed);
+      setWorkbenchVisible(editing.workbenchVisible);
     } else if (prefill) {
       setName(prefill.label);
       setEngine(prefill.engine);
@@ -125,8 +131,14 @@ export function DbConnectionModal() {
       setSslMode('disable');
       setCaCertPath('');
       setSshHostId('');
+      setRedisDb(
+        prefill.engine === 'redis' && prefill.database && /^\d+$/.test(prefill.database)
+          ? prefill.database
+          : '0',
+      );
       setReadOnly(prefill.suggestedEnvTag === 'prod');
       setMcpAllowed(false);
+      setWorkbenchVisible(!projectRoot);
     } else {
       setName('');
       setEngine('postgres');
@@ -139,10 +151,18 @@ export function DbConnectionModal() {
       setSslMode('disable');
       setCaCertPath('');
       setSshHostId('');
+      setRedisDb('0');
       setReadOnly(false);
       setMcpAllowed(false);
+      setWorkbenchVisible(!projectRoot);
     }
-  }, [open, editing, prefill, loadDrivers, loadSshHosts]);
+    void dbConnectionsList('*')
+      .then((all) => {
+        const curIds = new Set(useDatabaseStore.getState().connections.map((c) => c.id));
+        setLinkableList(all.filter((c) => !curIds.has(c.id)));
+      })
+      .catch(() => {});
+  }, [open, editing, prefill, projectRoot, loadDrivers, loadSshHosts]);
 
   const { mounted, phase } = usePresence(open, 150);
   if (!mounted) return null;
@@ -172,7 +192,9 @@ export function DbConnectionModal() {
       readOnly: envTag === 'prod' ? true : readOnly,
       mcpReadonlyAllowed: envTag === 'prod' ? false : mcpAllowed,
       pinnedProjectRoots: editing ? editing.pinnedProjectRoots : projectRoot ? [projectRoot] : [],
-      redisDb: engine === 'redis' ? 0 : null,
+      workbenchVisible: projectRoot ? workbenchVisible : true,
+      redisDb:
+        engine === 'redis' ? Math.min(15, Math.max(0, Number.parseInt(redisDb, 10) || 0)) : null,
       extraParams: editing?.extraParams ?? {},
     };
     return {
@@ -181,6 +203,7 @@ export function DbConnectionModal() {
       clearPassword: false,
       tlsPassphrase: null,
       clearTlsPassphrase: false,
+      discoveredSourceId: prefill?.id ?? null,
     };
   };
 
@@ -198,6 +221,9 @@ export function DbConnectionModal() {
       setPassword(parsed.password ?? '');
       setFilePath(parsed.filePath ?? '');
       setSslMode(parsed.sslMode);
+      if (parsed.engine === 'redis') {
+        setRedisDb(String(parsed.redisDb ?? 0));
+      }
       if (parsed.suggestedEnvTag === 'prod') {
         setReadOnly(true);
         setMcpAllowed(false);
@@ -256,6 +282,45 @@ export function DbConnectionModal() {
 
   const handleImportCandidate = async (item: DbImportedConnectionCandidate) => {
     try {
+      const norm = (s: string | null | undefined) => (s ?? '').trim().toLowerCase();
+      const candTuple = [
+        item.engine,
+        norm(item.host),
+        item.port ?? 0,
+        norm(item.database),
+        norm(item.filePath ?? item.username),
+      ].join('|');
+      const allExisting = await dbConnectionsList('*');
+      const matched = allExisting.find(
+        (c) =>
+          [
+            c.engine,
+            norm(c.host),
+            c.port ?? 0,
+            norm(c.database),
+            norm(c.filePath ?? c.username),
+          ].join('|') === candTuple,
+      );
+      if (matched) {
+        const mergedRoots =
+          projectRoot && !matched.pinnedProjectRoots.includes(projectRoot)
+            ? [...matched.pinnedProjectRoots, projectRoot]
+            : matched.pinnedProjectRoots;
+        await saveConnection({
+          config: {
+            ...matched,
+            pinnedProjectRoots: mergedRoots,
+            workbenchVisible: matched.workbenchVisible || !projectRoot,
+          },
+          password: null,
+          clearPassword: false,
+          tlsPassphrase: null,
+          clearTlsPassphrase: false,
+          discoveredSourceId: null,
+        });
+        showToast(t('db.importedToast', { name: matched.name }), 'info');
+        return;
+      }
       await saveConnection({
         config: {
           id: '',
@@ -275,6 +340,7 @@ export function DbConnectionModal() {
           readOnly: item.envTag === 'prod',
           mcpReadonlyAllowed: false,
           pinnedProjectRoots: projectRoot ? [projectRoot] : [],
+          workbenchVisible: !projectRoot,
           redisDb: item.engine === 'redis' ? 0 : null,
           extraParams: {},
         },
@@ -282,6 +348,7 @@ export function DbConnectionModal() {
         clearPassword: false,
         tlsPassphrase: null,
         clearTlsPassphrase: false,
+        discoveredSourceId: null,
       });
       showToast(t('db.importedToast', { name: item.name }), 'info');
     } catch (err: unknown) {
@@ -360,6 +427,9 @@ export function DbConnectionModal() {
             ariaLabel={t('db.newConnection')}
             options={[
               { id: 'form', label: t('db.tabManual') },
+              ...(linkableList.length > 0
+                ? [{ id: 'link' as const, label: t('db.tabLinkExisting') }]
+                : []),
               { id: 'import', label: t('db.importCompetitor') },
             ]}
           />
@@ -367,7 +437,57 @@ export function DbConnectionModal() {
       }
       footer={footerNode}
     >
-      {tab === 'import' ? (
+      {tab === 'link' ? (
+        <div className="flex-1 space-y-2 overflow-y-auto px-5 py-4 text-[12px]">
+          {linkableList.map((conn) => (
+            <div
+              key={conn.id}
+              className="skin-card-section flex items-center justify-between gap-3 px-3.5 py-2.5"
+            >
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 font-medium text-primary">
+                  <span className="truncate">{conn.name}</span>
+                  <span className="shrink-0 rounded-[4px] bg-active px-1.5 py-0.5 font-mono text-[10px] text-accent-alt">
+                    {conn.engine} · {conn.envTag}
+                  </span>
+                </div>
+                <div className="mt-0.5 truncate font-mono text-[10.5px] text-muted">
+                  {conn.filePath ?? `${conn.host ?? ''}:${conn.port ?? ''} ${conn.database ?? ''}`}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    const nextPinned = projectRoot
+                      ? Array.from(new Set([...conn.pinnedProjectRoots, projectRoot]))
+                      : conn.pinnedProjectRoots;
+                    const saved = await saveConnection({
+                      config: {
+                        ...conn,
+                        pinnedProjectRoots: nextPinned,
+                        workbenchVisible: projectRoot ? conn.workbenchVisible : true,
+                      },
+                      password: null,
+                      clearPassword: false,
+                      tlsPassphrase: null,
+                      clearTlsPassphrase: false,
+                      discoveredSourceId: null,
+                    });
+                    close();
+                    await connectAndInspect(saved.id);
+                  } catch (err: unknown) {
+                    showToast(formatAppError(normalizeIpcError(err), t), 'error');
+                  }
+                }}
+                className="skin-btn-primary h-[28px] shrink-0 cursor-pointer px-3 text-[11px] font-medium"
+              >
+                {t('db.linkExistingBtn')}
+              </button>
+            </div>
+          ))}
+        </div>
+      ) : tab === 'import' ? (
         <div className="flex-1 space-y-3 overflow-y-auto px-5 py-4 text-[12px]">
           <div className="flex items-center justify-between">
             <button
@@ -599,17 +719,33 @@ export function DbConnectionModal() {
                     </label>
                   </div>
                   <div className="grid grid-cols-2 gap-2.5">
-                    <label className="space-y-1">
-                      <span className="block text-[11px] text-secondary">
-                        {t('db.databaseLabel')}
-                      </span>
-                      <input
-                        type="text"
-                        value={database}
-                        onChange={(e) => setDatabase(e.target.value)}
-                        className="skin-input h-[32px] w-full px-2.5 font-mono text-[11.5px] text-primary outline-none"
-                      />
-                    </label>
+                    {engine === 'redis' ? (
+                      <label className="space-y-1">
+                        <span className="block text-[11px] text-secondary">
+                          {t('db.databaseLabel')} (0–15)
+                        </span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={15}
+                          value={redisDb}
+                          onChange={(e) => setRedisDb(e.target.value)}
+                          className="skin-input h-[32px] w-full px-2.5 font-mono text-[11.5px] text-primary outline-none tabular-nums-strict"
+                        />
+                      </label>
+                    ) : (
+                      <label className="space-y-1">
+                        <span className="block text-[11px] text-secondary">
+                          {t('db.databaseLabel')}
+                        </span>
+                        <input
+                          type="text"
+                          value={database}
+                          onChange={(e) => setDatabase(e.target.value)}
+                          className="skin-input h-[32px] w-full px-2.5 font-mono text-[11.5px] text-primary outline-none"
+                        />
+                      </label>
+                    )}
                     <label className="space-y-1">
                       <span className="block text-[11px] text-secondary">
                         {t('db.usernameLabel')}
@@ -635,7 +771,11 @@ export function DbConnectionModal() {
                       type="password"
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
-                      placeholder={editing?.secretRefId ? t('db.passwordKeepPlaceholder') : ''}
+                      placeholder={
+                        editing?.secretRefId || prefill?.hasPassword
+                          ? t('db.passwordKeepPlaceholder')
+                          : ''
+                      }
                       className="skin-input h-[32px] w-full px-2.5 font-mono text-[11.5px] text-primary placeholder:text-muted outline-none"
                     />
                   </label>
@@ -719,6 +859,16 @@ export function DbConnectionModal() {
                   label={t('db.mcpAllowedLabel')}
                 />
               </div>
+              {projectRoot ? (
+                <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+                  <span className="text-[12px] text-primary">{t('db.workbenchVisibleLabel')}</span>
+                  <Switch
+                    checked={workbenchVisible}
+                    onCheckedChange={setWorkbenchVisible}
+                    label={t('db.workbenchVisibleLabel')}
+                  />
+                </div>
+              ) : null}
             </div>
           </section>
         </div>

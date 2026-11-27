@@ -34,12 +34,12 @@
 
 | 模块 | 你能直接用它干什么 |
 | :--- | :--- |
-| **多屏 CLI 终端** | 自由横向/纵向分屏、面板单屏放大（`Cmd+Shift+Enter`）、多面板广播输入、多行草稿箱（`Cmd+E`）、剪贴板截图直接粘贴进 CLI、OSC 133 命令块跳转与任务等待提醒。 |
-| **CLI 预设与会话续接** | 开箱识别 **Claude Code**、**Codex CLI**、**Antigravity CLI**、**Aider**、**OpenCode** 与系统默认 Shell，支持自定义任意 CLI 命令、文件/行号注入模板，以及扫描本机 Claude / Codex 历史会话一键续接。 |
-| **Glass 代码工作面 & Git** | 文件树、模糊搜文件（`Cmd+P`）、全仓内容搜索替换（`Cmd+Shift+F`）、按需唤醒本机 LSP、行级/块级 Git Stage、分支与 Worktree 切换，以及改崩前随时打快照回滚的 **Git Checkpoint**。 |
+| **多屏 CLI 终端** | 自由横向/纵向分屏、面板单屏放大（`Cmd+Shift+Enter`）、多行草稿箱（`Cmd+E`，支持单面板或当前标签全部分屏广播投递）、剪贴板截图直接粘贴进 CLI、OSC 133 命令块跳转与任务等待提醒。 |
+| **CLI 预设与会话续接** | 开箱支持 **Claude Code**、**Codex CLI**、**Antigravity CLI**、**Aider**、**OpenCode** 五大 CLI 预设与本机历史会话扫描（另含系统默认 Shell 与自定义 CLI 预设），支持文件/行号注入模板、一键精准续接、星标永久归档与跨 CLI 交接。 |
+| **Glass 代码工作面 & Git** | 四栏侧边栏（文件树 / Git 变更 / 全仓搜索 / 数据库）、模糊搜文件（`Cmd+P`）、按需唤醒本机 LSP、文件/块级 Git Stage、分支与 Worktree 切换，以及分屏顶栏一键快照回滚的 **Git Checkpoint**（`Undo Turn`）。 |
 | **SSH / SFTP / 容器** | 管理远程主机（密码与私钥密码走系统钥匙串 Keychain）、独立 SFTP 文件树上传下载、SSH 本地端口转发隧道、一键进本机运行中的 Docker 容器终端。 |
-| **内置数据库面板** | 原生直连 **PostgreSQL、MySQL、SQLite、Redis**（另支持按需扩展 DuckDB、ClickHouse、MongoDB、SQL Server），支持从项目 `.env` / `docker-compose.yml` 自动发现连接、表数据分页筛选、SQL 变更预览、生产环境写锁保护，以及非生产库只读 `aiter-mcp` 服务。 |
-| **7 套皮肤 × 6 套图标包** | 内置 `Obsidian Pro`、`Obsidian Day`、`Famicom Arcade`、`Retro Pixel`、`Cyber Neon`、`CRT Hacker`、`Warm Paper`；支持 macOS 原生毛玻璃、实底降级与自定义图片/视频背景。 |
+| **数据库工作台** | 支持独立数据库工作台窗口与项目侧边栏面板（`Cmd+Opt+B`），原生直连 **PostgreSQL、MySQL、SQLite、Redis**（另支持按需扩展 DuckDB、ClickHouse、MongoDB、SQL Server），支持 `.env` / `docker-compose.yml` 自动发现、可视化表结构设计与 ER 图、SQL 变更预览、生产写锁保护及只读 `aiter-mcp` 服务。 |
+| **12 套皮肤 × 11 套图标包** | 内置 `Obsidian Pro`、`Obsidian Day`、`Titanium Field`、`Nordic Frost`、`Botanical Moss`、`Rosé Dusk`、`Carta E-Ink`、`Warm Paper`、`Famicom Arcade`、`Retro Pixel`、`Cyber Neon`、`CRT Hacker`；支持 macOS 原生毛玻璃、实底降级与自定义图片/视频背景。 |
 | **系统级随手呼出** | 全局热键下拉式 **Quick Terminal**、菜单栏托盘、Finder 右键“在 Aiter 中打开”，以及命令行工具 `aiter`。 |
 
 ---
@@ -76,7 +76,8 @@ aiter ctl notify "构建完成"           # 从耗时脚本向 Aiter 发送完�
 | 打开多行草稿箱 / 发送草稿 | `Cmd + E` / `Cmd + Enter` | `Ctrl + E` / `Ctrl + Enter` |
 | 代码选中行号引用发往终端 | `Cmd + L` | `Ctrl + L` |
 | 代码选中片段发往终端 | `Cmd + Shift + L` | `Ctrl + Shift + L` |
-| SSH 管理 / 数据库面板 / 历史中心 | `Cmd + Shift + S` / `Cmd + Opt + B` / `Cmd + Shift + H` | `Ctrl + Shift + S` / `Ctrl + Alt + B` / `Ctrl + Shift + H` |
+| SSH 管理 / 数据库工作台 / 历史中心 | `Cmd + Shift + S` / `Cmd + Opt + B` / `Cmd + Shift + H` | `Ctrl + Shift + S` / `Ctrl + Alt + B` / `Ctrl + Shift + H` |
+| 快捷键速查表 / 设置 | `Cmd + /` / `Cmd + ,` | `Ctrl + /` / `Ctrl + ,` |
 | 切换皮肤 / 切换毛玻璃 / 切换中英文 | `Cmd + Opt + T` / `Cmd + Opt + G` / `Cmd + Opt + L` | `Ctrl + Alt + T` / `Ctrl + Alt + G` / `Ctrl + Alt + L` |
 
 ---
@@ -108,7 +109,7 @@ pnpm build:app          # 构建并签名打包本机安装包
 
 - **使用指南**：[简体中文](./docs/zh-CN/user-guide.md) · [English](./docs/en/user-guide.md) — 日常工作流、CLI 联动、SSH 隧道、数据库安全锁与 `aiter-mcp` 配置。
 - **架构设计**：[简体中文](./docs/zh-CN/architecture.md) · [English](./docs/en/architecture.md) — 前后端分层边界、五大单一真源（SSOT）、PTY 进程回收与安全模型。
-- **视觉与皮肤系统**：[简体中文](./docs/zh-CN/design-system.md) · [English](./docs/en/design-system.md) — 7 套皮肤与语义 Token 体系、6 套编译期校验 SVG 图标包、毛玻璃与实底规范。
+- **视觉与皮肤系统**：[简体中文](./docs/zh-CN/design-system.md) · [English](./docs/en/design-system.md) — 8 套皮肤与语义 Token 体系、7 套编译期校验 SVG 图标包、毛玻璃与实底规范。
 - **本地开发与构建**：[简体中文](./docs/zh-CN/development.md) · [English](./docs/en/development.md) — 契约生成（`ts-rs`）、自动化门禁（`pnpm verify`）、测试规范与打包流程。
 
 ---

@@ -153,7 +153,7 @@ export function DbSchemaDiffModal() {
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between">
                   <span className="font-mono text-[11px] font-semibold text-secondary">
-                    Migration SQL
+                    {t('db.diffMigrationSqlTitle')}
                   </span>
                   <div className="flex items-center gap-1.5">
                     <button
@@ -172,7 +172,9 @@ export function DbSchemaDiffModal() {
                         const tgt = connections.find((c) => c.id === targetId);
                         openDbTab({
                           kind: 'db-console',
-                          title: `Migration · ${tgt?.name ?? 'Target'}`,
+                          title: t('db.diffMigrationTabTitle', {
+                            name: tgt?.name ?? targetId,
+                          }),
                           connectionId: targetId,
                           draftSql: result.migrationSql,
                           envTag: tgt?.envTag,

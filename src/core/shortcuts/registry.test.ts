@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { ACTION_SHORTCUTS } from './registry';
+import { ACTION_SHORTCUTS, matchDetachedPeekAction } from './registry';
 
 describe('ACTION_SHORTCUTS registry uniqueness', () => {
   it('defines zero conflicting macOS or Windows/Linux shortcut chords', () => {
@@ -17,5 +17,38 @@ describe('ACTION_SHORTCUTS registry uniqueness', () => {
       macSeen.set(macChord, entry.id);
       winSeen.set(winChord, entry.id);
     }
+  });
+
+  it('matches detached peek shortcuts strictly from canonical registry bindings', () => {
+    expect(
+      matchDetachedPeekAction({
+        key: 'Ω',
+        code: 'KeyZ',
+        altKey: true,
+        metaKey: false,
+        ctrlKey: false,
+        shiftKey: false,
+      }),
+    ).toBe('peek.toggleWordWrap');
+    expect(
+      matchDetachedPeekAction({
+        key: 's',
+        code: 'KeyS',
+        altKey: false,
+        metaKey: true,
+        ctrlKey: false,
+        shiftKey: false,
+      }),
+    ).toBe('peek.save');
+    expect(
+      matchDetachedPeekAction({
+        key: '[',
+        code: 'BracketLeft',
+        altKey: false,
+        metaKey: true,
+        ctrlKey: false,
+        shiftKey: false,
+      }),
+    ).toBe('terminal.prevTab');
   });
 });

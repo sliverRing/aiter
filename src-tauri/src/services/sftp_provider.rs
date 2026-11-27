@@ -143,6 +143,22 @@ impl SftpFsProvider {
         remote_cmd: &str,
         stdin_bytes: Option<&[u8]>,
     ) -> Result<Output, AppError> {
+        let timeout = if stdin_bytes.is_some() {
+            std::time::Duration::from_secs(300)
+        } else {
+            std::time::Duration::from_secs(25)
+        };
+        self.run_remote_shell_with_timeout(remote_cmd, stdin_bytes, timeout)
+    }
+
+    fn run_remote_shell_with_timeout(
+        &self,
+        remote_cmd: &str,
+        stdin_bytes: Option<&[u8]>,
+        timeout: std::time::Duration,
+    ) -> Result<Output, AppError> {
+        use std::io::Read;
+
         let inv = self.ssh_service.build_invocation(
             &self.host_id,
             SshInvocationMode::NonInteractiveCmd,
@@ -172,20 +188,73 @@ impl SftpFsProvider {
             )
         })?;
 
-        if let Some(bytes) = stdin_bytes {
-            if let Some(mut stdin) = child.stdin.take() {
-                stdin.write_all(bytes).map_err(|err| {
-                    AppError::new(
-                        ErrorCode::SftpError,
-                        format!("Failed to stream upload payload: {err}"),
-                    )
-                })?;
-            }
-        }
+        let child_stdin = child.stdin.take();
+        let mut child_stdout = child.stdout.take();
+        let mut child_stderr = child.stderr.take();
 
-        child
-            .wait_with_output()
-            .map_err(|err| AppError::new(ErrorCode::SftpError, err.to_string()))
+        std::thread::scope(|s| {
+            let writer_handle = s.spawn(move || -> Result<(), AppError> {
+                if let (Some(bytes), Some(mut stdin)) = (stdin_bytes, child_stdin) {
+                    if let Err(err) = stdin.write_all(bytes) {
+                        if err.kind() != std::io::ErrorKind::BrokenPipe {
+                            return Err(AppError::new(
+                                ErrorCode::SftpError,
+                                format!("Failed to stream upload payload: {err}"),
+                            ));
+                        }
+                    }
+                }
+                Ok(())
+            });
+            let out_handle = s.spawn(move || -> Vec<u8> {
+                let mut buf = Vec::new();
+                if let Some(ref mut out) = child_stdout {
+                    let _ = out.read_to_end(&mut buf);
+                }
+                buf
+            });
+            let err_handle = s.spawn(move || -> Vec<u8> {
+                let mut buf = Vec::new();
+                if let Some(ref mut err) = child_stderr {
+                    let _ = err.read_to_end(&mut buf);
+                }
+                buf
+            });
+
+            let deadline = std::time::Instant::now() + timeout;
+            let status = loop {
+                match child.try_wait() {
+                    Ok(Some(st)) => break st,
+                    Ok(None) => {
+                        if std::time::Instant::now() >= deadline {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            return Err(AppError::new(
+                                ErrorCode::Timeout,
+                                "Remote SSH/SFTP operation timed out",
+                            ));
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                    Err(err) => {
+                        let _ = child.kill();
+                        return Err(AppError::new(ErrorCode::SftpError, err.to_string()));
+                    }
+                }
+            };
+
+            let write_res = writer_handle.join().unwrap_or(Ok(()));
+            let stdout = out_handle.join().unwrap_or_default();
+            let stderr = err_handle.join().unwrap_or_default();
+            if status.success() {
+                write_res?;
+            }
+            Ok(Output {
+                status,
+                stdout,
+                stderr,
+            })
+        })
     }
 
     fn run_remote_checked(&self, remote_cmd: &str) -> Result<Vec<u8>, AppError> {

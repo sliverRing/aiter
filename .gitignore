@@ -9,6 +9,7 @@ dist-ssr/
 # Rust / Tauri build artifacts
 src-tauri/target/
 src-tauri/gen/
+src-tauri/binaries/
 
 # OS / Editor
 .DS_Store
@@ -18,6 +19,8 @@ Thumbs.db
 
 # Temp test artifacts
 .tmp-contracts/
+playwright-report/
+test-results/
 
 # Internal design docs & standalone website (never commit)
 dev-docs/

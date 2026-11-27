@@ -26,8 +26,8 @@ Aiter 采用 **Tauri v2 + Rust 原生后端 + React 19 前端** 架构，严格�
 ```text
 src/
 ├── core/            # 基础设施层：IPC 封装、自动生成契约、快捷键注册表、i18n、协议解析工具
-├── design-system/   # 设计系统层：语义 CSS Token、基础 UI 原语、6 套语义 SVG 图标包
-├── skins/           # 主题引擎层：7 套内置皮肤预设、终端调色板映射与背景渲染状态
+├── design-system/   # 设计系统层：语义 CSS Token、基础 UI 原语、11 套语义 SVG 图标包
+├── skins/           # 主题引擎层：12 套内置皮肤预设、终端调色板映射与背景渲染状态
 └── features/        # 业务切片层：terminal / peek / sidebar / remote / database / history / settings ...
 ```
 
@@ -59,7 +59,7 @@ src-tauri/src/
 
 1. **IPC 数据契约**：以 `src-tauri/src/contracts/*.rs` 与 `error.rs` 为唯一真源，通过 `ts-rs` 自动生成 `src/core/contracts/generated/*.ts`，禁止前端手写 DTO。
 2. **视觉颜色与皮肤 Token**：所有颜色字面量仅允许出现在 `src/skins/presets/` 与 `src/design-system/tokens/` 中；业务组件内严禁硬编码 `#hex`、`rgb()` 或 Tailwind 原始色板类（如 `bg-slate-900`）。
-3. **语义图标系统**：`SEMANTIC_ICON_IDS` 定义全应用语义图标枚举，6 套图标包在 TypeScript 编译期做穷举对齐校验；全仓禁用 Emoji 与第三方字体图标库。
+3. **语义图标系统**：`SEMANTIC_ICON_IDS` 定义全应用语义图标枚举，11 套图标包在 TypeScript 编译期做穷举对齐校验；全仓禁用 Emoji 与第三方字体图标库。
 4. **快捷键注册表**：`src/core/shortcuts/registry.ts` 集中管理所有 `ActionId`、焦点作用域（`FocusScope`）与 macOS / Windows 键帽映射，UI 提示直接从注册表读取。
 5. **多语言词典（i18n）**：`zh-CN.ts` 与 `en-US.ts` 在 CI 中强制校验键集合与 `{placeholder}` 占位符 100% 对齐；后端 `ErrorCode` 在前端统一经本地化映射展示，不向界面裸露内部堆栈或 UUID。
 

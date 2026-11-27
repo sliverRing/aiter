@@ -82,3 +82,15 @@ export async function invokeCommand<T>(
     throw new IpcClientError(normalizeIpcError(err));
   }
 }
+
+export async function invokeRawCommand<T>(
+  command: string,
+  data: Uint8Array,
+  headers: Record<string, string>,
+): Promise<T> {
+  try {
+    return await invoke<T>(command, data, { headers });
+  } catch (err: unknown) {
+    throw new IpcClientError(normalizeIpcError(err));
+  }
+}

@@ -2,43 +2,13 @@ import { type ReactNode, useEffect, useId, useRef } from 'react';
 
 import { useI18n } from '@/core/i18n';
 import { SkinIcon } from '@/design-system/icons';
-import { useSkinStore } from '@/skins';
 import { IconButton } from './IconButton';
 import { Keycap } from './Keycap';
+import { hasOpenModalInStack, pushEscapeLayer } from './escapeStack';
 
 import type { PresencePhase } from './usePresence';
 
-interface ModalStackEntry {
-  id: string;
-  onClose: () => void;
-}
-
-const modalStack: ModalStackEntry[] = [];
-let listenerAttached = false;
-
-function handleStackKeyDown(event: KeyboardEvent): void {
-  if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return;
-  const top = modalStack[modalStack.length - 1];
-  if (!top) return;
-  event.preventDefault();
-  event.stopImmediatePropagation();
-  top.onClose();
-}
-
-function syncGlobalListener(): void {
-  if (typeof window === 'undefined') return;
-  if (modalStack.length > 0 && !listenerAttached) {
-    window.addEventListener('keydown', handleStackKeyDown, true);
-    listenerAttached = true;
-  } else if (modalStack.length === 0 && listenerAttached) {
-    window.removeEventListener('keydown', handleStackKeyDown, true);
-    listenerAttached = false;
-  }
-}
-
-export function hasOpenModalInStack(): boolean {
-  return modalStack.length > 0;
-}
+export { hasOpenModalInStack };
 
 export interface ModalShellProps {
   open: boolean;
@@ -82,27 +52,13 @@ export function ModalShell({
   children,
 }: ModalShellProps) {
   const { t } = useI18n();
-  const packId = useSkinStore((s) => s.activeSkin.icons.packId);
   const modalId = useId();
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
   useEffect(() => {
     if (!open) return;
-    const entry: ModalStackEntry = {
-      id: modalId,
-      onClose: () => onCloseRef.current(),
-    };
-    const existingIdx = modalStack.findIndex((item) => item.id === modalId);
-    if (existingIdx >= 0) modalStack.splice(existingIdx, 1);
-    modalStack.push(entry);
-    syncGlobalListener();
-
-    return () => {
-      const idx = modalStack.findIndex((item) => item.id === modalId);
-      if (idx >= 0) modalStack.splice(idx, 1);
-      syncGlobalListener();
-    };
+    return pushEscapeLayer(modalId, () => onCloseRef.current(), 'modal');
   }, [open, modalId]);
 
   if (!open) return null;
@@ -122,7 +78,7 @@ export function ModalShell({
         }
       }}
       className={[
-        'overlay-backdrop fixed inset-0 flex justify-center bg-app/55 px-4 backdrop-blur-xs',
+        'overlay-backdrop fixed inset-0 flex justify-center bg-app/55 px-4',
         isPalette ? 'items-start pt-[76px]' : 'items-center',
         nested ? 'z-[var(--z-modal-nested)]' : 'z-[var(--z-modal)]',
         backdropClassName ?? '',
@@ -160,7 +116,7 @@ export function ModalShell({
                     onClick={onClose}
                     className="h-[24px] w-[24px] px-0"
                   >
-                    <SkinIcon name="close" size={14} packId={packId} />
+                    <SkinIcon name="close" size={14} />
                   </IconButton>
                 </div>
               ) : null}

@@ -16,6 +16,7 @@ use crate::services::pty_runner::{
 use crate::services::shell_integration::prepare_shell_integration_with_command;
 
 pub trait PtyManager: Send + Sync {
+    #[allow(clippy::too_many_lines)]
     fn spawn(
         &self,
         req: &PtySpawnRequest,
@@ -44,7 +45,120 @@ struct PtySession {
     writer: Mutex<Box<dyn Write + Send>>,
     child: Mutex<Box<dyn Child + Send + Sync>>,
     child_pid: Option<u32>,
+    agy_log_path: Option<PathBuf>,
     stream_state: Arc<PtyStreamState>,
+}
+
+pub fn agy_log_dir(temp_root: &Path) -> PathBuf {
+    temp_root.join("aiter-agy-logs")
+}
+
+pub fn agy_log_path_for_pty(temp_root: &Path, pty_id: &str) -> Option<PathBuf> {
+    let clean = pty_id.trim();
+    if clean.is_empty()
+        || !clean
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return None;
+    }
+    Some(agy_log_dir(temp_root).join(format!("{clean}.log")))
+}
+
+pub fn cleanup_stale_agy_logs(temp_root: &Path, max_age: std::time::Duration) {
+    let dir = agy_log_dir(temp_root);
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("log") {
+            continue;
+        }
+        let stale = std::fs::metadata(&path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|mtime| now.duration_since(mtime).ok())
+            .is_some_and(|age| age > max_age);
+        if stale {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+fn prepare_cli_session_hooks(
+    req: &PtySpawnRequest,
+    pty_id: &str,
+) -> (Vec<String>, Option<String>, Option<PathBuf>) {
+    let mut args = req.args.clone().unwrap_or_default();
+    if req.ssh_host_id.is_some() {
+        return (args, None, None);
+    }
+    let preset = req
+        .preset_id
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let base_cmd = req
+        .command
+        .as_deref()
+        .map(str::trim)
+        .and_then(|c| Path::new(c).file_name())
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    if preset == "antigravity" || base_cmd == "agy" || base_cmd == "agy.exe" {
+        let has_log_flag = args
+            .iter()
+            .any(|a| a == "--log-file" || a.starts_with("--log-file="));
+        if !has_log_flag {
+            if let Some(log_path) = agy_log_path_for_pty(&std::env::temp_dir(), pty_id) {
+                if let Some(parent) = log_path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        let _ = std::fs::set_permissions(
+                            parent,
+                            std::fs::Permissions::from_mode(0o700),
+                        );
+                    }
+                }
+                args.push("--log-file".to_string());
+                args.push(log_path.to_string_lossy().to_string());
+                return (args, None, Some(log_path));
+            }
+        }
+        return (args, None, None);
+    }
+
+    if preset == "claude" || base_cmd == "claude" || base_cmd == "claude.exe" {
+        let has_session_or_batch_flag = args.iter().any(|a| {
+            matches!(
+                a.as_str(),
+                "--resume"
+                    | "-r"
+                    | "--continue"
+                    | "-c"
+                    | "--session-id"
+                    | "--fork-session"
+                    | "--print"
+                    | "-p"
+            ) || a.starts_with("--resume=")
+                || a.starts_with("--session-id=")
+        });
+        if !has_session_or_batch_flag {
+            let assigned = Uuid::new_v4().to_string();
+            args.push("--session-id".to_string());
+            args.push(assigned.clone());
+            return (args, Some(assigned), None);
+        }
+    }
+
+    (args, None, None)
 }
 
 pub struct PortablePtyManager {
@@ -89,9 +203,9 @@ fn build_spawn_command(
     env_map: &HashMap<String, String>,
     req: &PtySpawnRequest,
     resolved_cwd: &Path,
+    effective_args: &[String],
 ) -> CommandBuilder {
     let mut cmd = CommandBuilder::new(shell);
-    let args = req.args.as_deref().unwrap_or(&[]);
     let clean_cmd = req
         .command
         .as_deref()
@@ -99,11 +213,15 @@ fn build_spawn_command(
         .filter(|c| !c.is_empty());
     let si_dir = std::env::temp_dir().join("aiter-shell-integration");
     let shell_launch =
-        prepare_shell_integration_with_command(&si_dir, shell, env_map, clean_cmd, args);
+        prepare_shell_integration_with_command(&si_dir, shell, env_map, clean_cmd, effective_args);
     if let Some(ref launch) = shell_launch {
         cmd.args(&launch.argv);
     } else {
-        cmd.args(build_shell_argv(shell, req.command.as_deref(), args));
+        cmd.args(build_shell_argv(
+            shell,
+            req.command.as_deref(),
+            effective_args,
+        ));
     }
     cmd.cwd(resolved_cwd);
     cmd.env_clear();
@@ -146,6 +264,7 @@ fn resolve_pane_title(shell: &str, command: Option<&str>) -> String {
 }
 
 impl PtyManager for PortablePtyManager {
+    #[allow(clippy::too_many_lines)]
     fn spawn(
         &self,
         req: &PtySpawnRequest,
@@ -170,11 +289,15 @@ impl PtyManager for PortablePtyManager {
             })
             .map_err(|err| AppError::new(ErrorCode::PtySpawnFailed, err.to_string()))?;
 
+        let pty_id = Uuid::new_v4().to_string();
+        let (effective_args, assigned_session_id, agy_log_path) =
+            prepare_cli_session_hooks(req, &pty_id);
         let cmd = build_spawn_command(
             &resolved_env.shell,
             &resolved_env.env_map,
             req,
             &resolved_cwd,
+            &effective_args,
         );
         let child = pair
             .slave
@@ -192,7 +315,6 @@ impl PtyManager for PortablePtyManager {
             .map_err(|err| AppError::new(ErrorCode::PtySpawnFailed, err.to_string()))?;
 
         let child_pid = child.process_id();
-        let pty_id = Uuid::new_v4().to_string();
         let stream_state = Arc::new(PtyStreamState::new());
         let session = Arc::new(PtySession {
             window_label: req.window_label.clone(),
@@ -200,6 +322,7 @@ impl PtyManager for PortablePtyManager {
             writer: Mutex::new(writer),
             child: Mutex::new(child),
             child_pid,
+            agy_log_path,
             stream_state: Arc::clone(&stream_state),
         });
 
@@ -211,7 +334,7 @@ impl PtyManager for PortablePtyManager {
         let triggers = compile_triggers(req.triggers.as_deref().unwrap_or(&[]));
         let sessions_ref = Arc::clone(&self.sessions);
         let eof_pty_id = pty_id.clone();
-        let on_eof = Box::new(move || -> (Option<i32>, Option<String>) {
+        let on_eof = Box::new(move |sink_alive: bool| -> (Option<i32>, Option<String>) {
             let removed = sessions_ref
                 .lock()
                 .ok()
@@ -219,6 +342,10 @@ impl PtyManager for PortablePtyManager {
             let Some(sess) = removed else {
                 return (None, None);
             };
+            if !sink_alive {
+                cleanup_session(&sess);
+                return (None, None);
+            }
             let wait_res = sess
                 .child
                 .lock()
@@ -254,6 +381,7 @@ impl PtyManager for PortablePtyManager {
             resolved_title,
             resolved_cwd: resolved_cwd.to_string_lossy().to_string(),
             shell: resolved_env.shell,
+            assigned_session_id,
         })
     }
 
@@ -403,6 +531,9 @@ fn cleanup_session(session: &PtySession) {
         let _ = child.kill();
         let _ = child.wait();
     }
+    if let Some(ref log_path) = session.agy_log_path {
+        let _ = std::fs::remove_file(log_path);
+    }
 }
 
 pub fn export_terminal_text(path: &str, content: &str) -> Result<(), AppError> {
@@ -410,27 +541,14 @@ pub fn export_terminal_text(path: &str, content: &str) -> Result<(), AppError> {
 }
 
 pub fn export_terminal_bytes(path: &str, bytes: &[u8]) -> Result<(), AppError> {
-    let trimmed = path.trim();
-    if trimmed.is_empty() {
-        return Err(AppError::new(
-            ErrorCode::InvalidInput,
-            "Export path cannot be empty",
-        ));
-    }
-    let target = Path::new(trimmed);
-    if target.is_dir() {
-        return Err(AppError::new(
-            ErrorCode::InvalidInput,
-            "Export path points to a directory",
-        ));
-    }
+    let target = crate::services::fs_service::validate_safe_export_path(path)?;
     if let Some(parent) = target.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)
                 .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?;
         }
     }
-    std::fs::write(target, bytes).map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))
+    std::fs::write(&target, bytes).map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))
 }
 
 #[cfg(test)]

@@ -2,7 +2,6 @@ import { type CSSProperties, type ReactNode, useEffect, useMemo, useRef, useStat
 
 import { useI18n } from '@/core/i18n';
 import { SkinIcon } from '@/design-system/icons';
-import { useSkinStore } from '@/skins';
 import { type CodeLanguage, type SyntaxTokenKind, tokenizeCodeLines } from './codeHighlight';
 
 export interface CodeSnippetBlockProps {
@@ -37,7 +36,6 @@ export function CodeSnippetBlock({
   className,
 }: CodeSnippetBlockProps) {
   const { t } = useI18n();
-  const packId = useSkinStore((s) => s.activeSkin.icons.packId);
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -86,7 +84,6 @@ export function CodeSnippetBlock({
             <SkinIcon
               name={language === 'shell' ? 'cli-shell' : 'file-code'}
               size={14}
-              packId={packId}
               className="shrink-0 text-accent-alt"
             />
             {label ? (
@@ -103,7 +100,6 @@ export function CodeSnippetBlock({
               <SkinIcon
                 name="copy-path"
                 size={14}
-                packId={packId}
                 className={copied ? 'text-status-added' : 'text-muted'}
               />
               <span className={copied ? 'font-medium text-status-added' : undefined}>

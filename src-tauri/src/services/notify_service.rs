@@ -42,7 +42,23 @@ pub fn send_native_notification(title: &str, body: &str) -> Result<(), AppError>
         }
         Ok(())
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        use std::process::{Command, Stdio};
+
+        let _ = Command::new("notify-send")
+            .args([
+                "--app-name=Aiter",
+                clean_title.as_str(),
+                clean_body.as_str(),
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = (clean_title, clean_body);
         Ok(())

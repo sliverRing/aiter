@@ -12,7 +12,7 @@ use crate::contracts::{
     QueryResultSet, TablePageRequest,
 };
 use crate::error::{AppError, ErrorCode};
-use crate::services::db::guard::is_redis_write_command;
+use crate::services::db::guard::{is_redis_write_command, split_redis_args};
 use crate::services::db::sql_utils::format_std_error_chain;
 use crate::services::db::DbDriver;
 
@@ -193,6 +193,7 @@ impl RedisDriver {
         Ok(DbRedisScanResult { next_cursor, keys })
     }
 
+    #[allow(clippy::too_many_lines)]
     pub fn get_key_detail(&self, key: &str) -> Result<DbRedisKeyDetail, AppError> {
         let mut conn = self.open_conn()?;
         let tstr: String = cmd("TYPE")
@@ -204,6 +205,7 @@ impl RedisDriver {
 
         let mut string_value = None;
         let mut entries = Vec::new();
+        let mut truncated = false;
         match value_type {
             DbRedisValueType::String => {
                 string_value = cmd("GET")
@@ -212,17 +214,50 @@ impl RedisDriver {
                     .unwrap_or(None);
             }
             DbRedisValueType::Hash => {
-                let pairs: Vec<(String, String)> =
-                    cmd("HGETALL").arg(key).query(&mut conn).unwrap_or_default();
-                for (k, v) in pairs {
-                    entries.push(DbRedisFieldEntry {
-                        key_or_index: k,
-                        value: v,
-                        score: None,
-                    });
+                let len: usize = cmd("HLEN").arg(key).query(&mut conn).unwrap_or(0);
+                if len > 500 {
+                    truncated = true;
+                    let mut cursor: u64 = 0;
+                    while entries.len() < 500 {
+                        let Ok((next_cur, batch)) = cmd("HSCAN")
+                            .arg(key)
+                            .arg(cursor)
+                            .arg("COUNT")
+                            .arg(200)
+                            .query::<(u64, Vec<(String, String)>)>(&mut conn)
+                        else {
+                            break;
+                        };
+                        for (k, v) in batch {
+                            if entries.len() >= 500 {
+                                break;
+                            }
+                            entries.push(DbRedisFieldEntry {
+                                key_or_index: k,
+                                value: v,
+                                score: None,
+                            });
+                        }
+                        cursor = next_cur;
+                        if cursor == 0 {
+                            break;
+                        }
+                    }
+                } else {
+                    let pairs: Vec<(String, String)> =
+                        cmd("HGETALL").arg(key).query(&mut conn).unwrap_or_default();
+                    for (k, v) in pairs {
+                        entries.push(DbRedisFieldEntry {
+                            key_or_index: k,
+                            value: v,
+                            score: None,
+                        });
+                    }
                 }
             }
             DbRedisValueType::List => {
+                let len: usize = cmd("LLEN").arg(key).query(&mut conn).unwrap_or(0);
+                truncated = len > 500;
                 let list: Vec<String> = cmd("LRANGE")
                     .arg(key)
                     .arg(0)
@@ -238,19 +273,53 @@ impl RedisDriver {
                 }
             }
             DbRedisValueType::Set => {
-                let members: Vec<String> = cmd("SMEMBERS")
-                    .arg(key)
-                    .query(&mut conn)
-                    .unwrap_or_default();
-                for (idx, val) in members.into_iter().enumerate() {
-                    entries.push(DbRedisFieldEntry {
-                        key_or_index: idx.to_string(),
-                        value: val,
-                        score: None,
-                    });
+                let len: usize = cmd("SCARD").arg(key).query(&mut conn).unwrap_or(0);
+                if len > 500 {
+                    truncated = true;
+                    let mut cursor: u64 = 0;
+                    while entries.len() < 500 {
+                        let Ok((next_cur, batch)) = cmd("SSCAN")
+                            .arg(key)
+                            .arg(cursor)
+                            .arg("COUNT")
+                            .arg(200)
+                            .query::<(u64, Vec<String>)>(&mut conn)
+                        else {
+                            break;
+                        };
+                        for val in batch {
+                            if entries.len() >= 500 {
+                                break;
+                            }
+                            let idx = entries.len();
+                            entries.push(DbRedisFieldEntry {
+                                key_or_index: idx.to_string(),
+                                value: val,
+                                score: None,
+                            });
+                        }
+                        cursor = next_cur;
+                        if cursor == 0 {
+                            break;
+                        }
+                    }
+                } else {
+                    let members: Vec<String> = cmd("SMEMBERS")
+                        .arg(key)
+                        .query(&mut conn)
+                        .unwrap_or_default();
+                    for (idx, val) in members.into_iter().enumerate() {
+                        entries.push(DbRedisFieldEntry {
+                            key_or_index: idx.to_string(),
+                            value: val,
+                            score: None,
+                        });
+                    }
                 }
             }
             DbRedisValueType::Zset => {
+                let len: usize = cmd("ZCARD").arg(key).query(&mut conn).unwrap_or(0);
+                truncated = len > 500;
                 let pairs: Vec<(String, f64)> = cmd("ZRANGE")
                     .arg(key)
                     .arg(0)
@@ -275,6 +344,7 @@ impl RedisDriver {
             ttl_secs,
             string_value,
             entries,
+            truncated,
         })
     }
 
@@ -285,93 +355,93 @@ impl RedisDriver {
                 "Redis key mutation blocked by read-only protection",
             ));
         }
+        if matches!(
+            req.value_type,
+            DbRedisValueType::None | DbRedisValueType::Other
+        ) {
+            return Err(AppError::new(
+                ErrorCode::InvalidInput,
+                "Unsupported Redis value type for editing",
+            ));
+        }
+        if req.value_type == DbRedisValueType::Zset
+            && req
+                .entries
+                .iter()
+                .any(|e| e.score.is_some_and(|s| !s.is_finite()))
+        {
+            return Err(AppError::new(
+                ErrorCode::InvalidInput,
+                "Redis ZSET score must be a finite number",
+            ));
+        }
+
         let mut conn = self.open_conn()?;
+        let existing_len: usize = match req.value_type {
+            DbRedisValueType::Hash => cmd("HLEN").arg(&req.key).query(&mut conn).unwrap_or(0),
+            DbRedisValueType::List => cmd("LLEN").arg(&req.key).query(&mut conn).unwrap_or(0),
+            DbRedisValueType::Set => cmd("SCARD").arg(&req.key).query(&mut conn).unwrap_or(0),
+            DbRedisValueType::Zset => cmd("ZCARD").arg(&req.key).query(&mut conn).unwrap_or(0),
+            DbRedisValueType::String | DbRedisValueType::None | DbRedisValueType::Other => 0,
+        };
+        if existing_len > 500 {
+            return Err(AppError::new(
+                ErrorCode::InvalidInput,
+                "Cannot overwrite truncated Redis collection (> 500 items); use the Redis console for targeted updates",
+            ));
+        }
+
+        let mut pipe = redis::pipe();
+        pipe.atomic();
         match req.value_type {
             DbRedisValueType::String => {
                 let val = req.string_value.as_deref().unwrap_or("");
-                cmd("SET")
-                    .arg(&req.key)
-                    .arg(val)
-                    .query::<()>(&mut conn)
-                    .map_err(|e| redis_err(&e))?;
+                pipe.cmd("SET").arg(&req.key).arg(val).ignore();
             }
             DbRedisValueType::Hash => {
-                cmd("DEL")
-                    .arg(&req.key)
-                    .query::<()>(&mut conn)
-                    .map_err(|e| redis_err(&e))?;
+                pipe.cmd("DEL").arg(&req.key).ignore();
                 for entry in &req.entries {
-                    cmd("HSET")
+                    pipe.cmd("HSET")
                         .arg(&req.key)
                         .arg(&entry.key_or_index)
                         .arg(&entry.value)
-                        .query::<()>(&mut conn)
-                        .map_err(|e| redis_err(&e))?;
+                        .ignore();
                 }
             }
             DbRedisValueType::List => {
-                cmd("DEL")
-                    .arg(&req.key)
-                    .query::<()>(&mut conn)
-                    .map_err(|e| redis_err(&e))?;
+                pipe.cmd("DEL").arg(&req.key).ignore();
                 for entry in &req.entries {
-                    cmd("RPUSH")
-                        .arg(&req.key)
-                        .arg(&entry.value)
-                        .query::<()>(&mut conn)
-                        .map_err(|e| redis_err(&e))?;
+                    pipe.cmd("RPUSH").arg(&req.key).arg(&entry.value).ignore();
                 }
             }
             DbRedisValueType::Set => {
-                cmd("DEL")
-                    .arg(&req.key)
-                    .query::<()>(&mut conn)
-                    .map_err(|e| redis_err(&e))?;
+                pipe.cmd("DEL").arg(&req.key).ignore();
                 for entry in &req.entries {
-                    cmd("SADD")
-                        .arg(&req.key)
-                        .arg(&entry.value)
-                        .query::<()>(&mut conn)
-                        .map_err(|e| redis_err(&e))?;
+                    pipe.cmd("SADD").arg(&req.key).arg(&entry.value).ignore();
                 }
             }
             DbRedisValueType::Zset => {
-                cmd("DEL")
-                    .arg(&req.key)
-                    .query::<()>(&mut conn)
-                    .map_err(|e| redis_err(&e))?;
+                pipe.cmd("DEL").arg(&req.key).ignore();
                 for entry in &req.entries {
                     let score = entry.score.unwrap_or(0.0);
-                    cmd("ZADD")
+                    pipe.cmd("ZADD")
                         .arg(&req.key)
                         .arg(score)
                         .arg(&entry.value)
-                        .query::<()>(&mut conn)
-                        .map_err(|e| redis_err(&e))?;
+                        .ignore();
                 }
             }
-            DbRedisValueType::None | DbRedisValueType::Other => {
-                return Err(AppError::new(
-                    ErrorCode::InvalidInput,
-                    "Unsupported Redis value type for editing",
-                ));
-            }
+            DbRedisValueType::None | DbRedisValueType::Other => unreachable!(),
         }
 
         if let Some(ttl) = req.ttl_secs {
             if ttl > 0 {
-                cmd("EXPIRE")
-                    .arg(&req.key)
-                    .arg(ttl)
-                    .query::<()>(&mut conn)
-                    .map_err(|e| redis_err(&e))?;
+                pipe.cmd("EXPIRE").arg(&req.key).arg(ttl).ignore();
             } else if ttl == -1 {
-                cmd("PERSIST")
-                    .arg(&req.key)
-                    .query::<()>(&mut conn)
-                    .map_err(|e| redis_err(&e))?;
+                pipe.cmd("PERSIST").arg(&req.key).ignore();
             }
         }
+        pipe.query::<()>(&mut conn).map_err(|e| redis_err(&e))?;
         Ok(())
     }
 
@@ -415,6 +485,16 @@ impl RedisDriver {
                 "KEYS * is blocked to prevent instance freeze; use SCAN instead",
             ));
         }
+        if (first.eq_ignore_ascii_case("XREAD") || first.eq_ignore_ascii_case("XREADGROUP"))
+            && args
+                .windows(2)
+                .any(|w| w[0].eq_ignore_ascii_case("BLOCK") && w[1].trim() == "0")
+        {
+            return Err(AppError::new(
+                ErrorCode::DbUnsafeQueryBlocked,
+                "XREAD BLOCK 0 is blocked to prevent infinite connection freeze",
+            ));
+        }
         let mut conn = self.open_conn()?;
         let mut c = cmd(first);
         for arg in &args[1..] {
@@ -440,47 +520,6 @@ fn parse_redis_type(raw: &str) -> DbRedisValueType {
         "none" => DbRedisValueType::None,
         _ => DbRedisValueType::Other,
     }
-}
-
-fn split_redis_args(line: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut current = String::new();
-    let mut quote: Option<char> = None;
-    let mut esc = false;
-    for ch in line.trim().chars() {
-        if esc {
-            current.push(ch);
-            esc = false;
-            continue;
-        }
-        if ch == '\\' && quote.is_some() {
-            esc = true;
-            continue;
-        }
-        if let Some(q) = quote {
-            if ch == q {
-                quote = None;
-            } else {
-                current.push(ch);
-            }
-            continue;
-        }
-        if ch == '"' || ch == '\'' {
-            quote = Some(ch);
-            continue;
-        }
-        if ch.is_whitespace() {
-            if !current.is_empty() {
-                out.push(std::mem::take(&mut current));
-            }
-            continue;
-        }
-        current.push(ch);
-    }
-    if !current.is_empty() {
-        out.push(current);
-    }
-    out
 }
 
 fn format_redis_value(val: &RedisValue, indent: usize) -> String {
@@ -637,6 +676,57 @@ mod tests {
     }
 
     #[test]
+    fn redis_guard_and_driver_share_quote_tokenizer_and_capabilities_cover_windows() {
+        let quoted_flush = "\"FLUSHALL\" ASYNC";
+        assert_eq!(split_redis_args(quoted_flush), vec!["FLUSHALL", "ASYNC"]);
+        assert!(is_redis_write_command(quoted_flush));
+
+        let quoted_sort_store = "'SORT' mylist 'STORE' out_key";
+        assert_eq!(
+            split_redis_args(quoted_sort_store),
+            vec!["SORT", "mylist", "STORE", "out_key"]
+        );
+        assert!(is_redis_write_command(quoted_sort_store));
+
+        let cap_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
+        let mut patterns = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(cap_dir) {
+            for entry in entries.flatten() {
+                if let Ok(raw) = std::fs::read_to_string(entry.path()) {
+                    if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                        if let Some(arr) = val.get("windows").and_then(serde_json::Value::as_array)
+                        {
+                            for item in arr.iter().filter_map(serde_json::Value::as_str) {
+                                patterns.push(item.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for sample in [
+            "main",
+            "quick-terminal",
+            "project-1",
+            "scratch-1",
+            "sftp-1",
+            "db-1",
+            "peek-1",
+        ] {
+            let covered = patterns.iter().any(|p| {
+                p == "*"
+                    || p == sample
+                    || p.strip_suffix('*')
+                        .is_some_and(|prefix| sample.starts_with(prefix))
+            });
+            assert!(
+                covered,
+                "window label {sample} must be covered by capabilities"
+            );
+        }
+    }
+
+    #[test]
     #[ignore = "Requires live Redis endpoint via AITER_LIVE_REDIS_* env vars"]
     fn live_redis_readonly_smoke() -> Result<(), String> {
         let host =
@@ -664,6 +754,7 @@ mod tests {
             read_only: true,
             mcp_readonly_allowed: false,
             pinned_project_roots: Vec::new(),
+            workbench_visible: false,
             redis_db: Some(0),
             extra_params: std::collections::HashMap::new(),
         };

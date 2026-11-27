@@ -3,7 +3,7 @@ import { type MouseEvent as ReactMouseEvent, useRef, useState } from 'react';
 import { useI18n } from '@/core/i18n';
 import { getShortcutKeycaps } from '@/core/shortcuts/registry';
 import { DbTableIcon, FileTypeIcon, SkinIcon } from '@/design-system/icons';
-import { FloatingMenu, encodeTooltipKeys } from '@/design-system/primitives';
+import { FloatingMenu, encodeTooltipKeys, useHorizontalTabStrip } from '@/design-system/primitives';
 import { useSkinStore } from '@/skins';
 import type { PeekDockSide, PeekPresentation } from './store';
 import type { GlassTabState } from './tabHelpers';
@@ -73,6 +73,10 @@ export function GlassPeekTabBar({
   const [dragOverId, setDragOverId] = useState<string | null>(null);
   const [dockMenuOpen, setDockMenuOpen] = useState(false);
   const pinBtnRef = useRef<HTMLButtonElement | null>(null);
+  const tabStrip = useHorizontalTabStrip({
+    activeId: activeTabId,
+    itemCount: tabs.length,
+  });
 
   if (tabs.length === 0) return null;
 
@@ -88,8 +92,8 @@ export function GlassPeekTabBar({
         onStartPanelDrag(e);
       }}
       className={[
-        'flex w-full shrink-0 items-center justify-between gap-2 border-b border-subtle bg-sidebar/55 px-2 select-none',
-        onStartPanelDrag ? 'h-[30px] cursor-grab active:cursor-grabbing' : 'h-pane-header',
+        'flex h-pane-header w-full shrink-0 items-center justify-between gap-2 border-b border-subtle bg-sidebar/55 px-2 select-none',
+        onStartPanelDrag ? 'cursor-grab active:cursor-grabbing' : '',
       ].join(' ')}
     >
       {paneIndex !== undefined ? (
@@ -119,7 +123,11 @@ export function GlassPeekTabBar({
           </span>
         </button>
       ) : null}
-      <div className="scrollbar-none flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+      <div
+        ref={tabStrip.stripRef}
+        data-overflow={tabStrip.overflowSide}
+        className="scrollbar-none tab-strip-scroll flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-0.5"
+      >
         {tabs.map((tab) => {
           const active = tab.id === activeTabId;
           const dropTarget = dragOverId === tab.id && draggingId !== tab.id;
@@ -128,6 +136,7 @@ export function GlassPeekTabBar({
             <div
               key={tab.id}
               data-tab-item="true"
+              data-strip-item={tab.id}
               draggable
               data-active={active ? 'true' : 'false'}
               onDragStart={(e) => {
@@ -162,7 +171,7 @@ export function GlassPeekTabBar({
                 setDragOverId(null);
               }}
               className={[
-                'tab-enter skin-tab group/gtab flex h-[22px] max-w-[180px] shrink-0 items-center gap-1 rounded-skin-sm px-2 text-[11px]',
+                'tab-enter skin-tab group/gtab flex h-[22px] max-w-[180px] shrink-0 items-center gap-1 rounded-skin-sm pr-1.5 text-[11px]',
                 active
                   ? 'border border-transparent font-medium text-primary'
                   : 'border border-transparent text-secondary hover:bg-hover/70 hover:text-primary',
@@ -172,14 +181,17 @@ export function GlassPeekTabBar({
               <button
                 type="button"
                 data-tooltip={tab.relPath}
-                onClick={() => onSelectTab(tab.id)}
+                onClick={() => {
+                  onSelectTab(tab.id);
+                  tabStrip.scrollItemIntoView(tab.id);
+                }}
                 onAuxClick={(e) => {
                   if (e.button === 1) {
                     e.preventDefault();
                     onCloseTab(tab.id);
                   }
                 }}
-                className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left"
+                className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-1.5 pl-2 text-left"
               >
                 {tab.kind === 'db-console' ? (
                   <SkinIcon

@@ -27,6 +27,7 @@ import type { ShortcutSurfaceContext } from '@/core/shortcuts/contextualShortcut
 export type SettingsTabId = 'general' | 'appearance' | 'cli';
 
 let pickingFolder = false;
+let layoutPersistSeq = 0;
 
 export interface ConfirmRequest {
   title: string;
@@ -143,7 +144,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       projectConfig: null,
       sidebarCollapsed: true,
     });
-    void windowMarkScratch(label).catch(() => {});
+    void windowMarkScratch(label, initialCwd ?? homeDir).catch(() => {});
     void windowSetTitle(label, 'Aiter — ~').catch(() => {});
   },
   enterDatabaseWorkbench: () => {
@@ -341,6 +342,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   persistLastLayout: async (lastLayout) => {
     const { projectRoot, workspaceKind } = get();
     if (!projectRoot || workspaceKind === 'remote-sftp') return;
+    const mySeq = ++layoutPersistSeq;
     const updated = await projectSaveConfig(projectRoot, {
       autoLaunchPresetId: null,
       clearAutoLaunch: null,
@@ -350,7 +352,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       customPresets: null,
       trustLocalBinaries: null,
     });
-    set({ projectConfig: updated });
+    if (mySeq === layoutPersistSeq && get().projectRoot === projectRoot) {
+      set({ projectConfig: updated });
+    }
   },
   setQuickOpenVisible: (quickOpenVisible) => set({ quickOpenVisible }),
   setCommandPaletteVisible: (commandPaletteVisible) => set({ commandPaletteVisible }),

@@ -18,6 +18,16 @@ function getSpecimenMeta(
   mode: 'dark' | 'light',
 ) {
   switch (chromeStyle) {
+    case 'field':
+      return { cmd: 'aiter --tx6', badge: 'FLD', dotClass: 'h-1.5 w-1.5 rounded-[1px]' };
+    case 'frost':
+      return { cmd: 'aiter --arc', badge: 'ICE', dotClass: 'h-1.5 w-1.5 rounded-full' };
+    case 'moss':
+      return { cmd: 'aiter --leaf', badge: 'MOS', dotClass: 'h-1.5 w-2 rounded-full' };
+    case 'dusk':
+      return { cmd: 'aiter --vel', badge: 'DSK', dotClass: 'h-1.5 w-1.5 rounded-full' };
+    case 'eink':
+      return { cmd: 'aiter --epd', badge: 'EPD', dotClass: 'h-1.5 w-1.5 rounded-none' };
     case 'arcade':
       return { cmd: 'aiter --cart', badge: '1P', dotClass: 'h-1.5 w-2 rounded-[2px]' };
     case 'pixel':
@@ -81,7 +91,7 @@ export function SkinPreviewCard({
         data-skin-preview={chromeStyle}
         data-mode={previewSkin.meta.mode}
         style={scopedStyle}
-        className="skin-preview-window relative flex h-[88px] w-full cursor-pointer flex-col overflow-hidden bg-app text-left text-primary"
+        className="skin-preview-window relative flex h-[80px] w-full cursor-pointer flex-col overflow-hidden bg-app text-left text-primary"
       >
         <div className="skin-preview-trim" aria-hidden="true" />
         <div className="flex h-[24px] shrink-0 items-center justify-between gap-2 bg-app px-2">

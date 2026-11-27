@@ -13,9 +13,11 @@ export { usePeekStore } from './store';
 export type { OpenDbTabRequest, PeekSelection } from './store';
 export {
   setActiveWorkbenchSurface,
+  useActiveWorkbenchSurface,
   useActiveWorkbenchTab,
 } from './useActiveWorkbenchTab';
 export type { WorkbenchSurfaceKind } from './useActiveWorkbenchTab';
+export { useIdeBridgeContextSync } from './useIdeBridgeContextSync';
 export { useWorkbenchPanesStore } from './workbenchPanesStore';
 export { lspClient } from './lspClient';
 export { extractDocumentSymbols } from './symbolOutline';

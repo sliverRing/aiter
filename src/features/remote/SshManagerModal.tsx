@@ -259,7 +259,7 @@ export function SshManagerModal({ onConnectSsh, onExecDocker }: SshManagerModalP
             label: item.label,
             badge:
               item.badge !== undefined && item.badge > 0 ? (
-                <span className="rounded-full bg-surface/80 px-1.5 text-[10px] tabular-nums-strict">
+                <span className="rounded-full bg-current/15 px-1.5 text-[10px] text-current tabular-nums-strict">
                   {item.badge}
                 </span>
               ) : undefined,
@@ -526,7 +526,7 @@ export function SshManagerModal({ onConnectSsh, onExecDocker }: SshManagerModalP
                     inputMode="numeric"
                     value={tunnelLocalPort}
                     onChange={(e) => setTunnelLocalPort(e.target.value.replace(/[^\d]/g, ''))}
-                    placeholder="Auto"
+                    placeholder={t('remote.tunnelAutoPlaceholder')}
                     className="skin-input h-[30px] w-full px-2.5 font-mono text-[11.5px] text-primary placeholder:text-muted outline-none tabular-nums-strict"
                   />
                 </label>

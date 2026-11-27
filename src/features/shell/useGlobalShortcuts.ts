@@ -21,7 +21,10 @@ export function useGlobalShortcuts() {
         const activePaneSearchOpen = Boolean(
           activeTab && term.panes[activeTab.focusedPaneId]?.searchOpen,
         );
-        const inWorkspace = ws.projectRoot !== null || ws.workspaceKind === 'scratch-home';
+        const inWorkspace =
+          ws.projectRoot !== null ||
+          ws.workspaceKind === 'scratch-home' ||
+          ws.workspaceKind === 'database-workbench';
         const hasModal = !inWorkspace || hasAnyOpenModal();
         if (
           !hasModal &&
@@ -50,11 +53,30 @@ export function useGlobalShortcuts() {
 
       if (ws.confirmRequest !== null || usePresetStore.getState().isPresetModalOpen()) return;
 
+      const key = e.key.toLowerCase();
+      const inWorkspace =
+        ws.projectRoot !== null ||
+        ws.workspaceKind === 'scratch-home' ||
+        ws.workspaceKind === 'database-workbench';
+
+      if (
+        inWorkspace &&
+        peek.isOpen &&
+        !hasAnyOpenModal() &&
+        e.altKey &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.shiftKey &&
+        (key === 'z' || e.code === 'KeyZ')
+      ) {
+        e.preventDefault();
+        void executeAction('peek.toggleWordWrap');
+        return;
+      }
+
       const mod = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
       if (!mod) return;
 
-      const key = e.key.toLowerCase();
-      const inWorkspace = ws.projectRoot !== null || ws.workspaceKind === 'scratch-home';
       const hasProject = ws.projectRoot !== null;
 
       if (!e.altKey && e.shiftKey && (key === 's' || e.code === 'KeyS')) {
@@ -82,7 +104,13 @@ export function useGlobalShortcuts() {
         void executeAction('workspace.shortcutsModal');
         return;
       }
-      if (inWorkspace && e.altKey && !e.shiftKey && (key === 'b' || e.code === 'KeyB')) {
+      if (
+        inWorkspace &&
+        ws.workspaceKind !== 'remote-sftp' &&
+        e.altKey &&
+        !e.shiftKey &&
+        (key === 'b' || e.code === 'KeyB')
+      ) {
         e.preventDefault();
         void executeAction('workspace.databasePanel');
         return;
@@ -279,6 +307,7 @@ export function useGlobalShortcuts() {
           : e.key === 'PageUp' || e.code === 'PageUp')
       ) {
         e.preventDefault();
+        e.stopPropagation();
         void executeAction('terminal.prevTab');
       } else if (
         !e.shiftKey &&
@@ -288,6 +317,7 @@ export function useGlobalShortcuts() {
           : e.key === 'PageDown' || e.code === 'PageDown')
       ) {
         e.preventDefault();
+        e.stopPropagation();
         void executeAction('terminal.nextTab');
       } else if (
         (key === 'r' || e.code === 'KeyR') &&
@@ -300,6 +330,7 @@ export function useGlobalShortcuts() {
       } else if (/^Digit[1-9]$/.test(e.code)) {
         const index = Number.parseInt(e.code.slice(5), 10);
         e.preventDefault();
+        e.stopPropagation();
         if (e.altKey) {
           term.focusPaneByIndex(index);
         } else if (

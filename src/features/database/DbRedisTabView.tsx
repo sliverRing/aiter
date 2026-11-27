@@ -169,7 +169,7 @@ export function DbRedisTabView({ connection }: DbRedisTabViewProps) {
               onClick={() => void runScan('0', false)}
               className="cursor-pointer rounded-[4px] bg-active px-2 text-[11px] text-accent-alt"
             >
-              SCAN
+              {t('db.redisScanBtn')}
             </button>
           </div>
 
@@ -218,6 +218,11 @@ export function DbRedisTabView({ connection }: DbRedisTabViewProps) {
                   <span className="rounded-[3px] bg-active px-1.5 py-0.5 text-[10px] uppercase text-accent-alt">
                     {detail.valueType}
                   </span>
+                  {detail.truncated ? (
+                    <span className="rounded-[3px] bg-status-waiting/15 px-1.5 py-0.5 text-[10px] font-medium text-status-waiting">
+                      {t('db.redisTruncatedBadge')}
+                    </span>
+                  ) : null}
                 </div>
                 <div className="flex items-center gap-1.5">
                   <label className="flex items-center gap-1 text-muted">
@@ -225,20 +230,22 @@ export function DbRedisTabView({ connection }: DbRedisTabViewProps) {
                     <input
                       type="text"
                       value={draftTtl}
-                      disabled={effectiveReadOnly}
+                      disabled={effectiveReadOnly || detail.truncated}
                       onChange={(e) => setDraftTtl(e.target.value)}
-                      className="skin-input h-[24px] w-[72px] px-1.5 font-mono text-primary outline-none"
+                      className="skin-input h-[24px] w-[72px] px-1.5 font-mono text-primary outline-none disabled:opacity-60"
                     />
                   </label>
                   {!effectiveReadOnly ? (
                     <>
-                      <button
-                        type="button"
-                        onClick={() => void handleSaveKey()}
-                        className="skin-btn-primary h-[24px] cursor-pointer px-2.5 font-medium"
-                      >
-                        {t('db.redisSaveKey')}
-                      </button>
+                      {!detail.truncated ? (
+                        <button
+                          type="button"
+                          onClick={() => void handleSaveKey()}
+                          className="skin-btn-primary h-[24px] cursor-pointer px-2.5 font-medium"
+                        >
+                          {t('db.redisSaveKey')}
+                        </button>
+                      ) : null}
                       <button
                         type="button"
                         onClick={() => void handleDeleteKey()}
@@ -274,9 +281,11 @@ export function DbRedisTabView({ connection }: DbRedisTabViewProps) {
                   <table className="min-w-full border-collapse font-mono text-[11.5px]">
                     <thead className="sticky top-0 bg-sidebar/90 text-left text-secondary">
                       <tr className="border-b border-strong">
-                        <th className="px-2 py-1">Key / Index</th>
-                        <th className="px-2 py-1">Value</th>
-                        {detail.valueType === 'zset' ? <th className="px-2 py-1">Score</th> : null}
+                        <th className="px-2 py-1">{t('db.redisKeyOrIndexHeader')}</th>
+                        <th className="px-2 py-1">{t('db.redisValueHeader')}</th>
+                        {detail.valueType === 'zset' ? (
+                          <th className="px-2 py-1">{t('db.redisScoreHeader')}</th>
+                        ) : null}
                       </tr>
                     </thead>
                     <tbody>
@@ -338,7 +347,7 @@ export function DbRedisTabView({ connection }: DbRedisTabViewProps) {
             </div>
           ) : (
             <div className="flex flex-1 items-center justify-center text-[12px] text-muted">
-              SCAN
+              {t('db.redisEmptyHint')}
             </div>
           )}
 
@@ -348,7 +357,12 @@ export function DbRedisTabView({ connection }: DbRedisTabViewProps) {
                 {cmdOutput}
               </pre>
             ) : null}
-            <div className="flex gap-1.5">
+            <div className="flex items-center gap-1.5">
+              {effectiveReadOnly ? (
+                <span className="shrink-0 rounded-skin-sm border border-subtle bg-surface px-1.5 py-0.5 text-[10px] font-semibold text-muted">
+                  RO
+                </span>
+              ) : null}
               <input
                 type="text"
                 value={cmdInput}

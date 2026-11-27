@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 
-import type { PlatformStatus, StartupBehavior } from '@/core/contracts/generated';
+import type { PlatformStatus } from '@/core/contracts/generated';
 import { formatAppError, useI18n } from '@/core/i18n';
 import {
   clipboardWriteText,
@@ -14,16 +14,8 @@ import {
 } from '@/core/ipc';
 import { isImeComposing } from '@/core/shortcuts/ime';
 import { useToastStore } from '@/core/toast';
-import { SegmentedControl, Switch } from '@/design-system/primitives';
+import { Switch } from '@/design-system/primitives';
 import { useSkinStore } from '@/skins';
-
-const STARTUP_CHOICES: Array<{
-  id: StartupBehavior;
-  key: 'settings.general.startupWelcome' | 'settings.general.startupScratchHome';
-}> = [
-  { id: 'restore-last', key: 'settings.general.startupWelcome' },
-  { id: 'scratch-home', key: 'settings.general.startupScratchHome' },
-];
 
 const HOTKEY_PRESETS = ['Alt+Space', 'Ctrl+`', 'Alt+`', 'CmdOrCtrl+Shift+Space'] as const;
 const QUICK_SIZE_PRESETS = [
@@ -34,14 +26,12 @@ const QUICK_SIZE_PRESETS = [
 
 export function SystemEntrySettingsSection() {
   const { t } = useI18n();
-  const startupBehavior = useSkinStore((s) => s.startupBehavior);
   const trayEnabled = useSkinStore((s) => s.trayEnabled);
   const quickTerminalEnabled = useSkinStore((s) => s.quickTerminalEnabled);
   const quickTerminalHotkey = useSkinStore((s) => s.quickTerminalHotkey);
   const quickTerminalHideOnBlur = useSkinStore((s) => s.quickTerminalHideOnBlur);
   const quickTerminalWidth = useSkinStore((s) => s.quickTerminalWidth);
   const quickTerminalHeight = useSkinStore((s) => s.quickTerminalHeight);
-  const setStartupBehavior = useSkinStore((s) => s.setStartupBehavior);
   const setTrayEnabled = useSkinStore((s) => s.setTrayEnabled);
   const setQuickTerminalEnabled = useSkinStore((s) => s.setQuickTerminalEnabled);
   const setQuickTerminalHotkey = useSkinStore((s) => s.setQuickTerminalHotkey);
@@ -92,16 +82,6 @@ export function SystemEntrySettingsSection() {
         {t('settings.general.systemSectionTitle')}
       </h3>
       <div className="skin-card-section divide-y divide-subtle/45 overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
-          <span className="text-secondary">{t('settings.general.startupBehaviorLabel')}</span>
-          <SegmentedControl
-            value={startupBehavior === 'scratch-home' ? 'scratch-home' : 'restore-last'}
-            onChange={setStartupBehavior}
-            ariaLabel={t('settings.general.startupBehaviorLabel')}
-            options={STARTUP_CHOICES.map((opt) => ({ id: opt.id, label: t(opt.key) }))}
-          />
-        </div>
-
         <div className="flex items-center justify-between gap-3 px-4 py-3">
           <span className="text-secondary">{t('settings.general.trayEnabledLabel')}</span>
           <Switch

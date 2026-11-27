@@ -80,7 +80,9 @@ export type { GlassTabState, PeekDiffLayout };
 
 export interface PeekSelection {
   startLine: number;
+  startCol?: number | undefined;
   endLine: number;
+  endCol?: number | undefined;
   text: string;
   top: number;
   left: number;
@@ -521,7 +523,11 @@ export const usePeekStore = create<PeekState>((set, get) => ({
               },
             }))
           : state.tabs;
-      const pres: PeekPresentation = state.presentation === 'pinned' ? 'pinned' : 'expanded';
+      const ws = useWorkspaceStore.getState();
+      const keepPinned =
+        state.presentation === 'pinned' ||
+        (ws.workspaceKind === 'database-workbench' && ws.dbTerminalOpen);
+      const pres: PeekPresentation = keepPinned ? 'pinned' : 'expanded';
       set({
         projectRoot: root,
         isOpen: true,
@@ -571,7 +577,11 @@ export const usePeekStore = create<PeekState>((set, get) => ({
       },
     };
     const nextTabs = [...baseTabs, newTab];
-    const pres: PeekPresentation = state.presentation === 'pinned' ? 'pinned' : 'expanded';
+    const ws = useWorkspaceStore.getState();
+    const keepPinned =
+      state.presentation === 'pinned' ||
+      (ws.workspaceKind === 'database-workbench' && ws.dbTerminalOpen);
+    const pres: PeekPresentation = keepPinned ? 'pinned' : 'expanded';
     set({
       projectRoot: root,
       isOpen: true,
@@ -1397,7 +1407,9 @@ export const usePeekStore = create<PeekState>((set, get) => ({
     }
     if (state.projectRoot) {
       for (const t of state.tabs) {
-        if (t.commitHash === null) lspClient.closeDocument(state.projectRoot, t.relPath);
+        if (t.commitHash === null && !t.kind?.startsWith('db-')) {
+          lspClient.closeDocument(state.projectRoot, t.relPath);
+        }
       }
     }
     set({
@@ -1411,6 +1423,14 @@ export const usePeekStore = create<PeekState>((set, get) => ({
   },
 
   reset: () => {
+    const state = get();
+    if (state.projectRoot) {
+      for (const t of state.tabs) {
+        if (t.commitHash === null && !t.kind?.startsWith('db-')) {
+          lspClient.closeDocument(state.projectRoot, t.relPath);
+        }
+      }
+    }
     resetGeneration += 1;
     tabLoadSeqs.clear();
     set({

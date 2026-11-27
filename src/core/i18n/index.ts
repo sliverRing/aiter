@@ -53,8 +53,7 @@ export function formatAppError(err: AppErrorPayload, t: TranslateFn = translate(
     PTY_WRITE_FAILED: () => t('error.PTY_WRITE_FAILED', { detail: err.message }),
     PTY_RESIZE_FAILED: () => t('error.PTY_RESIZE_FAILED', { detail: err.message }),
     PTY_KILL_FAILED: () => t('error.PTY_KILL_FAILED', { detail: err.message }),
-    WINDOW_NOT_FOUND: () =>
-      t('error.WINDOW_NOT_FOUND', { windowLabel: findParam(err, 'windowLabel') || 'main' }),
+    WINDOW_NOT_FOUND: () => t('error.WINDOW_NOT_FOUND'),
     VIBRANCY_UNSUPPORTED: () => t('error.VIBRANCY_UNSUPPORTED', { detail: err.message }),
     PATH_OUT_OF_BOUNDS: () => t('error.PATH_OUT_OF_BOUNDS', { detail: err.message }),
     FS_ERROR: () => t('error.FS_ERROR', { detail: err.message }),

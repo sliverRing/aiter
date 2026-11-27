@@ -1,7 +1,13 @@
 use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::fs;
 use std::io::Write;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
+
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
 
 use crate::error::{AppError, ErrorCode};
 
@@ -193,6 +199,452 @@ impl SecretStore for InMemorySecretStore {
     }
 }
 
+#[derive(Debug)]
+pub struct FileVaultSecretStore {
+    vault_path: PathBuf,
+    lock: Mutex<()>,
+}
+
+impl FileVaultSecretStore {
+    #[must_use]
+    pub fn new(vault_path: PathBuf) -> Self {
+        Self {
+            vault_path,
+            lock: Mutex::new(()),
+        }
+    }
+
+    fn key_file_path(&self) -> PathBuf {
+        self.vault_path.with_extension("key")
+    }
+
+    fn load_or_init_master_key(&self) -> Result<[u8; 32], AppError> {
+        let key_path = self.key_file_path();
+        if key_path.exists() {
+            if let Ok(hex) = fs::read_to_string(&key_path) {
+                if let Some(decoded) = Self::decode_hex(hex.trim()) {
+                    if let Ok(arr) = <[u8; 32]>::try_from(decoded) {
+                        return Ok(arr);
+                    }
+                }
+            }
+        }
+        if let Some(parent) = key_path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| AppError::new(ErrorCode::SecretStoreError, e.to_string()))?;
+        }
+        let mut master = [0u8; 32];
+        master[..16].copy_from_slice(Uuid::new_v4().as_bytes());
+        master[16..].copy_from_slice(Uuid::new_v4().as_bytes());
+        let tmp_key = key_path.with_extension("key.tmp");
+        {
+            let mut opts = fs::OpenOptions::new();
+            opts.write(true).create(true).truncate(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            let mut file = opts
+                .open(&tmp_key)
+                .map_err(|e| AppError::new(ErrorCode::SecretStoreError, e.to_string()))?;
+            file.write_all(Self::encode_hex(&master).as_bytes())
+                .and_then(|()| file.sync_all())
+                .map_err(|e| AppError::new(ErrorCode::SecretStoreError, e.to_string()))?;
+        }
+        fs::rename(&tmp_key, &key_path)
+            .map_err(|e| AppError::new(ErrorCode::SecretStoreError, e.to_string()))?;
+        Ok(master)
+    }
+
+    fn xor_stream(master_key: &[u8; 32], ref_id: &str, nonce: &[u8; 16], data: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(data.len());
+        let mut counter = 0u64;
+        while out.len() < data.len() {
+            let mut hasher = Sha256::new();
+            hasher.update(b"aiter-vault-enc-v1:");
+            hasher.update(master_key);
+            hasher.update(b":");
+            hasher.update(ref_id.as_bytes());
+            hasher.update(nonce);
+            hasher.update(counter.to_le_bytes());
+            let block = hasher.finalize();
+            for &b in &block {
+                if out.len() >= data.len() {
+                    break;
+                }
+                out.push(data[out.len()] ^ b);
+            }
+            counter += 1;
+        }
+        out
+    }
+
+    fn compute_mac(
+        master_key: &[u8; 32],
+        ref_id: &str,
+        nonce: &[u8; 16],
+        cipher: &[u8],
+    ) -> [u8; 32] {
+        let mut hasher = Sha256::new();
+        hasher.update(b"aiter-vault-mac-v1:");
+        hasher.update(master_key);
+        hasher.update(b":");
+        hasher.update(ref_id.as_bytes());
+        hasher.update(nonce);
+        hasher.update(cipher);
+        hasher.finalize().into()
+    }
+
+    fn encode_hex(bytes: &[u8]) -> String {
+        let mut s = String::with_capacity(bytes.len() * 2);
+        for b in bytes {
+            let _ = write!(s, "{b:02x}");
+        }
+        s
+    }
+
+    fn decode_hex(hex: &str) -> Option<Vec<u8>> {
+        if !hex.len().is_multiple_of(2) {
+            return None;
+        }
+        let mut out = Vec::with_capacity(hex.len() / 2);
+        let bytes = hex.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            let hi = char::from(bytes[i]).to_digit(16)?;
+            let lo = char::from(bytes[i + 1]).to_digit(16)?;
+            out.push(u8::try_from((hi << 4) | lo).ok()?);
+            i += 2;
+        }
+        Some(out)
+    }
+
+    fn load_map(&self) -> Result<HashMap<String, String>, AppError> {
+        if !self.vault_path.exists() {
+            return Ok(HashMap::new());
+        }
+        let raw = fs::read_to_string(&self.vault_path)
+            .map_err(|e| AppError::new(ErrorCode::SecretStoreError, e.to_string()))?;
+        serde_json::from_str(&raw)
+            .map_err(|e| AppError::new(ErrorCode::SecretStoreError, e.to_string()))
+    }
+
+    fn save_map(&self, map: &HashMap<String, String>) -> Result<(), AppError> {
+        if let Some(parent) = self.vault_path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| AppError::new(ErrorCode::SecretStoreError, e.to_string()))?;
+        }
+        let tmp_path = self.vault_path.with_extension("vault.tmp");
+        let serialized = serde_json::to_vec(map)
+            .map_err(|e| AppError::new(ErrorCode::SecretStoreError, e.to_string()))?;
+        {
+            let mut opts = fs::OpenOptions::new();
+            opts.write(true).create(true).truncate(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            let mut file = opts
+                .open(&tmp_path)
+                .map_err(|e| AppError::new(ErrorCode::SecretStoreError, e.to_string()))?;
+            file.write_all(&serialized)
+                .and_then(|()| file.sync_all())
+                .map_err(|e| AppError::new(ErrorCode::SecretStoreError, e.to_string()))?;
+        }
+        fs::rename(&tmp_path, &self.vault_path)
+            .map_err(|e| AppError::new(ErrorCode::SecretStoreError, e.to_string()))
+    }
+}
+
+impl SecretStore for FileVaultSecretStore {
+    fn set_secret(&self, secret_ref_id: &str, value: &str) -> Result<(), AppError> {
+        let _guard = self.lock.lock().map_err(|_| {
+            AppError::new(ErrorCode::SecretStoreError, "Secret vault lock poisoned")
+        })?;
+        let master = self.load_or_init_master_key()?;
+        let mut map = self.load_map()?;
+        let nonce = *Uuid::new_v4().as_bytes();
+        let cipher = Self::xor_stream(&master, secret_ref_id, &nonce, value.as_bytes());
+        let mac = Self::compute_mac(&master, secret_ref_id, &nonce, &cipher);
+        map.insert(
+            secret_ref_id.to_string(),
+            format!(
+                "{}:{}:{}",
+                Self::encode_hex(&nonce),
+                Self::encode_hex(&cipher),
+                Self::encode_hex(&mac)
+            ),
+        );
+        self.save_map(&map)
+    }
+
+    fn get_secret(&self, secret_ref_id: &str) -> Result<Option<String>, AppError> {
+        let _guard = self.lock.lock().map_err(|_| {
+            AppError::new(ErrorCode::SecretStoreError, "Secret vault lock poisoned")
+        })?;
+        let map = self.load_map()?;
+        let Some(encoded) = map.get(secret_ref_id) else {
+            return Ok(None);
+        };
+        let parts: Vec<&str> = encoded.split(':').collect();
+        if parts.len() != 3 {
+            return Ok(None);
+        }
+        let Some(nonce_vec) = Self::decode_hex(parts[0]) else {
+            return Ok(None);
+        };
+        let Ok(nonce): Result<[u8; 16], _> = nonce_vec.try_into() else {
+            return Ok(None);
+        };
+        let Some(cipher) = Self::decode_hex(parts[1]) else {
+            return Ok(None);
+        };
+        let Some(mac_vec) = Self::decode_hex(parts[2]) else {
+            return Ok(None);
+        };
+        let master = self.load_or_init_master_key()?;
+        let expected_mac = Self::compute_mac(&master, secret_ref_id, &nonce, &cipher);
+        let diff = mac_vec
+            .iter()
+            .zip(expected_mac.iter())
+            .fold(mac_vec.len() ^ expected_mac.len(), |acc, (a, b)| {
+                acc | usize::from(a ^ b)
+            });
+        if diff != 0 {
+            return Err(AppError::new(
+                ErrorCode::SecretStoreError,
+                "Secret vault integrity check failed",
+            ));
+        }
+        let plain = Self::xor_stream(&master, secret_ref_id, &nonce, &cipher);
+        String::from_utf8(plain)
+            .map(Some)
+            .map_err(|e| AppError::new(ErrorCode::SecretStoreError, e.to_string()))
+    }
+
+    fn delete_secret(&self, secret_ref_id: &str) -> Result<(), AppError> {
+        let _guard = self.lock.lock().map_err(|_| {
+            AppError::new(ErrorCode::SecretStoreError, "Secret vault lock poisoned")
+        })?;
+        let mut map = self.load_map()?;
+        if map.remove(secret_ref_id).is_some() {
+            self.save_map(&map)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+#[derive(Debug)]
+pub struct SystemWithVaultFallbackStore {
+    vault: FileVaultSecretStore,
+}
+
+#[cfg(not(target_os = "macos"))]
+impl SystemWithVaultFallbackStore {
+    #[must_use]
+    pub fn new(vault_path: PathBuf) -> Self {
+        Self {
+            vault: FileVaultSecretStore::new(vault_path),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn try_secret_tool_set(secret_ref_id: &str, value: &str) -> bool {
+        if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
+            return false;
+        }
+        let Ok(mut child) = Command::new("secret-tool")
+            .args([
+                "store",
+                "--label=Aiter",
+                "service",
+                KEYCHAIN_SERVICE,
+                "account",
+                secret_ref_id,
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        else {
+            return false;
+        };
+        if let Some(mut stdin) = child.stdin.take() {
+            if stdin.write_all(value.as_bytes()).is_err() {
+                return false;
+            }
+        }
+        child.wait().is_ok_and(|s| s.success())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn try_secret_tool_get(secret_ref_id: &str) -> Option<String> {
+        if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
+            return None;
+        }
+        let out = Command::new("secret-tool")
+            .args([
+                "lookup",
+                "service",
+                KEYCHAIN_SERVICE,
+                "account",
+                secret_ref_id,
+            ])
+            .output()
+            .ok()?;
+        out.status.success().then(|| {
+            String::from_utf8_lossy(&out.stdout)
+                .trim_end_matches(&['\r', '\n'][..])
+                .to_string()
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    fn try_secret_tool_delete(secret_ref_id: &str) {
+        if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some() {
+            let _ = Command::new("secret-tool")
+                .args([
+                    "clear",
+                    "service",
+                    KEYCHAIN_SERVICE,
+                    "account",
+                    secret_ref_id,
+                ])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+    #[cfg(target_os = "windows")]
+    fn dpapi_protect(value: &str) -> Option<String> {
+        let mut child = Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Add-Type -AssemblyName System.Security; $s = [Console]::In.ReadToEnd(); $b = [System.Text.Encoding]::UTF8.GetBytes($s); $e = [System.Security.Cryptography.ProtectedData]::Protect($b, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser); [Convert]::ToBase64String($e)",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        if let Some(mut stdin) = child.stdin.take() {
+            if stdin.write_all(value.as_bytes()).is_err() {
+                return None;
+            }
+        }
+        let out = child.wait_with_output().ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+            .filter(|s| !s.is_empty())
+    }
+
+    #[cfg(target_os = "windows")]
+    fn dpapi_unprotect(b64_blob: &str) -> Option<String> {
+        let mut child = Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Add-Type -AssemblyName System.Security; $s = [Console]::In.ReadToEnd().Trim(); $e = [Convert]::FromBase64String($s); $b = [System.Security.Cryptography.ProtectedData]::Unprotect($e, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser); [Console]::Out.Write([System.Text.Encoding]::UTF8.GetString($b))",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        if let Some(mut stdin) = child.stdin.take() {
+            if stdin.write_all(b64_blob.as_bytes()).is_err() {
+                return None;
+            }
+        }
+        let out = child.wait_with_output().ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).to_string())
+    }
+
+    #[cfg(target_os = "windows")]
+    fn dpapi_map_path(&self) -> PathBuf {
+        self.vault.vault_path.with_extension("dpapi.json")
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+impl SecretStore for SystemWithVaultFallbackStore {
+    fn set_secret(&self, secret_ref_id: &str, value: &str) -> Result<(), AppError> {
+        #[cfg(target_os = "linux")]
+        if Self::try_secret_tool_set(secret_ref_id, value) {
+            let _ = self.vault.delete_secret(secret_ref_id);
+            return Ok(());
+        }
+        #[cfg(target_os = "windows")]
+        if let Some(blob) = Self::dpapi_protect(value) {
+            let path = self.dpapi_map_path();
+            let mut map: HashMap<String, String> = fs::read_to_string(&path)
+                .ok()
+                .and_then(|raw| serde_json::from_str(&raw).ok())
+                .unwrap_or_default();
+            map.insert(secret_ref_id.to_string(), blob);
+            if let Some(parent) = path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let serialized = serde_json::to_vec(&map)
+                .map_err(|e| AppError::new(ErrorCode::SecretStoreError, e.to_string()))?;
+            fs::write(&path, serialized)
+                .map_err(|e| AppError::new(ErrorCode::SecretStoreError, e.to_string()))?;
+            let _ = self.vault.delete_secret(secret_ref_id);
+            return Ok(());
+        }
+        self.vault.set_secret(secret_ref_id, value)
+    }
+
+    fn get_secret(&self, secret_ref_id: &str) -> Result<Option<String>, AppError> {
+        #[cfg(target_os = "linux")]
+        if let Some(val) = Self::try_secret_tool_get(secret_ref_id) {
+            return Ok(Some(val));
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let path = self.dpapi_map_path();
+            if let Ok(raw) = fs::read_to_string(&path) {
+                if let Ok(map) = serde_json::from_str::<HashMap<String, String>>(&raw) {
+                    if let Some(blob) = map.get(secret_ref_id) {
+                        if let Some(plain) = Self::dpapi_unprotect(blob) {
+                            return Ok(Some(plain));
+                        }
+                    }
+                }
+            }
+        }
+        self.vault.get_secret(secret_ref_id)
+    }
+
+    fn delete_secret(&self, secret_ref_id: &str) -> Result<(), AppError> {
+        #[cfg(target_os = "linux")]
+        Self::try_secret_tool_delete(secret_ref_id);
+        #[cfg(target_os = "windows")]
+        {
+            let path = self.dpapi_map_path();
+            if let Ok(raw) = fs::read_to_string(&path) {
+                if let Ok(mut map) = serde_json::from_str::<HashMap<String, String>>(&raw) {
+                    if map.remove(secret_ref_id).is_some() {
+                        if let Ok(serialized) = serde_json::to_vec(&map) {
+                            let _ = fs::write(&path, serialized);
+                        }
+                    }
+                }
+            }
+        }
+        self.vault.delete_secret(secret_ref_id)
+    }
+}
+
 #[must_use]
 pub fn default_secret_store() -> Arc<dyn SecretStore> {
     #[cfg(target_os = "macos")]
@@ -201,13 +653,35 @@ pub fn default_secret_store() -> Arc<dyn SecretStore> {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        Arc::new(InMemorySecretStore::default())
+        let vault_path = crate::services::platform::resolve_app_data_dir().join("secrets.vault");
+        Arc::new(SystemWithVaultFallbackStore::new(vault_path))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_vault_secret_store_persists_across_instances() -> Result<(), AppError> {
+        let dir = std::env::temp_dir().join(format!("aiter-vault-{}", Uuid::new_v4()));
+        let vault_file = dir.join("secrets.vault");
+        let writer = FileVaultSecretStore::new(vault_file.clone());
+        assert_eq!(writer.get_secret("missing")?, None);
+        writer.set_secret("db-ref-1", "p@ss:w0rd!\"\\")?;
+        let raw_disk = fs::read_to_string(&vault_file).unwrap_or_default();
+        assert!(!raw_disk.contains("p@ss:w0rd!"));
+
+        let reader = FileVaultSecretStore::new(vault_file);
+        assert_eq!(
+            reader.get_secret("db-ref-1")?.as_deref(),
+            Some("p@ss:w0rd!\"\\")
+        );
+        reader.delete_secret("db-ref-1")?;
+        assert_eq!(reader.get_secret("db-ref-1")?, None);
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
 
     #[test]
     fn in_memory_secret_store_crud_lifecycle() -> Result<(), AppError> {

@@ -172,6 +172,7 @@ impl SidecarRegistry {
         Ok(items)
     }
 
+    #[allow(clippy::too_many_lines)]
     pub fn install_from_source(
         &self,
         engine: DbEngine,
@@ -191,7 +192,9 @@ impl SidecarRegistry {
         let slug = engine_slug(engine);
         fs::create_dir_all(&self.drivers_dir)
             .map_err(|e| AppError::new(ErrorCode::DbDriverError, e.to_string()))?;
-        let dest = self.drivers_dir.join(format!("aiter-db-{slug}"));
+        let dest = self
+            .drivers_dir
+            .join(format!("aiter-db-{slug}{}", std::env::consts::EXE_SUFFIX));
 
         let src = source_url_or_path.trim();
         let is_https = src.starts_with("https://");
@@ -208,7 +211,15 @@ impl SidecarRegistry {
                     "expected_sha256 is required for HTTPS sidecar downloads",
                 ));
             }
-            let status = Command::new("/usr/bin/curl")
+            let curl_name = format!("curl{}", std::env::consts::EXE_SUFFIX);
+            let curl_bin = std::env::var_os("PATH")
+                .and_then(|paths| {
+                    std::env::split_paths(&paths)
+                        .map(|dir| dir.join(&curl_name))
+                        .find(|p| p.is_file())
+                })
+                .unwrap_or_else(|| PathBuf::from(&curl_name));
+            let status = Command::new(curl_bin)
                 .args(["-fsSL", "--max-time", "120", "-o"])
                 .arg(&dest)
                 .arg(src)
@@ -560,6 +571,7 @@ mod tests {
             read_only: false,
             mcp_readonly_allowed: false,
             pinned_project_roots: vec![],
+            workbench_visible: false,
             redis_db: None,
             extra_params: HashMap::new(),
         };

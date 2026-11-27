@@ -3,4 +3,4 @@ import type { DbEngine } from "./DbEngine";
 import type { DbEnvTag } from "./DbEnvTag";
 import type { DbSourceOrigin } from "./DbSourceOrigin";
 
-export type DbDiscoveredSource = { id: string, origin: DbSourceOrigin, sourceFile: string, label: string, engine: DbEngine, rawUri: string | null, filePath: string | null, host: string | null, port: number | null, database: string | null, username: string | null, password: string | null, suggestedEnvTag: DbEnvTag, };
+export type DbDiscoveredSource = { id: string, origin: DbSourceOrigin, sourceFile: string, label: string, engine: DbEngine, rawUri: string | null, filePath: string | null, host: string | null, port: number | null, database: string | null, username: string | null, password: string | null, hasPassword: boolean, suggestedEnvTag: DbEnvTag, };

@@ -9,3 +9,4 @@ export {
 } from './actionDispatcher';
 export { captureCurrentShortcutContext } from './resolveWorkspaceShortcutContext';
 export { useGlobalShortcuts } from './useGlobalShortcuts';
+export { useWindowFullscreen } from './useWindowFullscreen';

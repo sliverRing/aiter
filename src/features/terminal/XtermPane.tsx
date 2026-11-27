@@ -14,6 +14,7 @@ import {
   normalizeIpcError,
   openExternalUrl,
   pickExportTextPath,
+  platformQuickTerminalPromote,
   ptyExportText,
   ptyKill,
   ptyResize,
@@ -59,7 +60,7 @@ import {
   resolveNextPromptJump,
 } from './commandBlocks';
 import { attachImeInputGuard } from './imeInputGuard';
-import { createPromptTitleTracker } from './promptTitleTracker';
+import { createPromptTitleTracker, isSessionResetSlashCommand } from './promptTitleTracker';
 import { useTerminalStore } from './store';
 import {
   type PaneLaunchSpec,
@@ -71,7 +72,6 @@ import { resolveTerminalKeyEvent } from './terminalKeymap';
 import {
   acquireWebgl,
   isWebglBlocked,
-  isWebkitWebglAtlasUnsafe,
   markWebglContextLost,
   releaseWebgl,
   touchWebgl,
@@ -82,6 +82,7 @@ import {
   createOsc8LinkHandler,
   extractXtermBufferTail,
   handleTerminalImagePaste,
+  registerPaneFocusTarget,
   registerPaneTailReader,
   shouldInterceptTuiLinkClick,
 } from './xtermHelpers';
@@ -92,6 +93,28 @@ const encoder = new TextEncoder();
 
 type FailedCommandState = FailedCommandBannerState;
 
+export function areVisibleMarkersEqual(
+  a: readonly VisibleCommandMarker[],
+  b: readonly VisibleCommandMarker[],
+): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const left = a[i];
+    const right = b[i];
+    if (
+      !left ||
+      !right ||
+      left.id !== right.id ||
+      left.rowOffset !== right.rowOffset ||
+      left.exitCode !== right.exitCode
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function attachPaneWebglAddon(
   paneId: string,
   term: Terminal,
@@ -101,7 +124,7 @@ function attachPaneWebglAddon(
     touchWebgl(paneId);
     return;
   }
-  if (isWebglBlocked(paneId) || isWebkitWebglAtlasUnsafe()) return;
+  if (isWebglBlocked(paneId)) return;
   try {
     webglRef.current = acquireWebgl(
       paneId,
@@ -126,6 +149,7 @@ function attachPaneWebglAddon(
 
 export interface XtermPaneProps {
   paneId: string;
+  paneIndex?: number | undefined;
   projectRoot: string;
   windowLabel: string;
   launchSpec: PaneLaunchSpec;
@@ -141,6 +165,7 @@ export interface XtermPaneProps {
 
 export function XtermPane({
   paneId,
+  paneIndex = 1,
   projectRoot,
   windowLabel,
   launchSpec,
@@ -172,6 +197,8 @@ export function XtermPane({
   isTabVisibleRef.current = isTabVisible;
   const prevTabVisibleRef = useRef(isTabVisible);
   const initialCwdRef = useRef(initialCwd);
+  const paneIndexRef = useRef(paneIndex);
+  paneIndexRef.current = paneIndex;
   const isQuickTerminalRef = useRef(isQuickTerminal);
   isQuickTerminalRef.current = isQuickTerminal;
 
@@ -264,8 +291,17 @@ export function XtermPane({
 
     const getLinkContext = (): TerminalLinkContext => {
       const currentPane = useTerminalStore.getState().panes[paneId];
+      const ws = useWorkspaceStore.getState();
+      const effectiveRoot =
+        currentPane?.worktreeRoot ||
+        projectRoot ||
+        (ws.workspaceKind === 'scratch-home'
+          ? ws.homeDir
+          : isQuickTerminalRef.current
+            ? (currentPane?.liveCwd ?? ws.homeDir)
+            : null);
       return {
-        projectRoot: currentPane?.worktreeRoot || projectRoot,
+        projectRoot: effectiveRoot,
         liveCwd: currentPane?.liveCwd ?? null,
         localHostname: useTerminalStore.getState().envSummary?.hostname ?? null,
       };
@@ -276,11 +312,22 @@ export function XtermPane({
         void openExternalUrl(target.target);
         return;
       }
+      if (isQuickTerminalRef.current) {
+        const parentDir = target.absPath.includes('/')
+          ? target.absPath.slice(0, target.absPath.lastIndexOf('/')) || '/'
+          : null;
+        void platformQuickTerminalPromote(parentDir).catch(() => {});
+        return;
+      }
       if (target.kind === 'file') {
-        if (!useWorkspaceStore.getState().projectRoot) return;
+        const ws = useWorkspaceStore.getState();
+        const peekRoot =
+          ws.projectRoot || (ws.workspaceKind === 'scratch-home' ? ws.homeDir : null);
+        if (!peekRoot) return;
         void usePeekStore.getState().openFile(target.relPath, {
           mode: 'code',
           line: target.line ?? null,
+          projectRoot: peekRoot,
         });
         return;
       }
@@ -354,6 +401,26 @@ export function XtermPane({
     const unregisterTailReader = registerPaneTailReader(paneId, (maxLines) =>
       extractXtermBufferTail(term, maxLines),
     );
+    const unregisterFocusTarget = registerPaneFocusTarget(paneId, () => {
+      if (!disposed && !useTerminalStore.getState().panes[paneId]?.searchOpen) {
+        term.focus();
+      }
+    });
+    const isPaneActiveForInput = (): boolean => {
+      if (isQuickTerminalRef.current) return true;
+      const st = useTerminalStore.getState();
+      const activeTab = st.tabs.find((item) => item.id === st.activeTabId);
+      return activeTab?.focusedPaneId === paneId;
+    };
+    const onTextareaFocus = () => {
+      if (disposed || isQuickTerminalRef.current || !isTabVisibleRef.current) return;
+      const st = useTerminalStore.getState();
+      const activeTab = st.tabs.find((item) => item.id === st.activeTabId);
+      if (activeTab && activeTab.focusedPaneId !== paneId) {
+        st.focusPane(paneId);
+      }
+    };
+    term.textarea?.addEventListener('focus', onTextareaFocus);
     const isLivePty = (): boolean => {
       if (disposed || !activePtyId) return false;
       const pane = useTerminalStore.getState().panes[paneId];
@@ -362,28 +429,47 @@ export function XtermPane({
       );
     };
     const shouldTrackPromptTitle = Boolean(
-      launchSpec.presetId && launchSpec.presetId !== 'shell' && !cliKind && !launchSpec.remoteKind,
+      launchSpec.presetId && launchSpec.presetId !== 'shell' && !launchSpec.remoteKind,
     );
     const promptTitleTracker = shouldTrackPromptTitle
-      ? createPromptTitleTracker((summary) => {
-          if (!disposed) {
-            useTerminalStore.getState().setPanePromptTitle(paneId, summary);
-          }
-        })
+      ? createPromptTitleTracker(
+          (summary) => {
+            if (!disposed) {
+              sessionBinder.setPromptHint(summary);
+              useTerminalStore.getState().setPanePromptTitle(paneId, summary);
+            }
+          },
+          (submittedLine, summary) => {
+            if (disposed) return;
+            if (summary) {
+              sessionBinder.setPromptHint(summary);
+            }
+            if (isSessionResetSlashCommand(submittedLine)) {
+              sessionBinder.notifySessionResetCommand();
+              const lowerCmd = submittedLine.trim().toLowerCase().split(/\s+/)[0] ?? '';
+              if (lowerCmd === '/new' || lowerCmd === '/clear' || lowerCmd === '/reset') {
+                useTerminalStore.getState().setPaneAiSessionId(paneId, null);
+              }
+            }
+          },
+        )
       : null;
 
     const writeUserInput = (input: string) => {
       if (!isLivePty() || !activePtyId) return;
       const targetPtyId = activePtyId;
       lastPromptJumpLineRef.current = null;
-      useTerminalStore.getState().markPaneUserInput(paneId);
+      const hasEnter = input.includes('\r') || input.includes('\n');
+      useTerminalStore.getState().markPaneUserInput(paneId, hasEnter);
+      if (hasEnter && promptTitleTracker) {
+        const pendingHint = useTerminalStore.getState().panes[paneId]?.pendingPromptHint;
+        if (pendingHint) {
+          promptTitleTracker.seedPendingText(pendingHint);
+        }
+      }
       promptTitleTracker?.feed(input);
-      if (
-        cliKind !== null &&
-        (input.includes('\r') || input.includes('\n')) &&
-        !useTerminalStore.getState().panes[paneId]?.aiSessionId
-      ) {
-        sessionBinder.schedule([3_000, 10_000], true);
+      if (cliKind !== null && hasEnter) {
+        sessionBinder.schedule([600, 1_800, 4_500, 10_000], true);
       }
       if (term.buffer.active.viewportY < term.buffer.active.baseY) {
         term.scrollToBottom();
@@ -417,7 +503,11 @@ export function XtermPane({
         }
       });
     };
-    const imeGuard = attachImeInputGuard(term, (input) => writeUserInput(input));
+    const imeGuard = attachImeInputGuard(term, (input) => {
+      if (isPaneActiveForInput()) {
+        writeUserInput(input);
+      }
+    });
 
     const protocolController = registerTerminalProtocolHandlers({
       terminal: term,
@@ -444,16 +534,25 @@ export function XtermPane({
       if (!disposed) useTerminalStore.getState().setPaneOscTitle(paneId, nextTitle);
     });
 
-    const syncMarkers = () => {
+    const measureCellHeight = () => {
       if (disposed) return;
       const screenHeight =
         term.element?.querySelector('.xterm-screen')?.getBoundingClientRect().height ?? 0;
       if (screenHeight > 0 && term.rows > 0) {
-        setCellHeightPx(screenHeight / term.rows);
+        const nextHeight = screenHeight / term.rows;
+        setCellHeightPx((prev) => (Math.abs(prev - nextHeight) < 0.05 ? prev : nextHeight));
       }
-      setVisibleMarkers(blockTracker.getVisibleMarkers(term.buffer.active.viewportY, term.rows));
     };
-    syncMarkersRef.current = syncMarkers;
+
+    const syncMarkers = () => {
+      if (disposed) return;
+      const next = blockTracker.getVisibleMarkers(term.buffer.active.viewportY, term.rows);
+      setVisibleMarkers((prev) => (areVisibleMarkersEqual(prev, next) ? prev : next));
+    };
+    syncMarkersRef.current = () => {
+      measureCellHeight();
+      syncMarkers();
+    };
 
     const osc7Disp = term.parser.registerOscHandler(7, (payload) => {
       const localHostname = useTerminalStore.getState().envSummary?.hostname ?? null;
@@ -532,6 +631,18 @@ export function XtermPane({
     });
 
     term.attachCustomKeyEventHandler((event) => {
+      if (!isPaneActiveForInput()) {
+        return false;
+      }
+      if (
+        event.type === 'keyup' &&
+        (event.key === 'Meta' ||
+          event.keyCode === 91 ||
+          event.keyCode === 93 ||
+          event.keyCode === 224)
+      ) {
+        return false;
+      }
       const action = resolveTerminalKeyEvent(event, {
         isMac,
         newlineSequence: launchSpec.newlineSequence,
@@ -566,6 +677,7 @@ export function XtermPane({
         return;
       }
       imeGuard.onTerminalData(input);
+      if (!isPaneActiveForInput()) return;
       writeUserInput(input);
     });
 
@@ -575,15 +687,16 @@ export function XtermPane({
       }
       programmaticScrollRef.current = false;
       const locked = term.buffer.active.viewportY < term.buffer.active.baseY;
-      setScrolledUp(locked);
-      if (!locked) setHasNewOutput(false);
+      setScrolledUp((prev) => (prev === locked ? prev : locked));
+      if (!locked) setHasNewOutput((prev) => (prev ? false : prev));
       syncMarkers();
     };
     const scrollDisp = term.onScroll(syncScrollLock);
     const writeParsedDisp = term.onWriteParsed(() => {
       const locked = term.buffer.active.viewportY < term.buffer.active.baseY;
-      if (locked) setHasNewOutput(true);
-      syncScrollLock();
+      setScrolledUp((prev) => (prev === locked ? prev : locked));
+      setHasNewOutput((prev) => (locked ? (prev ? prev : true) : prev ? false : prev));
+      syncMarkers();
     });
 
     const onMouseUp = () => {
@@ -646,7 +759,10 @@ export function XtermPane({
       term,
       fitAddon,
       host,
-      onFitted: syncMarkers,
+      onFitted: () => {
+        measureCellHeight();
+        syncMarkers();
+      },
       onCommitPtySize: (cols, rows, pixelWidth, pixelHeight) => {
         if (isLivePty() && activePtyId) {
           void ptyResize(activePtyId, cols, rows, pixelWidth, pixelHeight).catch(() => {});
@@ -699,10 +815,24 @@ export function XtermPane({
           activePtyId = resp.ptyId;
           useTerminalStore
             .getState()
-            .setPanePty(paneId, resp.ptyId, resp.resolvedTitle, resp.resolvedCwd);
+            .setPanePty(
+              paneId,
+              resp.ptyId,
+              resp.resolvedTitle,
+              resp.resolvedCwd,
+              resp.assignedSessionId,
+            );
           if (cliKind) {
-            sessionBinder.setBaseCwd(resp.resolvedCwd || initialCwdRef.current || projectRoot);
-            sessionBinder.schedule([4_000, 14_000, 32_000]);
+            const spawnedPane = useTerminalStore.getState().panes[paneId];
+            sessionBinder.setSpawnContext({
+              ptyId: resp.ptyId,
+              cwd: resp.resolvedCwd || initialCwdRef.current || projectRoot,
+              spawnedAtMs: spawnedPane?.ptySpawnedAtMs ?? Date.now(),
+              assignedSessionId: resp.assignedSessionId,
+            });
+            if (launchSpec.autoResumed || spawnedPane?.aiSessionId) {
+              sessionBinder.schedule([1_500, 5_000]);
+            }
           }
         },
         (err: unknown) => {
@@ -716,7 +846,15 @@ export function XtermPane({
       );
     };
     spawnPtyRef.current = () => spawnSession(true);
-    spawnSession(false);
+    const staggerMs =
+      launchSpec.autoResumed && paneIndexRef.current > 1
+        ? Math.min(450, (paneIndexRef.current - 1) * 90)
+        : 0;
+    const initialSpawnTimer =
+      staggerMs > 0 ? setTimeout(() => spawnSession(false), staggerMs) : null;
+    if (staggerMs === 0) {
+      spawnSession(false);
+    }
 
     const observer = new ResizeObserver(() => {
       resizeController.schedule();
@@ -725,6 +863,7 @@ export function XtermPane({
 
     return () => {
       disposed = true;
+      if (initialSpawnTimer !== null) clearTimeout(initialSpawnTimer);
       spawnPtyRef.current = null;
       resizeController.dispose();
       sessionBinder.dispose();
@@ -753,17 +892,19 @@ export function XtermPane({
         useTerminalStore.getState().clearPanePty(paneId, activePtyId);
         void ptyKill(activePtyId);
       }
-      releaseWebgl(paneId);
-      webglRef.current = null;
       fitRef.current = null;
       searchAddonRef.current = null;
       blockTrackerRef.current = null;
+      term.textarea?.removeEventListener('focus', onTextareaFocus);
+      unregisterFocusTarget();
       unregisterTailReader();
       fitAndResizeRef.current = null;
       writeUserInputRef.current = null;
       syncMarkersRef.current = null;
       termRef.current = null;
       term.dispose();
+      releaseWebgl(paneId);
+      webglRef.current = null;
     };
   }, [paneId, projectRoot, windowLabel, launchSpec]);
 
@@ -785,12 +926,26 @@ export function XtermPane({
   }, [customWorkspaceBg, paneId, isTabVisible]);
 
   useEffect(() => {
-    if (!isTabVisible || !isFocused) return;
-    touchWebgl(paneId);
+    if (!isTabVisible || !isFocused) {
+      const term = termRef.current;
+      if (
+        term?.textarea &&
+        typeof document !== 'undefined' &&
+        document.activeElement === term.textarea
+      ) {
+        term.blur();
+      }
+      return;
+    }
+    if (!customWorkspaceBg && termRef.current) {
+      attachPaneWebglAddon(paneId, termRef.current, webglRef);
+    } else {
+      touchWebgl(paneId);
+    }
     if (!searchOpen) {
       termRef.current?.focus();
     }
-  }, [paneId, isTabVisible, isFocused, searchOpen]);
+  }, [customWorkspaceBg, paneId, isTabVisible, isFocused, searchOpen]);
 
   useEffect(() => {
     if (!isTabVisible || !isFocused) return;
@@ -984,6 +1139,7 @@ export function XtermPane({
         }
         break;
       case 'paste':
+        termState.focusPane(paneId);
         void clipboardReadText()
           .then((clip) => {
             if (!clip) return;

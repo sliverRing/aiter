@@ -5,9 +5,10 @@ use chrono::Utc;
 use rusqlite::Connection;
 
 use crate::contracts::{
-    AiSessionDetail, AiSessionSummary, CommandHistoryEntry, DbEngine, DbQueryHistoryEntry,
-    DraftHistoryEntry, HistoryScope, HotExitState, NamedLayoutTemplate, ProjectLastLayout,
-    SavedWindowEntry, SessionCliKind, TurnCheckpoint, WindowRestorePlan, WorkspaceSnapshotRecord,
+    AiSessionBindRequest, AiSessionDetail, AiSessionSummary, CommandHistoryEntry, DbEngine,
+    DbQueryHistoryEntry, DraftHistoryEntry, HistoryScope, HotExitState, NamedLayoutTemplate,
+    ProjectLastLayout, SavedWindowEntry, SessionCliKind, TurnCheckpoint, WindowRestorePlan,
+    WorkspaceSnapshotRecord,
 };
 use crate::error::{AppError, ErrorCode};
 
@@ -154,8 +155,13 @@ impl HistoryService {
                 scan_roots.push(root_s);
             }
         }
-        let conn = self.lock_conn()?;
-        let _ = ai_scanner::scan_ai_sessions(&conn, req.home_dir, &self.data_dir, &scan_roots)?;
+        let snap = {
+            let conn = self.lock_conn()?;
+            ai_scanner::load_scan_snapshot(&conn, &self.data_dir, &scan_roots)
+        };
+        let staged = ai_scanner::collect_changed_ai_sessions(req.home_dir, &self.data_dir, &snap);
+        let mut conn = self.lock_conn()?;
+        let _ = ai_scanner::apply_staged_ai_sessions(&mut conn, &staged)?;
         ai_scanner::query_ai_sessions(
             &conn,
             req.scope,
@@ -168,8 +174,9 @@ impl HistoryService {
     }
 
     pub fn read_ai_session_detail(&self, id: &str) -> Result<AiSessionDetail, AppError> {
+        let home_dir = PathBuf::from(crate::services::platform::resolve_home_dir());
         let conn = self.lock_conn()?;
-        ai_scanner::read_ai_session_detail(&conn, id)
+        ai_scanner::read_ai_session_detail(&conn, &home_dir, id)
     }
 
     pub fn toggle_pin_ai_session(&self, id: &str) -> Result<AiSessionSummary, AppError> {
@@ -180,11 +187,11 @@ impl HistoryService {
     pub fn bind_latest_ai_session(
         &self,
         home_dir: &Path,
-        cli_type: SessionCliKind,
-        cwd: &str,
+        temp_root: &Path,
+        req: &AiSessionBindRequest,
     ) -> Result<Option<AiSessionSummary>, AppError> {
-        let conn = self.lock_conn()?;
-        ai_scanner::find_latest_session_for_cwd(&conn, home_dir, &self.data_dir, cli_type, cwd)
+        let mut conn = self.lock_conn()?;
+        ai_scanner::bind_pane_ai_session(&mut conn, home_dir, &self.data_dir, temp_root, req)
     }
 
     pub fn record_command(

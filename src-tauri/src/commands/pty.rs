@@ -120,22 +120,87 @@ pub async fn pty_spawn(
     .map_err(|err| AppError::new(crate::error::ErrorCode::PtySpawnFailed, err.to_string()))?
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PtyWriteJsonFallback {
+    pty_id: String,
+    data: Vec<u8>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PtyWriteBatchJsonFallback {
+    pty_ids: Vec<String>,
+    data: Vec<u8>,
+}
+
 #[tauri::command]
 pub fn pty_write(
     state: State<'_, AppState>,
-    pty_id: String,
-    data: Vec<u8>,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<(), AppError> {
-    state.pty_manager.write(&pty_id, &data)
+    match request.body() {
+        tauri::ipc::InvokeBody::Raw(bytes) => {
+            let pty_id = request
+                .headers()
+                .get("x-pty-id")
+                .and_then(|val| val.to_str().ok())
+                .filter(|val| !val.is_empty())
+                .ok_or_else(|| {
+                    AppError::new(
+                        crate::error::ErrorCode::InvalidInput,
+                        "Missing x-pty-id header for raw pty_write",
+                    )
+                })?;
+            state.pty_manager.write(pty_id, bytes)
+        }
+        tauri::ipc::InvokeBody::Json(value) => {
+            let parsed: PtyWriteJsonFallback =
+                serde_json::from_value(value.clone()).map_err(|err| {
+                    AppError::new(
+                        crate::error::ErrorCode::InvalidInput,
+                        format!("Invalid pty_write payload: {err}"),
+                    )
+                })?;
+            state.pty_manager.write(&parsed.pty_id, &parsed.data)
+        }
+    }
 }
 
 #[tauri::command]
 pub fn pty_write_batch(
     state: State<'_, AppState>,
-    pty_ids: Vec<String>,
-    data: Vec<u8>,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<(), AppError> {
-    state.pty_manager.write_batch(&pty_ids, &data)
+    match request.body() {
+        tauri::ipc::InvokeBody::Raw(bytes) => {
+            let raw_ids = request
+                .headers()
+                .get("x-pty-ids")
+                .and_then(|val| val.to_str().ok())
+                .unwrap_or("");
+            let pty_ids: Vec<String> = raw_ids
+                .split(',')
+                .map(str::trim)
+                .filter(|val| !val.is_empty())
+                .map(ToOwned::to_owned)
+                .collect();
+            if pty_ids.is_empty() {
+                return Ok(());
+            }
+            state.pty_manager.write_batch(&pty_ids, bytes)
+        }
+        tauri::ipc::InvokeBody::Json(value) => {
+            let parsed: PtyWriteBatchJsonFallback =
+                serde_json::from_value(value.clone()).map_err(|err| {
+                    AppError::new(
+                        crate::error::ErrorCode::InvalidInput,
+                        format!("Invalid pty_write_batch payload: {err}"),
+                    )
+                })?;
+            state.pty_manager.write_batch(&parsed.pty_ids, &parsed.data)
+        }
+    }
 }
 
 #[tauri::command]

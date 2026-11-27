@@ -8,6 +8,8 @@ import type {
   PeekViewMode,
 } from '@/core/contracts/generated';
 import { useI18n } from '@/core/i18n';
+import { getShortcutKeycaps } from '@/core/shortcuts/registry';
+import { encodeTooltipKeys } from '@/design-system/primitives';
 import { useSkinStore } from '@/skins';
 import type { EditorCursorInfo } from './CodeMirrorEditor';
 import { ImagePreview } from './ImagePreview';
@@ -501,7 +503,8 @@ export function GlassPeekBody({
             <button
               type="button"
               onClick={onToggleWordWrap}
-              data-tooltip="Alt+Z"
+              data-tooltip={t('shortcuts.peekToggleWordWrap')}
+              data-tooltip-keys={encodeTooltipKeys(getShortcutKeycaps('peek.toggleWordWrap'))}
               className={[
                 'cursor-pointer rounded-[4px] px-1.5 py-0.5 transition-colors',
                 wordWrap ? 'bg-active text-accent-alt' : 'hover:bg-hover hover:text-primary',

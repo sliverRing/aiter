@@ -101,9 +101,15 @@ export function AiSessionsPane({
   const [expandedInjected, setExpandedInjected] = useState<Record<string, boolean>>({});
   const presets = usePresetStore((s) => s.presets);
   const detectMap = usePresetStore((s) => s.detectMap);
+  const workspaceKind = useWorkspaceStore((s) => s.workspaceKind);
+  const dbTerminalOpen = useWorkspaceStore((s) => s.dbTerminalOpen);
+  const setDbTerminalOpen = useWorkspaceStore((s) => s.setDbTerminalOpen);
+  const homeDir = useWorkspaceStore((s) => s.homeDir);
   const projectRoot = useWorkspaceStore((s) => s.projectRoot);
   const openProjectPath = useWorkspaceStore((s) => s.openProjectPath);
   const launchExactAiSession = useTerminalStore((s) => s.launchExactAiSession);
+  const initForScratch = useTerminalStore((s) => s.initForScratch);
+  const terminalTabCount = useTerminalStore((s) => s.tabs.length);
   const setPendingExactLaunch = useTerminalStore((s) => s.setPendingExactLaunch);
   const sendBracketedTextToActivePane = useTerminalStore((s) => s.sendBracketedTextToActivePane);
   const showToast = useToastStore((s) => s.showToast);
@@ -132,6 +138,21 @@ export function AiSessionsPane({
     if (isWelcomeMode) {
       openFromWelcome(summary, Boolean(opts.fork));
       return;
+    }
+    const cleanCwd = summary.cwd.trim().replace(/\/+$/, '');
+    const cleanRoot = (projectRoot ?? '').trim().replace(/\/+$/, '');
+    if (cleanRoot && cleanCwd && cleanCwd !== cleanRoot && !cleanCwd.startsWith(`${cleanRoot}/`)) {
+      onCloseModal();
+      void openProjectPath(cleanCwd, 'new-window').catch((err: unknown) => {
+        showToast(formatAppError(normalizeIpcError(err)), 'error');
+      });
+      return;
+    }
+    if (workspaceKind === 'database-workbench' && !dbTerminalOpen) {
+      setDbTerminalOpen(true);
+      if (terminalTabCount === 0) {
+        initForScratch(presets, homeDir || '/');
+      }
     }
     const preset = findMatchingPreset(presets, summary.cliType);
     if (!preset) {
@@ -167,6 +188,7 @@ export function AiSessionsPane({
     ? [
         { id: 'project', label: t('history.scopeProject') },
         { id: 'worktrees', label: t('history.scopeWorktrees') },
+        { id: 'global', label: t('history.scopeAllProjects') },
       ]
     : [];
 

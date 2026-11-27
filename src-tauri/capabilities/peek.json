@@ -3,5 +3,14 @@
   "identifier": "peek",
   "description": "Capability for detached Glass Peek editor windows",
   "windows": ["peek-*"],
-  "permissions": ["core:default", "core:window:allow-start-dragging", "core:window:allow-destroy"]
+  "permissions": [
+    "core:default",
+    "core:window:allow-start-dragging",
+    "core:window:allow-destroy",
+    "clipboard-manager:allow-write-text",
+    "clipboard-manager:allow-read-text",
+    "dialog:allow-open",
+    "dialog:allow-save",
+    "opener:default"
+  ]
 }

@@ -110,6 +110,25 @@ pub struct AiSessionMessage {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
+pub struct AiSessionBindRequest {
+    pub cli_type: SessionCliKind,
+    pub cwd: String,
+    #[serde(default)]
+    pub pty_id: Option<String>,
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub spawned_after_ms: Option<i64>,
+    #[serde(default)]
+    pub exclude_session_ids: Vec<String>,
+    #[serde(default)]
+    pub expected_session_id: Option<String>,
+    #[serde(default)]
+    pub prompt_hint: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
 pub struct AiSessionDetail {
     pub summary: AiSessionSummary,
     pub messages: Vec<AiSessionMessage>,

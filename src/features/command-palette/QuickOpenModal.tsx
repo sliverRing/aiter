@@ -55,21 +55,38 @@ export function QuickOpenModal() {
   const dbSchemas = useDatabaseStore((s) => s.schemas);
   const openDbTab = usePeekStore((s) => s.openDbTab);
 
-  const hasWorkspace = Boolean(projectRoot) || workspaceKind === 'scratch-home';
+  const hasWorkspace =
+    Boolean(projectRoot) ||
+    workspaceKind === 'scratch-home' ||
+    workspaceKind === 'database-workbench';
   const trimmedQuery = query.trimStart();
   const isCommandHandoff = trimmedQuery.startsWith('>');
   const isHistoryMode = trimmedQuery.toLowerCase().startsWith('h:');
   const isSearchMode = trimmedQuery.toLowerCase().startsWith('f:');
-  const isSshMode = trimmedQuery.toLowerCase().startsWith('ssh:') || !projectRoot;
-  const isDbMode = trimmedQuery.startsWith('#');
+  const explicitSshPrefix = trimmedQuery.toLowerCase().startsWith('ssh:');
   const isLineMode = trimmedQuery.startsWith(':');
   const isSymbolMode = trimmedQuery.startsWith('@');
-  const dbQuery = isDbMode ? trimmedQuery.slice(1).trim().toLowerCase() : '';
+  const isDbDefault =
+    workspaceKind === 'database-workbench' &&
+    !isCommandHandoff &&
+    !isHistoryMode &&
+    !isSearchMode &&
+    !explicitSshPrefix &&
+    !isLineMode &&
+    !isSymbolMode;
+  const isDbMode = trimmedQuery.startsWith('#') || isDbDefault;
+  const isSshMode =
+    explicitSshPrefix || (!projectRoot && !isDbMode && !isHistoryMode && !isCommandHandoff);
+  const dbQuery = trimmedQuery.startsWith('#')
+    ? trimmedQuery.slice(1).trim().toLowerCase()
+    : isDbDefault
+      ? trimmedQuery.toLowerCase()
+      : '';
   const historyQuery = isHistoryMode ? trimmedQuery.slice(2).trim() : '';
   const searchQuery = isSearchMode ? trimmedQuery.slice(2).trim() : '';
-  const sshQuery = trimmedQuery.toLowerCase().startsWith('ssh:')
+  const sshQuery = explicitSshPrefix
     ? trimmedQuery.slice(4).trim().toLowerCase()
-    : !projectRoot
+    : isSshMode
       ? trimmedQuery.toLowerCase()
       : '';
   const symbolQuery = isSymbolMode ? trimmedQuery.slice(1).trim().toLowerCase() : '';

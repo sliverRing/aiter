@@ -3,9 +3,9 @@
 use tauri::State;
 
 use crate::contracts::{
-    AiSessionDetail, AiSessionSummary, CommandHistoryEntry, DraftHistoryEntry, HistoryScope,
-    HotExitState, NamedLayoutTemplate, ProjectLastLayout, SavedWindowEntry, SessionCliKind,
-    WindowRestorePlan, WorkspaceSnapshotRecord,
+    AiSessionBindRequest, AiSessionDetail, AiSessionSummary, CommandHistoryEntry,
+    DraftHistoryEntry, HistoryScope, HotExitState, NamedLayoutTemplate, ProjectLastLayout,
+    SavedWindowEntry, SessionCliKind, WindowRestorePlan, WorkspaceSnapshotRecord,
 };
 use crate::error::{AppError, ErrorCode};
 use crate::services::history::AiSessionQuery;
@@ -212,13 +212,13 @@ pub async fn history_ai_session_toggle_pin(
 #[tauri::command]
 pub async fn history_ai_session_bind_latest(
     state: State<'_, AppState>,
-    cli_type: SessionCliKind,
-    cwd: String,
+    req: AiSessionBindRequest,
 ) -> Result<Option<AiSessionSummary>, AppError> {
     let svc = state.history_service.clone();
     let home = resolve_home_dir();
+    let temp_root = std::env::temp_dir();
     tauri::async_runtime::spawn_blocking(move || {
-        svc.bind_latest_ai_session(std::path::Path::new(&home), cli_type, &cwd)
+        svc.bind_latest_ai_session(std::path::Path::new(&home), &temp_root, &req)
     })
     .await
     .map_err(|err| AppError::new(ErrorCode::ConfigIoError, err.to_string()))?

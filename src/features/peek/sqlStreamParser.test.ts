@@ -70,4 +70,27 @@ describe('sqlLanguage DDL and DML syntax highlighting', () => {
     expect(byText.get("'it''s_ok'")).toContain('tok-string');
     expect(byText.get('WHERE')).toContain('tok-keyword');
   });
+
+  it('handles PostgreSQL dollar-quoted strings and does not enter CREATE TABLE mode on LOCK/ALTER TABLE', () => {
+    const sql = [
+      'CREATE FUNCTION fn_demo() RETURNS void AS $body$',
+      'BEGIN',
+      '  SELECT 1 FROM hidden_inside_dollar_string;',
+      'END;',
+      '$body$ LANGUAGE plpgsql;',
+      'LOCK TABLE orders IN ACCESS EXCLUSIVE MODE;',
+      'SELECT COALESCE(\n  total_amount,\n  0\n) FROM orders;',
+    ].join('\n');
+
+    const spans = collectHighlightedSpans(sql);
+    const dollarSpans = spans.filter((s) => s.text.includes('hidden_inside_dollar_string'));
+    expect(dollarSpans.length).toBeGreaterThan(0);
+    for (const s of dollarSpans) {
+      expect(s.classes).toContain('tok-string');
+    }
+
+    const totalAmountSpan = spans.find((s) => s.text === 'total_amount');
+    expect(totalAmountSpan?.classes).toContain('tok-variableName');
+    expect(totalAmountSpan?.classes).not.toContain('tok-propertyName');
+  });
 });

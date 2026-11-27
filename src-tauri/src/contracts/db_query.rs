@@ -284,6 +284,8 @@ pub struct DbRedisKeyDetail {
     pub ttl_secs: i64,
     pub string_value: Option<String>,
     pub entries: Vec<DbRedisFieldEntry>,
+    #[serde(default)]
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

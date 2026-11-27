@@ -24,8 +24,10 @@ import type { CliPreset, ProjectConfig } from '@/core/contracts/generated';
 import { useToastStore } from '@/core/toast';
 import { useSkinStore } from '@/skins';
 import { useDraftStore } from './draftStore';
+import { collectLeafPaneIds } from './splitTree';
 import { useTerminalStore } from './store';
 import {
+  buildLastLayout,
   canClosePaneInWorkspace,
   canCloseTabInWorkspace,
   createLaunchSpec,
@@ -97,6 +99,8 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
             title: 'Codex',
             customTitle: false,
             liveCwd: null,
+            worktreeRoot: null,
+            worktreeBranch: null,
             aiSessionId: null,
             ghostTailLines: [],
             workbenchState: null,
@@ -114,6 +118,8 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
             title: 'Dup',
             customTitle: false,
             liveCwd: null,
+            worktreeRoot: null,
+            worktreeBranch: null,
             aiSessionId: null,
             ghostTailLines: [],
             workbenchState: null,
@@ -455,6 +461,8 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
             title: 'Codex',
             customTitle: false,
             liveCwd: '/repo/aiter/packages/core',
+            worktreeRoot: null,
+            worktreeBranch: null,
             aiSessionId: 'sess-xyz',
             ghostTailLines: ['prev line 1', 'prev line 2'],
             workbenchState: null,
@@ -666,6 +674,8 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
               title: '重构历史中心',
               customTitle: false,
               liveCwd: '/repo/aiter',
+              worktreeRoot: null,
+              worktreeBranch: null,
               aiSessionId: 'sess-codex-77',
               ghostTailLines: ['> done'],
               workbenchState: null,
@@ -676,6 +686,8 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
               title: 'Codex',
               customTitle: false,
               liveCwd: '/repo/aiter',
+              worktreeRoot: null,
+              worktreeBranch: null,
               aiSessionId: null,
               ghostTailLines: ['> legacy'],
               workbenchState: null,
@@ -694,6 +706,8 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
             title: '后台分析',
             customTitle: false,
             liveCwd: '/repo/aiter/src',
+            worktreeRoot: null,
+            worktreeBranch: null,
             aiSessionId: 'sess-codex-88',
             ghostTailLines: [],
             workbenchState: null,
@@ -711,6 +725,8 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
             title: 'Shell',
             customTitle: false,
             liveCwd: '/repo/aiter/src',
+            worktreeRoot: null,
+            worktreeBranch: null,
             aiSessionId: null,
             ghostTailLines: [],
             workbenchState: null,
@@ -1036,5 +1052,136 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
     store.renamePane(paneId, '   ');
     expect(useTerminalStore.getState().panes[paneId]?.customTitle).toBe(false);
     expect(useTerminalStore.getState().panes[paneId]?.title).toBe('AGY');
+  });
+
+  it('preserves multi-split pane order, prompt titles, worktree metadata, and OSC noise immunity across layout restore', () => {
+    const agyPreset = {
+      ...CODEX_PRESET,
+      id: 'antigravity',
+      name: 'Antigravity CLI',
+      shortLabel: 'Antigravity',
+      icon: 'cli-antigravity' as const,
+      command: 'agy',
+      args: [],
+      resumeArgs: ['--continue'],
+    };
+    const store = useTerminalStore.getState();
+    store.initForProject(makeConfig([], null), [agyPreset]);
+    const tab0 = useTerminalStore.getState().tabs[0];
+    expect(tab0).toBeDefined();
+    if (!tab0) return;
+
+    // Split 3 panes: Top-Left (p1), Bottom-Left (p3), Right (p2)
+    const p1 = tab0.focusedPaneId;
+    store.launchPanePreset(p1, agyPreset, false);
+    expect(store.splitPane(p1, 'horizontal')).toBe(true);
+    const p2 = useTerminalStore.getState().tabs[0]?.focusedPaneId ?? '';
+    store.launchPanePreset(p2, agyPreset, false, undefined, null, false, {
+      root: '/repo/aiter-wt',
+      branch: 'feat/wt-right',
+    });
+    expect(store.splitPane(p1, 'vertical')).toBe(true);
+    const p3 = useTerminalStore.getState().tabs[0]?.focusedPaneId ?? '';
+    store.launchPanePreset(p3, agyPreset, false);
+
+    // Oh-My-Zsh / CLI invocation OSC noise must NEVER overwrite titles or set noisy oscTitle
+    store.setPaneOscTitle(p1, 'tester@MacBook-Pro: ~/aiter');
+    store.setPaneOscTitle(p2, 'agy --log-file /tmp/pty-2.log');
+    expect(useTerminalStore.getState().panes[p1]?.title).toBe('Antigravity');
+    expect(useTerminalStore.getState().panes[p1]?.oscTitle).toBeNull();
+    expect(useTerminalStore.getState().panes[p2]?.title).toBe('Antigravity');
+
+    // User submits prompts out-of-order (p2 first, then p1; p3 left untouched)
+    store.setPanePromptTitle(p2, '我感觉终端输入有点卡顿');
+    store.setPanePromptTitle(p1, '如果还需要再加一个皮肤你觉得加什么？');
+
+    // Later session binding with English summary must NOT clobber user's promptTitled Chinese title
+    store.setPaneAiSessionId(p1, 'conv-top-left', 'Game Skin Addition Idea');
+    store.setPaneAiSessionId(p2, 'conv-right', 'Terminal Lag Causes Discussion');
+    expect(useTerminalStore.getState().panes[p1]?.title).toBe(
+      '如果还需要再加一个皮肤你觉得加什么？',
+    );
+    expect(useTerminalStore.getState().panes[p2]?.title).toBe('我感觉终端输入有点卡顿');
+    expect(useTerminalStore.getState().panes[p3]?.aiSessionId).toBeNull();
+    expect(useTerminalStore.getState().panes[p3]?.title).toBe('Antigravity');
+
+    // Serialize -> fresh initForProject restore preserves exact visual slot order [Top-Left, Bottom-Left, Right]
+    const stateBeforeSave = useTerminalStore.getState();
+    const savedLayout = buildLastLayout(
+      stateBeforeSave.tabs,
+      stateBeforeSave.activeTabId,
+      stateBeforeSave.panes,
+    );
+    store.initForProject({ ...makeConfig([], null), lastLayout: savedLayout }, [agyPreset], {
+      antigravity: {
+        installed: true,
+        status: 'inPath',
+        binPath: '/usr/local/bin/agy',
+        missingPathDir: null,
+      },
+    });
+
+    const restoredState = useTerminalStore.getState();
+    const restoredTab = restoredState.tabs[0];
+    expect(restoredTab).toBeDefined();
+    if (!restoredTab) return;
+    const restoredLeaves = collectLeafPaneIds(restoredTab.root).map(
+      (id) => restoredState.panes[id],
+    );
+    expect(restoredLeaves).toHaveLength(3);
+    // Slot 0 (Top-Left): conv-top-left
+    expect(restoredLeaves[0]?.aiSessionId).toBe('conv-top-left');
+    expect(restoredLeaves[0]?.title).toBe('如果还需要再加一个皮肤你觉得加什么？');
+    expect(restoredLeaves[0]?.mode).toBe('terminal');
+    // Slot 1 (Bottom-Left): untouched -> safe resume-skeleton (never steals another pane's session!)
+    expect(restoredLeaves[1]?.aiSessionId).toBeNull();
+    expect(restoredLeaves[1]?.mode).toBe('resume-skeleton');
+    expect(restoredLeaves[1]?.resumeFallbackReason).toBe('missing-session-id');
+    // Slot 2 (Right): conv-right + preserved worktree root & branch
+    expect(restoredLeaves[2]?.aiSessionId).toBe('conv-right');
+    expect(restoredLeaves[2]?.title).toBe('我感觉终端输入有点卡顿');
+    expect(restoredLeaves[2]?.worktreeRoot).toBe('/repo/aiter-wt');
+    expect(restoredLeaves[2]?.worktreeBranch).toBe('feat/wt-right');
+    expect(restoredLeaves[2]?.launchSpec?.cwdOverride).toBe('/repo/aiter-wt');
+  });
+
+  it('short-circuits applyStatusEvent without cloning panes when status, ports, and progress are unchanged', () => {
+    const store = useTerminalStore.getState();
+    store.initForProject(makeConfig([], null), [CODEX_PRESET], {});
+    store.createTab(CODEX_PRESET);
+    const activeId = useTerminalStore.getState().activeTabId;
+    const tab = useTerminalStore.getState().tabs.find((t) => t.id === activeId);
+    expect(tab).toBeDefined();
+    if (!tab) return;
+    const paneId = tab.focusedPaneId;
+    store.setPanePty(paneId, 'pty-hot-1', 'Codex', '/repo/aiter', null);
+
+    store.applyStatusEvent({
+      ptyId: 'pty-hot-1',
+      state: 'running',
+      bell: false,
+      notice: null,
+      detectedPorts: [5173],
+      progress: { state: 'normal', percent: 42 },
+      attentionKind: null,
+      statusDetail: null,
+      structuredProtocol: true,
+    });
+    const panesRefAfterFirst = useTerminalStore.getState().panes;
+    const paneEntryAfterFirst = panesRefAfterFirst[paneId];
+
+    store.applyStatusEvent({
+      ptyId: 'pty-hot-1',
+      state: 'running',
+      bell: false,
+      notice: null,
+      detectedPorts: [5173],
+      progress: { state: 'normal', percent: 42 },
+      attentionKind: null,
+      statusDetail: null,
+      structuredProtocol: true,
+    });
+    expect(useTerminalStore.getState().panes).toBe(panesRefAfterFirst);
+    expect(useTerminalStore.getState().panes[paneId]).toBe(paneEntryAfterFirst);
   });
 });

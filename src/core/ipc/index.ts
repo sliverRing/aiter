@@ -57,6 +57,7 @@ export {
   onIdeBridgeAction,
   onLayoutCommand,
   onLspRpcRecv,
+  onMenuCloseAction,
   onMenuOpenProject,
   onOpenProjectPath,
   onOpenSshHost,
@@ -72,7 +73,7 @@ export {
   onSettingsChanged,
   subscribeTauriEvent,
 } from './events';
-export type { MenuOpenProjectMode, UnlistenFn } from './events';
+export type { MenuCloseActionMode, MenuOpenProjectMode, UnlistenFn } from './events';
 export {
   fsCreateEntry,
   fsFormatFile,

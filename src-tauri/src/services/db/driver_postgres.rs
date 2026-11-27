@@ -51,6 +51,7 @@ pub struct PostgresDriver {
     password: String,
     ssl_mode: DbSslMode,
     ca_cert_path: Option<String>,
+    ro_client: Mutex<Option<Client>>,
     cancels: Arc<Mutex<HashMap<String, CancelToken>>>,
 }
 
@@ -93,6 +94,7 @@ impl PostgresDriver {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_string),
+            ro_client: Mutex::new(None),
             cancels: Arc::new(Mutex::new(HashMap::new())),
         })
     }
@@ -110,6 +112,9 @@ impl PostgresDriver {
             .ok()
             .and_then(|r| r.try_get::<_, String>(0).ok())
             .unwrap_or_else(|| "PostgreSQL".to_string());
+        if let Ok(mut guard) = drv.ro_client.lock() {
+            *guard = Some(client);
+        }
         let short_ver = ver.split(',').next().unwrap_or(&ver).trim().to_string();
         Ok((drv, short_ver))
     }
@@ -216,6 +221,30 @@ impl PostgresDriver {
                 .map_err(|e| AppError::new(ErrorCode::DbError, format_pg_error(&e)))?;
         }
         Ok(client)
+    }
+
+    fn with_ro_client<T, F>(&self, f: F) -> Result<T, AppError>
+    where
+        F: FnOnce(&mut Client) -> Result<T, AppError>,
+    {
+        let cached = self.ro_client.lock().ok().and_then(|mut g| g.take());
+        let mut client = match cached {
+            Some(mut c) => {
+                if !c.is_closed() && c.simple_query("SELECT 1").is_ok() {
+                    c
+                } else {
+                    self.open_client(true)?
+                }
+            }
+            None => self.open_client(true)?,
+        };
+        let res = f(&mut client);
+        if res.is_ok() && !client.is_closed() {
+            if let Ok(mut g) = self.ro_client.lock() {
+                *g = Some(client);
+            }
+        }
+        res
     }
 }
 
@@ -514,78 +543,234 @@ impl DbDriver for PostgresDriver {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     fn inspect_schema(&self, target: Option<&str>) -> Result<DbSchemaTree, AppError> {
-        let mut client = self.open_client(true)?;
-        let rows = client
-            .query(
-                "SELECT table_schema, table_name, table_type
-                 FROM information_schema.tables
-                 WHERE table_schema NOT IN ('pg_catalog', 'information_schema')
-                 ORDER BY table_schema, table_name",
-                &[],
-            )
-            .map_err(|e| AppError::new(ErrorCode::DbError, format_pg_error(&e)))?;
+        self.with_ro_client(|client| {
+            let filter_sc = target.filter(|s| !s.is_empty());
+            let rows = client
+                .query(
+                    "SELECT table_schema, table_name, table_type
+                     FROM information_schema.tables
+                     WHERE table_schema NOT IN ('pg_catalog', 'information_schema')
+                       AND ($1::text IS NULL OR table_schema = $1)
+                     ORDER BY table_schema, table_name",
+                    &[&filter_sc],
+                )
+                .map_err(|e| AppError::new(ErrorCode::DbError, format_pg_error(&e)))?;
 
-        let mut schema_map: HashMap<String, DbSchemaNode> = HashMap::new();
-        for row in rows {
-            let schema_name: String = row.try_get(0).unwrap_or_else(|_| "public".to_string());
-            if let Some(filter_sc) = target.filter(|s| !s.is_empty()) {
-                if schema_name != filter_sc {
-                    continue;
+            let mut pks_by_tbl: HashMap<(String, String), std::collections::HashSet<String>> =
+                HashMap::new();
+            if let Ok(pk_rows) = client.query(
+                "SELECT tc.table_schema, tc.table_name, kcu.column_name
+                 FROM information_schema.table_constraints tc
+                 JOIN information_schema.key_column_usage kcu
+                   ON tc.constraint_name = kcu.constraint_name
+                  AND tc.table_schema = kcu.table_schema
+                 WHERE tc.constraint_type = 'PRIMARY KEY'
+                   AND tc.table_schema NOT IN ('pg_catalog', 'information_schema')
+                   AND ($1::text IS NULL OR tc.table_schema = $1)",
+                &[&filter_sc],
+            ) {
+                for r in pk_rows {
+                    let sc: String = r.try_get(0).unwrap_or_default();
+                    let tbl: String = r.try_get(1).unwrap_or_default();
+                    let col: String = r.try_get(2).unwrap_or_default();
+                    pks_by_tbl.entry((sc, tbl)).or_default().insert(col);
                 }
             }
-            let table_name: String = row.try_get(1).unwrap_or_default();
-            let raw_type: String = row.try_get(2).unwrap_or_default();
-            let kind = if raw_type.contains("VIEW") {
-                "view"
-            } else {
-                "table"
-            };
-            let meta = fetch_pg_table_meta(&mut client, &schema_name, &table_name, kind);
-            let node = schema_map
-                .entry(schema_name.clone())
-                .or_insert_with(|| DbSchemaNode {
+
+            let mut cols_by_tbl: HashMap<(String, String), Vec<DbColumnMeta>> = HashMap::new();
+            if let Ok(col_rows) = client.query(
+                "SELECT c.table_schema, c.table_name, c.column_name,
+                        COALESCE(pg_catalog.format_type(att.atttypid, att.atttypmod), c.data_type) AS full_type,
+                        c.is_nullable, c.column_default,
+                        pg_catalog.col_description(cls.oid, c.ordinal_position) AS col_comment
+                 FROM information_schema.columns c
+                 LEFT JOIN pg_catalog.pg_namespace n ON n.nspname = c.table_schema
+                 LEFT JOIN pg_catalog.pg_class cls ON cls.relnamespace = n.oid AND cls.relname = c.table_name
+                 LEFT JOIN pg_catalog.pg_attribute att
+                   ON att.attrelid = cls.oid AND att.attname = c.column_name AND att.attnum > 0 AND NOT att.attisdropped
+                 WHERE c.table_schema NOT IN ('pg_catalog', 'information_schema')
+                   AND ($1::text IS NULL OR c.table_schema = $1)
+                 ORDER BY c.table_schema, c.table_name, c.ordinal_position",
+                &[&filter_sc],
+            ) {
+                for r in col_rows {
+                    let sc: String = r.try_get(0).unwrap_or_default();
+                    let tbl: String = r.try_get(1).unwrap_or_default();
+                    let name: String = r.try_get(2).unwrap_or_default();
+                    let data_type: String = r.try_get(3).unwrap_or_default();
+                    let nullable_str: String = r.try_get(4).unwrap_or_else(|_| "YES".to_string());
+                    let default_value: Option<String> = r.try_get(5).ok().flatten();
+                    let comment: Option<String> = r
+                        .try_get::<_, Option<String>>(6)
+                        .ok()
+                        .flatten()
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty());
+                    let is_auto = default_value.as_deref().is_some_and(|d| d.contains("nextval("));
+                    let key = (sc, tbl);
+                    let is_pk = pks_by_tbl.get(&key).is_some_and(|s| s.contains(&name));
+                    cols_by_tbl.entry(key).or_default().push(DbColumnMeta {
+                        is_primary_key: is_pk,
+                        name,
+                        data_type,
+                        nullable: nullable_str == "YES",
+                        is_auto_increment: is_auto,
+                        default_value,
+                        comment,
+                    });
+                }
+            }
+
+            let mut fks_by_tbl: HashMap<(String, String), Vec<DbForeignKeyMeta>> = HashMap::new();
+            if let Ok(fk_rows) = client.query(
+                "SELECT tc.table_schema, tc.table_name, tc.constraint_name, kcu.column_name,
+                        ccu.table_schema AS ref_schema, ccu.table_name AS ref_table, ccu.column_name AS ref_column
+                 FROM information_schema.table_constraints tc
+                 JOIN information_schema.key_column_usage kcu
+                   ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema
+                 JOIN information_schema.constraint_column_usage ccu
+                   ON ccu.constraint_name = tc.constraint_name AND ccu.constraint_schema = tc.table_schema
+                 WHERE tc.constraint_type = 'FOREIGN KEY'
+                   AND tc.table_schema NOT IN ('pg_catalog', 'information_schema')
+                   AND ($1::text IS NULL OR tc.table_schema = $1)",
+                &[&filter_sc],
+            ) {
+                for r in fk_rows {
+                    let sc: String = r.try_get(0).unwrap_or_default();
+                    let tbl: String = r.try_get(1).unwrap_or_default();
+                    fks_by_tbl.entry((sc, tbl)).or_default().push(DbForeignKeyMeta {
+                        name: r.try_get(2).unwrap_or_default(),
+                        column_name: r.try_get(3).unwrap_or_default(),
+                        ref_schema: r.try_get(4).ok(),
+                        ref_table: r.try_get(5).unwrap_or_default(),
+                        ref_column: r.try_get(6).unwrap_or_default(),
+                        on_update: None,
+                        on_delete: None,
+                    });
+                }
+            }
+
+            let mut idx_by_tbl: HashMap<(String, String), Vec<DbIndexMeta>> = HashMap::new();
+            if let Ok(idx_rows) = client.query(
+                "SELECT schemaname, tablename, indexname, indexdef
+                 FROM pg_indexes
+                 WHERE schemaname NOT IN ('pg_catalog', 'information_schema')
+                   AND ($1::text IS NULL OR schemaname = $1)
+                 ORDER BY schemaname, tablename, indexname",
+                &[&filter_sc],
+            ) {
+                for r in idx_rows {
+                    let sc: String = r.try_get(0).unwrap_or_default();
+                    let tbl: String = r.try_get(1).unwrap_or_default();
+                    let idx_name: String = r.try_get(2).unwrap_or_default();
+                    let def: String = r.try_get(3).unwrap_or_default();
+                    idx_by_tbl.entry((sc, tbl)).or_default().push(DbIndexMeta {
+                        primary: idx_name.ends_with("_pkey"),
+                        unique: def.to_ascii_uppercase().contains("CREATE UNIQUE INDEX"),
+                        index_type: "BTREE".to_string(),
+                        name: idx_name,
+                        columns: Vec::new(),
+                    });
+                }
+            }
+
+            let mut trig_by_tbl: HashMap<(String, String), Vec<DbTriggerMeta>> = HashMap::new();
+            if let Ok(trig_rows) = client.query(
+                "SELECT event_object_schema, event_object_table, trigger_name, action_timing, event_manipulation, action_statement
+                 FROM information_schema.triggers
+                 WHERE event_object_schema NOT IN ('pg_catalog', 'information_schema')
+                   AND ($1::text IS NULL OR event_object_schema = $1)",
+                &[&filter_sc],
+            ) {
+                for r in trig_rows {
+                    let sc: String = r.try_get(0).unwrap_or_default();
+                    let tbl: String = r.try_get(1).unwrap_or_default();
+                    trig_by_tbl.entry((sc, tbl.clone())).or_default().push(DbTriggerMeta {
+                        name: r.try_get(2).unwrap_or_default(),
+                        timing: r.try_get(3).unwrap_or_default(),
+                        event: r.try_get(4).unwrap_or_default(),
+                        table_name: tbl,
+                        definition: r.try_get(5).ok(),
+                    });
+                }
+            }
+
+            let mut schema_map: HashMap<String, DbSchemaNode> = HashMap::new();
+            for row in rows {
+                let schema_name: String = row.try_get(0).unwrap_or_else(|_| "public".to_string());
+                let table_name: String = row.try_get(1).unwrap_or_default();
+                let raw_type: String = row.try_get(2).unwrap_or_default();
+                let kind = if raw_type.contains("VIEW") { "view" } else { "table" };
+                let key = (schema_name.clone(), table_name.clone());
+                let meta = DbTableMeta {
+                    schema: schema_name.clone(),
+                    name: table_name,
+                    kind: kind.to_string(),
+                    columns: cols_by_tbl.remove(&key).unwrap_or_default(),
+                    foreign_keys: fks_by_tbl.remove(&key).unwrap_or_default(),
+                    indexes: idx_by_tbl.remove(&key).unwrap_or_default(),
+                    triggers: trig_by_tbl.remove(&key).unwrap_or_default(),
+                    ddl: None,
+                    estimated_rows: None,
+                };
+                let node = schema_map.entry(schema_name.clone()).or_insert_with(|| DbSchemaNode {
                     schema_name,
                     tables: Vec::new(),
                     views: Vec::new(),
                     routines: Vec::new(),
                 });
-            if kind == "view" {
-                node.views.push(meta);
-            } else {
-                node.tables.push(meta);
-            }
-        }
-
-        if let Ok(rrows) = client.query(
-            "SELECT routine_schema, routine_name, routine_type
-             FROM information_schema.routines
-             WHERE routine_schema NOT IN ('pg_catalog', 'information_schema')
-             ORDER BY routine_schema, routine_name",
-            &[],
-        ) {
-            for r in rrows {
-                let sc: String = r.try_get(0).unwrap_or_else(|_| "public".to_string());
-                let name: String = r.try_get(1).unwrap_or_default();
-                let rtype: String = r.try_get(2).unwrap_or_else(|_| "FUNCTION".to_string());
-                if let Some(node) = schema_map.get_mut(&sc) {
-                    node.routines.push(DbRoutineMeta {
-                        name,
-                        kind: rtype.to_ascii_lowercase(),
-                        definition: None,
-                    });
+                if kind == "view" {
+                    node.views.push(meta);
+                } else {
+                    node.tables.push(meta);
                 }
             }
-        }
 
-        let mut schemas: Vec<DbSchemaNode> = schema_map.into_values().collect();
-        schemas.sort_by(|a, b| a.schema_name.cmp(&b.schema_name));
-        Ok(DbSchemaTree {
-            connection_id: self.connection_id.clone(),
-            engine: DbEngine::Postgres,
-            database_name: Some(self.database.clone()),
-            schemas,
-            fetched_at_epoch: Utc::now().timestamp(),
+            if let Ok(rrows) = client.query(
+                "SELECT routine_schema, routine_name, routine_type
+                 FROM information_schema.routines
+                 WHERE routine_schema NOT IN ('pg_catalog', 'information_schema')
+                   AND ($1::text IS NULL OR routine_schema = $1)
+                 ORDER BY routine_schema, routine_name",
+                &[&filter_sc],
+            ) {
+                for r in rrows {
+                    let sc: String = r.try_get(0).unwrap_or_else(|_| "public".to_string());
+                    let name: String = r.try_get(1).unwrap_or_default();
+                    let rtype: String = r.try_get(2).unwrap_or_else(|_| "FUNCTION".to_string());
+                    if let Some(node) = schema_map.get_mut(&sc) {
+                        node.routines.push(DbRoutineMeta {
+                            name,
+                            kind: rtype.to_ascii_lowercase(),
+                            definition: None,
+                        });
+                    }
+                }
+            }
+
+            let mut schemas: Vec<DbSchemaNode> = schema_map.into_values().collect();
+            schemas.sort_by(|a, b| a.schema_name.cmp(&b.schema_name));
+            Ok(DbSchemaTree {
+                connection_id: self.connection_id.clone(),
+                engine: DbEngine::Postgres,
+                database_name: Some(self.database.clone()),
+                schemas,
+                fetched_at_epoch: Utc::now().timestamp(),
+            })
+        })
+    }
+
+    fn inspect_table(
+        &self,
+        schema: Option<&str>,
+        table: &str,
+    ) -> Result<Option<DbTableMeta>, AppError> {
+        let sc = schema.filter(|s| !s.is_empty()).unwrap_or("public");
+        self.with_ro_client(|client| {
+            let meta = fetch_pg_table_meta(client, sc, table, "table");
+            Ok((!meta.columns.is_empty()).then_some(meta))
         })
     }
 
@@ -600,34 +785,40 @@ impl DbDriver for PostgresDriver {
         }
         validate_identifier(&req.table, "table")?;
         let start = Instant::now();
-        let mut client = self.open_client(true)?;
         let schema = req.schema.as_deref().unwrap_or("public");
-        let meta = fetch_pg_table_meta(&mut client, schema, &req.table, "table");
-        let target = qualify_table(Some(schema), &req.table, SqlDialect::Postgres);
+        self.with_ro_client(|client| {
+            let meta = fetch_pg_table_meta(client, schema, &req.table, "table");
+            let target = qualify_table(Some(schema), &req.table, SqlDialect::Postgres);
 
-        let (where_opt, filter_params) =
-            build_parameterized_filter_where(&req.filters, SqlDialect::Postgres)?;
-        let where_sql = where_opt.map_or_else(String::new, |w| format!(" WHERE {w}"));
-        let param_refs: Vec<&(dyn ToSql + Sync)> = filter_params
-            .iter()
-            .map(|p| &p.value as &(dyn ToSql + Sync))
-            .collect();
-        let order_sql = build_table_order_clause(req.sort.as_ref(), SqlDialect::Postgres)?;
+            let (where_opt, filter_params) =
+                build_parameterized_filter_where(&req.filters, SqlDialect::Postgres)?;
+            let where_sql = where_opt.map_or_else(String::new, |w| format!(" WHERE {w}"));
+            let param_refs: Vec<&(dyn ToSql + Sync)> = filter_params
+                .iter()
+                .map(|p| &p.value as &(dyn ToSql + Sync))
+                .collect();
+            let order_sql = build_table_order_clause(req.sort.as_ref(), SqlDialect::Postgres)?;
 
-        let count_sql = format!("SELECT COUNT(*) FROM {target}{where_sql}");
-        let total_rows: Option<u64> = client
-            .query_one(&count_sql, &param_refs)
-            .ok()
-            .and_then(|r| r.try_get::<_, i64>(0).ok())
-            .and_then(|n| u64::try_from(n).ok());
+            let count_sql = format!("SELECT COUNT(*) FROM {target}{where_sql}");
+            let total_rows: Option<u64> = client
+                .query_one(&count_sql, &param_refs)
+                .ok()
+                .and_then(|r| r.try_get::<_, i64>(0).ok())
+                .and_then(|n| u64::try_from(n).ok());
 
-        let page_size = req.page_size.clamp(1, 1000);
-        let offset = req.page.saturating_mul(page_size);
+            let page_size = req.page_size.clamp(1, 1000);
+            let offset = req.page.saturating_mul(page_size);
 
-        let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(0);
-        if meta.columns.is_empty() && param_refs.is_empty() {
-            return query_table_page_fallback(
-                &mut client,
+            let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(0);
+            if meta.columns.is_empty() && param_refs.is_empty() {
+                return query_table_page_fallback(
+                    client, &meta, schema, &req.table, &target, &where_sql, &order_sql, page_size,
+                    offset, total_rows, elapsed_ms,
+                );
+            }
+
+            query_table_page_parameterized(
+                client,
                 &meta,
                 schema,
                 &req.table,
@@ -638,23 +829,9 @@ impl DbDriver for PostgresDriver {
                 offset,
                 total_rows,
                 elapsed_ms,
-            );
-        }
-
-        query_table_page_parameterized(
-            &mut client,
-            &meta,
-            schema,
-            &req.table,
-            &target,
-            &where_sql,
-            &order_sql,
-            page_size,
-            offset,
-            total_rows,
-            elapsed_ms,
-            &param_refs,
-        )
+                &param_refs,
+            )
+        })
     }
 
     fn execute_query(
@@ -1091,6 +1268,7 @@ mod tests {
             read_only: true,
             mcp_readonly_allowed: false,
             pinned_project_roots: Vec::new(),
+            workbench_visible: false,
             redis_db: None,
             extra_params: HashMap::new(),
         }

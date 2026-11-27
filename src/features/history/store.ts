@@ -125,11 +125,7 @@ export const useHistoryStore = create<HistoryState>((set, get) => ({
       const scope = scopeOverride ?? state.scope;
       const cliFilter = cliOverride !== undefined ? cliOverride : state.cliFilter;
       const { selectedSessionId } = state;
-      const effectiveScope: HistoryScope = !projectRoot
-        ? 'global'
-        : scope === 'global'
-          ? 'project'
-          : scope;
+      const effectiveScope: HistoryScope = !projectRoot ? 'global' : scope;
       const aiSessions = await historyAiSessionsScan(
         effectiveScope,
         projectRoot,

@@ -357,3 +357,214 @@ fn scans_antigravity_aider_and_opencode_with_full_message_details() {
 
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn isolates_multi_pane_antigravity_claude_and_codex_bindings_without_cross_stealing() {
+    let base = std::env::temp_dir().join(format!("aiter_ai_bind_test_{}", Uuid::new_v4()));
+    let home = base.join("home");
+    let data = base.join("data");
+    let temp = base.join("temp");
+    let repo_dir = base.join("梵想/项目/demo");
+    let _ = fs::create_dir_all(&repo_dir);
+    let repo_str = repo_dir.to_string_lossy().to_string();
+
+    // 1. Desktop IDE `.gemini/antigravity/brain` session MUST NEVER leak into CLI scan or bind
+    let ide_logs = home.join(".gemini/antigravity/brain/ide-conv-34bf/.system_generated/logs");
+    let _ = fs::create_dir_all(&ide_logs);
+    let _ = fs::write(
+        ide_logs.join("transcript.jsonl"),
+        "{\"type\":\"USER_INPUT\",\"source\":\"USER_EXPLICIT\",\"content\":\"<USER_REQUEST>IDE conversation should never bind</USER_REQUEST>\",\"created_at\":\"2026-11-27T07:00:00Z\"}\n",
+    );
+
+    // 2. Antigravity CLI `conversation_summaries.db` with URL-encoded Chinese path + subagent row
+    let agy_cli_root = home.join(".gemini/antigravity-cli");
+    let _ = fs::create_dir_all(&agy_cli_root);
+    let agy_db = agy_cli_root.join("conversation_summaries.db");
+    if let Ok(c) = rusqlite::Connection::open(&agy_db) {
+        let _ = c.execute_batch(
+            "CREATE TABLE conversation_summaries (
+                conversation_id TEXT PRIMARY KEY,
+                title TEXT NOT NULL DEFAULT '',
+                preview TEXT NOT NULL DEFAULT '',
+                workspace_uris TEXT NOT NULL DEFAULT '',
+                parent_conversation_id TEXT NOT NULL DEFAULT '',
+                nesting_depth INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE TABLE conversation_parents (conversation_id TEXT PRIMARY KEY, parent_id TEXT NOT NULL);",
+        );
+        let encoded_uri = format!(
+            "[\"file://{}\"]",
+            repo_str
+                .replace("梵想", "%E6%A2%B5%E6%83%B3")
+                .replace("项目", "%E9%A1%B9%E7%9B%AE")
+        );
+        let _ = c.execute(
+            "INSERT INTO conversation_summaries VALUES ('agy-pane-1', '皮肤新增讨论', '', ?1, '', 0)",
+            rusqlite::params![encoded_uri],
+        );
+        let _ = c.execute(
+            "INSERT INTO conversation_summaries VALUES ('agy-pane-2', '终端卡顿排查', '', ?1, '', 0)",
+            rusqlite::params![encoded_uri],
+        );
+        let _ = c.execute(
+            "INSERT INTO conversation_summaries VALUES ('agy-subagent-1', 'Subagent Worker', '', ?1, 'agy-pane-1', 1)",
+            rusqlite::params![encoded_uri],
+        );
+    }
+
+    for (cid, prompt) in [
+        ("agy-pane-1", "如果还需要再加一个皮肤你觉得加什么？"),
+        ("agy-pane-2", "我感觉终端输入有点卡顿"),
+        ("agy-subagent-1", "Subagent internal task"),
+    ] {
+        let logs_dir = agy_cli_root
+            .join("brain")
+            .join(cid)
+            .join(".system_generated/logs");
+        let _ = fs::create_dir_all(&logs_dir);
+        let _ = fs::write(
+            logs_dir.join("transcript.jsonl"),
+            format!(
+                "{{\"type\":\"USER_INPUT\",\"source\":\"USER_EXPLICIT\",\"content\":\"<USER_REQUEST>{prompt}</USER_REQUEST>\",\"created_at\":\"2026-11-27T08:00:00Z\"}}\n"
+            ),
+        );
+    }
+
+    // Per-PTY Antigravity `--log-file` logs: Pane 1 -> agy-pane-1, Pane 2 -> agy-pane-2, Pane 3 -> untouched (no conversation yet!)
+    let agy_logs_dir = temp.join("aiter-agy-logs");
+    let _ = fs::create_dir_all(&agy_logs_dir);
+    let _ = fs::write(
+        agy_logs_dir.join("pty-1.log"),
+        "I1127 16:00:01.000 1 server.go:1269] Created conversation agy-pane-1\n",
+    );
+    let _ = fs::write(
+        agy_logs_dir.join("pty-2.log"),
+        "I1127 16:00:02.000 1 server.go:1269] Created conversation agy-pane-2\n",
+    );
+    let _ = fs::write(
+        agy_logs_dir.join("pty-3-untouched.log"),
+        "I1127 16:00:03.000 1 server.go:2787] Starting language server process\n",
+    );
+
+    // 3. Codex parent + subagent rollout: subagent MUST be ignored
+    let codex_dir = home.join(".codex/sessions/2026/11/27");
+    let _ = fs::create_dir_all(&codex_dir);
+    let _ = fs::write(
+        codex_dir.join("rollout-parent.jsonl"),
+        format!(
+            "{{\"timestamp\":\"2026-11-27T08:01:00Z\",\"type\":\"session_meta\",\"payload\":{{\"id\":\"codex-main-1\",\"cwd\":\"{repo_str}\",\"source\":\"cli\"}}}}\n\
+             {{\"timestamp\":\"2026-11-27T08:01:01Z\",\"type\":\"event_msg\",\"payload\":{{\"type\":\"user_message\",\"message\":\"Fix split restore order\"}}}}\n"
+        ),
+    );
+    let _ = fs::write(
+        codex_dir.join("rollout-subagent.jsonl"),
+        format!(
+            "{{\"timestamp\":\"2026-11-27T08:02:00Z\",\"type\":\"session_meta\",\"payload\":{{\"id\":\"codex-sub-99\",\"cwd\":\"{repo_str}\",\"source\":{{\"subagent\":{{\"parent_thread_id\":\"codex-main-1\"}}}}}}}}\n\
+             {{\"timestamp\":\"2026-11-27T08:02:01Z\",\"type\":\"event_msg\",\"payload\":{{\"type\":\"user_message\",\"message\":\"Subagent internal audit\"}}}}\n"
+        ),
+    );
+
+    let Ok(svc) = HistoryService::new(data) else {
+        return;
+    };
+
+    // Untouched Pane 3 with empty `--log-file` MUST return None (never steal Pane 1 or Pane 2!)
+    let b3 = svc
+        .bind_latest_ai_session(
+            &home,
+            &temp,
+            &crate::contracts::AiSessionBindRequest {
+                cli_type: SessionCliKind::Antigravity,
+                cwd: repo_str.clone(),
+                pty_id: Some("pty-3-untouched".to_string()),
+                spawned_after_ms: None,
+                exclude_session_ids: vec![],
+                expected_session_id: None,
+                prompt_hint: None,
+            },
+        )
+        .unwrap_or(None);
+    assert!(b3.is_none());
+
+    // Pane 1 and Pane 2 each bind strictly to their own `--log-file` conversation ID regardless of mtime order
+    let b1 = svc
+        .bind_latest_ai_session(
+            &home,
+            &temp,
+            &crate::contracts::AiSessionBindRequest {
+                cli_type: SessionCliKind::Antigravity,
+                cwd: repo_str.clone(),
+                pty_id: Some("pty-1".to_string()),
+                spawned_after_ms: None,
+                exclude_session_ids: vec![],
+                expected_session_id: None,
+                prompt_hint: None,
+            },
+        )
+        .unwrap_or(None);
+    let b2 = svc
+        .bind_latest_ai_session(
+            &home,
+            &temp,
+            &crate::contracts::AiSessionBindRequest {
+                cli_type: SessionCliKind::Antigravity,
+                cwd: repo_str.clone(),
+                pty_id: Some("pty-2".to_string()),
+                spawned_after_ms: None,
+                exclude_session_ids: vec![],
+                expected_session_id: None,
+                prompt_hint: None,
+            },
+        )
+        .unwrap_or(None);
+    assert_eq!(
+        b1.as_ref().map(|s| s.session_id.as_str()),
+        Some("agy-pane-1")
+    );
+    assert_eq!(
+        b2.as_ref().map(|s| s.session_id.as_str()),
+        Some("agy-pane-2")
+    );
+
+    // Codex ignores subagent rollout and respects exclude_session_ids + spawned_after_ms
+    let codex_bound = svc
+        .bind_latest_ai_session(
+            &home,
+            &temp,
+            &crate::contracts::AiSessionBindRequest {
+                cli_type: SessionCliKind::Codex,
+                cwd: repo_str.clone(),
+                pty_id: None,
+                spawned_after_ms: Some(1_000),
+                exclude_session_ids: vec![],
+                expected_session_id: None,
+                prompt_hint: Some("Fix split restore".to_string()),
+            },
+        )
+        .unwrap_or(None);
+    assert_eq!(
+        codex_bound.as_ref().map(|s| s.session_id.as_str()),
+        Some("codex-main-1")
+    );
+
+    // Sibling pane excluding `codex-main-1` gets None instead of stealing `codex-main-1`
+    let codex_second = svc
+        .bind_latest_ai_session(
+            &home,
+            &temp,
+            &crate::contracts::AiSessionBindRequest {
+                cli_type: SessionCliKind::Codex,
+                cwd: repo_str,
+                pty_id: None,
+                spawned_after_ms: Some(1_000),
+                exclude_session_ids: vec!["codex-main-1".to_string()],
+                expected_session_id: None,
+                prompt_hint: None,
+            },
+        )
+        .unwrap_or(None);
+    assert!(codex_second.is_none());
+
+    let _ = fs::remove_dir_all(&base);
+}

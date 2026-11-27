@@ -25,16 +25,6 @@ pub enum TerminalCursorStyle {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
 #[serde(rename_all = "kebab-case")]
 #[ts(export)]
-pub enum StartupBehavior {
-    Welcome,
-    #[default]
-    RestoreLast,
-    ScratchHome,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
-#[serde(rename_all = "kebab-case")]
-#[ts(export)]
 pub enum BackgroundMediaKind {
     #[default]
     Image,
@@ -91,7 +81,6 @@ pub struct AppSettings {
     pub terminal_cursor_blink: bool,
     pub copy_on_select: bool,
     pub inherit_pane_cwd: bool,
-    pub startup_behavior: StartupBehavior,
     pub tray_enabled: bool,
     pub quick_terminal_enabled: bool,
     pub quick_terminal_hotkey: String,
@@ -129,7 +118,6 @@ impl Default for AppSettings {
             terminal_cursor_blink: true,
             copy_on_select: false,
             inherit_pane_cwd: true,
-            startup_behavior: StartupBehavior::RestoreLast,
             tray_enabled: true,
             quick_terminal_enabled: true,
             quick_terminal_hotkey: "Alt+Space".to_string(),

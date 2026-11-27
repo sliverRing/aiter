@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -52,6 +53,36 @@ for (const key of zhKeys) {
       `Placeholder mismatch for "${key}": zh-CN has [${zhParams}], en-US has [${enParams}]`,
     );
   }
+}
+
+function walkTsx(dir) {
+  if (!fs.existsSync(dir)) return [];
+  const out = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      out.push(...walkTsx(p));
+    } else if (entry.name.endsWith('.tsx') && !entry.name.endsWith('.test.tsx')) {
+      out.push(p);
+    }
+  }
+  return out;
+}
+
+const ATTR_LITERAL_RE = /\b(?:aria-label|ariaLabel|placeholder|data-tooltip)="([^"]+)"/g;
+const TECH_LITERAL_ALLOW_RE = /^(?:\/|~\/|https?:\/\/|127\.0\.0\.1|localhost|root$|[0-9]+$)/;
+
+for (const file of walkTsx(path.join(ROOT_DIR, 'src/features'))) {
+  const rel = path.relative(ROOT_DIR, file).replace(/\\/g, '/');
+  const lines = fs.readFileSync(file, 'utf8').split('\n');
+  lines.forEach((line, idx) => {
+    for (const m of line.matchAll(ATTR_LITERAL_RE)) {
+      const val = m[1].trim();
+      if (/[A-Za-z]{2,}/.test(val) && !TECH_LITERAL_ALLOW_RE.test(val)) {
+        errors.push(`${rel}:${idx + 1} -> Unlocalized UI attribute literal "${val}"`);
+      }
+    }
+  });
 }
 
 if (errors.length > 0) {

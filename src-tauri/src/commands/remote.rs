@@ -292,8 +292,8 @@ pub async fn ssh_tunnel_release(
 }
 
 #[tauri::command]
-pub fn ssh_tunnel_status(state: State<'_, AppState>) -> Vec<SshTunnelInfo> {
-    state.ssh_tunnel_manager.list_status()
+pub fn ssh_tunnel_status(state: State<'_, AppState>) -> Result<Vec<SshTunnelInfo>, AppError> {
+    Ok(state.ssh_tunnel_manager.list_status())
 }
 
 #[tauri::command]

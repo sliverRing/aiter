@@ -15,7 +15,47 @@ use crate::services::ssh_tunnel::SshTunnelManager;
 pub const MCP_MAX_ROWS: u32 = 200;
 pub const MCP_TIMEOUT_SECS: u32 = 10;
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum McpScope {
+    #[default]
+    Unscoped,
+    Workbench,
+    Project(String),
+}
+
+#[must_use]
+pub fn parse_mcp_cli_args(args: &[String]) -> McpScope {
+    let mut idx = 0;
+    while idx < args.len() {
+        let arg = args[idx].as_str();
+        if arg == "--workbench" {
+            return McpScope::Workbench;
+        }
+        if arg == "--project-root" {
+            if let Some(val) = args.get(idx + 1).filter(|s| !s.trim().is_empty()) {
+                return McpScope::Project(crate::services::db::connections::normalize_scope_path(
+                    val,
+                ));
+            }
+        } else if let Some(val) = arg
+            .strip_prefix("--project-root=")
+            .filter(|s| !s.trim().is_empty())
+        {
+            return McpScope::Project(crate::services::db::connections::normalize_scope_path(val));
+        }
+        idx += 1;
+    }
+    McpScope::Unscoped
+}
+
 pub fn authorize_mcp_connection(conn: &DbConnectionConfig) -> Result<(), AppError> {
+    authorize_mcp_connection_scoped(conn, &McpScope::Unscoped)
+}
+
+pub fn authorize_mcp_connection_scoped(
+    conn: &DbConnectionConfig,
+    scope: &McpScope,
+) -> Result<(), AppError> {
     if conn.env_tag == DbEnvTag::Prod {
         return Err(AppError::new(
             ErrorCode::DbReadOnlyBlocked,
@@ -28,10 +68,37 @@ pub fn authorize_mcp_connection(conn: &DbConnectionConfig) -> Result<(), AppErro
             "MCP read-only access is disabled for this connection",
         ));
     }
+    match scope {
+        McpScope::Unscoped => {}
+        McpScope::Workbench => {
+            if !conn.pinned_project_roots.is_empty() && !conn.workbench_visible {
+                return Err(AppError::new(
+                    ErrorCode::DbReadOnlyBlocked,
+                    "Connection is outside standalone workbench MCP scope",
+                ));
+            }
+        }
+        McpScope::Project(proj) => {
+            let matches = conn
+                .pinned_project_roots
+                .iter()
+                .any(|p| crate::services::db::connections::normalize_scope_path(p) == *proj);
+            if !matches {
+                return Err(AppError::new(
+                    ErrorCode::DbReadOnlyBlocked,
+                    "Connection is not bound to the active MCP project root",
+                ));
+            }
+        }
+    }
     Ok(())
 }
 
 pub fn handle_mcp_request(mgr: &DbManager, line: &str) -> Option<Value> {
+    handle_mcp_request_scoped(mgr, &McpScope::Unscoped, line)
+}
+
+pub fn handle_mcp_request_scoped(mgr: &DbManager, scope: &McpScope, line: &str) -> Option<Value> {
     let req: Value = match serde_json::from_str(line) {
         Ok(v) => v,
         Err(e) => {
@@ -100,7 +167,7 @@ pub fn handle_mcp_request(mgr: &DbManager, line: &str) -> Option<Value> {
                 }
             ]
         })),
-        "tools/call" => call_mcp_tool(mgr, &params),
+        "tools/call" => call_mcp_tool(mgr, scope, &params),
         _ => Err((-32601, format!("Method not found: {method}"))),
     };
 
@@ -112,7 +179,11 @@ pub fn handle_mcp_request(mgr: &DbManager, line: &str) -> Option<Value> {
     })
 }
 
-fn call_mcp_tool(mgr: &DbManager, params: &Value) -> Result<Value, (i32, String)> {
+fn call_mcp_tool(
+    mgr: &DbManager,
+    scope: &McpScope,
+    params: &Value,
+) -> Result<Value, (i32, String)> {
     let tool_name = params.get("name").and_then(Value::as_str).unwrap_or("");
     let args = params
         .get("arguments")
@@ -121,10 +192,15 @@ fn call_mcp_tool(mgr: &DbManager, params: &Value) -> Result<Value, (i32, String)
 
     let payload = match tool_name {
         "db_list_connections" => {
-            let list = mgr.list_connections().map_err(|e| (-32000, e.message))?;
+            let list = match scope {
+                McpScope::Unscoped => mgr.list_connections(),
+                McpScope::Workbench => mgr.list_connections_scoped(None),
+                McpScope::Project(proj) => mgr.list_connections_scoped(Some(proj)),
+            }
+            .map_err(|e| (-32000, e.message))?;
             let safe: Vec<Value> = list
                 .into_iter()
-                .filter(|c| authorize_mcp_connection(c).is_ok())
+                .filter(|c| authorize_mcp_connection_scoped(c, scope).is_ok())
                 .map(|c| {
                     json!({
                         "id": c.id,
@@ -145,7 +221,7 @@ fn call_mcp_tool(mgr: &DbManager, params: &Value) -> Result<Value, (i32, String)
             let conn = mgr
                 .get_connection(conn_id)
                 .map_err(|e| (-32000, e.message))?;
-            authorize_mcp_connection(&conn).map_err(|e| (-32001, e.message))?;
+            authorize_mcp_connection_scoped(&conn, scope).map_err(|e| (-32001, e.message))?;
             let target = args.get("schema").and_then(Value::as_str);
             let tree = mgr
                 .inspect_schema(conn_id, target, None)
@@ -164,7 +240,7 @@ fn call_mcp_tool(mgr: &DbManager, params: &Value) -> Result<Value, (i32, String)
             let conn = mgr
                 .get_connection(conn_id)
                 .map_err(|e| (-32000, e.message))?;
-            authorize_mcp_connection(&conn).map_err(|e| (-32001, e.message))?;
+            authorize_mcp_connection_scoped(&conn, scope).map_err(|e| (-32001, e.message))?;
             let is_write = if conn.engine == DbEngine::Redis {
                 tool_name == "db_explain" || is_redis_write_command(sql)
             } else {
@@ -210,27 +286,19 @@ fn call_mcp_tool(mgr: &DbManager, params: &Value) -> Result<Value, (i32, String)
 
 #[must_use]
 pub fn default_aiter_data_dir() -> PathBuf {
-    if let Ok(explicit) = std::env::var("AITER_DATA_DIR") {
-        if !explicit.trim().is_empty() {
-            return PathBuf::from(explicit);
-        }
-    }
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    #[cfg(target_os = "macos")]
-    {
-        PathBuf::from(home).join("Library/Application Support/com.sliver.aiter.desktop")
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        PathBuf::from(home).join(".local/share/com.sliver.aiter.desktop")
-    }
+    crate::services::platform::resolve_app_data_dir()
 }
 
 pub fn run_stdio_server(data_dir: PathBuf) -> Result<(), AppError> {
+    run_stdio_server_scoped(data_dir, &McpScope::Unscoped)
+}
+
+pub fn run_stdio_server_scoped(data_dir: PathBuf, scope: &McpScope) -> Result<(), AppError> {
     let secrets = default_secret_store();
     let ssh = Arc::new(SshHostService::new(data_dir.clone(), Arc::clone(&secrets)));
     let tunnels = Arc::new(SshTunnelManager::new(ssh));
-    let mgr = DbManager::new(data_dir, secrets, tunnels);
+    let env_svc = Arc::new(crate::services::env_probe::EnvService::new());
+    let mgr = DbManager::new(data_dir, secrets, tunnels).with_env_service(env_svc);
 
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
@@ -241,7 +309,7 @@ pub fn run_stdio_server(data_dir: PathBuf) -> Result<(), AppError> {
         if trimmed.is_empty() {
             continue;
         }
-        if let Some(resp) = handle_mcp_request(&mgr, trimmed) {
+        if let Some(resp) = handle_mcp_request_scoped(&mgr, scope, trimmed) {
             let serialized = serde_json::to_string(&resp)
                 .map_err(|e| AppError::new(ErrorCode::InternalError, e.to_string()))?;
             writeln!(out, "{serialized}")
@@ -300,6 +368,7 @@ mod tests {
                 read_only: false,
                 mcp_readonly_allowed: allowed,
                 pinned_project_roots: vec![],
+                workbench_visible: false,
                 redis_db: None,
                 extra_params: HashMap::new(),
             },
@@ -307,6 +376,7 @@ mod tests {
             clear_password: false,
             tls_passphrase: None,
             clear_tls_passphrase: false,
+            discovered_source_id: None,
         };
         mgr.save_connection(mk_req("prod-1", DbEnvTag::Prod, true))?;
         mgr.save_connection(mk_req("dev-off", DbEnvTag::Dev, false))?;

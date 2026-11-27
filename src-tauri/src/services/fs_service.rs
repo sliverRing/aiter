@@ -18,6 +18,60 @@ pub const DEFAULT_CHUNK_READ_BYTES: u32 = 256 * 1024;
 pub const MIN_CHUNK_READ_BYTES: u32 = 16 * 1024;
 pub const MAX_CHUNK_READ_BYTES: u32 = 1024 * 1024;
 
+pub fn validate_safe_export_path(raw_path: &str) -> Result<PathBuf, AppError> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::new(
+            ErrorCode::InvalidInput,
+            "Export path cannot be empty",
+        ));
+    }
+    let target = PathBuf::from(trimmed);
+    if let Ok(meta) = fs::symlink_metadata(&target) {
+        if meta.file_type().is_symlink() {
+            return Err(AppError::new(
+                ErrorCode::PathOutOfBounds,
+                "Refusing to overwrite symbolic link export target",
+            ));
+        }
+        if meta.is_dir() {
+            return Err(AppError::new(
+                ErrorCode::InvalidInput,
+                "Export path points to a directory",
+            ));
+        }
+    }
+    let norm = trimmed.replace('\\', "/");
+    let file_name = target
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if norm.contains("/.ssh/")
+        || norm.contains("/.gnupg/")
+        || norm.contains("/.aws/")
+        || norm.contains("/.kube/")
+        || norm.contains("/.git/")
+        || matches!(
+            file_name.as_str(),
+            ".zshrc"
+                | ".bashrc"
+                | ".zprofile"
+                | ".bash_profile"
+                | ".profile"
+                | ".gitconfig"
+                | ".npmrc"
+                | ".netrc"
+        )
+    {
+        return Err(AppError::new(
+            ErrorCode::PathOutOfBounds,
+            "Refusing to overwrite sensitive configuration file",
+        ));
+    }
+    Ok(target)
+}
+
 pub fn resolve_safe_path(
     project_root: &str,
     rel_path: &str,
@@ -361,6 +415,27 @@ pub fn read_file(project_root: &str, rel_path: &str) -> Result<FileReadResult, A
         .unwrap_or(&target)
         .to_string_lossy()
         .replace('\\', "/");
+    let meta =
+        fs::metadata(&target).map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?;
+    let byte_size = meta.len();
+    if byte_size > MAX_PEEK_READ_BYTES {
+        let file = File::open(&target)
+            .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?;
+        let mut probe = Vec::with_capacity(8192);
+        file.take(8192)
+            .read_to_end(&mut probe)
+            .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?;
+        let (_, is_binary) = decode_text_bytes(&probe, true);
+        let encoding = if is_binary { "binary" } else { "utf-8" }.to_string();
+        return Ok(FileReadResult {
+            rel_path: norm_rel,
+            content: String::new(),
+            encoding,
+            is_binary,
+            byte_size,
+            truncated: true,
+        });
+    }
     let (raw, byte_size, truncated) = read_bounded_file(&target)?;
     let (content, is_binary) = decode_text_bytes(&raw, truncated);
     let encoding = if is_binary { "binary" } else { "utf-8" }.to_string();

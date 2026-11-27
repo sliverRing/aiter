@@ -35,6 +35,20 @@ export function SkinAmbientStage({
         </>
       ) : null}
 
+      {fxEnabled && chromeStyle === 'field' && !isWorkspace ? (
+        <>
+          <div className="field-vernier-scale absolute inset-x-6 top-2.5 h-[3px] opacity-55" />
+          <div className="absolute top-2.5 left-3 flex items-center gap-1 opacity-75">
+            <span className="h-1.5 w-1.5 rounded-[1px] bg-accent" />
+            <span className="h-[1px] w-3 bg-accent-alt/60" />
+          </div>
+          <div className="absolute right-3 bottom-2.5 flex items-center gap-1 opacity-55">
+            <span className="h-[1px] w-3 bg-accent-alt/60" />
+            <span className="h-1.5 w-[2px] bg-accent-alt" />
+          </div>
+        </>
+      ) : null}
+
       {fxEnabled && chromeStyle === 'arcade' && !isWorkspace ? (
         <div className="arcade-metal-bar absolute inset-x-5 top-3 h-[4px] rounded-[2px]" />
       ) : null}
@@ -168,6 +182,22 @@ export function SkinAmbientStage({
             <span className="h-3 w-[2px] bg-accent" />
             <span className="h-3 w-[1px] bg-accent-alt/70" />
           </div>
+        </>
+      ) : null}
+
+      {fxEnabled &&
+      (chromeStyle === 'frost' || chromeStyle === 'moss' || chromeStyle === 'dusk') &&
+      !isWorkspace ? (
+        <>
+          <div className="absolute inset-x-10 top-2.5 h-[1px] bg-gradient-to-r from-transparent via-accent/35 to-transparent" />
+          <div className="absolute inset-x-20 bottom-2.5 h-[1px] bg-gradient-to-r from-transparent via-accent-alt/25 to-transparent" />
+        </>
+      ) : null}
+
+      {fxEnabled && chromeStyle === 'eink' && !isWorkspace ? (
+        <>
+          <div className="absolute inset-3 border border-subtle opacity-80" />
+          <span className="absolute top-4 right-5 h-2 w-2 bg-accent opacity-80" />
         </>
       ) : null}
 

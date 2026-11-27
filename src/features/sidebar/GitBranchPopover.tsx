@@ -1,16 +1,17 @@
-import { useEffect, useRef, useState } from 'react';
+import { type RefObject, useEffect, useState } from 'react';
 
 import type { GitBranchOverview } from '@/core/contracts/generated';
 import { formatAppError, useI18n } from '@/core/i18n';
 import { gitBranches, gitCheckout, normalizeIpcError, windowOpenProject } from '@/core/ipc';
 import { useToastStore } from '@/core/toast';
 import { SkinIcon } from '@/design-system/icons';
-import { useDismissiblePopover } from '@/design-system/primitives';
+import { FloatingMenu } from '@/design-system/primitives';
 import { useSkinStore } from '@/skins';
 
 export interface GitBranchPopoverProps {
   projectRoot: string;
   currentBranch: string | null;
+  anchorRef: RefObject<HTMLElement | null>;
   onClose: () => void;
   onBranchChanged: () => void;
 }
@@ -18,13 +19,13 @@ export interface GitBranchPopoverProps {
 export function GitBranchPopover({
   projectRoot,
   currentBranch,
+  anchorRef,
   onClose,
   onBranchChanged,
 }: GitBranchPopoverProps) {
   const { t } = useI18n();
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
   const showToast = useToastStore((s) => s.showToast);
-  const boxRef = useRef<HTMLDivElement | null>(null);
 
   const [overview, setOverview] = useState<GitBranchOverview | null>(null);
   const [loading, setLoading] = useState(true);
@@ -52,8 +53,6 @@ export function GitBranchPopover({
     };
   }, [projectRoot, showToast, t]);
 
-  useDismissiblePopover(true, onClose, boxRef);
-
   const checkout = async (branch: string, create: boolean) => {
     const name = branch.trim();
     if (!name || busy) return;
@@ -70,9 +69,14 @@ export function GitBranchPopover({
   };
 
   return (
-    <div
-      ref={boxRef}
-      className="glass-surface skin-modal fixed right-2 bottom-[38px] left-2 z-[var(--z-popover)] flex max-h-[340px] max-w-[320px] flex-col overflow-hidden rounded-skin-md border border-strong shadow-lg"
+    <FloatingMenu
+      open
+      onClose={onClose}
+      anchorRef={anchorRef}
+      offsetY={6}
+      minWidth={264}
+      ariaLabel={t('git.branchPopoverTitle')}
+      className="flex max-h-[340px] w-[280px] max-w-[320px] flex-col overflow-hidden !p-0"
     >
       <div className="flex shrink-0 items-center justify-between border-b border-subtle px-2.5 py-1.5">
         <span className="font-display text-[11px] font-semibold text-primary">
@@ -199,6 +203,6 @@ export function GitBranchPopover({
           </div>
         )}
       </div>
-    </div>
+    </FloatingMenu>
   );
 }

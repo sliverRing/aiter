@@ -15,6 +15,9 @@ const RAW_TW_COLOR_RE =
 const BANNED_ICON_PKG_RE =
   /from\s+['"](?:lucide-react|@heroicons|react-icons|@fortawesome|@tabler\/icons)/;
 const EMOJI_RE = /\p{Extended_Pictographic}/u;
+const SHORTCUT_GLYPH_RE = /[⌘⇧⌥⌃]/;
+const NATIVE_HTML_TITLE_RE = /<[a-z][a-z0-9]*(?:\s[^>]*)?\s+title\s*=/g;
+const SPECIFIER_RE = /(?:from\s+|import\s*\(\s*|^\s*import\s+)['"]([^'"]+)['"]/g;
 
 function walkFiles(dir) {
   if (!fs.existsSync(dir)) return [];
@@ -69,29 +72,70 @@ for (const file of files) {
       RAW_TW_COLOR_RE.lastIndex = 0;
     }
 
-    if (
-      (rel.startsWith('src/core/') || rel.startsWith('src/design-system/')) &&
-      /from\s+['"]@\/features\//.test(line)
-    ) {
-      violations.push(`${loc} -> Core/design-system must not depend on src/features/`);
-    }
-
-    if (rel.startsWith('src/features/')) {
-      const currentFeature = rel.split('/')[2];
-      const match = line.match(/from\s+['"]@\/features\/([^/'"]+)\/([^'"]+)['"]/);
-      if (match && match[1] !== currentFeature && match[2] !== 'index') {
+    if (!isTest && rel.startsWith('src/features/') && rel.endsWith('.tsx')) {
+      if (SHORTCUT_GLYPH_RE.test(line)) {
         violations.push(
-          `${loc} -> Deep cross-feature import forbidden; import "@/features/${match[1]}" barrel`,
+          `${loc} -> Hardcoded shortcut modifier glyph in JSX; use registry.ts + <Keycap />`,
         );
       }
-      const relCross = line.match(/from\s+['"]\.\.\/([^/'"]+)(?:\/([^'"]+))?['"]/);
-      if (relCross && relCross[1] !== currentFeature) {
-        violations.push(
-          `${loc} -> Relative cross-feature import "../${relCross[1]}" forbidden; import "@/features/${relCross[1]}" barrel`,
-        );
+    }
+
+    const specs = [...line.matchAll(SPECIFIER_RE)].map((m) => m[1]);
+    for (const rawSpec of specs) {
+      let spec = rawSpec;
+      if (rawSpec.startsWith('../')) {
+        const resolved = path.resolve(path.dirname(file), rawSpec);
+        const relTarget = path.relative(SRC_DIR, resolved).replace(/\\/g, '/');
+        if (!relTarget.startsWith('..')) {
+          spec = `@/${relTarget}`;
+        }
+      }
+
+      if (!rel.startsWith('src/core/ipc/') && spec.startsWith('@tauri-apps/')) {
+        violations.push(`${loc} -> Forbidden @tauri-apps/* import outside src/core/ipc/`);
+      }
+      if (
+        (rel.startsWith('src/core/') || rel.startsWith('src/design-system/')) &&
+        spec.startsWith('@/features/')
+      ) {
+        violations.push(`${loc} -> Core/design-system must not depend on src/features/`);
+      }
+      if (
+        !isTest &&
+        rel.startsWith('src/design-system/') &&
+        (spec === '@/core/ipc' ||
+          spec.startsWith('@/core/ipc/') ||
+          spec === '@/skins' ||
+          spec.startsWith('@/skins/'))
+      ) {
+        violations.push(`${loc} -> src/design-system/ must not depend on @/core/ipc or @/skins`);
+      }
+      if (rel.startsWith('src/features/')) {
+        const currentFeature = rel.split('/')[2];
+        const aliasMatch = spec.match(/^@\/features\/([^/]+)(?:\/(.+))?$/);
+        if (aliasMatch && aliasMatch[1] !== currentFeature) {
+          if (rawSpec.startsWith('../')) {
+            violations.push(
+              `${loc} -> Relative cross-feature import "${rawSpec}" forbidden; import "@/features/${aliasMatch[1]}" barrel`,
+            );
+          } else if (aliasMatch[2] && aliasMatch[2] !== 'index') {
+            violations.push(
+              `${loc} -> Deep cross-feature import forbidden; import "@/features/${aliasMatch[1]}" barrel`,
+            );
+          }
+        }
       }
     }
   });
+
+  if (!isTest && rel.startsWith('src/features/') && rel.endsWith('.tsx')) {
+    for (const match of content.matchAll(NATIVE_HTML_TITLE_RE)) {
+      const lineNo = content.slice(0, match.index).split('\n').length;
+      violations.push(
+        `${rel}:${lineNo} -> Native HTML title= attribute forbidden in features JSX; use data-tooltip`,
+      );
+    }
+  }
 }
 
 if (violations.length > 0) {

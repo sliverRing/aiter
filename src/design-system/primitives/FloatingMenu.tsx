@@ -2,11 +2,13 @@ import {
   type ReactNode,
   type RefObject,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
 } from 'react';
 import { createPortal } from 'react-dom';
+import { pushEscapeLayer } from './escapeStack';
 
 export interface PopoverCoords {
   left: number;
@@ -35,11 +37,14 @@ export function useDismissiblePopover(
   menuRef: RefObject<HTMLElement | null>,
   anchorRef?: RefObject<HTMLElement | null>,
 ): void {
+  const popoverId = useId();
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
   useEffect(() => {
     if (!open || typeof window === 'undefined') return;
+
+    const removeEscape = pushEscapeLayer(popoverId, () => onCloseRef.current(), 'popover');
 
     const handleMouseDown = (event: MouseEvent) => {
       const target = event.target as Node | null;
@@ -49,28 +54,20 @@ export function useDismissiblePopover(
       onCloseRef.current();
     };
 
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return;
-      event.preventDefault();
-      event.stopPropagation();
-      onCloseRef.current();
-    };
-
     const handleScrollOrResize = () => {
       onCloseRef.current();
     };
 
     window.addEventListener('mousedown', handleMouseDown, true);
-    window.addEventListener('keydown', handleKeyDown, true);
     window.addEventListener('resize', handleScrollOrResize);
     window.addEventListener('scroll', handleScrollOrResize, true);
     return () => {
+      removeEscape();
       window.removeEventListener('mousedown', handleMouseDown, true);
-      window.removeEventListener('keydown', handleKeyDown, true);
       window.removeEventListener('resize', handleScrollOrResize);
       window.removeEventListener('scroll', handleScrollOrResize, true);
     };
-  }, [open, menuRef, anchorRef]);
+  }, [open, popoverId, menuRef, anchorRef]);
 }
 
 export interface FloatingMenuProps {

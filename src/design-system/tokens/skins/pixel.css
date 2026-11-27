@@ -203,6 +203,7 @@
   }
 
   :root[data-chrome-style="pixel"] .keycap-flat,
+  :root[data-chrome-style="pixel"] .shortcut-keycap,
   [data-skin-preview="pixel"] .skin-preview-keycap {
     font-family: var(--font-display);
     font-size: 9px;

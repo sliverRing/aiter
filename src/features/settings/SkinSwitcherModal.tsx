@@ -109,6 +109,7 @@ export function SkinSwitcherModal() {
         />
       }
       title={t('skinSwitcher.title')}
+      ariaLabel={t('skinSwitcher.title')}
     >
       <div ref={listRef} className="max-h-[340px] space-y-0.5 overflow-y-auto p-1.5">
         {BUILTIN_SKINS.map((skin, idx) => {

@@ -4,12 +4,13 @@ import {
   MAX_ACTIVE_WEBGL_CONTEXTS,
   acquireWebgl,
   getActiveWebglPaneIds,
+  installWebgl2PrecisionPatch,
   isWebglBlocked,
-  isWebkitWebglAtlasUnsafe,
   markWebglContextLost,
   releaseWebgl,
   resetWebglPoolForTests,
   touchWebgl,
+  upgradeWebgl2FragmentPrecision,
 } from './webglPool';
 
 describe('webglPool', () => {
@@ -65,21 +66,45 @@ describe('webglPool', () => {
     expect(isWebglBlocked('pane-a')).toBe(true);
   });
 
-  it('flags macOS WKWebView / Safari WebKit as unsafe for WebGL2 glyph atlas while allowing Chromium/Firefox', () => {
-    expect(
-      isWebkitWebglAtlasUnsafe(
-        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)',
-      ),
-    ).toBe(true);
-    expect(
-      isWebkitWebglAtlasUnsafe(
-        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-      ),
-    ).toBe(false);
-    expect(
-      isWebkitWebglAtlasUnsafe(
-        'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:132.0) Gecko/20100101 Firefox/132.0',
-      ),
-    ).toBe(false);
+  it('upgrades WebGL2 fragment shader lowp float precision to highp and locks LINEAR atlas filtering', () => {
+    const glyphFrag = `#version 300 es
+precision lowp float;
+
+in vec2 v_texcoord;
+flat in int v_texpage;
+out vec4 outColor;`;
+    expect(upgradeWebgl2FragmentPrecision(glyphFrag)).toContain('precision highp float;');
+    expect(upgradeWebgl2FragmentPrecision(glyphFrag)).not.toContain('precision lowp float;');
+
+    const vertexShader = `#version 300 es
+layout (location = 0) in vec2 a_unitquad;
+void main() {}`;
+    expect(upgradeWebgl2FragmentPrecision(vertexShader)).toBe(vertexShader);
+
+    const compiledSources: string[] = [];
+    const texParams: Array<[number, number, number]> = [];
+    const mockProto = {
+      shaderSource(_shader: WebGLShader, source: string) {
+        compiledSources.push(source);
+      },
+      generateMipmap(_target: number) {},
+      texParameteri(target: number, pname: number, param: number) {
+        texParams.push([target, pname, param]);
+      },
+    };
+
+    expect(installWebgl2PrecisionPatch(mockProto)).toBe(true);
+    // Idempotent second install must not double-wrap
+    expect(installWebgl2PrecisionPatch(mockProto)).toBe(true);
+
+    mockProto.shaderSource({} as WebGLShader, glyphFrag);
+    expect(compiledSources).toHaveLength(1);
+    expect(compiledSources[0]).toContain('precision highp float;');
+
+    mockProto.generateMipmap(0x0de1);
+    expect(texParams).toEqual([
+      [0x0de1, 0x2801, 0x2601],
+      [0x0de1, 0x2800, 0x2601],
+    ]);
   });
 });

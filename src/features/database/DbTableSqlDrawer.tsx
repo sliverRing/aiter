@@ -9,6 +9,7 @@ import type {
 import { formatAppError, useI18n } from '@/core/i18n';
 import { dbQueryCancel, dbQueryExec, normalizeIpcError } from '@/core/ipc';
 import { SkinIcon } from '@/design-system/icons';
+import { IconButton, useResizeDrag } from '@/design-system/primitives';
 import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
 import { DbFeedMenu } from './DbFeedMenu';
@@ -103,22 +104,21 @@ export function DbTableSqlDrawer({
   );
   runQueryRef.current = runSql;
 
+  const trackResize = useResizeDrag();
   const startResize = (e: ReactMouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
     e.preventDefault();
     setResizing(true);
     const startY = e.clientY;
     const startH = drawerHeight;
-    const onMove = (ev: MouseEvent) => {
-      const delta = startY - ev.clientY;
-      setDrawerHeight(Math.min(400, Math.max(112, startH + delta)));
-    };
-    const onUp = () => {
-      setResizing(false);
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
-    };
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
+    trackResize(
+      'row-resize',
+      (ev) => {
+        const delta = startY - ev.clientY;
+        setDrawerHeight(Math.min(400, Math.max(112, startH + delta)));
+      },
+      () => setResizing(false),
+    );
   };
 
   const oneLinePreview = sqlText.replace(/\s+/g, ' ').trim();
@@ -138,7 +138,7 @@ export function DbTableSqlDrawer({
         <div
           role="presentation"
           onMouseDown={startResize}
-          className="-top-[3px] absolute right-0 left-0 z-10 h-[6px] cursor-row-resize"
+          className="top-0 absolute right-0 left-0 z-20 h-[6px] cursor-row-resize"
         />
       ) : null}
       <div
@@ -153,7 +153,7 @@ export function DbTableSqlDrawer({
             data-sql-drawer-toggle="true"
             onClick={() => setOpen((v) => !v)}
             aria-expanded={open}
-            title={!open ? t('db.sqlDrawerExpandHint') : undefined}
+            data-tooltip={!open ? t('db.sqlDrawerExpandHint') : undefined}
             className={[
               'inline-flex cursor-pointer items-center gap-1.5 rounded-skin-sm text-left transition-colors',
               open
@@ -274,13 +274,14 @@ export function DbTableSqlDrawer({
               <span data-tooltip={errorMsg} className="min-w-0 flex-1 truncate">
                 {errorMsg}
               </span>
-              <button
-                type="button"
+              <IconButton
+                variant="ghost"
+                label={t('pane.closeAria')}
                 onClick={() => setErrorMsg(null)}
-                className="shrink-0 cursor-pointer rounded-[3px] px-1 text-muted hover:bg-hover hover:text-primary"
+                className="h-[20px] w-[20px] shrink-0 px-0"
               >
-                ×
-              </button>
+                <SkinIcon name="close" size={14} packId={packId} />
+              </IconButton>
             </div>
           ) : explainText ? (
             <pre className="max-h-[72px] shrink-0 overflow-auto border-b border-subtle bg-terminal/65 px-3 py-1.5 font-mono text-[10.5px] text-accent-alt">

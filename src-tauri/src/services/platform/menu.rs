@@ -23,6 +23,7 @@ pub struct NativeMenuStrings {
     pub open_project: &'static str,
     pub new_general_terminal: &'static str,
     pub new_db_workbench: &'static str,
+    pub close_tab: &'static str,
     pub close_window: &'static str,
     pub edit_menu: &'static str,
     pub undo: &'static str,
@@ -55,6 +56,7 @@ const ZH_CN_STRINGS: NativeMenuStrings = NativeMenuStrings {
     open_project: "打开项目...",
     new_general_terminal: "新建通用终端 (~)",
     new_db_workbench: "数据库工作台",
+    close_tab: "关闭标签页 / 分屏",
     close_window: "关闭窗口",
     edit_menu: "编辑",
     undo: "撤销",
@@ -87,6 +89,7 @@ const EN_US_STRINGS: NativeMenuStrings = NativeMenuStrings {
     open_project: "Open Project...",
     new_general_terminal: "New General Terminal (~)",
     new_db_workbench: "Database Workbench",
+    close_tab: "Close Tab / Pane",
     close_window: "Close Window",
     edit_menu: "Edit",
     undo: "Undo",
@@ -205,23 +208,47 @@ fn build_file_submenu<R: Runtime>(
         None::<&str>,
     )?;
     let sep = PredefinedMenuItem::separator(app)?;
-    #[cfg(target_os = "macos")]
-    let close_item = PredefinedMenuItem::close_window(app, Some(s.close_window))?;
-    #[cfg(not(target_os = "macos"))]
-    let close_item = MenuItem::with_id(app, "app.quit", s.quit, true, Some("CmdOrCtrl+Q"))?;
-
-    Submenu::with_items(
+    let close_tab_item = MenuItem::with_id(
         app,
-        s.file_menu,
+        "file.close-active",
+        s.close_tab,
         true,
-        &[
-            &open_item,
-            &new_scratch_item,
-            &new_db_item,
-            &sep,
-            &close_item,
-        ],
-    )
+        Some("CmdOrCtrl+W"),
+    )?;
+    #[cfg(target_os = "macos")]
+    {
+        Submenu::with_items(
+            app,
+            s.file_menu,
+            true,
+            &[
+                &open_item,
+                &new_scratch_item,
+                &new_db_item,
+                &sep,
+                &close_tab_item,
+            ],
+        )
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let sep2 = PredefinedMenuItem::separator(app)?;
+        let quit_item = MenuItem::with_id(app, "app.quit", s.quit, true, Some("CmdOrCtrl+Q"))?;
+        Submenu::with_items(
+            app,
+            s.file_menu,
+            true,
+            &[
+                &open_item,
+                &new_scratch_item,
+                &new_db_item,
+                &sep,
+                &close_tab_item,
+                &sep2,
+                &quit_item,
+            ],
+        )
+    }
 }
 
 fn build_edit_submenu<R: Runtime>(
@@ -250,7 +277,13 @@ fn build_window_submenu<R: Runtime>(
     let minimize = PredefinedMenuItem::minimize(app, Some(s.minimize))?;
     let zoom = PredefinedMenuItem::maximize(app, Some(s.zoom))?;
     let sep = PredefinedMenuItem::separator(app)?;
-    let close_window = PredefinedMenuItem::close_window(app, Some(s.close_window))?;
+    let close_window = MenuItem::with_id(
+        app,
+        "window.close-window",
+        s.close_window,
+        true,
+        Some("CmdOrCtrl+Shift+W"),
+    )?;
     let submenu = Submenu::with_items(
         app,
         s.window_menu,

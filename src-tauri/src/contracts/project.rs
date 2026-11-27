@@ -20,6 +20,10 @@ pub enum SplitLayoutNode {
         #[serde(default)]
         live_cwd: Option<String>,
         #[serde(default)]
+        worktree_root: Option<String>,
+        #[serde(default)]
+        worktree_branch: Option<String>,
+        #[serde(default)]
         ai_session_id: Option<String>,
         #[serde(default)]
         ghost_tail_lines: Vec<String>,
