@@ -1,3 +1,4 @@
+export { ShortcutsModal } from './ShortcutsModal';
 export { Titlebar } from './Titlebar';
 export { ToastOverlay } from './ToastOverlay';
 export {
@@ -6,4 +7,5 @@ export {
   hasAnyOpenModal,
   requestCloseCurrentWorkspace,
 } from './actionDispatcher';
+export { captureCurrentShortcutContext } from './resolveWorkspaceShortcutContext';
 export { useGlobalShortcuts } from './useGlobalShortcuts';

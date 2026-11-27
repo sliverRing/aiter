@@ -13,6 +13,10 @@ use crate::error::{AppError, ErrorCode};
 use crate::services::env_probe::find_executable_in_path;
 
 use super::ai_parsers::parse_session_file;
+use super::ai_parsers_extra::{
+    discover_known_project_roots, load_antigravity_hints, parse_antigravity_jsonl,
+    read_opencode_session_messages, split_aider_history_sessions, summarize_opencode_messages,
+};
 use super::db::{build_fts_query, map_sqlite_err};
 
 const MAX_SCAN_FILES: usize = 500;
@@ -21,6 +25,8 @@ pub fn cli_kind_str(kind: SessionCliKind) -> &'static str {
     match kind {
         SessionCliKind::Claude => "claude",
         SessionCliKind::Codex => "codex",
+        SessionCliKind::Antigravity => "antigravity",
+        SessionCliKind::Aider => "aider",
         SessionCliKind::Opencode => "opencode",
     }
 }
@@ -28,6 +34,8 @@ pub fn cli_kind_str(kind: SessionCliKind) -> &'static str {
 pub fn parse_cli_kind(raw: &str) -> SessionCliKind {
     match raw {
         "codex" => SessionCliKind::Codex,
+        "antigravity" => SessionCliKind::Antigravity,
+        "aider" => SessionCliKind::Aider,
         "opencode" => SessionCliKind::Opencode,
         _ => SessionCliKind::Claude,
     }
@@ -217,14 +225,39 @@ pub fn load_codex_title_map(home_dir: &Path) -> HashMap<String, String> {
     map
 }
 
-pub fn scan_ai_sessions(conn: &Connection, home_dir: &Path) -> Result<u32, AppError> {
+fn collect_antigravity_transcripts(home_dir: &Path, out: &mut Vec<(SessionCliKind, PathBuf, i64)>) {
+    for rel in [".gemini/antigravity-cli/brain", ".gemini/antigravity/brain"] {
+        let brain_dir = home_dir.join(rel);
+        let Ok(entries) = fs::read_dir(&brain_dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let conv_dir = entry.path();
+            if !conv_dir.is_dir() {
+                continue;
+            }
+            let transcript = conv_dir.join(".system_generated/logs/transcript.jsonl");
+            if transcript.is_file() {
+                let mtime = file_mtime_secs(&transcript);
+                out.push((SessionCliKind::Antigravity, transcript, mtime));
+            }
+        }
+    }
+}
+
+pub fn scan_ai_sessions(
+    conn: &Connection,
+    home_dir: &Path,
+    data_dir: &Path,
+    extra_roots: &[String],
+) -> Result<u32, AppError> {
     conn.execute(
-        "DELETE FROM ai_sessions_fts WHERE id IN (SELECT id FROM ai_sessions WHERE cli_type NOT IN ('claude', 'codex', 'opencode'))",
+        "DELETE FROM ai_sessions_fts WHERE id IN (SELECT id FROM ai_sessions WHERE cli_type NOT IN ('claude', 'codex', 'antigravity', 'aider', 'opencode'))",
         [],
     )
     .map_err(|err| map_sqlite_err(&err))?;
     conn.execute(
-        "DELETE FROM ai_sessions WHERE cli_type NOT IN ('claude', 'codex', 'opencode')",
+        "DELETE FROM ai_sessions WHERE cli_type NOT IN ('claude', 'codex', 'antigravity', 'aider', 'opencode')",
         [],
     )
     .map_err(|err| map_sqlite_err(&err))?;
@@ -248,10 +281,12 @@ pub fn scan_ai_sessions(conn: &Connection, home_dir: &Path) -> Result<u32, AppEr
         SessionCliKind::Codex,
         &mut candidates,
     );
+    collect_antigravity_transcripts(home_dir, &mut candidates);
     candidates.sort_by(|a, b| b.2.cmp(&a.2));
     candidates.truncate(MAX_SCAN_FILES);
 
     let codex_titles = load_codex_title_map(home_dir);
+    let agy_hints = load_antigravity_hints(home_dir);
     let mut updated_count: u32 = 0;
     for (cli_type, path, mtime) in candidates {
         let source_str = path.to_string_lossy().to_string();
@@ -266,7 +301,12 @@ pub fn scan_ai_sessions(conn: &Connection, home_dir: &Path) -> Result<u32, AppEr
         if existing_mtime == Some(mtime) {
             continue;
         }
-        let Some(parsed) = parse_session_file(cli_type, &path, &codex_titles) else {
+        let parsed_opt = if cli_type == SessionCliKind::Antigravity {
+            parse_antigravity_jsonl(&path, &agy_hints)
+        } else {
+            parse_session_file(cli_type, &path, &codex_titles)
+        };
+        let Some(parsed) = parsed_opt else {
             continue;
         };
         let cli_str = cli_kind_str(parsed.cli_type);
@@ -308,8 +348,68 @@ pub fn scan_ai_sessions(conn: &Connection, home_dir: &Path) -> Result<u32, AppEr
         updated_count = updated_count.saturating_add(1);
     }
 
+    updated_count = updated_count.saturating_add(scan_aider_histories(conn, data_dir, extra_roots));
     updated_count = updated_count.saturating_add(scan_opencode_sqlite(conn, home_dir));
     Ok(updated_count)
+}
+
+fn scan_aider_histories(conn: &Connection, data_dir: &Path, extra_roots: &[String]) -> u32 {
+    let roots = discover_known_project_roots(conn, data_dir, extra_roots);
+    let slices_dir = data_dir.join("aider-slices");
+    let mut added = 0u32;
+    for repo in roots {
+        let hist_path = Path::new(&repo).join(".aider.chat.history.md");
+        if !hist_path.is_file() {
+            continue;
+        }
+        let mtime = file_mtime_secs(&hist_path);
+        let prev_mtime: Option<i64> = conn
+            .query_row(
+                "SELECT MAX(source_mtime) FROM ai_sessions WHERE cli_type = 'aider' AND cwd = ?1",
+                params![repo],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        if prev_mtime == Some(mtime) {
+            continue;
+        }
+        for (slice_path, parsed) in split_aider_history_sessions(&hist_path, &repo, &slices_dir) {
+            let row_id = format!("aider:{}", parsed.session_id);
+            let slice_str = slice_path.to_string_lossy().to_string();
+            if conn
+                .execute(
+                    "INSERT INTO ai_sessions (id, cli_type, session_id, cwd, git_branch, title, preview, message_count, source_path, archived_path, pinned, updated_at, source_mtime)
+                     VALUES (?1, 'aider', ?2, ?3, NULL, ?4, ?5, ?6, ?7, NULL, 0, ?8, ?9)
+                     ON CONFLICT(cli_type, session_id) DO UPDATE SET
+                       cwd = excluded.cwd, title = excluded.title, preview = excluded.preview,
+                       message_count = excluded.message_count, source_path = excluded.source_path,
+                       updated_at = excluded.updated_at, source_mtime = excluded.source_mtime",
+                    params![
+                        row_id,
+                        parsed.session_id,
+                        parsed.cwd,
+                        parsed.title,
+                        parsed.preview,
+                        i64::from(parsed.message_count),
+                        slice_str,
+                        parsed.updated_at,
+                        mtime
+                    ],
+                )
+                .is_ok()
+            {
+                let _ = conn.execute("DELETE FROM ai_sessions_fts WHERE id = ?1", params![row_id]);
+                let _ = conn.execute(
+                    "INSERT INTO ai_sessions_fts (id, title, preview, cwd) VALUES (?1, ?2, ?3, ?4)",
+                    params![row_id, parsed.title, parsed.preview, parsed.cwd],
+                );
+                added = added.saturating_add(1);
+            }
+        }
+    }
+    added
 }
 
 fn scan_opencode_sqlite(conn: &Connection, home_dir: &Path) -> u32 {
@@ -361,25 +461,33 @@ fn scan_opencode_sqlite(conn: &Connection, home_dir: &Path) -> u32 {
             };
             let updated_at = chrono::DateTime::<chrono::Utc>::from_timestamp(secs, 0)
                 .map_or_else(|| chrono::Utc::now().to_rfc3339(), |dt| dt.to_rfc3339());
-            let clean_title = if title.trim().is_empty() {
-                "OpenCode session".to_string()
-            } else {
-                title
-            };
+            let oc_msgs = read_opencode_session_messages(&path, &sid);
+            let (clean_title, preview, msg_cnt) = summarize_opencode_messages(&title, &oc_msgs);
             if conn
                 .execute(
                     "INSERT INTO ai_sessions (id, cli_type, session_id, cwd, git_branch, title, preview, message_count, source_path, archived_path, pinned, updated_at, source_mtime)
-                     VALUES (?1, 'opencode', ?2, ?3, NULL, ?4, ?4, 1, ?5, NULL, 0, ?6, ?7)
+                     VALUES (?1, 'opencode', ?2, ?3, NULL, ?4, ?5, ?6, ?7, NULL, 0, ?8, ?9)
                      ON CONFLICT(cli_type, session_id) DO UPDATE SET
-                       cwd = excluded.cwd, title = excluded.title, updated_at = excluded.updated_at",
-                    params![row_id, sid, cwd, clean_title, src_str, updated_at, ts_ms],
+                       cwd = excluded.cwd, title = excluded.title, preview = excluded.preview,
+                       message_count = excluded.message_count, updated_at = excluded.updated_at",
+                    params![
+                        row_id,
+                        sid,
+                        cwd,
+                        clean_title,
+                        preview,
+                        i64::from(msg_cnt),
+                        src_str,
+                        updated_at,
+                        ts_ms
+                    ],
                 )
                 .is_ok()
             {
                 let _ = conn.execute("DELETE FROM ai_sessions_fts WHERE id = ?1", params![row_id]);
                 let _ = conn.execute(
-                    "INSERT INTO ai_sessions_fts (id, title, preview, cwd) VALUES (?1, ?2, ?2, ?3)",
-                    params![row_id, clean_title, cwd],
+                    "INSERT INTO ai_sessions_fts (id, title, preview, cwd) VALUES (?1, ?2, ?3, ?4)",
+                    params![row_id, clean_title, preview, cwd],
                 );
                 added = added.saturating_add(1);
             }
@@ -406,7 +514,7 @@ pub fn query_ai_sessions(
                 "SELECT s.id, s.cli_type, s.session_id, s.cwd, s.git_branch, s.title, s.preview, s.message_count, s.archived_path, s.pinned, s.updated_at
                  FROM ai_sessions s
                  JOIN ai_sessions_fts f ON f.id = s.id
-                 WHERE ai_sessions_fts MATCH ?1 AND s.cli_type IN ('claude', 'codex', 'opencode') AND (?2 IS NULL OR s.cli_type = ?2)
+                 WHERE ai_sessions_fts MATCH ?1 AND s.cli_type IN ('claude', 'codex', 'antigravity', 'aider', 'opencode') AND (?2 IS NULL OR s.cli_type = ?2)
                  ORDER BY s.pinned DESC, s.updated_at DESC
                  LIMIT 300",
             )
@@ -421,7 +529,7 @@ pub fn query_ai_sessions(
             .prepare(
                 "SELECT id, cli_type, session_id, cwd, git_branch, title, preview, message_count, archived_path, pinned, updated_at
                  FROM ai_sessions
-                 WHERE cli_type IN ('claude', 'codex', 'opencode') AND (?1 IS NULL OR cli_type = ?1)
+                 WHERE cli_type IN ('claude', 'codex', 'antigravity', 'aider', 'opencode') AND (?1 IS NULL OR cli_type = ?1)
                  ORDER BY pinned DESC, updated_at DESC
                  LIMIT 300",
             )
@@ -477,9 +585,13 @@ pub fn read_ai_session_detail(conn: &Connection, id: &str) -> Result<AiSessionDe
             "Session file not found on disk",
         ));
     }
-    let empty_titles = HashMap::new();
-    let messages = parse_session_file(summary.cli_type, &target, &empty_titles)
-        .map_or_else(Vec::new, |p| p.messages);
+    let messages = if summary.cli_type == SessionCliKind::Opencode {
+        read_opencode_session_messages(&target, &summary.session_id)
+    } else {
+        let empty_titles = HashMap::new();
+        parse_session_file(summary.cli_type, &target, &empty_titles)
+            .map_or_else(Vec::new, |p| p.messages)
+    };
     Ok(AiSessionDetail { summary, messages })
 }
 
@@ -515,18 +627,20 @@ pub fn toggle_pin_ai_session(
             })
             .collect();
         let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("jsonl");
-        let dest_dir = data_dir.join("archives").join(&cli_str);
-        fs::create_dir_all(&dest_dir)
-            .map_err(|err| AppError::new(ErrorCode::ConfigIoError, err.to_string()))?;
-        let dest = dest_dir.join(format!("{safe_sid}.{ext}"));
-        if src.is_file() {
+        let dest_str = if ext != "db" && ext != "sqlite" && src.is_file() {
+            let dest_dir = data_dir.join("archives").join(&cli_str);
+            fs::create_dir_all(&dest_dir)
+                .map_err(|err| AppError::new(ErrorCode::ConfigIoError, err.to_string()))?;
+            let dest = dest_dir.join(format!("{safe_sid}.{ext}"));
             let tmp = dest_dir.join(format!(".{safe_sid}.{ext}.tmp"));
             fs::copy(src, &tmp)
                 .map_err(|err| AppError::new(ErrorCode::ConfigIoError, err.to_string()))?;
             fs::rename(&tmp, &dest)
                 .map_err(|err| AppError::new(ErrorCode::ConfigIoError, err.to_string()))?;
-        }
-        let dest_str = dest.is_file().then(|| dest.to_string_lossy().to_string());
+            dest.is_file().then(|| dest.to_string_lossy().to_string())
+        } else {
+            None
+        };
         conn.execute(
             "UPDATE ai_sessions SET pinned = 1, archived_path = ?1 WHERE id = ?2",
             params![dest_str, id],
@@ -555,10 +669,12 @@ pub fn toggle_pin_ai_session(
 pub fn find_latest_session_for_cwd(
     conn: &Connection,
     home_dir: &Path,
+    data_dir: &Path,
     cli_type: SessionCliKind,
     cwd: &str,
 ) -> Result<Option<AiSessionSummary>, AppError> {
-    let _ = scan_ai_sessions(conn, home_dir);
+    let extra = [cwd.to_string()];
+    let _ = scan_ai_sessions(conn, home_dir, data_dir, &extra);
     let matches = query_ai_sessions(
         conn,
         HistoryScope::Project,

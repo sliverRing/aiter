@@ -70,6 +70,7 @@ export interface OpenDbTabRequest {
   draftSql?: string | undefined;
   initialFilters?: DbFilterCondition[] | undefined;
   initialSort?: DbSortSpec | null | undefined;
+  initialViewMode?: 'data' | 'structure' | 'ddl' | undefined;
   envTag?: DbEnvTag | undefined;
   forceNew?: boolean | undefined;
 }
@@ -499,6 +500,7 @@ export const usePeekStore = create<PeekState>((set, get) => ({
       const nextTabs =
         req.initialFilters !== undefined ||
         req.initialSort !== undefined ||
+        req.initialViewMode !== undefined ||
         req.draftSql !== undefined
           ? updateTabById(state.tabs, existing.id, (t) => ({
               ...t,
@@ -510,6 +512,11 @@ export const usePeekStore = create<PeekState>((set, get) => ({
                 initialFilters: req.initialFilters ?? t.dbMeta?.initialFilters,
                 initialSort:
                   req.initialSort !== undefined ? req.initialSort : t.dbMeta?.initialSort,
+                initialViewMode: req.initialViewMode ?? t.dbMeta?.initialViewMode,
+                viewModeNonce:
+                  req.initialViewMode !== undefined
+                    ? (t.dbMeta?.viewModeNonce ?? 0) + 1
+                    : t.dbMeta?.viewModeNonce,
                 envTag: req.envTag ?? t.dbMeta?.envTag,
               },
             }))
@@ -558,6 +565,8 @@ export const usePeekStore = create<PeekState>((set, get) => ({
         draftSql: req.draftSql ?? '',
         initialFilters: req.initialFilters,
         initialSort: req.initialSort,
+        initialViewMode: req.initialViewMode,
+        viewModeNonce: req.initialViewMode ? 1 : 0,
         envTag: req.envTag,
       },
     };

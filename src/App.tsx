@@ -36,6 +36,7 @@ import {
   sftpSetRoot,
   sftpUpload,
   windowGetBootContext,
+  windowOpenDbWorkbench,
   windowOpenProject,
   windowOpenRemoteSftp,
   windowOpenScratch,
@@ -62,6 +63,7 @@ import { SshManagerModal, useRemoteStore } from '@/features/remote';
 import { useSearchStore } from '@/features/search';
 import { SettingsModal, SkinSwitcherModal } from '@/features/settings';
 import {
+  ShortcutsModal,
   Titlebar,
   ToastOverlay,
   requestCloseCurrentWorkspace,
@@ -84,6 +86,7 @@ function WorkspaceApp() {
   useGlobalShortcuts();
 
   const workspaceKind = useWorkspaceStore((s) => s.workspaceKind);
+  const dbTerminalOpen = useWorkspaceStore((s) => s.dbTerminalOpen);
   const bootReady = useWorkspaceStore((s) => s.bootReady);
   const projectRoot = useWorkspaceStore((s) => s.projectRoot);
   const presetsLoaded = usePresetStore((s) => s.loaded);
@@ -92,6 +95,8 @@ function WorkspaceApp() {
   const peekPresentation = usePeekStore((s) => s.presentation);
   const peekDockSide = usePeekStore((s) => s.dockSide);
   const scratchInitializedRef = useRef(false);
+  const dbWorkbenchInitializedRef = useRef(false);
+  const dbTerminalInitializedRef = useRef(false);
 
   useEffect(() => {
     const windowLabel = getCurrentWindowLabel();
@@ -116,6 +121,7 @@ function WorkspaceApp() {
       const forceWelcome = params.get('welcome') === '1';
       const initialProject = params.get('project');
       const isScratch = params.get('scratch') === '1';
+      const isDbWorkbenchParam = params.get('dbWorkbench') === '1';
       const scratchCwd = params.get('cwd');
       const isRemoteSftp = params.get('remoteSftp') === '1';
       const remoteHostId = params.get('hostId') ?? '';
@@ -180,6 +186,8 @@ function WorkspaceApp() {
           await useTreeStore.getState().initProject(remoteRoot, { remote: true });
         } else if (initialProject) {
           await ws.initWindow(initialProject);
+        } else if (isDbWorkbenchParam) {
+          ws.enterDatabaseWorkbench();
         } else if (isScratch) {
           ws.enterScratchHome(bootCtx?.homeDir || '/', scratchCwd);
         } else if (bootCtx?.pendingProjectPath) {
@@ -194,18 +202,14 @@ function WorkspaceApp() {
           if (restorePlan?.quarantined) {
             await ws.initWindow(null);
             showToast(translate()('history.crashLoopQuarantinedToast'), 'error');
-          } else if (saved?.startupBehavior === 'scratch-home') {
-            ws.enterScratchHome(bootCtx?.homeDir || '/');
-          } else if (
-            saved?.startupBehavior !== 'welcome' &&
-            restorePlan &&
-            restorePlan.windows.length > 0
-          ) {
+          } else if (restorePlan && restorePlan.windows.length > 0) {
             const primary =
               restorePlan.windows.find((w) => w.focused) ?? restorePlan.windows[0] ?? null;
             const others = restorePlan.windows.filter((w) => w !== primary);
             if (primary?.workspaceKind === 'scratch-home') {
               ws.enterScratchHome(bootCtx?.homeDir || '/', primary.scratchCwd);
+            } else if (primary?.workspaceKind === 'database-workbench') {
+              ws.enterDatabaseWorkbench();
             } else if (primary?.workspaceKind === 'local-project' && primary.projectRoot) {
               await ws.initWindow(primary.projectRoot).catch(() => ws.initWindow(null));
             } else if (primary?.workspaceKind === 'remote-sftp' && primary.remoteHostId) {
@@ -217,12 +221,16 @@ function WorkspaceApp() {
             for (const extra of others) {
               if (extra.workspaceKind === 'scratch-home') {
                 void windowOpenScratch(extra.scratchCwd).catch(() => {});
+              } else if (extra.workspaceKind === 'database-workbench') {
+                void windowOpenDbWorkbench().catch(() => {});
               } else if (extra.workspaceKind === 'local-project' && extra.projectRoot) {
                 void windowOpenProject(extra.projectRoot, null).catch(() => {});
               } else if (extra.workspaceKind === 'remote-sftp' && extra.remoteHostId) {
                 void windowOpenRemoteSftp(extra.remoteHostId, extra.remoteRoot).catch(() => {});
               }
             }
+          } else if (saved?.startupBehavior === 'scratch-home') {
+            ws.enterScratchHome(bootCtx?.homeDir || '/');
           } else {
             await ws.initWindow(null);
           }
@@ -509,8 +517,20 @@ function WorkspaceApp() {
       .getState()
       .initForProject(cfg, allPresets, usePresetStore.getState().detectMap);
     void useTreeStore.getState().initProject(projectRoot);
-    void useDatabaseStore.getState().initForProject(projectRoot);
-    void usePeekStore.getState().restoreHotExit(projectRoot);
+    void Promise.all([
+      useDatabaseStore.getState().initForProject(projectRoot),
+      usePeekStore.getState().restoreHotExit(projectRoot),
+    ]).then(() => {
+      if (useWorkspaceStore.getState().projectRoot !== projectRoot) return;
+      const restoredConnIds = new Set<string>();
+      for (const tab of usePeekStore.getState().tabs) {
+        const cid = tab.dbMeta?.connectionId;
+        if (cid) restoredConnIds.add(cid);
+      }
+      for (const cid of restoredConnIds) {
+        void useDatabaseStore.getState().connectAndInspect(cid, true);
+      }
+    });
   }, [projectRoot, presetsLoaded]);
 
   useEffect(() => {
@@ -527,6 +547,69 @@ function WorkspaceApp() {
       .getState()
       .initForScratch(usePresetStore.getState().presets, ws.scratchInitialCwd || ws.homeDir || '/');
   }, [workspaceKind, projectRoot, presetsLoaded, bootReady]);
+
+  useEffect(() => {
+    if (workspaceKind !== 'database-workbench' || projectRoot || !bootReady) {
+      dbWorkbenchInitializedRef.current = false;
+      dbTerminalInitializedRef.current = false;
+      return;
+    }
+    if (!dbWorkbenchInitializedRef.current) {
+      dbWorkbenchInitializedRef.current = true;
+      usePeekStore.getState().reset();
+      useWorkbenchPanesStore.getState().reset();
+      useTerminalStore.getState().resetWorkspace();
+      void Promise.all([
+        useDatabaseStore.getState().initForProject(null),
+        usePeekStore.getState().restoreHotExit('__aiter_db_workbench__'),
+      ]).then(() => {
+        if (useWorkspaceStore.getState().workspaceKind !== 'database-workbench') return;
+        const restoredConnIds = new Set<string>();
+        for (const tab of usePeekStore.getState().tabs) {
+          const cid = tab.dbMeta?.connectionId;
+          if (cid) restoredConnIds.add(cid);
+        }
+        for (const cid of restoredConnIds) {
+          void useDatabaseStore.getState().connectAndInspect(cid, true);
+        }
+      });
+    }
+    if (dbTerminalOpen && presetsLoaded && !dbTerminalInitializedRef.current) {
+      dbTerminalInitializedRef.current = true;
+      const ws = useWorkspaceStore.getState();
+      useTerminalStore
+        .getState()
+        .initForScratch(usePresetStore.getState().presets, ws.homeDir || '/');
+    }
+  }, [workspaceKind, projectRoot, dbTerminalOpen, presetsLoaded, bootReady]);
+
+  useEffect(() => {
+    if (workspaceKind !== 'database-workbench' || projectRoot) return;
+    let peekTimer: ReturnType<typeof setTimeout> | null = null;
+    let lastHotExitJson = JSON.stringify(usePeekStore.getState().buildHotExitState());
+    const flushDbHotExit = () => {
+      const hotExit = usePeekStore.getState().buildHotExitState();
+      void historyHotExitSave('__aiter_db_workbench__', hotExit).catch(() => {});
+    };
+    const unsubPeek = usePeekStore.subscribe(() => {
+      const hotExit = usePeekStore.getState().buildHotExitState();
+      const nextJson = JSON.stringify(hotExit);
+      if (nextJson === lastHotExitJson) return;
+      lastHotExitJson = nextJson;
+      if (peekTimer !== null) clearTimeout(peekTimer);
+      peekTimer = setTimeout(() => {
+        void historyHotExitSave('__aiter_db_workbench__', hotExit).catch(() => {});
+      }, 500);
+    });
+    window.addEventListener('blur', flushDbHotExit);
+    window.addEventListener('beforeunload', flushDbHotExit);
+    return () => {
+      if (peekTimer !== null) clearTimeout(peekTimer);
+      window.removeEventListener('blur', flushDbHotExit);
+      window.removeEventListener('beforeunload', flushDbHotExit);
+      unsubPeek();
+    };
+  }, [workspaceKind, projectRoot]);
 
   useEffect(() => {
     if (!projectRoot || workspaceKind === 'remote-sftp') return;
@@ -554,7 +637,11 @@ function WorkspaceApp() {
       lastJson = nextJson;
       if (timer !== null) clearTimeout(timer);
       timer = setTimeout(() => {
-        void useWorkspaceStore.getState().persistLastLayout(layout);
+        const cur = useTerminalStore.getState();
+        if (cur.tabs.length > 0) {
+          const enriched = captureLayoutSyncWithGhostTails(cur.tabs, cur.activeTabId, cur.panes);
+          void useWorkspaceStore.getState().persistLastLayout(enriched);
+        }
       }, 500);
     });
     const unsubPeek = usePeekStore.subscribe(() => {
@@ -576,16 +663,25 @@ function WorkspaceApp() {
       lastJson = nextJson;
       if (timer !== null) clearTimeout(timer);
       timer = setTimeout(() => {
-        void useWorkspaceStore.getState().persistLastLayout(layout);
+        const cur = useTerminalStore.getState();
+        if (cur.tabs.length > 0) {
+          const enriched = captureLayoutSyncWithGhostTails(cur.tabs, cur.activeTabId, cur.panes);
+          void useWorkspaceStore.getState().persistLastLayout(enriched);
+        }
       }, 500);
     });
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') flushWithGhost();
+    };
     window.addEventListener('blur', flushWithGhost);
     window.addEventListener('beforeunload', flushWithGhost);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       if (timer !== null) clearTimeout(timer);
       if (peekTimer !== null) clearTimeout(peekTimer);
       window.removeEventListener('blur', flushWithGhost);
       window.removeEventListener('beforeunload', flushWithGhost);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       unsub();
       unsubPeek();
       unsubWorkbench();
@@ -653,6 +749,7 @@ function WorkspaceApp() {
         <DbTransferModal />
         <DbMcpModal />
         <SettingsModal />
+        <ShortcutsModal />
         <SkinSwitcherModal />
         <PathRegisterModal onToast={showToast} />
         <InstallRecipeModal onRunInstall={handleRunInstall} onToast={showToast} />
@@ -666,21 +763,37 @@ function WorkspaceApp() {
       <SkinAmbientStage variant="workspace" chromeStyle={chromeStyle} fxEnabled={fxEnabled} />
       <Titlebar />
       <div className="relative z-10 flex min-h-0 flex-1 overflow-hidden px-2 pb-2">
-        {projectRoot || workspaceKind === 'scratch-home' ? <FileSidebar /> : null}
+        {projectRoot ||
+        workspaceKind === 'scratch-home' ||
+        workspaceKind === 'database-workbench' ? (
+          <FileSidebar />
+        ) : null}
         <main
           data-workspace-main="true"
           className={[
             'relative flex min-h-0 min-w-0 flex-1 overflow-hidden',
-            peekPresentation === 'pinned' && peekDockSide === 'left'
-              ? 'flex-row-reverse'
-              : peekPresentation === 'pinned' && peekDockSide === 'bottom'
-                ? 'flex-col'
-                : 'flex-row',
+            workspaceKind === 'database-workbench' && !dbTerminalOpen
+              ? 'flex-row'
+              : peekPresentation === 'pinned' && peekDockSide === 'left'
+                ? 'flex-row-reverse'
+                : peekPresentation === 'pinned' && peekDockSide === 'bottom'
+                  ? 'flex-col'
+                  : 'flex-row',
           ].join(' ')}
         >
           <CustomBackgroundStage slot="workspace" />
-          <SplitTreeView />
-          {projectRoot || workspaceKind === 'scratch-home' ? <GlassPeekPanel /> : null}
+          {workspaceKind === 'database-workbench' && !dbTerminalOpen ? (
+            <GlassPeekPanel standaloneCanvas />
+          ) : (
+            <>
+              <SplitTreeView />
+              {projectRoot ||
+              workspaceKind === 'scratch-home' ||
+              workspaceKind === 'database-workbench' ? (
+                <GlassPeekPanel />
+              ) : null}
+            </>
+          )}
         </main>
       </div>
       {projectRoot || workspaceKind === 'scratch-home' ? <QuickOpenModal /> : null}
@@ -693,6 +806,7 @@ function WorkspaceApp() {
       <DbTransferModal />
       <DbMcpModal />
       <SettingsModal />
+      <ShortcutsModal />
       <SkinSwitcherModal />
       <PathRegisterModal onToast={showToast} />
       <InstallRecipeModal onRunInstall={handleRunInstall} onToast={showToast} />

@@ -10,6 +10,7 @@ export type ActionId =
   | 'workspace.historyCenter'
   | 'workspace.sshManager'
   | 'workspace.databasePanel'
+  | 'workspace.shortcutsModal'
   | 'workspace.settings'
   | 'terminal.newTab'
   | 'terminal.reopenClosed'
@@ -119,6 +120,13 @@ export const ACTION_SHORTCUTS: Record<ActionId, ShortcutBinding> = {
     macKeycap: ['Cmd', 'Opt', 'B'],
     winKeycap: ['Ctrl', 'Alt', 'B'],
     descriptionKey: 'shortcuts.databasePanel',
+    scopes: GLOBAL_SCOPES,
+  },
+  'workspace.shortcutsModal': {
+    id: 'workspace.shortcutsModal',
+    macKeycap: ['Cmd', '/'],
+    winKeycap: ['Ctrl', '/'],
+    descriptionKey: 'titlebar.shortcutsAria',
     scopes: GLOBAL_SCOPES,
   },
   'workspace.settings': {

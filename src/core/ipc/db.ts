@@ -34,8 +34,12 @@ import type {
 } from '@/core/contracts/generated';
 import { invokeCommand } from './client';
 
-export async function dbConnectionsList(): Promise<DbConnectionConfig[]> {
-  return invokeCommand<DbConnectionConfig[]>('db_connections_list');
+export async function dbConnectionsList(
+  projectRoot?: string | null,
+): Promise<DbConnectionConfig[]> {
+  return invokeCommand<DbConnectionConfig[]>('db_connections_list', {
+    projectRoot: projectRoot ?? null,
+  });
 }
 
 export async function dbConnectionSave(req: DbConnectionSaveRequest): Promise<DbConnectionConfig> {
@@ -221,6 +225,8 @@ export async function dbTransferCancel(transferId: string): Promise<void> {
   return invokeCommand<void>('db_transfer_cancel', { transferId });
 }
 
-export async function dbMcpStatus(): Promise<DbMcpStatus> {
-  return invokeCommand<DbMcpStatus>('db_mcp_status');
+export async function dbMcpStatus(projectRoot?: string | null): Promise<DbMcpStatus> {
+  return invokeCommand<DbMcpStatus>('db_mcp_status', {
+    projectRoot: projectRoot ?? null,
+  });
 }

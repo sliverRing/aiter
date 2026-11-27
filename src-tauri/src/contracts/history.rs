@@ -63,6 +63,8 @@ pub struct WindowRestorePlan {
 pub enum SessionCliKind {
     Claude,
     Codex,
+    Antigravity,
+    Aider,
     Opencode,
 }
 

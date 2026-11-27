@@ -40,6 +40,7 @@ import { DbCellContextMenu, type DbCellContextTarget } from './DbCellContextMenu
 import { DbCellValueBadge } from './DbCellValueBadge';
 import { DbFeedMenu } from './DbFeedMenu';
 import { DbProdBanner } from './DbProdBanner';
+import { DbSqlCodeBlock } from './DbSqlCodeBlock';
 import { DbTableSqlDrawer } from './DbTableSqlDrawer';
 import { DbTableStructurePane } from './DbTableStructurePane';
 import {
@@ -104,7 +105,19 @@ export function DbTableTabView({ tabId, connection, meta, onUpdateMeta }: DbTabl
 
   const tableName = meta.tableName ?? '';
   const schemaName = meta.schemaName ?? null;
-  const [viewMode, setViewMode] = useState<'data' | 'structure' | 'ddl'>('data');
+  const [viewMode, setViewMode] = useState<'data' | 'structure' | 'ddl'>(
+    () => meta.initialViewMode ?? 'data',
+  );
+  const lastViewModeNonceRef = useRef(meta.viewModeNonce ?? 0);
+  useEffect(() => {
+    const nextNonce = meta.viewModeNonce ?? 0;
+    if (nextNonce !== lastViewModeNonceRef.current) {
+      lastViewModeNonceRef.current = nextNonce;
+      if (meta.initialViewMode) {
+        setViewMode(meta.initialViewMode);
+      }
+    }
+  }, [meta.initialViewMode, meta.viewModeNonce]);
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = useState(100);
   const [filters, setFilters] = useState<DbFilterCondition[]>(() => meta.initialFilters ?? []);
@@ -780,11 +793,52 @@ export function DbTableTabView({ tabId, connection, meta, onUpdateMeta }: DbTabl
                 }}
               />
             </>
+          ) : tableMeta ? (
+            <>
+              <DbFeedMenu
+                label={t('db.feedDdlToAi')}
+                compact
+                buildPayload={() =>
+                  `-- Table DDL (${connection.name})\n${buildTableDdlSnippet(tableMeta)}`
+                }
+              />
+              {viewMode === 'structure' ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    openDbTab({
+                      kind: 'db-designer',
+                      title: `Design · ${tableName}`,
+                      connectionId: connection.id,
+                      schemaName,
+                      tableName,
+                      envTag: connection.envTag,
+                    })
+                  }
+                  className="skin-btn-secondary h-[26px] cursor-pointer px-2.5 text-[11px] font-medium"
+                >
+                  {t('db.editTableStructureBtn')}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() =>
+                    void copyWithToast(buildTableDdlSnippet(tableMeta), t('db.valueCopiedToast'))
+                  }
+                  className="skin-btn-primary h-[26px] cursor-pointer px-3 text-[11px] font-medium"
+                >
+                  {t('db.copyDdlBtn')}
+                </button>
+              )}
+            </>
           ) : null}
 
           <button
             type="button"
-            onClick={() => void fetchPage()}
+            onClick={() => {
+              if (viewMode !== 'data') void refreshSchemaSilent(connection.id);
+              void fetchPage();
+            }}
             data-tooltip={t('db.refreshSchema')}
             className="cursor-pointer rounded-skin-sm p-1.5 text-muted hover:bg-hover hover:text-primary"
           >
@@ -893,7 +947,6 @@ export function DbTableTabView({ tabId, connection, meta, onUpdateMeta }: DbTabl
           mode={viewMode}
           connection={connection}
           schemaName={schemaName}
-          tableName={tableName}
           tableMeta={tableMeta}
         />
       ) : (
@@ -1376,11 +1429,11 @@ export function DbTableTabView({ tabId, connection, meta, onUpdateMeta }: DbTabl
       )}
 
       {sqlPreview ? (
-        <div className="panel-content-enter max-h-[140px] shrink-0 overflow-y-auto border-t border-strong bg-drawer p-2.5 font-mono text-[11px] text-primary">
-          {sqlPreview.map((s) => (
-            <div key={s}>{s}</div>
-          ))}
-        </div>
+        <DbSqlCodeBlock
+          code={sqlPreview.join('\n')}
+          fillHeight={false}
+          className="panel-content-enter max-h-[150px] shrink-0 overflow-hidden border-t border-strong bg-drawer"
+        />
       ) : null}
 
       <DbTableSqlDrawer

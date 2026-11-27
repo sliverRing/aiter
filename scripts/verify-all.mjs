@@ -39,7 +39,7 @@ function checkBrandHygiene() {
       const rel = path.relative(ROOT_DIR, file).replace(/\\/g, '/');
       const lines = fs.readFileSync(file, 'utf8').split('\n');
       lines.forEach((line, idx) => {
-        if (/gemini/i.test(line)) {
+        if (/gemini(?!\/antigravity)/i.test(line)) {
           forbiddenCliViolations.push(`${rel}:${idx + 1}: ${line.trim()}`);
         }
         if (rel.startsWith('src/core/contracts/generated/')) return;

@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Arc;
 
 use tauri::{Emitter, Manager, RunEvent, WindowEvent};
@@ -43,8 +43,16 @@ pub fn handle_menu_event_id(id: &str) -> Option<&'static str> {
 
 fn handle_menu_event(app: &tauri::AppHandle, event: &tauri::menu::MenuEvent) {
     let id = event.id().as_ref();
+    if id == "app.quit" {
+        quit_application(app);
+        return;
+    }
     if id == "file.new-scratch-terminal" {
         let _ = platform::quick_terminal::open_scratch_window(app, None);
+        return;
+    }
+    if id == "file.new-db-workbench" {
+        let _ = platform::quick_terminal::open_db_workbench_window(app);
         return;
     }
     let Some(mode) = handle_menu_event_id(id) else {
@@ -85,6 +93,7 @@ pub struct AppState {
     pub db_manager: Arc<DbManager>,
     pub window_registry: WindowRegistry,
     pub app_quitting: AtomicBool,
+    pub last_window_sync_ms: AtomicI64,
     pub platform: PlatformState,
     pub ctl_server: platform::ctl_server::CtlServerHandle,
     pub ide_bridge: services::ide_bridge::IdeBridgeHandle,
@@ -133,6 +142,15 @@ pub(crate) fn collect_open_workspace_windows(
             })
         })
         .collect()
+}
+
+pub fn quit_application(app_handle: &tauri::AppHandle) {
+    let state = app_handle.state::<AppState>();
+    if !state.app_quitting.swap(true, Ordering::SeqCst) {
+        let entries = collect_open_workspace_windows(app_handle);
+        let _ = state.history_service.save_window_session(entries, true);
+    }
+    app_handle.exit(0);
 }
 
 pub(crate) fn sync_live_window_session(app_handle: &tauri::AppHandle) {
@@ -291,6 +309,7 @@ fn setup_app(
         db_manager,
         window_registry: WindowRegistry::new_with_main(),
         app_quitting: AtomicBool::new(false),
+        last_window_sync_ms: AtomicI64::new(0),
         platform: platform_state,
         ctl_server,
         ide_bridge,
@@ -433,6 +452,8 @@ pub fn run() {
             commands::platform::window_get_boot_context,
             commands::platform::window_open_scratch,
             commands::platform::window_mark_scratch,
+            commands::platform::window_open_db_workbench,
+            commands::platform::window_mark_db_workbench,
             commands::platform::window_set_title,
             commands::platform::platform_get_status,
             commands::platform::platform_quick_terminal_toggle,
@@ -495,8 +516,24 @@ pub fn run() {
         ])
         .on_menu_event(|app, event| handle_menu_event(app, &event))
         .on_window_event(|window, event| {
-            if matches!(event, WindowEvent::Destroyed) {
-                cleanup_window_resources(window);
+            let lbl = window.label();
+            let is_workspace =
+                lbl != platform::quick_terminal::QUICK_TERMINAL_LABEL && !lbl.starts_with("peek-");
+            match event {
+                WindowEvent::Destroyed => cleanup_window_resources(window),
+                WindowEvent::Focused(true) if is_workspace => {
+                    sync_live_window_session(window.app_handle());
+                }
+                WindowEvent::Moved(_) | WindowEvent::Resized(_) if is_workspace => {
+                    let now_ms = chrono::Utc::now().timestamp_millis();
+                    let state = window.state::<AppState>();
+                    let prev = state.last_window_sync_ms.load(Ordering::Relaxed);
+                    if now_ms.saturating_sub(prev) >= 800 {
+                        state.last_window_sync_ms.store(now_ms, Ordering::Relaxed);
+                        sync_live_window_session(window.app_handle());
+                    }
+                }
+                _ => {}
             }
         })
         .setup(move |app| setup_app(app, env_service, pty_manager));

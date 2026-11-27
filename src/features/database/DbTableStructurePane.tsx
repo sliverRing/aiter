@@ -1,17 +1,15 @@
 import type { DbConnectionConfig, DbTableMeta } from '@/core/contracts/generated';
 import { useI18n } from '@/core/i18n';
-import { copyWithToast } from '@/core/utils';
 import { SkinIcon } from '@/design-system/icons';
 import { usePeekStore } from '@/features/peek';
 import { useSkinStore } from '@/skins';
-import { DbFeedMenu } from './DbFeedMenu';
+import { DbSqlCodeBlock } from './DbSqlCodeBlock';
 import { buildTableDdlSnippet } from './privacyMask';
 
 export interface DbTableStructurePaneProps {
   mode: 'structure' | 'ddl';
   connection: DbConnectionConfig;
   schemaName: string | null;
-  tableName: string;
   tableMeta: DbTableMeta | null;
 }
 
@@ -19,7 +17,6 @@ export function DbTableStructurePane({
   mode,
   connection,
   schemaName,
-  tableName,
   tableMeta,
 }: DbTableStructurePaneProps) {
   const { t } = useI18n();
@@ -38,49 +35,8 @@ export function DbTableStructurePane({
 
   if (mode === 'ddl') {
     return (
-      <div className="panel-content-enter flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 text-[12px]">
-            <SkinIcon name="db-console" size={14} packId={packId} className="text-accent-alt" />
-            <span className="font-mono font-semibold text-primary">
-              {schemaName ? `${schemaName}.${tableName}` : tableName}
-            </span>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <DbFeedMenu
-              label={t('db.feedDdlToAi')}
-              compact
-              buildPayload={() => `-- Table DDL (${connection.name})\n${ddlText}`}
-            />
-            <button
-              type="button"
-              onClick={() =>
-                openDbTab({
-                  kind: 'db-console',
-                  title: `DDL · ${tableName}`,
-                  connectionId: connection.id,
-                  schemaName,
-                  draftSql: ddlText,
-                  envTag: connection.envTag,
-                  forceNew: true,
-                })
-              }
-              className="skin-btn-secondary h-[26px] cursor-pointer px-2.5 text-[11px] font-medium"
-            >
-              {t('db.openInConsoleBtn')}
-            </button>
-            <button
-              type="button"
-              onClick={() => void copyWithToast(ddlText, t('db.valueCopiedToast'))}
-              className="skin-btn-primary h-[26px] cursor-pointer px-3 text-[11px] font-medium"
-            >
-              {t('db.copyDdlBtn')}
-            </button>
-          </div>
-        </div>
-        <pre className="skin-card-section min-h-0 flex-1 overflow-auto p-4 font-mono text-[12px] leading-relaxed text-primary select-text">
-          {ddlText}
-        </pre>
+      <div className="panel-content-enter flex min-h-0 flex-1 flex-col overflow-hidden">
+        <DbSqlCodeBlock code={ddlText} className="min-h-0 flex-1 overflow-hidden" />
       </div>
     );
   }
@@ -88,34 +44,9 @@ export function DbTableStructurePane({
   return (
     <div className="panel-content-enter flex-1 space-y-4 overflow-y-auto p-4 text-[12px]">
       <section className="space-y-2">
-        <div className="flex items-center justify-between px-0.5">
-          <h3 className="text-[11px] font-semibold text-muted">
-            {t('db.structureColumnsTitle', { count: tableMeta.columns.length })}
-          </h3>
-          <div className="flex items-center gap-1.5">
-            <DbFeedMenu
-              label={t('db.feedDdlToAi')}
-              compact
-              buildPayload={() => `-- Table DDL (${connection.name})\n${ddlText}`}
-            />
-            <button
-              type="button"
-              onClick={() =>
-                openDbTab({
-                  kind: 'db-designer',
-                  title: `Design · ${tableName}`,
-                  connectionId: connection.id,
-                  schemaName,
-                  tableName,
-                  envTag: connection.envTag,
-                })
-              }
-              className="skin-btn-secondary h-[26px] cursor-pointer px-2.5 text-[11px] font-medium"
-            >
-              {t('db.editTableStructureBtn')}
-            </button>
-          </div>
-        </div>
+        <h3 className="px-0.5 text-[11px] font-semibold text-muted">
+          {t('db.structureColumnsTitle', { count: tableMeta.columns.length })}
+        </h3>
 
         <div className="skin-card-section overflow-hidden">
           <table className="w-full border-collapse text-left text-[11.5px]">

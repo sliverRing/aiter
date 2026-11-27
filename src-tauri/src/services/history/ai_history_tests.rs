@@ -242,3 +242,118 @@ fn resolves_native_titles_flags_injected_messages_and_returns_not_found_for_miss
 
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn scans_antigravity_aider_and_opencode_with_full_message_details() {
+    let base = std::env::temp_dir().join(format!("aiter-ai-5cli-{}", Uuid::new_v4()));
+    let home = base.join("home");
+    let data = base.join("data");
+    let repo = base.join("repo");
+    let repo_str = repo.to_string_lossy().to_string();
+
+    // 1. Antigravity transcript + history.jsonl workspace hint
+    let agy_logs = home.join(".gemini/antigravity-cli/brain/conv-agy-1/.system_generated/logs");
+    assert!(fs::create_dir_all(&agy_logs).is_ok());
+    let agy_index = home.join(".gemini/antigravity-cli/history.jsonl");
+    let index_line = format!(
+        "{{\"conversationId\":\"conv-agy-1\",\"workspace\":\"{repo_str}\",\"title\":\"Antigravity Auth Audit\"}}\n"
+    );
+    assert!(fs::write(&agy_index, index_line).is_ok());
+    let agy_transcript = concat!(
+        "{\"step_index\":0,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"status\":\"DONE\",\"created_at\":\"2026-11-26T10:00:00Z\",\"content\":\"<USER_REQUEST>\\nAudit auth flow\\n</USER_REQUEST>\"}\n",
+        "{\"step_index\":1,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"created_at\":\"2026-11-26T10:01:00Z\",\"content\":\"Auth token rotation verified.\"}\n"
+    );
+    assert!(fs::write(agy_logs.join("transcript.jsonl"), agy_transcript).is_ok());
+
+    // 2. Aider multi-session .aider.chat.history.md inside repo
+    assert!(fs::create_dir_all(&repo).is_ok());
+    let aider_md = concat!(
+        "# aider chat started at 2026-11-26 09:00:00\n\n",
+        "#### Fix parser edge case\n\n",
+        "> Added src/parser.rs to the chat\n\n",
+        "Updated parser boundary checks.\n\n",
+        "# aider chat started at 2026-11-26 11:00:00\n\n",
+        "#### Add SQL line numbers\n\n",
+        "Enabled CodeMirror lineNumbers.\n"
+    );
+    assert!(fs::write(repo.join(".aider.chat.history.md"), aider_md).is_ok());
+
+    // 3. OpenCode SQLite session + message + part tables
+    let oc_dir = home.join(".local/share/opencode");
+    assert!(fs::create_dir_all(&oc_dir).is_ok());
+    let oc_db_path = oc_dir.join("opencode.db");
+    let oc_conn = rusqlite::Connection::open(&oc_db_path);
+    assert!(oc_conn.is_ok());
+    if let Ok(c) = oc_conn {
+        assert!(c
+            .execute_batch(
+                "CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT, title TEXT, time_updated INTEGER);
+                 CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT);
+                 CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT, time_created INTEGER, data TEXT);"
+            )
+            .is_ok());
+        let _ = c.execute(
+            "INSERT INTO session (id, directory, title, time_updated) VALUES ('ses_oc_1', ?1, 'OpenCode DB Refactor', 1764154800000)",
+            rusqlite::params![repo_str],
+        );
+        let _ = c.execute(
+            "INSERT INTO message (id, session_id, time_created, data) VALUES ('msg_1', 'ses_oc_1', 1764154800000, '{\"role\":\"user\"}')",
+            [],
+        );
+        let _ = c.execute(
+            "INSERT INTO part (id, message_id, session_id, time_created, data) VALUES ('prt_1', 'msg_1', 'ses_oc_1', 1764154800000, '{\"type\":\"text\",\"text\":\"Optimize query index\"}')",
+            [],
+        );
+        let _ = c.execute(
+            "INSERT INTO message (id, session_id, time_created, data) VALUES ('msg_2', 'ses_oc_1', 1764154805000, '{\"role\":\"assistant\"}')",
+            [],
+        );
+        let _ = c.execute(
+            "INSERT INTO part (id, message_id, session_id, time_created, data) VALUES ('prt_2', 'msg_2', 'ses_oc_1', 1764154805000, '{\"type\":\"text\",\"text\":\"Added composite index on status.\"}')",
+            [],
+        );
+    }
+
+    let Ok(svc) = HistoryService::new(data) else {
+        return;
+    };
+    let sessions = svc
+        .scan_and_list_ai_sessions(&AiSessionQuery {
+            home_dir: &home,
+            scope: HistoryScope::Project,
+            project_root: Some(&repo_str),
+            path_env: None,
+            cli_filter: None,
+            query: "",
+            limit: 20,
+        })
+        .unwrap_or_default();
+
+    // 1 Antigravity + 2 Aider blocks + 1 OpenCode = 4 sessions in this project
+    assert_eq!(sessions.len(), 4);
+
+    let agy_detail = svc.read_ai_session_detail("antigravity:conv-agy-1");
+    assert!(agy_detail.as_ref().is_ok_and(|d| {
+        d.summary.title == "Antigravity Auth Audit"
+            && d.messages.len() == 2
+            && d.messages[0].content == "Audit auth flow"
+    }));
+
+    let oc_detail = svc.read_ai_session_detail("opencode:ses_oc_1");
+    assert!(oc_detail.as_ref().is_ok_and(|d| {
+        d.messages.len() == 2 && d.messages[1].content.contains("composite index")
+    }));
+
+    let aider_latest = sessions
+        .iter()
+        .find(|s| s.cli_type == SessionCliKind::Aider && s.session_id.starts_with("latest:"));
+    assert!(aider_latest.is_some());
+    if let Some(a) = aider_latest {
+        let aider_detail = svc.read_ai_session_detail(&a.id);
+        assert!(aider_detail.as_ref().is_ok_and(|d| {
+            d.messages.len() == 2 && d.messages[0].content == "Add SQL line numbers"
+        }));
+    }
+
+    let _ = fs::remove_dir_all(&base);
+}

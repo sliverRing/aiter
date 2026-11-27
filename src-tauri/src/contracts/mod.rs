@@ -82,9 +82,9 @@ mod bindings {
         SshHostConfig, SshHostSaveRequest, SshHostSource, SshHostStats, SshHostTestResult,
         SshTunnelAcquireRequest, SshTunnelInfo, SshTunnelStatus, StartupBehavior, TablePageRequest,
         TerminalCursorStyle, TurnCheckpoint, TurnCheckpointCreateResult, TurnCheckpointDiffEntry,
-        TurnCheckpointPreview, VibrancyMaterial, WindowBootContext, WindowOpenProjectResult,
-        WindowOpenRemoteSftpResult, WindowOpenScratchResult, WindowRestorePlan, WorkspaceKind,
-        WorkspaceSnapshotRecord,
+        TurnCheckpointPreview, VibrancyMaterial, WindowBootContext, WindowOpenDbWorkbenchResult,
+        WindowOpenProjectResult, WindowOpenRemoteSftpResult, WindowOpenScratchResult,
+        WindowRestorePlan, WorkspaceKind, WorkspaceSnapshotRecord,
     };
 
     #[test]
@@ -135,6 +135,7 @@ mod bindings {
         WorkspaceKind::export_all(&cfg)?;
         WindowBootContext::export_all(&cfg)?;
         WindowOpenScratchResult::export_all(&cfg)?;
+        WindowOpenDbWorkbenchResult::export_all(&cfg)?;
         CliInstallStatus::export_all(&cfg)?;
         FinderActionStatus::export_all(&cfg)?;
         PlatformStatus::export_all(&cfg)?;

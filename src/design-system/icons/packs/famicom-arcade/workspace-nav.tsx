@@ -72,6 +72,15 @@ export const workspaceNavIcons = {
       <path d="M5.5 10.2h5" />
     </ArcadeFrame>
   ),
+  'keyboard-shortcuts': (p) => (
+    <ArcadeFrame {...p}>
+      <path d="M2 3.5h12v9H2z" fill="currentColor" fillOpacity={0.12} />
+      <rect x="4" y="5.5" width="1.8" height="1.8" fill="var(--accent)" stroke="none" />
+      <rect x="7.1" y="5.5" width="1.8" height="1.8" fill="var(--accent)" stroke="none" />
+      <rect x="10.2" y="5.5" width="1.8" height="1.8" fill="var(--accent)" stroke="none" />
+      <rect x="4.8" y="9" width="6.4" height="1.6" fill="var(--accent-alt)" stroke="none" />
+    </ArcadeFrame>
+  ),
   'draft-box': (p) => (
     <ArcadeFrame {...p}>
       <path d="M2.5 2.5h11v11h-11z" fill="currentColor" fillOpacity={0.1} />

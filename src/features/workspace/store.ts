@@ -15,13 +15,16 @@ import {
   projectRemoveRecent,
   projectSaveConfig,
   windowCloseCleanup,
+  windowMarkDbWorkbench,
   windowMarkScratch,
   windowOpenProject,
   windowRegisterProject,
   windowSetTitle,
 } from '@/core/ipc';
 
-export type SettingsTabId = 'general' | 'appearance' | 'cli' | 'shortcuts';
+import type { ShortcutSurfaceContext } from '@/core/shortcuts/contextualShortcuts';
+
+export type SettingsTabId = 'general' | 'appearance' | 'cli';
 
 let pickingFolder = false;
 
@@ -44,6 +47,7 @@ interface WorkspaceState {
   remoteEnvTag: SshEnvTag | null;
   followTerminalCwd: boolean;
   showRemoteStats: boolean;
+  dbTerminalOpen: boolean;
   bootReady: boolean;
   projectRoot: string | null;
   projectConfig: ProjectConfig | null;
@@ -56,9 +60,14 @@ interface WorkspaceState {
   settingsOpen: boolean;
   settingsTab: SettingsTabId;
   skinSwitcherOpen: boolean;
+  shortcutsModalOpen: boolean;
+  shortcutsInitialContext: ShortcutSurfaceContext | null;
   confirmRequest: ConfirmRequest | null;
   setHomeDir: (homeDir: string) => void;
   enterScratchHome: (homeDir: string, initialCwd?: string | null) => void;
+  enterDatabaseWorkbench: () => void;
+  toggleDbTerminal: () => void;
+  setDbTerminalOpen: (open: boolean) => void;
   initRemoteSftp: (
     hostId: string,
     hostName: string,
@@ -86,6 +95,8 @@ interface WorkspaceState {
   closeSettings: () => void;
   setSettingsTab: (tab: SettingsTabId) => void;
   setSkinSwitcherOpen: (open: boolean) => void;
+  openShortcutsModal: (ctx?: ShortcutSurfaceContext | null) => void;
+  closeShortcutsModal: () => void;
   requestConfirm: (req: ConfirmRequest) => void;
   clearConfirm: () => void;
 }
@@ -100,6 +111,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   remoteEnvTag: null,
   followTerminalCwd: false,
   showRemoteStats: true,
+  dbTerminalOpen: false,
   bootReady: false,
   projectRoot: null,
   projectConfig: null,
@@ -112,6 +124,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   settingsOpen: false,
   settingsTab: 'general',
   skinSwitcherOpen: false,
+  shortcutsModalOpen: false,
+  shortcutsInitialContext: null,
   confirmRequest: null,
   setHomeDir: (homeDir) => set({ homeDir }),
   enterScratchHome: (homeDir, initialCwd) => {
@@ -132,6 +146,25 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     void windowMarkScratch(label).catch(() => {});
     void windowSetTitle(label, 'Aiter — ~').catch(() => {});
   },
+  enterDatabaseWorkbench: () => {
+    const label = get().windowLabel;
+    set({
+      workspaceKind: 'database-workbench',
+      scratchInitialCwd: null,
+      remoteHostId: null,
+      remoteHostName: null,
+      remoteEnvTag: null,
+      dbTerminalOpen: false,
+      bootReady: true,
+      projectRoot: null,
+      projectConfig: null,
+      sidebarCollapsed: false,
+    });
+    void windowMarkDbWorkbench(label).catch(() => {});
+    void windowSetTitle(label, 'Aiter — Database').catch(() => {});
+  },
+  toggleDbTerminal: () => set((s) => ({ dbTerminalOpen: !s.dbTerminalOpen })),
+  setDbTerminalOpen: (dbTerminalOpen) => set({ dbTerminalOpen }),
   initRemoteSftp: (hostId, hostName, remoteRoot, envTag = null) => {
     const label = get().windowLabel;
     set({
@@ -325,11 +358,26 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set((state) => ({
       settingsOpen: true,
       skinSwitcherOpen: false,
+      shortcutsModalOpen: false,
       settingsTab: tab ?? state.settingsTab,
     })),
   closeSettings: () => set({ settingsOpen: false }),
   setSettingsTab: (settingsTab) => set({ settingsTab }),
-  setSkinSwitcherOpen: (skinSwitcherOpen) => set({ skinSwitcherOpen }),
+  setSkinSwitcherOpen: (skinSwitcherOpen) =>
+    set((state) => ({
+      skinSwitcherOpen,
+      shortcutsModalOpen: skinSwitcherOpen ? false : state.shortcutsModalOpen,
+    })),
+  openShortcutsModal: (ctx = null) =>
+    set({
+      shortcutsModalOpen: true,
+      shortcutsInitialContext: ctx,
+      settingsOpen: false,
+      skinSwitcherOpen: false,
+      quickOpenVisible: false,
+      commandPaletteVisible: false,
+    }),
+  closeShortcutsModal: () => set({ shortcutsModalOpen: false }),
   requestConfirm: (confirmRequest) => set({ confirmRequest }),
   clearConfirm: () => set({ confirmRequest: null }),
 }));

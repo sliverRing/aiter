@@ -4,6 +4,7 @@ import { useI18n } from '@/core/i18n';
 import { ideBridgeSyncContext } from '@/core/ipc';
 import { useToastStore } from '@/core/toast';
 import { usePresence, useResizeDrag } from '@/design-system/primitives';
+import { DatabaseEmptyStage } from '@/features/database';
 import {
   buildAdversarialReviewPrompt,
   collectLeafPaneIds,
@@ -22,14 +23,17 @@ import { useWorkbenchPanesStore } from './workbenchPanesStore';
 
 type ResizeEdge = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
 
-export function GlassPeekPanel() {
+export interface GlassPeekPanelProps {
+  standaloneCanvas?: boolean | undefined;
+}
+
+export function GlassPeekPanel({ standaloneCanvas = false }: GlassPeekPanelProps = {}) {
   const { t } = useI18n();
   const trackResize = useResizeDrag();
   const windowLabel = useWorkspaceStore((s) => s.windowLabel);
   const workspaceKind = useWorkspaceStore((s) => s.workspaceKind);
   const projectRoot = useWorkspaceStore((s) => s.projectRoot) ?? '';
   const isRemoteSftp = workspaceKind === 'remote-sftp';
-  const [ideBridgeMuted, setIdeBridgeMuted] = useState(false);
 
   const activeTabRoot = useTerminalStore(
     (s) => s.tabs.find((tab) => tab.id === s.activeTabId)?.root,
@@ -147,20 +151,11 @@ export function GlassPeekPanel() {
         selectedText: isOpen ? (activeSelection?.text ?? null) : null,
         openTabs: isOpen ? openTabs : [],
         diagnostics: [],
-        muted: ideBridgeMuted,
+        muted: false,
       }).catch(() => {});
     }, 150);
     return () => window.clearTimeout(timer);
-  }, [
-    isOpen,
-    isRemoteSftp,
-    projectRoot,
-    windowLabel,
-    primaryTab,
-    activeSelection,
-    tabsState,
-    ideBridgeMuted,
-  ]);
+  }, [isOpen, isRemoteSftp, projectRoot, windowLabel, primaryTab, activeSelection, tabsState]);
 
   const handleSendToRivalReview = (tab: (typeof tabsState)[number]) => {
     const term = useTerminalStore.getState();
@@ -201,8 +196,11 @@ export function GlassPeekPanel() {
     },
   });
 
-  const visible =
-    isOpen && Boolean(relPath) && (Boolean(projectRoot) || workspaceKind === 'scratch-home');
+  const canRenderOverlay =
+    Boolean(projectRoot) ||
+    workspaceKind === 'scratch-home' ||
+    workspaceKind === 'database-workbench';
+  const visible = isOpen && Boolean(relPath) && canRenderOverlay;
   const { mounted, phase } = usePresence(visible, 170);
   const lastDockRef = useRef<'left' | 'right'>(dodge.dockSide);
   const lastPathRef = useRef<string | null>(relPath);
@@ -212,10 +210,22 @@ export function GlassPeekPanel() {
   }
   const activeRelPath = relPath ?? lastPathRef.current;
 
-  if (!mounted || !activeRelPath || (!projectRoot && workspaceKind !== 'scratch-home')) return null;
+  if (standaloneCanvas) {
+    if (tabsState.length === 0 || !primaryTab) {
+      return (
+        <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
+          <DatabaseEmptyStage />
+        </div>
+      );
+    }
+  } else if (!mounted || !activeRelPath || !canRenderOverlay) {
+    return null;
+  }
 
   const secondaryTab =
-    presentation === 'expanded' && secondaryTabId && secondaryTabId !== primaryTab?.id
+    (standaloneCanvas || presentation === 'expanded') &&
+    secondaryTabId &&
+    secondaryTabId !== primaryTab?.id
       ? (tabsState.find((tab) => tab.id === secondaryTabId) ?? null)
       : null;
   const splitOptions = tabsState
@@ -398,10 +408,6 @@ export function GlassPeekPanel() {
       splitOptions={isSecondary ? splitOptions : undefined}
       onToggleMarkdownSplit={!isSecondary ? toggleMarkdownSplit : undefined}
       onSendToLocalAi={isRemoteSftp ? () => void handleSendToLocalAi(tab) : undefined}
-      ideBridgeMuted={!isSecondary && !isRemoteSftp ? ideBridgeMuted : undefined}
-      onToggleIdeBridgeMuted={
-        !isSecondary && !isRemoteSftp ? () => setIdeBridgeMuted((m) => !m) : undefined
-      }
       onSendToRivalReview={
         !isSecondary && !isRemoteSftp ? () => handleSendToRivalReview(tab) : undefined
       }
@@ -439,7 +445,7 @@ export function GlassPeekPanel() {
       <GlassPeekTabBar
         tabs={tabsState}
         activeTabId={activePeekTabId}
-        presentation={presentation}
+        presentation={standaloneCanvas ? 'expanded' : presentation}
         dockSide={dockSide}
         onSelectTab={selectPeekTab}
         onCloseTab={(tabId) => closePeekTab(tabId)}
@@ -447,13 +453,15 @@ export function GlassPeekPanel() {
         canSplitCompare={tabsState.length >= 2}
         splitCompareActive={Boolean(secondaryTab)}
         onToggleSplitCompare={toggleSplitCompare}
-        onToggleExpand={toggleExpanded}
-        onSetDockSide={setDockSide}
-        onSetFloating={setFloatingMode}
-        onStartPanelDrag={presentation !== 'expanded' ? startPanelDrag : undefined}
-        onResetFloating={() => setFloatingRect(null)}
-        onDetach={isRemoteSftp ? undefined : () => void detachToWindow()}
-        onClose={() => close()}
+        onToggleExpand={standaloneCanvas ? undefined : toggleExpanded}
+        onSetDockSide={standaloneCanvas ? undefined : setDockSide}
+        onSetFloating={standaloneCanvas ? undefined : setFloatingMode}
+        onStartPanelDrag={
+          standaloneCanvas || presentation === 'expanded' ? undefined : startPanelDrag
+        }
+        onResetFloating={standaloneCanvas ? undefined : () => setFloatingRect(null)}
+        onDetach={standaloneCanvas || isRemoteSftp ? undefined : () => void detachToWindow()}
+        onClose={standaloneCanvas ? undefined : () => close()}
       />
       {primaryTab ? (
         secondaryTab ? (
@@ -489,6 +497,10 @@ export function GlassPeekPanel() {
       </span>
     </div>
   ) : null;
+
+  if (standaloneCanvas) {
+    return <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">{panelInner}</div>;
+  }
 
   if (presentation === 'expanded') {
     return (

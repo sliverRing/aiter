@@ -29,6 +29,7 @@ import {
 } from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
+import { captureCurrentShortcutContext } from './resolveWorkspaceShortcutContext';
 
 export function hasAnyOpenModal(): boolean {
   const ws = useWorkspaceStore.getState();
@@ -37,6 +38,7 @@ export function hasAnyOpenModal(): boolean {
     hasOpenModalInStack() ||
     ws.settingsOpen ||
     ws.skinSwitcherOpen ||
+    ws.shortcutsModalOpen ||
     ws.quickOpenVisible ||
     ws.commandPaletteVisible ||
     ws.confirmRequest !== null ||
@@ -62,6 +64,11 @@ export async function closeCurrentWorkspace(opts?: {
     await historyHotExitSave(ws.projectRoot, usePeekStore.getState().buildHotExitState()).catch(
       () => {},
     );
+  } else if (ws.workspaceKind === 'database-workbench') {
+    await historyHotExitSave(
+      '__aiter_db_workbench__',
+      usePeekStore.getState().buildHotExitState(),
+    ).catch(() => {});
   }
   const returnToWelcome = await windowCloseCheckReturnWelcome(ws.windowLabel).catch(() => false);
   if (returnToWelcome) {
@@ -109,6 +116,7 @@ function closeOtherOverlays(): void {
   const ws = useWorkspaceStore.getState();
   ws.closeSettings();
   ws.setSkinSwitcherOpen(false);
+  ws.closeShortcutsModal();
   ws.setQuickOpenVisible(false);
   ws.setCommandPaletteVisible(false);
   useDraftStore.getState().closeDraft();
@@ -120,7 +128,10 @@ export async function executeAction(actionId: ActionId): Promise<boolean> {
   const peek = usePeekStore.getState();
   const term = useTerminalStore.getState();
   const activeTab = term.tabs.find((tab) => tab.id === term.activeTabId);
-  const inWorkspace = ws.projectRoot !== null || ws.workspaceKind === 'scratch-home';
+  const inWorkspace =
+    ws.projectRoot !== null ||
+    ws.workspaceKind === 'scratch-home' ||
+    ws.workspaceKind === 'database-workbench';
   const hasProject = ws.projectRoot !== null;
   const anyModal = hasAnyOpenModal();
   const focusScope = resolveActiveFocusScope({
@@ -134,6 +145,7 @@ export async function executeAction(actionId: ActionId): Promise<boolean> {
     ![
       'workspace.sshManager',
       'shell.skinSwitcher',
+      'workspace.shortcutsModal',
       'workspace.historyCenter',
       'workspace.settings',
       'workspace.commandPalette',
@@ -186,10 +198,29 @@ export async function executeAction(actionId: ActionId): Promise<boolean> {
     }
     case 'workspace.settings':
       ws.setSkinSwitcherOpen(false);
+      ws.closeShortcutsModal();
       if (ws.settingsOpen) ws.closeSettings();
       else ws.openSettings();
       return true;
+    case 'workspace.shortcutsModal': {
+      if (ws.shortcutsModalOpen) {
+        ws.closeShortcutsModal();
+      } else {
+        const detected = captureCurrentShortcutContext();
+        closeOtherOverlays();
+        ws.openShortcutsModal(detected);
+      }
+      return true;
+    }
     case 'workspace.databasePanel':
+      if (ws.projectRoot === null && ws.workspaceKind === 'welcome') {
+        ws.enterDatabaseWorkbench();
+        return true;
+      }
+      if (ws.workspaceKind === 'database-workbench') {
+        ws.toggleSidebar();
+        return true;
+      }
       if (!inWorkspace) return false;
       if (ws.sidebarCollapsed) ws.toggleSidebar();
       useTreeStore.getState().setActiveView('database');

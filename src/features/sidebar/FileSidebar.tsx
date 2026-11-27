@@ -388,9 +388,12 @@ export function FileSidebar() {
     );
   };
 
+  const isDbWorkbench = workspaceKind === 'database-workbench';
   const displayProjectName = isRemoteSftp
     ? `${remoteHostName || 'SFTP'} · ${projectRoot}`
-    : projectName || projectRoot.split('/').filter(Boolean).pop() || t('sidebar.explorerTitle');
+    : isDbWorkbench
+      ? t('db.workbenchTitle')
+      : projectName || projectRoot.split('/').filter(Boolean).pop() || t('sidebar.explorerTitle');
 
   return (
     <div
@@ -412,7 +415,9 @@ export function FileSidebar() {
               className="flex min-w-0 items-center gap-1.5 pr-2 font-display text-[11.5px] font-semibold text-primary"
             >
               <SkinIcon
-                name={isRemoteSftp ? 'remote-server' : 'project-folder'}
+                name={
+                  isRemoteSftp ? 'remote-server' : isDbWorkbench ? 'database' : 'project-folder'
+                }
                 size={14}
                 packId={packId}
                 className="shrink-0 text-accent-alt"

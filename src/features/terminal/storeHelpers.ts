@@ -129,6 +129,8 @@ export function resolveSessionCliKind(
   const baseCmd = (command ?? '').trim().split('/').pop()?.toLowerCase() ?? '';
   if (id === 'claude' || baseCmd === 'claude') return 'claude';
   if (id === 'codex' || baseCmd === 'codex') return 'codex';
+  if (id === 'antigravity' || id === 'agy' || baseCmd === 'agy') return 'antigravity';
+  if (id === 'aider' || baseCmd === 'aider') return 'aider';
   if (id === 'opencode' || baseCmd === 'opencode') return 'opencode';
   return null;
 }
@@ -149,6 +151,16 @@ export function createLaunchSpec(
         : ['--resume', aiSessionId];
     } else if (aiSessionId && cliKind === 'codex') {
       extraResumeArgs = [forkSession ? 'fork' : 'resume', aiSessionId];
+    } else if (aiSessionId && cliKind === 'antigravity') {
+      extraResumeArgs = ['--resume', aiSessionId];
+    } else if (aiSessionId && cliKind === 'opencode') {
+      extraResumeArgs = forkSession
+        ? ['--session', aiSessionId, '--fork']
+        : ['--session', aiSessionId];
+    } else if (cliKind === 'aider') {
+      extraResumeArgs = aiSessionId?.endsWith('.md')
+        ? ['--restore-chat-history', '--chat-history-file', aiSessionId]
+        : ['--restore-chat-history'];
     } else if (preset.resumeArgs && preset.resumeArgs.length > 0) {
       extraResumeArgs = [...preset.resumeArgs];
     }

@@ -30,12 +30,15 @@ export function WelcomeView({ onOpenHistory }: WelcomeViewProps) {
   const fxEnabled = useSkinStore((s) => s.fxEnabled);
   const openSettings = useWorkspaceStore((s) => s.openSettings);
   const settingsOpen = useWorkspaceStore((s) => s.settingsOpen);
-  const skinSwitcherOpen = useWorkspaceStore((s) => s.skinSwitcherOpen);
+  const shortcutsModalOpen = useWorkspaceStore((s) => s.shortcutsModalOpen);
+  const openShortcutsModal = useWorkspaceStore((s) => s.openShortcutsModal);
+  const closeShortcutsModal = useWorkspaceStore((s) => s.closeShortcutsModal);
   const setSkinSwitcherOpen = useWorkspaceStore((s) => s.setSkinSwitcherOpen);
 
   const recentProjects = useWorkspaceStore((s) => s.recentProjects);
   const homeDir = useWorkspaceStore((s) => s.homeDir);
   const enterScratchHome = useWorkspaceStore((s) => s.enterScratchHome);
+  const enterDatabaseWorkbench = useWorkspaceStore((s) => s.enterDatabaseWorkbench);
   const browseAndOpenProject = useWorkspaceStore((s) => s.browseAndOpenProject);
   const openProjectPath = useWorkspaceStore((s) => s.openProjectPath);
   const removeRecent = useWorkspaceStore((s) => s.removeRecent);
@@ -59,12 +62,15 @@ export function WelcomeView({ onOpenHistory }: WelcomeViewProps) {
             </IconButton>
           ) : null}
           <IconButton
-            label={t('titlebar.skinSwitcherAria')}
-            shortcut={getShortcutKeycaps('shell.skinSwitcher')}
-            active={skinSwitcherOpen}
-            onClick={() => setSkinSwitcherOpen(true)}
+            label={t('titlebar.shortcutsAria')}
+            shortcut={getShortcutKeycaps('workspace.shortcutsModal')}
+            active={shortcutsModalOpen}
+            onClick={() => {
+              if (shortcutsModalOpen) closeShortcutsModal();
+              else openShortcutsModal('welcome');
+            }}
           >
-            <SkinIcon name="skin-switcher" size={14} packId={packId} />
+            <SkinIcon name="keyboard-shortcuts" size={14} packId={packId} />
           </IconButton>
           <IconButton
             label={t('titlebar.settingsAria')}
@@ -87,11 +93,11 @@ export function WelcomeView({ onOpenHistory }: WelcomeViewProps) {
           </div>
 
           <div className="mt-7 w-full">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <button
                 type="button"
                 onClick={() => void browseAndOpenProject('replace')}
-                className="welcome-cta-flat flex min-h-[70px] w-full flex-col justify-between gap-2.5 rounded-skin-lg px-4 py-3 text-left text-[13px] font-medium text-primary"
+                className="welcome-cta-flat flex min-h-[68px] w-full flex-col justify-between gap-2 rounded-skin-lg px-4 py-3 text-left text-[13px] font-medium text-primary"
               >
                 <span className="flex w-full items-center justify-between gap-2">
                   <SkinIcon
@@ -106,8 +112,25 @@ export function WelcomeView({ onOpenHistory }: WelcomeViewProps) {
               </button>
               <button
                 type="button"
+                data-welcome-db-workbench="true"
+                onClick={() => enterDatabaseWorkbench()}
+                className="welcome-cta-secondary flex min-h-[68px] w-full flex-col justify-between gap-2 rounded-skin-lg px-4 py-3 text-left text-[13px] font-medium text-secondary hover:text-primary"
+              >
+                <span className="flex w-full items-center justify-between gap-2">
+                  <SkinIcon
+                    name="database"
+                    size={18}
+                    packId={packId}
+                    className="shrink-0 text-accent-alt"
+                  />
+                  <Keycap keys={getShortcutKeycaps('workspace.databasePanel')} />
+                </span>
+                <span className="truncate">{t('welcome.openDbWorkbench')}</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => enterScratchHome(homeDir)}
-                className="welcome-cta-secondary flex min-h-[70px] w-full flex-col justify-between gap-2.5 rounded-skin-lg px-4 py-3 text-left text-[13px] font-medium text-secondary hover:text-primary"
+                className="welcome-cta-secondary flex min-h-[68px] w-full flex-col justify-between gap-2 rounded-skin-lg px-4 py-3 text-left text-[13px] font-medium text-secondary hover:text-primary"
               >
                 <span className="flex w-full items-center justify-between gap-2">
                   <SkinIcon
@@ -123,7 +146,7 @@ export function WelcomeView({ onOpenHistory }: WelcomeViewProps) {
               <button
                 type="button"
                 onClick={() => setRemoteManagerOpen(true, 'hosts')}
-                className="welcome-cta-secondary flex min-h-[70px] w-full flex-col justify-between gap-2.5 rounded-skin-lg px-4 py-3 text-left text-[13px] font-medium text-secondary hover:text-primary"
+                className="welcome-cta-secondary flex min-h-[68px] w-full flex-col justify-between gap-2 rounded-skin-lg px-4 py-3 text-left text-[13px] font-medium text-secondary hover:text-primary"
               >
                 <span className="flex w-full items-center justify-between gap-2">
                   <SkinIcon

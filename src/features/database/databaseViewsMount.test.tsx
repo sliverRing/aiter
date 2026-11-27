@@ -374,6 +374,25 @@ describe('Real DOM client mount lifecycle for Database & Glass views (useEffect 
     });
     expect(host.querySelector('.cm-editor')).toBeNull();
 
+    // Switching to DDL view renders CodeMirror with line numbers and SQL syntax highlighting
+    const ddlTabBtn = Array.from(host.querySelectorAll<HTMLButtonElement>('button')).find(
+      (b) => b.textContent?.trim() === 'DDL',
+    );
+    expect(ddlTabBtn).toBeDefined();
+    await act(async () => {
+      ddlTabBtn?.click();
+    });
+    const ddlBlock = host.querySelector('[data-sql-code-block="true"]');
+    expect(ddlBlock).not.toBeNull();
+    expect(ddlBlock?.querySelector('.cm-lineNumbers')).not.toBeNull();
+    expect(ddlBlock?.querySelector('.cm-lineWrapping')).not.toBeNull();
+    expect(ddlBlock?.querySelector('.cm-line')?.innerHTML).toContain('<span');
+    expect(
+      Array.from(host.querySelectorAll('button')).some(
+        (b) => b.textContent?.trim() === '复制 DDL' || b.textContent?.trim() === 'Copy DDL',
+      ),
+    ).toBe(true);
+
     for (const kind of ['db-console', 'db-designer', 'db-er', 'db-redis'] as const) {
       await act(async () => {
         usePeekStore.getState().openDbTab({

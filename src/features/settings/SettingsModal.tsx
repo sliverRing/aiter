@@ -6,7 +6,6 @@ import { useSkinStore } from '@/skins';
 import { AppearanceSettingsTab } from './AppearanceSettingsTab';
 import { CliSettingsTab } from './CliSettingsTab';
 import { GeneralSettingsTab } from './GeneralSettingsTab';
-import { ShortcutsSettingsTab } from './ShortcutsSettingsTab';
 
 export function SettingsModal() {
   const { t } = useI18n();
@@ -43,12 +42,6 @@ export function SettingsModal() {
       label: t('settings.tabCli'),
       subtitle: t('settings.cli.subtitle'),
       icon: 'cli-shell',
-    },
-    {
-      id: 'shortcuts',
-      label: t('settings.tabShortcuts'),
-      subtitle: t('settings.shortcuts.subtitle'),
-      icon: 'command-palette',
     },
   ];
 
@@ -122,7 +115,6 @@ export function SettingsModal() {
             {activeTab === 'general' ? <GeneralSettingsTab /> : null}
             {activeTab === 'appearance' ? <AppearanceSettingsTab /> : null}
             {activeTab === 'cli' ? <CliSettingsTab /> : null}
-            {activeTab === 'shortcuts' ? <ShortcutsSettingsTab /> : null}
           </div>
         </div>
       </section>

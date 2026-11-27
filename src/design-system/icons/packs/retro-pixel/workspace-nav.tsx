@@ -95,6 +95,18 @@ export const workspaceNavIcons = {
       <rect x="8" y="3" width="4" height="10" fill="var(--accent-alt)" fillOpacity={0.3} />
     </PixelFrame>
   ),
+  'keyboard-shortcuts': (p) => (
+    <PixelFrame {...p}>
+      <rect x="2" y="4" width="12" height="1" />
+      <rect x="2" y="11" width="12" height="1" />
+      <rect x="2" y="5" width="1" height="6" />
+      <rect x="13" y="5" width="1" height="6" />
+      <rect x="4" y="6" width="2" height="1" />
+      <rect x="7" y="6" width="2" height="1" />
+      <rect x="10" y="6" width="2" height="1" />
+      <rect x="5" y="9" width="6" height="1" fill="var(--accent)" />
+    </PixelFrame>
+  ),
   'draft-box': (p) => (
     <PixelFrame {...p}>
       <rect x="2" y="3" width="12" height="1" />

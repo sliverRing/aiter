@@ -89,9 +89,12 @@ describe('database Glass tab integration and HotExit persistence', () => {
       connectionId: 'conn-1',
       schemaName: 'public',
       tableName: 'users',
+      initialViewMode: 'ddl',
     });
     expect(id1).toBe(id2);
     expect(usePeekStore.getState().tabs).toHaveLength(1);
+    expect(usePeekStore.getState().tabs[0]?.dbMeta?.initialViewMode).toBe('ddl');
+    expect(usePeekStore.getState().tabs[0]?.dbMeta?.viewModeNonce).toBe(1);
   });
 
   it('skips redundant state updates when updateDbTabMeta receives unchanged values', () => {

@@ -22,6 +22,7 @@ pub struct NativeMenuStrings {
     pub file_menu: &'static str,
     pub open_project: &'static str,
     pub new_general_terminal: &'static str,
+    pub new_db_workbench: &'static str,
     pub close_window: &'static str,
     pub edit_menu: &'static str,
     pub undo: &'static str,
@@ -53,6 +54,7 @@ const ZH_CN_STRINGS: NativeMenuStrings = NativeMenuStrings {
     file_menu: "文件",
     open_project: "打开项目...",
     new_general_terminal: "新建通用终端 (~)",
+    new_db_workbench: "数据库工作台",
     close_window: "关闭窗口",
     edit_menu: "编辑",
     undo: "撤销",
@@ -84,6 +86,7 @@ const EN_US_STRINGS: NativeMenuStrings = NativeMenuStrings {
     file_menu: "File",
     open_project: "Open Project...",
     new_general_terminal: "New General Terminal (~)",
+    new_db_workbench: "Database Workbench",
     close_window: "Close Window",
     edit_menu: "Edit",
     undo: "Undo",
@@ -194,17 +197,30 @@ fn build_file_submenu<R: Runtime>(
         true,
         Some("CmdOrCtrl+Shift+N"),
     )?;
+    let new_db_item = MenuItem::with_id(
+        app,
+        "file.new-db-workbench",
+        s.new_db_workbench,
+        true,
+        None::<&str>,
+    )?;
     let sep = PredefinedMenuItem::separator(app)?;
     #[cfg(target_os = "macos")]
     let close_item = PredefinedMenuItem::close_window(app, Some(s.close_window))?;
     #[cfg(not(target_os = "macos"))]
-    let close_item = PredefinedMenuItem::quit(app, Some(s.quit))?;
+    let close_item = MenuItem::with_id(app, "app.quit", s.quit, true, Some("CmdOrCtrl+Q"))?;
 
     Submenu::with_items(
         app,
         s.file_menu,
         true,
-        &[&open_item, &new_scratch_item, &sep, &close_item],
+        &[
+            &open_item,
+            &new_scratch_item,
+            &new_db_item,
+            &sep,
+            &close_item,
+        ],
     )
 }
 
@@ -266,7 +282,7 @@ pub fn sync_app_menu(app: &AppHandle, pref: LocalePreference) -> tauri::Result<(
         let hide_others = PredefinedMenuItem::hide_others(app, Some(s.hide_others))?;
         let show_all = PredefinedMenuItem::show_all(app, Some(s.show_all))?;
         let sep3 = PredefinedMenuItem::separator(app)?;
-        let quit = PredefinedMenuItem::quit(app, Some(s.quit))?;
+        let quit = MenuItem::with_id(app, "app.quit", s.quit, true, Some("CmdOrCtrl+Q"))?;
         let app_submenu = Submenu::with_items(
             app,
             pkg_name,

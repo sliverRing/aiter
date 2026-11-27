@@ -12,6 +12,8 @@ vi.mock('@/core/ipc', () => ({
     Promise.resolve({ windowLabel: 'main', created: false, projectRoot: '/repo/aiter' }),
   ),
   windowRegisterProject: vi.fn(() => Promise.resolve(null)),
+  windowMarkDbWorkbench: vi.fn(() => Promise.resolve()),
+  windowMarkScratch: vi.fn(() => Promise.resolve()),
   windowSetTitle: vi.fn(() => Promise.resolve()),
   windowSetVibrancy: vi.fn(() => Promise.resolve()),
   settingsSave: vi.fn(() => Promise.resolve()),
@@ -86,13 +88,14 @@ describe('WelcomeView layout and styling', () => {
     expect(errorSpy).not.toHaveBeenCalled();
 
     const ctaGridMatch = html.match(
-      /<div class="grid grid-cols-1 gap-3 sm:grid-cols-3">[\s\S]*?<\/div>/,
+      /<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">[\s\S]*?<\/div>/,
     );
     expect(ctaGridMatch).not.toBeNull();
     const ctaGridHtml = ctaGridMatch?.[0] ?? '';
     expect(ctaGridHtml).toContain('welcome-cta-flat');
     expect(ctaGridHtml).toContain('welcome-cta-secondary');
     expect(ctaGridHtml).toContain('打开项目文件夹');
+    expect(ctaGridHtml).toContain('数据库工作台');
     expect(ctaGridHtml).toContain('打开通用终端 (~)');
     expect(ctaGridHtml).toContain('SSH 远程主机');
 

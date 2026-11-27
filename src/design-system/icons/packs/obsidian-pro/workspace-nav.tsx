@@ -64,6 +64,20 @@ export const workspaceNavIcons = {
       <path d="M8 2.8v10.4" />
     </GlassFrame>
   ),
+  'keyboard-shortcuts': (p) => (
+    <GlassFrame {...p}>
+      <rect
+        x="1.8"
+        y="3.5"
+        width="12.4"
+        height="9"
+        rx="1.8"
+        fill="currentColor"
+        fillOpacity={0.1}
+      />
+      <path d="M4.3 6.5h1.3M7.3 6.5h1.4M10.4 6.5h1.3M5.1 9.6h5.8" />
+    </GlassFrame>
+  ),
   'draft-box': (p) => (
     <GlassFrame {...p}>
       <rect x="2.2" y="3" width="11.6" height="10" rx="1.8" fill="currentColor" fillOpacity={0.1} />

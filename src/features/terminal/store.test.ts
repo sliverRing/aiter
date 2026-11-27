@@ -512,6 +512,53 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
       'sess-codex-9',
     ]);
 
+    const agyPreset: CliPreset = {
+      ...CODEX_PRESET,
+      id: 'antigravity',
+      name: 'Antigravity CLI',
+      shortLabel: 'Antigravity',
+      command: 'agy',
+      args: [],
+      resumeArgs: ['--continue'],
+    };
+    const aiderPreset: CliPreset = {
+      ...CODEX_PRESET,
+      id: 'aider',
+      name: 'Aider',
+      shortLabel: 'Aider',
+      command: 'aider',
+      args: [],
+      resumeArgs: ['--restore-chat-history'],
+    };
+    const opencodePreset: CliPreset = {
+      ...CODEX_PRESET,
+      id: 'opencode',
+      name: 'OpenCode',
+      shortLabel: 'OpenCode',
+      command: 'opencode',
+      args: [],
+      resumeArgs: ['--continue'],
+    };
+    expect(createLaunchSpec(agyPreset, true, undefined, 'conv-agy-1', false).args).toEqual([
+      '--resume',
+      'conv-agy-1',
+    ]);
+    expect(createLaunchSpec(aiderPreset, true, undefined, 'latest:abc', false).args).toEqual([
+      '--restore-chat-history',
+    ]);
+    expect(
+      createLaunchSpec(aiderPreset, true, undefined, '/tmp/aider-slice-0.md', false).args,
+    ).toEqual(['--restore-chat-history', '--chat-history-file', '/tmp/aider-slice-0.md']);
+    expect(createLaunchSpec(opencodePreset, true, undefined, 'ses_1', false).args).toEqual([
+      '--session',
+      'ses_1',
+    ]);
+    expect(createLaunchSpec(opencodePreset, true, undefined, 'ses_1', true).args).toEqual([
+      '--session',
+      'ses_1',
+      '--fork',
+    ]);
+
     const store = useTerminalStore.getState();
     store.initForProject(makeConfig([], null), [claudePreset, codexWithFlags]);
     expect(

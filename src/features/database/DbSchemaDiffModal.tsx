@@ -9,6 +9,7 @@ import { ModalShell, Select, usePresence } from '@/design-system/primitives';
 import { usePeekStore } from '@/features/peek';
 import { useSkinStore } from '@/skins';
 import { DbFeedMenu } from './DbFeedMenu';
+import { DbSqlCodeBlock } from './DbSqlCodeBlock';
 import { useDatabaseStore } from './store';
 
 export function DbSchemaDiffModal() {
@@ -192,9 +193,10 @@ export function DbSchemaDiffModal() {
                     />
                   </div>
                 </div>
-                <pre className="max-h-[220px] overflow-auto rounded-skin-sm border border-subtle bg-terminal/70 p-2.5 font-mono text-[11px] text-primary">
-                  {result.migrationSql}
-                </pre>
+                <DbSqlCodeBlock
+                  code={result.migrationSql}
+                  className="h-[220px] overflow-hidden rounded-skin-sm border border-subtle bg-terminal/70"
+                />
               </div>
             ) : null}
           </>

@@ -8,7 +8,7 @@ import type {
 import { formatAppError, useI18n } from '@/core/i18n';
 import { clipboardWriteText, normalizeIpcError } from '@/core/ipc';
 import { useToastStore } from '@/core/toast';
-import { SkinIcon } from '@/design-system/icons';
+import { DbTableIcon, SkinIcon } from '@/design-system/icons';
 import { FloatingMenu } from '@/design-system/primitives';
 import { useActiveWorkbenchTab, usePeekStore } from '@/features/peek';
 import { useTerminalStore } from '@/features/terminal';
@@ -45,7 +45,6 @@ export function DatabaseSidebarPane() {
   const loadingSchemas = useDatabaseStore((s) => s.loadingSchemas);
   const loadConnections = useDatabaseStore((s) => s.loadConnections);
   const saveConnection = useDatabaseStore((s) => s.saveConnection);
-  const togglePinToProject = useDatabaseStore((s) => s.togglePinToProject);
   const connectAndInspect = useDatabaseStore((s) => s.connectAndInspect);
   const disconnectConnection = useDatabaseStore((s) => s.disconnectConnection);
   const openConnectionModal = useDatabaseStore((s) => s.openConnectionModal);
@@ -517,15 +516,10 @@ export function DatabaseSidebarPane() {
                                               : 'text-secondary hover:bg-hover hover:text-primary',
                                           ].join(' ')}
                                         >
-                                          <SkinIcon
-                                            name={tbl.kind === 'view' ? 'eye' : 'db-table'}
+                                          <DbTableIcon
+                                            tableName={tbl.name}
+                                            isView={tbl.kind === 'view'}
                                             size={14}
-                                            packId={packId}
-                                            className={
-                                              isTableActive
-                                                ? 'shrink-0 text-accent-alt'
-                                                : 'shrink-0 text-muted'
-                                            }
                                           />
                                           <span className="min-w-0 flex-1 truncate">
                                             {tbl.name}
@@ -587,13 +581,13 @@ export function DatabaseSidebarPane() {
                   const tbl = lastMenuRef.table;
                   if (tbl) {
                     openDbTab({
-                      kind: 'db-console',
-                      title: `DDL · ${tbl.name}`,
+                      kind: 'db-table',
+                      title: tbl.name,
                       connectionId: lastMenuRef.conn.id,
                       schemaName: lastMenuRef.schemaName,
-                      draftSql: buildTableDdlSnippet(tbl),
+                      tableName: tbl.name,
+                      initialViewMode: 'ddl',
                       envTag: lastMenuRef.conn.envTag,
-                      forceNew: true,
                     });
                   }
                   setMenu(null);
@@ -724,18 +718,6 @@ export function DatabaseSidebarPane() {
               >
                 {t('db.refreshSchema')}
               </button>
-              {projectRoot ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    void togglePinToProject(lastMenuRef.conn, projectRoot);
-                    setMenu(null);
-                  }}
-                  className="flex w-full cursor-pointer items-center gap-2 rounded-[4px] px-2 py-1 text-left text-secondary hover:bg-hover hover:text-primary"
-                >
-                  {t('db.pinToggle')}
-                </button>
-              ) : null}
               <button
                 type="button"
                 onClick={() => {

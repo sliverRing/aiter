@@ -7,7 +7,7 @@ use tauri::{
 };
 use uuid::Uuid;
 
-use crate::contracts::{WindowOpenScratchResult, WorkspaceKind};
+use crate::contracts::{WindowOpenDbWorkbenchResult, WindowOpenScratchResult, WorkspaceKind};
 use crate::error::{AppError, ErrorCode};
 use crate::services::platform::{encode_query_component, resolve_home_dir};
 use crate::services::window_chrome::configure_window_chrome;
@@ -206,6 +206,32 @@ pub fn open_scratch_window(
     Ok(WindowOpenScratchResult {
         window_label: label,
         home_dir,
+    })
+}
+
+pub fn open_db_workbench_window(app: &AppHandle) -> Result<WindowOpenDbWorkbenchResult, AppError> {
+    let state = app.state::<AppState>();
+    if let Some(existing) = state
+        .window_registry
+        .find_live_db_workbench_window(|lbl| app.get_webview_window(lbl).is_some())
+    {
+        if let Some(win) = app.get_webview_window(&existing) {
+            let _ = win.show();
+            let _ = win.unminimize();
+            let _ = win.set_focus();
+            return Ok(WindowOpenDbWorkbenchResult {
+                window_label: existing,
+            });
+        }
+    }
+    let label = format!("db-{}", Uuid::new_v4().simple());
+    let _win = build_workspace_window(app, &label, "Aiter — Database", "index.html?dbWorkbench=1")?;
+    state
+        .window_registry
+        .set_kind(&label, WorkspaceKind::DatabaseWorkbench);
+    crate::sync_live_window_session(app);
+    Ok(WindowOpenDbWorkbenchResult {
+        window_label: label,
     })
 }
 

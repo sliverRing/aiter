@@ -53,7 +53,9 @@ impl WindowRegistry {
     pub fn set_kind(&self, label: &str, kind: WorkspaceKind) {
         if let Ok(mut guard) = self.inner.lock() {
             match kind {
-                WorkspaceKind::Welcome | WorkspaceKind::ScratchHome => {
+                WorkspaceKind::Welcome
+                | WorkspaceKind::ScratchHome
+                | WorkspaceKind::DatabaseWorkbench => {
                     guard.windows.insert(
                         label.to_string(),
                         WindowEntry {
@@ -291,6 +293,18 @@ impl WindowRegistry {
             .find(|(lbl, entry)| {
                 entry.kind == WorkspaceKind::Welcome && entry.project_root.is_none() && is_live(lbl)
             })
+            .map(|(lbl, _)| lbl.clone())
+    }
+
+    pub fn find_live_db_workbench_window<F>(&self, is_live: F) -> Option<String>
+    where
+        F: Fn(&str) -> bool,
+    {
+        let guard = self.inner.lock().ok()?;
+        guard
+            .windows
+            .iter()
+            .find(|(lbl, entry)| entry.kind == WorkspaceKind::DatabaseWorkbench && is_live(lbl))
             .map(|(lbl, _)| lbl.clone())
     }
 

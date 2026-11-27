@@ -81,6 +81,13 @@ export const workspaceNavIcons = {
       />
     </NeonFrame>
   ),
+  'keyboard-shortcuts': (p) => (
+    <NeonFrame {...p}>
+      <path d="M2 4.8 3.4 3.5H14v7.7L12.6 12.5H2z" fill="var(--accent)" fillOpacity={0.09} />
+      <path d="M4.3 6.5h1.4M7.3 6.5h1.4M10.3 6.5h1.4" stroke="var(--accent)" />
+      <path d="M5 9.6h6" stroke="var(--accent-alt)" />
+    </NeonFrame>
+  ),
   'draft-box': (p) => (
     <NeonFrame {...p}>
       <path d="M2 4.5 3.5 3H14v8.5L12.5 13H2z" fill="var(--accent)" fillOpacity={0.08} />

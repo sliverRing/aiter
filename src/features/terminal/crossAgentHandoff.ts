@@ -1,6 +1,6 @@
 import type { PaneModel } from './storeHelpers';
 
-const AI_PRESET_IDS = new Set(['claude', 'codex', 'opencode', 'aider']);
+const AI_PRESET_IDS = new Set(['claude', 'codex', 'antigravity', 'opencode', 'aider']);
 
 function isLiveTerminalPane(pane: PaneModel | undefined): pane is PaneModel {
   return Boolean(pane && pane.mode === 'terminal' && pane.ptyId);

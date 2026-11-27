@@ -250,6 +250,44 @@
     font-family: var(--font-badge);
   }
 
+  .shortcut-keycap {
+    background: var(--surface-keycap);
+    border: 1px solid var(--border-keycap);
+    border-radius: 5px;
+    box-shadow: 0 1px 0 var(--border-keycap), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    color: var(--text-primary);
+    transition: border-color var(--duration-fast) var(--ease-snappy), background
+      var(--duration-fast) var(--ease-snappy), transform var(--duration-fast) var(--ease-tactile);
+  }
+
+  :root[data-mode="light"] .shortcut-keycap {
+    background: #ffffff;
+    border-color: rgba(15, 23, 42, 0.14);
+    box-shadow: 0 1px 0 rgba(15, 23, 42, 0.1), 0 1px 2px rgba(15, 23, 42, 0.04);
+  }
+
+  :root[data-chrome-style="pixel"] .shortcut-keycap {
+    border-radius: 2px;
+  }
+
+  .shortcut-sheet-row {
+    border-radius: var(--radius-sm);
+    transition: background var(--duration-fast) var(--ease-snappy), color var(--duration-fast)
+      var(--ease-snappy);
+  }
+
+  .shortcut-sheet-row:hover {
+    background: var(--bg-hover);
+  }
+
+  .shortcut-sheet-row:hover .shortcut-keycap {
+    border-color: var(--border-strong);
+  }
+
+  .shortcut-sheet-row:active:is(button) {
+    transform: translateY(0.5px);
+  }
+
   .skin-status-dot {
     border-radius: 9999px;
   }

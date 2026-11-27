@@ -38,6 +38,7 @@ export type { TooltipSide } from './TooltipLayer';
 export { createPresenceController, resolvePresenceSnapshot, usePresence } from './usePresence';
 export type { PresencePhase, PresenceSnapshot } from './usePresence';
 export { useResizeDrag } from './useResizeDrag';
+export { useWindowFullscreen } from './useWindowFullscreen';
 export {
   computeVirtualRange,
   resolveNextViewportHeight,

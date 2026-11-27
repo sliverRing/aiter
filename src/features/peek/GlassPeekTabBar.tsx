@@ -2,7 +2,7 @@ import { type MouseEvent as ReactMouseEvent, useRef, useState } from 'react';
 
 import { useI18n } from '@/core/i18n';
 import { getShortcutKeycaps } from '@/core/shortcuts/registry';
-import { FileTypeIcon, SkinIcon } from '@/design-system/icons';
+import { DbTableIcon, FileTypeIcon, SkinIcon } from '@/design-system/icons';
 import { FloatingMenu, encodeTooltipKeys } from '@/design-system/primitives';
 import { useSkinStore } from '@/skins';
 import type { PeekDockSide, PeekPresentation } from './store';
@@ -203,12 +203,7 @@ export function GlassPeekTabBar({
                     className="shrink-0 text-accent-alt"
                   />
                 ) : tab.kind === 'db-table' || tab.kind === 'db-designer' ? (
-                  <SkinIcon
-                    name="db-table"
-                    size={14}
-                    packId={packId}
-                    className="shrink-0 text-accent-alt"
-                  />
+                  <DbTableIcon tableName={tab.dbMeta?.tableName ?? tab.title} size={14} />
                 ) : tab.viewMode === 'diff' ? (
                   <SkinIcon
                     name="view-diff"

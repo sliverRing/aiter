@@ -16,6 +16,25 @@ use crate::services::platform::secret_store::SecretStore;
 
 pub const DB_CONNECTIONS_FILE: &str = "connections.json";
 
+pub fn normalize_scope_path(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    fs::canonicalize(trimmed)
+        .map_or_else(|_| trimmed.to_string(), |p| p.to_string_lossy().to_string())
+}
+
+fn connection_matches_scope(conn: &DbConnectionConfig, normalized_project: Option<&str>) -> bool {
+    match normalized_project {
+        Some(project) => conn
+            .pinned_project_roots
+            .iter()
+            .any(|p| normalize_scope_path(p) == project),
+        None => conn.pinned_project_roots.is_empty(),
+    }
+}
+
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ConnectionsFilePayload {
@@ -47,6 +66,21 @@ impl DbConnectionStore {
         self.read_locked()
     }
 
+    pub fn list_scoped(
+        &self,
+        project_root: Option<&str>,
+    ) -> Result<Vec<DbConnectionConfig>, AppError> {
+        let all = self.list()?;
+        let normalized_scope = project_root
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(normalize_scope_path);
+        Ok(all
+            .into_iter()
+            .filter(|conn| connection_matches_scope(conn, normalized_scope.as_deref()))
+            .collect())
+    }
+
     pub fn get(&self, id: &str) -> Result<DbConnectionConfig, AppError> {
         self.list()?
             .into_iter()
@@ -76,6 +110,14 @@ impl DbConnectionStore {
             req.config.read_only = true;
             req.config.mcp_readonly_allowed = false;
         }
+        req.config.pinned_project_roots = req
+            .config
+            .pinned_project_roots
+            .iter()
+            .map(|p| p.trim())
+            .filter(|p| !p.is_empty())
+            .map(normalize_scope_path)
+            .collect();
 
         let pw_ref = format!("db:{}:password", req.config.id);
         if req.clear_password {
@@ -982,6 +1024,62 @@ mod tests {
         assert!(sources
             .iter()
             .any(|s| s.origin == DbSourceOrigin::LocalFile && s.engine == DbEngine::Sqlite));
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn isolates_connections_strictly_by_project_and_standalone_scope() -> Result<(), AppError> {
+        let dir = std::env::temp_dir().join(format!("aiter-db-scope-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).map_err(|e| AppError::new(ErrorCode::FsError, e.to_string()))?;
+        let secrets = Arc::new(InMemorySecretStore::default());
+        let store = DbConnectionStore::new(&dir, secrets);
+
+        let mk_req = |name: &str, roots: Vec<String>| DbConnectionSaveRequest {
+            config: DbConnectionConfig {
+                id: String::new(),
+                name: name.to_string(),
+                engine: DbEngine::Postgres,
+                env_tag: DbEnvTag::Dev,
+                host: Some("127.0.0.1".to_string()),
+                port: Some(5432),
+                database: Some("app".to_string()),
+                username: Some("postgres".to_string()),
+                file_path: None,
+                ssl_mode: DbSslMode::Disable,
+                ca_cert_path: None,
+                ssh_host_id: None,
+                secret_ref_id: None,
+                tls_secret_ref_id: None,
+                read_only: false,
+                mcp_readonly_allowed: false,
+                pinned_project_roots: roots,
+                redis_db: None,
+                extra_params: HashMap::new(),
+            },
+            password: None,
+            clear_password: false,
+            tls_passphrase: None,
+            clear_tls_passphrase: false,
+        };
+
+        store.save(mk_req(
+            "Project A Tunnel PG",
+            vec!["/repo/project-a/".to_string()],
+        ))?;
+        store.save(mk_req("Standalone Global DB", vec![]))?;
+
+        let list_a = store.list_scoped(Some("/repo/project-a"))?;
+        assert_eq!(list_a.len(), 1);
+        assert_eq!(list_a[0].name, "Project A Tunnel PG");
+
+        let list_b = store.list_scoped(Some("/repo/project-b"))?;
+        assert!(list_b.is_empty());
+
+        let list_standalone = store.list_scoped(None)?;
+        assert_eq!(list_standalone.len(), 1);
+        assert_eq!(list_standalone[0].name, "Standalone Global DB");
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())

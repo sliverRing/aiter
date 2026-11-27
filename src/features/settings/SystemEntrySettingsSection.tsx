@@ -19,13 +19,9 @@ import { useSkinStore } from '@/skins';
 
 const STARTUP_CHOICES: Array<{
   id: StartupBehavior;
-  key:
-    | 'settings.general.startupWelcome'
-    | 'settings.general.startupRestoreLast'
-    | 'settings.general.startupScratchHome';
+  key: 'settings.general.startupWelcome' | 'settings.general.startupScratchHome';
 }> = [
-  { id: 'welcome', key: 'settings.general.startupWelcome' },
-  { id: 'restore-last', key: 'settings.general.startupRestoreLast' },
+  { id: 'restore-last', key: 'settings.general.startupWelcome' },
   { id: 'scratch-home', key: 'settings.general.startupScratchHome' },
 ];
 
@@ -99,7 +95,7 @@ export function SystemEntrySettingsSection() {
         <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
           <span className="text-secondary">{t('settings.general.startupBehaviorLabel')}</span>
           <SegmentedControl
-            value={startupBehavior}
+            value={startupBehavior === 'scratch-home' ? 'scratch-home' : 'restore-last'}
             onChange={setStartupBehavior}
             ariaLabel={t('settings.general.startupBehaviorLabel')}
             options={STARTUP_CHOICES.map((opt) => ({ id: opt.id, label: t(opt.key) }))}

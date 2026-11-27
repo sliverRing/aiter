@@ -23,7 +23,7 @@ pub struct ParsedAiSession {
     pub messages: Vec<AiSessionMessage>,
 }
 
-fn truncate_chars(s: &str, max_chars: usize) -> String {
+pub(super) fn truncate_chars(s: &str, max_chars: usize) -> String {
     let trimmed = s.trim();
     if trimmed.chars().count() <= max_chars {
         return trimmed.to_string();
@@ -81,7 +81,7 @@ fn non_empty_str(val: Option<&Value>) -> Option<String> {
         .map(str::to_string)
 }
 
-fn clean_single_line(s: &str) -> String {
+pub(super) fn clean_single_line(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -120,7 +120,7 @@ pub fn classify_injected_user_message(text: &str) -> Option<&'static str> {
     None
 }
 
-fn make_session_message(
+pub(super) fn make_session_message(
     role: &str,
     content: String,
     timestamp: Option<String>,
@@ -140,16 +140,16 @@ fn make_session_message(
     }
 }
 
-struct SessionMetaInput {
-    cli_type: SessionCliKind,
-    session_id: String,
-    cwd: String,
-    git_branch: Option<String>,
-    native_title: Option<String>,
-    last_ts: Option<String>,
+pub(super) struct SessionMetaInput {
+    pub cli_type: SessionCliKind,
+    pub session_id: String,
+    pub cwd: String,
+    pub git_branch: Option<String>,
+    pub native_title: Option<String>,
+    pub last_ts: Option<String>,
 }
 
-fn finalize_parsed(
+pub(super) fn finalize_parsed(
     meta: SessionMetaInput,
     path: &Path,
     all_messages: &[AiSessionMessage],
@@ -415,6 +415,11 @@ pub fn parse_session_file<S: BuildHasher>(
     match cli_type {
         SessionCliKind::Claude => parse_claude_jsonl(path),
         SessionCliKind::Codex => parse_codex_jsonl(path, codex_titles),
+        SessionCliKind::Antigravity => {
+            let empty_hints = HashMap::new();
+            super::ai_parsers_extra::parse_antigravity_jsonl(path, &empty_hints)
+        }
+        SessionCliKind::Aider => super::ai_parsers_extra::parse_aider_slice_file(path, ""),
         SessionCliKind::Opencode => None,
     }
 }

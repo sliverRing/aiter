@@ -1,5 +1,13 @@
 export { CliBrandEmblem } from './CliBrandEmblem';
 export type { CliBrandEmblemProps } from './CliBrandEmblem';
+export { DbTableIcon } from './DbTableIcon';
+export type { DbTableIconProps } from './DbTableIcon';
+export {
+  DB_TABLE_ICON_KINDS,
+  DB_TABLE_ICON_TONES,
+  resolveDbTableIconKind,
+} from './dbTableResolver';
+export type { DbTableIconKind } from './dbTableResolver';
 export { FileTypeIcon } from './FileTypeIcon';
 export type { FileTypeIconProps } from './FileTypeIcon';
 export { FILE_ICON_KINDS, FILE_ICON_META, resolveFileIconKind } from './fileTypeResolver';

@@ -17,7 +17,7 @@ import {
 } from '@/core/ipc';
 import { isMacPlatform } from '@/core/shortcuts/registry';
 import { useToastStore } from '@/core/toast';
-import { SkinAmbientStage } from '@/design-system/primitives';
+import { SkinAmbientStage, useWindowFullscreen } from '@/design-system/primitives';
 import { useWorkspaceStore } from '@/features/workspace';
 import { applySkin, useSkinStore } from '@/skins';
 import { GlassPeekTabBar } from './GlassPeekTabBar';
@@ -26,6 +26,8 @@ import { usePeekStore } from './store';
 
 export function DetachedPeekView() {
   const { t } = useI18n();
+  const isFullscreen = useWindowFullscreen();
+  const showTrafficLights = isMacPlatform() && !isFullscreen;
   const chromeStyle = useSkinStore((s) => s.activeSkin.meta.chromeStyle);
   const fxEnabled = useSkinStore((s) => s.fxEnabled);
   const requestConfirm = useWorkspaceStore((s) => s.requestConfirm);
@@ -348,7 +350,11 @@ export function DetachedPeekView() {
     <div className="app-shell relative flex h-screen w-screen flex-col overflow-hidden">
       <SkinAmbientStage variant="workspace" chromeStyle={chromeStyle} fxEnabled={fxEnabled} />
       <header className="glass-chrome flex h-titlebar shrink-0 items-center gap-2 px-2 select-none">
-        <div data-tauri-drag-region className="h-full w-[80px] shrink-0" />
+        <div
+          data-tauri-drag-region
+          style={{ width: showTrafficLights ? '76px' : '4px' }}
+          className="titlebar-sidebar-spacer h-full shrink-0"
+        />
         <div
           data-tauri-drag-region
           className="min-w-0 flex-1 truncate font-display text-[11.5px] font-medium text-secondary"

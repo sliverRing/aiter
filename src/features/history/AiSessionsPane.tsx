@@ -28,13 +28,18 @@ type PackId = SkinDefinition['icons']['packId'];
 const CLI_ICON_MAP: Record<SessionCliKind, CliIconId> = {
   claude: 'cli-claude',
   codex: 'cli-codex',
+  antigravity: 'cli-antigravity',
+  aider: 'cli-aider',
   opencode: 'cli-opencode',
 };
 
 function findMatchingPreset(presets: CliPreset[], kind: SessionCliKind): CliPreset | null {
   const byId = presets.find((p) => p.id.toLowerCase() === kind);
   if (byId) return byId;
-  const byCmd = presets.find((p) => p.command.trim().split('/').pop()?.toLowerCase() === kind);
+  const expectedBin = kind === 'antigravity' ? 'agy' : kind;
+  const byCmd = presets.find(
+    (p) => p.command.trim().split('/').pop()?.toLowerCase() === expectedBin,
+  );
   return byCmd ?? null;
 }
 
@@ -169,11 +174,16 @@ export function AiSessionsPane({
     { id: null, label: t('history.cliAll') },
     { id: 'claude', label: 'Claude' },
     { id: 'codex', label: 'Codex' },
+    { id: 'antigravity', label: 'Antigravity' },
+    { id: 'aider', label: 'Aider' },
     { id: 'opencode', label: 'OpenCode' },
   ];
 
   const activeSummary = detail?.summary ?? sessions.find((s) => s.id === selectedId) ?? null;
-  const canFork = activeSummary?.cliType === 'claude' || activeSummary?.cliType === 'codex';
+  const canFork =
+    activeSummary?.cliType === 'claude' ||
+    activeSummary?.cliType === 'codex' ||
+    activeSummary?.cliType === 'opencode';
 
   const resolveInjectedTitle = (label: string | null | undefined) => {
     if (label === 'agents_md') return t('history.injectedAgentsMd');

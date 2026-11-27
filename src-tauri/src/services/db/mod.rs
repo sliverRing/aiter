@@ -154,6 +154,13 @@ impl DbManager {
         self.store.list()
     }
 
+    pub fn list_connections_scoped(
+        &self,
+        project_root: Option<&str>,
+    ) -> Result<Vec<DbConnectionConfig>, AppError> {
+        self.store.list_scoped(project_root)
+    }
+
     pub fn get_connection(&self, id: &str) -> Result<DbConnectionConfig, AppError> {
         self.store.get(id)
     }
@@ -714,9 +721,16 @@ impl DbManager {
     }
 
     pub fn mcp_status(&self) -> Result<DbMcpStatus, AppError> {
-        let authorized_connection_ids: Vec<String> = self
-            .store
-            .list()?
+        self.mcp_status_scoped(None)
+    }
+
+    pub fn mcp_status_scoped(&self, project_root: Option<&str>) -> Result<DbMcpStatus, AppError> {
+        let source = if project_root.is_some() {
+            self.store.list_scoped(project_root)?
+        } else {
+            self.store.list()?
+        };
+        let authorized_connection_ids: Vec<String> = source
             .into_iter()
             .filter(|c| c.mcp_readonly_allowed && c.env_tag != DbEnvTag::Prod)
             .map(|c| c.id)

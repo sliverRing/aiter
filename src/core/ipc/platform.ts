@@ -4,6 +4,7 @@ import type {
   IdeContextSyncRequest,
   PlatformStatus,
   WindowBootContext,
+  WindowOpenDbWorkbenchResult,
   WindowOpenScratchResult,
 } from '@/core/contracts/generated';
 import { invokeCommand } from './client';
@@ -18,6 +19,14 @@ export async function windowOpenScratch(cwd?: string | null): Promise<WindowOpen
 
 export async function windowMarkScratch(windowLabel: string): Promise<void> {
   return invokeCommand<void>('window_mark_scratch', { windowLabel });
+}
+
+export async function windowOpenDbWorkbench(): Promise<WindowOpenDbWorkbenchResult> {
+  return invokeCommand<WindowOpenDbWorkbenchResult>('window_open_db_workbench');
+}
+
+export async function windowMarkDbWorkbench(windowLabel: string): Promise<void> {
+  return invokeCommand<void>('window_mark_db_workbench', { windowLabel });
 }
 
 export async function windowSetTitle(windowLabel: string, title: string): Promise<void> {

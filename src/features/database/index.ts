@@ -1,3 +1,4 @@
+export { DatabaseEmptyStage } from './DatabaseEmptyStage';
 export { DatabaseGlassTabView } from './DatabaseGlassTabView';
 export { DatabaseSidebarPane } from './DatabaseSidebarPane';
 export { DbConnectionModal } from './DbConnectionModal';

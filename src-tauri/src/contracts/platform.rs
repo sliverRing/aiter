@@ -10,6 +10,7 @@ pub enum WorkspaceKind {
     LocalProject,
     ScratchHome,
     RemoteSftp,
+    DatabaseWorkbench,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -29,6 +30,13 @@ pub struct WindowBootContext {
 pub struct WindowOpenScratchResult {
     pub window_label: String,
     pub home_dir: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct WindowOpenDbWorkbenchResult {
+    pub window_label: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

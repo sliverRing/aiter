@@ -96,7 +96,20 @@ export const useDatabaseStore = create<DatabaseState>((set, get) => ({
   mcpModalOpen: false,
 
   initForProject: async (projectRoot) => {
-    set({ projectRoot });
+    const changed = get().projectRoot !== projectRoot;
+    if (changed) {
+      set({
+        projectRoot,
+        connections: [],
+        discoveredSources: [],
+        sessions: {},
+        schemas: {},
+        loadingSchemas: {},
+        mcpStatus: null,
+      });
+    } else {
+      set({ projectRoot });
+    }
     await get().loadConnections();
     if (projectRoot) {
       await get().discoverSources(projectRoot);
@@ -106,10 +119,13 @@ export const useDatabaseStore = create<DatabaseState>((set, get) => ({
   },
 
   loadConnections: async () => {
+    const scopeRoot = get().projectRoot;
     set({ loading: true });
     try {
-      const connections = await dbConnectionsList();
-      set({ connections, loading: false });
+      const connections = await dbConnectionsList(scopeRoot);
+      if (get().projectRoot === scopeRoot) {
+        set({ connections, loading: false });
+      }
       return connections;
     } catch {
       set({ loading: false });
@@ -127,9 +143,12 @@ export const useDatabaseStore = create<DatabaseState>((set, get) => ({
   },
 
   loadMcpStatus: async () => {
+    const scopeRoot = get().projectRoot;
     try {
-      const mcpStatus = await dbMcpStatus();
-      set({ mcpStatus });
+      const mcpStatus = await dbMcpStatus(scopeRoot);
+      if (get().projectRoot === scopeRoot) {
+        set({ mcpStatus });
+      }
     } catch {
       // ignore
     }

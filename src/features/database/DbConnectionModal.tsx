@@ -53,6 +53,7 @@ export function DbConnectionModal() {
   const requestConfirm = useWorkspaceStore((s) => s.requestConfirm);
 
   const open = useDatabaseStore((s) => s.connectionModalOpen);
+  const projectRoot = useDatabaseStore((s) => s.projectRoot);
   const editing = useDatabaseStore((s) => s.editingConnection);
   const prefill = useDatabaseStore((s) => s.prefillSource);
   const drivers = useDatabaseStore((s) => s.drivers);
@@ -170,7 +171,7 @@ export function DbConnectionModal() {
       tlsSecretRefId: editing?.tlsSecretRefId ?? null,
       readOnly: envTag === 'prod' ? true : readOnly,
       mcpReadonlyAllowed: envTag === 'prod' ? false : mcpAllowed,
-      pinnedProjectRoots: editing?.pinnedProjectRoots ?? [],
+      pinnedProjectRoots: editing ? editing.pinnedProjectRoots : projectRoot ? [projectRoot] : [],
       redisDb: engine === 'redis' ? 0 : null,
       extraParams: editing?.extraParams ?? {},
     };
@@ -273,7 +274,7 @@ export function DbConnectionModal() {
           tlsSecretRefId: null,
           readOnly: item.envTag === 'prod',
           mcpReadonlyAllowed: false,
-          pinnedProjectRoots: [],
+          pinnedProjectRoots: projectRoot ? [projectRoot] : [],
           redisDb: item.engine === 'redis' ? 0 : null,
           extraParams: {},
         },

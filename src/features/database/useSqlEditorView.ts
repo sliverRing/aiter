@@ -1,12 +1,35 @@
 import { type CompletionContext, autocompletion } from '@codemirror/autocomplete';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
+import { bracketMatching } from '@codemirror/language';
+import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search';
 import { Compartment, EditorState } from '@codemirror/state';
-import { EditorView, keymap, lineNumbers } from '@codemirror/view';
+import {
+  EditorView,
+  drawSelection,
+  highlightActiveLine,
+  highlightActiveLineGutter,
+  keymap,
+  lineNumbers,
+} from '@codemirror/view';
 import { useEffect, useMemo, useRef } from 'react';
 
 import type { DbSchemaTree } from '@/core/contracts/generated';
 import { buildCodemirrorTheme, sqlLanguage } from '@/features/peek';
 import { useSkinStore } from '@/skins';
+
+const sqlEditorLayoutTheme = EditorView.theme({
+  '&': {
+    height: '100%',
+  },
+  '.cm-scroller': {
+    overflow: 'auto',
+  },
+  '.cm-lineNumbers .cm-gutterElement': {
+    minWidth: '32px',
+    padding: '0 8px 0 6px',
+    fontVariantNumeric: 'tabular-nums',
+  },
+});
 
 export interface UseSqlEditorViewOptions {
   enabled: boolean;
@@ -90,8 +113,15 @@ export function useSqlEditorView({
         doc: initialDocRef.current,
         extensions: [
           lineNumbers(),
+          drawSelection(),
+          highlightActiveLine(),
+          highlightActiveLineGutter(),
+          bracketMatching(),
+          highlightSelectionMatches(),
+          search({ top: true }),
           history(),
           sqlLanguage,
+          sqlEditorLayoutTheme,
           autocompletion({ override: [schemaComplete] }),
           themeCompRef.current.of(
             buildCodemirrorTheme(skinRef.current.activeSkin, skinRef.current.monoFont),
@@ -104,6 +134,7 @@ export function useSqlEditorView({
                 return true;
               },
             },
+            ...searchKeymap,
             ...defaultKeymap,
             ...historyKeymap,
           ]),

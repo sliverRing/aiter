@@ -26,12 +26,43 @@ pub async fn history_windows_save(
 
 #[tauri::command]
 pub async fn history_windows_restore_plan(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<WindowRestorePlan, AppError> {
     let svc = state.history_service.clone();
-    tauri::async_runtime::spawn_blocking(move || svc.begin_boot_and_build_restore_plan())
-        .await
-        .map_err(|err| AppError::new(ErrorCode::ConfigIoError, err.to_string()))?
+    let plan =
+        tauri::async_runtime::spawn_blocking(move || svc.begin_boot_and_build_restore_plan())
+            .await
+            .map_err(|err| AppError::new(ErrorCode::ConfigIoError, err.to_string()))??;
+
+    if !plan.quarantined {
+        let primary = plan
+            .windows
+            .iter()
+            .find(|w| w.focused)
+            .or_else(|| plan.windows.first());
+        if let (Some(entry), Some(main_win)) =
+            (primary, tauri::Manager::get_webview_window(&app, "main"))
+        {
+            if let (Some(w), Some(h)) = (entry.width, entry.height) {
+                if w >= 520 && h >= 360 {
+                    let _ = main_win.set_size(tauri::Size::Logical(tauri::LogicalSize::new(
+                        f64::from(w),
+                        f64::from(h),
+                    )));
+                }
+            }
+            if let (Some(x), Some(y)) = (entry.x, entry.y) {
+                if (-10_000..=20_000).contains(&x) && (-10_000..=20_000).contains(&y) {
+                    let _ = main_win.set_position(tauri::Position::Logical(
+                        tauri::LogicalPosition::new(f64::from(x), f64::from(y)),
+                    ));
+                }
+            }
+        }
+    }
+
+    Ok(plan)
 }
 
 #[tauri::command]

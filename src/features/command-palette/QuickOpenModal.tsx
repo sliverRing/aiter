@@ -9,7 +9,7 @@ import {
   normalizeIpcError,
 } from '@/core/ipc';
 import { useToastStore } from '@/core/toast';
-import { FileTypeIcon, SkinIcon } from '@/design-system/icons';
+import { DbTableIcon, FileTypeIcon, SkinIcon } from '@/design-system/icons';
 import { Keycap, ModalShell, usePresence } from '@/design-system/primitives';
 import { useDatabaseStore } from '@/features/database';
 import { useHistoryStore } from '@/features/history';
@@ -501,20 +501,22 @@ export function QuickOpenModal() {
                 className="skin-list-item flex h-[32px] w-full cursor-pointer items-center justify-between gap-2 rounded-skin-sm px-2.5 text-left text-[12px] text-secondary"
               >
                 <div className="flex min-w-0 items-center gap-2">
-                  <SkinIcon
-                    name={
-                      entry.kind === 'table'
-                        ? 'db-table'
-                        : entry.isRedis
+                  {entry.kind === 'table' ? (
+                    <DbTableIcon tableName={entry.label} size={14} />
+                  ) : (
+                    <SkinIcon
+                      name={
+                        entry.isRedis
                           ? 'db-key'
                           : entry.kind === 'favorite'
                             ? 'db-console'
                             : 'database'
-                    }
-                    size={14}
-                    packId={packId}
-                    className="shrink-0 text-accent-alt"
-                  />
+                      }
+                      size={14}
+                      packId={packId}
+                      className="shrink-0 text-accent-alt"
+                    />
+                  )}
                   <span className="truncate font-medium text-primary">{entry.label}</span>
                   <span className="truncate font-mono text-[11px] text-muted">{entry.detail}</span>
                 </div>

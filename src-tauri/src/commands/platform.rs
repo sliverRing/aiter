@@ -4,7 +4,7 @@ use tauri::{AppHandle, State};
 
 use crate::contracts::{
     CliInstallStatus, FinderActionStatus, IdeContextSyncRequest, PlatformStatus, WindowBootContext,
-    WindowOpenScratchResult,
+    WindowOpenDbWorkbenchResult, WindowOpenScratchResult,
 };
 use crate::error::{AppError, ErrorCode};
 use crate::services::platform::{cli_installer, quick_terminal, resolve_home_dir, OpenTarget};
@@ -83,6 +83,20 @@ pub fn window_mark_scratch(app: AppHandle, state: State<'_, AppState>, window_la
     state
         .window_registry
         .set_kind(&window_label, crate::contracts::WorkspaceKind::ScratchHome);
+    crate::sync_live_window_session(&app);
+}
+
+#[tauri::command]
+pub fn window_open_db_workbench(app: AppHandle) -> Result<WindowOpenDbWorkbenchResult, AppError> {
+    quick_terminal::open_db_workbench_window(&app)
+}
+
+#[tauri::command]
+pub fn window_mark_db_workbench(app: AppHandle, state: State<'_, AppState>, window_label: String) {
+    state.window_registry.set_kind(
+        &window_label,
+        crate::contracts::WorkspaceKind::DatabaseWorkbench,
+    );
     crate::sync_live_window_session(&app);
 }
 

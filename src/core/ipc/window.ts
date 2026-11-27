@@ -35,6 +35,24 @@ export function getCurrentWindowLabel(): string {
   }
 }
 
+export async function isCurrentWindowFullscreen(): Promise<boolean> {
+  try {
+    return await getCurrentWindow().isFullscreen();
+  } catch {
+    return false;
+  }
+}
+
+export async function onWindowResized(onResize: () => void): Promise<UnlistenFn> {
+  try {
+    return await getCurrentWindow().onResized(() => {
+      onResize();
+    });
+  } catch {
+    return () => {};
+  }
+}
+
 export async function destroyCurrentWindow(): Promise<void> {
   await getCurrentWindow().destroy();
 }

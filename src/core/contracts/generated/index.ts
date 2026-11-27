@@ -202,6 +202,7 @@ export type * from './TurnCheckpointDiffEntry';
 export type * from './TurnCheckpointPreview';
 export type * from './VibrancyMaterial';
 export type * from './WindowBootContext';
+export type * from './WindowOpenDbWorkbenchResult';
 export type * from './WindowOpenProjectResult';
 export type * from './WindowOpenRemoteSftpResult';
 export type * from './WindowOpenScratchResult';

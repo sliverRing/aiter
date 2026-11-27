@@ -6,6 +6,7 @@ import {
   gitSync,
   normalizeIpcError,
   platformQuickTerminalToggle,
+  windowOpenDbWorkbench,
   windowOpenScratch,
 } from '@/core/ipc';
 import { getShortcutKeycaps } from '@/core/shortcuts/registry';
@@ -19,7 +20,7 @@ import { usePeekStore } from '@/features/peek';
 import { usePresetStore } from '@/features/presets';
 import { useRemoteStore } from '@/features/remote';
 import { useSearchStore } from '@/features/search';
-import { requestCloseCurrentWorkspace } from '@/features/shell';
+import { captureCurrentShortcutContext, requestCloseCurrentWorkspace } from '@/features/shell';
 import { useTreeStore } from '@/features/sidebar';
 import { useDraftStore, useTerminalStore } from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
@@ -105,7 +106,8 @@ export function CommandPaletteModal() {
   }, [visible, activeIdx]);
 
   const hasProject = Boolean(projectRoot);
-  const hasWorkspace = hasProject || workspaceKind === 'scratch-home';
+  const hasWorkspace =
+    hasProject || workspaceKind === 'scratch-home' || workspaceKind === 'database-workbench';
   const { mounted, phase } = usePresence(visible && hasWorkspace, 150);
 
   if (!mounted || !hasWorkspace) return null;
@@ -122,6 +124,16 @@ export function CommandPaletteModal() {
   };
 
   const items: PaletteItem[] = [
+    {
+      id: 'new-db-workbench',
+      category: t('palette.catWorkspace'),
+      label: t('palette.cmdNewDbWorkbench'),
+      search: 'database workbench standalone sql tableplus datagrip',
+      icon: 'database',
+      run: wrap(() => {
+        void windowOpenDbWorkbench();
+      }),
+    },
     {
       id: 'draft-box',
       category: t('palette.catTerminal'),
@@ -534,6 +546,19 @@ export function CommandPaletteModal() {
       search: 'rescan detect cli path env',
       icon: 'resume-session',
       run: wrap(() => void rescanPresets()),
+    },
+    {
+      id: 'open-shortcuts-modal',
+      category: t('palette.catWorkspace'),
+      label: t('palette.cmdShortcutsModal'),
+      search: 'shortcuts keybindings hotkeys cheat sheet keyboard',
+      icon: 'keyboard-shortcuts',
+      keycaps: getShortcutKeycaps('workspace.shortcutsModal'),
+      run: () => {
+        const ctx = captureCurrentShortcutContext();
+        close();
+        useWorkspaceStore.getState().openShortcutsModal(ctx);
+      },
     },
     {
       id: 'open-settings',

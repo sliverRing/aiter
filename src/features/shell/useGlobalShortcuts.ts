@@ -77,6 +77,11 @@ export function useGlobalShortcuts() {
         void executeAction('workspace.settings');
         return;
       }
+      if ((e.key === '/' || e.code === 'Slash') && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        void executeAction('workspace.shortcutsModal');
+        return;
+      }
       if (inWorkspace && e.altKey && !e.shiftKey && (key === 'b' || e.code === 'KeyB')) {
         e.preventDefault();
         void executeAction('workspace.databasePanel');

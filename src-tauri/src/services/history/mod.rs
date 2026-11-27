@@ -12,6 +12,7 @@ use crate::contracts::{
 use crate::error::{AppError, ErrorCode};
 
 pub mod ai_parsers;
+pub mod ai_parsers_extra;
 pub mod ai_scanner;
 pub mod db;
 pub mod db_history;
@@ -146,8 +147,15 @@ impl HistoryService {
         } else {
             Vec::new()
         };
+        let mut scan_roots = worktree_roots.clone();
+        if let Some(root) = req.project_root.filter(|r| !r.trim().is_empty()) {
+            let root_s = root.to_string();
+            if !scan_roots.contains(&root_s) {
+                scan_roots.push(root_s);
+            }
+        }
         let conn = self.lock_conn()?;
-        let _ = ai_scanner::scan_ai_sessions(&conn, req.home_dir)?;
+        let _ = ai_scanner::scan_ai_sessions(&conn, req.home_dir, &self.data_dir, &scan_roots)?;
         ai_scanner::query_ai_sessions(
             &conn,
             req.scope,
@@ -176,7 +184,7 @@ impl HistoryService {
         cwd: &str,
     ) -> Result<Option<AiSessionSummary>, AppError> {
         let conn = self.lock_conn()?;
-        ai_scanner::find_latest_session_for_cwd(&conn, home_dir, cli_type, cwd)
+        ai_scanner::find_latest_session_for_cwd(&conn, home_dir, &self.data_dir, cli_type, cwd)
     }
 
     pub fn record_command(

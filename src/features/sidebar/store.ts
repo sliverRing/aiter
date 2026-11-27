@@ -33,6 +33,53 @@ const PULSE_TTL_MS = 30_000;
 let pulsePruneTimer: ReturnType<typeof setTimeout> | null = null;
 const dirLoadSeqMap = new Map<string, number>();
 
+const SIDEBAR_UI_KEY_PREFIX = 'aiter.sidebarUi:';
+const VALID_SIDEBAR_VIEWS: ReadonlySet<string> = new Set(['tree', 'changes', 'search', 'database']);
+
+function readSavedSidebarUi(projectRoot: string): {
+  activeView: SidebarViewMode;
+  expandedDirs: string[];
+} | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    const raw = window.localStorage.getItem(`${SIDEBAR_UI_KEY_PREFIX}${projectRoot}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { activeView?: unknown; expandedDirs?: unknown };
+    const activeView: SidebarViewMode =
+      typeof parsed.activeView === 'string' && VALID_SIDEBAR_VIEWS.has(parsed.activeView)
+        ? (parsed.activeView as SidebarViewMode)
+        : 'tree';
+    const expandedDirs = Array.isArray(parsed.expandedDirs)
+      ? parsed.expandedDirs.filter((d): d is string => typeof d === 'string' && d.length > 0)
+      : [];
+    return { activeView, expandedDirs: expandedDirs.slice(0, 40) };
+  } catch {
+    return null;
+  }
+}
+
+function writeSavedSidebarUi(
+  projectRoot: string | null,
+  isRemoteMode: boolean,
+  activeView: SidebarViewMode,
+  expandedDirs: Record<string, boolean>,
+): void {
+  if (!projectRoot || isRemoteMode) return;
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    const openList = Object.entries(expandedDirs)
+      .filter(([dir, open]) => Boolean(dir) && open)
+      .map(([dir]) => dir)
+      .slice(0, 40);
+    window.localStorage.setItem(
+      `${SIDEBAR_UI_KEY_PREFIX}${projectRoot}`,
+      JSON.stringify({ activeView, expandedDirs: openList }),
+    );
+  } catch {
+    // ignore storage quota or sandboxed test environment errors
+  }
+}
+
 interface TreeState {
   projectRoot: string | null;
   isRemoteMode: boolean;
@@ -158,12 +205,17 @@ export const useTreeStore = create<TreeState>((set, get) => ({
       clearTimeout(pulsePruneTimer);
       pulsePruneTimer = null;
     }
+    const savedUi = remote ? null : readSavedSidebarUi(projectRoot);
+    const restoredExpanded: Record<string, boolean> = {};
+    if (savedUi) {
+      for (const dir of savedUi.expandedDirs) restoredExpanded[dir] = true;
+    }
     set({
       projectRoot,
       isRemoteMode: remote,
-      activeView: 'tree',
+      activeView: savedUi?.activeView ?? 'tree',
       childrenByDir: {},
-      expandedDirs: {},
+      expandedDirs: restoredExpanded,
       selectedPath: null,
       inlineAction: null,
       isGitRepo: false,
@@ -177,9 +229,19 @@ export const useTreeStore = create<TreeState>((set, get) => ({
       recentPulseByPath: {},
     });
     await get().loadDir('');
-    const top = get().childrenByDir[''] ?? [];
-    if (!remote && top.some((n) => n.isDir && n.relPath === 'src')) {
-      await get().toggleDir('src');
+    if (!remote && savedUi && savedUi.expandedDirs.length > 0) {
+      await Promise.all(
+        savedUi.expandedDirs.map((dir) =>
+          get()
+            .loadDir(dir)
+            .catch(() => {}),
+        ),
+      );
+    } else {
+      const top = get().childrenByDir[''] ?? [];
+      if (!remote && top.some((n) => n.isDir && n.relPath === 'src')) {
+        await get().toggleDir('src');
+      }
     }
     if (!remote) {
       void get().refreshGitStatus();
@@ -187,9 +249,11 @@ export const useTreeStore = create<TreeState>((set, get) => ({
   },
 
   setActiveView: (activeView) =>
-    set((state) => ({
-      activeView: activeView === 'changes' && !state.isGitRepo ? 'tree' : activeView,
-    })),
+    set((state) => {
+      const nextView = activeView === 'changes' && !state.isGitRepo ? 'tree' : activeView;
+      writeSavedSidebarUi(state.projectRoot, state.isRemoteMode, nextView, state.expandedDirs);
+      return { activeView: nextView };
+    }),
 
   refreshGitStatus: async () => {
     const { projectRoot: root, isRemoteMode } = get();
@@ -213,7 +277,7 @@ export const useTreeStore = create<TreeState>((set, get) => ({
       gitAhead: snapshot.isRepo ? (snapshot.ahead ?? 0) : 0,
       gitBehind: snapshot.isRepo ? (snapshot.behind ?? 0) : 0,
       gitUpstream: snapshot.isRepo ? (snapshot.upstream ?? null) : null,
-      activeView: snapshot.isRepo ? state.activeView : 'tree',
+      activeView: !snapshot.isRepo && state.activeView === 'changes' ? 'tree' : state.activeView,
     })),
 
   applyFsChanged: (event) => {
@@ -262,10 +326,14 @@ export const useTreeStore = create<TreeState>((set, get) => ({
 
   toggleDir: async (relDir) => {
     const nextExpanded = !get().expandedDirs[relDir];
-    set((state) => ({
-      expandedDirs: { ...state.expandedDirs, [relDir]: nextExpanded },
-      selectedPath: relDir,
-    }));
+    set((state) => {
+      const updated = { ...state.expandedDirs, [relDir]: nextExpanded };
+      writeSavedSidebarUi(state.projectRoot, state.isRemoteMode, state.activeView, updated);
+      return {
+        expandedDirs: updated,
+        selectedPath: relDir,
+      };
+    });
     if (nextExpanded && !get().childrenByDir[relDir]) {
       await get().loadDir(relDir);
     }

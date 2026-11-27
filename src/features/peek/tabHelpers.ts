@@ -31,6 +31,8 @@ export interface DbGlassTabMeta {
   draftSql: string;
   initialFilters?: DbFilterCondition[] | undefined;
   initialSort?: DbSortSpec | null | undefined;
+  initialViewMode?: 'data' | 'structure' | 'ddl' | undefined;
+  viewModeNonce?: number | undefined;
   envTag?: DbEnvTag | undefined;
 }
 

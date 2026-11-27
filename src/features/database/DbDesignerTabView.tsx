@@ -14,6 +14,7 @@ import type { DbGlassTabMeta } from '@/features/peek';
 import { useWorkspaceStore } from '@/features/workspace';
 import { DbFeedMenu } from './DbFeedMenu';
 import { DbProdBanner } from './DbProdBanner';
+import { DbSqlCodeBlock } from './DbSqlCodeBlock';
 import { useDatabaseStore } from './store';
 
 export interface DbDesignerTabViewProps {
@@ -510,8 +511,11 @@ export function DbDesignerTabView({ connection, meta }: DbDesignerTabViewProps) 
         ) : null}
       </div>
 
-      <div className="h-[150px] shrink-0 border-t border-subtle bg-terminal/75 p-2.5">
-        <pre className="h-full overflow-auto font-mono text-[11.5px] text-accent-alt">{ddlSql}</pre>
+      <div className="h-[168px] shrink-0 border-t border-subtle bg-terminal/75 p-2">
+        <DbSqlCodeBlock
+          code={ddlSql}
+          className="h-full overflow-hidden rounded-skin-sm border border-subtle bg-terminal/65"
+        />
       </div>
     </div>
   );

@@ -21,11 +21,14 @@ use crate::AppState;
 #[tauri::command]
 pub async fn db_connections_list(
     state: State<'_, AppState>,
+    project_root: Option<String>,
 ) -> Result<Vec<DbConnectionConfig>, AppError> {
     let mgr = Arc::clone(&state.db_manager);
-    tauri::async_runtime::spawn_blocking(move || mgr.list_connections())
-        .await
-        .map_err(|e| AppError::new(crate::error::ErrorCode::InternalError, e.to_string()))?
+    tauri::async_runtime::spawn_blocking(move || {
+        mgr.list_connections_scoped(project_root.as_deref())
+    })
+    .await
+    .map_err(|e| AppError::new(crate::error::ErrorCode::InternalError, e.to_string()))?
 }
 
 #[tauri::command]
@@ -444,6 +447,9 @@ pub fn db_transfer_cancel(state: State<'_, AppState>, transfer_id: String) {
 }
 
 #[tauri::command]
-pub fn db_mcp_status(state: State<'_, AppState>) -> Result<DbMcpStatus, AppError> {
-    state.db_manager.mcp_status()
+pub fn db_mcp_status(
+    state: State<'_, AppState>,
+    project_root: Option<String>,
+) -> Result<DbMcpStatus, AppError> {
+    state.db_manager.mcp_status_scoped(project_root.as_deref())
 }

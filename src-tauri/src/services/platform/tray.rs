@@ -40,6 +40,14 @@ fn build_tray_menu(
         None::<&str>,
     )
     .map_err(|err| AppError::new(ErrorCode::InternalError, err.to_string()))?;
+    let db_item = MenuItem::with_id(
+        app,
+        "tray.new-db-workbench",
+        s.new_db_workbench,
+        true,
+        None::<&str>,
+    )
+    .map_err(|err| AppError::new(ErrorCode::InternalError, err.to_string()))?;
     let open_item = MenuItem::with_id(
         app,
         "tray.open-project",
@@ -62,6 +70,7 @@ fn build_tray_menu(
         &[
             &quick_item,
             &scratch_item,
+            &db_item,
             &open_item,
             &sep_top,
             &show_item,
@@ -137,6 +146,9 @@ pub fn handle_tray_menu_action(app: &AppHandle, id: &str) {
         "tray.new-scratch" => {
             let _ = open_scratch_window(app, None);
         }
+        "tray.new-db-workbench" => {
+            let _ = crate::services::platform::quick_terminal::open_db_workbench_window(app);
+        }
         "tray.open-project" => {
             let _ = ensure_or_show_main_window_for_open(app, "auto");
         }
@@ -144,7 +156,7 @@ pub fn handle_tray_menu_action(app: &AppHandle, id: &str) {
             let _ = ensure_or_show_main_window(app);
         }
         "tray.quit" => {
-            app.exit(0);
+            crate::quit_application(app);
         }
         _ => {}
     }
