@@ -20,7 +20,7 @@ export interface GitCommitSyncBarProps {
 }
 
 export function isNonFastForwardPushError(rawMessage: string): boolean {
-  return /(non-fast-forward|fetch first|\[rejected\]|tip of your current branch is behind)/i.test(
+  return /(non-fast-forward|fetch first|stale info|\[rejected\]|tip of your current branch is behind)/i.test(
     rawMessage,
   );
 }

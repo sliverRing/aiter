@@ -270,11 +270,32 @@ fn live_real_workspace_and_full_git_lifecycle() -> Result<(), String> {
     )
     .map_err(|e| format!("commit gamma: {e:?}"))?;
 
-    // Push on brand-new branch with NO upstream must auto-set-upstream to origin
+    // Configure dual pushurl (origin.git + mirror.git) matching real Gitee + GitHub mirror setups
+    let mirror_remote = sandbox.root.join("mirror.git");
+    fs::create_dir_all(&mirror_remote).map_err(|e| e.to_string())?;
+    run_git_checked(&mirror_remote, &["init", "--bare"])?;
+    let mirror_str = mirror_remote.to_string_lossy().to_string();
+    run_git_checked(
+        &repo_dir,
+        &["remote", "set-url", "--add", "--push", "origin", &bare_str],
+    )?;
+    run_git_checked(
+        &repo_dir,
+        &[
+            "remote",
+            "set-url",
+            "--add",
+            "--push",
+            "origin",
+            &mirror_str,
+        ],
+    )?;
+
+    // Push on brand-new branch with NO upstream must auto-set-upstream and push to BOTH pushurls
     git_ops::sync_with_env(&repo_str, GitSyncAction::Push, Some(&resolved.env_map))
         .map_err(|e| format!("push new branch auto -u: {e:?}"))?;
 
-    // Amend already-pushed commit -> regular Push fails with non-fast-forward -> PushForceWithLease succeeds
+    // Amend already-pushed commit -> regular Push fails -> PushForceWithLease updates BOTH pushurls without stale-info failure
     git_ops::commit_with_env(
         &repo_str,
         "feat: gamma amended",
@@ -297,7 +318,35 @@ fn live_real_workspace_and_full_git_lifecycle() -> Result<(), String> {
         GitSyncAction::PushForceWithLease,
         Some(&resolved.env_map),
     )
-    .map_err(|e| format!("pushForceWithLease: {e:?}"))?;
+    .map_err(|e| format!("pushForceWithLease across dual pushurl: {e:?}"))?;
+
+    // Partial-push recovery: pushurl #1 & local origin/feat/live-sync already updated, pushurl #2 still behind
+    git_ops::commit_with_env(
+        &repo_str,
+        "feat: gamma amended twice",
+        true,
+        Some(&resolved.env_map),
+    )
+    .map_err(|e| format!("amend twice: {e:?}"))?;
+    run_git_checked(
+        &repo_dir,
+        &[
+            "push",
+            "--force",
+            &bare_str,
+            "HEAD:refs/heads/feat/live-sync",
+        ],
+    )?;
+    run_git_checked(
+        &repo_dir,
+        &["update-ref", "refs/remotes/origin/feat/live-sync", "HEAD"],
+    )?;
+    git_ops::sync_with_env(
+        &repo_str,
+        GitSyncAction::PushForceWithLease,
+        Some(&resolved.env_map),
+    )
+    .map_err(|e| format!("pushForceWithLease partial-push recovery: {e:?}"))?;
 
     // Collaborator pushes new commit while local has a commit + unstaged edit -> Pull (--rebase --autostash)
     let collab_str = collab_dir.to_string_lossy().to_string();

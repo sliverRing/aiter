@@ -20,7 +20,7 @@ use crate::services::git_service::{
     resolve_repo_toplevel_with_env,
 };
 
-fn clean_git_error_text(raw: &str) -> String {
+pub(crate) fn clean_git_error_text(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return String::new();
@@ -33,6 +33,7 @@ fn clean_git_error_text(raw: &str) -> String {
             !s.is_empty()
                 && !s.starts_with("hint:")
                 && !s.starts_with("remote: Powered by")
+                && !s.starts_with("remote: Set trace flag")
                 && !s.starts_with("remote: Enumerating")
                 && !s.starts_with("remote: Counting")
                 && !s.starts_with("remote: Compressing")
@@ -46,7 +47,7 @@ fn clean_git_error_text(raw: &str) -> String {
     }
 }
 
-fn summarize_sync_output(stdout: &str, stderr: &str) -> String {
+pub(crate) fn summarize_sync_output(stdout: &str, stderr: &str) -> String {
     let candidates: Vec<&str> = stdout
         .lines()
         .chain(stderr.lines())
@@ -481,6 +482,13 @@ pub fn sync_with_env<S: BuildHasher>(
 ) -> Result<GitSyncResult, AppError> {
     let (canon_root, git_bin, _) = require_repo_context(project_root, env_map)?;
     let args: Vec<String> = match action {
+        GitSyncAction::PushForceWithLease => {
+            return crate::services::git_sync::force_push_with_verified_lease(
+                &git_bin,
+                &canon_root,
+                env_map,
+            );
+        }
         GitSyncAction::Pull => vec![
             "pull".to_string(),
             "--rebase".to_string(),
@@ -488,11 +496,6 @@ pub fn sync_with_env<S: BuildHasher>(
         ],
         GitSyncAction::Push => {
             let mut a = vec!["push".to_string()];
-            a.extend(resolve_push_upstream_args(&git_bin, &canon_root, env_map)?);
-            a
-        }
-        GitSyncAction::PushForceWithLease => {
-            let mut a = vec!["push".to_string(), "--force-with-lease".to_string()];
             a.extend(resolve_push_upstream_args(&git_bin, &canon_root, env_map)?);
             a
         }

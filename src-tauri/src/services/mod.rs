@@ -14,6 +14,7 @@ pub mod fs_watcher;
 pub mod git_checkpoint;
 pub mod git_ops;
 pub mod git_service;
+pub mod git_sync;
 pub mod history;
 pub mod ide_bridge;
 pub mod install_recipes;
