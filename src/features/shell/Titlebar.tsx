@@ -141,8 +141,15 @@ export function Titlebar() {
   const showTrafficLights = isMacPlatform() && !isFullscreen;
   const hasProject = projectRoot !== null;
   const isDbWorkbench = workspaceKind === 'database-workbench';
-  const hasSidebar = hasProject || workspaceKind === 'scratch-home' || isDbWorkbench;
-  const showOpenProjectBtn = !hasProject && !isDbWorkbench;
+  const isSshWorkbench = workspaceKind === 'ssh-workbench';
+  const focusedSshHostId = useTerminalStore((s) => {
+    const active = s.tabs.find((tab) => tab.id === s.activeTabId);
+    const pane = active ? s.panes[active.focusedPaneId] : undefined;
+    return pane?.mode === 'terminal' && pane.ptyId ? (pane.launchSpec?.sshHostId ?? null) : null;
+  });
+  const hasSidebar =
+    hasProject || workspaceKind === 'scratch-home' || isDbWorkbench || isSshWorkbench;
+  const showOpenProjectBtn = !hasProject && !isDbWorkbench && !isSshWorkbench;
   const compactLeftSpacer = !hasSidebar || sidebarCollapsed;
   const leftBtnCount = (hasSidebar ? 1 : 0) + (showOpenProjectBtn ? 1 : 0);
   const leftBtnsWidthPx = leftBtnCount > 0 ? leftBtnCount * 28 + (leftBtnCount - 1) * 4 : 0;
@@ -156,7 +163,8 @@ export function Titlebar() {
           : `${2 + leftBtnsWidthPx}px`,
       }
     : { width: `${sidebarWidth}px` };
-  const showTerminalTabs = !isDbWorkbench || dbTerminalOpen;
+  const showTerminalTabs =
+    (!isDbWorkbench || dbTerminalOpen) && (!isSshWorkbench || tabs.length > 0);
 
   return (
     <header className="glass-chrome relative z-20 flex h-titlebar w-full shrink-0 items-center gap-2 px-2 select-none">
@@ -394,6 +402,14 @@ export function Titlebar() {
         ) : null}
         {workspaceKind === 'remote-sftp' ? (
           <RemoteHostStatsBar enabled={showRemoteStats} onToggle={toggleShowRemoteStats} />
+        ) : isSshWorkbench && focusedSshHostId ? (
+          <RemoteHostStatsBar
+            enabled={showRemoteStats}
+            hostId={focusedSshHostId}
+            requireLiveSocket
+            intervalMs={15_000}
+            onToggle={toggleShowRemoteStats}
+          />
         ) : null}
         {livePorts.map((port) => (
           <button
@@ -456,13 +472,22 @@ export function Titlebar() {
           <SkinIcon name="command-palette" size={14} packId={packId} />
         </IconButton>
         <IconButton
-          label={t('titlebar.sshManagerAria')}
+          label={
+            workspaceKind === 'local-project'
+              ? t('titlebar.projectRemoteAria')
+              : t('titlebar.sshManagerAria')
+          }
           shortcut={getShortcutKeycaps('workspace.sshManager')}
           active={remoteManagerOpen}
           onClick={() => {
             setQuickOpenVisible(false);
             setCommandPaletteVisible(false);
             closeDraft();
+            if (isSshWorkbench) {
+              if (sidebarCollapsed) toggleSidebar();
+              useRemoteStore.getState().focusWorkbenchSearch();
+              return;
+            }
             setRemoteManagerOpen(true);
           }}
         >

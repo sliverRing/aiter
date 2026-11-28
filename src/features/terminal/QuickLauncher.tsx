@@ -61,9 +61,17 @@ export function QuickLauncher({ paneId, isFocused }: QuickLauncherProps) {
   const openDockerSession = useTerminalStore((s) => s.openDockerSession);
 
   useEffect(() => {
-    void loadHosts();
+    void loadHosts(workspaceKind === 'local-project' ? projectRoot : null);
     void loadDocker();
-  }, [loadHosts, loadDocker]);
+  }, [loadHosts, loadDocker, projectRoot, workspaceKind]);
+
+  const connectableHosts = useMemo(() => {
+    const servers = hosts.filter((h) => h.role === 'server');
+    if (workspaceKind === 'scratch-home' || workspaceKind === 'ssh-workbench') {
+      return [...servers].sort((a, b) => (b.lastConnectedAtMs ?? 0) - (a.lastConnectedAtMs ?? 0));
+    }
+    return servers;
+  }, [hosts, workspaceKind]);
 
   const handleLocateBinary = async (target: CliPreset) => {
     const selected = await pickExecutableFile(t('launcher.locateBinTitle'));
@@ -436,67 +444,82 @@ export function QuickLauncher({ paneId, isFocused }: QuickLauncherProps) {
           </div>
         ) : null}
 
-        <div className="flex flex-col gap-2 px-1">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] font-medium text-muted">
-              {t('launcher.remoteSectionTitle')}
-            </span>
+        {workspaceKind === 'local-project' &&
+        connectableHosts.length === 0 &&
+        dockerContainers.length === 0 ? (
+          <div className="flex items-center justify-end px-1">
             <button
               type="button"
               onClick={() => setRemoteManagerOpen(true, 'hosts')}
-              className="glass-pill cursor-pointer rounded-skin-sm px-2 py-0.5 text-[10px] text-secondary hover:text-primary"
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-skin-sm px-2 py-1 text-[11px] text-muted transition-colors hover:bg-hover hover:text-secondary"
             >
-              {t('launcher.manageHostsBtn')}
+              <SkinIcon name="remote-server" size={14} packId={packId} />
+              <span>{t('launcher.linkProjectHostBtn')}</span>
             </button>
           </div>
-          {hosts.length > 0 || dockerContainers.length > 0 ? (
-            <div className="flex flex-wrap gap-1.5">
-              {hosts.slice(0, 6).map((h) => (
-                <button
-                  key={h.id}
-                  type="button"
-                  onClick={() => launchSshInPane(paneId, h)}
-                  className="glass-pill inline-flex cursor-pointer items-center gap-1.5 rounded-skin-sm px-2.5 py-1 text-[11px] text-primary hover:border-strong"
-                >
-                  <SkinIcon
-                    name="remote-server"
-                    size={14}
-                    packId={packId}
-                    className="text-accent-alt"
-                  />
-                  <span className="truncate font-medium">{h.name}</span>
-                  {h.envTag ? (
-                    <span
-                      className={
-                        h.envTag === 'prod'
-                          ? 'font-mono text-[9px] text-status-deleted'
-                          : 'font-mono text-[9px] text-muted'
-                      }
-                    >
-                      {h.envTag.toUpperCase()}
-                    </span>
-                  ) : null}
-                </button>
-              ))}
-              {dockerContainers.slice(0, 4).map((ctr) => (
-                <button
-                  key={ctr.id}
-                  type="button"
-                  onClick={() => openDockerSession(ctr, 'active')}
-                  className="glass-pill inline-flex cursor-pointer items-center gap-1.5 rounded-skin-sm px-2.5 py-1 text-[11px] text-secondary hover:border-strong hover:text-primary"
-                >
-                  <SkinIcon
-                    name="docker-container"
-                    size={14}
-                    packId={packId}
-                    className="text-accent-alt"
-                  />
-                  <span className="truncate">{ctr.name}</span>
-                </button>
-              ))}
+        ) : (
+          <div className="flex flex-col gap-2 px-1">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-medium text-muted">
+                {t('launcher.remoteSectionTitle')}
+              </span>
+              <button
+                type="button"
+                onClick={() => setRemoteManagerOpen(true, 'hosts')}
+                className="glass-pill cursor-pointer rounded-skin-sm px-2 py-0.5 text-[10px] text-secondary hover:text-primary"
+              >
+                {t('launcher.manageHostsBtn')}
+              </button>
             </div>
-          ) : null}
-        </div>
+            {connectableHosts.length > 0 || dockerContainers.length > 0 ? (
+              <div className="flex flex-wrap gap-1.5">
+                {connectableHosts.slice(0, 6).map((h) => (
+                  <button
+                    key={h.id}
+                    type="button"
+                    onClick={() => launchSshInPane(paneId, h)}
+                    className="glass-pill inline-flex cursor-pointer items-center gap-1.5 rounded-skin-sm px-2.5 py-1 text-[11px] text-primary hover:border-strong"
+                  >
+                    <SkinIcon
+                      name="remote-server"
+                      size={14}
+                      packId={packId}
+                      className="text-accent-alt"
+                    />
+                    <span className="truncate font-medium">{h.name}</span>
+                    {h.envTag ? (
+                      <span
+                        className={
+                          h.envTag === 'prod'
+                            ? 'font-mono text-[9px] text-status-deleted'
+                            : 'font-mono text-[9px] text-muted'
+                        }
+                      >
+                        {h.envTag.toUpperCase()}
+                      </span>
+                    ) : null}
+                  </button>
+                ))}
+                {dockerContainers.slice(0, 4).map((ctr) => (
+                  <button
+                    key={ctr.id}
+                    type="button"
+                    onClick={() => openDockerSession(ctr, 'active')}
+                    className="glass-pill inline-flex cursor-pointer items-center gap-1.5 rounded-skin-sm px-2.5 py-1 text-[11px] text-secondary hover:border-strong hover:text-primary"
+                  >
+                    <SkinIcon
+                      name="docker-container"
+                      size={14}
+                      packId={packId}
+                      className="text-accent-alt"
+                    />
+                    <span className="truncate">{ctr.name}</span>
+                  </button>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        )}
       </div>
     </div>
   );

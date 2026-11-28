@@ -1,6 +1,6 @@
 import { type MouseEvent as ReactMouseEvent, useEffect, useMemo, useRef, useState } from 'react';
 
-import type { DirEntryNode, GitFileStatus } from '@/core/contracts/generated';
+import type { DirEntryNode, GitFileStatus, SshEnvTag } from '@/core/contracts/generated';
 import { resolveLocalDbEngine } from '@/core/fileRegistry';
 import { formatAppError, useI18n } from '@/core/i18n';
 import {
@@ -12,6 +12,7 @@ import {
   sftpDownload,
   sftpUpload,
 } from '@/core/ipc';
+import { isRemoteFsRoot, parseSftpVirtualRoot } from '@/core/sftpVirtualRoot';
 import { useToastStore } from '@/core/toast';
 import { SkinIcon } from '@/design-system/icons';
 import { useResizeDrag, useVirtualRows } from '@/design-system/primitives';
@@ -36,7 +37,17 @@ const SIDEBAR_VIEW_ORDER: Record<SidebarViewMode, number> = {
   database: 3,
 };
 
-export function FileSidebar() {
+export interface FileSidebarProps {
+  embeddedSftpOnly?: boolean | undefined;
+  sftpEnvTag?: SshEnvTag | null | undefined;
+  sftpHostName?: string | null | undefined;
+}
+
+export function FileSidebar({
+  embeddedSftpOnly = false,
+  sftpEnvTag = null,
+  sftpHostName = null,
+}: FileSidebarProps = {}) {
   const { t } = useI18n();
   const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null);
   const trackResize = useResizeDrag();
@@ -48,14 +59,19 @@ export function FileSidebar() {
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
 
   const workspaceKind = useWorkspaceStore((s) => s.workspaceKind);
-  const projectRoot = useWorkspaceStore((s) => s.projectRoot) ?? '';
+  const workspaceProjectRoot = useWorkspaceStore((s) => s.projectRoot) ?? '';
+  const treeProjectRoot = useTreeStore((s) => s.projectRoot) ?? '';
+  const projectRoot = embeddedSftpOnly ? treeProjectRoot : workspaceProjectRoot;
   const projectName = useWorkspaceStore((s) => s.projectConfig?.name ?? '');
   const remoteHostName = useWorkspaceStore((s) => s.remoteHostName);
   const remoteEnvTag = useWorkspaceStore((s) => s.remoteEnvTag);
   const followTerminalCwd = useWorkspaceStore((s) => s.followTerminalCwd);
   const toggleFollowTerminalCwd = useWorkspaceStore((s) => s.toggleFollowTerminalCwd);
   const configBranch = useWorkspaceStore((s) => s.projectConfig?.gitBranch ?? null);
-  const isRemoteSftp = workspaceKind === 'remote-sftp';
+  const isRemoteSftp = embeddedSftpOnly || isRemoteFsRoot(workspaceKind, projectRoot);
+  const sftpHostId = parseSftpVirtualRoot(projectRoot)?.hostId ?? null;
+  const resolvedSftpEnvTag = embeddedSftpOnly ? sftpEnvTag : remoteEnvTag;
+  const resolvedSftpHostLabel = embeddedSftpOnly ? sftpHostName : remoteHostName;
   const sidebarWidth = useWorkspaceStore((s) => s.sidebarWidth);
   const sidebarCollapsed = useWorkspaceStore((s) => s.sidebarCollapsed);
   const sidebarResizing = useWorkspaceStore((s) => s.sidebarResizing);
@@ -262,7 +278,12 @@ export function FileSidebar() {
       })();
       return;
     }
-    void usePeekStore.getState().openFile(node.relPath, { mode: 'code' });
+    void usePeekStore.getState().openFile(node.relPath, {
+      mode: 'code',
+      projectRoot: projectRoot || undefined,
+      sftpEnvTag: isRemoteSftp ? resolvedSftpEnvTag : undefined,
+      sftpHostLabel: isRemoteSftp ? resolvedSftpHostLabel : undefined,
+    });
   };
 
   const handleUploadFiles = async () => {
@@ -270,7 +291,7 @@ export function FileSidebar() {
     if (paths.length === 0) return;
     for (const localPath of paths) {
       try {
-        const res = await sftpUpload(localPath, selectedDir);
+        const res = await sftpUpload(localPath, selectedDir, sftpHostId);
         showToast(t('sftp.uploadSuccessToast', { path: res.remotePath }), 'info');
       } catch (err: unknown) {
         showToast(formatAppError(normalizeIpcError(err), t), 'error');
@@ -311,7 +332,12 @@ export function FileSidebar() {
     const absPath = `${projectRoot}/${node.relPath}`;
 
     if (action === 'open-peek') {
-      void usePeekStore.getState().openFile(node.relPath, { mode: 'code' });
+      void usePeekStore.getState().openFile(node.relPath, {
+        mode: 'code',
+        projectRoot: projectRoot || undefined,
+        sftpEnvTag: isRemoteSftp ? resolvedSftpEnvTag : undefined,
+        sftpHostLabel: isRemoteSftp ? resolvedSftpHostLabel : undefined,
+      });
     } else if (action === 'view-diff') {
       void usePeekStore.getState().openFile(node.relPath, { mode: 'diff' });
     } else if (action === 'discard') {
@@ -339,7 +365,7 @@ export function FileSidebar() {
     } else if (action === 'sftp-download') {
       void pickLocalDownloadPath(node.name, t('sftp.downloadAction')).then((dest) => {
         if (!dest) return;
-        void sftpDownload(node.relPath, dest).then(
+        void sftpDownload(node.relPath, dest, sftpHostId).then(
           (res) => showToast(t('sftp.downloadSuccessToast', { path: res.localPath }), 'info'),
           (err: unknown) => showToast(formatAppError(normalizeIpcError(err), t), 'error'),
         );
@@ -397,6 +423,151 @@ export function FileSidebar() {
     : isDbWorkbench
       ? t('db.workbenchTitle')
       : projectName || projectRoot.split('/').filter(Boolean).pop() || t('sidebar.explorerTitle');
+
+  if (embeddedSftpOnly) {
+    return (
+      <div className="flex h-full w-full flex-col overflow-hidden select-none">
+        <div className="flex shrink-0 items-center gap-1 px-2 pt-1.5 pb-1">
+          <div className="skin-input flex h-[25px] min-w-0 flex-1 items-center gap-1.5 px-2">
+            <SkinIcon name="search" size={14} packId={packId} className="shrink-0 text-muted" />
+            <input
+              type="text"
+              value={filterQuery}
+              onChange={(e) => setFilterQuery(e.target.value)}
+              placeholder={t('sidebar.filterPlaceholder')}
+              className="w-full min-w-0 bg-transparent text-[11px] text-primary placeholder:text-muted outline-none"
+            />
+          </div>
+          <button
+            type="button"
+            aria-label={t('sidebar.newFileAria')}
+            data-tooltip={t('sidebar.newFileAria')}
+            onClick={() => {
+              setCreateInput('');
+              startInlineAction({ kind: 'create', entryKind: 'file', parentDir: selectedDir });
+            }}
+            className="cursor-pointer rounded-[4px] p-1 text-muted hover:bg-hover hover:text-primary"
+          >
+            <SkinIcon name="file-new" size={14} packId={packId} />
+          </button>
+          <button
+            type="button"
+            aria-label={t('sidebar.newFolderAria')}
+            data-tooltip={t('sidebar.newFolderAria')}
+            onClick={() => {
+              setCreateInput('');
+              startInlineAction({ kind: 'create', entryKind: 'dir', parentDir: selectedDir });
+            }}
+            className="cursor-pointer rounded-[4px] p-1 text-muted hover:bg-hover hover:text-primary"
+          >
+            <SkinIcon name="folder-new" size={14} packId={packId} />
+          </button>
+          <button
+            type="button"
+            aria-label={t('sidebar.refreshAria')}
+            data-tooltip={t('sidebar.refreshAria')}
+            onClick={() => void refreshAllExpanded()}
+            className="cursor-pointer rounded-[4px] p-1 text-muted hover:bg-hover hover:text-primary"
+          >
+            <SkinIcon name="resume-session" size={14} packId={packId} />
+          </button>
+        </div>
+
+        {inlineAction?.kind === 'create' ? (
+          <div className="shrink-0 px-2 pb-1.5">
+            <input
+              type="text"
+              // biome-ignore lint/a11y/noAutofocus: inline creator focuses immediately on toolbar click
+              autoFocus
+              value={createInput}
+              placeholder={
+                inlineAction.entryKind === 'file'
+                  ? t('sidebar.createFilePlaceholder')
+                  : t('sidebar.createFolderPlaceholder')
+              }
+              onChange={(e) => setCreateInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  if (!createInput.trim()) {
+                    startInlineAction(null);
+                    return;
+                  }
+                  void createEntry(
+                    inlineAction.parentDir,
+                    createInput,
+                    inlineAction.entryKind,
+                  ).catch((err: unknown) =>
+                    showToast(formatAppError(normalizeIpcError(err), t), 'error'),
+                  );
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  startInlineAction(null);
+                }
+              }}
+              onBlur={() => startInlineAction(null)}
+              className="skin-input h-[24px] w-full border-strong px-2 text-[11px] text-primary outline-none"
+            />
+          </div>
+        ) : null}
+
+        <div ref={setScrollEl} className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden pb-1.5">
+          {flatRows.length === 0 ? (
+            <div className="px-3 py-6 text-center text-[11px] text-muted">
+              {filterQuery.trim()
+                ? t('sidebar.emptyFilter', { query: filterQuery.trim() })
+                : t('sidebar.emptyDir')}
+            </div>
+          ) : (
+            <div style={{ height: `${range.totalHeight}px` }} className="relative w-full">
+              <div style={{ transform: `translateY(${range.offsetTop}px)` }}>
+                {visibleSlice.map((row) => (
+                  <TreeRow
+                    key={row.node.relPath}
+                    row={row}
+                    projectRoot={projectRoot}
+                    selected={selectedPath === row.node.relPath}
+                    isRenaming={
+                      inlineAction?.kind === 'rename' &&
+                      inlineAction.node.relPath === row.node.relPath
+                    }
+                    pulsing={(recentPulseByPath[row.node.relPath] ?? 0) > Date.now()}
+                    onSelect={handleSelectRow}
+                    onContextMenu={(e, node) => {
+                      e.preventDefault();
+                      setSelectedPath(node.relPath);
+                      setMenu({ x: e.clientX, y: e.clientY, node });
+                    }}
+                    onSubmitRename={(newName) => {
+                      if (inlineAction?.kind === 'rename') {
+                        void renameEntry(
+                          inlineAction.node.relPath,
+                          inlineAction.parentDir,
+                          newName,
+                        ).catch((err: unknown) =>
+                          showToast(formatAppError(normalizeIpcError(err), t), 'error'),
+                        );
+                      }
+                    }}
+                    onCancelRename={() => startInlineAction(null)}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
+        <TreeContextMenu
+          menu={menu}
+          hasGitChange={false}
+          isRemoteSftp
+          onClose={() => setMenu(null)}
+          onAction={handleContextAction}
+        />
+      </div>
+    );
+  }
 
   return (
     <div

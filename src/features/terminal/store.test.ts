@@ -888,6 +888,11 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
         envTag: 'prod',
         env: null,
         source: 'aiter',
+        role: 'server',
+        roleOverride: null,
+        pinnedProjectRoots: [],
+        workbenchVisible: true,
+        lastConnectedAtMs: null,
       },
       'split-right',
     );

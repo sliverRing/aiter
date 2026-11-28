@@ -82,7 +82,8 @@ export interface ShortcutContextSnapshot {
     | 'local-project'
     | 'scratch-home'
     | 'remote-sftp'
-    | 'database-workbench';
+    | 'database-workbench'
+    | 'ssh-workbench';
   hasProject: boolean;
   sidebarCollapsed: boolean;
   sidebarView: 'tree' | 'changes' | 'search' | 'database';

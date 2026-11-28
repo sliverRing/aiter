@@ -8,6 +8,7 @@ import {
   platformQuickTerminalToggle,
   windowOpenDbWorkbench,
   windowOpenScratch,
+  windowOpenSshWorkbench,
 } from '@/core/ipc';
 import { getShortcutKeycaps } from '@/core/shortcuts/registry';
 import { useToastStore } from '@/core/toast';
@@ -96,10 +97,10 @@ export function CommandPaletteModal() {
     if (!visible) setQuery('');
     else {
       setActiveIdx(0);
-      void loadHosts();
+      void loadHosts(workspaceKind === 'local-project' ? projectRoot : '*');
       void loadDocker();
     }
-  }, [visible, loadHosts, loadDocker]);
+  }, [visible, loadHosts, loadDocker, projectRoot, workspaceKind]);
 
   useEffect(() => {
     if (!visible || activeIdx < 0) return;
@@ -110,7 +111,10 @@ export function CommandPaletteModal() {
 
   const hasProject = Boolean(projectRoot);
   const hasWorkspace =
-    hasProject || workspaceKind === 'scratch-home' || workspaceKind === 'database-workbench';
+    hasProject ||
+    workspaceKind === 'scratch-home' ||
+    workspaceKind === 'database-workbench' ||
+    workspaceKind === 'ssh-workbench';
   const { mounted, phase } = usePresence(visible && hasWorkspace, 150);
 
   if (!mounted || !hasWorkspace) return null;
@@ -135,6 +139,16 @@ export function CommandPaletteModal() {
       icon: 'database',
       run: wrap(() => {
         void windowOpenDbWorkbench();
+      }),
+    },
+    {
+      id: 'new-ssh-workbench',
+      category: t('palette.catWorkspace'),
+      label: t('welcome.openSshWorkbench'),
+      search: 'ssh sftp workbench remote server bastion terminal window',
+      icon: 'remote-server',
+      run: wrap(() => {
+        void windowOpenSshWorkbench();
       }),
     },
     {
@@ -645,29 +659,41 @@ export function CommandPaletteModal() {
       icon: 'tunnel-link',
       run: wrap(() => useDatabaseStore.getState().setMcpModalOpen(true)),
     },
-    ...hosts.flatMap((host) => [
-      {
-        id: `ssh-connect-${host.id}`,
-        category: 'SSH',
-        label: t('palette.cmdSshConnect', { name: host.name }),
-        search: `ssh connect ${host.name} ${host.host} ${host.username}`,
-        icon: 'remote-server' as SemanticIconId,
-        run: wrap(() => openSshSession(host, 'tab')),
-      },
-      {
-        id: `sftp-open-${host.id}`,
-        category: 'SFTP',
-        label: t('palette.cmdSftpOpen', { name: host.name }),
-        search: `sftp remote files ${host.name} ${host.host}`,
-        icon: 'folder-open' as SemanticIconId,
-        run: wrap(
-          () =>
-            void openSftpWindow(host.id, host.defaultRemoteDir).catch((err: unknown) =>
-              showToast(formatAppError(normalizeIpcError(err), t), 'error'),
-            ),
-        ),
-      },
-    ]),
+    ...hosts
+      .filter((host) => host.role !== 'git-identity')
+      .flatMap((host) => [
+        ...(host.role === 'server' || host.role === 'bastion'
+          ? [
+              {
+                id: `ssh-connect-${host.id}`,
+                category: 'SSH',
+                label: t('palette.cmdSshConnect', { name: host.name }),
+                search: `ssh connect ${host.name} ${host.host} ${host.username}`,
+                icon: 'remote-server' as SemanticIconId,
+                run: wrap(() => {
+                  openSshSession(host, 'tab');
+                }),
+              },
+            ]
+          : []),
+        ...(host.role === 'server' || host.role === 'sftp-only'
+          ? [
+              {
+                id: `sftp-open-${host.id}`,
+                category: 'SFTP',
+                label: t('palette.cmdSftpOpen', { name: host.name }),
+                search: `sftp remote files ${host.name} ${host.host}`,
+                icon: 'folder-open' as SemanticIconId,
+                run: wrap(
+                  () =>
+                    void openSftpWindow(host.id, host.defaultRemoteDir).catch((err: unknown) =>
+                      showToast(formatAppError(normalizeIpcError(err), t), 'error'),
+                    ),
+                ),
+              },
+            ]
+          : []),
+      ]),
     ...dockerContainers.map((ctr) => ({
       id: `docker-exec-${ctr.id}`,
       category: 'Docker',

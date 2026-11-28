@@ -6,6 +6,7 @@ import type {
   WindowBootContext,
   WindowOpenDbWorkbenchResult,
   WindowOpenScratchResult,
+  WindowOpenSshWorkbenchResult,
 } from '@/core/contracts/generated';
 import { invokeCommand } from './client';
 
@@ -33,6 +34,18 @@ export async function windowOpenDbWorkbench(): Promise<WindowOpenDbWorkbenchResu
 
 export async function windowMarkDbWorkbench(windowLabel: string): Promise<void> {
   return invokeCommand<void>('window_mark_db_workbench', { windowLabel });
+}
+
+export async function windowOpenSshWorkbench(
+  focusHostId?: string | null,
+): Promise<WindowOpenSshWorkbenchResult> {
+  return invokeCommand<WindowOpenSshWorkbenchResult>('window_open_ssh_workbench', {
+    focusHostId: focusHostId ?? null,
+  });
+}
+
+export async function windowMarkSshWorkbench(windowLabel: string): Promise<void> {
+  return invokeCommand<void>('window_mark_ssh_workbench', { windowLabel });
 }
 
 export async function windowSetTitle(windowLabel: string, title: string): Promise<void> {

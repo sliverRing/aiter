@@ -25,8 +25,10 @@ pub mod presets_builtin;
 pub mod pty_runner;
 pub mod pty_service;
 pub mod sftp_provider;
+pub mod sftp_subsystem;
 pub mod shell_integration;
 pub mod snippets_builtin;
+pub mod ssh_discovery;
 pub mod ssh_service;
 pub mod ssh_tunnel;
 #[cfg(unix)]

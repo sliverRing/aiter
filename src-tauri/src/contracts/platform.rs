@@ -11,6 +11,7 @@ pub enum WorkspaceKind {
     ScratchHome,
     RemoteSftp,
     DatabaseWorkbench,
+    SshWorkbench,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -37,6 +38,14 @@ pub struct WindowOpenScratchResult {
 #[ts(export)]
 pub struct WindowOpenDbWorkbenchResult {
     pub window_label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct WindowOpenSshWorkbenchResult {
+    pub window_label: String,
+    pub created: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

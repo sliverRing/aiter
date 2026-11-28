@@ -1,6 +1,12 @@
 export { RemoteHostStatsBar } from './RemoteHostStatsBar';
+export { SshHostRow } from './SshHostRow';
+export type { SshHostRowProps } from './SshHostRow';
 export { SshManagerModal } from './SshManagerModal';
 export type { SshManagerModalProps } from './SshManagerModal';
+export { SshWorkbenchEmptyStage } from './SshWorkbenchEmptyStage';
+export type { SshWorkbenchEmptyStageProps } from './SshWorkbenchEmptyStage';
+export { SshWorkbenchSidebar } from './SshWorkbenchSidebar';
+export type { SshWorkbenchSidebarProps } from './SshWorkbenchSidebar';
 export { parseSshCommand, resolveHostDisplayTarget } from './sshCommandParser';
 export type { ParsedSshCommand } from './sshCommandParser';
-export { type RemoteManagerTab, useRemoteStore } from './store';
+export { type RemoteManagerTab, type SshWorkbenchSidebarTab, useRemoteStore } from './store';

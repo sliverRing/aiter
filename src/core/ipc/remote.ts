@@ -1,6 +1,9 @@
 import type {
   DockerContainerInfo,
+  SftpBindHostResult,
   SftpTransferResult,
+  SshConfigHostPatchRequest,
+  SshDiscoveredHost,
   SshHostConfig,
   SshHostSaveRequest,
   SshHostStats,
@@ -11,8 +14,18 @@ import type {
 } from '@/core/contracts/generated';
 import { invokeCommand } from './client';
 
-export async function sshHostsList(): Promise<SshHostConfig[]> {
-  return invokeCommand<SshHostConfig[]>('ssh_hosts_list');
+export async function sshHostsList(projectRoot?: string | null): Promise<SshHostConfig[]> {
+  return invokeCommand<SshHostConfig[]>('ssh_hosts_list', {
+    projectRoot: projectRoot ?? null,
+  });
+}
+
+export async function sshHostPatchPrefs(req: SshConfigHostPatchRequest): Promise<SshHostConfig> {
+  return invokeCommand<SshHostConfig>('ssh_host_patch_prefs', { req });
+}
+
+export async function sshDiscoverProjectHosts(projectRoot: string): Promise<SshDiscoveredHost[]> {
+  return invokeCommand<SshDiscoveredHost[]>('ssh_discover_project_hosts', { projectRoot });
 }
 
 export async function sshHostSave(req: SshHostSaveRequest): Promise<SshHostConfig> {
@@ -41,26 +54,52 @@ export async function windowOpenRemoteSftp(
   });
 }
 
+export async function sftpBindWindowHost(
+  hostId: string,
+  remoteRoot?: string | null,
+): Promise<SftpBindHostResult> {
+  return invokeCommand<SftpBindHostResult>('sftp_bind_window_host', {
+    hostId,
+    remoteRoot: remoteRoot ?? null,
+  });
+}
+
 export async function sftpUpload(
   localPath: string,
   remoteRelDir: string,
+  hostId?: string | null,
 ): Promise<SftpTransferResult> {
-  return invokeCommand<SftpTransferResult>('sftp_upload', { localPath, remoteRelDir });
+  return invokeCommand<SftpTransferResult>('sftp_upload', {
+    localPath,
+    remoteRelDir,
+    hostId: hostId ?? null,
+  });
 }
 
 export async function sftpDownload(
   remoteRelPath: string,
   localDestPath: string,
+  hostId?: string | null,
 ): Promise<SftpTransferResult> {
-  return invokeCommand<SftpTransferResult>('sftp_download', { remoteRelPath, localDestPath });
+  return invokeCommand<SftpTransferResult>('sftp_download', {
+    remoteRelPath,
+    localDestPath,
+    hostId: hostId ?? null,
+  });
 }
 
 export async function sftpSetRoot(newRoot: string): Promise<string> {
   return invokeCommand<string>('sftp_set_root', { newRoot });
 }
 
-export async function sftpHostStats(): Promise<SshHostStats> {
-  return invokeCommand<SshHostStats>('sftp_host_stats');
+export async function sftpHostStats(
+  hostId?: string | null,
+  requireLiveSocket?: boolean,
+): Promise<SshHostStats> {
+  return invokeCommand<SshHostStats>('sftp_host_stats', {
+    hostId: hostId ?? null,
+    requireLiveSocket: requireLiveSocket ?? null,
+  });
 }
 
 export async function windowEmitRemoteSendToAi(

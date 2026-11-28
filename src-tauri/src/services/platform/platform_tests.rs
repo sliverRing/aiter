@@ -111,6 +111,12 @@ fn parses_cli_args_skipping_macos_psn() {
         "prod-api".to_string(),
     ]);
     assert_eq!(ssh_parsed, vec![OpenTarget::Ssh("prod-api".to_string())]);
+    let bare_ssh = parse_cli_args(&["aiter".to_string(), "ssh".to_string()]);
+    assert_eq!(bare_ssh, vec![OpenTarget::Ssh(String::new())]);
+    assert_eq!(
+        parse_open_url("aiter://ssh"),
+        Some(OpenTarget::Ssh(String::new()))
+    );
     let _ = fs::remove_dir_all(&dir);
 }
 

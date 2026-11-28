@@ -8,6 +8,7 @@ import type {
   HotExitDbTabEntry,
   HotExitState,
   PeekViewMode,
+  SshEnvTag,
 } from '@/core/contracts/generated';
 import type { GlassTabKind, PeekDockSide, PeekPresentation } from './detachHelpers';
 
@@ -69,8 +70,16 @@ export interface GlassTabState {
   isDirty: boolean;
   diskChangedWhileDirty: boolean;
   chunkState: LargeFileChunkState | null;
+  projectRoot?: string | undefined;
+  sftpEnvTag?: SshEnvTag | null | undefined;
+  sftpHostLabel?: string | null | undefined;
+  prodUnlocked?: boolean | undefined;
   pinned?: boolean | undefined;
   dbMeta?: DbGlassTabMeta | undefined;
+}
+
+export function isGlassTabProdLocked(tab: GlassTabState): boolean {
+  return tab.sftpEnvTag === 'prod' && !tab.prodUnlocked;
 }
 
 export interface ClosedGlassTab {

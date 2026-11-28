@@ -11,6 +11,7 @@ import type {
   HotExitState,
   PeekDetachedClosedEvent,
   PeekViewMode,
+  SshEnvTag,
 } from '@/core/contracts/generated';
 import { formatAppError, translate } from '@/core/i18n';
 import {
@@ -94,6 +95,8 @@ export interface OpenPeekOptions {
   line?: number | null | undefined;
   force?: boolean | undefined;
   projectRoot?: string | undefined;
+  sftpEnvTag?: SshEnvTag | null | undefined;
+  sftpHostLabel?: string | null | undefined;
 }
 
 let tabSeq = 0;
@@ -147,6 +150,7 @@ interface PeekState {
   openCommitDiff: (commitHash: string, shortHash: string, relPath: string) => Promise<void>;
   openDbTab: (req: OpenDbTabRequest) => string;
   updateDbTabMeta: (tabId: string, patch: Partial<DbGlassTabMeta>) => void;
+  setTabProdUnlocked: (tabId: string, unlocked: boolean) => void;
   selectTab: (tabId: string) => void;
   selectTabByIndex: (oneBased: number) => void;
   reorderTab: (fromTabId: string, toTabId: string) => void;
@@ -265,13 +269,29 @@ export const usePeekStore = create<PeekState>((set, get) => ({
 
   openFile: async (relPath, opts) => {
     const state = get();
-    const root = opts?.projectRoot ?? state.projectRoot ?? useWorkspaceStore.getState().projectRoot;
+    const ws = useWorkspaceStore.getState();
+    const root = opts?.projectRoot ?? state.projectRoot ?? ws.projectRoot;
     if (!root) return;
 
-    const existingSameProject =
-      state.projectRoot === root
-        ? state.tabs.find((t) => t.relPath === relPath && t.commitHash === null)
-        : undefined;
+    const effectiveEnvTag =
+      opts?.sftpEnvTag !== undefined
+        ? opts.sftpEnvTag
+        : ws.workspaceKind === 'remote-sftp'
+          ? ws.remoteEnvTag
+          : null;
+    const effectiveHostLabel =
+      opts?.sftpHostLabel !== undefined
+        ? opts.sftpHostLabel
+        : ws.workspaceKind === 'remote-sftp'
+          ? ws.remoteHostName
+          : null;
+
+    const existingSameProject = state.tabs.find(
+      (t) =>
+        (t.projectRoot ?? state.projectRoot) === root &&
+        t.relPath === relPath &&
+        t.commitHash === null,
+    );
     const requestedMode =
       opts?.mode ??
       (existingSameProject
@@ -337,7 +357,11 @@ export const usePeekStore = create<PeekState>((set, get) => ({
       return;
     }
 
-    const baseTabs = state.projectRoot === root ? state.tabs : [];
+    const keepMultiHostSftp = Boolean(
+      root.startsWith('sftp://') &&
+        state.tabs.every((t) => Boolean(t.projectRoot?.startsWith('sftp://'))),
+    );
+    const baseTabs = state.projectRoot === root || keepMultiHostSftp ? state.tabs : [];
     const newId = `glass-tab-${++tabSeq}`;
     const newTab: GlassTabState = {
       id: newId,
@@ -361,6 +385,10 @@ export const usePeekStore = create<PeekState>((set, get) => ({
       isDirty: false,
       diskChangedWhileDirty: false,
       chunkState: null,
+      projectRoot: root,
+      sftpEnvTag: effectiveEnvTag,
+      sftpHostLabel: effectiveHostLabel,
+      prodUnlocked: false,
     };
     const nextTabs = [...baseTabs, newTab];
     const seq = nextLoadSeq(newId);
@@ -402,6 +430,11 @@ export const usePeekStore = create<PeekState>((set, get) => ({
       });
     }
   },
+
+  setTabProdUnlocked: (tabId, unlocked) =>
+    set((s) => ({
+      tabs: updateTabById(s.tabs, tabId, { prodUnlocked: unlocked }),
+    })),
 
   openCommitDiff: async (commitHash, shortHash, relPath) => {
     const state = get();

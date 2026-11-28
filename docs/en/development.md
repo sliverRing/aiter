@@ -54,7 +54,7 @@ Similarly, when adding UI copy, update both `src/core/i18n/locales/zh-CN.ts` and
 
 ---
 
-## 4. Nine-Stage Verification Pipeline (`pnpm verify`)
+## 4. Ten-Stage Verification Pipeline (`pnpm verify`)
 
 Before opening a pull request or packaging a build, run the single gate command used by CI:
 
@@ -64,21 +64,22 @@ pnpm verify
 
 | Stage | What It Verifies | Script / Tool |
 | :--- | :--- | :--- |
-| `[1/9]` | Brand & forbidden-integration hygiene scan | `scripts/verify-all.mjs` |
-| `[2/9]` | Rust `ts-rs` contract parity against `src/core/contracts/generated/` | `pnpm types:verify` |
-| `[3/9]` | `zh-CN` / `en-US` dictionary key and `{placeholder}` parity | `pnpm i18n:verify` |
-| `[4/9]` | Layering boundaries, zero hardcoded colors, zero emojis/icon libraries | `pnpm arch:verify` |
-| `[5/9]` | Strict TypeScript check (`strict` + `exactOptionalPropertyTypes`) | `tsc --noEmit` |
-| `[6/9]` | Formatting & lint rules (zero `any`, zero unused bindings) | `biome check .` |
-| `[7/9]` | Frontend unit tests & component DOM mount lifecycle tests | `vitest run` |
-| `[8/9]` | Production bundle & Rollup chunk-cycle verification | `vite build` |
-| `[9/9]` | Rust formatting, `clippy::pedantic` (`-D warnings`), and Cargo tests | `cargo fmt` + `clippy` + `cargo test` |
+| `[1/10]` | Brand/forbidden-CLI hygiene, version SSOT, window capability ACLs & sidecar packaging | `scripts/verify-all.mjs` |
+| `[2/10]` | Rust `ts-rs` contract parity against `src/core/contracts/generated/` | `pnpm types:verify` |
+| `[3/10]` | `zh-CN` / `en-US` dictionary key and `{placeholder}` parity | `pnpm i18n:verify` |
+| `[4/10]` | Layering boundaries, zero hardcoded colors, zero emojis/icon libraries | `pnpm arch:verify` |
+| `[5/10]` | Strict TypeScript check (`strict` + `exactOptionalPropertyTypes`) | `tsc --noEmit` |
+| `[6/10]` | Formatting & lint rules (zero `any`, zero unused bindings) | `biome check .` |
+| `[7/10]` | Frontend unit tests & component DOM mount lifecycle tests | `vitest run` |
+| `[8/10]` | Production bundle & Rollup chunk-cycle verification | `vite build` |
+| `[9/10]` | Rust formatting, `clippy::pedantic` (`-D warnings`), and Cargo tests | `cargo fmt` + `clippy` + `cargo test` |
+| `[10/10]` | Real-viewport WebKit E2E UI & CLI theme compatibility suite (macOS) | `playwright test` |
 
 ---
 
 ## 5. Testing Conventions
 
-- **Frontend (`pnpm test:fe`)**: Runs on Vitest (`node` environment by default for speed; DOM lifecycle mount suites opt into `@vitest-environment happy-dom`).
+- **Frontend (`pnpm test:fe`)**: Runs on Vitest (`node` environment by default for speed; DOM lifecycle mount suites opt into `@vitest-environment happy-dom`), complemented on macOS by Playwright WebKit end-to-end tests (`e2e/`).
 - **Backend (`pnpm test:be`)**: Covers PTY spawning and process-group teardown, Git checkpoints, shell environment probing, SQL read-only/mutation guards, SSH config parsing, and session persistence.
 
 ---

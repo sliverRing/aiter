@@ -33,7 +33,7 @@ docs/
 
 | Topic / 主题 | 简体中文 | English | Summary / 内容概要 |
 | :--- | :--- | :--- | :--- |
-| **User Guide / 使用指南** | [阅读中文](./zh-CN/user-guide.md) | [Read in English](./en/user-guide.md) | 安装与 `aiter` CLI、分屏与预设、代码速览与 Git 检查点、SSH/SFTP 隧道、数据库工作台与 `aiter-mcp`。 |
+| **User Guide / 使用指南** | [阅读中文](./zh-CN/user-guide.md) | [Read in English](./en/user-guide.md) | 安装与 `aiter` CLI、分屏与预设、代码速览与 Git 检查点、SSH 远程工作台与项目隔离、数据库工作台与 `aiter-mcp`。 |
 | **Architecture / 架构设计** | [阅读中文](./zh-CN/architecture.md) | [Read in English](./en/architecture.md) | 零内置 AI 本地优先原则、React 19 与 Rust 服务分层、五大唯一真源（SSOT）、进程回收与安全模型。 |
 | **Design System / 视觉与皮肤** | [阅读中文](./zh-CN/design-system.md) | [Read in English](./en/design-system.md) | 12 套内置主题皮肤、11 套编译期穷举 SVG 图标包、macOS 毛玻璃与实底降级、自定义多媒体背景。 |
-| **Development / 开发与构建** | [阅读中文](./zh-CN/development.md) | [Read in English](./en/development.md) | 本地启动、Rust → TS 契约同步（`pnpm types:gen`）、`pnpm verify` 九道门禁、单元/挂载测试与安装包签名。 |
+| **Development / 开发与构建** | [阅读中文](./zh-CN/development.md) | [Read in English](./en/development.md) | 本地启动、Rust → TS 契约同步（`pnpm types:gen`）、`pnpm verify` 十道门禁、单元/E2E 测试与安装包签名。 |

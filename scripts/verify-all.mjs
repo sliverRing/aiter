@@ -63,7 +63,7 @@ function checkBrandHygiene() {
     for (const v of forbiddenCliViolations) console.error(`  - ${v}`);
     process.exit(1);
   }
-  console.log('[1/9] Brand & forbidden-CLI hygiene verified (zero aicli/gemini leftovers).');
+  console.log('[1/10] Brand & forbidden-CLI hygiene verified (zero aicli/gemini leftovers).');
 }
 
 function matchesWindowPattern(pattern, label) {
@@ -109,7 +109,7 @@ function checkStaticReleaseGates() {
   for (const rsFile of winSources) {
     const prodSrc = fs.readFileSync(rsFile, 'utf8').split('#[cfg(test)]')[0] ?? '';
     for (const m of prodSrc.matchAll(
-      /format!\(\s*"((?:project|scratch|sftp|db|peek|quick)[a-z0-9-]*-)\{/g,
+      /format!\(\s*"((?:project|scratch|sftp|ssh|db|peek|quick)[a-z0-9-]*-)\{/g,
     )) {
       sampleLabels.add(`${m[1]}sample`);
     }
@@ -150,7 +150,7 @@ function checkStaticReleaseGates() {
     process.exit(1);
   }
   console.log(
-    `[1b/9] Version SSOT (${pkg.version}), capability coverage (${sampleLabels.size} window classes), & sidecar packaging verified.`,
+    `[1b/10] Version SSOT (${pkg.version}), capability coverage (${sampleLabels.size} window classes), & sidecar packaging verified.`,
   );
 }
 

@@ -10,13 +10,19 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::contracts::{
-    SshAuthMethod, SshHostConfig, SshHostSaveRequest, SshHostSource, SshHostTestResult,
+    SshAuthMethod, SshConfigHostPatchRequest, SshDiscoveredHost, SshHostConfig, SshHostSaveRequest,
+    SshHostSource, SshHostTestResult,
 };
 use crate::error::{AppError, ErrorCode};
 use crate::services::config_io::{read_json_or_default, write_json_atomic};
 use crate::services::env_probe::find_executable_in_path;
 use crate::services::platform::resolve_home_dir;
 use crate::services::platform::secret_store::SecretStore;
+use crate::services::ssh_discovery::{
+    apply_prefs_and_roles, discover_project_ssh_hosts, expand_include_files, filter_hosts_by_scope,
+    normalize_project_roots, parse_ssh_config_rich, split_ssh_config_kv, ParsedSshConfigMeta,
+    SshConfigHostPrefs,
+};
 
 const SSH_HOSTS_FILE: &str = "ssh_hosts.json";
 
@@ -25,6 +31,8 @@ const SSH_HOSTS_FILE: &str = "ssh_hosts.json";
 struct SshHostsFile {
     #[serde(default)]
     hosts: Vec<SshHostConfig>,
+    #[serde(default)]
+    config_prefs: HashMap<String, SshConfigHostPrefs>,
 }
 
 #[derive(Debug, Clone)]
@@ -62,19 +70,13 @@ impl SshHostService {
         self.data_dir.join(SSH_HOSTS_FILE)
     }
 
-    fn read_saved_hosts(&self) -> Result<Vec<SshHostConfig>, AppError> {
-        let data: SshHostsFile = read_json_or_default(&self.hosts_file_path())?;
-        Ok(data.hosts)
+    fn read_hosts_file(&self) -> Result<SshHostsFile, AppError> {
+        read_json_or_default(&self.hosts_file_path())
     }
 
-    fn write_saved_hosts(&self, hosts: &[SshHostConfig]) -> Result<(), AppError> {
+    fn write_hosts_file(&self, payload: &SshHostsFile) -> Result<(), AppError> {
         let path = self.hosts_file_path();
-        write_json_atomic(
-            &path,
-            &SshHostsFile {
-                hosts: hosts.to_vec(),
-            },
-        )?;
+        write_json_atomic(&path, payload)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -84,9 +86,29 @@ impl SshHostService {
     }
 
     pub fn list_hosts(&self) -> Result<Vec<SshHostConfig>, AppError> {
-        let saved = self.read_saved_hosts()?;
-        let ssh_config_hosts = read_user_ssh_config();
-        Ok(merge_hosts(saved, ssh_config_hosts))
+        let payload = self.read_hosts_file()?;
+        let (ssh_config_hosts, meta_map) = read_user_ssh_config_rich();
+        let merged = merge_hosts(payload.hosts, ssh_config_hosts);
+        Ok(apply_prefs_and_roles(
+            merged,
+            &payload.config_prefs,
+            &meta_map,
+        ))
+    }
+
+    pub fn list_hosts_scoped(
+        &self,
+        project_root: Option<&str>,
+    ) -> Result<Vec<SshHostConfig>, AppError> {
+        Ok(filter_hosts_by_scope(self.list_hosts()?, project_root))
+    }
+
+    pub fn discover_project_hosts(
+        &self,
+        project_root: &str,
+    ) -> Result<Vec<SshDiscoveredHost>, AppError> {
+        let all = self.list_hosts()?;
+        discover_project_ssh_hosts(project_root, &all)
     }
 
     pub fn find_host(&self, id_or_name: &str) -> Result<SshHostConfig, AppError> {
@@ -102,14 +124,14 @@ impl SshHostService {
     }
 
     pub fn save_host(&self, req: SshHostSaveRequest) -> Result<SshHostConfig, AppError> {
-        let _guard = self
+        let guard = self
             .file_lock
             .lock()
             .map_err(|_| AppError::new(ErrorCode::SshError, "SSH host lock poisoned"))?;
         let mut entry = normalize_host_input(req.host)?;
-        let mut list = self.read_saved_hosts()?;
-        let existing_idx = list.iter().position(|item| item.id == entry.id);
-        let existing_ref = existing_idx.and_then(|idx| list[idx].secret_ref_id.clone());
+        let mut payload = self.read_hosts_file()?;
+        let existing_idx = payload.hosts.iter().position(|item| item.id == entry.id);
+        let existing_ref = existing_idx.and_then(|idx| payload.hosts[idx].secret_ref_id.clone());
 
         if req.clear_secret {
             if let Some(ref_id) = existing_ref.or_else(|| entry.secret_ref_id.clone()) {
@@ -127,12 +149,89 @@ impl SshHostService {
         }
 
         if let Some(idx) = existing_idx {
-            list[idx] = entry.clone();
+            payload.hosts[idx] = entry.clone();
         } else {
-            list.push(entry.clone());
+            payload.hosts.push(entry.clone());
         }
-        self.write_saved_hosts(&list)?;
-        Ok(entry)
+        self.write_hosts_file(&payload)?;
+        drop(guard);
+        self.find_host(&entry.id).or(Ok(entry))
+    }
+
+    pub fn patch_host_prefs(
+        &self,
+        req: &SshConfigHostPatchRequest,
+    ) -> Result<SshHostConfig, AppError> {
+        let host_id = req.host_id.trim().to_string();
+        if host_id.is_empty() {
+            return Err(AppError::new(
+                ErrorCode::InvalidInput,
+                "SSH hostId cannot be empty",
+            ));
+        }
+        let clean_dir = req
+            .default_remote_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        if let Some(ref dir) = clean_dir {
+            validate_ssh_path("defaultRemoteDir", dir)?;
+        }
+        let clean_roots = normalize_project_roots(&req.pinned_project_roots);
+
+        let guard = self
+            .file_lock
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::SshError, "SSH host lock poisoned"))?;
+        let mut payload = self.read_hosts_file()?;
+        if let Some(saved) = payload.hosts.iter_mut().find(|h| h.id == host_id) {
+            saved.env_tag = req.env_tag;
+            saved.role_override = req.role_override;
+            saved.default_remote_dir = clean_dir;
+            saved.pinned_project_roots = clean_roots;
+            saved.workbench_visible = req.workbench_visible;
+        } else {
+            let existing = payload.config_prefs.remove(&host_id).unwrap_or_default();
+            payload.config_prefs.insert(
+                host_id.clone(),
+                SshConfigHostPrefs {
+                    env_tag: req.env_tag,
+                    role_override: req.role_override,
+                    default_remote_dir: clean_dir,
+                    pinned_project_roots: clean_roots,
+                    workbench_visible: req.workbench_visible,
+                    last_connected_at_ms: existing.last_connected_at_ms,
+                    detected_banner: existing.detected_banner,
+                },
+            );
+        }
+        self.write_hosts_file(&payload)?;
+        drop(guard);
+        self.find_host(&host_id)
+    }
+
+    pub fn touch_host_connected(&self, host_id: &str) {
+        let now_ms = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap_or(0);
+        if now_ms == 0 {
+            return;
+        }
+        let Ok(_guard) = self.file_lock.lock() else {
+            return;
+        };
+        let Ok(mut payload) = self.read_hosts_file() else {
+            return;
+        };
+        if let Some(saved) = payload.hosts.iter_mut().find(|h| h.id == host_id) {
+            saved.last_connected_at_ms = Some(now_ms);
+        } else {
+            payload
+                .config_prefs
+                .entry(host_id.to_string())
+                .or_default()
+                .last_connected_at_ms = Some(now_ms);
+        }
+        let _ = self.write_hosts_file(&payload);
     }
 
     pub fn delete_host(&self, host_id: &str) -> Result<(), AppError> {
@@ -146,8 +245,8 @@ impl SshHostService {
             .file_lock
             .lock()
             .map_err(|_| AppError::new(ErrorCode::SshError, "SSH host lock poisoned"))?;
-        let mut list = self.read_saved_hosts()?;
-        let Some(pos) = list.iter().position(|item| item.id == host_id) else {
+        let mut payload = self.read_hosts_file()?;
+        let Some(pos) = payload.hosts.iter().position(|item| item.id == host_id) else {
             return Err(AppError::with_param(
                 ErrorCode::SshError,
                 "SSH host not found",
@@ -155,11 +254,12 @@ impl SshHostService {
                 host_id,
             ));
         };
-        let removed = list.remove(pos);
+        let removed = payload.hosts.remove(pos);
+        payload.config_prefs.remove(host_id);
         if let Some(ref_id) = removed.secret_ref_id {
             let _ = self.secret_store.delete_secret(&ref_id);
         }
-        self.write_saved_hosts(&list)
+        self.write_hosts_file(&payload)
     }
 
     pub fn build_invocation(
@@ -326,6 +426,19 @@ impl SshHostService {
         let exit_code = timed.status.and_then(|s| s.code());
         let (ok, message, server_banner) =
             classify_ssh_probe_output(exit_ok, exit_code, &stdout, &stderr);
+        if matches!(server_banner.as_deref(), Some("Git SSH" | "SFTP Only")) {
+            if let Ok(_guard) = self.file_lock.lock() {
+                if let Ok(mut payload) = self.read_hosts_file() {
+                    payload
+                        .config_prefs
+                        .entry(inv.host.id.clone())
+                        .or_default()
+                        .detected_banner
+                        .clone_from(&server_banner);
+                    let _ = self.write_hosts_file(&payload);
+                }
+            }
+        }
         Ok(SshHostTestResult {
             ok,
             latency_ms,
@@ -359,6 +472,12 @@ fn classify_ssh_probe_output(
     let is_auth_rejected = combined_lower.contains("permission denied")
         || combined_lower.contains("authentication failed")
         || combined_lower.contains("publickey,password");
+    if !is_auth_rejected
+        && (combined_lower.contains("allows sftp connections only")
+            || combined_lower.contains("service allows sftp only"))
+    {
+        return (true, "SFTP Only".to_string(), Some("SFTP Only".to_string()));
+    }
     let is_git_shell_authenticated = !is_auth_rejected
         && (combined_lower.contains("successfully authenticated")
             || combined_lower.contains("welcome to gitlab")
@@ -514,7 +633,7 @@ fn is_blocked_ssh_env_key(key: &str) -> bool {
         )
 }
 
-fn validate_ssh_host_runtime(host: &SshHostConfig) -> Result<(), AppError> {
+pub(crate) fn validate_ssh_host_runtime(host: &SshHostConfig) -> Result<(), AppError> {
     if host.source == SshHostSource::SshConfig {
         validate_ssh_token("name", &host.name)?;
     } else {
@@ -565,6 +684,7 @@ fn normalize_host_input(mut host: SshHostConfig) -> Result<SshHostConfig, AppErr
         host.id = Uuid::new_v4().to_string();
     }
     host.source = SshHostSource::Aiter;
+    host.pinned_project_roots = normalize_project_roots(&host.pinned_project_roots);
     host.group = host
         .group
         .map(|g| g.trim().to_string())
@@ -604,6 +724,11 @@ fn resolve_jump_spec(all_hosts: &[SshHostConfig], jump_id: &str) -> Result<Strin
             ));
         }
         let Some(node) = all_hosts.iter().find(|h| h.id == id || h.name == id) else {
+            if !id.starts_with("ssh-config:") && (id.contains('@') || id.contains(':')) {
+                validate_ssh_token("jumpSpec", &id)?;
+                chain.push(id);
+                break;
+            }
             return Err(AppError::with_param(
                 ErrorCode::SshError,
                 "Jump host not found",
@@ -704,33 +829,36 @@ pub fn merge_hosts(
 }
 
 pub fn read_user_ssh_config() -> Vec<SshHostConfig> {
+    read_user_ssh_config_rich().0
+}
+
+pub fn read_user_ssh_config_rich() -> (Vec<SshHostConfig>, HashMap<String, ParsedSshConfigMeta>) {
     let home = resolve_home_dir();
     let ssh_dir = Path::new(&home).join(".ssh");
     let config_path = ssh_dir.join("config");
     let Ok(raw) = fs::read_to_string(&config_path) else {
-        return Vec::new();
+        return (Vec::new(), HashMap::new());
     };
     parse_ssh_config_with_includes(&raw, &ssh_dir, 0)
 }
 
-fn parse_ssh_config_with_includes(raw: &str, ssh_dir: &Path, depth: u8) -> Vec<SshHostConfig> {
+fn parse_ssh_config_with_includes(
+    raw: &str,
+    ssh_dir: &Path,
+    depth: u8,
+) -> (Vec<SshHostConfig>, HashMap<String, ParsedSshConfigMeta>) {
     let mut combined = String::new();
     if depth < 1 {
         for line in raw.lines() {
             let trimmed = line.split('#').next().unwrap_or("").trim();
-            if let Some((key, val)) = split_ssh_kv(trimmed) {
+            if let Some((key, val)) = split_ssh_config_kv(trimmed) {
                 if key.eq_ignore_ascii_case("Include") {
                     for pattern in val.split_whitespace() {
-                        let resolved = if pattern.starts_with('/') {
-                            PathBuf::from(pattern)
-                        } else if let Some(rest) = pattern.strip_prefix("~/") {
-                            PathBuf::from(resolve_home_dir()).join(rest)
-                        } else {
-                            ssh_dir.join(pattern)
-                        };
-                        if let Ok(inc_raw) = fs::read_to_string(&resolved) {
-                            combined.push_str(&inc_raw);
-                            combined.push('\n');
+                        for inc_path in expand_include_files(pattern, ssh_dir) {
+                            if let Ok(inc_raw) = fs::read_to_string(&inc_path) {
+                                combined.push_str(&inc_raw);
+                                combined.push('\n');
+                            }
                         }
                     }
                     continue;
@@ -739,141 +867,20 @@ fn parse_ssh_config_with_includes(raw: &str, ssh_dir: &Path, depth: u8) -> Vec<S
             combined.push_str(line);
             combined.push('\n');
         }
-        return parse_ssh_config_str(&combined);
+        return parse_ssh_config_rich(&combined);
     }
-    parse_ssh_config_str(raw)
-}
-
-#[derive(Default)]
-struct RawSshBlock {
-    aliases: Vec<String>,
-    hostname: Option<String>,
-    port: Option<u16>,
-    user: Option<String>,
-    identity_file: Option<String>,
-    proxy_jump: Option<String>,
-}
-
-impl RawSshBlock {
-    fn into_configs(self) -> Vec<SshHostConfig> {
-        let mut out = Vec::new();
-        for alias in self.aliases {
-            if alias.is_empty()
-                || alias.contains('*')
-                || alias.contains('?')
-                || alias.starts_with('!')
-                || validate_ssh_token("name", &alias).is_err()
-            {
-                continue;
-            }
-            let auth_method = if self.identity_file.is_some() {
-                SshAuthMethod::PrivateKey
-            } else {
-                SshAuthMethod::Agent
-            };
-            let cfg = SshHostConfig {
-                id: format!("ssh-config:{alias}"),
-                name: alias.clone(),
-                group: Some("~/.ssh/config".to_string()),
-                host: self.hostname.clone().unwrap_or(alias),
-                port: self.port.unwrap_or(22),
-                username: self.user.clone().unwrap_or_default(),
-                auth_method,
-                private_key_path: self.identity_file.clone(),
-                secret_ref_id: None,
-                jump_host_id: self.proxy_jump.clone().map(|j| format!("ssh-config:{j}")),
-                default_remote_dir: None,
-                env_tag: None,
-                env: None,
-                source: SshHostSource::SshConfig,
-            };
-            if validate_ssh_host_runtime(&cfg).is_ok() {
-                out.push(cfg);
-            }
-        }
-        out
-    }
-}
-
-fn split_ssh_kv(line: &str) -> Option<(&str, &str)> {
-    let trimmed = line.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if let Some((k, v)) = trimmed.split_once('=') {
-        let key = k.trim();
-        let val = v.trim().trim_matches('"');
-        return (!key.is_empty() && !val.is_empty()).then_some((key, val));
-    }
-    let idx = trimmed.find(char::is_whitespace)?;
-    let key = trimmed[..idx].trim();
-    let val = trimmed[idx..].trim().trim_matches('"');
-    (!key.is_empty() && !val.is_empty()).then_some((key, val))
+    parse_ssh_config_rich(raw)
 }
 
 #[must_use]
 pub fn parse_ssh_config_str(raw: &str) -> Vec<SshHostConfig> {
-    let mut results = Vec::new();
-    let mut current: Option<RawSshBlock> = None;
-    let mut in_match = false;
-
-    for raw_line in raw.lines() {
-        let no_comment = raw_line.split('#').next().unwrap_or("").trim();
-        let Some((key, val)) = split_ssh_kv(no_comment) else {
-            continue;
-        };
-        if key.eq_ignore_ascii_case("Match") {
-            if let Some(block) = current.take() {
-                results.extend(block.into_configs());
-            }
-            in_match = true;
-            continue;
-        }
-        if key.eq_ignore_ascii_case("Host") {
-            in_match = false;
-            if let Some(block) = current.take() {
-                results.extend(block.into_configs());
-            }
-            current = Some(RawSshBlock {
-                aliases: val.split_whitespace().map(str::to_string).collect(),
-                ..RawSshBlock::default()
-            });
-            continue;
-        }
-        if in_match {
-            continue;
-        }
-        let Some(block) = current.as_mut() else {
-            continue;
-        };
-        match key.to_ascii_lowercase().as_str() {
-            "hostname" => block.hostname = Some(val.to_string()),
-            "user" => block.user = Some(val.to_string()),
-            "port" => {
-                if let Ok(port) = val.parse::<u16>() {
-                    if port > 0 {
-                        block.port = Some(port);
-                    }
-                }
-            }
-            "identityfile" => {
-                if block.identity_file.is_none() {
-                    block.identity_file = Some(val.to_string());
-                }
-            }
-            "proxyjump" => block.proxy_jump = Some(val.to_string()),
-            _ => {}
-        }
-    }
-    if let Some(block) = current {
-        results.extend(block.into_configs());
-    }
-    results
+    parse_ssh_config_rich(raw).0
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::contracts::SshHostRole;
     use crate::services::platform::secret_store::InMemorySecretStore;
 
     #[test]
@@ -934,6 +941,11 @@ Host bastion
                 env_tag: Some(crate::contracts::SshEnvTag::Staging),
                 env: None,
                 source: SshHostSource::Aiter,
+                role: SshHostRole::Server,
+                role_override: None,
+                pinned_project_roots: Vec::new(),
+                workbench_visible: true,
+                last_connected_at_ms: None,
             },
             secret_value: Some("top-secret-password".to_string()),
             clear_secret: false,
@@ -986,6 +998,11 @@ Host bastion
                 env_tag: None,
                 env: None,
                 source: SshHostSource::Aiter,
+                role: SshHostRole::Server,
+                role_override: None,
+                pinned_project_roots: Vec::new(),
+                workbench_visible: true,
+                last_connected_at_ms: None,
             },
             secret_value: None,
             clear_secret: false,
@@ -1006,6 +1023,11 @@ Host bastion
                 env_tag: None,
                 env: None,
                 source: SshHostSource::Aiter,
+                role: SshHostRole::Server,
+                role_override: None,
+                pinned_project_roots: Vec::new(),
+                workbench_visible: true,
+                last_connected_at_ms: None,
             },
             secret_value: None,
             clear_secret: false,
@@ -1042,5 +1064,80 @@ Host bastion
         let (ok_leak, msg_leak, _) = classify_ssh_probe_output(false, Some(1), "", leaked);
         assert!(!ok_leak);
         assert!(!msg_leak.contains("__AITER_SSH_OK__"));
+
+        let sftp_err = "This service allows sftp connections only.";
+        let (ok_sftp, _, banner_sftp) = classify_ssh_probe_output(false, Some(1), "", sftp_err);
+        assert!(ok_sftp);
+        assert_eq!(banner_sftp.as_deref(), Some("SFTP Only"));
+    }
+
+    #[test]
+    fn infers_four_ssh_roles_and_scopes_hosts_by_project() -> Result<(), AppError> {
+        let sample = r"
+Host github-work
+  HostName github.com
+  User git
+
+Host corp-gitlab
+  HostName 10.168.80.106
+  User git
+
+Host jump-box
+  HostName 10.0.0.1
+  User ops
+  RequestTTY no
+
+Host sftp-vault
+  HostName files.example.com
+  User transfer
+  RemoteCommand internal-sftp
+
+Host app-prod
+  HostName 10.0.1.9
+  User ubuntu
+  ProxyJump jump-box
+";
+        let parsed = parse_ssh_config_str(sample);
+        assert_eq!(parsed.len(), 5);
+        assert_eq!(parsed[0].role, SshHostRole::GitIdentity);
+        assert_eq!(parsed[1].role, SshHostRole::GitIdentity);
+        assert_eq!(parsed[2].role, SshHostRole::Bastion);
+        assert_eq!(parsed[3].role, SshHostRole::SftpOnly);
+        assert_eq!(parsed[4].role, SshHostRole::Server);
+
+        let proj_dir = std::env::temp_dir().join(format!("aiter_ssh_proj_{}", Uuid::new_v4()));
+        fs::create_dir_all(proj_dir.join(".git"))
+            .map_err(|e| AppError::new(ErrorCode::FsError, e.to_string()))?;
+        fs::write(
+            proj_dir.join(".git/config"),
+            "[remote \"origin\"]\n\turl = git@github-work:org/repo.git\n",
+        )
+        .map_err(|e| AppError::new(ErrorCode::FsError, e.to_string()))?;
+        fs::write(
+            proj_dir.join(".env.deploy"),
+            "DEPLOY_HOST=deploy@10.0.2.55:2222\nSSH_HOST=-oProxyCommand=evil\n",
+        )
+        .map_err(|e| AppError::new(ErrorCode::FsError, e.to_string()))?;
+
+        let proj_str = proj_dir.to_string_lossy().to_string();
+        let discovered = discover_project_ssh_hosts(&proj_str, &parsed)?;
+        assert_eq!(discovered.len(), 1);
+        assert_eq!(discovered[0].id, "ssh-config:github-work");
+        assert_eq!(discovered[0].role, SshHostRole::GitIdentity);
+
+        fs::write(
+            proj_dir.join(".env.deploy"),
+            "DEPLOY_HOST=deploy@10.0.2.55:2222\n",
+        )
+        .map_err(|e| AppError::new(ErrorCode::FsError, e.to_string()))?;
+        let discovered2 = discover_project_ssh_hosts(&proj_str, &parsed)?;
+        assert_eq!(discovered2.len(), 2);
+        assert_eq!(discovered2[1].host, "10.0.2.55");
+        assert_eq!(discovered2[1].port, 2222);
+        assert_eq!(discovered2[1].username, "deploy");
+        assert_eq!(discovered2[1].role, SshHostRole::Server);
+
+        let _ = fs::remove_dir_all(&proj_dir);
+        Ok(())
     }
 }

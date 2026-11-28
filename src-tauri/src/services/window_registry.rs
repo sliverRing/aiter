@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use crate::contracts::{HotExitState, WorkspaceKind};
 use crate::error::{AppError, ErrorCode};
 use crate::services::fs_provider::{LocalFsProvider, WorkspaceFsProvider};
-use crate::services::sftp_provider::SftpFsProvider;
+use crate::services::sftp_provider::{parse_sftp_virtual_root, SftpFsProvider};
 
 #[derive(Clone)]
 struct WindowEntry {
@@ -19,6 +19,7 @@ struct WindowEntry {
 #[derive(Default)]
 struct RegistryInner {
     windows: HashMap<String, WindowEntry>,
+    sftp_pool: HashMap<String, HashMap<String, Arc<SftpFsProvider>>>,
     peek_sources: HashMap<String, String>,
     peek_payloads: HashMap<String, HotExitState>,
 }
@@ -46,6 +47,7 @@ impl WindowRegistry {
         Self {
             inner: Mutex::new(RegistryInner {
                 windows,
+                sftp_pool: HashMap::new(),
                 peek_sources: HashMap::new(),
                 peek_payloads: HashMap::new(),
             }),
@@ -56,6 +58,7 @@ impl WindowRegistry {
         if let Ok(mut guard) = self.inner.lock() {
             match kind {
                 WorkspaceKind::Welcome | WorkspaceKind::DatabaseWorkbench => {
+                    guard.sftp_pool.remove(label);
                     guard.windows.insert(
                         label.to_string(),
                         WindowEntry {
@@ -65,6 +68,22 @@ impl WindowRegistry {
                             remote_host_id: None,
                             fs_provider: None,
                             sftp_provider: None,
+                        },
+                    );
+                }
+                WorkspaceKind::SshWorkbench => {
+                    let existing = guard.windows.remove(label);
+                    guard.windows.insert(
+                        label.to_string(),
+                        WindowEntry {
+                            kind,
+                            project_root: None,
+                            scratch_cwd: None,
+                            remote_host_id: existing
+                                .as_ref()
+                                .and_then(|e| e.remote_host_id.clone()),
+                            fs_provider: existing.as_ref().and_then(|e| e.fs_provider.clone()),
+                            sftp_provider: existing.and_then(|e| e.sftp_provider),
                         },
                     );
                 }
@@ -141,6 +160,11 @@ impl WindowRegistry {
         if let Ok(mut guard) = self.inner.lock() {
             let root = provider.root().to_string();
             let dyn_provider: Arc<dyn WorkspaceFsProvider> = provider.clone();
+            guard
+                .sftp_pool
+                .entry(label.to_string())
+                .or_default()
+                .insert(host_id.to_string(), Arc::clone(&provider));
             guard.windows.insert(
                 label.to_string(),
                 WindowEntry {
@@ -155,13 +179,55 @@ impl WindowRegistry {
         }
     }
 
+    pub fn bind_workbench_sftp_host<F>(
+        &self,
+        label: &str,
+        host_id: &str,
+        remote_root: &str,
+        create_provider: F,
+    ) -> Arc<SftpFsProvider>
+    where
+        F: FnOnce() -> Arc<SftpFsProvider>,
+    {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let host_map = guard.sftp_pool.entry(label.to_string()).or_default();
+        let next_provider = if let Some(existing) = host_map.get(host_id) {
+            existing.with_root(remote_root)
+        } else {
+            create_provider()
+        };
+        host_map.insert(host_id.to_string(), Arc::clone(&next_provider));
+        let dyn_provider: Arc<dyn WorkspaceFsProvider> = Arc::clone(&next_provider) as _;
+        if let Some(entry) = guard.windows.get_mut(label) {
+            entry.remote_host_id = Some(host_id.to_string());
+            entry.fs_provider = Some(dyn_provider);
+            entry.sftp_provider = Some(Arc::clone(&next_provider));
+        }
+        next_provider
+    }
+
     pub fn get_sftp_provider(&self, label: &str) -> Option<Arc<SftpFsProvider>> {
-        self.inner.lock().ok().and_then(|guard| {
-            guard
-                .windows
-                .get(label)
-                .and_then(|e| e.sftp_provider.clone())
-        })
+        self.get_sftp_provider_for_host(label, None)
+    }
+
+    pub fn get_sftp_provider_for_host(
+        &self,
+        label: &str,
+        host_id: Option<&str>,
+    ) -> Option<Arc<SftpFsProvider>> {
+        let guard = self.inner.lock().ok()?;
+        if let Some(hid) = host_id.map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(found) = guard.sftp_pool.get(label).and_then(|m| m.get(hid)) {
+                return Some(Arc::clone(found));
+            }
+        }
+        guard
+            .windows
+            .get(label)
+            .and_then(|e| e.sftp_provider.clone())
     }
 
     pub fn update_remote_sftp_root(&self, label: &str, new_root: &str) -> Result<String, AppError> {
@@ -183,11 +249,17 @@ impl WindowRegistry {
             )
         })?;
         let next_provider = current.with_root(new_root);
+        let host_id = next_provider.host_id().to_string();
         let resolved = next_provider.root().to_string();
         let dyn_provider: Arc<dyn WorkspaceFsProvider> = next_provider.clone();
         entry.project_root = Some(resolved.clone());
         entry.fs_provider = Some(dyn_provider);
-        entry.sftp_provider = Some(next_provider);
+        entry.sftp_provider = Some(Arc::clone(&next_provider));
+        guard
+            .sftp_pool
+            .entry(label.to_string())
+            .or_default()
+            .insert(host_id, next_provider);
         Ok(resolved)
     }
 
@@ -264,6 +336,7 @@ impl WindowRegistry {
     pub fn remove_window(&self, label: &str) {
         if let Ok(mut guard) = self.inner.lock() {
             guard.windows.remove(label);
+            guard.sftp_pool.remove(label);
             guard.peek_sources.remove(label);
             guard.peek_payloads.remove(label);
         }
@@ -272,6 +345,7 @@ impl WindowRegistry {
     pub fn clear_all(&self) {
         if let Ok(mut guard) = self.inner.lock() {
             guard.windows.clear();
+            guard.sftp_pool.clear();
             guard.peek_sources.clear();
             guard.peek_payloads.clear();
         }
@@ -342,6 +416,18 @@ impl WindowRegistry {
             .windows
             .iter()
             .find(|(lbl, entry)| entry.kind == WorkspaceKind::DatabaseWorkbench && is_live(lbl))
+            .map(|(lbl, _)| lbl.clone())
+    }
+
+    pub fn find_live_ssh_workbench_window<F>(&self, is_live: F) -> Option<String>
+    where
+        F: Fn(&str) -> bool,
+    {
+        let guard = self.inner.lock().ok()?;
+        guard
+            .windows
+            .iter()
+            .find(|(lbl, entry)| entry.kind == WorkspaceKind::SshWorkbench && is_live(lbl))
             .map(|(lbl, _)| lbl.clone())
     }
 
@@ -425,6 +511,35 @@ impl WindowRegistry {
                     "Window is not bound to an active workspace",
                 ));
             };
+            if let Some((target_host_id, target_remote_root)) = parse_sftp_virtual_root(req_trimmed)
+            {
+                let pooled = guard
+                    .sftp_pool
+                    .get(label)
+                    .and_then(|m| m.get(target_host_id))
+                    .cloned()
+                    .or_else(|| {
+                        entry
+                            .sftp_provider
+                            .as_ref()
+                            .filter(|p| p.host_id() == target_host_id)
+                            .cloned()
+                    })
+                    .ok_or_else(|| {
+                        AppError::with_param(
+                            ErrorCode::SftpError,
+                            "SFTP session for host is not bound in this window",
+                            "hostId",
+                            target_host_id,
+                        )
+                    })?;
+                let scoped: Arc<dyn WorkspaceFsProvider> = if pooled.root() == target_remote_root {
+                    pooled
+                } else {
+                    pooled.with_root(&target_remote_root)
+                };
+                return Ok(scoped);
+            }
             let Some(provider) = entry.fs_provider.as_ref() else {
                 return Err(AppError::new(
                     ErrorCode::PathOutOfBounds,

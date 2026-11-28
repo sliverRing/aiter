@@ -1,6 +1,11 @@
 import { useEffect, useState } from 'react';
 
-import type { SshAuthMethod, SshEnvTag, SshHostConfig } from '@/core/contracts/generated';
+import type {
+  SshAuthMethod,
+  SshEnvTag,
+  SshHostConfig,
+  SshHostRole,
+} from '@/core/contracts/generated';
 import { formatAppError, useI18n } from '@/core/i18n';
 import { normalizeIpcError, pickExecutableFile } from '@/core/ipc';
 import { isImeComposing } from '@/core/shortcuts/ime';
@@ -20,6 +25,7 @@ export interface SshHostEditorProps {
   formId: string;
   initial: SshHostConfig;
   allHosts: SshHostConfig[];
+  currentProjectRoot?: string | null | undefined;
   onSaved: (saved: SshHostConfig) => void;
   onStateChange?: ((state: SshHostEditorState) => void) | undefined;
 }
@@ -28,13 +34,16 @@ export function SshHostEditor({
   formId,
   initial,
   allHosts,
+  currentProjectRoot,
   onSaved,
   onStateChange,
 }: SshHostEditorProps) {
   const { t } = useI18n();
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
   const saveHost = useRemoteStore((s) => s.saveHost);
+  const patchHostPrefs = useRemoteStore((s) => s.patchHostPrefs);
   const showToast = useToastStore((s) => s.showToast);
+  const isReadOnlySshConfig = initial.source === 'ssh-config';
 
   const [cliPaste, setCliPaste] = useState('');
   const [name, setName] = useState(initial.name);
@@ -50,6 +59,7 @@ export function SshHostEditor({
   const [jumpHostId, setJumpHostId] = useState(initial.jumpHostId ?? '');
   const [defaultRemoteDir, setDefaultRemoteDir] = useState(initial.defaultRemoteDir ?? '');
   const [envTag, setEnvTag] = useState<SshEnvTag | ''>(initial.envTag ?? '');
+  const [roleOverride, setRoleOverride] = useState<SshHostRole | ''>(initial.roleOverride ?? '');
   const [saving, setSaving] = useState(false);
 
   const handleParseCli = () => {
@@ -83,11 +93,28 @@ export function SshHostEditor({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const numericPort = Number.parseInt(port, 10);
-    const validPort =
-      Number.isFinite(numericPort) && numericPort >= 1 && numericPort <= 65535 ? numericPort : 22;
     setSaving(true);
     try {
+      const nextRoots =
+        currentProjectRoot && !initial.pinnedProjectRoots.includes(currentProjectRoot)
+          ? [...initial.pinnedProjectRoots, currentProjectRoot]
+          : initial.pinnedProjectRoots;
+      if (isReadOnlySshConfig) {
+        const updated = await patchHostPrefs({
+          hostId: initial.id,
+          envTag: envTag || null,
+          roleOverride: roleOverride || null,
+          defaultRemoteDir: defaultRemoteDir.trim() || null,
+          pinnedProjectRoots: nextRoots,
+          workbenchVisible: initial.workbenchVisible,
+        });
+        showToast(t('remote.hostSavedToast', { name: updated.name }), 'info');
+        onSaved(updated);
+        return;
+      }
+      const numericPort = Number.parseInt(port, 10);
+      const validPort =
+        Number.isFinite(numericPort) && numericPort >= 1 && numericPort <= 65535 ? numericPort : 22;
       const saved = await saveHost({
         host: {
           id: initial.id,
@@ -104,6 +131,11 @@ export function SshHostEditor({
           envTag: envTag || null,
           env: initial.env,
           source: 'aiter',
+          role: roleOverride || initial.role,
+          roleOverride: roleOverride || null,
+          pinnedProjectRoots: nextRoots,
+          workbenchVisible: initial.workbenchVisible,
+          lastConnectedAtMs: initial.lastConnectedAtMs,
         },
         secretValue: secretInput ? secretInput : null,
         clearSecret,
@@ -117,8 +149,10 @@ export function SshHostEditor({
     }
   };
 
-  const jumpCandidates = allHosts.filter((h) => h.id !== initial.id);
-  const canSubmit = host.trim().length > 0;
+  const jumpCandidates = allHosts.filter(
+    (h) => h.id !== initial.id && (h.role === 'server' || h.role === 'bastion'),
+  );
+  const canSubmit = isReadOnlySshConfig || host.trim().length > 0;
 
   useEffect(() => {
     onStateChange?.({ canSubmit, saving });
@@ -130,29 +164,46 @@ export function SshHostEditor({
       onSubmit={(e) => void handleSubmit(e)}
       className="mx-auto max-w-[640px] space-y-4 px-5 py-4 text-[12px]"
     >
-      <div className="skin-card-section flex items-center gap-2 p-2">
-        <SkinIcon name="cli-shell" size={14} packId={packId} className="ml-1 shrink-0 text-muted" />
-        <input
-          type="text"
-          value={cliPaste}
-          onChange={(e) => setCliPaste(e.target.value)}
-          onKeyDown={(e) => {
-            if (!isImeComposing(e) && e.key === 'Enter') {
-              e.preventDefault();
-              handleParseCli();
-            }
-          }}
-          placeholder={t('remote.pasteCliPlaceholder')}
-          className="skin-input h-[30px] min-w-0 flex-1 px-2.5 font-mono text-[11px] text-primary placeholder:text-muted outline-none"
-        />
-        <button
-          type="button"
-          onClick={handleParseCli}
-          className="skin-btn-secondary h-[30px] shrink-0 cursor-pointer px-3 text-[11px] font-medium"
-        >
-          {t('remote.parseCliBtn')}
-        </button>
-      </div>
+      {isReadOnlySshConfig ? (
+        <div className="skin-card-section flex items-center gap-2 px-3 py-2 text-[11px] text-secondary">
+          <SkinIcon
+            name="remote-server"
+            size={14}
+            packId={packId}
+            className="shrink-0 text-accent-alt"
+          />
+          <span>{t('remote.sshConfigReadOnlyHint')}</span>
+        </div>
+      ) : (
+        <div className="skin-card-section flex items-center gap-2 p-2">
+          <SkinIcon
+            name="cli-shell"
+            size={14}
+            packId={packId}
+            className="ml-1 shrink-0 text-muted"
+          />
+          <input
+            type="text"
+            value={cliPaste}
+            onChange={(e) => setCliPaste(e.target.value)}
+            onKeyDown={(e) => {
+              if (!isImeComposing(e) && e.key === 'Enter') {
+                e.preventDefault();
+                handleParseCli();
+              }
+            }}
+            placeholder={t('remote.pasteCliPlaceholder')}
+            className="skin-input h-[30px] min-w-0 flex-1 px-2.5 font-mono text-[11px] text-primary placeholder:text-muted outline-none"
+          />
+          <button
+            type="button"
+            onClick={handleParseCli}
+            className="skin-btn-secondary h-[30px] shrink-0 cursor-pointer px-3 text-[11px] font-medium"
+          >
+            {t('remote.parseCliBtn')}
+          </button>
+        </div>
+      )}
 
       <section className="space-y-1.5">
         <h3 className="px-0.5 text-[11px] font-semibold text-muted">{t('remote.sectionBasic')}</h3>
@@ -162,20 +213,22 @@ export function SshHostEditor({
               <span className="block text-[11px] text-secondary">{t('remote.fieldName')}</span>
               <input
                 type="text"
+                disabled={isReadOnlySshConfig}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder={t('remote.namePlaceholder')}
-                className="skin-input h-[30px] w-full px-2.5 text-[12px] text-primary placeholder:text-muted outline-none"
+                className="skin-input h-[30px] w-full px-2.5 text-[12px] text-primary placeholder:text-muted outline-none disabled:opacity-60"
               />
             </label>
             <label className="space-y-1">
               <span className="block text-[11px] text-secondary">{t('remote.fieldGroup')}</span>
               <input
                 type="text"
+                disabled={isReadOnlySshConfig}
                 value={group}
                 onChange={(e) => setGroup(e.target.value)}
                 placeholder={t('remote.groupPlaceholder')}
-                className="skin-input h-[30px] w-full px-2.5 text-[12px] text-primary placeholder:text-muted outline-none"
+                className="skin-input h-[30px] w-full px-2.5 text-[12px] text-primary placeholder:text-muted outline-none disabled:opacity-60"
               />
             </label>
           </div>
@@ -186,20 +239,22 @@ export function SshHostEditor({
               <input
                 type="text"
                 required
+                disabled={isReadOnlySshConfig}
                 value={host}
                 onChange={(e) => setHost(e.target.value)}
                 placeholder={t('remote.hostPlaceholder')}
-                className="skin-input h-[30px] w-full px-2.5 font-mono text-[11.5px] text-primary placeholder:text-muted outline-none"
+                className="skin-input h-[30px] w-full px-2.5 font-mono text-[11.5px] text-primary placeholder:text-muted outline-none disabled:opacity-60"
               />
             </label>
             <label className="col-span-4 space-y-1">
               <span className="block text-[11px] text-secondary">{t('remote.fieldUser')}</span>
               <input
                 type="text"
+                disabled={isReadOnlySshConfig}
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
                 placeholder="root"
-                className="skin-input h-[30px] w-full px-2.5 font-mono text-[11.5px] text-primary placeholder:text-muted outline-none"
+                className="skin-input h-[30px] w-full px-2.5 font-mono text-[11.5px] text-primary placeholder:text-muted outline-none disabled:opacity-60"
               />
             </label>
             <label className="col-span-2 space-y-1">
@@ -207,10 +262,11 @@ export function SshHostEditor({
               <input
                 type="text"
                 inputMode="numeric"
+                disabled={isReadOnlySshConfig}
                 value={port}
                 onChange={(e) => setPort(e.target.value.replace(/[^\d]/g, ''))}
                 placeholder="22"
-                className="skin-input h-[30px] w-full px-2.5 font-mono text-[11.5px] text-primary placeholder:text-muted outline-none tabular-nums-strict"
+                className="skin-input h-[30px] w-full px-2.5 font-mono text-[11.5px] text-primary placeholder:text-muted outline-none tabular-nums-strict disabled:opacity-60"
               />
             </label>
           </div>
@@ -229,108 +285,33 @@ export function SshHostEditor({
               ]}
             />
           </div>
-        </div>
-      </section>
 
-      <section className="space-y-1.5">
-        <h3 className="px-0.5 text-[11px] font-semibold text-muted">{t('remote.sectionAuth')}</h3>
-        <div className="skin-card-section space-y-3 p-3.5">
-          <div className="flex items-center justify-between gap-3">
-            <span className="text-[11.5px] text-secondary">{t('remote.fieldAuthMethod')}</span>
-            <SegmentedControl
-              value={authMethod}
-              onChange={(val) => setAuthMethod(val as SshAuthMethod)}
-              ariaLabel={t('remote.fieldAuthMethod')}
+          <div className="flex items-center justify-between gap-3 pt-0.5">
+            <span className="text-[11.5px] text-secondary">{t('remote.roleLabel')}</span>
+            <Select
+              value={roleOverride}
+              onChange={(val) => setRoleOverride(val as SshHostRole | '')}
+              ariaLabel={t('remote.roleLabel')}
+              className="w-[180px]"
               options={[
-                { id: 'agent', label: t('remote.authAgentShort') },
-                { id: 'privateKey', label: t('remote.authPrivateKey') },
-                { id: 'password', label: t('remote.authPasswordShort') },
+                {
+                  value: '',
+                  label: `${t('remote.roleAuto')} (${t(`remote.role.${initial.role}`)})`,
+                },
+                { value: 'server', label: t('remote.role.server') },
+                { value: 'bastion', label: t('remote.role.bastion') },
+                { value: 'sftp-only', label: t('remote.role.sftp-only') },
+                { value: 'git-identity', label: t('remote.role.git-identity') },
               ]}
             />
           </div>
+        </div>
+      </section>
 
-          {authMethod === 'privateKey' ? (
-            <div className="space-y-1">
-              <span className="block text-[11px] text-secondary">
-                {t('remote.fieldPrivateKeyPath')}
-              </span>
-              <div className="flex items-center gap-2">
-                <input
-                  type="text"
-                  value={privateKeyPath}
-                  onChange={(e) => setPrivateKeyPath(e.target.value)}
-                  placeholder="~/.ssh/id_ed25519"
-                  className="skin-input h-[30px] min-w-0 flex-1 px-2.5 font-mono text-[11.5px] text-primary placeholder:text-muted outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={() => void handleBrowseKey()}
-                  className="skin-btn-secondary h-[30px] shrink-0 cursor-pointer px-3 text-[11px] font-medium"
-                >
-                  {t('remote.browseKeyBtn')}
-                </button>
-              </div>
-            </div>
-          ) : null}
-
-          {authMethod !== 'agent' ? (
-            <div className="space-y-1">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] text-secondary">{t('remote.fieldSecret')}</span>
-                {hasSavedSecret && !clearSecret ? (
-                  <div className="flex items-center gap-1.5">
-                    <span className="rounded-[4px] bg-status-added/15 px-1.5 py-0.5 text-[10px] font-medium text-status-added">
-                      {t('remote.secretSavedBadge')}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setClearSecret(true);
-                        setHasSavedSecret(false);
-                        setSecretInput('');
-                      }}
-                      className="cursor-pointer text-[10px] text-status-deleted hover:underline"
-                    >
-                      {t('remote.clearSecretBtn')}
-                    </button>
-                  </div>
-                ) : null}
-              </div>
-              <input
-                type="password"
-                value={secretInput}
-                onChange={(e) => {
-                  setSecretInput(e.target.value);
-                  if (e.target.value) setClearSecret(false);
-                }}
-                placeholder={
-                  hasSavedSecret && !clearSecret
-                    ? t('remote.secretPlaceholderSaved')
-                    : t('remote.secretPlaceholderNew')
-                }
-                className="skin-input h-[30px] w-full px-2.5 text-[12px] text-primary placeholder:text-muted outline-none"
-              />
-            </div>
-          ) : null}
-
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1">
-              <span className="block text-[11px] text-secondary">{t('remote.fieldJumpHost')}</span>
-              <Select
-                value={jumpHostId}
-                onChange={setJumpHostId}
-                ariaLabel={t('remote.fieldJumpHost')}
-                className="w-full"
-                options={[
-                  { value: '', label: t('remote.jumpHostNone') },
-                  ...jumpCandidates.map((cand) => ({
-                    value: cand.id,
-                    label: `${cand.name} (${cand.host})`,
-                  })),
-                ]}
-              />
-            </div>
-            <label className="space-y-1">
+      {isReadOnlySshConfig ? (
+        <section className="space-y-1.5">
+          <div className="skin-card-section p-3.5">
+            <label className="block space-y-1">
               <span className="block text-[11px] text-secondary">
                 {t('remote.fieldDefaultDir')}
               </span>
@@ -343,8 +324,124 @@ export function SshHostEditor({
               />
             </label>
           </div>
-        </div>
-      </section>
+        </section>
+      ) : (
+        <section className="space-y-1.5">
+          <h3 className="px-0.5 text-[11px] font-semibold text-muted">{t('remote.sectionAuth')}</h3>
+          <div className="skin-card-section space-y-3 p-3.5">
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-[11.5px] text-secondary">{t('remote.fieldAuthMethod')}</span>
+              <SegmentedControl
+                value={authMethod}
+                onChange={(val) => setAuthMethod(val as SshAuthMethod)}
+                ariaLabel={t('remote.fieldAuthMethod')}
+                options={[
+                  { id: 'agent', label: t('remote.authAgentShort') },
+                  { id: 'privateKey', label: t('remote.authPrivateKey') },
+                  { id: 'password', label: t('remote.authPasswordShort') },
+                ]}
+              />
+            </div>
+
+            {authMethod === 'privateKey' ? (
+              <div className="space-y-1">
+                <span className="block text-[11px] text-secondary">
+                  {t('remote.fieldPrivateKeyPath')}
+                </span>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={privateKeyPath}
+                    onChange={(e) => setPrivateKeyPath(e.target.value)}
+                    placeholder="~/.ssh/id_ed25519"
+                    className="skin-input h-[30px] min-w-0 flex-1 px-2.5 font-mono text-[11.5px] text-primary placeholder:text-muted outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleBrowseKey()}
+                    className="skin-btn-secondary h-[30px] shrink-0 cursor-pointer px-3 text-[11px] font-medium"
+                  >
+                    {t('remote.browseKeyBtn')}
+                  </button>
+                </div>
+              </div>
+            ) : null}
+
+            {authMethod !== 'agent' ? (
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-secondary">{t('remote.fieldSecret')}</span>
+                  {hasSavedSecret && !clearSecret ? (
+                    <div className="flex items-center gap-1.5">
+                      <span className="rounded-[4px] bg-status-added/15 px-1.5 py-0.5 text-[10px] font-medium text-status-added">
+                        {t('remote.secretSavedBadge')}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setClearSecret(true);
+                          setHasSavedSecret(false);
+                          setSecretInput('');
+                        }}
+                        className="cursor-pointer text-[10px] text-status-deleted hover:underline"
+                      >
+                        {t('remote.clearSecretBtn')}
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+                <input
+                  type="password"
+                  value={secretInput}
+                  onChange={(e) => {
+                    setSecretInput(e.target.value);
+                    if (e.target.value) setClearSecret(false);
+                  }}
+                  placeholder={
+                    hasSavedSecret && !clearSecret
+                      ? t('remote.secretPlaceholderSaved')
+                      : t('remote.secretPlaceholderNew')
+                  }
+                  className="skin-input h-[30px] w-full px-2.5 text-[12px] text-primary placeholder:text-muted outline-none"
+                />
+              </div>
+            ) : null}
+
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <span className="block text-[11px] text-secondary">
+                  {t('remote.fieldJumpHost')}
+                </span>
+                <Select
+                  value={jumpHostId}
+                  onChange={setJumpHostId}
+                  ariaLabel={t('remote.fieldJumpHost')}
+                  className="w-full"
+                  options={[
+                    { value: '', label: t('remote.jumpHostNone') },
+                    ...jumpCandidates.map((cand) => ({
+                      value: cand.id,
+                      label: `${cand.name} (${cand.host})`,
+                    })),
+                  ]}
+                />
+              </div>
+              <label className="space-y-1">
+                <span className="block text-[11px] text-secondary">
+                  {t('remote.fieldDefaultDir')}
+                </span>
+                <input
+                  type="text"
+                  value={defaultRemoteDir}
+                  onChange={(e) => setDefaultRemoteDir(e.target.value)}
+                  placeholder="/srv/app"
+                  className="skin-input h-[30px] w-full px-2.5 font-mono text-[11.5px] text-primary placeholder:text-muted outline-none"
+                />
+              </label>
+            </div>
+          </div>
+        </section>
+      )}
     </form>
   );
 }

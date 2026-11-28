@@ -20,7 +20,8 @@ A practical walkthrough of Aiter's daily features, shortcuts, and CLI commands.
 aiter                                # Focus or launch Aiter
 aiter ~/projects/my-app              # Open a directory in a project window
 aiter --scratch                      # Open a project-free scratch terminal window
-aiter ssh my-server                  # Open and connect to a saved SSH host
+aiter ssh                            # Open the standalone SSH Workbench window
+aiter ssh my-server                  # Open SSH Workbench and connect to a saved host
 aiter ctl peek src/main.rs:88        # Open a file at line 88 in the active Glass Peek panel
 aiter ctl diff src/main.rs           # Open the Git diff for a file in Glass Peek
 aiter ctl split --direction vertical --preset claude --worktree feat/auth
@@ -65,14 +66,14 @@ Every new pane can launch **Claude Code**, **Codex CLI**, **Antigravity CLI**, *
 
 ---
 
-## 4. Remote SSH / SFTP & Containers
+## 4. SSH Workbench, Scoped Remotes & Containers
 
-Press `Cmd+Shift+S` (`Ctrl+Shift+S`) to open the Remote Manager:
+Aiter separates full remote operations from project-scoped deployment access so global SSH entries never clutter unrelated codebases:
 
-- **SSH Hosts & Keychain Storage**: Connect via SSH keys or passwords; passwords and private-key passphrases are stored in your OS Keychain rather than plaintext config files.
-- **Dedicated SFTP Workspace**: Open a remote SFTP window to browse remote directories, inspect host resource stats, and upload/download files alongside an SSH terminal.
-- **Local Port-Forwarding Tunnels**: Start, monitor, and reconnect SSH local port tunnels so local browsers or database clients can reach private remote endpoints.
-- **Docker Container Shell**: Lists running local Docker containers and opens an interactive shell inside any container in a single click.
+- **Standalone SSH Workbench**: Launch from the Welcome screen, app menu, or `aiter ssh [host]`. Combines a grouped host tree, live CWD-following SFTP browser, SSH port-forwarding tunnels, and local Docker container shells on the left with multi-tab split SSH terminals on the right.
+- **Project-Scoped Host Binding (`Cmd+Shift+S`)**: Inside a local project window, `Cmd+Shift+S` (`Ctrl+Shift+S`) scopes down to hosts pinned to that repository and passively discovers candidate servers from `.git/config`, `.env.deploy` / `.env.production`, and `ansible/hosts`.
+- **4-Role Auto-Classification**: Parses `~/.ssh/config` (including `Include` globs and multi-hop `ProxyJump`) into `server`, `bastion`, `sftp-only`, and `git-identity`, automatically keeping Git hosting aliases (`github.com`, `gitlab.com`, etc.) out of terminal launchers.
+- **Keychain Storage & `PROD` Read-Only Lock**: Passwords and key passphrases live in the OS Keychain. Dual-channel SFTP supports chrooted `internal-sftp` hosts, and files opened from `PROD` hosts default to read-only in Glass Peek until explicitly unlocked.
 
 ---
 

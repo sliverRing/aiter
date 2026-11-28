@@ -31,5 +31,7 @@ export type { SplitNode } from './splitTree';
 export { useTerminalStore } from './store';
 export type { PendingExactSessionLaunch } from './store';
 export { createPromptTitleTracker, summarizePromptForTitle } from './promptTitleTracker';
+export { evaluateSshSplitRightGuard } from './sshSplitGuard';
+export type { SshSplitGuardTerminalSlice } from './sshSplitGuard';
 export { focusPaneDomSync, registerPaneFocusTarget } from './xtermHelpers';
 export { XtermPane } from './XtermPane';

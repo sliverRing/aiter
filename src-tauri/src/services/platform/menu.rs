@@ -23,6 +23,7 @@ pub struct NativeMenuStrings {
     pub open_project: &'static str,
     pub new_general_terminal: &'static str,
     pub new_db_workbench: &'static str,
+    pub new_ssh_workbench: &'static str,
     pub close_tab: &'static str,
     pub close_window: &'static str,
     pub edit_menu: &'static str,
@@ -56,6 +57,7 @@ const ZH_CN_STRINGS: NativeMenuStrings = NativeMenuStrings {
     open_project: "打开项目...",
     new_general_terminal: "新建通用终端 (~)",
     new_db_workbench: "数据库工作台",
+    new_ssh_workbench: "SSH 远程工作台",
     close_tab: "关闭标签页 / 分屏",
     close_window: "关闭窗口",
     edit_menu: "编辑",
@@ -89,6 +91,7 @@ const EN_US_STRINGS: NativeMenuStrings = NativeMenuStrings {
     open_project: "Open Project...",
     new_general_terminal: "New General Terminal (~)",
     new_db_workbench: "Database Workbench",
+    new_ssh_workbench: "SSH Workbench",
     close_tab: "Close Tab / Pane",
     close_window: "Close Window",
     edit_menu: "Edit",
@@ -207,6 +210,13 @@ fn build_file_submenu<R: Runtime>(
         true,
         None::<&str>,
     )?;
+    let new_ssh_item = MenuItem::with_id(
+        app,
+        "file.new-ssh-workbench",
+        s.new_ssh_workbench,
+        true,
+        None::<&str>,
+    )?;
     let sep = PredefinedMenuItem::separator(app)?;
     let close_tab_item = MenuItem::with_id(
         app,
@@ -225,6 +235,7 @@ fn build_file_submenu<R: Runtime>(
                 &open_item,
                 &new_scratch_item,
                 &new_db_item,
+                &new_ssh_item,
                 &sep,
                 &close_tab_item,
             ],
@@ -242,6 +253,7 @@ fn build_file_submenu<R: Runtime>(
                 &open_item,
                 &new_scratch_item,
                 &new_db_item,
+                &new_ssh_item,
                 &sep,
                 &close_tab_item,
                 &sep2,

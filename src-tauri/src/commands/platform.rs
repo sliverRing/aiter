@@ -4,7 +4,7 @@ use tauri::{AppHandle, State};
 
 use crate::contracts::{
     CliInstallStatus, FinderActionStatus, IdeContextSyncRequest, PlatformStatus, WindowBootContext,
-    WindowOpenDbWorkbenchResult, WindowOpenScratchResult,
+    WindowOpenDbWorkbenchResult, WindowOpenScratchResult, WindowOpenSshWorkbenchResult,
 };
 use crate::error::{AppError, ErrorCode};
 use crate::services::platform::{cli_installer, quick_terminal, resolve_home_dir, OpenTarget};
@@ -114,6 +114,29 @@ pub fn window_mark_db_workbench(
     state.window_registry.set_kind(
         window.label(),
         crate::contracts::WorkspaceKind::DatabaseWorkbench,
+    );
+    crate::sync_live_window_session(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn window_open_ssh_workbench(
+    app: AppHandle,
+    focus_host_id: Option<String>,
+) -> Result<WindowOpenSshWorkbenchResult, AppError> {
+    quick_terminal::open_ssh_workbench_window(&app, focus_host_id.as_deref())
+}
+
+#[tauri::command]
+pub fn window_mark_ssh_workbench(
+    app: AppHandle,
+    window: tauri::Window,
+    state: State<'_, AppState>,
+    _window_label: Option<String>,
+) -> Result<(), AppError> {
+    state.window_registry.set_kind(
+        window.label(),
+        crate::contracts::WorkspaceKind::SshWorkbench,
     );
     crate::sync_live_window_session(&app);
     Ok(())

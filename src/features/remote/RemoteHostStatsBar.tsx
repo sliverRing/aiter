@@ -7,10 +7,19 @@ import { useRemoteStore } from './store';
 
 export interface RemoteHostStatsBarProps {
   enabled: boolean;
+  hostId?: string | null | undefined;
+  requireLiveSocket?: boolean | undefined;
+  intervalMs?: number | undefined;
   onToggle: () => void;
 }
 
-export function RemoteHostStatsBar({ enabled, onToggle }: RemoteHostStatsBarProps) {
+export function RemoteHostStatsBar({
+  enabled,
+  hostId = null,
+  requireLiveSocket = false,
+  intervalMs = 5000,
+  onToggle,
+}: RemoteHostStatsBarProps) {
   const { t } = useI18n();
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
   const stats = useRemoteStore((s) => s.remoteStats);
@@ -25,15 +34,15 @@ export function RemoteHostStatsBar({ enabled, onToggle }: RemoteHostStatsBarProp
     let cancelled = false;
     const poll = () => {
       if (cancelled || document.visibilityState === 'hidden') return;
-      void refreshRemoteStats();
+      void refreshRemoteStats(hostId, requireLiveSocket);
     };
     poll();
-    const timer = setInterval(poll, 5000);
+    const timer = setInterval(poll, intervalMs);
     return () => {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [enabled, refreshRemoteStats, clearRemoteStats]);
+  }, [enabled, hostId, requireLiveSocket, intervalMs, refreshRemoteStats, clearRemoteStats]);
 
   return (
     <div className="flex items-center gap-1.5">

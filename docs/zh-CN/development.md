@@ -54,9 +54,9 @@ pnpm types:gen
 
 ---
 
-## 4. 九道自动化质量门禁 (`pnpm verify`)
+## 4. 十道自动化质量门禁 (`pnpm verify`)
 
-提交代码或打包前，运行一条命令即可执行全仓 9 道检查（与 GitHub Actions CI 完全一致）：
+提交代码或打包前，运行一条命令即可执行全仓 10 道检查（与 GitHub Actions CI 完全一致）：
 
 ```sh
 pnpm verify
@@ -64,21 +64,22 @@ pnpm verify
 
 | 阶段 | 检查内容 | 对应脚本 / 工具 |
 | :--- | :--- | :--- |
-| `[1/9]` | 品牌标识与禁用集成项纯净度扫描 | `scripts/verify-all.mjs` |
-| `[2/9]` | Rust `ts-rs` 导出契约与前端生成文件一致性比对 | `pnpm types:verify` |
-| `[3/9]` | 中英文词典 Key 与 `{placeholder}` 100% 对齐校验 | `pnpm i18n:verify` |
-| `[4/9]` | 架构分层边界、零硬编码颜色、零 Emoji / 外部图标库校验 | `pnpm arch:verify` |
-| `[5/9]` | TypeScript 严格模式类型检查（`strict` + `exactOptionalPropertyTypes`） | `tsc --noEmit` |
-| `[6/9]` | 前端代码规范与格式检查（零 `any`、零未使用变量） | `biome check .` |
-| `[7/9]` | 前端单元测试与关键视图生命周期挂载测试 | `vitest run` |
-| `[8/9]` | 前端生产构建与 Rollup 分包循环依赖检查 | `vite build` |
-| `[9/9]` | Rust 格式检查、Clippy Pedantic 零警告与后端全量单测 | `cargo fmt` + `clippy` + `cargo test` |
+| `[1/10]` | 品牌标识与禁用集成项纯净度、版本号 SSOT、窗口 Capabilities 与 Sidecar 静态守卫 | `scripts/verify-all.mjs` |
+| `[2/10]` | Rust `ts-rs` 导出契约与前端生成文件一致性比对 | `pnpm types:verify` |
+| `[3/10]` | 中英文词典 Key 与 `{placeholder}` 100% 对齐校验 | `pnpm i18n:verify` |
+| `[4/10]` | 架构分层边界、零硬编码颜色、零 Emoji / 外部图标库校验 | `pnpm arch:verify` |
+| `[5/10]` | TypeScript 严格模式类型检查（`strict` + `exactOptionalPropertyTypes`） | `tsc --noEmit` |
+| `[6/10]` | 前端代码规范与格式检查（零 `any`、零未使用变量） | `biome check .` |
+| `[7/10]` | 前端单元测试与关键视图生命周期挂载测试 | `vitest run` |
+| `[8/10]` | 前端生产构建与 Rollup 分包循环依赖检查 | `vite build` |
+| `[9/10]` | Rust 格式检查、Clippy Pedantic 零警告与后端全量单测 | `cargo fmt` + `clippy` + `cargo test` |
+| `[10/10]` | 真实视口 WebKit E2E 界面与全皮肤 CLI 兼容性测试（macOS） | `playwright test` |
 
 ---
 
 ## 5. 测试编写约定
 
-- **前端测试（Vitest）**：执行 `pnpm test:fe`。默认运行在轻量高速的 `node` 环境，涉及组件 DOM 挂载生命周期验证的测试文件可声明 `@vitest-environment happy-dom`。
+- **前端测试（Vitest）**：执行 `pnpm test:fe`。默认运行在轻量高速的 `node` 环境，涉及组件 DOM 挂载生命周期验证的测试文件可声明 `@vitest-environment happy-dom`；macOS 下另含基于 Playwright WebKit 的端到端视觉与交互回归套件（`e2e/`）。
 - **后端测试（Cargo Test）**：执行 `pnpm test:be`。覆盖 PTY 读写与清理、Git 检查点、环境变量探测、SQL 安全重写与只读拦截、SSH 配置解析及历史快照持久化。
 
 ---

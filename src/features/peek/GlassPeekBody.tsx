@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useMemo, useState } from 'react';
+import { type ReactNode, Suspense, lazy, useEffect, useMemo, useState } from 'react';
 
 import type {
   FileReadResult,
@@ -42,6 +42,8 @@ export interface GlassPeekBodyProps {
   markdownSplit?: boolean | undefined;
   chunkState?: LargeFileChunkState | null | undefined;
   disableLsp?: boolean | undefined;
+  forceReadOnly?: boolean | undefined;
+  prodLockBanner?: ReactNode | undefined;
   wordWrap: boolean;
   formatting: boolean;
   loading: boolean;
@@ -83,6 +85,8 @@ export function GlassPeekBody({
   markdownSplit = false,
   chunkState = null,
   disableLsp = false,
+  forceReadOnly = false,
+  prodLockBanner,
   wordWrap,
   formatting,
   loading,
@@ -165,12 +169,13 @@ export function GlassPeekBody({
       : isRichPreview
         ? false
         : Boolean(fileData?.isBinary);
-  const readOnly = Boolean(fileData?.truncated) || isBinary;
+  const readOnly = Boolean(forceReadOnly) || Boolean(fileData?.truncated) || isBinary;
   const langLabel = useMemo(() => detectLanguageLabel(relPath), [relPath]);
   const indent = useMemo(() => detectIndentationLabel(draftContent), [draftContent]);
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+      {prodLockBanner}
       {diskChangedWhileDirty ? (
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-subtle bg-active/45 px-3 py-1.5 text-[11px] text-primary">
           <span>{t('peek.diskConflictBanner')}</span>

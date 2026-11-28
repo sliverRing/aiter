@@ -78,13 +78,14 @@ mod bindings {
         PromptSnippet, PtyExitEvent, PtyOscCwdEvent, PtyProgress, PtySpawnRequest,
         PtySpawnResponse, PtyStatusEvent, PtyTailResponse, QueryColumnMeta, QueryResultSet,
         RemoteSendToAiEvent, SavedClipboardImage, SavedWindowEntry, SessionCliKind,
-        SftpTransferResult, SkinDefinition, SplitLayoutNode, SshAuthMethod, SshEnvTag,
-        SshHostConfig, SshHostSaveRequest, SshHostSource, SshHostStats, SshHostTestResult,
+        SftpBindHostResult, SftpTransferResult, SkinDefinition, SplitLayoutNode, SshAuthMethod,
+        SshConfigHostPatchRequest, SshDiscoveredHost, SshEnvTag, SshHostConfig, SshHostRole,
+        SshHostSaveRequest, SshHostSource, SshHostStats, SshHostTestResult,
         SshTunnelAcquireRequest, SshTunnelInfo, SshTunnelStatus, TablePageRequest,
         TerminalCursorStyle, TurnCheckpoint, TurnCheckpointCreateResult, TurnCheckpointDiffEntry,
         TurnCheckpointPreview, VibrancyMaterial, WindowBootContext, WindowOpenDbWorkbenchResult,
         WindowOpenProjectResult, WindowOpenRemoteSftpResult, WindowOpenScratchResult,
-        WindowRestorePlan, WorkspaceKind, WorkspaceSnapshotRecord,
+        WindowOpenSshWorkbenchResult, WindowRestorePlan, WorkspaceKind, WorkspaceSnapshotRecord,
     };
 
     #[test]
@@ -135,6 +136,7 @@ mod bindings {
         WindowBootContext::export_all(&cfg)?;
         WindowOpenScratchResult::export_all(&cfg)?;
         WindowOpenDbWorkbenchResult::export_all(&cfg)?;
+        WindowOpenSshWorkbenchResult::export_all(&cfg)?;
         CliInstallStatus::export_all(&cfg)?;
         FinderActionStatus::export_all(&cfg)?;
         PlatformStatus::export_all(&cfg)?;
@@ -207,7 +209,11 @@ mod bindings {
         SshAuthMethod::export_all(&cfg)?;
         SshEnvTag::export_all(&cfg)?;
         SshHostSource::export_all(&cfg)?;
+        SshHostRole::export_all(&cfg)?;
         SshHostConfig::export_all(&cfg)?;
+        SshConfigHostPatchRequest::export_all(&cfg)?;
+        SshDiscoveredHost::export_all(&cfg)?;
+        SftpBindHostResult::export_all(&cfg)?;
         SshHostSaveRequest::export_all(&cfg)?;
         SshHostTestResult::export_all(&cfg)?;
         SshHostStats::export_all(&cfg)?;

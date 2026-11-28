@@ -32,6 +32,7 @@ Press `Cmd+Opt+T` (`Ctrl+Alt+T`) to switch skins live without restarting the win
 To guarantee that every modal, data grid, diff hunk, and split divider stays legible across all 12 skins:
 
 - **Semantic Token Layer Only**: Primitives and feature views consume semantic CSS custom properties from `src/design-system/tokens/` (surface elevation, border weight, foreground hierarchy, status accents), while skin-specific textures stay scoped inside `@layer skins`.
+- **Perceptual Terminal Contrast Guard**: Terminal panes enforce `minimumContrastRatio` perceptual contrast floors and synchronize `COLORFGBG` / CLI polarity hints across dark and light skins so TUI output from Claude Code, Codex CLI, Aider, and OpenCode stays legible everywhere.
 - **Enforced in CI**: `pnpm arch:verify` scans `src/` on every check and fails immediately if any feature or primitive introduces raw `#hex`, `rgb()`, `hsl()`, `oklch()`, or Tailwind color-scale classes like `bg-slate-900`.
 
 ---

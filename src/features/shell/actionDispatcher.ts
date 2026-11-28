@@ -69,6 +69,11 @@ export async function closeCurrentWorkspace(opts?: {
       '__aiter_db_workbench__',
       usePeekStore.getState().buildHotExitState(),
     ).catch(() => {});
+  } else if (ws.workspaceKind === 'ssh-workbench') {
+    await historyHotExitSave(
+      '__aiter_ssh_workbench__',
+      usePeekStore.getState().buildHotExitState(),
+    ).catch(() => {});
   }
   const returnToWelcome = await windowCloseCheckReturnWelcome(ws.windowLabel).catch(() => false);
   if (returnToWelcome) {
@@ -131,7 +136,8 @@ export async function executeAction(actionId: ActionId): Promise<boolean> {
   const inWorkspace =
     ws.projectRoot !== null ||
     ws.workspaceKind === 'scratch-home' ||
-    ws.workspaceKind === 'database-workbench';
+    ws.workspaceKind === 'database-workbench' ||
+    ws.workspaceKind === 'ssh-workbench';
   const hasProject = ws.projectRoot !== null;
   const anyModal = hasAnyOpenModal();
   const focusScope = resolveActiveFocusScope({
@@ -179,6 +185,15 @@ export async function executeAction(actionId: ActionId): Promise<boolean> {
       return true;
     case 'workspace.sshManager': {
       closeOtherOverlays();
+      if (ws.projectRoot === null && ws.workspaceKind === 'welcome') {
+        ws.enterSshWorkbench();
+        return true;
+      }
+      if (ws.workspaceKind === 'ssh-workbench') {
+        if (ws.sidebarCollapsed) ws.toggleSidebar();
+        useRemoteStore.getState().focusWorkbenchSearch();
+        return true;
+      }
       const rem = useRemoteStore.getState();
       rem.setManagerOpen(!rem.managerOpen);
       return true;
@@ -221,7 +236,13 @@ export async function executeAction(actionId: ActionId): Promise<boolean> {
         ws.toggleSidebar();
         return true;
       }
-      if (!inWorkspace || ws.workspaceKind === 'remote-sftp') return false;
+      if (
+        !inWorkspace ||
+        ws.workspaceKind === 'remote-sftp' ||
+        ws.workspaceKind === 'ssh-workbench'
+      ) {
+        return false;
+      }
       if (ws.sidebarCollapsed) ws.toggleSidebar();
       useTreeStore.getState().setActiveView('database');
       return true;
@@ -281,7 +302,7 @@ export async function executeAction(actionId: ActionId): Promise<boolean> {
       peek.toggleWordWrap();
       return true;
     case 'peek.save': {
-      if (!hasProject) return false;
+      if (!hasProject && !peek.projectRoot) return false;
       const embeddedPaneEl = (document.activeElement as HTMLElement | null)?.closest(
         '[data-embedded-workbench-pane]',
       );

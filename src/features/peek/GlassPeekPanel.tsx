@@ -58,6 +58,7 @@ export function GlassPeekPanel({ standaloneCanvas = false }: GlassPeekPanelProps
 
   const openPeekFile = usePeekStore((s) => s.openFile);
   const updateDbTabMeta = usePeekStore((s) => s.updateDbTabMeta);
+  const setTabProdUnlocked = usePeekStore((s) => s.setTabProdUnlocked);
   const selectPeekTab = usePeekStore((s) => s.selectTab);
   const closePeekTab = usePeekStore((s) => s.closeTab);
   const reorderPeekTab = usePeekStore((s) => s.reorderTab);
@@ -168,7 +169,8 @@ export function GlassPeekPanel({ standaloneCanvas = false }: GlassPeekPanelProps
   const canRenderOverlay =
     Boolean(projectRoot) ||
     workspaceKind === 'scratch-home' ||
-    workspaceKind === 'database-workbench';
+    workspaceKind === 'database-workbench' ||
+    workspaceKind === 'ssh-workbench';
   const visible = isOpen && Boolean(relPath) && canRenderOverlay;
   const { mounted, phase } = usePresence(visible, 170);
   const lastDockRef = useRef<'left' | 'right'>(dodge.dockSide);
@@ -402,9 +404,11 @@ export function GlassPeekPanel({ standaloneCanvas = false }: GlassPeekPanelProps
       onSendSnippet={handleSendSnippet}
       onOpenRelPath={(targetPath, opts) => void openPeekFile(targetPath, opts)}
       onUpdateDbMeta={(patch) => updateDbTabMeta(tab.id, patch)}
+      onToggleProdUnlock={() => setTabProdUnlocked(tab.id, !tab.prodUnlocked)}
     />
   );
 
+  const primaryIsVirtualSftp = Boolean(primaryTab?.projectRoot?.startsWith('sftp://'));
   const panelInner = (
     <div
       data-focus-scope="editor"
@@ -429,7 +433,11 @@ export function GlassPeekPanel({ standaloneCanvas = false }: GlassPeekPanelProps
           standaloneCanvas || presentation === 'expanded' ? undefined : startPanelDrag
         }
         onResetFloating={standaloneCanvas ? undefined : () => setFloatingRect(null)}
-        onDetach={standaloneCanvas || isRemoteSftp ? undefined : () => void detachToWindow()}
+        onDetach={
+          standaloneCanvas || isRemoteSftp || primaryIsVirtualSftp
+            ? undefined
+            : () => void detachToWindow()
+        }
         onClose={standaloneCanvas ? undefined : () => close()}
       />
       {primaryTab ? (

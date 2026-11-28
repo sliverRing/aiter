@@ -17,10 +17,12 @@ import {
   windowCloseCleanup,
   windowMarkDbWorkbench,
   windowMarkScratch,
+  windowMarkSshWorkbench,
   windowOpenProject,
   windowRegisterProject,
   windowSetTitle,
 } from '@/core/ipc';
+import { isRemoteFsRoot } from '@/core/sftpVirtualRoot';
 
 import type { ShortcutSurfaceContext } from '@/core/shortcuts/contextualShortcuts';
 
@@ -67,6 +69,7 @@ interface WorkspaceState {
   setHomeDir: (homeDir: string) => void;
   enterScratchHome: (homeDir: string, initialCwd?: string | null) => void;
   enterDatabaseWorkbench: () => void;
+  enterSshWorkbench: () => void;
   toggleDbTerminal: () => void;
   setDbTerminalOpen: (open: boolean) => void;
   initRemoteSftp: (
@@ -163,6 +166,23 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     });
     void windowMarkDbWorkbench(label).catch(() => {});
     void windowSetTitle(label, 'Aiter — Database').catch(() => {});
+  },
+  enterSshWorkbench: () => {
+    const label = get().windowLabel;
+    set({
+      workspaceKind: 'ssh-workbench',
+      scratchInitialCwd: null,
+      remoteHostId: null,
+      remoteHostName: null,
+      remoteEnvTag: null,
+      followTerminalCwd: true,
+      bootReady: true,
+      projectRoot: null,
+      projectConfig: null,
+      sidebarCollapsed: false,
+    });
+    void windowMarkSshWorkbench(label).catch(() => {});
+    void windowSetTitle(label, 'Aiter — SSH').catch(() => {});
   },
   toggleDbTerminal: () => set((s) => ({ dbTerminalOpen: !s.dbTerminalOpen })),
   setDbTerminalOpen: (dbTerminalOpen) => set({ dbTerminalOpen }),
@@ -281,7 +301,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const next = !get().sidebarCollapsed;
     set({ sidebarCollapsed: next });
     const { projectRoot, workspaceKind } = get();
-    if (projectRoot && workspaceKind !== 'remote-sftp') {
+    if (projectRoot && !isRemoteFsRoot(workspaceKind, projectRoot)) {
       void projectSaveConfig(projectRoot, {
         autoLaunchPresetId: null,
         clearAutoLaunch: null,
@@ -297,7 +317,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const clamped = Math.min(420, Math.max(180, Math.round(width)));
     set({ sidebarWidth: clamped });
     const { projectRoot, workspaceKind } = get();
-    if (persist && projectRoot && workspaceKind !== 'remote-sftp') {
+    if (persist && projectRoot && !isRemoteFsRoot(workspaceKind, projectRoot)) {
       void projectSaveConfig(projectRoot, {
         autoLaunchPresetId: null,
         clearAutoLaunch: null,
@@ -312,7 +332,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   setSidebarResizing: (sidebarResizing) => set({ sidebarResizing }),
   toggleAutoLaunchPreset: async (presetId) => {
     const { projectRoot, projectConfig, workspaceKind } = get();
-    if (!projectRoot || !projectConfig || workspaceKind === 'remote-sftp') return;
+    if (!projectRoot || !projectConfig || isRemoteFsRoot(workspaceKind, projectRoot)) return;
     const isSame = projectConfig.autoLaunchPresetId === presetId;
     const updated = await projectSaveConfig(projectRoot, {
       autoLaunchPresetId: isSame ? null : presetId,
@@ -327,7 +347,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
   setTrustLocalBinaries: async (trusted) => {
     const { projectRoot, projectConfig, workspaceKind } = get();
-    if (!projectRoot || !projectConfig || workspaceKind === 'remote-sftp') return;
+    if (!projectRoot || !projectConfig || isRemoteFsRoot(workspaceKind, projectRoot)) return;
     const updated = await projectSaveConfig(projectRoot, {
       autoLaunchPresetId: null,
       clearAutoLaunch: null,
@@ -341,7 +361,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
   persistLastLayout: async (lastLayout) => {
     const { projectRoot, workspaceKind } = get();
-    if (!projectRoot || workspaceKind === 'remote-sftp') return;
+    if (!projectRoot || isRemoteFsRoot(workspaceKind, projectRoot)) return;
     const mySeq = ++layoutPersistSeq;
     const updated = await projectSaveConfig(projectRoot, {
       autoLaunchPresetId: null,

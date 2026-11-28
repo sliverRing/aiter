@@ -150,8 +150,10 @@ export {
   windowGetBootContext,
   windowMarkDbWorkbench,
   windowMarkScratch,
+  windowMarkSshWorkbench,
   windowOpenDbWorkbench,
   windowOpenScratch,
+  windowOpenSshWorkbench,
   windowSetTitle,
 } from './platform';
 export {
@@ -183,11 +185,14 @@ export {
 } from './pty';
 export {
   dockerListContainers,
+  sftpBindWindowHost,
   sftpDownload,
   sftpHostStats,
   sftpSetRoot,
   sftpUpload,
+  sshDiscoverProjectHosts,
   sshHostDelete,
+  sshHostPatchPrefs,
   sshHostsList,
   sshHostSave,
   sshHostTest,

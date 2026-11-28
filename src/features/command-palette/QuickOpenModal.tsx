@@ -58,7 +58,8 @@ export function QuickOpenModal() {
   const hasWorkspace =
     Boolean(projectRoot) ||
     workspaceKind === 'scratch-home' ||
-    workspaceKind === 'database-workbench';
+    workspaceKind === 'database-workbench' ||
+    workspaceKind === 'ssh-workbench';
   const trimmedQuery = query.trimStart();
   const isCommandHandoff = trimmedQuery.startsWith('>');
   const isHistoryMode = trimmedQuery.toLowerCase().startsWith('h:');
@@ -121,10 +122,11 @@ export function QuickOpenModal() {
     const hostEntries = hosts
       .filter(
         (h) =>
-          !sshQuery ||
-          h.name.toLowerCase().includes(sshQuery) ||
-          h.host.toLowerCase().includes(sshQuery) ||
-          h.username.toLowerCase().includes(sshQuery),
+          h.role !== 'git-identity' &&
+          (!sshQuery ||
+            h.name.toLowerCase().includes(sshQuery) ||
+            h.host.toLowerCase().includes(sshQuery) ||
+            h.username.toLowerCase().includes(sshQuery)),
       )
       .map((host) => ({ kind: 'ssh' as const, host }));
     const dockerEntries = dockerContainers
@@ -141,7 +143,7 @@ export function QuickOpenModal() {
   useEffect(() => {
     if (!visible || !hasWorkspace || isCommandHandoff) return;
     if (isSshMode) {
-      void loadHosts();
+      void loadHosts(workspaceKind === 'local-project' ? projectRoot : '*');
       void loadDocker();
     }
     if (isDbMode) {
@@ -158,6 +160,8 @@ export function QuickOpenModal() {
     isSshMode,
     isDbMode,
     dbQuery,
+    workspaceKind,
+    projectRoot,
     loadHosts,
     loadDocker,
   ]);
@@ -341,7 +345,7 @@ export function QuickOpenModal() {
     if (!item) return;
     setQuickOpenVisible(false);
     if (item.kind === 'ssh') {
-      if (openSftp) {
+      if (openSftp || item.host.role === 'sftp-only') {
         void openSftpWindow(item.host.id, item.host.defaultRemoteDir).catch((err: unknown) =>
           showToast(formatAppError(normalizeIpcError(err), t), 'error'),
         );

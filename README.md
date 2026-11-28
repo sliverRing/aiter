@@ -37,7 +37,7 @@ When you run three CLI coding agents side by side (Claude Code, Codex CLI, Aider
 | **Multi-Pane Terminal** | Free horizontal/vertical splits, single-pane zoom (`Cmd+Shift+Enter`), multi-line draft composer (`Cmd+E`) with single-pane or active-tab broadcast dispatch, direct clipboard screenshot paste into CLIs, OSC 133 command-block jumps, and idle/approval attention alerts. |
 | **CLI Presets & Session Resume** | First-class presets and local session history scanning for **Claude Code**, **Codex CLI**, **Antigravity CLI**, **Aider**, and **OpenCode** (plus default shell and custom CLI presets with per-tool file/line injection templates), with one-click session resume, pin-archiving, and cross-CLI handoff. |
 | **Glass Code Peek & Git** | 4-tab sidebar (File Tree, Git Changes, Project Search, Database), fuzzy file open (`Cmd+P`), workspace search & replace (`Cmd+Shift+F`), on-demand local LSP attach, file/hunk Git staging, branch & worktree switching, and per-pane **Git Checkpoints** (`Undo Turn`). |
-| **SSH / SFTP / Containers** | Remote host manager (passwords & key passphrases stored in OS Keychain), dedicated SFTP file browser with upload/download, local SSH port-forwarding tunnels, and one-click shell attachment to running local Docker containers. |
+| **SSH Workbench & SFTP** | Standalone **SSH Workbench** window (asset tree + live CWD-following SFTP + multi-pane SSH terminals) and project-scoped host binding (`Cmd+Shift+S`), 4-role auto-classification (`server` / `bastion` / `sftp-only` / `git-identity`), OS Keychain secret storage, `PROD` remote read-only locks, SSH port tunnels, and one-click local Docker container shells. |
 | **Database Workbench** | Standalone Database Workbench window or project sidebar panel (`Cmd+Opt+B`) with native drivers for **PostgreSQL, MySQL, SQLite, and Redis** (plus optional sidecar drivers for DuckDB, ClickHouse, MongoDB, and SQL Server), `.env` / `docker-compose.yml` discovery, visual table designer & ER diagrams, SQL mutation preview, production write locks, and read-only non-prod `aiter-mcp`. |
 | **12 Skins × 11 Icon Packs** | Built-in `Obsidian Pro`, `Obsidian Day`, `Titanium Field`, `Nordic Frost`, `Botanical Moss`, `Rosé Dusk`, `Carta E-Ink`, `Warm Paper`, `Famicom Arcade`, `Retro Pixel`, `Cyber Neon`, and `CRT Hacker` themes, with native macOS vibrancy, solid opaque fallback, and custom image/video backgrounds. |
 | **OS-Level Entry Points** | Global hotkey drop-down **Quick Terminal**, system tray menu, macOS Finder "Open in Aiter" Quick Action, and the `aiter` command-line launcher. |
@@ -97,7 +97,7 @@ Prerequisites: **Node.js >= 22**, **pnpm 9**, and **Rust stable** (macOS >= 12.0
 ```sh
 pnpm install            # Install frontend dependencies
 pnpm tauri dev          # Launch dev workbench (Vite HMR + Rust live rebuild)
-pnpm verify             # Run all 9 quality gates (contracts, arch, types, tests, clippy)
+pnpm verify             # Run all 10 quality gates (contracts, arch, types, tests, clippy, E2E)
 pnpm build:app          # Build and sign the native desktop bundle
 ```
 
@@ -107,10 +107,10 @@ pnpm build:app          # Build and sign the native desktop bundle
 
 Every guide is maintained in both English and Simplified Chinese. Start at the **[Documentation Hub](./docs/README.md)**:
 
-- **User Guide**: [English](./docs/en/user-guide.md) · [简体中文](./docs/zh-CN/user-guide.md) — Daily workflows, `aiter ctl` automation, SSH tunnels, database write guards, and `aiter-mcp`.
+- **User Guide**: [English](./docs/en/user-guide.md) · [简体中文](./docs/zh-CN/user-guide.md) — Daily workflows, `aiter ctl` automation, SSH Workbench & scoped remotes, database write guards, and `aiter-mcp`.
 - **Architecture**: [English](./docs/en/architecture.md) · [简体中文](./docs/zh-CN/architecture.md) — Frontend/Rust layering, the 5 Single Sources of Truth (SSOT), PTY process-group cleanup, and security model.
-- **Design & Skin System**: [English](./docs/en/design-system.md) · [简体中文](./docs/zh-CN/design-system.md) — 8 built-in skins, semantic CSS tokens, 7 compile-time verified SVG icon packs, and glass/opaque modes.
-- **Development & Build**: [English](./docs/en/development.md) · [简体中文](./docs/zh-CN/development.md) — `ts-rs` contract codegen, the 9-stage `pnpm verify` pipeline, testing notes, and packaging.
+- **Design & Skin System**: [English](./docs/en/design-system.md) · [简体中文](./docs/zh-CN/design-system.md) — 12 built-in skins, semantic CSS tokens, 11 compile-time verified SVG icon packs, and glass/opaque modes.
+- **Development & Build**: [English](./docs/en/development.md) · [简体中文](./docs/zh-CN/development.md) — `ts-rs` contract codegen, the 10-stage `pnpm verify` pipeline, testing notes, and packaging.
 
 ---
 

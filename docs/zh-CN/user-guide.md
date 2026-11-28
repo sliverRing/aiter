@@ -20,7 +20,8 @@
 aiter                                # 唤起 Aiter 主窗口
 aiter ~/projects/my-app              # 在项目窗口中打开指定目录
 aiter --scratch                      # 打开不绑定目录的临时终端窗口
-aiter ssh my-server                  # 直接连接已保存的 SSH 主机
+aiter ssh                            # 打开独立 SSH 远程工作台窗口
+aiter ssh my-server                  # 在 SSH 远程工作台中直连指定主机
 aiter ctl peek src/main.rs:88        # 在当前窗口右侧速览面板打开文件并定位到 88 行
 aiter ctl diff src/main.rs           # 在速览面板直接查看该文件的 Git Diff
 aiter ctl split --direction vertical --preset claude --worktree feat/auth
@@ -65,14 +66,14 @@ aiter ctl notify --title "CI" "通过"  # 向 Aiter 发送任务完成通知
 
 ---
 
-## 4. 远程 SSH / SFTP 与容器
+## 4. SSH 远程工作台、项目隔离与容器
 
-按 `Cmd+Shift+S`（`Ctrl+Shift+S`）打开远程管理器：
+Aiter 将集中式运维工作台与本地项目远程连接拆分为互不干扰的双工作模式：
 
-- **SSH 主机与凭据安全**：支持密钥与密码登录，敏感密码与私钥口令直接存入系统原生钥匙串（macOS Keychain 等），不落明文配置文件。
-- **远程 SFTP 工作窗**：除了直接开 SSH 终端，还能打开独立的 SFTP 远程窗口，像浏览本地项目一样浏览远程目录、查看服务器负载、拖拽上传下载文件。
-- **本地端口转发隧道**：一键建立与重连 SSH 本地转发隧道，方便本地浏览器或数据库面板直连内网服务。
-- **Docker 容器直连**：自动列出本机运行中的容器，点击即可直接开一个进入该容器内部的终端分屏。
+- **独立 SSH 远程工作台**：从欢迎页、菜单栏或 `aiter ssh [host]` 打开独立工作台窗口。左侧集成分环境资产树、随终端 `cd`（OSC 7）自动跟随的同窗 SFTP 目录树、本地端口转发隧道与本机 Docker 容器；右侧支持多 Tab 与分屏终端协同。
+- **本地项目按需关联（`Cmd+Shift+S`）**：在项目窗口内按 `Cmd+Shift+S`（`Ctrl+Shift+S`）仅展示当前项目已关联的部署主机，并自动从 `.git/config`、`.env.deploy` / `.env.production` 与 `ansible/hosts` 发现候选服务器，一键关联后才出现在本项目的终端启动器与 `Cmd+P`（`ssh:`）中。
+- **四角色自动识别与降噪**：解析 `~/.ssh/config`（含 `Include` 与多跳 `ProxyJump`）时自动区分 `server`（业务机）、`bastion`（跳板机）、`sftp-only`（纯文件传输）与 `git-identity`（GitHub / GitLab 等代码托管别名），彻底屏蔽 Git 身份别名混入终端列表。
+- **钥匙串凭据与 `PROD` 默认只读锁**：SSH 密码与私钥口令存入系统原生钥匙串；双通道 SFTP 兼容受限 `internal-sftp` 主机，且标记为 `PROD` 的远端文件在 Glass 面板打开时默认锁定只读，需显式解锁才允许写回。
 
 ---
 

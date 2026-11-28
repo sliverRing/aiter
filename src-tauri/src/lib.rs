@@ -58,6 +58,10 @@ fn handle_menu_event(app: &tauri::AppHandle, event: &tauri::menu::MenuEvent) {
         let _ = platform::quick_terminal::open_db_workbench_window(app);
         return;
     }
+    if id == "file.new-ssh-workbench" {
+        let _ = platform::quick_terminal::open_ssh_workbench_window(app, None);
+        return;
+    }
     if id == "file.close-active" || id == "window.close-window" {
         let action = if id == "window.close-window" {
             "window"
@@ -318,11 +322,10 @@ fn handle_app_run_event(app_handle: &tauri::AppHandle, event: &RunEvent) {
                                 commands::project::open_project_from_external(&handle, &path_str);
                         }
                         OpenTarget::Ssh(host) => {
-                            if let Ok(label) =
-                                platform::quick_terminal::ensure_or_show_main_window(&handle)
-                            {
-                                let _ = handle.emit_to(&label, "open-ssh-host", host);
-                            }
+                            let focus_host = (!host.trim().is_empty()).then_some(host.as_str());
+                            let _ = platform::quick_terminal::open_ssh_workbench_window(
+                                &handle, focus_host,
+                            );
                         }
                     }
                 }
@@ -540,6 +543,8 @@ pub fn run() {
             commands::platform::window_mark_scratch,
             commands::platform::window_open_db_workbench,
             commands::platform::window_mark_db_workbench,
+            commands::platform::window_open_ssh_workbench,
+            commands::platform::window_mark_ssh_workbench,
             commands::platform::window_set_title,
             commands::platform::platform_get_status,
             commands::platform::platform_quick_terminal_toggle,
@@ -552,10 +557,13 @@ pub fn run() {
             commands::platform::ide_bridge_sync_context,
             commands::remote::ssh_hosts_list,
             commands::remote::ssh_host_save,
+            commands::remote::ssh_host_patch_prefs,
+            commands::remote::ssh_discover_project_hosts,
             commands::remote::ssh_host_delete,
             commands::remote::ssh_host_test,
             commands::remote::docker_list_containers,
             commands::remote::window_open_remote_sftp,
+            commands::remote::sftp_bind_window_host,
             commands::remote::sftp_upload,
             commands::remote::sftp_download,
             commands::remote::sftp_set_root,

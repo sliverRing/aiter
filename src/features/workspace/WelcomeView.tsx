@@ -5,7 +5,6 @@ import { getShortcutKeycaps, isMacPlatform } from '@/core/shortcuts/registry';
 import { abbreviatePath } from '@/core/utils';
 import { SkinBrandEmblem, SkinIcon } from '@/design-system/icons';
 import { IconButton, Keycap, SkinAmbientStage } from '@/design-system/primitives';
-import { useRemoteStore } from '@/features/remote';
 import { useWindowFullscreen } from '@/features/shell';
 import { CustomBackgroundStage, useSkinStore } from '@/skins';
 import { useWorkspaceStore } from './store';
@@ -37,10 +36,10 @@ export function WelcomeView({ onOpenHistory }: WelcomeViewProps) {
   const homeDir = useWorkspaceStore((s) => s.homeDir);
   const enterScratchHome = useWorkspaceStore((s) => s.enterScratchHome);
   const enterDatabaseWorkbench = useWorkspaceStore((s) => s.enterDatabaseWorkbench);
+  const enterSshWorkbench = useWorkspaceStore((s) => s.enterSshWorkbench);
   const browseAndOpenProject = useWorkspaceStore((s) => s.browseAndOpenProject);
   const openProjectPath = useWorkspaceStore((s) => s.openProjectPath);
   const removeRecent = useWorkspaceStore((s) => s.removeRecent);
-  const setRemoteManagerOpen = useRemoteStore((s) => s.setManagerOpen);
 
   return (
     <div className="welcome-stage workspace-enter relative flex h-screen w-screen flex-col overflow-hidden">
@@ -146,7 +145,8 @@ export function WelcomeView({ onOpenHistory }: WelcomeViewProps) {
               </button>
               <button
                 type="button"
-                onClick={() => setRemoteManagerOpen(true, 'hosts')}
+                data-welcome-ssh-workbench="true"
+                onClick={() => enterSshWorkbench()}
                 className="welcome-cta-secondary flex min-h-[68px] w-full flex-col justify-between gap-2 rounded-skin-lg px-4 py-3 text-left text-[13px] font-medium text-secondary hover:text-primary"
               >
                 <span className="flex w-full items-center justify-between gap-2">
@@ -158,7 +158,7 @@ export function WelcomeView({ onOpenHistory }: WelcomeViewProps) {
                   />
                   <Keycap keys={getShortcutKeycaps('workspace.sshManager')} />
                 </span>
-                <span className="truncate">{t('welcome.openSshManager')}</span>
+                <span className="truncate">{t('welcome.openSshWorkbench')}</span>
               </button>
             </div>
             <p className="mt-2.5 text-center text-[11px] text-muted">{t('welcome.dropHint')}</p>

@@ -7,7 +7,12 @@ import { GlassPeekBody } from './GlassPeekBody';
 import { GlassPeekHeader } from './GlassPeekHeader';
 import type { FeedTargetPane } from './SelectionFeedCapsule';
 import type { PeekSelection } from './store';
-import type { DbGlassTabKind, GlassTabState, PeekDiffLayout } from './tabHelpers';
+import {
+  type DbGlassTabKind,
+  type GlassTabState,
+  type PeekDiffLayout,
+  isGlassTabProdLocked,
+} from './tabHelpers';
 
 interface TabBoundaryProps {
   resetKey: string;
@@ -100,6 +105,7 @@ export interface GlassTabContentProps {
     | undefined;
   onUpdateDbMeta?: ((patch: Partial<import('./tabHelpers').DbGlassTabMeta>) => void) | undefined;
   onOpenDbTab?: ((req: import('./store').OpenDbTabRequest) => void) | undefined;
+  onToggleProdUnlock?: (() => void) | undefined;
 }
 
 export function GlassTabContent({
@@ -140,6 +146,7 @@ export function GlassTabContent({
   onOpenRelPath,
   onUpdateDbMeta,
   onOpenDbTab,
+  onToggleProdUnlock,
 }: GlassTabContentProps) {
   if (tab.kind.startsWith('db-') && tab.dbMeta) {
     return (
@@ -160,10 +167,32 @@ export function GlassTabContent({
     );
   }
 
+  const effectiveRoot = tab.projectRoot || projectRoot;
+  const effectiveRemoteSftp = isRemoteSftp || Boolean(tab.projectRoot?.startsWith('sftp://'));
+  const prodLocked = isGlassTabProdLocked(tab);
   const tabIsBinary =
     tab.viewMode === 'diff' ? Boolean(tab.diffData?.isBinary) : Boolean(tab.fileData?.isBinary);
-  const tabCanSave = !tabIsBinary && !tab.fileData?.truncated;
+  const tabCanSave = !tabIsBinary && !tab.fileData?.truncated && !prodLocked;
   const tabHasGitChange = Boolean(gitEntries[tab.relPath]);
+  const t = translate();
+  const prodLockBanner =
+    tab.sftpEnvTag === 'prod' ? (
+      <div
+        data-sftp-prod-banner={prodLocked ? 'locked' : 'unlocked'}
+        className="flex shrink-0 items-center justify-between gap-2 border-b border-subtle bg-status-deleted/10 px-3 py-1 text-[11px] text-status-deleted select-none"
+      >
+        <span className="truncate font-medium">{t('remote.sftpProdLockedNotice')}</span>
+        {onToggleProdUnlock ? (
+          <button
+            type="button"
+            onClick={onToggleProdUnlock}
+            className="shrink-0 cursor-pointer rounded-[4px] bg-surface px-2 py-0.5 text-[10.5px] font-medium text-primary hover:bg-hover"
+          >
+            {prodLocked ? t('remote.sftpProdUnlockBtn') : t('remote.sftpProdRelockBtn')}
+          </button>
+        ) : null}
+      </div>
+    ) : undefined;
 
   return (
     <div
@@ -175,8 +204,8 @@ export function GlassTabContent({
         isDirty={tab.isDirty}
         canSave={tabCanSave}
         saving={tab.saving}
-        hasGitChange={!isRemoteSftp && tabHasGitChange}
-        isRemoteSftp={isRemoteSftp}
+        hasGitChange={!effectiveRemoteSftp && tabHasGitChange}
+        isRemoteSftp={effectiveRemoteSftp}
         viewMode={tab.viewMode}
         diffLayout={tab.diffLayout}
         diffScope={tab.diffScope}
@@ -197,7 +226,7 @@ export function GlassTabContent({
         onSendToRivalReview={!isSecondary ? onSendToRivalReview : undefined}
       />
       <GlassPeekBody
-        projectRoot={projectRoot}
+        projectRoot={effectiveRoot}
         relPath={tab.relPath}
         viewMode={tab.viewMode}
         diffLayout={tab.diffLayout}
@@ -205,7 +234,9 @@ export function GlassTabContent({
         commitShortHash={tab.commitShortHash}
         markdownSplit={!isSecondary ? markdownSplit : false}
         chunkState={tab.chunkState}
-        disableLsp={isRemoteSftp}
+        disableLsp={effectiveRemoteSftp}
+        forceReadOnly={prodLocked}
+        prodLockBanner={prodLockBanner}
         wordWrap={wordWrap}
         formatting={formatting}
         loading={tab.loading}

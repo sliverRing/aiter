@@ -10,30 +10,36 @@ vi.mock('@/core/ipc', () => ({
     message: err instanceof Error ? err.message : String(err),
     params: null,
   }),
-  sshHostsList: vi.fn(async () => []),
+  sshHostsList: vi.fn(async () => useRemoteStore.getState().hosts),
   sshHostSave: vi.fn(),
+  sshHostPatchPrefs: vi.fn(),
+  sshDiscoverProjectHosts: vi.fn(async () => []),
   sshHostDelete: vi.fn(),
   sshHostTest: vi.fn(),
   sshTunnelAcquire: vi.fn(),
   sshTunnelRelease: vi.fn(),
   sshTunnelStatus: vi.fn(async () => []),
   dockerListContainers: vi.fn(async () => []),
+  sftpBindWindowHost: vi.fn(),
   sftpHostStats: vi.fn(),
   windowOpenRemoteSftp: vi.fn(),
+  windowOpenSshWorkbench: vi.fn(),
+  clipboardWriteText: vi.fn(async () => {}),
   pickExecutableFile: vi.fn(),
 }));
 
 import { SshManagerModal } from './SshManagerModal';
 import { useRemoteStore } from './store';
 
-describe('SshManagerModal host row layout resilience', () => {
-  it('renders compact status pills without dumping raw multi-line errors inline or wrapping action buttons', async () => {
+describe('SshManagerModal host row layout resilience & 4-role isolation', () => {
+  it('folds git-identity hosts out of server badge count, guards split-right, and keeps error diagnostics in tooltip', async () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     const longDiag =
       'ssh: connect to host 10.168.80.106 port 22: Connection timed out after retrying proxy command across multiple interfaces';
 
     useRemoteStore.setState({
       managerOpen: true,
+      editingModalHost: null,
       activeTab: 'hosts',
       hosts: [
         {
@@ -51,6 +57,11 @@ describe('SshManagerModal host row layout resilience', () => {
           envTag: null,
           env: null,
           source: 'ssh-config',
+          role: 'git-identity',
+          roleOverride: null,
+          pinnedProjectRoots: [],
+          workbenchVisible: false,
+          lastConnectedAtMs: null,
         },
         {
           id: 'ssh-config:10.168.80.106',
@@ -58,15 +69,20 @@ describe('SshManagerModal host row layout resilience', () => {
           group: '~/.ssh/config',
           host: '10.168.80.106',
           port: 22,
-          username: 'git',
+          username: 'root',
           authMethod: 'agent',
           privateKeyPath: null,
           secretRefId: null,
           jumpHostId: null,
-          defaultRemoteDir: null,
-          envTag: null,
+          defaultRemoteDir: '/srv/app',
+          envTag: 'prod',
           env: null,
           source: 'ssh-config',
+          role: 'server',
+          roleOverride: null,
+          pinnedProjectRoots: [],
+          workbenchVisible: true,
+          lastConnectedAtMs: null,
         },
       ],
       testResults: {
@@ -91,27 +107,50 @@ describe('SshManagerModal host row layout resilience', () => {
 
     try {
       await act(async () => {
-        root.render(<SshManagerModal onConnectSsh={vi.fn()} onExecDocker={vi.fn()} />);
+        root.render(
+          <SshManagerModal
+            splitRightGuard={{ status: 'disabled', reason: 'max-panes' }}
+            onConnectSsh={vi.fn()}
+            onExecDocker={vi.fn()}
+          />,
+        );
       });
 
-      const giteeCard = document.body.querySelector<HTMLElement>(
-        '[data-ssh-host-card="ssh-config:gitee.com"]',
-      );
+      // git-identity is folded by default; only the server card is directly visible
+      expect(document.body.querySelector('[data-ssh-host-card="ssh-config:gitee.com"]')).toBeNull();
       const failCard = document.body.querySelector<HTMLElement>(
         '[data-ssh-host-card="ssh-config:10.168.80.106"]',
       );
-      expect(giteeCard).not.toBeNull();
       expect(failCard).not.toBeNull();
-      expect(giteeCard?.className).not.toContain('flex-wrap');
       expect(failCard?.className).not.toContain('flex-wrap');
 
-      const okBadge = giteeCard?.querySelector<HTMLElement>('[data-ssh-test-badge="ok"]');
-      expect(okBadge?.textContent).toContain('38ms · Git SSH');
+      const splitBtn = failCard?.querySelector<HTMLButtonElement>(
+        '[data-ssh-split-btn="ssh-config:10.168.80.106"]',
+      );
+      expect(splitBtn?.disabled).toBe(true);
 
       const errBadge = failCard?.querySelector<HTMLElement>('[data-ssh-test-badge="error"]');
       expect(errBadge).not.toBeNull();
       expect(failCard?.textContent).not.toContain(longDiag);
       expect(errBadge?.getAttribute('data-tooltip')).toBe(longDiag);
+
+      const foldBtn = document.body.querySelector<HTMLButtonElement>(
+        '[data-ssh-git-fold-btn="true"]',
+      );
+      expect(foldBtn).not.toBeNull();
+      await act(async () => {
+        foldBtn?.click();
+      });
+
+      const giteeCard = document.body.querySelector<HTMLElement>(
+        '[data-ssh-host-card="ssh-config:gitee.com"]',
+      );
+      expect(giteeCard).not.toBeNull();
+      expect(giteeCard?.className).not.toContain('flex-wrap');
+      expect(giteeCard?.querySelector('[data-ssh-sftp-btn]')).toBeNull();
+
+      const okBadge = giteeCard?.querySelector<HTMLElement>('[data-ssh-test-badge="ok"]');
+      expect(okBadge?.textContent).toContain('38ms · Git SSH');
 
       const newHostBtn = document.body.querySelector<HTMLButtonElement>(
         '[data-ssh-new-host-btn="true"]',

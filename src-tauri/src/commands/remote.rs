@@ -6,21 +6,49 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use uuid::Uuid;
 
 use crate::contracts::{
-    DockerContainerInfo, RemoteSendToAiEvent, SftpTransferResult, SshHostConfig,
-    SshHostSaveRequest, SshHostStats, SshHostTestResult, SshTunnelAcquireRequest, SshTunnelInfo,
+    DockerContainerInfo, RemoteSendToAiEvent, SftpBindHostResult, SftpTransferResult,
+    SshConfigHostPatchRequest, SshDiscoveredHost, SshHostConfig, SshHostRole, SshHostSaveRequest,
+    SshHostStats, SshHostTestResult, SshTunnelAcquireRequest, SshTunnelInfo,
     WindowOpenRemoteSftpResult,
 };
 use crate::error::{AppError, ErrorCode};
 use crate::services::docker_service;
 use crate::services::platform::encode_query_component;
 use crate::services::platform::quick_terminal::build_workspace_window;
-use crate::services::sftp_provider::{normalize_remote_root, SftpFsProvider};
+use crate::services::sftp_provider::{
+    format_sftp_virtual_root, normalize_remote_root, SftpFsProvider,
+};
 use crate::AppState;
 
 #[tauri::command]
-pub async fn ssh_hosts_list(state: State<'_, AppState>) -> Result<Vec<SshHostConfig>, AppError> {
+pub async fn ssh_hosts_list(
+    state: State<'_, AppState>,
+    project_root: Option<String>,
+) -> Result<Vec<SshHostConfig>, AppError> {
     let svc = Arc::clone(&state.ssh_service);
-    tauri::async_runtime::spawn_blocking(move || svc.list_hosts())
+    tauri::async_runtime::spawn_blocking(move || svc.list_hosts_scoped(project_root.as_deref()))
+        .await
+        .map_err(|err| AppError::new(ErrorCode::SshError, err.to_string()))?
+}
+
+#[tauri::command]
+pub async fn ssh_host_patch_prefs(
+    state: State<'_, AppState>,
+    req: SshConfigHostPatchRequest,
+) -> Result<SshHostConfig, AppError> {
+    let svc = Arc::clone(&state.ssh_service);
+    tauri::async_runtime::spawn_blocking(move || svc.patch_host_prefs(&req))
+        .await
+        .map_err(|err| AppError::new(ErrorCode::SshError, err.to_string()))?
+}
+
+#[tauri::command]
+pub async fn ssh_discover_project_hosts(
+    state: State<'_, AppState>,
+    project_root: String,
+) -> Result<Vec<SshDiscoveredHost>, AppError> {
+    let svc = Arc::clone(&state.ssh_service);
+    tauri::async_runtime::spawn_blocking(move || svc.discover_project_hosts(&project_root))
         .await
         .map_err(|err| AppError::new(ErrorCode::SshError, err.to_string()))?
 }
@@ -84,6 +112,12 @@ pub async fn window_open_remote_sftp(
     let host = tauri::async_runtime::spawn_blocking(move || svc.find_host(&host_id))
         .await
         .map_err(|err| AppError::new(ErrorCode::SshError, err.to_string()))??;
+    if matches!(host.role, SshHostRole::GitIdentity | SshHostRole::Bastion) {
+        return Err(AppError::new(
+            ErrorCode::InvalidInput,
+            "Selected SSH host role does not support SFTP file browsing",
+        ));
+    }
 
     let resolved_root = normalize_remote_root(
         remote_root
@@ -159,19 +193,79 @@ pub async fn window_open_remote_sftp(
 }
 
 #[tauri::command]
+pub async fn sftp_bind_window_host(
+    window: tauri::Window,
+    state: State<'_, AppState>,
+    host_id: String,
+    remote_root: Option<String>,
+) -> Result<SftpBindHostResult, AppError> {
+    let svc = Arc::clone(&state.ssh_service);
+    let env_svc = state.env_service.clone();
+    let host = tauri::async_runtime::spawn_blocking(move || svc.find_host(&host_id))
+        .await
+        .map_err(|err| AppError::new(ErrorCode::SshError, err.to_string()))??;
+    if matches!(host.role, SshHostRole::GitIdentity | SshHostRole::Bastion) {
+        return Err(AppError::new(
+            ErrorCode::InvalidInput,
+            "Selected SSH host role does not support SFTP file browsing",
+        ));
+    }
+    let resolved_root = normalize_remote_root(
+        remote_root
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                host.default_remote_dir
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .unwrap_or("/"),
+    );
+    let env_map = tauri::async_runtime::spawn_blocking(move || env_svc.get_or_probe().env_map)
+        .await
+        .map_err(|err| AppError::new(ErrorCode::SshError, err.to_string()))?;
+    let ssh_svc = Arc::clone(&state.ssh_service);
+    let hid = host.id.clone();
+    let r_root = resolved_root.clone();
+    let _provider = state.window_registry.bind_workbench_sftp_host(
+        window.label(),
+        &host.id,
+        &resolved_root,
+        move || {
+            Arc::new(SftpFsProvider::new_with_env(
+                hid,
+                &r_root,
+                ssh_svc,
+                Some(env_map),
+            ))
+        },
+    );
+    state.ssh_service.touch_host_connected(&host.id);
+    Ok(SftpBindHostResult {
+        virtual_root: format_sftp_virtual_root(&host.id, &resolved_root),
+        host_id: host.id,
+        host_name: host.name,
+        remote_root: resolved_root,
+        env_tag: host.env_tag,
+        role: host.role,
+    })
+}
+
+#[tauri::command]
 pub async fn sftp_upload(
     window: tauri::Window,
     state: State<'_, AppState>,
     local_path: String,
     remote_rel_dir: String,
+    host_id: Option<String>,
 ) -> Result<SftpTransferResult, AppError> {
     let provider = state
         .window_registry
-        .get_sftp_provider(window.label())
+        .get_sftp_provider_for_host(window.label(), host_id.as_deref())
         .ok_or_else(|| {
             AppError::new(
                 ErrorCode::SftpError,
-                "Active window is not a Remote SFTP workspace",
+                "Active window has no bound Remote SFTP session",
             )
         })?;
     tauri::async_runtime::spawn_blocking(move || {
@@ -187,14 +281,15 @@ pub async fn sftp_download(
     state: State<'_, AppState>,
     remote_rel_path: String,
     local_dest_path: String,
+    host_id: Option<String>,
 ) -> Result<SftpTransferResult, AppError> {
     let provider = state
         .window_registry
-        .get_sftp_provider(window.label())
+        .get_sftp_provider_for_host(window.label(), host_id.as_deref())
         .ok_or_else(|| {
             AppError::new(
                 ErrorCode::SftpError,
-                "Active window is not a Remote SFTP workspace",
+                "Active window has no bound Remote SFTP session",
             )
         })?;
     tauri::async_runtime::spawn_blocking(move || {
@@ -222,16 +317,21 @@ pub fn sftp_set_root(
 pub async fn sftp_host_stats(
     window: tauri::Window,
     state: State<'_, AppState>,
+    host_id: Option<String>,
+    require_live_socket: Option<bool>,
 ) -> Result<SshHostStats, AppError> {
     let provider = state
         .window_registry
-        .get_sftp_provider(window.label())
+        .get_sftp_provider_for_host(window.label(), host_id.as_deref())
         .ok_or_else(|| {
             AppError::new(
                 ErrorCode::SftpError,
-                "Active window is not a Remote SFTP workspace",
+                "Active window has no bound Remote SFTP session",
             )
         })?;
+    if require_live_socket.unwrap_or(false) && !provider.has_live_control_socket() {
+        return Ok(SshHostStats::default());
+    }
     tauri::async_runtime::spawn_blocking(move || provider.sample_host_stats())
         .await
         .map_err(|err| AppError::new(ErrorCode::SftpError, err.to_string()))?

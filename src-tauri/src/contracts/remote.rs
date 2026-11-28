@@ -31,8 +31,23 @@ pub enum SshHostSource {
     SshConfig,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "kebab-case")]
+#[ts(export)]
+pub enum SshHostRole {
+    #[default]
+    Server,
+    Bastion,
+    SftpOnly,
+    GitIdentity,
+}
+
 fn default_ssh_port() -> u16 {
     22
+}
+
+const fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -56,6 +71,56 @@ pub struct SshHostConfig {
     pub env: Option<HashMap<String, String>>,
     #[serde(default)]
     pub source: SshHostSource,
+    #[serde(default)]
+    pub role: SshHostRole,
+    #[serde(default)]
+    pub role_override: Option<SshHostRole>,
+    #[serde(default)]
+    pub pinned_project_roots: Vec<String>,
+    #[serde(default = "default_true")]
+    pub workbench_visible: bool,
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub last_connected_at_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct SshConfigHostPatchRequest {
+    pub host_id: String,
+    pub env_tag: Option<SshEnvTag>,
+    pub role_override: Option<SshHostRole>,
+    pub default_remote_dir: Option<String>,
+    #[serde(default)]
+    pub pinned_project_roots: Vec<String>,
+    #[serde(default = "default_true")]
+    pub workbench_visible: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct SshDiscoveredHost {
+    pub id: String,
+    pub label: String,
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub role: SshHostRole,
+    pub source_file: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct SftpBindHostResult {
+    pub host_id: String,
+    pub host_name: String,
+    pub virtual_root: String,
+    pub remote_root: String,
+    pub env_tag: Option<SshEnvTag>,
+    pub role: SshHostRole,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

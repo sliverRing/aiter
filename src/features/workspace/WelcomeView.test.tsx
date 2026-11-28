@@ -97,7 +97,7 @@ describe('WelcomeView layout and styling', () => {
     expect(ctaGridHtml).toContain('打开项目文件夹');
     expect(ctaGridHtml).toContain('数据库工作台');
     expect(ctaGridHtml).toContain('打开通用终端 (~)');
-    expect(ctaGridHtml).toContain('SSH 远程主机');
+    expect(ctaGridHtml).toContain('SSH 远程工作台');
 
     const recentSectionMatch = html.match(/<section[\s\S]*?<\/section>/);
     expect(recentSectionMatch).not.toBeNull();

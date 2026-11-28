@@ -141,6 +141,7 @@ fn dispatch_app_ctl(app: &AppHandle, req: CtlRequest) -> Result<Option<serde_jso
                         WorkspaceKind::ScratchHome => "scratch",
                         WorkspaceKind::RemoteSftp => "remote-sftp",
                         WorkspaceKind::DatabaseWorkbench => "database-workbench",
+                        WorkspaceKind::SshWorkbench => "ssh-workbench",
                     };
                     serde_json::json!({
                         "windowLabel": lbl,

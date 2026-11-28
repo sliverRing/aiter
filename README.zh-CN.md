@@ -37,7 +37,7 @@
 | **多屏 CLI 终端** | 自由横向/纵向分屏、面板单屏放大（`Cmd+Shift+Enter`）、多行草稿箱（`Cmd+E`，支持单面板或当前标签全部分屏广播投递）、剪贴板截图直接粘贴进 CLI、OSC 133 命令块跳转与任务等待提醒。 |
 | **CLI 预设与会话续接** | 开箱支持 **Claude Code**、**Codex CLI**、**Antigravity CLI**、**Aider**、**OpenCode** 五大 CLI 预设与本机历史会话扫描（另含系统默认 Shell 与自定义 CLI 预设），支持文件/行号注入模板、一键精准续接、星标永久归档与跨 CLI 交接。 |
 | **Glass 代码工作面 & Git** | 四栏侧边栏（文件树 / Git 变更 / 全仓搜索 / 数据库）、模糊搜文件（`Cmd+P`）、按需唤醒本机 LSP、文件/块级 Git Stage、分支与 Worktree 切换，以及分屏顶栏一键快照回滚的 **Git Checkpoint**（`Undo Turn`）。 |
-| **SSH / SFTP / 容器** | 管理远程主机（密码与私钥密码走系统钥匙串 Keychain）、独立 SFTP 文件树上传下载、SSH 本地端口转发隧道、一键进本机运行中的 Docker 容器终端。 |
+| **SSH 工作台与 SFTP** | 独立 **SSH 远程工作台**窗口（左侧资产与跟随目录 SFTP 树 + 右侧多屏终端）与项目级按需关联（`Cmd+Shift+S`），支持四角色自动识别（`server` / `bastion` / `sftp-only` / `git-identity` 自动降噪）、系统钥匙串凭据隔离、`PROD` 远端文件默认只读锁、本地端口转发隧道与 Docker 容器直连。 |
 | **数据库工作台** | 支持独立数据库工作台窗口与项目侧边栏面板（`Cmd+Opt+B`），原生直连 **PostgreSQL、MySQL、SQLite、Redis**（另支持按需扩展 DuckDB、ClickHouse、MongoDB、SQL Server），支持 `.env` / `docker-compose.yml` 自动发现、可视化表结构设计与 ER 图、SQL 变更预览、生产写锁保护及只读 `aiter-mcp` 服务。 |
 | **12 套皮肤 × 11 套图标包** | 内置 `Obsidian Pro`、`Obsidian Day`、`Titanium Field`、`Nordic Frost`、`Botanical Moss`、`Rosé Dusk`、`Carta E-Ink`、`Warm Paper`、`Famicom Arcade`、`Retro Pixel`、`Cyber Neon`、`CRT Hacker`；支持 macOS 原生毛玻璃、实底降级与自定义图片/视频背景。 |
 | **系统级随手呼出** | 全局热键下拉式 **Quick Terminal**、菜单栏托盘、Finder 右键“在 Aiter 中打开”，以及命令行工具 `aiter`。 |
@@ -97,7 +97,7 @@ aiter ctl notify "构建完成"           # 从耗时脚本向 Aiter 发送完�
 ```sh
 pnpm install            # 安装前端依赖
 pnpm tauri dev          # 启动本地开发窗口（前端热更新 + Rust 自动重编）
-pnpm verify             # 跑完 9 道全量质量门禁（契约对齐 / 架构边界 / 类型 / 单测 / Clippy）
+pnpm verify             # 跑完 10 道全量质量门禁（契约对齐 / 架构边界 / 类型 / 单测 / Clippy / E2E）
 pnpm build:app          # 构建并签名打包本机安装包
 ```
 
@@ -107,10 +107,10 @@ pnpm build:app          # 构建并签名打包本机安装包
 
 所有文档均提供中英双语版本，详见 **[文档中心](./docs/README.md)**：
 
-- **使用指南**：[简体中文](./docs/zh-CN/user-guide.md) · [English](./docs/en/user-guide.md) — 日常工作流、CLI 联动、SSH 隧道、数据库安全锁与 `aiter-mcp` 配置。
+- **使用指南**：[简体中文](./docs/zh-CN/user-guide.md) · [English](./docs/en/user-guide.md) — 日常工作流、CLI 联动、SSH 远程工作台与项目隔离、数据库安全锁与 `aiter-mcp` 配置。
 - **架构设计**：[简体中文](./docs/zh-CN/architecture.md) · [English](./docs/en/architecture.md) — 前后端分层边界、五大单一真源（SSOT）、PTY 进程回收与安全模型。
-- **视觉与皮肤系统**：[简体中文](./docs/zh-CN/design-system.md) · [English](./docs/en/design-system.md) — 8 套皮肤与语义 Token 体系、7 套编译期校验 SVG 图标包、毛玻璃与实底规范。
-- **本地开发与构建**：[简体中文](./docs/zh-CN/development.md) · [English](./docs/en/development.md) — 契约生成（`ts-rs`）、自动化门禁（`pnpm verify`）、测试规范与打包流程。
+- **视觉与皮肤系统**：[简体中文](./docs/zh-CN/design-system.md) · [English](./docs/en/design-system.md) — 12 套皮肤与语义 Token 体系、11 套编译期校验 SVG 图标包、毛玻璃与实底规范。
+- **本地开发与构建**：[简体中文](./docs/zh-CN/development.md) · [English](./docs/en/development.md) — 契约生成（`ts-rs`）、10 道自动化门禁（`pnpm verify`）、测试规范与打包流程。
 
 ---
 

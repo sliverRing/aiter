@@ -138,7 +138,7 @@ interface TerminalState {
     host: SshHostConfig,
     mode: 'tab' | 'split-right' | 'active',
     remoteDirOverride?: string | null,
-  ) => void;
+  ) => boolean;
   openDockerSession: (container: DockerContainerInfo, mode: 'tab' | 'active') => void;
   applyLayoutSnapshot: (layout: ProjectLastLayout) => void;
   reopenLastClosed: () => boolean;
@@ -677,22 +677,30 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     }),
 
   openSshSession: (host, mode, remoteDirOverride) => {
+    if (host.role === 'git-identity' || host.role === 'sftp-only') {
+      return false;
+    }
     const { tabs, activeTabId, panes } = get();
     const activeTab = tabs.find((t) => t.id === activeTabId) ?? null;
     const focusedPane = activeTab ? panes[activeTab.focusedPaneId] : undefined;
-    if (mode === 'active' && focusedPane && focusedPane.mode === 'launcher') {
-      get().launchSshInPane(focusedPane.id, host, remoteDirOverride);
-      return;
-    }
-    if (mode === 'split-right' && activeTab) {
-      const ok = get().splitPane(activeTab.focusedPaneId, 'horizontal');
-      if (ok) {
-        const nextTab = get().tabs.find((t) => t.id === activeTab.id);
-        if (nextTab) {
-          get().launchSshInPane(nextTab.focusedPaneId, host, remoteDirOverride);
-          return;
-        }
+    if (mode === 'split-right') {
+      if (!activeTab || !focusedPane || focusedPane.mode === 'launcher') {
+        return false;
       }
+      const ok = get().splitPane(activeTab.focusedPaneId, 'horizontal');
+      if (!ok) {
+        return false;
+      }
+      const nextTab = get().tabs.find((t) => t.id === activeTab.id);
+      if (!nextTab) {
+        return false;
+      }
+      get().launchSshInPane(nextTab.focusedPaneId, host, remoteDirOverride);
+      return true;
+    }
+    if ((mode === 'active' || mode === 'tab') && focusedPane && focusedPane.mode === 'launcher') {
+      get().launchSshInPane(focusedPane.id, host, remoteDirOverride);
+      return true;
     }
     const spec = createSshLaunchSpec(host, remoteDirOverride);
     const pane = makeEmptyPane(spec.title, null);
@@ -714,6 +722,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
         panes: { ...curr.panes, [pane.id]: pane },
       };
     });
+    return true;
   },
 
   openDockerSession: (container, mode) => {

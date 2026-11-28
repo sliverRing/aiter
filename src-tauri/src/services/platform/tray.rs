@@ -48,6 +48,14 @@ fn build_tray_menu(
         None::<&str>,
     )
     .map_err(|err| AppError::new(ErrorCode::InternalError, err.to_string()))?;
+    let ssh_item = MenuItem::with_id(
+        app,
+        "tray.new-ssh-workbench",
+        s.new_ssh_workbench,
+        true,
+        None::<&str>,
+    )
+    .map_err(|err| AppError::new(ErrorCode::InternalError, err.to_string()))?;
     let open_item = MenuItem::with_id(
         app,
         "tray.open-project",
@@ -71,6 +79,7 @@ fn build_tray_menu(
             &quick_item,
             &scratch_item,
             &db_item,
+            &ssh_item,
             &open_item,
             &sep_top,
             &show_item,
@@ -148,6 +157,9 @@ pub fn handle_tray_menu_action(app: &AppHandle, id: &str) {
         }
         "tray.new-db-workbench" => {
             let _ = crate::services::platform::quick_terminal::open_db_workbench_window(app);
+        }
+        "tray.new-ssh-workbench" => {
+            let _ = crate::services::platform::quick_terminal::open_ssh_workbench_window(app, None);
         }
         "tray.open-project" => {
             let _ = ensure_or_show_main_window_for_open(app, "auto");

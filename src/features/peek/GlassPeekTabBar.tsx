@@ -1,6 +1,7 @@
 import { type MouseEvent as ReactMouseEvent, useRef, useState } from 'react';
 
 import { useI18n } from '@/core/i18n';
+import { parseSftpVirtualRoot } from '@/core/sftpVirtualRoot';
 import { getShortcutKeycaps } from '@/core/shortcuts/registry';
 import { DbTableIcon, FileTypeIcon, SkinIcon } from '@/design-system/icons';
 import { FloatingMenu, encodeTooltipKeys, useHorizontalTabStrip } from '@/design-system/primitives';
@@ -35,11 +36,15 @@ export interface GlassPeekTabBarProps {
 }
 
 function formatTabDisplayTitle(tab: GlassTabState, allTabs: readonly GlassTabState[]): string {
+  const sftpParsed = parseSftpVirtualRoot(tab.projectRoot);
+  const hostPrefix = sftpParsed
+    ? `[${tab.sftpHostLabel || sftpParsed.hostId.replace(/^ssh-config:/, '')}] `
+    : '';
   const sameBaseCount = allTabs.filter((item) => item.title === tab.title).length;
-  if (sameBaseCount <= 1 || !tab.relPath.includes('/')) return tab.title;
+  if (sameBaseCount <= 1 || !tab.relPath.includes('/')) return `${hostPrefix}${tab.title}`;
   const parts = tab.relPath.split('/');
-  if (parts.length < 2) return tab.title;
-  return `${parts[parts.length - 2]}/${tab.title}`;
+  if (parts.length < 2) return `${hostPrefix}${tab.title}`;
+  return `${hostPrefix}${parts[parts.length - 2]}/${tab.title}`;
 }
 
 export function GlassPeekTabBar({
@@ -227,7 +232,7 @@ export function GlassPeekTabBar({
                   <FileTypeIcon fileName={tab.title} size={14} />
                 )}
                 <span className="truncate">{label}</span>
-                {tab.dbMeta?.envTag === 'prod' ? (
+                {tab.dbMeta?.envTag === 'prod' || tab.sftpEnvTag === 'prod' ? (
                   <span
                     data-badge="true"
                     className="shrink-0 rounded-skin-sm bg-status-deleted/15 px-1 font-mono text-[10px] font-semibold text-status-deleted"

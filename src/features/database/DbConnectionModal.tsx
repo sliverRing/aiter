@@ -64,8 +64,9 @@ export function DbConnectionModal() {
   const deleteConnection = useDatabaseStore((s) => s.deleteConnection);
   const connectAndInspect = useDatabaseStore((s) => s.connectAndInspect);
 
-  const sshHosts = useRemoteStore((s) => s.hosts);
-  const loadSshHosts = useRemoteStore((s) => s.loadHosts);
+  const sshHosts = useRemoteStore((s) => (s.globalHosts.length > 0 ? s.globalHosts : s.hosts));
+  const loadGlobalSshHosts = useRemoteStore((s) => s.loadGlobalHosts);
+  const tunnelCapableSshHosts = sshHosts.filter((h) => h.role === 'server' || h.role === 'bastion');
 
   const [tab, setTab] = useState<'form' | 'import' | 'link'>('form');
   const [uriInput, setUriInput] = useState('');
@@ -98,7 +99,7 @@ export function DbConnectionModal() {
   useEffect(() => {
     if (!open) return;
     void loadDrivers();
-    void loadSshHosts();
+    void loadGlobalSshHosts();
     setTab('form');
     setUriInput('');
     setPassword('');
@@ -162,7 +163,7 @@ export function DbConnectionModal() {
         setLinkableList(all.filter((c) => !curIds.has(c.id)));
       })
       .catch(() => {});
-  }, [open, editing, prefill, projectRoot, loadDrivers, loadSshHosts]);
+  }, [open, editing, prefill, projectRoot, loadDrivers, loadGlobalSshHosts]);
 
   const { mounted, phase } = usePresence(open, 150);
   if (!mounted) return null;
@@ -818,7 +819,7 @@ export function DbConnectionModal() {
                       className="w-full"
                       options={[
                         { value: '', label: t('db.sshTunnelNone') },
-                        ...sshHosts.map((h) => ({
+                        ...tunnelCapableSshHosts.map((h) => ({
                           value: h.id,
                           label: `${h.name} (${h.host})`,
                         })),

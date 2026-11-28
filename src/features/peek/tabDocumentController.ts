@@ -14,7 +14,7 @@ import { useSkinStore } from '@/skins';
 import { lspClient } from './lspClient';
 import { LARGE_FILE_CHUNK_BYTES, loadPeekPayload, toLargeFileChunkState } from './peekLoader';
 import { isBinaryImagePath } from './previewHelpers';
-import type { GlassTabState } from './tabHelpers';
+import { type GlassTabState, isGlassTabProdLocked } from './tabHelpers';
 
 export type TabUpdater = Partial<GlassTabState> | ((tab: GlassTabState) => GlassTabState);
 
@@ -35,8 +35,8 @@ export async function setTabViewMode(
   tabId: string,
   mode: PeekViewMode,
 ): Promise<void> {
-  const root = adapter.getRoot();
   const tab = adapter.getTab(tabId);
+  const root = tab?.projectRoot ?? adapter.getRoot();
   if (!root || !tab) return;
   if (
     mode === tab.viewMode &&
@@ -120,17 +120,24 @@ export async function saveTabDocument(
   adapter: TabControllerAdapter,
   tabId: string,
 ): Promise<boolean> {
-  const root = adapter.getRoot();
   const tab = adapter.getTab(tabId);
-  if (!root || !tab || tab.fileData?.isBinary || tab.fileData?.truncated) {
+  const root = tab?.projectRoot ?? adapter.getRoot();
+  if (
+    !root ||
+    !tab ||
+    isGlassTabProdLocked(tab) ||
+    tab.fileData?.isBinary ||
+    tab.fileData?.truncated
+  ) {
     return false;
   }
 
+  const isVirtualSftp = root.startsWith('sftp://');
   const initialDraft = tab.draftContent;
   adapter.patchTab(tab.id, { saving: true });
 
   let contentToSave = initialDraft;
-  if (useSkinStore.getState().formatOnSave && !isBinaryImagePath(tab.relPath)) {
+  if (!isVirtualSftp && useSkinStore.getState().formatOnSave && !isBinaryImagePath(tab.relPath)) {
     try {
       const formatted = await fsFormatFile(root, tab.relPath, contentToSave);
       if (formatted.changed) {
@@ -163,9 +170,11 @@ export async function saveTabDocument(
         fileData: curr.fileData ? { ...curr.fileData, content: contentToSave } : null,
       };
     });
-    lspClient.saveDocument(root, tab.relPath);
+    if (!isVirtualSftp) {
+      lspClient.saveDocument(root, tab.relPath);
+      void useTreeStore.getState().refreshGitStatus();
+    }
     showToast(translate()('peek.savedToast', { path: tab.relPath }), 'info');
-    void useTreeStore.getState().refreshGitStatus();
     return true;
   } catch (err: unknown) {
     adapter.patchTab(tab.id, { saving: false });
@@ -216,8 +225,8 @@ export async function loadTabFileChunk(
   tabId: string,
   direction: 'head' | 'prev' | 'next' | 'tail',
 ): Promise<void> {
-  const root = adapter.getRoot();
   const tab = adapter.getTab(tabId);
+  const root = tab?.projectRoot ?? adapter.getRoot();
   if (!root || !tab?.chunkState) return;
 
   const current = tab.chunkState;
@@ -271,8 +280,8 @@ export async function toggleTabTailFollow(
 }
 
 export async function refreshTabTail(adapter: TabControllerAdapter, tabId: string): Promise<void> {
-  const root = adapter.getRoot();
   const tab = adapter.getTab(tabId);
+  const root = tab?.projectRoot ?? adapter.getRoot();
   if (!root || !tab?.chunkState?.tailFollow) return;
   try {
     const chunk = await fsReadFileChunk(root, tab.relPath, {
@@ -299,8 +308,8 @@ export async function reloadTabFromDisk(
   adapter: TabControllerAdapter,
   tabId: string,
 ): Promise<void> {
-  const root = adapter.getRoot();
   const tab = adapter.getTab(tabId);
+  const root = tab?.projectRoot ?? adapter.getRoot();
   if (!root || !tab || tab.commitHash !== null) return;
   const seq = adapter.nextLoadSeq(tab.id);
   const silent = tab.fileData !== null || tab.diffData !== null;

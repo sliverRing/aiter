@@ -9,7 +9,10 @@ use tauri::{
 };
 use uuid::Uuid;
 
-use crate::contracts::{WindowOpenDbWorkbenchResult, WindowOpenScratchResult, WorkspaceKind};
+use crate::contracts::{
+    WindowOpenDbWorkbenchResult, WindowOpenScratchResult, WindowOpenSshWorkbenchResult,
+    WorkspaceKind,
+};
 use crate::error::{AppError, ErrorCode};
 use crate::services::platform::{encode_query_component, resolve_home_dir};
 use crate::services::window_chrome::configure_window_chrome;
@@ -234,6 +237,50 @@ pub fn open_db_workbench_window(app: &AppHandle) -> Result<WindowOpenDbWorkbench
     crate::sync_live_window_session(app);
     Ok(WindowOpenDbWorkbenchResult {
         window_label: label,
+    })
+}
+
+pub fn open_ssh_workbench_window(
+    app: &AppHandle,
+    focus_host_id: Option<&str>,
+) -> Result<WindowOpenSshWorkbenchResult, AppError> {
+    let state = app.state::<AppState>();
+    let clean_host = focus_host_id.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(existing) = state
+        .window_registry
+        .find_live_ssh_workbench_window(|lbl| app.get_webview_window(lbl).is_some())
+    {
+        if let Some(win) = app.get_webview_window(&existing) {
+            let _ = win.show();
+            let _ = win.unminimize();
+            let _ = win.set_focus();
+            if let Some(host_id) = clean_host {
+                let _ = app.emit_to(&existing, "open-ssh-host", host_id.to_string());
+            }
+            return Ok(WindowOpenSshWorkbenchResult {
+                window_label: existing,
+                created: false,
+            });
+        }
+    }
+    let label = format!("ssh-{}", Uuid::new_v4().simple());
+    let url = clean_host.map_or_else(
+        || "index.html?sshWorkbench=1".to_string(),
+        |hid| {
+            format!(
+                "index.html?sshWorkbench=1&focusHost={}",
+                encode_query_component(hid)
+            )
+        },
+    );
+    let _win = build_workspace_window(app, &label, "Aiter — SSH", &url)?;
+    state
+        .window_registry
+        .set_kind(&label, WorkspaceKind::SshWorkbench);
+    crate::sync_live_window_session(app);
+    Ok(WindowOpenSshWorkbenchResult {
+        window_label: label,
+        created: true,
     })
 }
 

@@ -246,6 +246,9 @@ pub fn parse_open_url(raw: &str) -> Option<OpenTarget> {
     if trimmed == "aiter://scratch" || trimmed.starts_with("aiter://scratch?") {
         return Some(OpenTarget::Scratch);
     }
+    if trimmed == "aiter://ssh" {
+        return Some(OpenTarget::Ssh(String::new()));
+    }
     if let Some(rest) = trimmed.strip_prefix("aiter://ssh?") {
         for pair in rest.split('&') {
             if let Some(val) = pair.strip_prefix("host=") {
@@ -331,12 +334,11 @@ pub fn parse_cli_args(args: &[String]) -> Vec<OpenTarget> {
             continue;
         }
         if arg == "ssh" {
-            if let Some(host) = iter.next() {
-                let trimmed = host.trim();
-                if !trimmed.is_empty() {
-                    targets.push(OpenTarget::Ssh(trimmed.to_string()));
-                }
-            }
+            let host_arg = iter
+                .next()
+                .map(|h| h.trim().to_string())
+                .unwrap_or_default();
+            targets.push(OpenTarget::Ssh(host_arg));
             continue;
         }
         if let Some(target) = parse_open_url(arg) {

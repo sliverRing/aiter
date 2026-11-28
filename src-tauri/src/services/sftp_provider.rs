@@ -4,6 +4,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex};
 
 use uuid::Uuid;
@@ -11,7 +12,7 @@ use uuid::Uuid;
 use crate::contracts::{
     ContentReplaceRequest, ContentReplaceResult, ContentSearchFileGroup, ContentSearchMatch,
     ContentSearchRequest, ContentSearchResult, DirEntryNode, FileChunkReadResult, FileReadResult,
-    FsEntryKind, FuzzyFileMatch, ImagePreviewResult, SftpTransferResult, SshHostStats,
+    FsEntryKind, FuzzyFileMatch, ImagePreviewResult, SftpTransferResult, SshHostRole, SshHostStats,
 };
 use crate::error::{AppError, ErrorCode};
 use crate::services::fs_format::{encode_base64, image_mime_for_path};
@@ -21,6 +22,7 @@ use crate::services::fs_service::{
     decode_chunk_utf8, decode_text_bytes, DEFAULT_CHUNK_READ_BYTES, MAX_CHUNK_READ_BYTES,
     MAX_PEEK_READ_BYTES, MIN_CHUNK_READ_BYTES,
 };
+use crate::services::sftp_subsystem;
 use crate::services::ssh_service::{
     resolve_ssh_binary, sh_single_quote, SshHostService, SshInvocationMode,
 };
@@ -74,6 +76,7 @@ pub struct SftpFsProvider {
     ssh_service: Arc<SshHostService>,
     socket_guard: Arc<ControlSocketGuard>,
     last_seen_sig: Arc<Mutex<HashMap<String, String>>>,
+    sftp_only_mode: Arc<AtomicBool>,
     env_map: Option<HashMap<String, String>>,
 }
 
@@ -97,6 +100,9 @@ impl SftpFsProvider {
         env_map: Option<HashMap<String, String>>,
     ) -> Self {
         let normalized_root = normalize_remote_root(root);
+        let initial_sftp_only = ssh_service
+            .find_host(&host_id)
+            .is_ok_and(|h| h.role == SshHostRole::SftpOnly);
         let socket_path =
             std::env::temp_dir().join(format!("aiter-sftp-{}.sock", Uuid::new_v4().simple()));
         let socket_guard = Arc::new(ControlSocketGuard {
@@ -111,6 +117,7 @@ impl SftpFsProvider {
             ssh_service,
             socket_guard,
             last_seen_sig: Arc::new(Mutex::new(HashMap::new())),
+            sftp_only_mode: Arc::new(AtomicBool::new(initial_sftp_only)),
             env_map,
         }
     }
@@ -123,8 +130,19 @@ impl SftpFsProvider {
             ssh_service: Arc::clone(&self.ssh_service),
             socket_guard: Arc::clone(&self.socket_guard),
             last_seen_sig: Arc::clone(&self.last_seen_sig),
+            sftp_only_mode: Arc::clone(&self.sftp_only_mode),
             env_map: self.env_map.clone(),
         })
+    }
+
+    #[must_use]
+    pub fn use_sftp_subsystem(&self) -> bool {
+        self.sftp_only_mode.load(AtomicOrdering::Acquire)
+    }
+
+    #[must_use]
+    pub fn has_live_control_socket(&self) -> bool {
+        self.socket_guard.socket_path.exists()
     }
 
     fn path_env(&self) -> Option<&str> {
@@ -261,6 +279,12 @@ impl SftpFsProvider {
         let output = self.run_remote_shell(remote_cmd, None)?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            let lower = stderr.to_ascii_lowercase();
+            if lower.contains("allows sftp connections only")
+                || lower.contains("service allows sftp only")
+            {
+                self.sftp_only_mode.store(true, AtomicOrdering::Release);
+            }
             return Err(AppError::new(
                 ErrorCode::SftpError,
                 if stderr.is_empty() {
@@ -273,6 +297,7 @@ impl SftpFsProvider {
         Ok(output.stdout)
     }
 
+    #[allow(clippy::too_many_lines)]
     pub fn upload_local_file(
         &self,
         local_path: &str,
@@ -296,6 +321,17 @@ impl SftpFsProvider {
         };
         let target_remote = resolve_remote_path(&self.root, &rel_target)?;
         let bytes_transferred = fs::metadata(local).map(|m| m.len()).unwrap_or(0);
+        if self.use_sftp_subsystem() {
+            return sftp_subsystem::subsystem_upload_file(
+                &self.ssh_service,
+                &self.host_id,
+                &self.socket_guard.socket_path,
+                self.env_map.as_ref(),
+                local_path,
+                &target_remote,
+                bytes_transferred,
+            );
+        }
 
         let inv = self.ssh_service.build_invocation(
             &self.host_id,
@@ -377,6 +413,16 @@ impl SftpFsProvider {
         local_dest_path: &str,
     ) -> Result<SftpTransferResult, AppError> {
         let remote_abs = resolve_remote_path(&self.root, remote_rel_path)?;
+        if self.use_sftp_subsystem() {
+            return sftp_subsystem::subsystem_download_file(
+                &self.ssh_service,
+                &self.host_id,
+                &self.socket_guard.socket_path,
+                self.env_map.as_ref(),
+                &remote_abs,
+                local_dest_path,
+            );
+        }
         let inv = self.ssh_service.build_invocation(
             &self.host_id,
             SshInvocationMode::NonInteractiveCmd,
@@ -488,14 +534,64 @@ impl WorkspaceFsProvider for SftpFsProvider {
 
     fn read_dir(&self, rel_dir: &str, show_ignored: bool) -> Result<Vec<DirEntryNode>, AppError> {
         let target_abs = resolve_remote_path(&self.root, rel_dir)?;
+        if self.use_sftp_subsystem() {
+            return sftp_subsystem::subsystem_read_dir(
+                &self.ssh_service,
+                &self.host_id,
+                &self.socket_guard.socket_path,
+                self.env_map.as_ref(),
+                &target_abs,
+                rel_dir,
+                show_ignored,
+            );
+        }
         let q = sh_single_quote(&target_abs);
         let cmd = format!("LC_ALL=C ls -1Ap -- {q}");
-        let raw = self.run_remote_checked(&cmd)?;
-        let stdout = String::from_utf8_lossy(&raw);
-        Ok(parse_ls_output(&stdout, rel_dir, show_ignored))
+        match self.run_remote_checked(&cmd) {
+            Ok(raw) => {
+                let stdout = String::from_utf8_lossy(&raw);
+                Ok(parse_ls_output(&stdout, rel_dir, show_ignored))
+            }
+            Err(_) if self.use_sftp_subsystem() => sftp_subsystem::subsystem_read_dir(
+                &self.ssh_service,
+                &self.host_id,
+                &self.socket_guard.socket_path,
+                self.env_map.as_ref(),
+                &target_abs,
+                rel_dir,
+                show_ignored,
+            ),
+            Err(err) => Err(err),
+        }
     }
 
     fn fuzzy_search(&self, query: &str, limit: u32) -> Result<Vec<FuzzyFileMatch>, AppError> {
+        if self.use_sftp_subsystem() {
+            let max_results = usize::try_from(limit.clamp(1, 200)).unwrap_or(50);
+            let entries = sftp_subsystem::subsystem_read_dir(
+                &self.ssh_service,
+                &self.host_id,
+                &self.socket_guard.socket_path,
+                self.env_map.as_ref(),
+                &self.root,
+                "",
+                false,
+            )?;
+            let mut matches: Vec<FuzzyFileMatch> = entries
+                .into_iter()
+                .filter(|e| !e.is_dir)
+                .filter_map(|e| {
+                    score_fuzzy_path(&e.rel_path, query).map(|sc| make_fuzzy_match(e.rel_path, sc))
+                })
+                .collect();
+            matches.sort_by(|a, b| {
+                b.score
+                    .cmp(&a.score)
+                    .then_with(|| a.rel_path.cmp(&b.rel_path))
+            });
+            matches.truncate(max_results);
+            return Ok(matches);
+        }
         let q_root = sh_single_quote(&self.root);
         let max_results = usize::try_from(limit.clamp(1, 200)).unwrap_or(50);
         let cmd = format!(
@@ -539,6 +635,16 @@ impl WorkspaceFsProvider for SftpFsProvider {
             ));
         }
         let target_abs = resolve_remote_path(&self.root, rel_path)?;
+        if self.use_sftp_subsystem() {
+            return sftp_subsystem::subsystem_create_entry(
+                &self.ssh_service,
+                &self.host_id,
+                &self.socket_guard.socket_path,
+                self.env_map.as_ref(),
+                &target_abs,
+                kind,
+            );
+        }
         let q = sh_single_quote(&target_abs);
         let cmd = match kind {
             FsEntryKind::Dir => format!("mkdir -p -- {q}"),
@@ -563,6 +669,16 @@ impl WorkspaceFsProvider for SftpFsProvider {
         }
         let old_abs = resolve_remote_path(&self.root, old_rel_path)?;
         let new_abs = resolve_remote_path(&self.root, new_rel_path)?;
+        if self.use_sftp_subsystem() {
+            return sftp_subsystem::subsystem_rename_entry(
+                &self.ssh_service,
+                &self.host_id,
+                &self.socket_guard.socket_path,
+                self.env_map.as_ref(),
+                &old_abs,
+                &new_abs,
+            );
+        }
         let parent = Path::new(&new_abs)
             .parent()
             .map_or_else(|| "/".to_string(), |p| p.to_string_lossy().to_string());
@@ -591,6 +707,16 @@ impl WorkspaceFsProvider for SftpFsProvider {
                 "Cannot delete remote root directory",
             ));
         }
+        if self.use_sftp_subsystem() {
+            return sftp_subsystem::subsystem_remove_entry(
+                &self.ssh_service,
+                &self.host_id,
+                &self.socket_guard.socket_path,
+                self.env_map.as_ref(),
+                &target_abs,
+                0,
+            );
+        }
         let q = sh_single_quote(&target_abs);
         let _ = self.run_remote_checked(&format!("rm -rf -- {q}"))?;
         Ok(())
@@ -604,9 +730,29 @@ impl WorkspaceFsProvider for SftpFsProvider {
             ));
         }
         let target_abs = resolve_remote_path(&self.root, rel_path)?;
-        let byte_size = self.remote_stat_size(&target_abs)?;
-        let q = sh_single_quote(&target_abs);
-        let raw = self.run_remote_checked(&format!("head -c {MAX_PEEK_READ_BYTES} -- {q}"))?;
+        let (byte_size, raw) = if self.use_sftp_subsystem() {
+            let full = sftp_subsystem::subsystem_fetch_bytes(
+                &self.ssh_service,
+                &self.host_id,
+                &self.socket_guard.socket_path,
+                self.env_map.as_ref(),
+                &target_abs,
+            )?;
+            let total = u64::try_from(full.len()).unwrap_or(0);
+            let max_usize = usize::try_from(MAX_PEEK_READ_BYTES).unwrap_or(full.len());
+            let sliced = if full.len() > max_usize {
+                full[..max_usize].to_vec()
+            } else {
+                full
+            };
+            (total, sliced)
+        } else {
+            let sz = self.remote_stat_size(&target_abs)?;
+            let q = sh_single_quote(&target_abs);
+            let bytes =
+                self.run_remote_checked(&format!("head -c {MAX_PEEK_READ_BYTES} -- {q}"))?;
+            (sz, bytes)
+        };
         let truncated = byte_size > MAX_PEEK_READ_BYTES;
         let (content, is_binary) = decode_text_bytes(&raw, truncated);
         if !is_binary && !truncated {
@@ -639,25 +785,47 @@ impl WorkspaceFsProvider for SftpFsProvider {
             ));
         }
         let target_abs = resolve_remote_path(&self.root, rel_path)?;
-        let byte_size = self.remote_stat_size(&target_abs)?;
         let chunk_len = u64::from(
             max_bytes
                 .unwrap_or(DEFAULT_CHUNK_READ_BYTES)
                 .clamp(MIN_CHUNK_READ_BYTES, MAX_CHUNK_READ_BYTES),
         );
-        let raw_start = if from_end {
-            byte_size.saturating_sub(chunk_len)
+        let (byte_size, raw_start, buf) = if self.use_sftp_subsystem() {
+            let full = sftp_subsystem::subsystem_fetch_bytes(
+                &self.ssh_service,
+                &self.host_id,
+                &self.socket_guard.socket_path,
+                self.env_map.as_ref(),
+                &target_abs,
+            )?;
+            let sz = u64::try_from(full.len()).unwrap_or(0);
+            let start = if from_end {
+                sz.saturating_sub(chunk_len)
+            } else {
+                offset.unwrap_or(0).min(sz)
+            };
+            let s_idx = usize::try_from(start).unwrap_or(0).min(full.len());
+            let e_idx = s_idx
+                .saturating_add(usize::try_from(chunk_len).unwrap_or(0))
+                .min(full.len());
+            (sz, start, full[s_idx..e_idx].to_vec())
         } else {
-            offset.unwrap_or(0).min(byte_size)
+            let sz = self.remote_stat_size(&target_abs)?;
+            let start = if from_end {
+                sz.saturating_sub(chunk_len)
+            } else {
+                offset.unwrap_or(0).min(sz)
+            };
+            let q = sh_single_quote(&target_abs);
+            let cmd = if from_end {
+                format!("tail -c {chunk_len} -- {q}")
+            } else {
+                let skip_one_based = start.saturating_add(1);
+                format!("tail -c +{skip_one_based} -- {q} | head -c {chunk_len}")
+            };
+            let bytes = self.run_remote_checked(&cmd)?;
+            (sz, start, bytes)
         };
-        let q = sh_single_quote(&target_abs);
-        let cmd = if from_end {
-            format!("tail -c {chunk_len} -- {q}")
-        } else {
-            let skip_one_based = raw_start.saturating_add(1);
-            format!("tail -c +{skip_one_based} -- {q} | head -c {chunk_len}")
-        };
-        let buf = self.run_remote_checked(&cmd)?;
         let norm_rel = rel_path.trim_start_matches("./").to_string();
         let probe_len = buf.len().min(8192);
         if buf[..probe_len].contains(&0) {
@@ -724,9 +892,19 @@ impl WorkspaceFsProvider for SftpFsProvider {
             .ok()
             .and_then(|g| g.get(&target_abs).cloned());
         if let Some(prev_sig) = expected_sig {
-            let q = sh_single_quote(&target_abs);
-            let current_raw =
-                self.run_remote_checked(&format!("cat -- {q} 2>/dev/null || true"))?;
+            let current_raw = if self.use_sftp_subsystem() {
+                sftp_subsystem::subsystem_fetch_bytes(
+                    &self.ssh_service,
+                    &self.host_id,
+                    &self.socket_guard.socket_path,
+                    self.env_map.as_ref(),
+                    &target_abs,
+                )
+                .unwrap_or_default()
+            } else {
+                let q = sh_single_quote(&target_abs);
+                self.run_remote_checked(&format!("cat -- {q} 2>/dev/null || true"))?
+            };
             let current_sig = compute_content_sig(&current_raw);
             if current_sig != prev_sig {
                 return Err(AppError::new(
@@ -734,6 +912,20 @@ impl WorkspaceFsProvider for SftpFsProvider {
                     format!("{REMOTE_HASH_MISMATCH_PREFIX}: Remote file changed externally since last read; reload before saving"),
                 ));
             }
+        }
+        if self.use_sftp_subsystem() {
+            sftp_subsystem::subsystem_put_bytes_atomic(
+                &self.ssh_service,
+                &self.host_id,
+                &self.socket_guard.socket_path,
+                self.env_map.as_ref(),
+                &target_abs,
+                content.as_bytes(),
+            )?;
+            if let Ok(mut guard) = self.last_seen_sig.lock() {
+                guard.insert(target_abs, compute_content_sig(content.as_bytes()));
+            }
+            return Ok(());
         }
         let q = sh_single_quote(&target_abs);
         let tmp_abs = format!("{target_abs}.aiter-tmp-{}", Uuid::new_v4().simple());
@@ -758,6 +950,12 @@ impl WorkspaceFsProvider for SftpFsProvider {
     }
 
     fn search_content(&self, req: &ContentSearchRequest) -> Result<ContentSearchResult, AppError> {
+        if self.use_sftp_subsystem() {
+            return Err(AppError::new(
+                ErrorCode::SftpError,
+                "Full-text search requires remote shell access and is unavailable on SFTP-only hosts",
+            ));
+        }
         let query = req.query.trim();
         if query.is_empty() {
             return Ok(ContentSearchResult {
@@ -812,14 +1010,34 @@ impl WorkspaceFsProvider for SftpFsProvider {
             )
         })?;
         let target_abs = resolve_remote_path(&self.root, rel_path)?;
-        let byte_size = self.remote_stat_size(&target_abs)?;
-        if byte_size > MAX_REMOTE_IMAGE_BYTES {
-            return Err(AppError::new(
-                ErrorCode::InvalidInput,
-                "Image exceeds 10MB preview limit",
-            ));
-        }
-        let bytes = self.run_remote_checked(&format!("cat -- {}", sh_single_quote(&target_abs)))?;
+        let (byte_size, bytes) = if self.use_sftp_subsystem() {
+            let buf = sftp_subsystem::subsystem_fetch_bytes(
+                &self.ssh_service,
+                &self.host_id,
+                &self.socket_guard.socket_path,
+                self.env_map.as_ref(),
+                &target_abs,
+            )?;
+            let sz = u64::try_from(buf.len()).unwrap_or(0);
+            if sz > MAX_REMOTE_IMAGE_BYTES {
+                return Err(AppError::new(
+                    ErrorCode::InvalidInput,
+                    "Image exceeds 10MB preview limit",
+                ));
+            }
+            (sz, buf)
+        } else {
+            let sz = self.remote_stat_size(&target_abs)?;
+            if sz > MAX_REMOTE_IMAGE_BYTES {
+                return Err(AppError::new(
+                    ErrorCode::InvalidInput,
+                    "Image exceeds 10MB preview limit",
+                ));
+            }
+            let buf =
+                self.run_remote_checked(&format!("cat -- {}", sh_single_quote(&target_abs)))?;
+            (sz, buf)
+        };
         let data_url = format!("data:{mime};base64,{}", encode_base64(&bytes));
         Ok(ImagePreviewResult {
             rel_path: rel_path.trim_start_matches("./").to_string(),
@@ -834,6 +1052,25 @@ impl WorkspaceFsProvider for SftpFsProvider {
             ErrorCode::SftpError,
             "Remote SFTP entries have no local filesystem path",
         ))
+    }
+}
+
+#[must_use]
+pub fn format_sftp_virtual_root(host_id: &str, remote_root: &str) -> String {
+    let norm = normalize_remote_root(remote_root);
+    format!("sftp://{}{}", host_id.trim(), norm)
+}
+
+#[must_use]
+pub fn parse_sftp_virtual_root(raw: &str) -> Option<(&str, String)> {
+    let rest = raw.trim().strip_prefix("sftp://")?;
+    if rest.is_empty() {
+        return None;
+    }
+    match rest.find('/') {
+        Some(0) => None,
+        Some(idx) => Some((&rest[..idx], normalize_remote_root(&rest[idx..]))),
+        None => Some((rest, "/".to_string())),
     }
 }
 
