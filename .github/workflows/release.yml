@@ -47,11 +47,11 @@ jobs:
         include:
           - label: macos-arm64
             os: macos-latest
-            args: --target aarch64-apple-darwin --bundles app,dmg -c src-tauri/tauri.sidecar.conf.json
+            args: --target aarch64-apple-darwin --bundles app -c src-tauri/tauri.sidecar.conf.json
             rust_target: aarch64-apple-darwin
           - label: macos-x64
             os: macos-latest
-            args: --target x86_64-apple-darwin --bundles app,dmg -c src-tauri/tauri.sidecar.conf.json
+            args: --target x86_64-apple-darwin --bundles app -c src-tauri/tauri.sidecar.conf.json
             rust_target: x86_64-apple-darwin
           - label: windows-x64
             os: windows-latest
@@ -145,20 +145,56 @@ jobs:
           prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
           args: ${{ matrix.args }}
 
-      - name: Verify macOS signature & notarization staple
+      - name: Package & upload macOS UDZO DMG
         if: runner.os == 'macOS'
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
         run: |
-          FOUND_DMG=0
-          while IFS= read -r -d '' dmg; do
-            FOUND_DMG=1
-            codesign --verify --strict --verbose=2 "$dmg"
-            xcrun stapler validate "$dmg"
-            spctl -a -vvv -t install "$dmg"
-          done < <(find src-tauri/target -path '*/bundle/dmg/*.dmg' -print0)
-          if [[ "$FOUND_DMG" -eq 0 ]]; then
-            echo "::error::No macOS DMG produced for ${{ matrix.label }}"
-            exit 1
+          VER=$(node -p "require('./package.json').version")
+          ARCH_LABEL="${{ matrix.rust_target == 'x86_64-apple-darwin' && 'x64' || 'aarch64' }}"
+          BUNDLE_ROOT="src-tauri/target/${{ matrix.rust_target }}/release/bundle"
+          APP_PATH="${BUNDLE_ROOT}/macos/Aiter.app"
+          DMG_DIR="${BUNDLE_ROOT}/dmg"
+          STAGE_DIR="${DMG_DIR}/.dmg-stage"
+          DMG_NAME="Aiter_${VER}_${ARCH_LABEL}.dmg"
+          DMG_PATH="${DMG_DIR}/${DMG_NAME}"
+
+          rm -rf "$STAGE_DIR"
+          mkdir -p "$STAGE_DIR"
+          cp -R "$APP_PATH" "$STAGE_DIR/Aiter.app"
+          ln -s /Applications "$STAGE_DIR/Applications"
+          hdiutil create -volname Aiter -srcfolder "$STAGE_DIR" -ov -format UDZO "$DMG_PATH"
+          rm -rf "$STAGE_DIR"
+
+          if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+            codesign --force --timestamp --sign "$APPLE_SIGNING_IDENTITY" --identifier com.sliver.aiter.dmg "$DMG_PATH"
+            if [ -n "${APPLE_API_KEY_PATH:-}" ] && [ -n "${APPLE_API_KEY:-}" ] && [ -n "${APPLE_API_ISSUER:-}" ]; then
+              xcrun notarytool submit "$DMG_PATH" --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER" --wait
+              xcrun stapler staple "$DMG_PATH"
+              codesign --verify --strict --verbose=2 "$DMG_PATH"
+              xcrun stapler validate "$DMG_PATH"
+              spctl -a -vvv -t install "$DMG_PATH"
+            fi
+          fi
+
+          if [[ "${GITHUB_REF_NAME:-}" == v* ]]; then
+            REL_ID=$(gh api "repos/${GITHUB_REPOSITORY}/releases" --jq ".[] | select(.tag_name == \"${GITHUB_REF_NAME}\") | .id" | head -n1)
+            if [ -n "$REL_ID" ]; then
+              OLD_ASSET_ID=$(gh api "repos/${GITHUB_REPOSITORY}/releases/${REL_ID}/assets" --jq ".[] | select(.name == \"${DMG_NAME}\") | .id" | head -n1)
+              if [ -n "$OLD_ASSET_ID" ]; then
+                gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/assets/${OLD_ASSET_ID}"
+              fi
+              curl --fail --silent --show-error -X POST \
+                -H "Authorization: Bearer ${GH_TOKEN}" \
+                -H "Accept: application/vnd.github+json" \
+                -H "Content-Type: application/x-apple-diskimage" \
+                --data-binary @"$DMG_PATH" \
+                "https://uploads.github.com/repos/${GITHUB_REPOSITORY}/releases/${REL_ID}/assets?name=${DMG_NAME}" > /dev/null
+            fi
           fi
 
       - name: Generate SHA256SUMS fragment
@@ -210,4 +246,4 @@ jobs:
             -H "Content-Type: text/plain; charset=utf-8" \
             --data-binary @SHA256SUMS.txt \
             "https://uploads.github.com/repos/${GITHUB_REPOSITORY}/releases/${REL_ID}/assets?name=SHA256SUMS.txt" > /dev/null
-          gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${REL_ID}" -F draft=false > /dev/null
+          gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${REL_ID}" -F draft=false -f target_commitish="${GITHUB_SHA}" > /dev/null
