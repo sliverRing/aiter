@@ -110,28 +110,38 @@ jobs:
             echo "prerelease=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Stage App Store Connect API Key (.p8)
+      - name: Export Apple signing & notarization env when configured
         if: runner.os == 'macOS'
+        shell: bash
         env:
-          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
-          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          IN_APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          IN_APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          IN_APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          IN_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          IN_APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          IN_APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          IN_APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
         run: |
-          if [ -n "$APPLE_API_KEY_P8" ] && [ -n "$APPLE_API_KEY" ]; then
-            KEY_FILE="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY}.p8"
-            printf '%s\n' "$APPLE_API_KEY_P8" > "$KEY_FILE"
-            chmod 600 "$KEY_FILE"
-            echo "APPLE_API_KEY_PATH=$KEY_FILE" >> "$GITHUB_ENV"
+          if [ -n "$IN_APPLE_CERTIFICATE" ] && [ -n "$IN_APPLE_SIGNING_IDENTITY" ]; then
+            echo "APPLE_CERTIFICATE=$IN_APPLE_CERTIFICATE" >> "$GITHUB_ENV"
+            echo "APPLE_CERTIFICATE_PASSWORD=$IN_APPLE_CERTIFICATE_PASSWORD" >> "$GITHUB_ENV"
+            echo "APPLE_SIGNING_IDENTITY=$IN_APPLE_SIGNING_IDENTITY" >> "$GITHUB_ENV"
+            if [ -n "$IN_APPLE_TEAM_ID" ]; then
+              echo "APPLE_TEAM_ID=$IN_APPLE_TEAM_ID" >> "$GITHUB_ENV"
+            fi
+            if [ -n "$IN_APPLE_API_KEY_P8" ] && [ -n "$IN_APPLE_API_KEY" ] && [ -n "$IN_APPLE_API_ISSUER" ]; then
+              KEY_FILE="$RUNNER_TEMP/AuthKey_${IN_APPLE_API_KEY}.p8"
+              printf '%s\n' "$IN_APPLE_API_KEY_P8" > "$KEY_FILE"
+              chmod 600 "$KEY_FILE"
+              echo "APPLE_API_KEY_PATH=$KEY_FILE" >> "$GITHUB_ENV"
+              echo "APPLE_API_KEY=$IN_APPLE_API_KEY" >> "$GITHUB_ENV"
+              echo "APPLE_API_ISSUER=$IN_APPLE_API_ISSUER" >> "$GITHUB_ENV"
+            fi
           fi
 
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
         with:
           tagName: v__VERSION__
           releaseName: 'Aiter v__VERSION__ (Preview)'
@@ -150,9 +160,6 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
         run: |
           VER=$(node -p "require('./package.json').version")
           ARCH_LABEL="${{ matrix.rust_target == 'x86_64-apple-darwin' && 'x64' || 'aarch64' }}"
