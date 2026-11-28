@@ -210,3 +210,4 @@ jobs:
             -H "Content-Type: text/plain; charset=utf-8" \
             --data-binary @SHA256SUMS.txt \
             "https://uploads.github.com/repos/${GITHUB_REPOSITORY}/releases/${REL_ID}/assets?name=SHA256SUMS.txt" > /dev/null
+          gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${REL_ID}" -F draft=false > /dev/null

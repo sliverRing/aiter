@@ -86,7 +86,10 @@ fn queues_multiple_cold_boot_targets_and_rejects_after_boot_consumed() {
         ]
     );
     assert!(!state.enqueue_pending_if_unbooted(vec![OpenTarget::Scratch]));
-    assert!(state.take_pending_and_mark_booted().is_empty());
+    assert_eq!(
+        state.take_pending_and_mark_booted(),
+        Vec::<OpenTarget>::new()
+    );
     let _ = fs::remove_dir_all(&d1);
     let _ = fs::remove_dir_all(&d2);
 }

@@ -40,13 +40,14 @@ fn probes_real_login_shell_environment() {
     let service = EnvService::new();
     let summary = service.summary();
     eprintln!("EnvSummary: {summary:?}");
-    assert!(!summary.shell.is_empty());
+    assert_ne!(summary.shell, "");
     assert!(summary.path_entries > 0);
     let env = service.get_or_probe();
     let path_env = env.env_map.get("PATH").map_or("", String::as_str);
     assert!(
         find_executable_in_path("zsh", path_env).is_some()
             || find_executable_in_path("sh", path_env).is_some()
+            || find_executable_in_path("cmd", path_env).is_some()
     );
 }
 

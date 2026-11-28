@@ -557,18 +557,14 @@ where
 {
     let name = params.get("name").and_then(Value::as_str).unwrap_or("");
     let args = params.get("arguments").cloned().unwrap_or(Value::Null);
-    let (ctx, routed_label) = state
-        .lock()
-        .ok()
-        .map(|g| {
-            let c = g
-                .resolve_context(workspace_hint)
-                .cloned()
-                .unwrap_or_default();
-            let lbl = g.resolve_window_label(workspace_hint);
-            (c, lbl)
-        })
-        .unwrap_or_default();
+    let (ctx, routed_label) = state.lock().ok().map_or_default(|g| {
+        let c = g
+            .resolve_context(workspace_hint)
+            .cloned()
+            .unwrap_or_default();
+        let lbl = g.resolve_window_label(workspace_hint);
+        (c, lbl)
+    });
 
     let payload = match name {
         "getCurrentSelection" | "getLatestSelection" => json!({
@@ -705,7 +701,7 @@ mod tests {
             ..IdeContextSyncRequest::default()
         });
         assert!(muted.active_file.is_none());
-        assert!(muted.open_tabs.is_empty());
+        assert_eq!(muted.open_tabs, [] as [std::string::String; 0]);
     }
 
     #[test]
@@ -762,7 +758,7 @@ mod tests {
         });
         assert!(cleaned.active_file.is_none());
         assert!(cleaned.selected_text.is_none());
-        assert!(cleaned.open_tabs.is_empty());
+        assert_eq!(cleaned.open_tabs, [] as [std::string::String; 0]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

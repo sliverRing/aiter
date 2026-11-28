@@ -28,8 +28,7 @@ fn run_git(dir: &PathBuf, args: &[&str]) {
         .arg(dir)
         .args(args)
         .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
+        .is_ok_and(|o| o.status.success());
     assert!(ok, "git {args:?} failed");
 }
 
@@ -125,7 +124,7 @@ fn supports_commit_amend_branch_stash_and_log() -> Result<(), AppError> {
     let _ = fs::write(dir.join("a.txt"), "v1\n");
     stage_files_with_path(&root, &["a.txt".to_string()], None)?;
     let c1 = commit_with_path(&root, "feat: init", false, None)?;
-    assert!(!c1.hash.is_empty());
+    assert_ne!(c1.hash, "");
 
     let _ = fs::write(dir.join("a.txt"), "v2\n");
     stage_files_with_path(&root, &["a.txt".to_string()], None)?;

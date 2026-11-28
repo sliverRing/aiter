@@ -191,8 +191,7 @@ pub(super) fn finalize_parsed(
         .iter()
         .rfind(|m| !m.is_injected && !m.content.trim().is_empty())
         .or_else(|| all_messages.iter().rfind(|m| !m.content.trim().is_empty()))
-        .map(|m| truncate_chars(&clean_single_line(&m.content), 240))
-        .unwrap_or_default();
+        .map_or_default(|m| truncate_chars(&clean_single_line(&m.content), 240));
 
     let start = all_messages.len().saturating_sub(MAX_PARSED_MESSAGES);
     let messages = all_messages[start..].to_vec();

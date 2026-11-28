@@ -100,7 +100,7 @@ mod tests {
         assert_eq!(nested.score, 90);
 
         let root = make_fuzzy_match("Cargo.toml".to_string(), 50);
-        assert!(root.dir_path.is_empty());
+        assert_eq!(root.dir_path, "");
         assert_eq!(root.file_name, "Cargo.toml");
     }
 }

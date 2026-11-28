@@ -45,7 +45,7 @@ fn stores_project_config_outside_repo_and_caps_recent_at_12() -> Result<(), AppE
         let _ = fs::create_dir_all(&proj);
         let _ = svc.open_project(&proj.to_string_lossy())?;
         // Guarantee zero dotfile pollution inside project root
-        assert_eq!(fs::read_dir(&proj).map(Iterator::count).unwrap_or(99), 0);
+        assert_eq!(fs::read_dir(&proj).map_or(99, Iterator::count), 0);
     }
 
     let recent = svc.list_recent_projects()?;

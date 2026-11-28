@@ -774,7 +774,7 @@ mod tests {
                 count: Some(20),
             })
             .map_err(|e| format!("scan_keys failed: {}", e.message))?;
-        assert!(!scan.next_cursor.is_empty());
+        assert_ne!(scan.next_cursor, "");
         Ok(())
     }
 }

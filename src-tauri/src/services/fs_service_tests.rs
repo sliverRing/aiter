@@ -96,7 +96,7 @@ fn reads_writes_and_detects_binary_or_truncated_files() -> Result<(), AppError> 
     let bin = read_file(&root_str, "bin.dat")?;
     assert!(bin.is_binary);
     assert_eq!(bin.encoding, "binary");
-    assert!(bin.content.is_empty());
+    assert_eq!(bin.content, "");
 
     let extra = usize::try_from(MAX_PEEK_READ_BYTES).unwrap_or(2_097_152) + 64;
     let large = vec![b'a'; extra];
@@ -104,7 +104,7 @@ fn reads_writes_and_detects_binary_or_truncated_files() -> Result<(), AppError> 
     let clipped = read_file(&root_str, "big.txt")?;
     assert!(clipped.truncated);
     assert!(!clipped.is_binary);
-    assert!(clipped.content.is_empty());
+    assert_eq!(clipped.content, "");
     let first_chunk = read_file_chunk(&root_str, "big.txt", Some(0), Some(65_536), false)?;
     assert_eq!(first_chunk.content.len(), 65_536);
 

@@ -1307,7 +1307,7 @@ mod tests {
 
         let (drv, version) = PostgresDriver::connect_and_probe(&cfg, pass, None, None)
             .map_err(|e| format!("connect_and_probe failed: {}", e.message))?;
-        assert!(!version.is_empty());
+        assert_ne!(version, "");
 
         let tree = drv
             .inspect_schema(None)

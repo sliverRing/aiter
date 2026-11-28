@@ -431,8 +431,7 @@ impl DbManager {
         let has_sess = self
             .sessions
             .lock()
-            .ok()
-            .is_some_and(|g| g.contains_key(connection_id));
+            .is_ok_and(|g| g.contains_key(connection_id));
         if !has_sess {
             self.connect(connection_id, path_env)?;
         }
@@ -458,8 +457,7 @@ impl DbManager {
         let has_sess = self
             .sessions
             .lock()
-            .ok()
-            .is_some_and(|g| g.contains_key(connection_id));
+            .is_ok_and(|g| g.contains_key(connection_id));
         if !has_sess {
             self.connect(connection_id, path_env)?;
         }

@@ -661,22 +661,18 @@ impl WindowRegistry {
     }
 
     pub fn take_orphan_peeks(&self, owner_label: &str) -> Vec<String> {
-        self.inner
-            .lock()
-            .ok()
-            .map(|mut guard| {
-                let matched: Vec<String> = guard
-                    .peek_sources
-                    .iter()
-                    .filter(|(_, src)| src.as_str() == owner_label)
-                    .map(|(lbl, _)| lbl.clone())
-                    .collect();
-                for lbl in &matched {
-                    guard.peek_sources.remove(lbl);
-                }
-                matched
-            })
-            .unwrap_or_default()
+        self.inner.lock().ok().map_or_default(|mut guard| {
+            let matched: Vec<String> = guard
+                .peek_sources
+                .iter()
+                .filter(|(_, src)| src.as_str() == owner_label)
+                .map(|(lbl, _)| lbl.clone())
+                .collect();
+            for lbl in &matched {
+                guard.peek_sources.remove(lbl);
+            }
+            matched
+        })
     }
 }
 

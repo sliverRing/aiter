@@ -55,7 +55,7 @@ fn checkpoint_captures_without_git_log_or_stash_pollution_and_restores_cleanly(
         .current_dir(&repo)
         .output()
         .map_err(|e| AppError::new(crate::error::ErrorCode::GitError, e.to_string()))?;
-    assert!(String::from_utf8_lossy(&stash_out.stdout).trim().is_empty());
+    assert_eq!(String::from_utf8_lossy(&stash_out.stdout).trim(), "");
 
     // Simulate agent turn modifying existing file and adding a new file
     fs::write(

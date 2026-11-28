@@ -329,10 +329,7 @@ pub fn parse_cli_args(args: &[String]) -> Vec<OpenTarget> {
             continue;
         }
         if arg == "ssh" {
-            let host_arg = iter
-                .next()
-                .map(|h| h.trim().to_string())
-                .unwrap_or_default();
+            let host_arg = iter.next().map_or_default(|h| h.trim().to_string());
             targets.push(OpenTarget::Ssh(host_arg));
             continue;
         }

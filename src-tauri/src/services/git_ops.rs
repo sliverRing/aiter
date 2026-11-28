@@ -405,8 +405,7 @@ pub fn commit_with_env<S: BuildHasher>(
         .output()
         .ok()
         .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_default();
+        .map_or_default(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
 
     let summary = String::from_utf8_lossy(&timed.stdout)
         .lines()
@@ -599,9 +598,9 @@ pub fn list_branches_and_worktrees_with_env<S: BuildHasher>(
     let toplevel = resolve_repo_toplevel_with_env(&git_bin, &canon_root, env_map)
         .and_then(|p| fs::canonicalize(p).ok())
         .unwrap_or_else(|| canon_root.clone());
-    let worktrees = wt_out
-        .map(|o| parse_worktree_porcelain(&String::from_utf8_lossy(&o.stdout), &toplevel))
-        .unwrap_or_default();
+    let worktrees = wt_out.map_or_default(|o| {
+        parse_worktree_porcelain(&String::from_utf8_lossy(&o.stdout), &toplevel)
+    });
 
     Ok(GitBranchOverview {
         current_branch,
@@ -623,9 +622,7 @@ fn parse_worktree_porcelain(raw: &str, current_toplevel: &Path) -> Vec<GitWorktr
                  head: &mut String,
                  bare: &mut bool| {
         if let Some(path) = path_opt.take() {
-            let is_current = fs::canonicalize(&path)
-                .map(|c| c == current_toplevel)
-                .unwrap_or(false);
+            let is_current = fs::canonicalize(&path).is_ok_and(|c| c == current_toplevel);
             let head_short = head.chars().take(7).collect();
             items.push(GitWorktreeItem {
                 path,
@@ -1027,8 +1024,7 @@ pub fn commit_file_diff_with_env<S: BuildHasher>(
             .output()
             .ok()
             .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
-            .unwrap_or_default()
+            .map_or_default(|o| String::from_utf8_lossy(&o.stdout).to_string())
     };
 
     Ok(GitDiffResult {

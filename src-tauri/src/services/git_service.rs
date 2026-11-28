@@ -405,8 +405,7 @@ fn run_scoped_diff_patch<S: BuildHasher>(
         .output()
         .ok()
         .filter(|out| out.status.success())
-        .map(|out| String::from_utf8_lossy(&out.stdout).to_string())
-        .unwrap_or_default()
+        .map_or_default(|out| String::from_utf8_lossy(&out.stdout).to_string())
 }
 
 pub fn diff_file_with_scope(
@@ -629,8 +628,7 @@ mod tests {
             .arg(dir)
             .args(args)
             .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false);
+            .is_ok_and(|o| o.status.success());
         assert!(status, "git {args:?} failed");
     }
 

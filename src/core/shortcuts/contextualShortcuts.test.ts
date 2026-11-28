@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   SHORTCUT_SHEET_CATALOG,
@@ -21,6 +21,10 @@ const BASE_SNAPSHOT: ShortcutContextSnapshot = {
 };
 
 describe('contextualShortcuts scene detection and key-chord matching', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   it('resolves all 6 active workspace scenes accurately', () => {
     expect(
       detectActiveShortcutContext({
@@ -71,6 +75,7 @@ describe('contextualShortcuts scene detection and key-chord matching', () => {
   });
 
   it('captures key chords and matches range and arrow shortcut entries', () => {
+    vi.stubGlobal('navigator', { platform: 'MacIntel' });
     expect(
       captureEventKeycaps({
         key: 'Meta',
@@ -91,6 +96,18 @@ describe('contextualShortcuts scene detection and key-chord matching', () => {
       shiftKey: true,
     });
     expect(chord).toEqual(['Cmd', 'Shift', 'D']);
+
+    vi.stubGlobal('navigator', { platform: 'Linux x86_64' });
+    expect(
+      captureEventKeycaps({
+        key: 'd',
+        code: 'KeyD',
+        metaKey: false,
+        ctrlKey: true,
+        altKey: false,
+        shiftKey: true,
+      }),
+    ).toEqual(['Ctrl', 'Shift', 'D']);
 
     expect(matchesKeycaps(['Cmd', '1-9'], ['Cmd', '3'])).toBe(true);
     expect(matchesKeycaps(['Cmd', '1-9'], ['Cmd', '0'])).toBe(false);

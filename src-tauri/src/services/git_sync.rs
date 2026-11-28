@@ -136,15 +136,14 @@ pub(crate) fn force_push_with_verified_lease<S: BuildHasher>(
         .output()
         .ok()
         .filter(|o| o.status.success())
-        .map(|o| {
+        .map_or_default(|o| {
             String::from_utf8_lossy(&o.stdout)
                 .lines()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(ToString::to_string)
                 .collect()
-        })
-        .unwrap_or_default();
+        });
     let targets = if pushurls.is_empty() {
         vec![remote.clone()]
     } else {

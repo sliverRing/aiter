@@ -331,7 +331,7 @@ pub fn collect_changed_ai_sessions(
         &mut candidates,
     );
     collect_antigravity_transcripts(home_dir, &mut candidates);
-    candidates.sort_by(|a, b| b.2.cmp(&a.2));
+    candidates.sort_by_key(|a| std::cmp::Reverse(a.2));
     candidates.truncate(MAX_SCAN_FILES);
 
     let codex_titles = load_codex_title_map(home_dir);
@@ -624,18 +624,15 @@ pub fn read_ai_session_detail(
     let messages = match summary.cli_type {
         SessionCliKind::Opencode => {
             if target.extension().and_then(|e| e.to_str()) == Some("jsonl") {
-                File::open(&target)
-                    .ok()
-                    .map(|f| {
-                        BufReader::new(f)
-                            .lines()
-                            .map_while(Result::ok)
-                            .filter_map(|line| {
-                                serde_json::from_str::<AiSessionMessage>(line.trim()).ok()
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default()
+                File::open(&target).ok().map_or_default(|f| {
+                    BufReader::new(f)
+                        .lines()
+                        .map_while(Result::ok)
+                        .filter_map(|line| {
+                            serde_json::from_str::<AiSessionMessage>(line.trim()).ok()
+                        })
+                        .collect()
+                })
             } else {
                 read_opencode_session_messages(&target, &summary.session_id)
             }

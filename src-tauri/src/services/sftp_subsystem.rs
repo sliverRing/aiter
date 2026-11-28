@@ -691,7 +691,7 @@ pub fn subsystem_download_file(
         &script,
         Duration::from_secs(120),
     )?;
-    let bytes_transferred = fs::metadata(local_dest_path).map(|m| m.len()).unwrap_or(0);
+    let bytes_transferred = fs::metadata(local_dest_path).map_or(0, |m| m.len());
     Ok(SftpTransferResult {
         local_path: local_dest_path.to_string(),
         remote_path: remote_abs.to_string(),

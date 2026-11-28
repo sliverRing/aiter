@@ -303,14 +303,13 @@ impl RichSshBlock {
             .proxy_jump
             .as_deref()
             .filter(|v| !v.eq_ignore_ascii_case("none"))
-            .map(|v| {
+            .map_or_default(|v| {
                 v.split(',')
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(str::to_string)
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         let last_hop_id = hops.last().map(|j| {
             if j.contains('@') || j.contains(':') {
                 j.clone()

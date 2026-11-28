@@ -161,11 +161,11 @@ mod tests {
             assert!(seen_ids.insert(preset.id.as_str()));
             assert!(preset.order > last_order);
             last_order = preset.order;
-            assert!(!preset.name.is_empty());
-            assert!(!preset.short_label.is_empty());
-            assert!(!preset.file_ref_template.is_empty());
-            assert!(!preset.line_ref_template.is_empty());
-            assert!(!preset.newline_sequence.is_empty());
+            assert_ne!(preset.name, "");
+            assert_ne!(preset.short_label, "");
+            assert_ne!(preset.file_ref_template, "");
+            assert_ne!(preset.line_ref_template, "");
+            assert_ne!(preset.newline_sequence, "");
             assert!(preset.builtin);
         }
 

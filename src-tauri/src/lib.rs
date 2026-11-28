@@ -374,11 +374,11 @@ fn setup_app(
         let tmp = std::env::temp_dir();
         let _ = crate::services::clipboard_service::cleanup_stale_clips(
             &tmp,
-            std::time::Duration::from_secs(24 * 3600),
+            std::time::Duration::from_hours(24),
         );
         crate::services::pty_service::cleanup_stale_agy_logs(
             &tmp,
-            std::time::Duration::from_secs(6 * 3600),
+            std::time::Duration::from_hours(6),
         );
     });
     let ctl_server = shell::ctl_server::start_ctl_server(app.handle().clone())

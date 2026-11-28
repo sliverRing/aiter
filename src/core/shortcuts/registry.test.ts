@@ -1,8 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ACTION_SHORTCUTS, matchDetachedPeekAction } from './registry';
 
 describe('ACTION_SHORTCUTS registry uniqueness', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   it('defines zero conflicting macOS or Windows/Linux shortcut chords', () => {
     const macSeen = new Map<string, string>();
     const winSeen = new Map<string, string>();
@@ -20,6 +24,7 @@ describe('ACTION_SHORTCUTS registry uniqueness', () => {
   });
 
   it('matches detached peek shortcuts strictly from canonical registry bindings', () => {
+    vi.stubGlobal('navigator', { platform: 'MacIntel' });
     expect(
       matchDetachedPeekAction({
         key: 'Ω',
@@ -47,6 +52,28 @@ describe('ACTION_SHORTCUTS registry uniqueness', () => {
         altKey: false,
         metaKey: true,
         ctrlKey: false,
+        shiftKey: false,
+      }),
+    ).toBe('terminal.prevTab');
+
+    vi.stubGlobal('navigator', { platform: 'Win32' });
+    expect(
+      matchDetachedPeekAction({
+        key: 's',
+        code: 'KeyS',
+        altKey: false,
+        metaKey: false,
+        ctrlKey: true,
+        shiftKey: false,
+      }),
+    ).toBe('peek.save');
+    expect(
+      matchDetachedPeekAction({
+        key: 'PageUp',
+        code: 'PageUp',
+        altKey: false,
+        metaKey: false,
+        ctrlKey: true,
         shiftKey: false,
       }),
     ).toBe('terminal.prevTab');

@@ -198,7 +198,7 @@ pub fn probe_blocking(shell_override: Option<&str>) -> ResolvedEnv {
 }
 
 fn hydrate_essential_env(env_map: &mut HashMap<String, String>) {
-    for key in ["HOME", "USER", "LOGNAME", "TMPDIR", "SSH_AUTH_SOCK"] {
+    for key in ["PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "SSH_AUTH_SOCK"] {
         let missing = env_map.get(key).is_none_or(|v| v.trim().is_empty());
         if missing {
             if let Ok(val) = std::env::var(key) {
@@ -232,7 +232,19 @@ fn resolve_default_shell(shell_override: Option<&str>) -> String {
     shell_override
         .map(str::to_string)
         .or_else(|| std::env::var("SHELL").ok().filter(|s| !s.trim().is_empty()))
-        .unwrap_or_else(|| "/bin/zsh".to_string())
+        .unwrap_or_else(|| {
+            #[cfg(windows)]
+            {
+                std::env::var("COMSPEC")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "cmd.exe".to_string())
+            }
+            #[cfg(not(windows))]
+            {
+                "/bin/zsh".to_string()
+            }
+        })
 }
 
 fn login_env_args(shell: &str) -> [&'static str; 4] {
@@ -426,7 +438,7 @@ fn supplemental_paths() -> Vec<PathBuf> {
                     })
                 })
                 .collect();
-            versions.sort_by(|a, b| b.0.cmp(&a.0));
+            versions.sort_by_key(|a| std::cmp::Reverse(a.0));
             paths.extend(versions.into_iter().map(|(_, p)| p));
         }
     }

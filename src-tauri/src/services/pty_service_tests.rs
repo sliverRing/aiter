@@ -71,7 +71,7 @@ fn spawns_pty_captures_output_and_cleans_up() -> Result<(), AppError> {
         Arc::new(TestEventSink),
     )?;
 
-    manager.write(&resp.pty_id, b"echo aiter_m0_ok\r")?;
+    manager.write(&resp.pty_id, b"echo aiter_m0_ok\r\n")?;
 
     let deadline = Instant::now() + Duration::from_secs(4);
     let mut found = false;
@@ -206,7 +206,7 @@ fn reaps_natural_exit_reports_exit_code_and_skips_dead_write_batch_targets() -> 
 
     manager.write_batch(
         &["missing-pty".to_string(), resp.pty_id.clone()],
-        b"exit 42\r",
+        b"exit 42\r\n",
     )?;
 
     let deadline = Instant::now() + Duration::from_secs(5);

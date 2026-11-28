@@ -190,9 +190,8 @@ pub fn preview_table_ddl_with_existing(
         }
     }
 
-    let existing_idx_names: HashSet<&str> = existing
-        .map(|m| m.indexes.iter().map(|i| i.name.as_str()).collect())
-        .unwrap_or_default();
+    let existing_idx_names: HashSet<&str> =
+        existing.map_or_default(|m| m.indexes.iter().map(|i| i.name.as_str()).collect());
     for idx in &spec.indexes {
         if idx.columns.is_empty() || existing_idx_names.contains(idx.name.as_str()) {
             continue;
@@ -571,20 +570,17 @@ where
             None
         };
         let target_tables: Vec<String> = if req.tables.is_empty() {
-            schema_tree
-                .as_ref()
-                .map(|tree| {
-                    tree.schemas
-                        .iter()
-                        .filter(|s| {
-                            req.schema
-                                .as_deref()
-                                .is_none_or(|target| s.schema_name == target)
-                        })
-                        .flat_map(|s| s.tables.iter().map(|t| t.name.clone()))
-                        .collect()
-                })
-                .unwrap_or_default()
+            schema_tree.as_ref().map_or_default(|tree| {
+                tree.schemas
+                    .iter()
+                    .filter(|s| {
+                        req.schema
+                            .as_deref()
+                            .is_none_or(|target| s.schema_name == target)
+                    })
+                    .flat_map(|s| s.tables.iter().map(|t| t.name.clone()))
+                    .collect()
+            })
         } else {
             req.tables.clone()
         };
@@ -660,7 +656,7 @@ where
         let _ = fs::remove_file(&tmp_out);
         AppError::new(ErrorCode::FsError, e.to_string())
     })?;
-    let bytes_written = fs::metadata(&req.output_path).map(|m| m.len()).unwrap_or(0);
+    let bytes_written = fs::metadata(&req.output_path).map_or(0, |m| m.len());
     on_progress(DbTransferProgressEvent {
         transfer_id: req.transfer_id.clone(),
         direction: "export".to_string(),
@@ -1001,7 +997,7 @@ fn finalize_cli_export(
     }
     fs::rename(tmp_out, out_target)
         .map_err(|e| AppError::new(ErrorCode::FsError, e.to_string()))?;
-    let bytes = fs::metadata(out_target).map(|m| m.len()).unwrap_or(0);
+    let bytes = fs::metadata(out_target).map_or(0, |m| m.len());
     Ok(Some((
         cli_name.to_string(),
         DbExportResult {

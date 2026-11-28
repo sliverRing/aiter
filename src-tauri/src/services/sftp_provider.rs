@@ -326,7 +326,7 @@ impl SftpFsProvider {
             format!("{}/{}", remote_rel_dir.trim_matches('/'), file_name)
         };
         let target_remote = resolve_remote_path(&self.root, &rel_target)?;
-        let bytes_transferred = fs::metadata(&local).map(|m| m.len()).unwrap_or(0);
+        let bytes_transferred = fs::metadata(&local).map_or(0, |m| m.len());
         let clean_local = local.to_string_lossy().to_string();
         sftp_subsystem::subsystem_upload_file(
             &self.ssh_service,

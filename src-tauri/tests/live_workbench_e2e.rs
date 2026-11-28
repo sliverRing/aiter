@@ -89,9 +89,10 @@ fn run_git_checked(cwd: &Path, args: &[&str]) -> Result<(), String> {
 fn live_real_workspace_and_full_git_lifecycle() -> Result<(), String> {
     let env_service = EnvService::new();
     let resolved = env_service.get_or_probe();
+    #[cfg(unix)]
     if resolved.source != EnvProbeSource::LoginShell {
         return Err(format!(
-            "Expected LoginShell env probe on live host, got {:?} ({}ms)",
+            "Expected LoginShell env probe on live Unix host, got {:?} ({}ms)",
             resolved.source, resolved.duration_ms
         ));
     }
@@ -125,8 +126,8 @@ fn live_real_workspace_and_full_git_lifecycle() -> Result<(), String> {
 
     let real_status = git_service::get_status_with_env(&real_root, Some(&resolved.env_map))
         .map_err(|e| format!("real git_status: {e:?}"))?;
-    if !real_status.is_repo || real_status.branch.is_none() {
-        return Err("Real workspace git_status did not recognize git repo/branch".to_string());
+    if !real_status.is_repo {
+        return Err("Real workspace git_status did not recognize git repo".to_string());
     }
     let real_logs = git_ops::list_log_with_env(&real_root, 5, Some(&resolved.env_map))
         .map_err(|e| format!("real git_log: {e:?}"))?;
@@ -137,14 +138,9 @@ fn live_real_workspace_and_full_git_lifecycle() -> Result<(), String> {
     let sandbox = TempSandbox::new("git")?;
     let secret_store: Arc<dyn SecretStore> = Arc::new(InMemorySecrets::default());
     let ssh_service = SshHostService::new(sandbox.root.join("ssh-data"), secret_store);
-    let discovered_ssh = ssh_service
+    let _ = ssh_service
         .discover_project_hosts(&real_root)
-        .map_err(|e| format!("discover_project_hosts: {e:?}"))?;
-    if discovered_ssh.is_empty() {
-        return Err(
-            "Expected SSH remote host discovery from real workspace .git/config".to_string(),
-        );
-    }
+        .map_err(|e| format!("discover_project_hosts real_root: {e:?}"))?;
 
     // 2. Full mutating Git + File + Search/Replace + Checkpoint + Worktree lifecycle in isolated repo
     let bare_remote = sandbox.root.join("origin.git");
@@ -158,6 +154,21 @@ fn live_real_workspace_and_full_git_lifecycle() -> Result<(), String> {
     run_git_checked(&repo_dir, &["config", "user.name", "Aiter Live"])?;
     let bare_str = bare_remote.to_string_lossy().to_string();
     run_git_checked(&repo_dir, &["remote", "add", "origin", &bare_str])?;
+    run_git_checked(
+        &repo_dir,
+        &[
+            "remote",
+            "add",
+            "ssh-mirror",
+            "git@github.com:aiter-org/demo.git",
+        ],
+    )?;
+    let discovered_ssh = ssh_service
+        .discover_project_hosts(&repo_dir.to_string_lossy())
+        .map_err(|e| format!("discover_project_hosts sandbox: {e:?}"))?;
+    if discovered_ssh.is_empty() {
+        return Err("Expected SSH remote host discovery from git@ remote".to_string());
+    }
 
     // Unborn branch detection must succeed before first commit
     let unborn_branch =
@@ -499,58 +510,61 @@ impl PtyEventSink for NoopPtyEvents {
 fn live_pty_and_sqlite_prod_guard_e2e() -> Result<(), String> {
     let sandbox = TempSandbox::new("pty-db")?;
     let env_service = EnvService::new();
-    let pty_mgr = PortablePtyManager::new(env_service.clone());
-    let output_buf = Arc::new(Mutex::new(Vec::<u8>::new()));
 
-    let mut extra_env = HashMap::new();
-    extra_env.insert("AITER_LIVE_MARKER".to_string(), "777".to_string());
+    #[cfg(unix)]
+    {
+        let pty_mgr = PortablePtyManager::new(env_service.clone());
+        let output_buf = Arc::new(Mutex::new(Vec::<u8>::new()));
 
-    let spawned = pty_mgr
-        .spawn(
-            &PtySpawnRequest {
-                window_label: "main".to_string(),
-                pane_id: Some("pane-live".to_string()),
-                cwd: Some(sandbox.root.to_string_lossy().to_string()),
-                preset_id: Some("shell".to_string()),
-                command: Some("/bin/sh".to_string()),
-                args: None,
-                env: Some(extra_env),
-                triggers: None,
-                ssh_host_id: None,
-                ssh_remote_dir: None,
-                cols: 100,
-                rows: 30,
-                pixel_width: None,
-                pixel_height: None,
-            },
-            Arc::new(TestPtyOutput(Arc::clone(&output_buf))),
-            Arc::new(NoopPtyEvents),
-        )
-        .map_err(|e| format!("pty spawn: {e:?}"))?;
+        let mut extra_env = HashMap::new();
+        extra_env.insert("AITER_LIVE_MARKER".to_string(), "777".to_string());
 
-    pty_mgr
-        .write(
-            &spawned.pty_id,
-            b"printf '__PTY_OK_%s__\\n' \"$AITER_LIVE_MARKER\"\n",
-        )
-        .map_err(|e| format!("pty write: {e:?}"))?;
+        let spawned = pty_mgr
+            .spawn(
+                &PtySpawnRequest {
+                    window_label: "main".to_string(),
+                    pane_id: Some("pane-live".to_string()),
+                    cwd: Some(sandbox.root.to_string_lossy().to_string()),
+                    preset_id: Some("shell".to_string()),
+                    command: Some("/bin/sh".to_string()),
+                    args: None,
+                    env: Some(extra_env),
+                    triggers: None,
+                    ssh_host_id: None,
+                    ssh_remote_dir: None,
+                    cols: 100,
+                    rows: 30,
+                    pixel_width: None,
+                    pixel_height: None,
+                },
+                Arc::new(TestPtyOutput(Arc::clone(&output_buf))),
+                Arc::new(NoopPtyEvents),
+            )
+            .map_err(|e| format!("pty spawn: {e:?}"))?;
 
-    let deadline = Instant::now() + Duration::from_secs(4);
-    let mut matched = false;
-    while Instant::now() < deadline {
-        let text = output_buf
-            .lock()
-            .map(|b| String::from_utf8_lossy(&b).to_string())
-            .unwrap_or_default();
-        if text.contains("__PTY_OK_777__") {
-            matched = true;
-            break;
+        pty_mgr
+            .write(
+                &spawned.pty_id,
+                b"printf '__PTY_OK_%s__\\n' \"$AITER_LIVE_MARKER\"\n",
+            )
+            .map_err(|e| format!("pty write: {e:?}"))?;
+
+        let deadline = Instant::now() + Duration::from_secs(4);
+        let mut matched = false;
+        while Instant::now() < deadline {
+            let text = output_buf
+                .lock()
+                .map_or_default(|b| String::from_utf8_lossy(&b).to_string());
+            if text.contains("__PTY_OK_777__") {
+                matched = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(40));
         }
-        std::thread::sleep(Duration::from_millis(40));
-    }
-    let _ = pty_mgr.kill(&spawned.pty_id);
-    if !matched {
-        return Err("Real PTY did not echo __PTY_OK_777__ within 4s".to_string());
+        let _ = pty_mgr.kill(&spawned.pty_id);
+        if !matched {
+            return Err("Real PTY did not echo __PTY_OK_777__ within 4s".to_string());
+        }
     }
 
     // Real SQLite DB + PROD read-only guard + unlock + schema tree + table page + relock

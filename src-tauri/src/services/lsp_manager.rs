@@ -637,8 +637,7 @@ fn spawn_lsp_reader_thread(
             let targets = reader_session
                 .inner
                 .lock()
-                .map(|st| st.window_labels.iter().cloned().collect::<Vec<_>>())
-                .unwrap_or_default();
+                .map_or_default(|st| st.window_labels.iter().cloned().collect::<Vec<_>>());
             if !targets.is_empty() {
                 sink(
                     LspRpcRecvEvent {

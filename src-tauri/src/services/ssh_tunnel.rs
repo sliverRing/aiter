@@ -230,23 +230,17 @@ impl SshTunnelManager {
         self.slots
             .lock()
             .ok()
-            .map(|map| map.values().map(|s| s.snapshot()).collect())
-            .unwrap_or_default()
+            .map_or_default(|map| map.values().map(|s| s.snapshot()).collect())
     }
 
     #[must_use]
     pub fn reconnect_for_host(&self, host_id: &str) -> Vec<SshTunnelInfo> {
-        let matching: Vec<Arc<TunnelSlot>> = self
-            .slots
-            .lock()
-            .ok()
-            .map(|map| {
-                map.values()
-                    .filter(|s| s.key.host_id == host_id && !s.cancelled.load(Ordering::Acquire))
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
+        let matching: Vec<Arc<TunnelSlot>> = self.slots.lock().ok().map_or_default(|map| {
+            map.values()
+                .filter(|s| s.key.host_id == host_id && !s.cancelled.load(Ordering::Acquire))
+                .cloned()
+                .collect()
+        });
 
         for slot in &matching {
             slot.reconnect_now.store(true, Ordering::Release);
@@ -256,16 +250,11 @@ impl SshTunnelManager {
     }
 
     pub fn stop_all(&self) {
-        let all: Vec<Arc<TunnelSlot>> = self
-            .slots
-            .lock()
-            .ok()
-            .map(|mut map| {
-                let list: Vec<Arc<TunnelSlot>> = map.values().cloned().collect();
-                map.clear();
-                list
-            })
-            .unwrap_or_default();
+        let all: Vec<Arc<TunnelSlot>> = self.slots.lock().ok().map_or_default(|mut map| {
+            let list: Vec<Arc<TunnelSlot>> = map.values().cloned().collect();
+            map.clear();
+            list
+        });
         if let Ok(mut idx) = self.key_index.lock() {
             idx.clear();
         }
@@ -434,7 +423,7 @@ fn spawn_tunnel_monitor(
                     .ok()
                     .and_then(|mut g| g.as_mut().and_then(|c| c.try_wait().ok().flatten()))
                     .is_some();
-                let no_child = slot.child.lock().ok().is_some_and(|g| g.is_none());
+                let no_child = slot.child.lock().is_ok_and(|g| g.is_none());
                 if !exited && !no_child {
                     continue;
                 }

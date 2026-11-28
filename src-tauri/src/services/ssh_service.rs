@@ -974,7 +974,7 @@ Host bastion
         })?;
 
         let ref_id = saved.secret_ref_id.clone().unwrap_or_default();
-        assert!(!ref_id.is_empty());
+        assert_ne!(ref_id, "");
         assert_eq!(
             secrets.get_secret(&ref_id)?.as_deref(),
             Some("top-secret-password")

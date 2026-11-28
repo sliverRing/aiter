@@ -85,10 +85,7 @@ fn rolling_snapshots_trim_unpinned_to_20_preserve_pinned_and_redact() {
     let dup_layout = sample_layout("tool-23", false, vec!["Bearer abcdefghij".to_string()]);
     let mut dup_with_same_title = dup_layout;
     dup_with_same_title.tabs[0].title = "Tab-23".to_string();
-    let count_before = svc
-        .list_snapshots("/repo/app")
-        .map(|v| v.len())
-        .unwrap_or(0);
+    let count_before = svc.list_snapshots("/repo/app").map_or(0, |v| v.len());
     assert!(svc
         .save_snapshot("/repo/app", None, false, &dup_with_same_title)
         .is_ok());

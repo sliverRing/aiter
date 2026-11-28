@@ -67,8 +67,8 @@ mod tests {
         for item in &snippets {
             assert!(ids.insert(item.id.as_str()));
             assert!(triggers.insert(item.trigger.as_str()));
-            assert!(!item.title.trim().is_empty());
-            assert!(!item.body.trim().is_empty());
+            assert_ne!(item.title.trim(), "");
+            assert_ne!(item.body.trim(), "");
         }
     }
 }

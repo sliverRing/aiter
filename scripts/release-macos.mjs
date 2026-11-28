@@ -89,7 +89,7 @@ function releaseMacTarget(triple) {
   else if (triple) stageArgs.push('--target', triple);
   run(process.execPath, stageArgs, buildEnv);
 
-  const tauriArgs = ['build', '--bundles', 'app,dmg', '-c', 'src-tauri/tauri.sidecar.conf.json'];
+  const tauriArgs = ['build', '--bundles', 'app', '-c', 'src-tauri/tauri.sidecar.conf.json'];
   if (triple) tauriArgs.push('--target', triple);
 
   console.log(`==> Building, signing, and notarizing Aiter (${label})...`);
@@ -105,18 +105,63 @@ function releaseMacTarget(triple) {
     process.exit(1);
   }
 
-  const dmgDir = path.join(bundleRoot, 'dmg');
-  const dmgFiles = fs.existsSync(dmgDir)
-    ? fs.readdirSync(dmgDir).filter((f) => f.endsWith('.dmg'))
-    : [];
-  if (dmgFiles.length === 0) {
-    console.error(`No DMG artifacts produced in ${dmgDir}`);
-    process.exit(1);
-  }
-
-  console.log(`==> Verifying signed & notarized artifacts (${label})...`);
+  console.log(`==> Verifying signed & notarized Aiter.app (${label})...`);
   run('codesign', ['--verify', '--deep', '--strict', '--verbose=2', appPath]);
   run('xcrun', ['stapler', 'validate', appPath]);
+
+  const version = JSON.parse(
+    fs.readFileSync(path.join(ROOT_DIR, 'src-tauri', 'tauri.conf.json'), 'utf8'),
+  ).version;
+  const archLabel =
+    triple === 'universal-apple-darwin'
+      ? 'universal'
+      : (triple?.startsWith('x86_64') ?? process.arch !== 'arm64')
+        ? 'x64'
+        : 'aarch64';
+  const dmgDir = path.join(bundleRoot, 'dmg');
+  const stageDir = path.join(dmgDir, '.dmg-stage');
+  const dmgName = `Aiter_${version}_${archLabel}.dmg`;
+  const dmgPath = path.join(dmgDir, dmgName);
+
+  fs.rmSync(stageDir, { recursive: true, force: true });
+  fs.mkdirSync(stageDir, { recursive: true });
+  run('cp', ['-R', appPath, path.join(stageDir, 'Aiter.app')]);
+  fs.symlinkSync('/Applications', path.join(stageDir, 'Applications'));
+  run('hdiutil', [
+    'create',
+    '-volname',
+    'Aiter',
+    '-srcfolder',
+    stageDir,
+    '-ov',
+    '-format',
+    'UDZO',
+    dmgPath,
+  ]);
+  fs.rmSync(stageDir, { recursive: true, force: true });
+  run('codesign', [
+    '--force',
+    '--timestamp',
+    '--sign',
+    buildEnv.APPLE_SIGNING_IDENTITY,
+    '--identifier',
+    'com.sliver.aiter.dmg',
+    dmgPath,
+  ]);
+  run('xcrun', [
+    'notarytool',
+    'submit',
+    dmgPath,
+    '--key',
+    buildEnv.APPLE_API_KEY_PATH,
+    '--key-id',
+    buildEnv.APPLE_API_KEY,
+    '--issuer',
+    buildEnv.APPLE_API_ISSUER,
+    '--wait',
+  ]);
+  run('xcrun', ['stapler', 'staple', dmgPath]);
+  const dmgFiles = [dmgName];
 
   for (const dmgName of dmgFiles) {
     const dmgPath = path.join(dmgDir, dmgName);

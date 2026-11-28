@@ -21,9 +21,9 @@ fn sha1_digest(input: &[u8]) -> [u8; 20] {
         0x1032_5476,
         0xC3D2_E1F0,
     ];
-    for chunk in msg.chunks_exact(64) {
+    for chunk in msg.as_chunks::<64>().0 {
         let mut words = [0u32; 80];
-        for (idx, word) in chunk.chunks_exact(4).enumerate() {
+        for (idx, word) in chunk.as_chunks::<4>().0.iter().enumerate() {
             words[idx] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
         }
         for idx in 16..80 {

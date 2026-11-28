@@ -272,9 +272,7 @@ mod tests {
         let listener = UnixListener::bind(&sock_path)?;
         std::fs::set_permissions(&sock_path, std::fs::Permissions::from_mode(0o600))?;
 
-        let mode = std::fs::metadata(&sock_path)
-            .map(|m| m.permissions().mode() & 0o777)
-            .unwrap_or(0);
+        let mode = std::fs::metadata(&sock_path).map_or(0, |m| m.permissions().mode() & 0o777);
         assert_eq!(mode, 0o600);
 
         let server = std::thread::spawn(move || {

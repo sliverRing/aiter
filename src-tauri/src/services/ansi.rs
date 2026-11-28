@@ -523,10 +523,8 @@ fn parse_osc7501(
         match key.trim().to_ascii_lowercase().as_str() {
             "state" | "status" => state = map_agent_state(clean_val),
             "kind" => kind = map_attention_kind(clean_val),
-            "detail" | "msg" | "message" | "label" => {
-                if !clean_val.is_empty() {
-                    detail = Some(clean_val.to_string());
-                }
+            "detail" | "msg" | "message" | "label" if !clean_val.is_empty() => {
+                detail = Some(clean_val.to_string());
             }
             _ => {}
         }
@@ -560,10 +558,8 @@ fn parse_osc21337(
                 }
             }
             "kind" => kind = map_attention_kind(clean_val),
-            "message" | "msg" | "label" | "detail" => {
-                if !clean_val.is_empty() {
-                    detail = Some(clean_val.to_string());
-                }
+            "message" | "msg" | "label" | "detail" if !clean_val.is_empty() => {
+                detail = Some(clean_val.to_string());
             }
             _ => {}
         }
