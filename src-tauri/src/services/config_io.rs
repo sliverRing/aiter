@@ -70,6 +70,20 @@ pub fn detect_git_branch_with_path(project_dir: &Path, path_env: Option<&str>) -
             || "git".to_string(),
             |resolved| resolved.to_string_lossy().to_string(),
         );
+    let sym_out = Command::new(&git_bin)
+        .arg("-C")
+        .arg(project_dir)
+        .args(["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok();
+    if let Some(out) = sym_out.filter(|o| o.status.success()) {
+        let branch = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !branch.is_empty() {
+            return Some(branch);
+        }
+    }
     let output = Command::new(&git_bin)
         .arg("-C")
         .arg(project_dir)

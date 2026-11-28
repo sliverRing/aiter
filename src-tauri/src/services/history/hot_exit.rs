@@ -95,6 +95,9 @@ mod tests {
                 saved_content: "const x = 1;\n".to_string(),
                 is_dirty: true,
                 target_line: Some(10),
+                project_root: None,
+                sftp_env_tag: None,
+                sftp_host_label: None,
             }],
             db_tabs: vec![],
         };
@@ -119,6 +122,9 @@ mod tests {
                 saved_content: "const x = 1;\n".to_string(),
                 is_dirty: false,
                 target_line: None,
+                project_root: None,
+                sftp_env_tag: None,
+                sftp_host_label: None,
             }],
             db_tabs: vec![],
         };

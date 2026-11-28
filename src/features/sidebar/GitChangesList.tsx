@@ -140,7 +140,7 @@ export function GitChangesList({
         data-selected={selected ? 'true' : 'false'}
         onDragStart={(e) => handleDragStart(e, item.relPath)}
         className={[
-          'skin-tree-row group flex h-[28px] items-center gap-1.5 rounded-skin-sm pr-1.5 pl-2 text-[12px] select-none',
+          'skin-tree-row group relative flex h-[28px] items-center gap-1.5 rounded-skin-sm pr-1.5 pl-2 text-[12px] select-none',
           selected ? 'bg-active text-primary' : 'text-secondary hover:bg-hover hover:text-primary',
         ].join(' ')}
       >
@@ -159,7 +159,7 @@ export function GitChangesList({
           ) : null}
         </button>
 
-        <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
+        <div className="skin-floating-actions pointer-events-none absolute top-1/2 right-6 z-10 flex -translate-y-1/2 items-center gap-0.5 rounded-skin-sm px-1 py-0.5 opacity-0 transition-opacity duration-120 group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100">
           {group === 'staged' ? (
             <button
               type="button"

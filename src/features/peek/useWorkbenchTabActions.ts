@@ -3,6 +3,7 @@ import { useMemo } from 'react';
 import type { GitHunkAction } from '@/core/contracts/generated';
 import { formatAppError, useI18n } from '@/core/i18n';
 import { clipboardWriteText, normalizeIpcError, windowEmitRemoteSendToAi } from '@/core/ipc';
+import { parseSftpVirtualRoot, resolveEffectivePathForRoot } from '@/core/sftpVirtualRoot';
 import { useToastStore } from '@/core/toast';
 import { useTreeStore } from '@/features/sidebar';
 import { collectLeafPaneIds, useTerminalStore } from '@/features/terminal';
@@ -125,10 +126,12 @@ export function useWorkbenchTabActions({
 
   const handleSendLineRef = (target: 'active' | 'all' | string) => {
     if (!activeSelection || !primaryTab) return;
-    const absPath = `${projectRoot}/${primaryTab.relPath}`;
+    const effectiveRoot = primaryTab.projectRoot || projectRoot;
+    const absPath = resolveEffectivePathForRoot(effectiveRoot, primaryTab.relPath);
+    const displayRel = parseSftpVirtualRoot(effectiveRoot) ? absPath : primaryTab.relPath;
     const count = injectLineRefToTarget(
       target,
-      primaryTab.relPath,
+      displayRel,
       absPath,
       activeSelection.startLine,
       activeSelection.endLine,
@@ -138,9 +141,13 @@ export function useWorkbenchTabActions({
 
   const handleSendSnippet = (target: 'active' | 'all' | string) => {
     if (!activeSelection || !primaryTab) return;
+    const effectiveRoot = primaryTab.projectRoot || projectRoot;
+    const displayRel = parseSftpVirtualRoot(effectiveRoot)
+      ? resolveEffectivePathForRoot(effectiveRoot, primaryTab.relPath)
+      : primaryTab.relPath;
     const count = injectSnippetToTarget(
       target,
-      primaryTab.relPath,
+      displayRel,
       activeSelection.startLine,
       activeSelection.endLine,
       activeSelection.text,
@@ -152,8 +159,16 @@ export function useWorkbenchTabActions({
     const textToSend =
       activeSelection && tab.id === primaryTab?.id ? activeSelection.text : tab.draftContent;
     if (!textToSend.trim()) return;
+    const sftpParsed = parseSftpVirtualRoot(tab.projectRoot || projectRoot);
+    const hostLabel =
+      tab.sftpHostLabel ||
+      (sftpParsed ? sftpParsed.hostId.replace(/^ssh-config:/, '') : null) ||
+      remoteHostName;
+    const remoteDisplayPath = sftpParsed
+      ? resolveEffectivePathForRoot(tab.projectRoot || projectRoot, tab.relPath)
+      : tab.relPath;
     try {
-      const sent = await windowEmitRemoteSendToAi(remoteHostName, tab.relPath, textToSend);
+      const sent = await windowEmitRemoteSendToAi(hostLabel, remoteDisplayPath, textToSend);
       if (sent) {
         showToast(t('sftp.sentToLocalAiToast'), 'info');
       } else {

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use tauri::ipc::{Channel, InvokeResponseBody};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, State, Window};
 
 use crate::contracts::{
     PtyExitEvent, PtyOscCwdEvent, PtySpawnRequest, PtySpawnResponse, PtyStatusEvent,
@@ -45,11 +45,14 @@ impl PtyEventSink for TauriEventSink {
 
 #[tauri::command]
 pub async fn pty_spawn(
+    window: Window,
     app: AppHandle,
     state: State<'_, AppState>,
     mut req: PtySpawnRequest,
     on_output: Channel<InvokeResponseBody>,
 ) -> Result<PtySpawnResponse, AppError> {
+    let caller_label = window.label().to_string();
+    req.window_label.clone_from(&caller_label);
     let pty_manager = Arc::clone(&state.pty_manager);
     let ssh_service = Arc::clone(&state.ssh_service);
     let env_service = state.env_service.clone();
@@ -61,16 +64,19 @@ pub async fn pty_spawn(
     let output_sink: Arc<dyn PtyOutputSink> = Arc::new(TauriOutputSink { channel: on_output });
     let event_sink: Arc<dyn PtyEventSink> = Arc::new(TauriEventSink {
         app,
-        window_label: req.window_label.clone(),
+        window_label: caller_label,
     });
 
     tauri::async_runtime::spawn_blocking(move || {
         let mut env_map = req.env.take().unwrap_or_default();
-        if let (Some(sock), Some(tok)) = (ctl_socket, ctl_token) {
-            env_map
-                .entry("AITER_CTL_SOCKET".to_string())
-                .or_insert(sock);
-            env_map.entry("AITER_CTL_TOKEN".to_string()).or_insert(tok);
+        let ssh_host_id = req.ssh_host_id.clone().filter(|s| !s.trim().is_empty());
+        if ssh_host_id.is_none() {
+            if let (Some(sock), Some(tok)) = (ctl_socket, ctl_token) {
+                env_map
+                    .entry("AITER_CTL_SOCKET".to_string())
+                    .or_insert(sock);
+                env_map.entry("AITER_CTL_TOKEN".to_string()).or_insert(tok);
+            }
         }
         env_map
             .entry("AITER_WINDOW_LABEL".to_string())
@@ -80,7 +86,6 @@ pub async fn pty_spawn(
                 .entry("AITER_PANE_ID".to_string())
                 .or_insert_with(|| pid.clone());
         }
-        let ssh_host_id = req.ssh_host_id.clone().filter(|s| !s.trim().is_empty());
         let preset_name = req.preset_id.as_deref().unwrap_or("").trim();
         if ssh_host_id.is_none() && preset_name != "agy" && preset_name != "antigravity" {
             if let (Some(url), Some(tok)) = (bridge_url, bridge_token) {
@@ -107,11 +112,35 @@ pub async fn pty_spawn(
                 req.ssh_remote_dir.as_deref(),
                 path_env.as_deref(),
             )?;
-            for (k, v) in inv.extra_env {
-                env_map.insert(k, v);
+            #[cfg(unix)]
+            if inv.extra_env.is_empty() {
+                req.command = Some(inv.binary_path);
+                req.args = Some(inv.args);
+            } else {
+                let env_bin = if std::path::Path::new("/usr/bin/env").is_file() {
+                    "/usr/bin/env"
+                } else {
+                    "env"
+                };
+                let mut pairs: Vec<(String, String)> = inv.extra_env.into_iter().collect();
+                pairs.sort_by(|a, b| a.0.cmp(&b.0));
+                let mut wrapped_args = Vec::with_capacity(pairs.len() + 1 + inv.args.len());
+                for (k, v) in pairs {
+                    wrapped_args.push(format!("{k}={v}"));
+                }
+                wrapped_args.push(inv.binary_path);
+                wrapped_args.extend(inv.args);
+                req.command = Some(env_bin.to_string());
+                req.args = Some(wrapped_args);
             }
-            req.command = Some(inv.binary_path);
-            req.args = Some(inv.args);
+            #[cfg(not(unix))]
+            {
+                for (k, v) in inv.extra_env {
+                    env_map.insert(k, v);
+                }
+                req.command = Some(inv.binary_path);
+                req.args = Some(inv.args);
+            }
         }
         req.env = Some(env_map);
         pty_manager.spawn(&req, output_sink, event_sink)

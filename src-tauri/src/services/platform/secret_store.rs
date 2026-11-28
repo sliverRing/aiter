@@ -440,6 +440,8 @@ impl SecretStore for FileVaultSecretStore {
 #[derive(Debug)]
 pub struct SystemWithVaultFallbackStore {
     vault: FileVaultSecretStore,
+    #[cfg(target_os = "windows")]
+    dpapi_lock: Mutex<()>,
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -448,6 +450,8 @@ impl SystemWithVaultFallbackStore {
     pub fn new(vault_path: PathBuf) -> Self {
         Self {
             vault: FileVaultSecretStore::new(vault_path),
+            #[cfg(target_os = "windows")]
+            dpapi_lock: Mutex::new(()),
         }
     }
 
@@ -585,19 +589,17 @@ impl SecretStore for SystemWithVaultFallbackStore {
         }
         #[cfg(target_os = "windows")]
         if let Some(blob) = Self::dpapi_protect(value) {
+            let _guard = self.dpapi_lock.lock().map_err(|_| {
+                AppError::new(ErrorCode::SecretStoreError, "DPAPI vault lock poisoned")
+            })?;
             let path = self.dpapi_map_path();
             let mut map: HashMap<String, String> = fs::read_to_string(&path)
                 .ok()
                 .and_then(|raw| serde_json::from_str(&raw).ok())
                 .unwrap_or_default();
             map.insert(secret_ref_id.to_string(), blob);
-            if let Some(parent) = path.parent() {
-                let _ = fs::create_dir_all(parent);
-            }
-            let serialized = serde_json::to_vec(&map)
-                .map_err(|e| AppError::new(ErrorCode::SecretStoreError, e.to_string()))?;
-            fs::write(&path, serialized)
-                .map_err(|e| AppError::new(ErrorCode::SecretStoreError, e.to_string()))?;
+            crate::services::config_io::write_json_atomic(&path, &map)
+                .map_err(|e| AppError::new(ErrorCode::SecretStoreError, e.message))?;
             let _ = self.vault.delete_secret(secret_ref_id);
             return Ok(());
         }
@@ -629,14 +631,12 @@ impl SecretStore for SystemWithVaultFallbackStore {
         #[cfg(target_os = "linux")]
         Self::try_secret_tool_delete(secret_ref_id);
         #[cfg(target_os = "windows")]
-        {
+        if let Ok(_guard) = self.dpapi_lock.lock() {
             let path = self.dpapi_map_path();
             if let Ok(raw) = fs::read_to_string(&path) {
                 if let Ok(mut map) = serde_json::from_str::<HashMap<String, String>>(&raw) {
                     if map.remove(secret_ref_id).is_some() {
-                        if let Ok(serialized) = serde_json::to_vec(&map) {
-                            let _ = fs::write(&path, serialized);
-                        }
+                        let _ = crate::services::config_io::write_json_atomic(&path, &map);
                     }
                 }
             }

@@ -1,9 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import { useI18n } from '@/core/i18n';
 import { type SemanticIconId, SkinIcon } from '@/design-system/icons';
-import { usePresence } from '@/design-system/primitives';
+import { pushEscapeLayer, usePresence } from '@/design-system/primitives';
 import { useSkinStore } from '@/skins';
 
 export interface TerminalContextMenuState {
@@ -60,7 +60,10 @@ export function TerminalContextMenu({
 }: TerminalContextMenuProps) {
   const { t } = useI18n();
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
+  const menuId = useId();
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   const lastMenuRef = useRef<TerminalContextMenuState | null>(null);
   if (menu) lastMenuRef.current = menu;
   const activeMenu = menu ?? lastMenuRef.current;
@@ -83,25 +86,18 @@ export function TerminalContextMenu({
   useEffect(() => {
     if (!menu) return;
     const onMouseDown = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) onClose();
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) onCloseRef.current();
     };
-    const onBlur = () => onClose();
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        onClose();
-      }
-    };
+    const onBlur = () => onCloseRef.current();
+    const releaseEscape = pushEscapeLayer(menuId, () => onCloseRef.current(), 'popover');
     window.addEventListener('mousedown', onMouseDown, true);
     window.addEventListener('blur', onBlur);
-    window.addEventListener('keydown', onKey, true);
     return () => {
+      releaseEscape();
       window.removeEventListener('mousedown', onMouseDown, true);
       window.removeEventListener('blur', onBlur);
-      window.removeEventListener('keydown', onKey, true);
     };
-  }, [menu, onClose]);
+  }, [menu, menuId]);
 
   if (!mounted || !activeMenu) return null;
 

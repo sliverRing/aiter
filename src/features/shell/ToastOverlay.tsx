@@ -20,7 +20,7 @@ export function ToastOverlay() {
 
   useEffect(() => {
     if (!toast || hovered) return;
-    const delay = toast.tone === 'error' ? 4500 : 2600;
+    const delay = toast.tone === 'error' ? 7000 : 2600;
     const timer = setTimeout(clearToast, delay);
     return () => clearTimeout(timer);
   }, [toast, hovered, clearToast]);
@@ -28,14 +28,14 @@ export function ToastOverlay() {
   if (!mounted || !activeToast) return null;
 
   return (
-    <div className="pointer-events-none fixed top-[calc(var(--dim-titlebar-h)+10px)] right-3 z-[var(--z-toast)] flex max-w-[360px] flex-col items-end">
+    <div className="pointer-events-none fixed top-[calc(var(--dim-titlebar-h)+10px)] right-3 z-[var(--z-toast)] flex max-w-[400px] flex-col items-end">
       <output
         role={activeToast.tone === 'error' ? 'alert' : 'status'}
         data-phase={phase}
         data-tone={activeToast.tone}
         onMouseEnter={() => setHovered(true)}
         onMouseLeave={() => setHovered(false)}
-        className="toast-slide skin-toast pointer-events-auto relative flex min-w-[220px] max-w-[360px] items-start gap-2.5 overflow-hidden rounded-skin-md py-2.5 pr-2 pl-3.5 text-[12px] leading-[1.45] text-primary"
+        className="toast-slide skin-toast pointer-events-auto relative flex min-w-[220px] max-w-[400px] items-start gap-2.5 overflow-hidden rounded-skin-md py-2.5 pr-2 pl-3.5 text-[12px] leading-[1.45] text-primary"
       >
         <span className="skin-toast-rail" aria-hidden="true" />
         <span className="skin-toast-badge flex h-5 w-5 shrink-0 items-center justify-center rounded-full">
@@ -46,8 +46,8 @@ export function ToastOverlay() {
           />
         </span>
         <span
-          data-tooltip={activeToast.text.length > 120 ? activeToast.text : undefined}
-          className="line-clamp-3 min-w-0 flex-1 break-words pt-0.5 font-medium text-primary"
+          data-tooltip={activeToast.text.length > 140 ? activeToast.text : undefined}
+          className="line-clamp-5 min-w-0 flex-1 break-words whitespace-pre-line pt-0.5 font-medium text-primary"
         >
           {activeToast.text}
         </span>

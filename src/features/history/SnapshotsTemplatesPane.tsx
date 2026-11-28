@@ -207,6 +207,8 @@ export function SnapshotsTemplatesPane({
                     </button>
                     <button
                       type="button"
+                      aria-label={t('remote.deleteBtn')}
+                      data-tooltip={t('remote.deleteBtn')}
                       onClick={() =>
                         requestConfirm({
                           title: t('confirm.closeTitle'),
@@ -215,9 +217,9 @@ export function SnapshotsTemplatesPane({
                           onConfirm: () => void onDeleteSnapshot(snap.id),
                         })
                       }
-                      className="cursor-pointer rounded-skin-sm px-1.5 py-1 text-[10.5px] text-status-deleted hover:bg-hover"
+                      className="flex h-[24px] w-[24px] cursor-pointer items-center justify-center rounded-skin-sm text-muted transition-colors hover:bg-hover hover:text-status-deleted"
                     >
-                      ×
+                      <SkinIcon name="trash" size={14} packId={packId} />
                     </button>
                   </div>
                 </div>
@@ -260,6 +262,8 @@ export function SnapshotsTemplatesPane({
                     </button>
                     <button
                       type="button"
+                      aria-label={t('remote.deleteBtn')}
+                      data-tooltip={t('remote.deleteBtn')}
                       onClick={() =>
                         requestConfirm({
                           title: t('confirm.closeTitle'),
@@ -268,9 +272,9 @@ export function SnapshotsTemplatesPane({
                           onConfirm: () => void onDeleteTemplate(tpl.id),
                         })
                       }
-                      className="cursor-pointer rounded-skin-sm px-1.5 py-1 text-[10.5px] text-status-deleted hover:bg-hover"
+                      className="flex h-[24px] w-[24px] cursor-pointer items-center justify-center rounded-skin-sm text-muted transition-colors hover:bg-hover hover:text-status-deleted"
                     >
-                      ×
+                      <SkinIcon name="trash" size={14} packId={packId} />
                     </button>
                   </div>
                 </div>

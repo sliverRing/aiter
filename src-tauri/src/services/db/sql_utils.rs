@@ -136,11 +136,7 @@ pub fn infer_text_cell_type(
 #[must_use]
 pub fn format_string_literal_for_dialect(raw: &str, dialect: SqlDialect) -> String {
     match dialect {
-        SqlDialect::Mysql => {
-            let escaped = raw.replace('\\', "\\\\").replace('\'', "''");
-            format!("'{escaped}'")
-        }
-        SqlDialect::Postgres | SqlDialect::Sqlite => {
+        SqlDialect::Mysql | SqlDialect::Postgres | SqlDialect::Sqlite => {
             format!("'{}'", raw.replace('\'', "''"))
         }
     }
@@ -618,9 +614,9 @@ mod tests {
     };
 
     #[test]
-    fn dialect_literals_escape_mysql_backslashes_and_reject_non_finite_numbers() {
+    fn dialect_literals_preserve_no_backslash_escapes_and_reject_non_finite_numbers() {
         let mysql_s = format_string_literal_for_dialect(r"a\'b\n", SqlDialect::Mysql);
-        assert_eq!(mysql_s, r"'a\\''b\\n'");
+        assert_eq!(mysql_s, r"'a\''b\n'");
 
         let pg_s = format_string_literal_for_dialect(r"a\'b", SqlDialect::Postgres);
         assert_eq!(pg_s, r"'a\''b'");

@@ -2,6 +2,7 @@ import { createContext, useContext } from 'react';
 
 import { botanicalMossIcons } from './packs/botanical-moss';
 import { cartaEinkIcons } from './packs/carta-eink';
+import { ceramicStudioIcons } from './packs/ceramic-studio';
 import { crtHackerIcons } from './packs/crt-hacker';
 import { cyberNeonIcons } from './packs/cyber-neon';
 import { famicomArcadeIcons } from './packs/famicom-arcade';
@@ -19,6 +20,7 @@ export const IconPackProvider = IconPackContext.Provider;
 export const ICON_PACKS: Record<string, IconPack> = {
   'obsidian-pro': obsidianProIcons,
   'titanium-field': titaniumFieldIcons,
+  'ceramic-studio': ceramicStudioIcons,
   'nordic-frost': nordicFrostIcons,
   'botanical-moss': botanicalMossIcons,
   'rose-dusk': roseDuskIcons,

@@ -66,7 +66,8 @@ impl SqliteDriver {
 
     pub fn test_connection(config: &DbConnectionConfig) -> DbConnectionTestResult {
         let start = Instant::now();
-        match Self::connect(config, true) {
+        let ro = config.read_only || config.env_tag == crate::contracts::DbEnvTag::Prod;
+        match Self::connect(config, ro) {
             Ok((_, version)) => DbConnectionTestResult {
                 ok: true,
                 latency_ms: u64::try_from(start.elapsed().as_millis()).unwrap_or(0),

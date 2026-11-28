@@ -14,12 +14,12 @@ import type { SshSplitRightGuard } from '@/core/sftpVirtualRoot';
 import { isImeComposing } from '@/core/shortcuts/ime';
 import { useToastStore } from '@/core/toast';
 import { SkinIcon } from '@/design-system/icons';
-import { SegmentedControl, Select, useResizeDrag } from '@/design-system/primitives';
+import { AdaptiveTabBar, Select, useResizeDrag } from '@/design-system/primitives';
 import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
 import { SshHostRow } from './SshHostRow';
 import { SshTunnelsAndDockerPane } from './SshTunnelsAndDockerPane';
-import { parseSshCommand } from './sshCommandParser';
+import { resolveAndSavePastedSshCommand } from './sshCommandParser';
 import { type SshWorkbenchSidebarTab, useRemoteStore } from './store';
 
 export interface SshWorkbenchSidebarProps {
@@ -64,13 +64,16 @@ export function SshWorkbenchSidebar({
   const tunnels = useRemoteStore((s) => s.tunnels);
   const testingHostId = useRemoteStore((s) => s.testingHostId);
   const testResults = useRemoteStore((s) => s.testResults);
+  const lockedSftpHostId = useRemoteStore((s) => s.workbenchSftpLockedHostId);
   const saveHost = useRemoteStore((s) => s.saveHost);
+  const deleteHost = useRemoteStore((s) => s.deleteHost);
   const testHost = useRemoteStore((s) => s.testHost);
   const openSftpWindow = useRemoteStore((s) => s.openSftpWindow);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [queryOrPaste, setQueryOrPaste] = useState('');
   const [gitFoldOpen, setGitFoldOpen] = useState(false);
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [preferredTunnelHostId, setPreferredTunnelHostId] = useState<string | undefined>(undefined);
 
   useEffect(() => {
@@ -126,6 +129,39 @@ export function SshWorkbenchSidebar({
     }
   };
 
+  const handleDeleteHost = (host: SshHostConfig) => {
+    useWorkspaceStore.getState().requestConfirm({
+      title: t('remote.deleteConfirmTitle'),
+      body: t('remote.deleteConfirmBody', { name: host.name }),
+      confirmLabel: t('remote.deleteBtn'),
+      onConfirm: () => {
+        void deleteHost(host.id).then(
+          () => showToast(t('remote.hostDeletedToast', { name: host.name }), 'info'),
+          (err: unknown) => showToast(formatAppError(normalizeIpcError(err), t), 'error'),
+        );
+      },
+    });
+  };
+
+  const groupedServerHosts = useMemo(() => {
+    const hasNamedGroups = serverHosts.some((h) => Boolean(h.group?.trim()));
+    if (!hasNamedGroups) {
+      return [{ key: '', label: '', items: serverHosts }];
+    }
+    const buckets = new Map<string, SshHostConfig[]>();
+    for (const h of serverHosts) {
+      const g = h.group?.trim() ?? '';
+      const arr = buckets.get(g) ?? [];
+      arr.push(h);
+      buckets.set(g, arr);
+    }
+    return [...buckets.entries()].map(([key, items]) => ({
+      key: key || '__ungrouped__',
+      label: key || t('remote.tunnelUngroupedTitle'),
+      items,
+    }));
+  }, [serverHosts, t]);
+
   const handleEnterInput = async () => {
     const raw = queryOrPaste.trim();
     if (!raw) return;
@@ -139,48 +175,19 @@ export function SshWorkbenchSidebar({
       }
       return;
     }
-    const parsed = parseSshCommand(raw);
-    if (!parsed) return;
-    const existing = hosts.find(
-      (h) =>
-        h.role !== 'git-identity' &&
-        h.host.toLowerCase() === parsed.host.toLowerCase() &&
-        h.port === parsed.port &&
-        (!parsed.username || h.username === parsed.username),
-    );
-    if (existing) {
-      setQueryOrPaste('');
-      onConnectSsh(existing, 'tab');
-      return;
-    }
+    if (!raw.toLowerCase().startsWith('ssh ') && !raw.includes('@')) return;
     try {
-      const saved = await saveHost({
-        host: {
-          id: '',
-          name: parsed.name || parsed.host,
-          group: null,
-          host: parsed.host,
-          port: parsed.port,
-          username: parsed.username || 'root',
-          authMethod: parsed.authMethod ?? 'agent',
-          privateKeyPath: parsed.privateKeyPath ?? null,
-          secretRefId: null,
-          jumpHostId: null,
-          defaultRemoteDir: null,
-          envTag: null,
-          env: null,
-          source: 'aiter',
-          role: 'server',
-          roleOverride: null,
-          pinnedProjectRoots: [],
-          workbenchVisible: true,
-          lastConnectedAtMs: null,
-        },
-        secretValue: null,
-        clearSecret: false,
-      });
+      const target = await resolveAndSavePastedSshCommand(raw, hosts, saveHost);
+      if (!target) return;
       setQueryOrPaste('');
-      onConnectSsh(saved, 'tab');
+      if (target.role === 'git-identity') {
+        await handleTest(target);
+      } else if (target.role === 'sftp-only') {
+        onSelectSftpHost(target.id, true);
+        setWorkbenchTab('sftp');
+      } else {
+        onConnectSsh(target, 'tab');
+      }
     } catch (err: unknown) {
       showToast(formatAppError(normalizeIpcError(err), t), 'error');
     }
@@ -248,22 +255,31 @@ export function SshWorkbenchSidebar({
           </div>
 
           <div className="shrink-0 px-2 pb-1.5">
-            <SegmentedControl
+            <AdaptiveTabBar
               value={workbenchTab}
-              onChange={(next) => setWorkbenchTab(next as SshWorkbenchSidebarTab)}
+              packId={packId}
               ariaLabel={t('titlebar.sshWorkbenchTitle')}
-              options={[
-                { id: 'hosts', label: t('remote.workbenchTabHosts') },
-                { id: 'sftp', label: t('remote.workbenchTabSftp') },
+              onChange={(next) => setWorkbenchTab(next as SshWorkbenchSidebarTab)}
+              tabs={[
+                {
+                  id: 'hosts',
+                  icon: 'remote-server',
+                  label: t('remote.workbenchTabHosts'),
+                },
+                {
+                  id: 'sftp',
+                  icon: 'folder-open',
+                  label: t('remote.workbenchTabSftp'),
+                },
                 {
                   id: 'net',
+                  icon: 'tunnel-link',
                   label: t('remote.workbenchTabNet'),
-                  badge:
-                    tunnels.length > 0 ? (
-                      <span className="rounded-full bg-current/15 px-1 text-[9.5px] tabular-nums-strict">
-                        {tunnels.length}
-                      </span>
-                    ) : undefined,
+                  tooltip:
+                    tunnels.length > 0
+                      ? `${t('remote.workbenchTabNet')} (${tunnels.length})`
+                      : t('remote.workbenchTabNet'),
+                  badge: tunnels.length > 0 ? tunnels.length : null,
                 },
               ]}
             />
@@ -272,7 +288,7 @@ export function SshWorkbenchSidebar({
           {workbenchTab === 'hosts' ? (
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
               <div className="shrink-0 px-2 pb-1.5">
-                <div className="skin-input flex h-[28px] items-center gap-1.5 px-2">
+                <div className="skin-input flex h-[26px] items-center gap-1.5 px-2.5">
                   <SkinIcon
                     name="search"
                     size={14}
@@ -316,29 +332,66 @@ export function SshWorkbenchSidebar({
                     {t('remote.hostsEmpty')}
                   </div>
                 ) : (
-                  serverHosts.map((host) => (
-                    <SshHostRow
-                      key={host.id}
-                      host={host}
-                      splitRightGuard={splitRightGuard}
-                      activeSessionCount={
-                        (activeSessionCounts[host.id] ?? 0) + (tunnelCountsByHost[host.id] ?? 0)
-                      }
-                      isTesting={testingHostId === host.id}
-                      testResult={testResults[host.id]}
-                      onConnectSsh={onConnectSsh}
-                      onOpenSftp={(target) => {
-                        onSelectSftpHost(target.id, true);
-                        setWorkbenchTab('sftp');
-                      }}
-                      onSelectBastionTunnel={(target) => {
-                        setPreferredTunnelHostId(target.id);
-                        setWorkbenchTab('net');
-                      }}
-                      onTestHost={(target) => void handleTest(target)}
-                      onEditHost={(target) => onEditHost(target)}
-                    />
-                  ))
+                  groupedServerHosts.map((grp) => {
+                    const isCollapsed = Boolean(grp.key && collapsedGroups[grp.key]);
+                    return (
+                      <div key={grp.key || '__flat__'} className="space-y-1">
+                        {grp.label ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setCollapsedGroups((prev) => ({
+                                ...prev,
+                                [grp.key]: !prev[grp.key],
+                              }))
+                            }
+                            className="flex w-full cursor-pointer items-center gap-1 rounded-skin-sm px-1.5 py-0.5 text-[10.5px] font-semibold text-muted hover:bg-hover hover:text-secondary"
+                          >
+                            <SkinIcon
+                              name="chevron-right"
+                              size={14}
+                              packId={packId}
+                              className={[
+                                'transition-transform duration-150',
+                                isCollapsed ? 'rotate-0' : 'rotate-90',
+                              ].join(' ')}
+                            />
+                            <span className="truncate">{grp.label}</span>
+                            <span className="ml-auto font-mono text-[10px] tabular-nums-strict">
+                              {grp.items.length}
+                            </span>
+                          </button>
+                        ) : null}
+                        {!isCollapsed
+                          ? grp.items.map((host) => (
+                              <SshHostRow
+                                key={host.id}
+                                host={host}
+                                splitRightGuard={splitRightGuard}
+                                activeSessionCount={
+                                  (activeSessionCounts[host.id] ?? 0) +
+                                  (tunnelCountsByHost[host.id] ?? 0)
+                                }
+                                isTesting={testingHostId === host.id}
+                                testResult={testResults[host.id]}
+                                onConnectSsh={onConnectSsh}
+                                onOpenSftp={(target) => {
+                                  onSelectSftpHost(target.id, true);
+                                  setWorkbenchTab('sftp');
+                                }}
+                                onSelectBastionTunnel={(target) => {
+                                  setPreferredTunnelHostId(target.id);
+                                  setWorkbenchTab('net');
+                                }}
+                                onTestHost={(target) => void handleTest(target)}
+                                onEditHost={(target) => onEditHost(target)}
+                                onDeleteHost={handleDeleteHost}
+                              />
+                            ))
+                          : null}
+                      </div>
+                    );
+                  })
                 )}
 
                 {gitHosts.length > 0 ? (
@@ -373,6 +426,7 @@ export function SshWorkbenchSidebar({
                             onSelectBastionTunnel={() => {}}
                             onTestHost={(target) => void handleTest(target)}
                             onEditHost={(target) => onEditHost(target)}
+                            onDeleteHost={handleDeleteHost}
                           />
                         ))}
                       </div>
@@ -387,14 +441,24 @@ export function SshWorkbenchSidebar({
                 <div className="flex items-center gap-1">
                   <div className="min-w-0 flex-1">
                     <Select
-                      value={sftpBinding?.hostId ?? ''}
+                      value={lockedSftpHostId ?? '__auto__'}
                       onChange={(hid) => {
-                        if (hid) onSelectSftpHost(hid, true);
+                        if (hid === '__auto__') {
+                          onSelectSftpHost('__auto__', false);
+                        } else if (hid) {
+                          onSelectSftpHost(hid, true);
+                        }
                       }}
                       ariaLabel={t('remote.workbenchTabSftp')}
                       className="w-full"
                       options={[
-                        { value: '', label: t('remote.sftpSelectHostPlaceholder') },
+                        {
+                          value: '__auto__',
+                          label:
+                            sftpBinding && !lockedSftpHostId
+                              ? `${t('remote.sftpAutoFollowOption')} · ${sftpBinding.hostName}`
+                              : t('remote.sftpAutoFollowOption'),
+                        },
                         ...sftpCapableHosts.map((h) => ({
                           value: h.id,
                           label: `${h.name} (${h.host})`,

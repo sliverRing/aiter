@@ -1,6 +1,6 @@
 [package]
 name = "aiter"
-version = "0.1.0"
+version = "0.0.1"
 description = "Lightweight multi-CLI terminal workbench"
 authors = ["Aiter Contributors"]
 license-file = "../LICENSE"

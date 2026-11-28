@@ -35,6 +35,20 @@ export function SkinAmbientStage({
         </>
       ) : null}
 
+      {fxEnabled && chromeStyle === 'ceramic' && !isWorkspace ? (
+        <>
+          <div className="ceramic-vernier-scale absolute inset-x-6 top-2.5 h-[3px] opacity-65" />
+          <div className="absolute top-2.5 left-3 flex items-center gap-1 opacity-80">
+            <span className="h-1.5 w-1.5 rounded-[1px] bg-accent" />
+            <span className="h-1.5 w-1.5 rounded-full bg-accent-alt" />
+          </div>
+          <div className="absolute right-3 bottom-2.5 flex items-center gap-1 opacity-60">
+            <span className="h-[1px] w-3 bg-accent/55" />
+            <span className="h-1.5 w-[2px] bg-accent-alt" />
+          </div>
+        </>
+      ) : null}
+
       {fxEnabled && chromeStyle === 'field' && !isWorkspace ? (
         <>
           <div className="field-vernier-scale absolute inset-x-6 top-2.5 h-[3px] opacity-55" />

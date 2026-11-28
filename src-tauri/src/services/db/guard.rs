@@ -81,7 +81,7 @@ fn mysql_conditional_prefix_len(bytes: &[u8], pos: usize) -> Option<usize> {
     Some(cur - pos)
 }
 
-fn has_mysql_conditional_comment(sql: &str, dialect: SqlDialect) -> bool {
+fn has_mysql_conditional_comment(sql: &str, _dialect: SqlDialect) -> bool {
     let bytes = sql.as_bytes();
     let mut i = 0usize;
     let mut quote: Option<(u8, bool)> = None;
@@ -155,8 +155,7 @@ fn has_mysql_conditional_comment(sql: &str, dialect: SqlDialect) -> bool {
             continue;
         }
         if b == b'\'' || b == b'"' || b == b'`' {
-            let esc = b == b'\''
-                && (dialect == SqlDialect::Mysql || is_pg_escaped_string_prefix(bytes, i));
+            let esc = b == b'\'' && is_pg_escaped_string_prefix(bytes, i);
             quote = Some((b, esc));
             i += 1;
             continue;
@@ -266,8 +265,7 @@ fn split_sql_statements_dialect(sql: &str, dialect: SqlDialect) -> Vec<String> {
             continue;
         }
         if b == b'\'' || b == b'"' || b == b'`' {
-            let esc = b == b'\''
-                && (dialect == SqlDialect::Mysql || is_pg_escaped_string_prefix(bytes, i));
+            let esc = b == b'\'' && is_pg_escaped_string_prefix(bytes, i);
             quote = Some((b, esc));
             i += 1;
             continue;
@@ -419,8 +417,7 @@ fn strip_sql_comments_and_literals_dialect(sql: &str, dialect: SqlDialect) -> St
             continue;
         }
         if b == b'\'' || b == b'"' || b == b'`' {
-            let esc = b == b'\''
-                && (dialect == SqlDialect::Mysql || is_pg_escaped_string_prefix(bytes, i));
+            let esc = b == b'\'' && is_pg_escaped_string_prefix(bytes, i);
             st.quote = Some((b, esc));
             out.push(' ');
             i += 1;
@@ -556,6 +553,13 @@ fn contains_write_keyword(tokens: &[String]) -> bool {
                 | "EXEC"
                 | "EXECUTE"
                 | "COPY"
+                | "INSTALL"
+                | "LOAD"
+                | "EXPORT"
+                | "IMPORT"
+                | "OPTIMIZE"
+                | "KILL"
+                | "SYSTEM"
                 | "LOCK"
                 | "OUTFILE"
                 | "DUMPFILE"
@@ -1003,5 +1007,18 @@ mod tests {
             "WITH top_users AS (SELECT id, name FROM users) SELECT * FROM top_users",
             DbEngine::Postgres
         ));
+        // MySQL sessions enforce NO_BACKSLASH_ESCAPES: trailing '\' closes the literal
+        assert!(is_write_sql_for_engine(
+            "WITH c AS (SELECT '\\') DELETE FROM users -- ')",
+            DbEngine::Mysql
+        ));
+        assert_eq!(
+            detect_unsafe_query_for_engine(
+                "UPDATE users SET role='admin', note='\\' -- ' WHERE id=1",
+                DbEngine::Mysql
+            )
+            .map(|f| f.kind),
+            Some(DbQueryRiskKind::UnsafeUpdateWithoutWhere)
+        );
     }
 }

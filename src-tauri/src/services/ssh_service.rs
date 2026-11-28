@@ -1,6 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -18,6 +17,7 @@ use crate::services::config_io::{read_json_or_default, write_json_atomic};
 use crate::services::env_probe::find_executable_in_path;
 use crate::services::platform::resolve_home_dir;
 use crate::services::platform::secret_store::SecretStore;
+use crate::services::ssh_askpass::{ensure_askpass_helper, AskpassVault};
 use crate::services::ssh_discovery::{
     apply_prefs_and_roles, discover_project_ssh_hosts, expand_include_files, filter_hosts_by_scope,
     normalize_project_roots, parse_ssh_config_rich, split_ssh_config_kv, ParsedSshConfigMeta,
@@ -54,6 +54,7 @@ pub struct SshHostService {
     data_dir: PathBuf,
     secret_store: Arc<dyn SecretStore>,
     file_lock: Mutex<()>,
+    askpass_vault: AskpassVault,
 }
 
 impl SshHostService {
@@ -63,6 +64,7 @@ impl SshHostService {
             data_dir,
             secret_store,
             file_lock: Mutex::new(()),
+            askpass_vault: AskpassVault::new(),
         }
     }
 
@@ -293,14 +295,19 @@ impl SshHostService {
         };
         let has_secret = secret_val.as_ref().is_some_and(|s| !s.is_empty());
         if let Some(secret) = secret_val.filter(|s| !s.is_empty()) {
-            let askpass = ensure_askpass_helper()?;
+            let (askpass, askpass_bin) = ensure_askpass_helper()?;
+            let (endpoint, token) = self.askpass_vault.issue_token(secret)?;
             extra_env.insert(
                 "SSH_ASKPASS".to_string(),
                 askpass.to_string_lossy().to_string(),
             );
             extra_env.insert("SSH_ASKPASS_REQUIRE".to_string(), "force".to_string());
             extra_env.insert("DISPLAY".to_string(), "aiter:0".to_string());
-            extra_env.insert("AITER_ASKPASS_VALUE".to_string(), secret);
+            extra_env.insert("AITER_ASKPASS_ENDPOINT".to_string(), endpoint);
+            extra_env.insert("AITER_ASKPASS_TOKEN".to_string(), token);
+            if let Some(bin) = askpass_bin {
+                extra_env.insert("AITER_ASKPASS_BIN".to_string(), bin);
+            }
         }
         if let Some(host_env) = &host.env {
             for (k, v) in host_env {
@@ -310,7 +317,9 @@ impl SshHostService {
             }
         }
 
-        let jump_spec = if let Some(jump_id) = &host.jump_host_id {
+        let jump_spec = if host.source == SshHostSource::SshConfig {
+            None
+        } else if let Some(jump_id) = &host.jump_host_id {
             let spec = resolve_jump_spec(&all_hosts, jump_id)?;
             validate_ssh_token("jumpSpec", &spec)?;
             Some(spec)
@@ -563,40 +572,6 @@ pub fn expand_tilde_path(raw: &str) -> String {
     trimmed.to_string()
 }
 
-pub fn ensure_askpass_helper() -> Result<PathBuf, AppError> {
-    let bin_dir = crate::services::platform::resolve_app_data_dir().join("bin");
-    fs::create_dir_all(&bin_dir)
-        .map_err(|err| AppError::new(ErrorCode::SshError, err.to_string()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&bin_dir, fs::Permissions::from_mode(0o700));
-    }
-    let helper = bin_dir.join("aiter-ssh-askpass.sh");
-    let body = "#!/bin/sh\nprintf '%s\\n' \"$AITER_ASKPASS_VALUE\"\n";
-    let is_symlink = fs::symlink_metadata(&helper).is_ok_and(|m| m.file_type().is_symlink());
-    let needs_write = is_symlink || fs::read_to_string(&helper).ok().as_deref() != Some(body);
-    if needs_write {
-        let tmp_helper = bin_dir.join(format!("aiter-ssh-askpass.tmp.{}", Uuid::new_v4().simple()));
-        let mut opts = OpenOptions::new();
-        opts.create_new(true).write(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o700);
-        }
-        let mut file = opts
-            .open(&tmp_helper)
-            .map_err(|err| AppError::new(ErrorCode::SshError, err.to_string()))?;
-        file.write_all(body.as_bytes())
-            .and_then(|()| file.sync_all())
-            .map_err(|err| AppError::new(ErrorCode::SshError, err.to_string()))?;
-        fs::rename(&tmp_helper, &helper)
-            .map_err(|err| AppError::new(ErrorCode::SshError, err.to_string()))?;
-    }
-    Ok(helper)
-}
-
 pub(crate) fn validate_ssh_token(field: &str, value: &str) -> Result<(), AppError> {
     if value.starts_with('-') || value.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err(AppError::with_param(
@@ -776,6 +751,7 @@ pub fn build_ssh_args(
             "BatchMode=yes".to_string()
         });
     }
+    #[cfg(unix)]
     if let Some(sock) = control_path {
         args.push("-o".to_string());
         args.push("ControlMaster=auto".to_string());
@@ -784,6 +760,8 @@ pub fn build_ssh_args(
         args.push("-o".to_string());
         args.push(format!("ControlPath={}", sock.to_string_lossy()));
     }
+    #[cfg(not(unix))]
+    let _ = control_path;
     if host.port != 22 {
         args.push("-p".to_string());
         args.push(host.port.to_string());
@@ -847,29 +825,73 @@ fn parse_ssh_config_with_includes(
     ssh_dir: &Path,
     depth: u8,
 ) -> (Vec<SshHostConfig>, HashMap<String, ParsedSshConfigMeta>) {
-    let mut combined = String::new();
-    if depth < 1 {
-        for line in raw.lines() {
-            let trimmed = line.split('#').next().unwrap_or("").trim();
-            if let Some((key, val)) = split_ssh_config_kv(trimmed) {
-                if key.eq_ignore_ascii_case("Include") {
-                    for pattern in val.split_whitespace() {
-                        for inc_path in expand_include_files(pattern, ssh_dir) {
-                            if let Ok(inc_raw) = fs::read_to_string(&inc_path) {
-                                combined.push_str(&inc_raw);
-                                combined.push('\n');
+    if depth >= 2 {
+        return parse_ssh_config_rich(raw);
+    }
+    let mut merged_hosts: Vec<SshHostConfig> = Vec::new();
+    let mut merged_meta: HashMap<String, ParsedSshConfigMeta> = HashMap::new();
+    let mut seen_ids: HashSet<String> = HashSet::new();
+    let mut chunk = String::new();
+
+    let flush_chunk = |buf: &mut String,
+                       out_hosts: &mut Vec<SshHostConfig>,
+                       out_meta: &mut HashMap<String, ParsedSshConfigMeta>,
+                       seen: &mut HashSet<String>| {
+        if buf.trim().is_empty() {
+            buf.clear();
+            return;
+        }
+        let (h_list, m_map) = parse_ssh_config_rich(buf);
+        buf.clear();
+        for h in h_list {
+            if seen.insert(h.id.clone()) {
+                if let Some(m) = m_map.get(&h.id) {
+                    out_meta.insert(h.id.clone(), m.clone());
+                }
+                out_hosts.push(h);
+            }
+        }
+    };
+
+    for line in raw.lines() {
+        let trimmed = line.split('#').next().unwrap_or("").trim();
+        if let Some((key, val)) = split_ssh_config_kv(trimmed) {
+            if key.eq_ignore_ascii_case("Include") {
+                flush_chunk(
+                    &mut chunk,
+                    &mut merged_hosts,
+                    &mut merged_meta,
+                    &mut seen_ids,
+                );
+                for pattern in val.split_whitespace() {
+                    for inc_path in expand_include_files(pattern, ssh_dir) {
+                        if let Ok(inc_raw) = fs::read_to_string(&inc_path) {
+                            let (inc_hosts, inc_meta) =
+                                parse_ssh_config_with_includes(&inc_raw, ssh_dir, depth + 1);
+                            for h in inc_hosts {
+                                if seen_ids.insert(h.id.clone()) {
+                                    if let Some(m) = inc_meta.get(&h.id) {
+                                        merged_meta.insert(h.id.clone(), m.clone());
+                                    }
+                                    merged_hosts.push(h);
+                                }
                             }
                         }
                     }
-                    continue;
                 }
+                continue;
             }
-            combined.push_str(line);
-            combined.push('\n');
         }
-        return parse_ssh_config_rich(&combined);
+        chunk.push_str(line);
+        chunk.push('\n');
     }
-    parse_ssh_config_rich(raw)
+    flush_chunk(
+        &mut chunk,
+        &mut merged_hosts,
+        &mut merged_meta,
+        &mut seen_ids,
+    );
+    (merged_hosts, merged_meta)
 }
 
 #[must_use]
@@ -964,9 +986,25 @@ Host bastion
         assert!(disk_raw.contains(&ref_id));
 
         let inv = svc.build_terminal_command_args(&saved.id, None, None)?;
+        assert!(!inv.extra_env.contains_key("AITER_ASKPASS_VALUE"));
+        let ep = inv
+            .extra_env
+            .get("AITER_ASKPASS_ENDPOINT")
+            .cloned()
+            .unwrap_or_default();
+        let tok = inv
+            .extra_env
+            .get("AITER_ASKPASS_TOKEN")
+            .cloned()
+            .unwrap_or_default();
+        assert!(!tok.is_empty() && !tok.contains("top-secret-password"));
         assert_eq!(
-            inv.extra_env.get("AITER_ASKPASS_VALUE").map(String::as_str),
+            crate::services::ssh_askpass::redeem_askpass_endpoint(&ep, &tok).as_deref(),
             Some("top-secret-password")
+        );
+        assert_eq!(
+            crate::services::ssh_askpass::redeem_askpass_endpoint(&ep, &tok),
+            None
         );
         assert!(inv.args.contains(&"2222".to_string()));
         assert!(inv.args.contains(&"ubuntu@staging.example.com".to_string()));

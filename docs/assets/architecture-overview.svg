@@ -19,7 +19,7 @@
 
     <rect x="300" y="70" width="232" height="82" rx="8" fill="#0B111E" stroke="#263550"/>
     <text x="316" y="94" font-weight="700" fill="#F8FAFC">design-system + skins</text>
-    <text x="316" y="114" fill="#94A3B8">7 Skins · 6 SVG Icon Packs</text>
+    <text x="316" y="114" fill="#94A3B8">12 Skins · 11 SVG Icon Packs</text>
     <text x="316" y="132" fill="#94A3B8">Glass Vibrancy + Solid Fallback</text>
 
     <rect x="548" y="70" width="232" height="82" rx="8" fill="#0B111E" stroke="#263550"/>

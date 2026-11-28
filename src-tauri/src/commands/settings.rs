@@ -10,7 +10,7 @@ use tauri::{AppHandle, Emitter, State};
 
 use crate::contracts::{AppSettings, BackgroundMediaKind, BackgroundMediaMeta};
 use crate::error::{AppError, ErrorCode};
-use crate::services::platform;
+use crate::shell;
 use crate::AppState;
 
 pub const MAX_BG_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
@@ -237,15 +237,15 @@ pub async fn settings_save(
     state
         .lsp_manager
         .set_idle_timeout_secs(normalized.lsp_idle_timeout_secs);
-    let _ = platform::menu::sync_app_menu(&app, normalized.locale);
-    let tray_res = platform::tray::sync_tray(&app, normalized.tray_enabled, normalized.locale);
-    let hotkey_res = platform::hotkey::sync_quick_terminal_hotkey(
+    let _ = shell::menu::sync_app_menu(&app, normalized.locale);
+    let tray_res = shell::tray::sync_tray(&app, normalized.tray_enabled, normalized.locale);
+    let hotkey_res = shell::hotkey::sync_quick_terminal_hotkey(
         &app,
         normalized.quick_terminal_enabled,
         &normalized.quick_terminal_hotkey,
     );
     if !normalized.quick_terminal_enabled {
-        platform::quick_terminal::destroy_quick_terminal(&app);
+        shell::quick_terminal::destroy_quick_terminal(&app);
     }
     let _ = app.emit("settings-changed", &normalized);
     tray_res?;

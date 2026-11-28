@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { useI18n } from '@/core/i18n';
 import { getShortcutKeycaps } from '@/core/shortcuts/registry';
 import { SkinIcon } from '@/design-system/icons';
-import { Keycap } from '@/design-system/primitives';
+import { Keycap, SegmentedControl } from '@/design-system/primitives';
 import { useSkinStore } from '@/skins';
 import type { PeekSelection } from './store';
 
@@ -44,6 +44,7 @@ export function SelectionFeedCapsule({
 
   return (
     <div
+      data-selection-capsule="true"
       style={{ top: `${selection.top}px`, left: `${selection.left}px` }}
       onMouseDown={(e) => e.preventDefault()}
       className="glass-surface modal-enter absolute z-30 flex flex-wrap items-center gap-1.5 rounded-skin-md px-2 py-1 text-[11px] select-none"
@@ -52,55 +53,45 @@ export function SelectionFeedCapsule({
         {rangeLabel}
       </span>
 
-      <div className="flex items-center gap-0.5 rounded-skin-sm bg-terminal/55 p-0.5">
-        {panes.length > 0 ? (
-          panes.map((pane) => {
-            const active = target === pane.id || (target === 'active' && pane.focused);
-            return (
-              <button
-                key={pane.id}
-                type="button"
-                onClick={() => setTarget(pane.id)}
-                data-tooltip={pane.title}
-                className={[
-                  'inline-flex h-[20px] cursor-pointer items-center gap-1 rounded-[4px] px-1.5 text-[10px] font-medium transition-colors',
-                  active ? 'bg-active text-primary' : 'text-muted hover:text-primary',
-                ].join(' ')}
-              >
-                <span className="font-mono tabular-nums-strict">{pane.index}</span>
-                {panes.length <= 3 ? (
-                  <span className="max-w-[54px] truncate">{pane.title}</span>
-                ) : null}
-              </button>
-            );
-          })
-        ) : (
-          <button
-            type="button"
-            onClick={() => setTarget('active')}
-            className={[
-              'inline-flex h-[20px] cursor-pointer items-center rounded-[4px] px-1.5 text-[10px] font-medium transition-colors',
-              target === 'active' ? 'bg-active text-primary' : 'text-muted hover:text-primary',
-            ].join(' ')}
-          >
-            {t('peek.targetActive')}
-          </button>
-        )}
-
-        {panes.length > 1 || panes.length === 0 ? (
-          <button
-            type="button"
-            onClick={() => setTarget('all')}
-            className={[
-              'inline-flex h-[20px] cursor-pointer items-center gap-1 rounded-[4px] px-1.5 text-[10px] font-medium transition-colors',
-              target === 'all' ? 'bg-active text-accent-alt' : 'text-muted hover:text-primary',
-            ].join(' ')}
-          >
-            <SkinIcon name="broadcast" size={14} packId={packId} />
-            <span>{t('peek.targetAll')}</span>
-          </button>
-        ) : null}
-      </div>
+      <SegmentedControl
+        size="xs"
+        value={
+          target === 'active'
+            ? (panes.find((p) => p.focused)?.id ?? panes[0]?.id ?? 'active')
+            : target
+        }
+        onChange={setTarget}
+        ariaLabel={t('peek.targetActive')}
+        options={[
+          ...(panes.length > 0
+            ? panes.map((pane) => ({
+                id: pane.id,
+                title: pane.title,
+                label: (
+                  <span className="inline-flex items-center gap-1">
+                    <span className="font-mono tabular-nums-strict">{pane.index}</span>
+                    {panes.length <= 3 ? (
+                      <span className="max-w-[54px] truncate">{pane.title}</span>
+                    ) : null}
+                  </span>
+                ),
+              }))
+            : [{ id: 'active', label: t('peek.targetActive') }]),
+          ...(panes.length > 1 || panes.length === 0
+            ? [
+                {
+                  id: 'all',
+                  label: (
+                    <span className="inline-flex items-center gap-1">
+                      <SkinIcon name="broadcast" size={14} packId={packId} />
+                      <span>{t('peek.targetAll')}</span>
+                    </span>
+                  ),
+                },
+              ]
+            : []),
+        ]}
+      />
 
       <button
         type="button"

@@ -42,3 +42,23 @@ export function isRemoteFsRoot(
 ): boolean {
   return workspaceKind === 'remote-sftp' || Boolean(projectRoot?.startsWith('sftp://'));
 }
+
+export function isInteractiveWorkspace(
+  workspaceKind: string,
+  projectRoot: string | null | undefined,
+): boolean {
+  return (
+    (projectRoot !== null && projectRoot !== undefined) ||
+    workspaceKind === 'scratch-home' ||
+    workspaceKind === 'database-workbench' ||
+    workspaceKind === 'ssh-workbench'
+  );
+}
+
+export function resolveEffectivePathForRoot(root: string, relPath: string): string {
+  const cleanRel = relPath.replace(/^\.\/+/, '').replace(/^\/+/, '');
+  const parsedSftp = parseSftpVirtualRoot(root);
+  const base = parsedSftp ? parsedSftp.remoteRoot : root.replace(/\/+$/, '') || '/';
+  if (!cleanRel) return base;
+  return base === '/' ? `/${cleanRel}` : `${base}/${cleanRel}`;
+}

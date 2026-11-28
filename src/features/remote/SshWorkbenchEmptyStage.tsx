@@ -8,7 +8,7 @@ import { useToastStore } from '@/core/toast';
 import { SkinIcon } from '@/design-system/icons';
 import { SkinAmbientStage } from '@/design-system/primitives';
 import { useSkinStore } from '@/skins';
-import { parseSshCommand, resolveHostDisplayTarget } from './sshCommandParser';
+import { resolveAndSavePastedSshCommand, resolveHostDisplayTarget } from './sshCommandParser';
 import { useRemoteStore } from './store';
 
 export interface SshWorkbenchEmptyStageProps {
@@ -30,6 +30,7 @@ export function SshWorkbenchEmptyStage({
 
   const hosts = useRemoteStore((s) => s.hosts);
   const saveHost = useRemoteStore((s) => s.saveHost);
+  const testHost = useRemoteStore((s) => s.testHost);
   const [pasteCmd, setPasteCmd] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
@@ -41,56 +42,28 @@ export function SshWorkbenchEmptyStage({
   }, [hosts]);
 
   const handlePasteConnect = async () => {
-    const parsed = parseSshCommand(pasteCmd);
-    if (!parsed) {
-      showToast(t('remote.cliParseEmptyToast'), 'error');
-      return;
-    }
-    const existing = hosts.find(
-      (h) =>
-        h.role !== 'git-identity' &&
-        h.host.toLowerCase() === parsed.host.toLowerCase() &&
-        h.port === parsed.port &&
-        (!parsed.username || h.username === parsed.username),
-    );
-    if (existing) {
-      setPasteCmd('');
-      if (existing.role === 'sftp-only') {
-        onOpenSftpInline(existing);
-      } else {
-        onConnectSsh(existing, 'tab');
-      }
-      return;
-    }
     setSubmitting(true);
     try {
-      const saved = await saveHost({
-        host: {
-          id: '',
-          name: parsed.name || parsed.host,
-          group: null,
-          host: parsed.host,
-          port: parsed.port,
-          username: parsed.username || 'root',
-          authMethod: parsed.authMethod ?? 'agent',
-          privateKeyPath: parsed.privateKeyPath ?? null,
-          secretRefId: null,
-          jumpHostId: null,
-          defaultRemoteDir: null,
-          envTag: null,
-          env: null,
-          source: 'aiter',
-          role: 'server',
-          roleOverride: null,
-          pinnedProjectRoots: [],
-          workbenchVisible: true,
-          lastConnectedAtMs: null,
-        },
-        secretValue: null,
-        clearSecret: false,
-      });
+      const target = await resolveAndSavePastedSshCommand(pasteCmd, hosts, saveHost);
+      if (!target) {
+        showToast(t('remote.cliParseEmptyToast'), 'error');
+        return;
+      }
       setPasteCmd('');
-      onConnectSsh(saved, 'tab');
+      if (target.role === 'git-identity') {
+        const res = await testHost(target.id);
+        const detail = res.serverBanner === 'Git SSH' ? t('remote.gitSshAuthBadge') : res.message;
+        showToast(
+          res.ok
+            ? t('remote.testOkToast', { ms: Number(res.latencyMs), msg: detail })
+            : t('remote.testFailToast', { msg: detail }),
+          res.ok ? 'info' : 'error',
+        );
+      } else if (target.role === 'sftp-only') {
+        onOpenSftpInline(target);
+      } else {
+        onConnectSsh(target, 'tab');
+      }
     } catch (err: unknown) {
       showToast(formatAppError(normalizeIpcError(err), t), 'error');
     } finally {
@@ -101,7 +74,7 @@ export function SshWorkbenchEmptyStage({
   return (
     <div
       data-ssh-workbench-empty="true"
-      className="panel-island relative flex h-full w-full flex-col items-center justify-center overflow-y-auto rounded-skin-md bg-workspace/45 px-6 py-8"
+      className="panel-island relative flex h-full w-full flex-col items-center justify-center overflow-y-auto rounded-skin-md bg-drawer px-6 py-8"
     >
       <SkinAmbientStage variant="subtle" chromeStyle={chromeStyle} fxEnabled={fxEnabled} />
       <div className="relative z-10 flex w-full max-w-[540px] flex-col gap-5">

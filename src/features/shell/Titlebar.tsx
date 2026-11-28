@@ -152,7 +152,7 @@ export function Titlebar() {
   const showOpenProjectBtn = !hasProject && !isDbWorkbench && !isSshWorkbench;
   const compactLeftSpacer = !hasSidebar || sidebarCollapsed;
   const leftBtnCount = (hasSidebar ? 1 : 0) + (showOpenProjectBtn ? 1 : 0);
-  const leftBtnsWidthPx = leftBtnCount > 0 ? leftBtnCount * 28 + (leftBtnCount - 1) * 4 : 0;
+  const leftBtnsWidthPx = leftBtnCount > 0 ? leftBtnCount * 32 + (leftBtnCount - 1) * 4 : 0;
   const trafficSpacerStyle = showTrafficLights
     ? { width: 'var(--dim-traffic-lights-safe-w, 76px)' }
     : { width: '2px' };
@@ -246,6 +246,7 @@ export function Titlebar() {
                   draggable={!isEditing}
                   data-strip-item={tab.id}
                   data-active={isActive ? 'true' : 'false'}
+                  data-unread={!isActive && hasUnread ? 'true' : undefined}
                   onDragStart={(e) => {
                     if (isEditing) return;
                     setDraggingTabId(tab.id);
@@ -283,7 +284,6 @@ export function Titlebar() {
                     'tab-enter group glass-pill skin-tab flex h-[24px] shrink-0 items-center gap-1 rounded-skin-sm text-[11px]',
                     canClose && !isEditing ? 'pr-1.5' : '',
                     isActive ? 'text-primary' : 'text-secondary opacity-80',
-                    !isActive && hasUnread ? 'border-strong' : '',
                     isDropTarget ? 'border-strong ring-1 ring-inset ring-accent-alt' : '',
                   ].join(' ')}
                 >
@@ -391,10 +391,11 @@ export function Titlebar() {
           <button
             type="button"
             aria-label={t('titlebar.attentionPendingAria')}
+            data-tone="danger"
             data-tooltip={attentionTooltip}
             data-tooltip-keys={encodeTooltipKeys(getShortcutKeycaps('terminal.jumpNextAttention'))}
             onClick={() => jumpNextAttention()}
-            className="glass-pill inline-flex h-[24px] cursor-pointer items-center gap-1 rounded-skin-sm border border-status-deleted/40 bg-status-deleted/12 px-2 text-[10.5px] font-medium text-status-deleted tabular-nums-strict transition-colors hover:border-status-deleted/70"
+            className="glass-pill inline-flex h-[24px] cursor-pointer items-center gap-1 rounded-skin-sm px-2 text-[10.5px] font-medium text-status-deleted tabular-nums-strict transition-colors"
           >
             <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-status-deleted" />
             <span>{t('titlebar.attentionPending', { count: attentionCount })}</span>

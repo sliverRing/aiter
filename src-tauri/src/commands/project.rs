@@ -10,7 +10,7 @@ use crate::contracts::{
 };
 use crate::error::{AppError, ErrorCode};
 use crate::services::platform::encode_query_component;
-use crate::services::platform::quick_terminal::build_workspace_window;
+use crate::shell::quick_terminal::build_workspace_window;
 use crate::AppState;
 
 #[tauri::command]
@@ -25,9 +25,13 @@ pub async fn project_list_recent(
 
 #[tauri::command]
 pub async fn project_get_config(
+    window: tauri::Window,
     state: State<'_, AppState>,
     project_root: String,
 ) -> Result<ProjectConfig, AppError> {
+    state
+        .window_registry
+        .authorize_project_root(window.label(), &project_root)?;
     let cfg = state.config_service.clone();
     tauri::async_runtime::spawn_blocking(move || cfg.get_project(&project_root))
         .await
@@ -41,17 +45,9 @@ pub async fn project_save_config(
     project_root: String,
     patch: ProjectConfigPatch,
 ) -> Result<ProjectConfig, AppError> {
-    if state
+    state
         .window_registry
-        .window_remote_snapshot(window.label())
-        .0
-        == WorkspaceKind::RemoteSftp
-    {
-        return Err(AppError::new(
-            ErrorCode::InvalidInput,
-            "Project config cannot be saved from a Remote SFTP workspace",
-        ));
-    }
+        .authorize_project_root(window.label(), &project_root)?;
     let cfg = state.config_service.clone();
     tauri::async_runtime::spawn_blocking(move || cfg.save_project_patch(&project_root, patch))
         .await
@@ -294,7 +290,7 @@ pub fn window_close_check_return_welcome(
     }
     let has_other_window = app.webview_windows().keys().any(|lbl| {
         lbl != window_label
-            && lbl != crate::services::platform::quick_terminal::QUICK_TERMINAL_LABEL
+            && lbl != crate::shell::quick_terminal::QUICK_TERMINAL_LABEL
             && !lbl.starts_with("peek-")
     });
     Ok(!has_other_window)

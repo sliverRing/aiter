@@ -81,6 +81,7 @@ pub enum GitHunkAction {
 pub enum GitSyncAction {
     Pull,
     Push,
+    PushForceWithLease,
     Fetch,
 }
 

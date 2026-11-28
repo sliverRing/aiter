@@ -92,11 +92,17 @@
     --text-primary: #fffbf2;
     --text-secondary: #f6e7c1;
     --text-muted: #e8d29c;
+    --accent: #f6e7c1;
     --accent-alt: #f6e7c1;
     background: #8e1b2a;
     border-color: #8e1b2a;
     color: #fffbf2;
     box-shadow: inset 0 -2px 0 #d4ab54;
+  }
+
+  :root[data-chrome-style="arcade"] .skin-tab[data-active="true"] .file-type-icon {
+    --file-icon-fg: #f6e7c1;
+    color: #f6e7c1;
   }
 
   :root[data-chrome-style="arcade"] .skin-tab[data-active="true"] span:not([data-badge="true"]),

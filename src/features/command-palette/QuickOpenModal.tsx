@@ -8,6 +8,7 @@ import {
   historyAiSessionsScan,
   normalizeIpcError,
 } from '@/core/ipc';
+import { getShortcutKeycaps } from '@/core/shortcuts/registry';
 import { useToastStore } from '@/core/toast';
 import { DbTableIcon, FileTypeIcon, SkinIcon } from '@/design-system/icons';
 import { Keycap, ModalShell, usePresence } from '@/design-system/primitives';
@@ -346,9 +347,21 @@ export function QuickOpenModal() {
     setQuickOpenVisible(false);
     if (item.kind === 'ssh') {
       if (openSftp || item.host.role === 'sftp-only') {
-        void openSftpWindow(item.host.id, item.host.defaultRemoteDir).catch((err: unknown) =>
-          showToast(formatAppError(normalizeIpcError(err), t), 'error'),
-        );
+        if (workspaceKind === 'ssh-workbench') {
+          const ws = useWorkspaceStore.getState();
+          if (ws.sidebarCollapsed) ws.toggleSidebar();
+          const rem = useRemoteStore.getState();
+          rem.setWorkbenchTab('sftp');
+          rem.setWorkbenchSftpLockedHostId(item.host.id);
+          void rem
+            .bindWorkbenchSftpHost(item.host.id, item.host.defaultRemoteDir)
+            .then((b) => useTreeStore.getState().initProject(b.virtualRoot, { remote: true }))
+            .catch((err: unknown) => showToast(formatAppError(normalizeIpcError(err), t), 'error'));
+        } else {
+          void openSftpWindow(item.host.id, item.host.defaultRemoteDir).catch((err: unknown) =>
+            showToast(formatAppError(normalizeIpcError(err), t), 'error'),
+          );
+        }
       } else {
         openSshSession(item.host, 'tab');
       }
@@ -587,8 +600,15 @@ export function QuickOpenModal() {
                   ) : null}
                 </div>
                 {entry.kind === 'ssh' && idx === activeIdx ? (
-                  <span className="shrink-0 font-mono text-[10px] text-muted">
-                    {t('quickOpen.sshEnterHint')}
+                  <span className="inline-flex shrink-0 items-center gap-1.5 text-[10px] text-muted">
+                    <span className="inline-flex items-center gap-1">
+                      <Keycap keys={['Enter']} />
+                      <span>SSH</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <Keycap keys={getShortcutKeycaps('terminal.draftSend')} />
+                      <span>SFTP</span>
+                    </span>
                   </span>
                 ) : null}
               </button>

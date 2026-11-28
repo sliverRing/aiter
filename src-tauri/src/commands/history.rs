@@ -5,24 +5,12 @@ use tauri::State;
 use crate::contracts::{
     AiSessionBindRequest, AiSessionDetail, AiSessionSummary, CommandHistoryEntry,
     DraftHistoryEntry, HistoryScope, HotExitState, NamedLayoutTemplate, ProjectLastLayout,
-    SavedWindowEntry, SessionCliKind, WindowRestorePlan, WorkspaceSnapshotRecord,
+    SessionCliKind, WindowRestorePlan, WorkspaceSnapshotRecord,
 };
 use crate::error::{AppError, ErrorCode};
 use crate::services::history::AiSessionQuery;
 use crate::services::platform::resolve_home_dir;
 use crate::AppState;
-
-#[tauri::command]
-pub async fn history_windows_save(
-    state: State<'_, AppState>,
-    windows: Vec<SavedWindowEntry>,
-    clean_quit: bool,
-) -> Result<(), AppError> {
-    let svc = state.history_service.clone();
-    tauri::async_runtime::spawn_blocking(move || svc.save_window_session(windows, clean_quit))
-        .await
-        .map_err(|err| AppError::new(ErrorCode::ConfigIoError, err.to_string()))?
-}
 
 #[tauri::command]
 pub async fn history_windows_restore_plan(
@@ -75,9 +63,13 @@ pub async fn history_heartbeat_ack(state: State<'_, AppState>) -> Result<(), App
 
 #[tauri::command]
 pub async fn history_snapshots_list(
+    window: tauri::Window,
     state: State<'_, AppState>,
     project_root: String,
 ) -> Result<Vec<WorkspaceSnapshotRecord>, AppError> {
+    state
+        .window_registry
+        .authorize_project_root(window.label(), &project_root)?;
     let svc = state.history_service.clone();
     tauri::async_runtime::spawn_blocking(move || svc.list_snapshots(&project_root))
         .await
@@ -86,12 +78,16 @@ pub async fn history_snapshots_list(
 
 #[tauri::command]
 pub async fn history_snapshot_save(
+    window: tauri::Window,
     state: State<'_, AppState>,
     project_root: String,
     label: Option<String>,
     pinned: bool,
     layout: ProjectLastLayout,
 ) -> Result<WorkspaceSnapshotRecord, AppError> {
+    state
+        .window_registry
+        .authorize_project_root(window.label(), &project_root)?;
     let svc = state.history_service.clone();
     tauri::async_runtime::spawn_blocking(move || {
         svc.save_snapshot(&project_root, label.as_deref(), pinned, &layout)

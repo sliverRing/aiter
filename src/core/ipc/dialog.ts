@@ -21,11 +21,15 @@ export async function pickExportTextPath(
   return typeof result === 'string' && result.length > 0 ? result : null;
 }
 
-export async function pickExecutableFile(title?: string): Promise<string | null> {
+export async function pickExecutableFile(
+  title?: string,
+  defaultPath?: string,
+): Promise<string | null> {
   const result = await open({
     directory: false,
     multiple: false,
     ...(title !== undefined ? { title } : {}),
+    ...(defaultPath !== undefined ? { defaultPath } : {}),
   });
   return typeof result === 'string' && result.length > 0 ? result : null;
 }

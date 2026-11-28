@@ -187,11 +187,12 @@ export async function formatTabDocument(
   adapter: TabControllerAdapter,
   tabId: string,
 ): Promise<void> {
-  const root = adapter.getRoot();
   const tab = adapter.getTab(tabId);
+  const root = tab?.projectRoot ?? adapter.getRoot();
   if (
     !root ||
     !tab ||
+    isGlassTabProdLocked(tab) ||
     tab.loading ||
     adapter.isBusyFormatting() ||
     tab.fileData?.isBinary ||

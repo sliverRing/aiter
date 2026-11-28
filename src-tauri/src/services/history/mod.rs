@@ -42,6 +42,7 @@ pub struct AiSessionQuery<'a> {
 pub struct HistoryService {
     data_dir: PathBuf,
     conn: Arc<Mutex<Connection>>,
+    window_session_lock: Arc<Mutex<()>>,
 }
 
 impl HistoryService {
@@ -51,6 +52,7 @@ impl HistoryService {
         Ok(Self {
             data_dir,
             conn: Arc::new(Mutex::new(conn)),
+            window_session_lock: Arc::new(Mutex::new(())),
         })
     }
 
@@ -60,11 +62,22 @@ impl HistoryService {
             .map_err(|_| AppError::new(ErrorCode::InternalError, "History DB lock poisoned"))
     }
 
+    fn lock_window_session(&self) -> Result<MutexGuard<'_, ()>, AppError> {
+        self.window_session_lock.lock().map_err(|_| {
+            AppError::new(
+                ErrorCode::InternalError,
+                "Window session file lock poisoned",
+            )
+        })
+    }
+
     pub fn begin_boot_and_build_restore_plan(&self) -> Result<WindowRestorePlan, AppError> {
+        let _guard = self.lock_window_session()?;
         window_session::begin_boot_and_build_restore_plan(&self.data_dir, Utc::now().timestamp())
     }
 
     pub fn ack_boot_heartbeat(&self) -> Result<(), AppError> {
+        let _guard = self.lock_window_session()?;
         window_session::ack_boot_heartbeat(&self.data_dir)
     }
 
@@ -73,10 +86,12 @@ impl HistoryService {
         windows: Vec<SavedWindowEntry>,
         clean_quit: bool,
     ) -> Result<(), AppError> {
+        let _guard = self.lock_window_session()?;
         window_session::save_window_session(&self.data_dir, windows, clean_quit)
     }
 
     pub fn remove_window_from_session(&self, window_label: &str) -> Result<(), AppError> {
+        let _guard = self.lock_window_session()?;
         window_session::remove_window_from_session(&self.data_dir, window_label)
     }
 

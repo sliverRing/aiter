@@ -8,19 +8,11 @@ import type {
   HotExitState,
   NamedLayoutTemplate,
   ProjectLastLayout,
-  SavedWindowEntry,
   SessionCliKind,
   WindowRestorePlan,
   WorkspaceSnapshotRecord,
 } from '@/core/contracts/generated';
 import { invokeCommand } from './client';
-
-export async function historyWindowsSave(
-  windows: SavedWindowEntry[],
-  cleanQuit: boolean,
-): Promise<void> {
-  await invokeCommand<void>('history_windows_save', { windows, cleanQuit });
-}
 
 export async function historyWindowsRestorePlan(): Promise<WindowRestorePlan> {
   return invokeCommand<WindowRestorePlan>('history_windows_restore_plan');

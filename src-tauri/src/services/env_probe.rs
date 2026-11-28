@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 
 use crate::contracts::{EnvProbeSource, EnvSummary};
 
-const PROBE_TIMEOUT: Duration = Duration::from_millis(2000);
+const PROBE_TIMEOUT: Duration = Duration::from_millis(5000);
+const LOGIN_FALLBACK_TIMEOUT: Duration = Duration::from_millis(2000);
 const MAX_PROBE_STDOUT_BYTES: u64 = 1024 * 1024;
 const PROBE_START_SENTINEL: &str = "__AITER_ENV_BEGIN__";
 const PROBE_END_SENTINEL: &str = "__AITER_ENV_END__";
@@ -137,7 +138,9 @@ impl EnvService {
     pub fn summary(&self) -> EnvSummary {
         let env = self.get_or_probe();
         let path_val = env.env_map.get("PATH").map_or("", String::as_str);
-        let path_entries = path_val.split(':').filter(|s| !s.is_empty()).count();
+        let path_entries = std::env::split_paths(path_val)
+            .filter(|s| !s.as_os_str().is_empty())
+            .count();
         let detected_bins = WELL_KNOWN_CLIS
             .iter()
             .filter(|bin| find_executable_in_path(bin, path_val).is_some())
@@ -159,9 +162,13 @@ pub fn probe_blocking(shell_override: Option<&str>) -> ResolvedEnv {
     let started = Instant::now();
     let shell = resolve_default_shell(shell_override);
     let probe_args = login_env_args(&shell);
+    let login_only_args = login_only_env_args(&shell);
 
-    if let Some(raw) = run_probe_command(&shell, &probe_args, PROBE_TIMEOUT) {
+    if let Some(raw) = run_probe_command(&shell, &probe_args, PROBE_TIMEOUT)
+        .or_else(|| run_probe_command(&shell, &login_only_args, LOGIN_FALLBACK_TIMEOUT))
+    {
         let mut env_map = parse_null_env(&raw);
+        hydrate_essential_env(&mut env_map);
         let native_path = env_map.get("PATH").cloned().unwrap_or_default();
         env_map.insert("PATH".to_string(), merge_fallback_paths(&native_path));
         return ResolvedEnv {
@@ -177,6 +184,7 @@ pub fn probe_blocking(shell_override: Option<&str>) -> ResolvedEnv {
     for ephemeral in ["SHLVL", "PWD", "OLDPWD", "_"] {
         env_map.remove(ephemeral);
     }
+    hydrate_essential_env(&mut env_map);
     let native_path = env_map.get("PATH").cloned().unwrap_or_default();
     env_map.insert("PATH".to_string(), merge_fallback_paths(&native_path));
 
@@ -186,6 +194,37 @@ pub fn probe_blocking(shell_override: Option<&str>) -> ResolvedEnv {
         env_map,
         source: EnvProbeSource::Fallback,
         duration_ms: u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX),
+    }
+}
+
+fn hydrate_essential_env(env_map: &mut HashMap<String, String>) {
+    for key in ["HOME", "USER", "LOGNAME", "TMPDIR", "SSH_AUTH_SOCK"] {
+        let missing = env_map.get(key).is_none_or(|v| v.trim().is_empty());
+        if missing {
+            if let Ok(val) = std::env::var(key) {
+                if !val.trim().is_empty() {
+                    env_map.insert(key.to_string(), val);
+                }
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if env_map
+        .get("SSH_AUTH_SOCK")
+        .is_none_or(|v| v.trim().is_empty())
+    {
+        if let Some(sock) = Command::new("/bin/launchctl")
+            .args(["getenv", "SSH_AUTH_SOCK"])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            env_map.insert("SSH_AUTH_SOCK".to_string(), sock);
+        }
     }
 }
 
@@ -217,12 +256,38 @@ fn login_env_args(shell: &str) -> [&'static str; 4] {
     }
 }
 
+fn login_only_env_args(shell: &str) -> [&'static str; 3] {
+    let base = Path::new(shell)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("zsh");
+    match base {
+        "fish" => [
+            "-l",
+            "-c",
+            "printf '__AITER_ENV_BEGIN__\\0'; env -0; printf '\\0__AITER_ENV_END__'",
+        ],
+        _ => [
+            "-l",
+            "-c",
+            "printf '__AITER_ENV_BEGIN__\\0'; command env -0; printf '\\0__AITER_ENV_END__'",
+        ],
+    }
+}
+
 fn run_probe_command(shell: &str, args: &[&str], timeout: Duration) -> Option<Vec<u8>> {
     let mut cmd = Command::new(shell);
     cmd.args(args)
+        .env("DISABLE_AUTO_UPDATE", "true")
+        .env("ZSH_DISABLE_COMPFIX", "true")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        if home.is_dir() {
+            cmd.current_dir(home);
+        }
+    }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -297,19 +362,28 @@ pub fn parse_null_env(raw: &[u8]) -> HashMap<String, String> {
 
 pub fn merge_fallback_paths(existing: &str) -> String {
     let mut seen = HashSet::new();
-    let mut ordered = Vec::new();
-    for segment in existing.split(':').filter(|s| !s.is_empty()) {
-        if seen.insert(segment.to_string()) {
-            ordered.push(segment.to_string());
+    let mut ordered: Vec<PathBuf> = Vec::new();
+    for segment in std::env::split_paths(existing).filter(|s| !s.as_os_str().is_empty()) {
+        if seen.insert(segment.clone()) {
+            ordered.push(segment);
         }
     }
     for candidate in supplemental_paths() {
-        let s = candidate.to_string_lossy().to_string();
-        if candidate.is_dir() && seen.insert(s.clone()) {
-            ordered.push(s);
+        if candidate.is_dir() && seen.insert(candidate.clone()) {
+            ordered.push(candidate);
         }
     }
-    ordered.join(":")
+    std::env::join_paths(&ordered).map_or_else(
+        |_| {
+            let sep = if cfg!(windows) { ";" } else { ":" };
+            ordered
+                .iter()
+                .map(|p| p.to_string_lossy().to_string())
+                .collect::<Vec<_>>()
+                .join(sep)
+        },
+        |os| os.to_string_lossy().to_string(),
+    )
 }
 
 fn supplemental_paths() -> Vec<PathBuf> {
@@ -389,11 +463,26 @@ pub fn parse_nvm_semver(dir_name: &str) -> (u64, u64, u64) {
 }
 
 pub fn find_executable_in_path(bin: &str, path_env: &str) -> Option<PathBuf> {
-    for dir in path_env.split(':').filter(|s| !s.is_empty()) {
-        let candidate = Path::new(dir).join(bin);
+    let has_ext = Path::new(bin).extension().is_some();
+    for dir in std::env::split_paths(path_env).filter(|d| !d.as_os_str().is_empty()) {
+        let candidate = dir.join(bin);
         if is_executable(&candidate) {
             return Some(candidate);
         }
+        #[cfg(windows)]
+        if !has_ext {
+            let pathext =
+                std::env::var("PATHEXT").unwrap_or_else(|_| ".EXE;.CMD;.BAT;.COM".to_string());
+            for ext in pathext.split(';').map(str::trim).filter(|e| !e.is_empty()) {
+                let norm_ext = ext.trim_start_matches('.');
+                let with_ext = dir.join(format!("{bin}.{norm_ext}"));
+                if is_executable(&with_ext) {
+                    return Some(with_ext);
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = has_ext;
     }
     None
 }
@@ -424,15 +513,13 @@ pub fn detect_executable_three_state(
         };
     }
 
-    if clean.starts_with('/') || clean.starts_with("~/") {
+    if clean.starts_with('/') || clean.starts_with("~/") || Path::new(clean).is_absolute() {
         let abs = expand_tilde(clean);
         if is_executable(&abs) {
             let parent_dir = abs.parent().map(|p| p.to_string_lossy().to_string());
-            let in_native = parent_dir.as_deref().is_some_and(|dir| {
-                native_path
-                    .split(':')
-                    .map(str::trim)
-                    .any(|entry| !entry.is_empty() && entry == dir)
+            let in_native = abs.parent().is_some_and(|dir| {
+                std::env::split_paths(native_path)
+                    .any(|entry| !entry.as_os_str().is_empty() && entry == dir)
             });
             return DetectResult {
                 installed: true,

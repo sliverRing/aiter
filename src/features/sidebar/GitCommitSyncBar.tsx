@@ -2,9 +2,13 @@ import { useState } from 'react';
 
 import type { GitSyncAction } from '@/core/contracts/generated';
 import { formatAppError, useI18n } from '@/core/i18n';
-import { gitCommit, gitLog, gitSync, normalizeIpcError } from '@/core/ipc';
+import { gitCommit, gitLog, gitStageFiles, gitSync, normalizeIpcError } from '@/core/ipc';
+import { getPrimaryModPrefix } from '@/core/shortcuts/registry';
 import { useToastStore } from '@/core/toast';
+import { SkinIcon } from '@/design-system/icons';
 import { Checkbox } from '@/design-system/primitives';
+import { useWorkspaceStore } from '@/features/workspace';
+import { useSkinStore } from '@/skins';
 
 export interface GitCommitSyncBarProps {
   projectRoot: string;
@@ -13,6 +17,12 @@ export interface GitCommitSyncBarProps {
   ahead: number;
   behind: number;
   onMutated: () => void;
+}
+
+export function isNonFastForwardPushError(rawMessage: string): boolean {
+  return /(non-fast-forward|fetch first|\[rejected\]|tip of your current branch is behind)/i.test(
+    rawMessage,
+  );
 }
 
 export function GitCommitSyncBar({
@@ -24,7 +34,9 @@ export function GitCommitSyncBar({
   onMutated,
 }: GitCommitSyncBarProps) {
   const { t } = useI18n();
+  const packId = useSkinStore((s) => s.activeSkin.icons.packId);
   const showToast = useToastStore((s) => s.showToast);
+  const requestConfirm = useWorkspaceStore((s) => s.requestConfirm);
 
   const [message, setMessage] = useState('');
   const [amend, setAmend] = useState(false);
@@ -52,9 +64,16 @@ export function GitCommitSyncBar({
       showToast(t('git.commitEmptyHint'), 'info');
       return;
     }
-    if (committing) return;
+    if (stagedCount === 0 && totalChangeCount === 0 && !amend) {
+      showToast(t('git.commitNoChangesHint'), 'info');
+      return;
+    }
+    if (committing || syncingAction !== null) return;
     setCommitting(true);
     try {
+      if (stagedCount === 0 && totalChangeCount > 0) {
+        await gitStageFiles(projectRoot, []);
+      }
       const res = await gitCommit(projectRoot, trimmed, amend);
       setMessage('');
       setAmend(false);
@@ -68,24 +87,46 @@ export function GitCommitSyncBar({
   };
 
   const handleSync = async (action: GitSyncAction) => {
-    if (syncingAction !== null) return;
+    if (syncingAction !== null || committing) return;
     setSyncingAction(action);
     try {
       const res = await gitSync(projectRoot, action);
-      showToast(
-        t('git.syncSuccessToast', { summary: res.summary || action.toUpperCase() }),
-        'info',
-      );
+      const fallbackLabel = action === 'pushForceWithLease' ? 'PUSH' : action.toUpperCase();
+      showToast(t('git.syncSuccessToast', { summary: res.summary || fallbackLabel }), 'info');
       onMutated();
     } catch (err: unknown) {
-      showToast(formatAppError(normalizeIpcError(err), t), 'error');
+      const ipcErr = normalizeIpcError(err);
+      if (action === 'push' && isNonFastForwardPushError(ipcErr.message)) {
+        requestConfirm({
+          title: t('git.forcePushConfirmTitle'),
+          body: t('git.forcePushConfirmBody'),
+          confirmLabel: t('git.forcePushAction'),
+          onConfirm: () => {
+            void handleSync('pushForceWithLease');
+          },
+        });
+      } else {
+        showToast(formatAppError(ipcErr, t), 'error');
+      }
     } finally {
       setSyncingAction(null);
     }
   };
 
-  const canCommit = Boolean(message.trim()) && (stagedCount > 0 || amend) && !committing;
   const syncBusy = syncingAction !== null;
+  const canCommit =
+    Boolean(message.trim()) &&
+    (stagedCount > 0 || totalChangeCount > 0 || amend) &&
+    !committing &&
+    !syncBusy;
+  const isPushing = syncingAction === 'push' || syncingAction === 'pushForceWithLease';
+  const commitLabel = committing
+    ? t('git.committing')
+    : stagedCount === 0 && totalChangeCount > 0
+      ? `${amend ? t('git.stageAndAmendButton') : t('git.stageAndCommitButton')} (${totalChangeCount})`
+      : stagedCount > 0
+        ? `${t('git.commitButton')} (${stagedCount})`
+        : t('git.commitButton');
 
   return (
     <div className="space-y-1.5 border-b border-subtle px-2 pb-2">
@@ -101,7 +142,7 @@ export function GitCommitSyncBar({
             void handleCommit();
           }
         }}
-        placeholder={t('git.commitPlaceholder')}
+        placeholder={t('git.commitPlaceholder', { mod: getPrimaryModPrefix() })}
         className="skin-input w-full resize-none px-2 py-1.5 text-[11px] leading-snug text-primary placeholder:text-muted outline-none"
       />
 
@@ -109,13 +150,13 @@ export function GitCommitSyncBar({
         <div className="flex items-center gap-1.5 text-[10.5px] text-secondary select-none hover:text-primary">
           <Checkbox
             checked={amend}
-            disabled={committing}
+            disabled={committing || syncBusy}
             onCheckedChange={handleToggleAmend}
             label={t('git.amendLabel')}
           />
           <button
             type="button"
-            disabled={committing}
+            disabled={committing || syncBusy}
             onClick={() => handleToggleAmend(!amend)}
             className="cursor-pointer disabled:cursor-not-allowed"
           >
@@ -127,24 +168,39 @@ export function GitCommitSyncBar({
           type="button"
           disabled={!canCommit}
           onClick={() => void handleCommit()}
-          data-tooltip={
-            stagedCount === 0 && !amend && totalChangeCount > 0 ? t('git.stageAllAria') : undefined
-          }
-          className="skin-btn-primary h-[24px] cursor-pointer px-2.5 text-[11px] font-medium disabled:cursor-default disabled:opacity-45"
+          className="skin-btn-primary inline-flex h-[24px] cursor-pointer items-center gap-1 px-2.5 text-[11px] font-medium disabled:cursor-default disabled:opacity-45"
         >
-          {committing ? t('git.committing') : t('git.commitButton')}
+          {committing ? (
+            <SkinIcon
+              name="resume-session"
+              size={14}
+              packId={packId}
+              className="shrink-0 animate-spin"
+            />
+          ) : null}
+          <span>{commitLabel}</span>
         </button>
       </div>
 
       <div className="grid grid-cols-3 gap-1">
         <button
           type="button"
-          disabled={syncBusy}
+          disabled={syncBusy || committing}
           onClick={() => void handleSync('pull')}
           className="flex h-[22px] cursor-pointer items-center justify-center gap-1 rounded-skin-sm border border-subtle bg-surface/55 px-1 text-[10.5px] text-secondary transition-colors hover:border-strong hover:text-primary disabled:opacity-45"
         >
-          <span>{t('git.pullButton')}</span>
-          {behind > 0 ? (
+          {syncingAction === 'pull' ? (
+            <SkinIcon
+              name="resume-session"
+              size={14}
+              packId={packId}
+              className="shrink-0 animate-spin"
+            />
+          ) : null}
+          <span className="truncate">
+            {syncingAction === 'pull' ? t('git.pulling') : t('git.pullButton')}
+          </span>
+          {behind > 0 && syncingAction !== 'pull' ? (
             <span className="font-mono text-[9.5px] text-status-modified tabular-nums-strict">
               ↓{behind}
             </span>
@@ -152,12 +208,20 @@ export function GitCommitSyncBar({
         </button>
         <button
           type="button"
-          disabled={syncBusy}
+          disabled={syncBusy || committing}
           onClick={() => void handleSync('push')}
           className="flex h-[22px] cursor-pointer items-center justify-center gap-1 rounded-skin-sm border border-subtle bg-surface/55 px-1 text-[10.5px] text-secondary transition-colors hover:border-strong hover:text-primary disabled:opacity-45"
         >
-          <span>{t('git.pushButton')}</span>
-          {ahead > 0 ? (
+          {isPushing ? (
+            <SkinIcon
+              name="resume-session"
+              size={14}
+              packId={packId}
+              className="shrink-0 animate-spin"
+            />
+          ) : null}
+          <span className="truncate">{isPushing ? t('git.pushing') : t('git.pushButton')}</span>
+          {ahead > 0 && !isPushing ? (
             <span className="font-mono text-[9.5px] text-accent-alt tabular-nums-strict">
               ↑{ahead}
             </span>
@@ -165,11 +229,21 @@ export function GitCommitSyncBar({
         </button>
         <button
           type="button"
-          disabled={syncBusy}
+          disabled={syncBusy || committing}
           onClick={() => void handleSync('fetch')}
           className="flex h-[22px] cursor-pointer items-center justify-center gap-1 rounded-skin-sm border border-subtle bg-surface/55 px-1 text-[10.5px] text-secondary transition-colors hover:border-strong hover:text-primary disabled:opacity-45"
         >
-          <span>{t('git.fetchButton')}</span>
+          {syncingAction === 'fetch' ? (
+            <SkinIcon
+              name="resume-session"
+              size={14}
+              packId={packId}
+              className="shrink-0 animate-spin"
+            />
+          ) : null}
+          <span className="truncate">
+            {syncingAction === 'fetch' ? t('git.fetching') : t('git.fetchButton')}
+          </span>
         </button>
       </div>
     </div>

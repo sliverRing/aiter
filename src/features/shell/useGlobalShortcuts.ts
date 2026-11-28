@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 
+import { isInteractiveWorkspace } from '@/core/sftpVirtualRoot';
 import { isActionAllowedInScope, resolveActiveFocusScope } from '@/core/shortcuts/focusScope';
 import { isMacPlatform } from '@/core/shortcuts/registry';
 import { usePeekStore } from '@/features/peek';
@@ -21,10 +22,7 @@ export function useGlobalShortcuts() {
         const activePaneSearchOpen = Boolean(
           activeTab && term.panes[activeTab.focusedPaneId]?.searchOpen,
         );
-        const inWorkspace =
-          ws.projectRoot !== null ||
-          ws.workspaceKind === 'scratch-home' ||
-          ws.workspaceKind === 'database-workbench';
+        const inWorkspace = isInteractiveWorkspace(ws.workspaceKind, ws.projectRoot);
         const hasModal = !inWorkspace || hasAnyOpenModal();
         if (
           !hasModal &&
@@ -54,10 +52,7 @@ export function useGlobalShortcuts() {
       if (ws.confirmRequest !== null || usePresetStore.getState().isPresetModalOpen()) return;
 
       const key = e.key.toLowerCase();
-      const inWorkspace =
-        ws.projectRoot !== null ||
-        ws.workspaceKind === 'scratch-home' ||
-        ws.workspaceKind === 'database-workbench';
+      const inWorkspace = isInteractiveWorkspace(ws.workspaceKind, ws.projectRoot);
 
       if (
         inWorkspace &&
@@ -194,7 +189,7 @@ export function useGlobalShortcuts() {
           void executeAction('peek.toggleExpand');
         }
       } else if (key === 's' && !e.shiftKey && !e.altKey) {
-        if (hasProject && peek.isOpen) {
+        if ((hasProject || Boolean(peek.projectRoot)) && peek.isOpen) {
           e.preventDefault();
           void executeAction('peek.save');
         } else if (
@@ -206,7 +201,7 @@ export function useGlobalShortcuts() {
       } else if (
         key === 'l' &&
         !e.altKey &&
-        hasProject &&
+        (hasProject || Boolean(peek.projectRoot)) &&
         peek.isOpen &&
         peek.activeSelection &&
         peek.relPath

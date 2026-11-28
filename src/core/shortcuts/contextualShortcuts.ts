@@ -124,7 +124,11 @@ export function detectActiveShortcutContext(
     }
   }
 
-  if (snapshot.workspaceKind === 'remote-sftp' || snapshot.focusedTerminalIsSsh) {
+  if (
+    snapshot.workspaceKind === 'remote-sftp' ||
+    snapshot.workspaceKind === 'ssh-workbench' ||
+    snapshot.focusedTerminalIsSsh
+  ) {
     return 'remote';
   }
 

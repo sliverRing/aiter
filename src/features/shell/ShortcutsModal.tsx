@@ -13,6 +13,7 @@ import {
   getSheetEntryKeycaps,
   matchesKeycaps,
 } from '@/core/shortcuts/contextualShortcuts';
+import { getPrimaryModPrefix } from '@/core/shortcuts/registry';
 import { type SemanticIconId, SkinIcon } from '@/design-system/icons';
 import {
   IconButton,
@@ -302,7 +303,9 @@ export function ShortcutsModal() {
           autoFocus
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder={t('shortcuts.modal.searchPlaceholder')}
+          placeholder={t('shortcuts.modal.searchPlaceholder', {
+            mod: getPrimaryModPrefix(),
+          })}
           className="min-w-0 flex-1 bg-transparent text-[13px] text-primary placeholder:text-muted outline-none"
         />
         {query ? (
@@ -382,8 +385,8 @@ export function ShortcutsModal() {
                   filterTabStrip.scrollItemIntoView(tab.id);
                 }}
                 className={[
-                  'skin-tab inline-flex h-[25px] shrink-0 cursor-pointer items-center gap-1.5 rounded-skin-sm border border-transparent px-2.5 text-[11.5px] font-medium',
-                  active ? 'text-primary' : 'text-secondary hover:text-primary',
+                  'skin-tab inline-flex h-[25px] shrink-0 cursor-pointer items-center gap-1.5 rounded-skin-sm border px-2.5 text-[11.5px] font-medium',
+                  active ? 'text-primary' : 'border-transparent text-secondary hover:text-primary',
                 ].join(' ')}
                 data-active={active ? 'true' : 'false'}
               >

@@ -26,6 +26,8 @@ function checkBrandHygiene() {
   const targets = [
     ['src', new Set(['.ts', '.tsx', '.css'])],
     ['e2e', new Set(['.ts'])],
+    ['scripts', new Set(['.mjs', '.js', '.ts'])],
+    ['official-website', new Set(['.html', '.css', '.js', '.mjs', '.md'])],
     ['src-tauri/src', new Set(['.rs'])],
     ['src-tauri/tauri.conf.json', null],
     ['src-tauri/Cargo.toml', null],
@@ -42,6 +44,14 @@ function checkBrandHygiene() {
   for (const [target, exts] of targets) {
     for (const file of walkFiles(target, exts)) {
       const rel = path.relative(ROOT_DIR, file).replace(/\\/g, '/');
+      if (
+        rel === 'scripts/verify-all.mjs' ||
+        rel.includes('/node_modules/') ||
+        rel.includes('/dist/') ||
+        rel.includes('/.quarantine/')
+      ) {
+        continue;
+      }
       const lines = fs.readFileSync(file, 'utf8').split('\n');
       lines.forEach((line, idx) => {
         if (/gemini(?!\/antigravity)/i.test(line)) {
@@ -81,12 +91,27 @@ function checkStaticReleaseGates() {
   const cargoVerMatch = cargoToml.match(/^\[package\][\s\S]*?^version\s*=\s*"([^"]+)"/m);
   const appMeta = fs.readFileSync(path.join(ROOT_DIR, 'src/core/appMeta.ts'), 'utf8');
   const metaVerMatch = appMeta.match(/AITER_APP_VERSION\s*=\s*'([^']+)'/);
+  const termProto = fs.readFileSync(
+    path.join(ROOT_DIR, 'src/core/utils/terminalProtocol.ts'),
+    'utf8',
+  );
+  const protoVerMatch = termProto.match(/appVersion\.trim\(\)\s*\|\|\s*'([^']+)'/);
+  const siteDownloads = fs.readFileSync(
+    path.join(ROOT_DIR, 'official-website/scripts/downloads.js'),
+    'utf8',
+  );
+  const siteDlVerMatch = siteDownloads.match(/version:\s*'([^']+)'/);
+  const siteIndex = fs.readFileSync(path.join(ROOT_DIR, 'official-website/index.html'), 'utf8');
+  const siteJsonLdVerMatch = siteIndex.match(/"softwareVersion":\s*"([^"]+)"/);
 
   const versions = {
     'package.json': pkg.version,
     'src-tauri/tauri.conf.json': tauriConf.version,
     'src-tauri/Cargo.toml': cargoVerMatch?.[1] ?? '',
     'src/core/appMeta.ts': metaVerMatch?.[1] ?? '',
+    'src/core/utils/terminalProtocol.ts': protoVerMatch?.[1] ?? '',
+    'official-website/scripts/downloads.js': siteDlVerMatch?.[1] ?? '',
+    'official-website/index.html': siteJsonLdVerMatch?.[1] ?? '',
   };
   const distinct = new Set(Object.values(versions));
   if (distinct.size !== 1 || distinct.has('')) {
@@ -105,6 +130,7 @@ function checkStaticReleaseGates() {
   const winSources = [
     ...walkFiles('src-tauri/src/commands', new Set(['.rs'])),
     ...walkFiles('src-tauri/src/services/platform', new Set(['.rs'])),
+    ...walkFiles('src-tauri/src/shell', new Set(['.rs'])),
   ];
   for (const rsFile of winSources) {
     const prodSrc = fs.readFileSync(rsFile, 'utf8').split('#[cfg(test)]')[0] ?? '';
@@ -140,12 +166,14 @@ function checkStaticReleaseGates() {
   const releaseScript = fs.readFileSync(path.join(ROOT_DIR, 'scripts/release-macos.mjs'), 'utf8');
   if (
     !buildScript.includes('aiter-mcp') ||
+    !buildScript.includes('aiter-ctl') ||
     !buildScript.includes("'runtime'") ||
     !releaseScript.includes('aiter-mcp') ||
+    !releaseScript.includes('aiter-ctl') ||
     !releaseScript.includes("'stapler'")
   ) {
     console.error(
-      'Packaging script integrity gate failed: missing aiter-mcp/runtime/stapler guard',
+      'Packaging script integrity gate failed: missing aiter-mcp/aiter-ctl/runtime/stapler guard',
     );
     process.exit(1);
   }

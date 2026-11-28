@@ -28,6 +28,7 @@ pub mod sftp_provider;
 pub mod sftp_subsystem;
 pub mod shell_integration;
 pub mod snippets_builtin;
+pub mod ssh_askpass;
 pub mod ssh_discovery;
 pub mod ssh_service;
 pub mod ssh_tunnel;

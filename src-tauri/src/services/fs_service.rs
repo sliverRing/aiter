@@ -20,13 +20,28 @@ pub const MAX_CHUNK_READ_BYTES: u32 = 1024 * 1024;
 
 pub fn validate_safe_export_path(raw_path: &str) -> Result<PathBuf, AppError> {
     let trimmed = raw_path.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
         return Err(AppError::new(
             ErrorCode::InvalidInput,
-            "Export path cannot be empty",
+            "Export path cannot be empty or contain control characters",
         ));
     }
     let target = PathBuf::from(trimmed);
+    if !target.is_absolute() {
+        return Err(AppError::new(
+            ErrorCode::InvalidInput,
+            "Export path must be an absolute path",
+        ));
+    }
+    if target
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(AppError::new(
+            ErrorCode::PathOutOfBounds,
+            "Export path cannot contain parent traversal segments",
+        ));
+    }
     if let Ok(meta) = fs::symlink_metadata(&target) {
         if meta.file_type().is_symlink() {
             return Err(AppError::new(
@@ -41,35 +56,66 @@ pub fn validate_safe_export_path(raw_path: &str) -> Result<PathBuf, AppError> {
             ));
         }
     }
-    let norm = trimmed.replace('\\', "/");
-    let file_name = target
+    let resolved_for_policy = canonicalize_longest_existing_prefix(&target);
+    if is_sensitive_host_path(&target) || is_sensitive_host_path(&resolved_for_policy) {
+        return Err(AppError::new(
+            ErrorCode::PathOutOfBounds,
+            "Refusing to access sensitive configuration path",
+        ));
+    }
+    Ok(target)
+}
+
+fn canonicalize_longest_existing_prefix(path: &Path) -> PathBuf {
+    let mut existing = path;
+    let mut tail: Vec<&std::ffi::OsStr> = Vec::new();
+    while !existing.exists() {
+        let Some(name) = existing.file_name() else {
+            break;
+        };
+        tail.push(name);
+        let Some(parent) = existing.parent() else {
+            break;
+        };
+        existing = parent;
+    }
+    let mut base = fs::canonicalize(existing).unwrap_or_else(|_| existing.to_path_buf());
+    for seg in tail.into_iter().rev() {
+        base.push(seg);
+    }
+    base
+}
+
+pub(crate) fn is_sensitive_host_path(path: &Path) -> bool {
+    let norm = format!("{}/", path.to_string_lossy().replace('\\', "/")).to_ascii_lowercase();
+    let file_name = path
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
-    if norm.contains("/.ssh/")
+    norm.contains("/.ssh/")
         || norm.contains("/.gnupg/")
         || norm.contains("/.aws/")
         || norm.contains("/.kube/")
         || norm.contains("/.git/")
+        || norm.contains("/library/launchagents/")
+        || norm.contains("/library/launchdaemons/")
+        || norm.contains("/com.sliver.aiter.desktop/")
         || matches!(
             file_name.as_str(),
             ".zshrc"
-                | ".bashrc"
+                | ".zshenv"
+                | ".zlogin"
+                | ".zlogout"
                 | ".zprofile"
+                | ".bashrc"
                 | ".bash_profile"
+                | ".bash_login"
                 | ".profile"
                 | ".gitconfig"
                 | ".npmrc"
                 | ".netrc"
         )
-    {
-        return Err(AppError::new(
-            ErrorCode::PathOutOfBounds,
-            "Refusing to overwrite sensitive configuration file",
-        ));
-    }
-    Ok(target)
 }
 
 pub fn resolve_safe_path(

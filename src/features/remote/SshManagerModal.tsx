@@ -154,8 +154,8 @@ export function SshManagerModal({
 
   const handleDelete = (host: SshHostConfig) => {
     useWorkspaceStore.getState().requestConfirm({
-      title: t('confirm.closeTitle'),
-      body: `${t('remote.deleteBtn')}: ${host.name}`,
+      title: t('remote.deleteConfirmTitle'),
+      body: t('remote.deleteConfirmBody', { name: host.name }),
       confirmLabel: t('remote.deleteBtn'),
       onConfirm: () => {
         void deleteHost(host.id).then(
@@ -290,6 +290,7 @@ export function SshManagerModal({
               formId={editorFormId}
               initial={editingHost}
               allHosts={globalHosts.length > 0 ? globalHosts : hosts}
+              currentProjectRoot={isLocalProject ? projectRoot : null}
               onSaved={closeEditorOrModal}
               onStateChange={setEditorState}
             />
@@ -372,6 +373,7 @@ export function SshManagerModal({
                     }}
                     onTestHost={(target) => void handleTest(target)}
                     onEditHost={(target) => setEditingHost(target)}
+                    onDeleteHost={!isLocalProject ? handleDelete : undefined}
                     onUnlinkProject={
                       isLocalProject && projectRoot
                         ? (target) => {
@@ -425,6 +427,7 @@ export function SshManagerModal({
                           onSelectBastionTunnel={() => {}}
                           onTestHost={(target) => void handleTest(target)}
                           onEditHost={(target) => setEditingHost(target)}
+                          onDeleteHost={handleDelete}
                         />
                       ))}
                     </div>

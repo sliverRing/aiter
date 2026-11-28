@@ -446,24 +446,36 @@ pub fn parse_ssh_config_rich(
             continue;
         };
         match key.to_ascii_lowercase().as_str() {
-            "hostname" => block.hostname = Some(val.to_string()),
-            "user" => block.user = Some(val.to_string()),
+            "hostname" => {
+                block.hostname.get_or_insert_with(|| val.to_string());
+            }
+            "user" => {
+                block.user.get_or_insert_with(|| val.to_string());
+            }
             "port" => {
-                if let Ok(port) = val.parse::<u16>() {
-                    if port > 0 {
-                        block.port = Some(port);
+                if block.port.is_none() {
+                    if let Ok(port) = val.parse::<u16>() {
+                        if port > 0 {
+                            block.port = Some(port);
+                        }
                     }
                 }
             }
             "identityfile" => {
-                if block.identity_file.is_none() {
-                    block.identity_file = Some(val.to_string());
-                }
+                block.identity_file.get_or_insert_with(|| val.to_string());
             }
-            "proxyjump" => block.proxy_jump = Some(val.to_string()),
-            "requesttty" => block.request_tty = Some(val.to_string()),
-            "remotecommand" | "forcecommand" => block.remote_command = Some(val.to_string()),
-            "sessiontype" => block.session_type = Some(val.to_string()),
+            "proxyjump" => {
+                block.proxy_jump.get_or_insert_with(|| val.to_string());
+            }
+            "requesttty" => {
+                block.request_tty.get_or_insert_with(|| val.to_string());
+            }
+            "remotecommand" | "forcecommand" => {
+                block.remote_command.get_or_insert_with(|| val.to_string());
+            }
+            "sessiontype" => {
+                block.session_type.get_or_insert_with(|| val.to_string());
+            }
             _ => {}
         }
     }

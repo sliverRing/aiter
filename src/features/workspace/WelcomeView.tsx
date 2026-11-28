@@ -210,7 +210,7 @@ export function WelcomeView({ onOpenHistory }: WelcomeViewProps) {
                         </div>
                       </div>
                     </button>
-                    <div className="flex items-center gap-1 pr-2 opacity-0 transition-opacity group-hover:opacity-100">
+                    <div className="pointer-events-none flex items-center gap-1 pr-2 opacity-0 transition-opacity group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100">
                       <IconButton
                         label={t('welcome.openInNewWindow')}
                         disabled={!item.exists}

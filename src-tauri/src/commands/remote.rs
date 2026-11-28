@@ -14,10 +14,10 @@ use crate::contracts::{
 use crate::error::{AppError, ErrorCode};
 use crate::services::docker_service;
 use crate::services::platform::encode_query_component;
-use crate::services::platform::quick_terminal::build_workspace_window;
 use crate::services::sftp_provider::{
     format_sftp_virtual_root, normalize_remote_root, SftpFsProvider,
 };
+use crate::shell::quick_terminal::build_workspace_window;
 use crate::AppState;
 
 #[tauri::command]
@@ -44,9 +44,13 @@ pub async fn ssh_host_patch_prefs(
 
 #[tauri::command]
 pub async fn ssh_discover_project_hosts(
+    window: tauri::Window,
     state: State<'_, AppState>,
     project_root: String,
 ) -> Result<Vec<SshDiscoveredHost>, AppError> {
+    state
+        .window_registry
+        .authorize_project_root(window.label(), &project_root)?;
     let svc = Arc::clone(&state.ssh_service);
     tauri::async_runtime::spawn_blocking(move || svc.discover_project_hosts(&project_root))
         .await
@@ -136,6 +140,20 @@ pub async fn window_open_remote_sftp(
         .find_live_remote_window(&host.id, |lbl| app.get_webview_window(lbl).is_some())
     {
         if let Some(win) = app.get_webview_window(&existing_label) {
+            let final_root = if remote_root.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+                let updated = state
+                    .window_registry
+                    .update_remote_sftp_root(&existing_label, &resolved_root)
+                    .unwrap_or_else(|_| resolved_root.clone());
+                let _ = app.emit_to(&existing_label, "sftp-root-changed", &updated);
+                updated
+            } else {
+                state
+                    .window_registry
+                    .window_snapshot(&existing_label)
+                    .1
+                    .unwrap_or_else(|| resolved_root.clone())
+            };
             let _ = win.show();
             let _ = win.unminimize();
             let _ = win.set_focus();
@@ -143,7 +161,7 @@ pub async fn window_open_remote_sftp(
                 window_label: existing_label,
                 host_id: host.id,
                 host_name: host.name,
-                remote_root: resolved_root,
+                remote_root: final_root,
                 env_tag: host.env_tag,
             });
         }

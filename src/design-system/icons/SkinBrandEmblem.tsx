@@ -9,6 +9,7 @@ export interface SkinBrandEmblemProps {
 const RADIUS_CLASS: Record<ChromeStyle, string> = {
   modern: 'rounded-[14px]',
   field: 'rounded-[6px]',
+  ceramic: 'rounded-[6px]',
   frost: 'rounded-[9px]',
   moss: 'rounded-[9px]',
   dusk: 'rounded-[12px]',
@@ -176,6 +177,46 @@ export function SkinBrandEmblem({
           <path
             d="M20.5 12 Q21.2 15.6 24.5 16.2 Q21.2 16.8 20.5 20.4 Q19.8 16.8 16.5 16.2 Q19.8 15.6 20.5 12 Z"
             fill="var(--accent)"
+            className="emblem-cursor"
+          />
+        </svg>
+      ) : null}
+
+      {chromeStyle === 'ceramic' ? (
+        <svg
+          width={innerSize}
+          height={innerSize}
+          viewBox="0 0 32 32"
+          fill="none"
+          aria-hidden="true"
+          className="relative z-10 text-primary"
+        >
+          <rect
+            x="3.5"
+            y="3.5"
+            width="25"
+            height="25"
+            rx="4"
+            stroke="currentColor"
+            strokeOpacity="0.24"
+            strokeWidth="1.4"
+            fill="var(--accent)"
+            fillOpacity="0.05"
+          />
+          <circle cx="24" cy="8" r="1.8" fill="var(--accent-alt)" />
+          <path
+            d="m8.5 12.5 5 4-5 4"
+            stroke="var(--accent)"
+            strokeWidth="2.3"
+            strokeLinecap="square"
+          />
+          <rect
+            x="16.5"
+            y="18.5"
+            width="7"
+            height="2"
+            rx="0.8"
+            fill="currentColor"
             className="emblem-cursor"
           />
         </svg>

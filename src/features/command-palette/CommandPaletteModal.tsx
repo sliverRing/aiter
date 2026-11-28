@@ -26,7 +26,7 @@ import {
   executeAction,
   requestCloseCurrentWorkspace,
 } from '@/features/shell';
-import { useTreeStore } from '@/features/sidebar';
+import { isNonFastForwardPushError, useTreeStore } from '@/features/sidebar';
 import { useDraftStore, useTerminalStore } from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
@@ -60,6 +60,7 @@ export function CommandPaletteModal() {
   const openSettings = useWorkspaceStore((s) => s.openSettings);
   const toggleSidebar = useWorkspaceStore((s) => s.toggleSidebar);
   const browseAndOpenProject = useWorkspaceStore((s) => s.browseAndOpenProject);
+  const requestConfirm = useWorkspaceStore((s) => s.requestConfirm);
 
   const tabs = useTerminalStore((s) => s.tabs);
   const activeTabId = useTerminalStore((s) => s.activeTabId);
@@ -353,7 +354,7 @@ export function CommandPaletteModal() {
       keycaps: getShortcutKeycaps('terminal.clearScreen'),
       run: wrap(() => clearActivePane()),
     },
-    ...(hasProject
+    ...(hasWorkspace
       ? [
           {
             id: 'toggle-sidebar',
@@ -364,6 +365,10 @@ export function CommandPaletteModal() {
             keycaps: getShortcutKeycaps('workspace.toggleSidebar'),
             run: wrap(() => toggleSidebar()),
           },
+        ]
+      : []),
+    ...(hasProject
+      ? [
           {
             id: 'project-search',
             category: t('palette.catWorkspace'),
@@ -395,7 +400,7 @@ export function CommandPaletteModal() {
             : []),
         ]
       : []),
-    ...(hasProject && peekOpen
+    ...(hasWorkspace && peekOpen
       ? [
           {
             id: 'peek-toggle-pin',
@@ -421,7 +426,7 @@ export function CommandPaletteModal() {
               if (peek.isOpen) peek.toggleExpanded();
             }),
           },
-          ...(isGitRepo && workspaceKind !== 'remote-sftp'
+          ...(hasProject && isGitRepo && workspaceKind !== 'remote-sftp'
             ? [
                 {
                   id: 'peek-toggle-mode',
@@ -437,7 +442,7 @@ export function CommandPaletteModal() {
                 },
               ]
             : []),
-          ...(workspaceKind !== 'remote-sftp'
+          ...(hasProject && workspaceKind !== 'remote-sftp'
             ? [
                 {
                   id: 'format-file',
@@ -463,7 +468,7 @@ export function CommandPaletteModal() {
               if (peek.isOpen) peek.toggleWordWrap();
             }),
           },
-          ...(workspaceKind !== 'remote-sftp'
+          ...(hasProject && workspaceKind !== 'remote-sftp'
             ? [
                 {
                   id: 'peek-detach',
@@ -503,7 +508,31 @@ export function CommandPaletteModal() {
                 );
                 void useTreeStore.getState().refreshGitStatus();
               },
-              (err: unknown) => showToast(formatAppError(normalizeIpcError(err), t), 'error'),
+              (err: unknown) => {
+                const ipcErr = normalizeIpcError(err);
+                if (action === 'push' && isNonFastForwardPushError(ipcErr.message)) {
+                  requestConfirm({
+                    title: t('git.forcePushConfirmTitle'),
+                    body: t('git.forcePushConfirmBody'),
+                    confirmLabel: t('git.forcePushAction'),
+                    onConfirm: () => {
+                      void gitSync(projectRoot, 'pushForceWithLease').then(
+                        (res) => {
+                          showToast(
+                            t('git.syncSuccessToast', { summary: res.summary || 'PUSH' }),
+                            'info',
+                          );
+                          void useTreeStore.getState().refreshGitStatus();
+                        },
+                        (forceErr: unknown) =>
+                          showToast(formatAppError(normalizeIpcError(forceErr), t), 'error'),
+                      );
+                    },
+                  });
+                } else {
+                  showToast(formatAppError(ipcErr, t), 'error');
+                }
+              },
             );
           }),
         }))
@@ -684,12 +713,27 @@ export function CommandPaletteModal() {
                 label: t('palette.cmdSftpOpen', { name: host.name }),
                 search: `sftp remote files ${host.name} ${host.host}`,
                 icon: 'folder-open' as SemanticIconId,
-                run: wrap(
-                  () =>
-                    void openSftpWindow(host.id, host.defaultRemoteDir).catch((err: unknown) =>
-                      showToast(formatAppError(normalizeIpcError(err), t), 'error'),
-                    ),
-                ),
+                run: wrap(() => {
+                  if (workspaceKind === 'ssh-workbench') {
+                    const ws = useWorkspaceStore.getState();
+                    if (ws.sidebarCollapsed) ws.toggleSidebar();
+                    const rem = useRemoteStore.getState();
+                    rem.setWorkbenchTab('sftp');
+                    rem.setWorkbenchSftpLockedHostId(host.id);
+                    void rem
+                      .bindWorkbenchSftpHost(host.id, host.defaultRemoteDir)
+                      .then((b) =>
+                        useTreeStore.getState().initProject(b.virtualRoot, { remote: true }),
+                      )
+                      .catch((err: unknown) =>
+                        showToast(formatAppError(normalizeIpcError(err), t), 'error'),
+                      );
+                    return;
+                  }
+                  void openSftpWindow(host.id, host.defaultRemoteDir).catch((err: unknown) =>
+                    showToast(formatAppError(normalizeIpcError(err), t), 'error'),
+                  );
+                }),
               },
             ]
           : []),

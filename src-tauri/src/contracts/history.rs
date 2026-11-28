@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::{PeekViewMode, ProjectLastLayout, WorkspaceKind};
+use super::{PeekViewMode, ProjectLastLayout, SshEnvTag, WorkspaceKind};
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -168,6 +168,12 @@ pub struct HotExitTabEntry {
     pub saved_content: String,
     pub is_dirty: bool,
     pub target_line: Option<u32>,
+    #[serde(default)]
+    pub project_root: Option<String>,
+    #[serde(default)]
+    pub sftp_env_tag: Option<SshEnvTag>,
+    #[serde(default)]
+    pub sftp_host_label: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

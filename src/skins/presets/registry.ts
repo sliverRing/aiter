@@ -1,6 +1,7 @@
 import type { SkinDefinition } from '@/core/contracts/generated';
 import { botanicalMossSkin } from './botanical-moss';
 import { cartaEinkSkin } from './carta-eink';
+import { ceramicStudioSkin } from './ceramic-studio';
 import { crtHackerSkin } from './crt-hacker';
 import { cyberNeonSkin } from './cyber-neon';
 import { famicomArcadeSkin } from './famicom-arcade';
@@ -22,6 +23,7 @@ export const BUILTIN_SKINS: SkinDefinition[] = [
   obsidianProSkin,
   obsidianDaySkin,
   titaniumFieldSkin,
+  ceramicStudioSkin,
   nordicFrostSkin,
   botanicalMossSkin,
   roseDuskSkin,
@@ -45,6 +47,11 @@ export const SKIN_FAMILIES: SkinFamily[] = [
     id: 'titanium-field',
     name: 'Titanium Field',
     variants: [titaniumFieldSkin],
+  },
+  {
+    id: 'ceramic-studio',
+    name: 'Ceramic Studio',
+    variants: [ceramicStudioSkin],
   },
   {
     id: 'nordic-frost',

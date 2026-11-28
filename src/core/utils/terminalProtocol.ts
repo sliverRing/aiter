@@ -45,7 +45,7 @@ export function formatDecrpmReply(mode: number, state: DecrpmState): string {
 }
 
 export function formatXtVersionReply(appVersion: string): string {
-  const version = appVersion.trim() || '0.1.0';
+  const version = appVersion.trim() || '0.0.1';
   return `\x1bP>|Aiter ${version}\x1b\\`;
 }
 

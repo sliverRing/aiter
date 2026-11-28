@@ -7,6 +7,7 @@ export {
 } from './engine';
 export { botanicalMossSkin } from './presets/botanical-moss';
 export { cartaEinkSkin } from './presets/carta-eink';
+export { ceramicStudioSkin } from './presets/ceramic-studio';
 export { nordicFrostSkin } from './presets/nordic-frost';
 export { obsidianProSkin } from './presets/obsidian-pro';
 export { roseDuskSkin } from './presets/rose-dusk';

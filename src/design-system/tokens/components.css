@@ -80,6 +80,10 @@
     opacity: 1;
   }
 
+  :root[data-mode="dark"][data-glass="off"] .skin-tab[data-active="true"] {
+    background: #343c4c;
+  }
+
   :root[data-mode="light"] .skin-tab[data-active="true"] {
     background: #ffffff;
     border-color: rgba(15, 23, 42, 0.14);
@@ -108,20 +112,6 @@
 
   .skin-btn-primary:active:not(:disabled) {
     transform: translateY(1px);
-  }
-
-  .skin-btn-primary .keycap-flat {
-    background: rgba(255, 255, 255, 0.16);
-    border-color: rgba(255, 255, 255, 0.3);
-    color: var(--btn-primary-text);
-  }
-
-  :root[data-chrome-style="pixel"] .skin-btn-primary .keycap-flat,
-  :root[data-chrome-style="neon"] .skin-btn-primary .keycap-flat,
-  :root[data-chrome-style="crt"] .skin-btn-primary .keycap-flat {
-    background: rgba(0, 0, 0, 0.16);
-    border-color: rgba(0, 0, 0, 0.3);
-    color: var(--btn-primary-text);
   }
 
   .skin-btn-secondary {
@@ -190,6 +180,12 @@
     border: var(--border-width) solid var(--border-subtle);
   }
 
+  .skin-floating-actions {
+    background: rgb(var(--rgb-bg-drawer) / 0.98);
+    border: var(--border-width) solid var(--border-strong);
+    box-shadow: -8px 0 12px -4px rgb(var(--rgb-bg-sidebar) / 0.94), var(--shadow-floating);
+  }
+
   :is(
       .skin-btn-primary,
       .skin-btn-secondary,
@@ -198,7 +194,9 @@
       .skin-ghost-btn,
       .dialog-btn-secondary,
       .dialog-btn-danger,
-      .skin-btn-danger
+      .skin-btn-danger,
+      .shortcut-sheet-row:is(button),
+      .skin-preview-card
     ):focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 1px;
@@ -254,6 +252,14 @@
     border: 1px solid var(--border-keycap);
     border-radius: 5px;
     font-family: var(--font-badge);
+    color: var(--keycap-fg, var(--text-secondary));
+  }
+
+  .skin-preview-keycap {
+    background: var(--surface-keycap);
+    border: 1px solid var(--border-keycap);
+    border-radius: 3px;
+    color: var(--text-secondary);
   }
 
   .shortcut-keycap {
@@ -894,6 +900,52 @@
   }
 }
 
+@layer skins {
+  :root[data-mode] .skin-btn-primary .keycap-flat {
+    --keycap-fg: var(--btn-primary-text);
+    background: rgba(255, 255, 255, 0.16);
+    border-color: rgba(255, 255, 255, 0.3);
+    color: var(--btn-primary-text);
+    box-shadow: none;
+  }
+
+  :root[data-chrome-style="pixel"] .skin-btn-primary .keycap-flat,
+  :root[data-chrome-style="neon"] .skin-btn-primary .keycap-flat,
+  :root[data-chrome-style="crt"] .skin-btn-primary .keycap-flat,
+  :root[data-chrome-style="frost"] .skin-btn-primary .keycap-flat,
+  :root[data-chrome-style="dusk"] .skin-btn-primary .keycap-flat,
+  :root[data-chrome-style="moss"] .skin-btn-primary .keycap-flat,
+  :root[data-chrome-style="field"] .skin-btn-primary .keycap-flat {
+    --keycap-fg: var(--btn-primary-text);
+    background: rgba(0, 0, 0, 0.16);
+    border-color: rgba(0, 0, 0, 0.3);
+    color: var(--btn-primary-text);
+  }
+
+  :root[data-chrome-style="neon"] .switch-track[data-state="checked"] .switch-thumb,
+  :root[data-chrome-style="crt"] .switch-track[data-state="checked"] .switch-thumb,
+  :root[data-chrome-style="pixel"] .switch-track[data-state="checked"] .switch-thumb,
+  :root[data-chrome-style="frost"] .switch-track[data-state="checked"] .switch-thumb,
+  :root[data-chrome-style="dusk"] .switch-track[data-state="checked"] .switch-thumb,
+  :root[data-chrome-style="moss"] .switch-track[data-state="checked"] .switch-thumb {
+    background: rgb(var(--rgb-bg-terminal));
+  }
+
+  :root[data-mode] .skin-tab[data-unread="true"]:not([data-active="true"]) {
+    border-color: var(--border-strong);
+  }
+
+  :root[data-mode] .glass-pill[data-tone="danger"] {
+    border-color: rgb(var(--rgb-status-deleted) / 0.45);
+    background: rgb(var(--rgb-status-deleted) / 0.14);
+  }
+
+  :root[data-mode] .glass-pill[data-tone="danger"]:hover {
+    border-color: rgb(var(--rgb-status-deleted) / 0.72);
+    background: rgb(var(--rgb-status-deleted) / 0.22);
+  }
+}
+
 /* Bespoke tokenized glass scrollbars (keep webkit pseudo-elements active by omitting scrollbar-width) */
 *::-webkit-scrollbar {
   width: var(--scrollbar-size);
@@ -981,8 +1033,18 @@
   background: transparent;
 }
 
-:root[data-custom-bg="full"] [data-workspace-main="true"] .glass-peek-panel:not(.absolute),
-:root[data-custom-bg="workspace"] [data-workspace-main="true"] .glass-peek-panel:not(.absolute) {
+:root[data-custom-bg="full"]
+  [data-workspace-main="true"]
+  .glass-peek-panel[data-presentation="pinned"],
+:root[data-custom-bg="workspace"]
+  [data-workspace-main="true"]
+  .glass-peek-panel[data-presentation="pinned"],
+:root[data-custom-bg="full"]
+  [data-workspace-main="true"]
+  .glass-peek-panel[data-presentation="standalone"],
+:root[data-custom-bg="workspace"]
+  [data-workspace-main="true"]
+  .glass-peek-panel[data-presentation="standalone"] {
   background: transparent;
   backdrop-filter: none;
   -webkit-backdrop-filter: none;

@@ -179,8 +179,8 @@ impl MysqlDriver {
                 format!("MySQL connect failed: {}", format_std_error_chain(&e)),
             )
         })?;
-        let _ =
-            conn.query_drop("SET SESSION sql_mode = CONCAT(@@sql_mode, ',NO_BACKSLASH_ESCAPES')");
+        conn.query_drop("SET SESSION sql_mode = CONCAT(@@sql_mode, ',NO_BACKSLASH_ESCAPES')")
+            .map_err(|e| AppError::new(ErrorCode::DbError, format_std_error_chain(&e)))?;
         if read_only {
             conn.query_drop("SET SESSION TRANSACTION READ ONLY")
                 .map_err(|e| AppError::new(ErrorCode::DbError, format_std_error_chain(&e)))?;

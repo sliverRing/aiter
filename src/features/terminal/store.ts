@@ -27,6 +27,7 @@ import {
   formatLineRef,
   wrapBracketedPaste,
 } from '@/core/utils';
+import { useWorkspaceStore } from '@/features/workspace';
 import { useDraftStore } from './draftStore';
 import {
   type SplitViewportSize,
@@ -259,6 +260,7 @@ interface TerminalState {
   ) => number;
   countActiveTabBroadcastTargets: () => { localRunning: number; remoteSshRunning: number };
   sendBracketedTextToActivePane: (text: string) => boolean;
+  cdActivePaneToDir: (dirPath: string) => boolean;
   broadcastBracketedTextToActiveTab: (text: string, includeRemoteSsh?: boolean) => number;
   injectDraftToTarget: (
     target: 'active' | 'all' | string,
@@ -1899,6 +1901,15 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     }
 
     if (updatedTabs.length === 0) {
+      if (useWorkspaceStore.getState().workspaceKind === 'ssh-workbench') {
+        set({
+          tabs: [],
+          activeTabId: null,
+          panes: nextPanes,
+          closedStack: nextClosedStack,
+        });
+        return;
+      }
       const fallback = makeEmptyPane();
       nextPanes[fallback.id] = fallback;
       const freshTab: TerminalTab = {
@@ -1962,6 +1973,15 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     }
     const remaining = get().tabs.filter((t) => t.id !== tabId);
     if (remaining.length === 0) {
+      if (useWorkspaceStore.getState().workspaceKind === 'ssh-workbench') {
+        set({
+          tabs: [],
+          activeTabId: null,
+          panes: nextPanes,
+          closedStack: nextClosedStack,
+        });
+        return;
+      }
       const fallback = makeEmptyPane();
       nextPanes[fallback.id] = fallback;
       const freshTab: TerminalTab = {
@@ -2196,6 +2216,19 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     if (!pane?.ptyId || pane.mode !== 'terminal') return false;
     get().markPaneUserInput(pane.id, text.includes('\r') || text.includes('\n'));
     void ptyWrite(pane.ptyId, encoder.encode(text));
+    return true;
+  },
+
+  cdActivePaneToDir: (dirPath) => {
+    const clean = dirPath.trim();
+    if (!clean || /[\r\n\0]/.test(clean)) return false;
+    const activeTab = get().tabs.find((t) => t.id === get().activeTabId);
+    const pane = activeTab ? get().panes[activeTab.focusedPaneId] : undefined;
+    if (!pane?.ptyId || pane.mode !== 'terminal') return false;
+    const quoted = `'${clean.replace(/'/g, `'\\''`)}'`;
+    get().markPaneUserInput(pane.id, true);
+    void ptyWrite(pane.ptyId, encoder.encode(`cd ${quoted}\r`));
+    focusPaneDomSync(pane.id);
     return true;
   },
 

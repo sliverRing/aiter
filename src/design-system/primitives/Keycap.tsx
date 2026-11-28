@@ -41,7 +41,7 @@ export function Keycap({ keys, variant = 'inline', className }: KeycapProps) {
         return (
           <kbd
             key={raw}
-            className="keycap-flat inline-flex min-w-[20px] items-center justify-center px-1.5 py-0.5 font-mono text-[10px] leading-none text-secondary"
+            className="keycap-flat inline-flex min-w-[20px] items-center justify-center px-1.5 py-0.5 font-mono text-[10px] leading-none"
           >
             {text}
           </kbd>

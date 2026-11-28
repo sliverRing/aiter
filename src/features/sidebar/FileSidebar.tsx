@@ -12,7 +12,11 @@ import {
   sftpDownload,
   sftpUpload,
 } from '@/core/ipc';
-import { isRemoteFsRoot, parseSftpVirtualRoot } from '@/core/sftpVirtualRoot';
+import {
+  isRemoteFsRoot,
+  parseSftpVirtualRoot,
+  resolveEffectivePathForRoot,
+} from '@/core/sftpVirtualRoot';
 import { useToastStore } from '@/core/toast';
 import { SkinIcon } from '@/design-system/icons';
 import { useResizeDrag, useVirtualRows } from '@/design-system/primitives';
@@ -125,6 +129,7 @@ export function FileSidebar({
   const pendingScrollPathRef = useRef<string | null>(null);
 
   const injectPathToActivePane = useTerminalStore((s) => s.injectPathToActivePane);
+  const cdActivePaneToDir = useTerminalStore((s) => s.cdActivePaneToDir);
   const showToast = useToastStore((s) => s.showToast);
 
   const flatRows = useMemo(
@@ -141,6 +146,13 @@ export function FileSidebar({
     `${activeSkinId}:${activeView}:${sidebarCollapsed ? '0' : '1'}`,
   );
   const visibleSlice = flatRows.slice(range.startIndex, range.endIndex);
+
+  useEffect(() => {
+    if (!projectRoot || isRemoteSftp) return;
+    if (activeView === 'changes') {
+      void refreshGitStatus();
+    }
+  }, [activeView, isRemoteSftp, projectRoot, refreshGitStatus]);
 
   useEffect(() => {
     if (!projectRoot) return;
@@ -329,7 +341,8 @@ export function FileSidebar({
       : node.relPath.includes('/')
         ? node.relPath.slice(0, node.relPath.lastIndexOf('/'))
         : '';
-    const absPath = `${projectRoot}/${node.relPath}`;
+    const absPath = resolveEffectivePathForRoot(projectRoot, node.relPath);
+    const displayRel = isRemoteSftp ? absPath : node.relPath;
 
     if (action === 'open-peek') {
       void usePeekStore.getState().openFile(node.relPath, {
@@ -351,16 +364,20 @@ export function FileSidebar({
     } else if (action === 'rename') {
       startInlineAction({ kind: 'rename', node, parentDir: parent });
     } else if (action === 'copy-rel') {
-      void clipboardWriteText(node.relPath).then(() =>
-        showToast(t('toast.pathCopied', { path: node.relPath }), 'info'),
+      void clipboardWriteText(displayRel).then(() =>
+        showToast(t('toast.pathCopied', { path: displayRel }), 'info'),
       );
     } else if (action === 'copy-abs') {
       void clipboardWriteText(absPath).then(() =>
         showToast(t('toast.pathCopied', { path: absPath }), 'info'),
       );
+    } else if (action === 'cd-terminal') {
+      if (!cdActivePaneToDir(absPath)) {
+        showToast(t('draft.noRunningPane'), 'error');
+      }
     } else if (action === 'send-terminal') {
-      if (injectPathToActivePane(node.relPath, absPath)) {
-        showToast(t('toast.pathInjected', { path: node.relPath }), 'info');
+      if (injectPathToActivePane(displayRel, absPath)) {
+        showToast(t('toast.pathInjected', { path: displayRel }), 'info');
       }
     } else if (action === 'sftp-download') {
       void pickLocalDownloadPath(node.name, t('sftp.downloadAction')).then((dest) => {
@@ -819,7 +836,7 @@ export function FileSidebar({
             </div>
           ) : activeView === 'search' ? (
             <div key="search" className={`${viewMotionClass} min-h-0 flex-1 overflow-hidden`}>
-              <SearchSidebarPane />
+              <SearchSidebarPane onMutated={() => void refreshGitStatus()} />
             </div>
           ) : (
             <div

@@ -88,6 +88,9 @@ export interface ClosedGlassTab {
   relPath: string;
   viewMode: PeekViewMode;
   targetLine: number | null;
+  projectRoot?: string | undefined;
+  sftpEnvTag?: SshEnvTag | null | undefined;
+  sftpHostLabel?: string | null | undefined;
   dbMeta?: DbGlassTabMeta | undefined;
 }
 
@@ -213,6 +216,9 @@ export function buildHotExitSnapshot(
       savedContent: tab.savedContent,
       isDirty: tab.isDirty,
       targetLine: tab.targetLine !== null && tab.targetLine >= 0 ? tab.targetLine : null,
+      projectRoot: tab.projectRoot ?? null,
+      sftpEnvTag: tab.sftpEnvTag ?? null,
+      sftpHostLabel: tab.sftpHostLabel ?? null,
     })),
     dbTabs,
   };

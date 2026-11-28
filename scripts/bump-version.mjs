@@ -52,6 +52,49 @@ if (fs.existsSync(cargoLockPath)) {
   fs.writeFileSync(cargoLockPath, lockNext, 'utf8');
 }
 
+function replaceInFileIfExists(relPath, replacer) {
+  const fullPath = path.join(ROOT_DIR, relPath);
+  if (!fs.existsSync(fullPath)) return;
+  const prev = fs.readFileSync(fullPath, 'utf8');
+  const next = replacer(prev);
+  if (next !== prev) {
+    fs.writeFileSync(fullPath, next, 'utf8');
+  }
+}
+
+replaceInFileIfExists('src/core/utils/terminalProtocol.ts', (s) =>
+  s.replace(/(appVersion\.trim\(\)\s*\|\|\s*)['"][^'"]+['"]/, `$1'${nextVersion}'`),
+);
+replaceInFileIfExists('scripts/build-macos-app.mjs', (s) =>
+  s.replace(/(conf\.version\s*\?\?\s*)['"][^'"]+['"]/, `$1'${nextVersion}'`),
+);
+replaceInFileIfExists('official-website/sync-releases.mjs', (s) =>
+  s.replace(
+    /(if\s*\(conf\.version\)\s*return\s*conf\.version;\r?\n\s*\}\r?\n\s*return\s*)['"][^'"]+['"]/,
+    `$1'${nextVersion}'`,
+  ),
+);
+replaceInFileIfExists('official-website/index.html', (s) =>
+  s
+    .replace(/("softwareVersion":\s*)"[^"]+"/, `$1"${nextVersion}"`)
+    .replace(
+      /(<span[^>]*\bdata-ver\b[^>]*>)v?[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(<\/span>)/g,
+      `$1v${nextVersion}$2`,
+    ),
+);
+replaceInFileIfExists('official-website/scripts/downloads.js', (s) =>
+  s.replace(
+    /(const\s+DEFAULT_MANIFEST\s*=\s*\{\r?\n\s*version:\s*)['"][^'"]+['"]/,
+    `$1'${nextVersion}'`,
+  ),
+);
+if (fs.existsSync(path.join(ROOT_DIR, 'official-website/downloads/manifest.json'))) {
+  updateJsonVersion('official-website/downloads/manifest.json');
+}
+if (fs.existsSync(path.join(ROOT_DIR, 'official-website/promo-video/package.json'))) {
+  updateJsonVersion('official-website/promo-video/package.json');
+}
+
 console.log(
-  `Synced version -> ${nextVersion} across package.json, tauri.conf.json, Cargo.toml, Cargo.lock, appMeta.ts`,
+  `Synced version -> ${nextVersion} across package.json, tauri.conf.json, Cargo.toml, Cargo.lock, appMeta.ts, terminalProtocol.ts, and official-website`,
 );

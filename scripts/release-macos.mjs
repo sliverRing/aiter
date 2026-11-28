@@ -99,8 +99,9 @@ function releaseMacTarget(triple) {
   const bundleRoot = path.join(ROOT_DIR, 'src-tauri', 'target', targetSubdir, 'bundle');
   const appPath = path.join(bundleRoot, 'macos', 'Aiter.app');
   const mcpBinPath = path.join(appPath, 'Contents', 'MacOS', 'aiter-mcp');
-  if (!fs.existsSync(mcpBinPath)) {
-    console.error(`Missing bundled aiter-mcp binary inside ${appPath}`);
+  const ctlBinPath = path.join(appPath, 'Contents', 'MacOS', 'aiter-ctl');
+  if (!fs.existsSync(mcpBinPath) || !fs.existsSync(ctlBinPath)) {
+    console.error(`Missing bundled aiter-mcp or aiter-ctl binary inside ${appPath}`);
     process.exit(1);
   }
 

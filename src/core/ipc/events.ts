@@ -139,6 +139,10 @@ export async function onIdeBridgeAction(
   );
 }
 
+export async function onSftpRootChanged(handler: (newRoot: string) => void): Promise<UnlistenFn> {
+  return getCurrentWindow().listen<string>('sftp-root-changed', (e) => handler(e.payload));
+}
+
 export function subscribeTauriEvent<T>(
   subscribe: (handler: (event: T) => void) => Promise<UnlistenFn>,
   handler: (event: T) => void,

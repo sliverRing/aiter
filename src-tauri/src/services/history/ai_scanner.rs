@@ -456,18 +456,6 @@ pub fn scan_ai_sessions(
     data_dir: &Path,
     extra_roots: &[String],
 ) -> Result<u32, AppError> {
-    let _ = conn.execute(
-        "DELETE FROM ai_sessions_fts WHERE id IN (
-            SELECT id FROM ai_sessions
-            WHERE cli_type = 'antigravity' AND pinned = 0 AND source_path LIKE '%/.gemini/antigravity/brain/%'
-        )",
-        [],
-    );
-    let _ = conn.execute(
-        "DELETE FROM ai_sessions
-         WHERE cli_type = 'antigravity' AND pinned = 0 AND source_path LIKE '%/.gemini/antigravity/brain/%'",
-        [],
-    );
     let snap = load_scan_snapshot(conn, data_dir, extra_roots);
     let staged = collect_changed_ai_sessions(home_dir, data_dir, &snap);
     apply_staged_ai_sessions(conn, &staged)

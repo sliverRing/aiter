@@ -34,6 +34,7 @@ import {
   onPtyStatus,
   onRemoteSendToLocalAi,
   onSettingsChanged,
+  onSftpRootChanged,
   onWindowCloseRequested,
   onWindowFileDrop,
   pickLocalUploadFiles,
@@ -155,8 +156,12 @@ function WorkspaceApp() {
           : null;
 
       const launchPendingSsh = async (hostQuery: string) => {
-        const list = await useRemoteStore.getState().loadHosts('*');
         const q = hostQuery.trim();
+        if (!ws.projectRoot && ws.workspaceKind === 'welcome') {
+          ws.enterSshWorkbench();
+        }
+        if (!q) return;
+        const list = await useRemoteStore.getState().loadHosts('*');
         const found = list.find((h) => h.id === q || h.name === q || h.host === q);
         const targetHost: SshHostConfig = found ?? {
           id: q,
@@ -229,7 +234,7 @@ function WorkspaceApp() {
           await ws.initWindow(bootCtx.pendingProjectPath);
         } else if (bootCtx?.pendingScratch) {
           ws.enterScratchHome(bootCtx.homeDir || '/');
-        } else if (bootCtx?.pendingSshHost) {
+        } else if (bootCtx?.pendingSshHost != null) {
           await launchPendingSsh(bootCtx.pendingSshHost);
         } else {
           const restorePlan =
@@ -376,6 +381,13 @@ function WorkspaceApp() {
       onSettingsChanged((next) => {
         useI18nStore.getState().setPreference(next.locale);
         void useSkinStore.getState().hydrateFromSettings(next);
+      }),
+      onSftpRootChanged((updated) => {
+        const ws = useWorkspaceStore.getState();
+        if (ws.workspaceKind === 'remote-sftp' && updated && ws.projectRoot !== updated) {
+          ws.setRemoteRoot(updated);
+          void useTreeStore.getState().initProject(updated, { remote: true });
+        }
       }),
       onLayoutCommand((evt) => useTerminalStore.getState().handleLayoutCommand(evt)),
       onCtlCommand((evt) => {
@@ -527,11 +539,16 @@ function WorkspaceApp() {
         );
       }),
       onOpenSshHost((hostQuery) => {
+        const q = hostQuery.trim();
+        const ws = useWorkspaceStore.getState();
+        if (!ws.projectRoot && ws.workspaceKind === 'welcome') {
+          ws.enterSshWorkbench();
+        }
+        if (!q) return;
         void useRemoteStore
           .getState()
           .loadHosts('*')
           .then((list) => {
-            const q = hostQuery.trim();
             const found = list.find((h) => h.id === q || h.name === q || h.host === q);
             const targetHost: SshHostConfig = found ?? {
               id: q,
@@ -747,14 +764,22 @@ function WorkspaceApp() {
 
   useEffect(() => {
     if (workspaceKind !== 'database-workbench' || projectRoot) return;
+    const buildCombinedHotExit = () => {
+      const base = usePeekStore.getState().buildHotExitState();
+      const extraTabs = Object.values(useWorkbenchPanesStore.getState().panes).flatMap((pane) => {
+        const snap = useWorkbenchPanesStore.getState().buildPaneHotExitState(pane.paneId);
+        return snap ? snap.tabs : [];
+      });
+      return extraTabs.length > 0 ? { ...base, tabs: [...base.tabs, ...extraTabs] } : base;
+    };
     let peekTimer: ReturnType<typeof setTimeout> | null = null;
-    let lastHotExitJson = JSON.stringify(usePeekStore.getState().buildHotExitState());
+    let lastHotExitJson = JSON.stringify(buildCombinedHotExit());
     const flushDbHotExit = () => {
-      const hotExit = usePeekStore.getState().buildHotExitState();
+      const hotExit = buildCombinedHotExit();
       void historyHotExitSave('__aiter_db_workbench__', hotExit).catch(() => {});
     };
-    const unsubPeek = usePeekStore.subscribe(() => {
-      const hotExit = usePeekStore.getState().buildHotExitState();
+    const scheduleSave = () => {
+      const hotExit = buildCombinedHotExit();
       const nextJson = JSON.stringify(hotExit);
       if (nextJson === lastHotExitJson) return;
       lastHotExitJson = nextJson;
@@ -762,7 +787,9 @@ function WorkspaceApp() {
       peekTimer = setTimeout(() => {
         void historyHotExitSave('__aiter_db_workbench__', hotExit).catch(() => {});
       }, 500);
-    });
+    };
+    const unsubPeek = usePeekStore.subscribe(scheduleSave);
+    const unsubWb = useWorkbenchPanesStore.subscribe(scheduleSave);
     window.addEventListener('blur', flushDbHotExit);
     window.addEventListener('beforeunload', flushDbHotExit);
     return () => {
@@ -770,6 +797,7 @@ function WorkspaceApp() {
       window.removeEventListener('blur', flushDbHotExit);
       window.removeEventListener('beforeunload', flushDbHotExit);
       unsubPeek();
+      unsubWb();
     };
   }, [workspaceKind, projectRoot]);
 
@@ -798,14 +826,22 @@ function WorkspaceApp() {
 
   useEffect(() => {
     if (workspaceKind !== 'ssh-workbench' || projectRoot) return;
+    const buildCombinedHotExit = () => {
+      const base = usePeekStore.getState().buildHotExitState();
+      const extraTabs = Object.values(useWorkbenchPanesStore.getState().panes).flatMap((pane) => {
+        const snap = useWorkbenchPanesStore.getState().buildPaneHotExitState(pane.paneId);
+        return snap ? snap.tabs : [];
+      });
+      return extraTabs.length > 0 ? { ...base, tabs: [...base.tabs, ...extraTabs] } : base;
+    };
     let peekTimer: ReturnType<typeof setTimeout> | null = null;
-    let lastHotExitJson = JSON.stringify(usePeekStore.getState().buildHotExitState());
+    let lastHotExitJson = JSON.stringify(buildCombinedHotExit());
     const flushSshHotExit = () => {
-      const hotExit = usePeekStore.getState().buildHotExitState();
+      const hotExit = buildCombinedHotExit();
       void historyHotExitSave('__aiter_ssh_workbench__', hotExit).catch(() => {});
     };
-    const unsubPeek = usePeekStore.subscribe(() => {
-      const hotExit = usePeekStore.getState().buildHotExitState();
+    const scheduleSave = () => {
+      const hotExit = buildCombinedHotExit();
       const nextJson = JSON.stringify(hotExit);
       if (nextJson === lastHotExitJson) return;
       lastHotExitJson = nextJson;
@@ -813,7 +849,9 @@ function WorkspaceApp() {
       peekTimer = setTimeout(() => {
         void historyHotExitSave('__aiter_ssh_workbench__', hotExit).catch(() => {});
       }, 500);
-    });
+    };
+    const unsubPeek = usePeekStore.subscribe(scheduleSave);
+    const unsubWb = useWorkbenchPanesStore.subscribe(scheduleSave);
     window.addEventListener('blur', flushSshHotExit);
     window.addEventListener('beforeunload', flushSshHotExit);
     return () => {
@@ -821,6 +859,7 @@ function WorkspaceApp() {
       window.removeEventListener('blur', flushSshHotExit);
       window.removeEventListener('beforeunload', flushSshHotExit);
       unsubPeek();
+      unsubWb();
     };
   }, [workspaceKind, projectRoot]);
 
@@ -1003,31 +1042,38 @@ function WorkspaceApp() {
     return counts;
   }, [terminalSlice.panes]);
 
-  const focusedSshPaneKey = useMemo(() => {
+  const focusedSshHostId = useMemo(() => {
     if (workspaceKind !== 'ssh-workbench') return '';
     const tab = terminalSlice.tabs.find((t) => t.id === terminalSlice.activeTabId);
     const pane = tab ? terminalSlice.panes[tab.focusedPaneId] : undefined;
-    const hid = pane?.launchSpec?.sshHostId;
-    if (!hid) return '';
-    return `${hid}|${pane.liveCwd ?? pane.launchSpec?.sshRemoteDir ?? ''}`;
+    return pane?.launchSpec?.sshHostId ?? '';
   }, [workspaceKind, terminalSlice.tabs, terminalSlice.activeTabId, terminalSlice.panes]);
 
   useEffect(() => {
-    if (!focusedSshPaneKey || sftpLockedHostId) return;
-    const [hid = '', dir = ''] = focusedSshPaneKey.split('|');
-    if (!hid) return;
+    if (!focusedSshHostId || sftpLockedHostId) return;
+    const term = useTerminalStore.getState();
+    const tab = term.tabs.find((t) => t.id === term.activeTabId);
+    const pane = tab ? term.panes[tab.focusedPaneId] : undefined;
+    const follow = useWorkspaceStore.getState().followTerminalCwd;
+    const initialDir = follow
+      ? (pane?.liveCwd ?? pane?.launchSpec?.sshRemoteDir ?? null)
+      : (pane?.launchSpec?.sshRemoteDir ?? null);
     void useRemoteStore
       .getState()
-      .bindWorkbenchSftpHost(hid, dir || null)
+      .bindWorkbenchSftpHost(focusedSshHostId, initialDir)
       .then((binding) => {
         if (useTreeStore.getState().projectRoot !== binding.virtualRoot) {
           void useTreeStore.getState().initProject(binding.virtualRoot, { remote: true });
         }
       })
       .catch(() => {});
-  }, [focusedSshPaneKey, sftpLockedHostId]);
+  }, [focusedSshHostId, sftpLockedHostId]);
 
   const handleSelectWorkbenchSftpHost = (hostId: string, lockManual = false) => {
+    if (hostId === '__auto__') {
+      useRemoteStore.getState().setWorkbenchSftpLockedHostId(null);
+      return;
+    }
     useRemoteStore.getState().setWorkbenchSftpLockedHostId(lockManual ? hostId : null);
     void useRemoteStore
       .getState()

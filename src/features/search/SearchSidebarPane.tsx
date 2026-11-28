@@ -27,7 +27,11 @@ function HighlightedMatchLine({ match }: { match: ContentSearchMatch }) {
   );
 }
 
-export function SearchSidebarPane() {
+export interface SearchSidebarPaneProps {
+  onMutated?: (() => void) | undefined;
+}
+
+export function SearchSidebarPane({ onMutated }: SearchSidebarPaneProps = {}) {
   const { t } = useI18n();
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
   const projectRoot = useWorkspaceStore((s) => s.projectRoot) ?? '';
@@ -118,6 +122,7 @@ export function SearchSidebarPane() {
           if (!applied) return;
           const modifiedPaths = applied.files.map((f) => f.relPath);
           void usePeekStore.getState().handleFsChanged(modifiedPaths, []);
+          onMutated?.();
           void runSearch(projectRoot);
           showToast(
             t('search.replaceSuccessToast', {
@@ -332,7 +337,7 @@ export function SearchSidebarPane() {
             const fileName = group.relPath.split('/').pop() ?? group.relPath;
             return (
               <div key={group.relPath} className="mb-1">
-                <div className="group/file flex items-center gap-1 px-2 py-1 hover:bg-hover">
+                <div className="group/file relative flex items-center gap-1 px-2 py-1 hover:bg-hover">
                   <button
                     type="button"
                     onClick={() => toggleFileCollapsed(group.relPath)}
@@ -357,7 +362,7 @@ export function SearchSidebarPane() {
                       type="button"
                       data-tooltip={t('search.replaceFileTooltip')}
                       onClick={() => void handleConfirmReplace([group.relPath])}
-                      className="hidden shrink-0 cursor-pointer rounded-skin-sm px-1.5 py-0.5 text-[10px] text-accent-alt hover:bg-active group-hover/file:inline-flex"
+                      className="skin-floating-actions pointer-events-none absolute top-1/2 right-1.5 z-10 inline-flex -translate-y-1/2 cursor-pointer rounded-skin-sm px-1.5 py-0.5 text-[10px] font-medium text-accent-alt opacity-0 transition-opacity duration-120 hover:bg-active group-focus-within/file:pointer-events-auto group-focus-within/file:opacity-100 group-hover/file:pointer-events-auto group-hover/file:opacity-100"
                     >
                       {t('search.replaceAction')}
                     </button>
@@ -369,7 +374,7 @@ export function SearchSidebarPane() {
                     {group.matches.map((match) => (
                       <div
                         key={`${group.relPath}:${match.lineNumber}:${match.column}`}
-                        className="group/hit flex items-center gap-1 rounded-skin-sm px-1.5 py-0.5 hover:bg-hover"
+                        className="group/hit relative flex items-center gap-1 rounded-skin-sm px-1.5 py-0.5 hover:bg-hover"
                       >
                         <button
                           type="button"
@@ -390,7 +395,7 @@ export function SearchSidebarPane() {
                           aria-label={t('search.sendLineAria')}
                           data-tooltip={t('search.sendLineAria')}
                           onClick={() => sendLineToTerminal(group.relPath, match.lineNumber)}
-                          className="hidden shrink-0 cursor-pointer rounded-[3px] p-0.5 text-muted hover:bg-active hover:text-accent-alt group-hover/hit:inline-flex"
+                          className="skin-floating-actions pointer-events-none absolute top-1/2 right-1 z-10 inline-flex -translate-y-1/2 cursor-pointer rounded-[3px] p-0.5 text-muted opacity-0 transition-opacity duration-120 hover:bg-active hover:text-accent-alt group-focus-within/hit:pointer-events-auto group-focus-within/hit:opacity-100 group-hover/hit:pointer-events-auto group-hover/hit:opacity-100"
                         >
                           <SkinIcon name="send-to-terminal" size={14} packId={packId} />
                         </button>

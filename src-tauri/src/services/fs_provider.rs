@@ -11,6 +11,10 @@ use crate::services::{fs_format, fs_search, fs_service};
 pub trait WorkspaceFsProvider: Send + Sync {
     fn root(&self) -> &str;
 
+    fn is_remote(&self) -> bool {
+        false
+    }
+
     fn read_dir(&self, rel_dir: &str, show_ignored: bool) -> Result<Vec<DirEntryNode>, AppError>;
 
     fn fuzzy_search(&self, query: &str, limit: u32) -> Result<Vec<FuzzyFileMatch>, AppError>;
@@ -48,12 +52,38 @@ pub trait WorkspaceFsProvider: Send + Sync {
 #[derive(Debug, Clone)]
 pub struct LocalFsProvider {
     root: String,
+    block_sensitive_writes: bool,
 }
 
 impl LocalFsProvider {
     #[must_use]
     pub fn new(root: impl Into<String>) -> Self {
-        Self { root: root.into() }
+        Self {
+            root: root.into(),
+            block_sensitive_writes: false,
+        }
+    }
+
+    #[must_use]
+    pub fn new_scratch(root: impl Into<String>) -> Self {
+        Self {
+            root: root.into(),
+            block_sensitive_writes: true,
+        }
+    }
+
+    fn check_write_target(&self, rel_path: &str) -> Result<(), AppError> {
+        if !self.block_sensitive_writes {
+            return Ok(());
+        }
+        let (_, target) = fs_service::resolve_safe_path(&self.root, rel_path, false)?;
+        if fs_service::is_sensitive_host_path(&target) {
+            return Err(AppError::new(
+                crate::error::ErrorCode::PathOutOfBounds,
+                "Scratch workspace is not permitted to modify sensitive configuration files",
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -71,14 +101,18 @@ impl WorkspaceFsProvider for LocalFsProvider {
     }
 
     fn create_entry(&self, rel_path: &str, kind: FsEntryKind) -> Result<(), AppError> {
+        self.check_write_target(rel_path)?;
         fs_service::create_entry(&self.root, rel_path, kind)
     }
 
     fn rename_entry(&self, old_rel_path: &str, new_rel_path: &str) -> Result<(), AppError> {
+        self.check_write_target(old_rel_path)?;
+        self.check_write_target(new_rel_path)?;
         fs_service::rename_entry(&self.root, old_rel_path, new_rel_path)
     }
 
     fn trash_entry(&self, rel_path: &str) -> Result<(), AppError> {
+        self.check_write_target(rel_path)?;
         fs_service::trash_entry(&self.root, rel_path)
     }
 
@@ -97,6 +131,7 @@ impl WorkspaceFsProvider for LocalFsProvider {
     }
 
     fn write_file(&self, rel_path: &str, content: &str) -> Result<(), AppError> {
+        self.check_write_target(rel_path)?;
         fs_service::write_file(&self.root, rel_path, content)
     }
 
@@ -108,6 +143,12 @@ impl WorkspaceFsProvider for LocalFsProvider {
         &self,
         req: &ContentReplaceRequest,
     ) -> Result<ContentReplaceResult, AppError> {
+        if self.block_sensitive_writes {
+            return Err(AppError::new(
+                crate::error::ErrorCode::PathOutOfBounds,
+                "Batch replace is disabled in Scratch workspace",
+            ));
+        }
         fs_search::replace_content(&self.root, req)
     }
 

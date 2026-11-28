@@ -19,19 +19,46 @@ const SHORTCUT_GLYPH_RE = /[⌘⇧⌥⌃]/;
 const NATIVE_HTML_TITLE_RE = /<[a-z][a-z0-9]*(?:\s[^>]*)?\s+title\s*=/g;
 const SPECIFIER_RE = /(?:from\s+|import\s*\(\s*|^\s*import\s+)['"]([^'"]+)['"]/g;
 
-function walkFiles(dir) {
+function walkFiles(dir, exts = ALLOWED_EXTS) {
   if (!fs.existsSync(dir)) return [];
   const results = [];
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const fullPath = path.join(dir, entry.name);
     if (entry.isDirectory()) {
-      results.push(...walkFiles(fullPath));
-    } else if (ALLOWED_EXTS.has(path.extname(entry.name))) {
+      results.push(...walkFiles(fullPath, exts));
+    } else if (exts.has(path.extname(entry.name))) {
       results.push(fullPath);
     }
   }
   return results;
 }
+
+const DEFAULT_MAX_FILE_LINES = 800;
+const LEGACY_FILE_LINE_RATCHET = new Map([
+  ['src/App.tsx', 1290],
+  ['src/features/command-palette/CommandPaletteModal.tsx', 900],
+  ['src/features/database/DbConnectionModal.tsx', 900],
+  ['src/features/database/DbTableTabView.tsx', 1700],
+  ['src/features/peek/store.ts', 1600],
+  ['src/features/peek/workbenchPanesStore.ts', 930],
+  ['src/features/sidebar/FileSidebar.tsx', 1040],
+  ['src/features/terminal/store.ts', 2360],
+  ['src/features/terminal/XtermPane.tsx', 1470],
+  ['src-tauri/src/services/db/connections.rs', 1270],
+  ['src-tauri/src/services/db/dba.rs', 1660],
+  ['src-tauri/src/services/db/driver_mysql.rs', 1090],
+  ['src-tauri/src/services/db/driver_postgres.rs', 1370],
+  ['src-tauri/src/services/db/driver_sqlite.rs', 930],
+  ['src-tauri/src/services/db/guard.rs', 1050],
+  ['src-tauri/src/services/db/mod.rs', 920],
+  ['src-tauri/src/services/git_ops.rs', 1350],
+  ['src-tauri/src/services/history/ai_scanner.rs', 930],
+  ['src-tauri/src/services/lsp_manager.rs', 860],
+  ['src-tauri/src/services/sftp_provider.rs', 1260],
+  ['src-tauri/src/services/ssh_discovery.rs', 860],
+  ['src-tauri/src/services/ssh_service.rs', 1200],
+  ['src-tauri/src/services/window_registry.rs', 850],
+]);
 
 const violations = [];
 const files = walkFiles(SRC_DIR);
@@ -135,6 +162,65 @@ for (const file of files) {
         `${rel}:${lineNo} -> Native HTML title= attribute forbidden in features JSX; use data-tooltip`,
       );
     }
+
+    lines.forEach((line, idx) => {
+      if (
+        /\bhidden\b/.test(line) &&
+        /\b(?:group-)?hover:(?:inline-)?(?:flex|block|grid)\b/.test(line)
+      ) {
+        violations.push(
+          `${rel}:${idx + 1} -> Hover display toggle (hidden + hover:flex/block/grid) causes layout reflow jitter; use absolute overlay or opacity-0 + pointer-events-none`,
+        );
+      }
+    });
+  }
+
+  if (
+    !isTest &&
+    (rel.endsWith('.ts') || rel.endsWith('.tsx')) &&
+    !rel.startsWith('src/core/i18n/locales/')
+  ) {
+    const maxLines = LEGACY_FILE_LINE_RATCHET.get(rel) ?? DEFAULT_MAX_FILE_LINES;
+    if (lines.length > maxLines) {
+      violations.push(
+        `${rel} -> File length ${lines.length} exceeds ceiling ${maxLines} (split into cohesive submodules)`,
+      );
+    }
+  }
+}
+
+const RUST_SRC_DIR = path.join(ROOT_DIR, 'src-tauri/src');
+const rustFiles = walkFiles(RUST_SRC_DIR, new Set(['.rs']));
+const PROTECTED_TAURI_SERVICES = new Set([
+  'src-tauri/src/services/window_chrome.rs',
+  'src-tauri/src/services/vibrancy.rs',
+]);
+
+for (const rsFile of rustFiles) {
+  const rel = path.relative(ROOT_DIR, rsFile).replace(/\\/g, '/');
+  const content = fs.readFileSync(rsFile, 'utf8');
+  const lines = content.split('\n');
+  const isRustTest = rel.endsWith('_tests.rs') || rel.endsWith('/tests.rs');
+
+  if (rel.startsWith('src-tauri/src/services/') && !PROTECTED_TAURI_SERVICES.has(rel)) {
+    lines.forEach((line, idx) => {
+      const trimmed = line.trim();
+      if (trimmed.startsWith('//')) return;
+      if (/\btauri::|\bWebviewWindow\b|\bAppHandle\b|\bAppState\b/.test(line)) {
+        violations.push(
+          `${rel}:${idx + 1} -> Forbidden Tauri host/AppState coupling inside services/ (move host glue to src-tauri/src/shell/ or commands/)`,
+        );
+      }
+    });
+  }
+
+  if (!isRustTest) {
+    const maxLines = LEGACY_FILE_LINE_RATCHET.get(rel) ?? DEFAULT_MAX_FILE_LINES;
+    if (lines.length > maxLines) {
+      violations.push(
+        `${rel} -> File length ${lines.length} exceeds ceiling ${maxLines} (split into cohesive submodules)`,
+      );
+    }
   }
 }
 
@@ -144,4 +230,6 @@ if (violations.length > 0) {
   process.exit(1);
 }
 
-console.log(`Architecture verified (${files.length} source files checked).`);
+console.log(
+  `Architecture verified (${files.length} frontend + ${rustFiles.length} Rust files checked).`,
+);

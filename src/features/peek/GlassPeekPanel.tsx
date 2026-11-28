@@ -363,55 +363,66 @@ export function GlassPeekPanel({ standaloneCanvas = false }: GlassPeekPanelProps
     window.addEventListener('blur', cleanup);
   };
 
-  const renderPaneColumn = (tab: (typeof tabsState)[number], isSecondary: boolean) => (
-    <GlassTabContent
-      key={tab.id}
-      tab={tab}
-      isSecondary={isSecondary}
-      projectRoot={projectRoot}
-      isRemoteSftp={isRemoteSftp}
-      gitEntries={gitEntries}
-      markdownSplit={markdownSplit}
-      wordWrap={wordWrap}
-      formatting={formatting}
-      activeSelection={activeSelection}
-      feedPanes={feedPanes}
-      splitOptions={isSecondary ? splitOptions : undefined}
-      onToggleMarkdownSplit={!isSecondary ? toggleMarkdownSplit : undefined}
-      onSendToLocalAi={isRemoteSftp ? () => void handleSendToLocalAi(tab) : undefined}
-      onSendToRivalReview={
-        !isSecondary && !isRemoteSftp ? () => handleSendToRivalReview(tab) : undefined
-      }
-      onSelectSecondaryTab={isSecondary ? (id) => setSecondaryTab(id) : undefined}
-      onSwapSplit={isSecondary ? swapSplitTabs : undefined}
-      onCloseSplit={isSecondary ? () => setSecondaryTab(null) : undefined}
-      onSetViewMode={(mode) => void setViewMode(mode, tab.id)}
-      onSetDiffLayout={(layout) => setDiffLayout(layout, tab.id)}
-      onSetDiffScope={(scope) => void setDiffScope(scope, tab.id)}
-      onSave={() => void saveTabById(tab.id)}
-      onDiscard={() => handleDiscard(tab.id, tab.relPath)}
-      onDraftChange={(next) => updateTabDraft(tab.id, next)}
-      onToggleWordWrap={toggleWordWrap}
-      onFormatFile={() => void formatActiveFile(tab.id)}
-      onChunkNavigate={(dir) => void loadFileChunk(tab.id, dir)}
-      onToggleTailFollow={() => void toggleTailFollow(tab.id)}
-      onRefreshTail={() => void refreshTailTab(tab.id)}
-      onApplyHunk={(patch, action) => handleApplyHunk(tab.id, tab.relPath, patch, action)}
-      onReloadFromDisk={() => void reloadFromDisk(tab.id)}
-      onDismissConflict={() => dismissDiskConflict(tab.id)}
-      onSelectionChange={setActiveSelection}
-      onSendLineRef={handleSendLineRef}
-      onSendSnippet={handleSendSnippet}
-      onOpenRelPath={(targetPath, opts) => void openPeekFile(targetPath, opts)}
-      onUpdateDbMeta={(patch) => updateDbTabMeta(tab.id, patch)}
-      onToggleProdUnlock={() => setTabProdUnlocked(tab.id, !tab.prodUnlocked)}
-    />
-  );
+  const renderPaneColumn = (tab: (typeof tabsState)[number], isSecondary: boolean) => {
+    const tabIsSftp = isRemoteSftp || Boolean(tab.projectRoot?.startsWith('sftp://'));
+    return (
+      <GlassTabContent
+        key={tab.id}
+        tab={tab}
+        isSecondary={isSecondary}
+        projectRoot={tab.projectRoot || projectRoot}
+        isRemoteSftp={tabIsSftp}
+        gitEntries={gitEntries}
+        markdownSplit={markdownSplit}
+        wordWrap={wordWrap}
+        formatting={formatting}
+        activeSelection={activeSelection}
+        feedPanes={feedPanes}
+        splitOptions={isSecondary ? splitOptions : undefined}
+        onToggleMarkdownSplit={!isSecondary ? toggleMarkdownSplit : undefined}
+        onSendToLocalAi={tabIsSftp ? () => void handleSendToLocalAi(tab) : undefined}
+        onSendToRivalReview={
+          !isSecondary && !tabIsSftp ? () => handleSendToRivalReview(tab) : undefined
+        }
+        onSelectSecondaryTab={isSecondary ? (id) => setSecondaryTab(id) : undefined}
+        onSwapSplit={isSecondary ? swapSplitTabs : undefined}
+        onCloseSplit={isSecondary ? () => setSecondaryTab(null) : undefined}
+        onSetViewMode={(mode) => void setViewMode(mode, tab.id)}
+        onSetDiffLayout={(layout) => setDiffLayout(layout, tab.id)}
+        onSetDiffScope={(scope) => void setDiffScope(scope, tab.id)}
+        onSave={() => void saveTabById(tab.id)}
+        onDiscard={() => handleDiscard(tab.id, tab.relPath)}
+        onDraftChange={(next) => updateTabDraft(tab.id, next)}
+        onToggleWordWrap={toggleWordWrap}
+        onFormatFile={() => void formatActiveFile(tab.id)}
+        onChunkNavigate={(dir) => void loadFileChunk(tab.id, dir)}
+        onToggleTailFollow={() => void toggleTailFollow(tab.id)}
+        onRefreshTail={() => void refreshTailTab(tab.id)}
+        onApplyHunk={(patch, action) => handleApplyHunk(tab.id, tab.relPath, patch, action)}
+        onReloadFromDisk={() => void reloadFromDisk(tab.id)}
+        onDismissConflict={() => dismissDiskConflict(tab.id)}
+        onSelectionChange={setActiveSelection}
+        onSendLineRef={handleSendLineRef}
+        onSendSnippet={handleSendSnippet}
+        onOpenRelPath={(targetPath, opts) =>
+          void openPeekFile(targetPath, {
+            ...(tab.projectRoot !== undefined ? { projectRoot: tab.projectRoot } : {}),
+            ...(tab.sftpEnvTag !== undefined ? { sftpEnvTag: tab.sftpEnvTag } : {}),
+            ...(tab.sftpHostLabel !== undefined ? { sftpHostLabel: tab.sftpHostLabel } : {}),
+            ...opts,
+          })
+        }
+        onUpdateDbMeta={(patch) => updateDbTabMeta(tab.id, patch)}
+        onToggleProdUnlock={() => setTabProdUnlocked(tab.id, !tab.prodUnlocked)}
+      />
+    );
+  };
 
   const primaryIsVirtualSftp = Boolean(primaryTab?.projectRoot?.startsWith('sftp://'));
   const panelInner = (
     <div
       data-focus-scope="editor"
+      data-presentation={standaloneCanvas ? 'standalone' : presentation}
       onMouseDownCapture={() => setActiveWorkbenchSurface('peek')}
       className="glass-peek-panel flex h-full w-full flex-col overflow-hidden rounded-skin-md"
     >

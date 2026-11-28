@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -7,9 +8,9 @@ use std::time::{Duration, Instant};
 
 use uuid::Uuid;
 
-use crate::contracts::{SshTunnelAcquireRequest, SshTunnelInfo, SshTunnelStatus};
+use crate::contracts::{SshHostRole, SshTunnelAcquireRequest, SshTunnelInfo, SshTunnelStatus};
 use crate::error::{AppError, ErrorCode};
-use crate::services::ssh_service::{SshHostService, SshInvocationMode};
+use crate::services::ssh_service::{resolve_ssh_binary, SshHostService, SshInvocationMode};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TunnelKey {
@@ -33,6 +34,7 @@ struct TunnelSlot {
     tunnel_id: String,
     key: TunnelKey,
     local_port: u16,
+    ctl_socket: PathBuf,
     ref_count: AtomicU32,
     cancelled: AtomicBool,
     reconnect_now: AtomicBool,
@@ -65,6 +67,7 @@ impl TunnelSlot {
                 let _ = child.wait();
             }
         }
+        let _ = std::fs::remove_file(&self.ctl_socket);
     }
 }
 
@@ -131,14 +134,38 @@ impl SshTunnelManager {
             }
         }
 
+        let host_meta = self.ssh_service.find_host(&key.host_id)?;
+        if matches!(
+            host_meta.role,
+            SshHostRole::GitIdentity | SshHostRole::SftpOnly
+        ) {
+            return Err(AppError::new(
+                ErrorCode::InvalidInput,
+                "SSH port forwarding is not supported for Git identity or SFTP-only hosts",
+            ));
+        }
+
         let local_port = allocate_local_port(req.local_port)?;
-        let child = spawn_tunnel_process(&self.ssh_service, &key, local_port, env_map.as_ref())?;
+        let short_id = &Uuid::new_v4().simple().to_string()[..16];
+        let ctl_socket = if cfg!(unix) {
+            PathBuf::from(format!("/tmp/aiter-tun-{short_id}.sock"))
+        } else {
+            std::env::temp_dir().join(format!("aiter-tun-{short_id}.sock"))
+        };
+        let child = spawn_tunnel_process(
+            &self.ssh_service,
+            &key,
+            local_port,
+            &ctl_socket,
+            env_map.as_ref(),
+        )?;
 
         let tunnel_id = format!("tun-{}", Uuid::new_v4().simple());
         let slot = Arc::new(TunnelSlot {
             tunnel_id: tunnel_id.clone(),
             key: key.clone(),
             local_port,
+            ctl_socket,
             ref_count: AtomicU32::new(1),
             cancelled: AtomicBool::new(false),
             reconnect_now: AtomicBool::new(false),
@@ -281,8 +308,10 @@ fn spawn_tunnel_process(
     ssh_service: &SshHostService,
     key: &TunnelKey,
     local_port: u16,
+    ctl_socket: &Path,
     env_map: Option<&HashMap<String, String>>,
 ) -> Result<Child, AppError> {
+    let _ = std::fs::remove_file(ctl_socket);
     let path_env = env_map.and_then(|m| m.get("PATH").map(String::as_str));
     let inv = ssh_service.build_invocation(
         &key.host_id,
@@ -297,8 +326,10 @@ fn spawn_tunnel_process(
         key.remote_host, key.remote_port
     );
     let mut cmd = Command::new(&inv.binary_path);
-    cmd.args(["-o", "ExitOnForwardFailure=yes", "-L", &forward_spec])
-        .args(&inv.args)
+    cmd.args(["-o", "ExitOnForwardFailure=yes", "-L", &forward_spec]);
+    #[cfg(unix)]
+    cmd.args(["-M", "-S", &ctl_socket.to_string_lossy()]);
+    cmd.args(&inv.args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
@@ -323,13 +354,12 @@ fn spawn_tunnel_process(
         })
     });
 
+    let ssh_check_bin = resolve_ssh_binary("ssh", path_env);
     let addr = SocketAddr::from(([127, 0, 0, 1], local_port));
     let deadline = Instant::now() + Duration::from_secs(8);
     while Instant::now() < deadline {
-        if TcpStream::connect_timeout(&addr, Duration::from_millis(120)).is_ok() {
-            return Ok(child);
-        }
         if let Ok(Some(status)) = child.try_wait() {
+            let _ = std::fs::remove_file(ctl_socket);
             let stderr = stderr_handle
                 .and_then(|h| h.join().ok())
                 .unwrap_or_default();
@@ -342,11 +372,37 @@ fn spawn_tunnel_process(
                 },
             ));
         }
+        let ctl_ready = if cfg!(unix) {
+            ctl_socket.exists()
+                && Command::new(&ssh_check_bin)
+                    .args([
+                        "-O",
+                        "check",
+                        "-o",
+                        &format!("ControlPath={}", ctl_socket.to_string_lossy()),
+                        "--",
+                        "localhost",
+                    ])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success())
+        } else {
+            true
+        };
+        if ctl_ready
+            && TcpStream::connect_timeout(&addr, Duration::from_millis(120)).is_ok()
+            && matches!(child.try_wait(), Ok(None))
+        {
+            return Ok(child);
+        }
         std::thread::sleep(Duration::from_millis(80));
     }
 
     let _ = child.kill();
     let _ = child.wait();
+    let _ = std::fs::remove_file(ctl_socket);
     if let Some(h) = stderr_handle {
         let _ = h.join();
     }
@@ -398,6 +454,7 @@ fn spawn_tunnel_monitor(
                     &ssh_service,
                     &slot.key,
                     slot.local_port,
+                    &slot.ctl_socket,
                     env_map.as_ref(),
                 ) {
                     Ok(mut new_child) => {

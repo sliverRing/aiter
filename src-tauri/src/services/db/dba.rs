@@ -1110,7 +1110,7 @@ where
                     return Err(AppError::new(ErrorCode::DbError, "Import cancelled"));
                 }
                 chunk.push_str(&line);
-                if line.trim_end().ends_with(';') && chunk.len() >= 32 * 1024 {
+                if chunk.len() >= 32 * 1024 && has_clean_top_level_semicolon(&chunk) {
                     flush_chunk(&mut chunk, &mut rows_imported)?;
                 }
                 line.clear();
@@ -1374,6 +1374,109 @@ fn parse_csv_line(line: &str) -> Vec<String> {
     }
     out.push(cur);
     out
+}
+
+fn has_clean_top_level_semicolon(sql: &str) -> bool {
+    let bytes = sql.as_bytes();
+    let mut i = 0usize;
+    let mut quote: Option<u8> = None;
+    let mut dollar_tag: Option<&[u8]> = None;
+    let mut in_line_comment = false;
+    let mut in_block_comment = false;
+    let mut last_non_ws_is_top_semi = false;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_line_comment {
+            if b == b'\n' {
+                in_line_comment = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_block_comment {
+            if b == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                in_block_comment = false;
+                i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        if let Some(tag) = dollar_tag {
+            if bytes[i..].starts_with(tag) {
+                i += tag.len();
+                dollar_tag = None;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        if let Some(q) = quote {
+            if b == q {
+                if bytes.get(i + 1) == Some(&q) {
+                    i += 2;
+                    continue;
+                }
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if (b == b'-' && bytes.get(i + 1) == Some(&b'-')) || b == b'#' {
+            in_line_comment = true;
+            i += if b == b'#' { 1 } else { 2 };
+            continue;
+        }
+        if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            in_block_comment = true;
+            i += 2;
+            continue;
+        }
+        if b == b'$' {
+            let mut end = i + 1;
+            if bytes.get(end) == Some(&b'$') {
+                dollar_tag = Some(&bytes[i..=end]);
+                last_non_ws_is_top_semi = false;
+                i = end + 1;
+                continue;
+            }
+            if bytes
+                .get(end)
+                .is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_')
+            {
+                end += 1;
+                while bytes
+                    .get(end)
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_')
+                {
+                    end += 1;
+                }
+                if bytes.get(end) == Some(&b'$') {
+                    dollar_tag = Some(&bytes[i..=end]);
+                    last_non_ws_is_top_semi = false;
+                    i = end + 1;
+                    continue;
+                }
+            }
+        }
+        if b == b'\'' || b == b'"' || b == b'`' {
+            quote = Some(b);
+            last_non_ws_is_top_semi = false;
+            i += 1;
+            continue;
+        }
+        if !b.is_ascii_whitespace() {
+            last_non_ws_is_top_semi = b == b';';
+        }
+        i += 1;
+    }
+
+    quote.is_none()
+        && dollar_tag.is_none()
+        && !in_line_comment
+        && !in_block_comment
+        && last_non_ws_is_top_semi
 }
 
 #[cfg(test)]

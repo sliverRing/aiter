@@ -26,6 +26,7 @@ pub mod commands;
 pub mod contracts;
 pub mod error;
 pub mod services;
+pub mod shell;
 
 pub(crate) mod lib_helpers {
     use std::path::PathBuf;
@@ -51,15 +52,15 @@ fn handle_menu_event(app: &tauri::AppHandle, event: &tauri::menu::MenuEvent) {
         return;
     }
     if id == "file.new-scratch-terminal" {
-        let _ = platform::quick_terminal::open_scratch_window(app, None);
+        let _ = shell::quick_terminal::open_scratch_window(app, None);
         return;
     }
     if id == "file.new-db-workbench" {
-        let _ = platform::quick_terminal::open_db_workbench_window(app);
+        let _ = shell::quick_terminal::open_db_workbench_window(app);
         return;
     }
     if id == "file.new-ssh-workbench" {
-        let _ = platform::quick_terminal::open_ssh_workbench_window(app, None);
+        let _ = shell::quick_terminal::open_ssh_workbench_window(app, None);
         return;
     }
     if id == "file.close-active" || id == "window.close-window" {
@@ -73,8 +74,8 @@ fn handle_menu_event(app: &tauri::AppHandle, event: &tauri::menu::MenuEvent) {
             .into_values()
             .find(|w| w.is_focused().unwrap_or(false))
         {
-            if win.label() == platform::quick_terminal::QUICK_TERMINAL_LABEL {
-                platform::quick_terminal::hide_quick_terminal(app);
+            if win.label() == shell::quick_terminal::QUICK_TERMINAL_LABEL {
+                shell::quick_terminal::hide_quick_terminal(app);
             } else if win.label().starts_with("peek-") && action == "window" {
                 let _ = win.close();
             } else {
@@ -91,21 +92,21 @@ fn handle_menu_event(app: &tauri::AppHandle, event: &tauri::menu::MenuEvent) {
         .values()
         .find(|w| {
             w.is_focused().unwrap_or(false)
-                && w.label() != platform::quick_terminal::QUICK_TERMINAL_LABEL
+                && w.label() != shell::quick_terminal::QUICK_TERMINAL_LABEL
                 && !w.label().starts_with("peek-")
         })
         .cloned()
         .or_else(|| app.get_webview_window("main"))
         .or_else(|| {
             windows.into_values().find(|w| {
-                w.label() != platform::quick_terminal::QUICK_TERMINAL_LABEL
+                w.label() != shell::quick_terminal::QUICK_TERMINAL_LABEL
                     && !w.label().starts_with("peek-")
             })
         });
     if let Some(window) = target {
         let _ = app.emit_to(window.label(), "menu-open-project", mode);
     } else {
-        let _ = platform::quick_terminal::ensure_or_show_main_window_for_open(app, mode);
+        let _ = shell::quick_terminal::ensure_or_show_main_window_for_open(app, mode);
     }
 }
 
@@ -167,7 +168,7 @@ pub struct AppState {
     pub app_quitting: AtomicBool,
     pub last_window_sync_ms: AtomicI64,
     pub platform: PlatformState,
-    pub ctl_server: platform::ctl_server::CtlServerHandle,
+    pub ctl_server: shell::ctl_server::CtlServerHandle,
     pub ide_bridge: services::ide_bridge::IdeBridgeHandle,
 }
 
@@ -179,7 +180,7 @@ pub(crate) fn collect_open_workspace_windows(
         .webview_windows()
         .into_iter()
         .filter(|(lbl, _)| {
-            lbl != platform::quick_terminal::QUICK_TERMINAL_LABEL && !lbl.starts_with("peek-")
+            lbl != shell::quick_terminal::QUICK_TERMINAL_LABEL && !lbl.starts_with("peek-")
         })
         .filter_map(|(lbl, win)| {
             let (kind, project_root, remote_host_id) =
@@ -314,7 +315,7 @@ fn handle_app_run_event(app_handle: &tauri::AppHandle, event: &RunEvent) {
                 for target in targets {
                     match target {
                         OpenTarget::Scratch => {
-                            let _ = platform::quick_terminal::open_scratch_window(&handle, None);
+                            let _ = shell::quick_terminal::open_scratch_window(&handle, None);
                         }
                         OpenTarget::Project(path) => {
                             let path_str = path.to_string_lossy().to_string();
@@ -323,7 +324,7 @@ fn handle_app_run_event(app_handle: &tauri::AppHandle, event: &RunEvent) {
                         }
                         OpenTarget::Ssh(host) => {
                             let focus_host = (!host.trim().is_empty()).then_some(host.as_str());
-                            let _ = platform::quick_terminal::open_ssh_workbench_window(
+                            let _ = shell::quick_terminal::open_ssh_workbench_window(
                                 &handle, focus_host,
                             );
                         }
@@ -336,7 +337,7 @@ fn handle_app_run_event(app_handle: &tauri::AppHandle, event: &RunEvent) {
             has_visible_windows: false,
             ..
         } => {
-            let _ = platform::quick_terminal::ensure_or_show_main_window(app_handle);
+            let _ = shell::quick_terminal::ensure_or_show_main_window(app_handle);
         }
         _ => {}
     }
@@ -351,7 +352,7 @@ fn setup_app(
     let config_service = ConfigService::new(data_dir.clone());
     let history_service = HistoryService::new(data_dir.clone())?;
     let saved_settings = config_service.get_settings().unwrap_or_default();
-    platform::menu::sync_app_menu(app.handle(), saved_settings.locale)?;
+    shell::menu::sync_app_menu(app.handle(), saved_settings.locale)?;
     let platform_state = PlatformState::from_settings(&saved_settings);
     let lsp_manager = Arc::new(LspManager::new(saved_settings.lsp_idle_timeout_secs));
     let secret_store = default_secret_store();
@@ -380,8 +381,8 @@ fn setup_app(
             std::time::Duration::from_secs(6 * 3600),
         );
     });
-    let ctl_server = platform::ctl_server::start_ctl_server(app.handle().clone())
-        .unwrap_or_else(|_| platform::ctl_server::CtlServerHandle::disabled());
+    let ctl_server = shell::ctl_server::start_ctl_server(app.handle().clone())
+        .unwrap_or_else(|_| shell::ctl_server::CtlServerHandle::disabled());
     let ide_bridge = services::ide_bridge::IdeBridgeHandle::start(Arc::new(TauriIdeBridgeSink {
         app: app.handle().clone(),
     }))
@@ -403,12 +404,12 @@ fn setup_app(
         ctl_server,
         ide_bridge,
     });
-    let _ = platform::tray::sync_tray(
+    let _ = shell::tray::sync_tray(
         app.handle(),
         saved_settings.tray_enabled,
         saved_settings.locale,
     );
-    let _ = platform::hotkey::sync_quick_terminal_hotkey(
+    let _ = shell::hotkey::sync_quick_terminal_hotkey(
         app.handle(),
         saved_settings.quick_terminal_enabled,
         &saved_settings.quick_terminal_hotkey,
@@ -433,7 +434,7 @@ pub fn run() {
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _shortcut, event| {
                     if event.state() == tauri_plugin_global_shortcut::ShortcutState::Pressed {
-                        let _ = platform::quick_terminal::toggle_quick_terminal(app);
+                        let _ = shell::quick_terminal::toggle_quick_terminal(app);
                     }
                 })
                 .build(),
@@ -515,7 +516,6 @@ pub fn run() {
             commands::project::window_open_project,
             commands::project::window_close_cleanup,
             commands::project::window_close_check_return_welcome,
-            commands::history::history_windows_save,
             commands::history::history_windows_restore_plan,
             commands::history::history_heartbeat_ack,
             commands::history::history_snapshots_list,
@@ -612,7 +612,7 @@ pub fn run() {
         .on_window_event(|window, event| {
             let lbl = window.label();
             let is_workspace =
-                lbl != platform::quick_terminal::QUICK_TERMINAL_LABEL && !lbl.starts_with("peek-");
+                lbl != shell::quick_terminal::QUICK_TERMINAL_LABEL && !lbl.starts_with("peek-");
             match event {
                 WindowEvent::Destroyed => cleanup_window_resources(window),
                 WindowEvent::Focused(true) if is_workspace => {

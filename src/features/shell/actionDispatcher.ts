@@ -6,6 +6,7 @@ import {
   windowCloseCleanup,
   windowOpenScratch,
 } from '@/core/ipc';
+import { isInteractiveWorkspace, resolveEffectivePathForRoot } from '@/core/sftpVirtualRoot';
 import {
   clearClosedHistory,
   popAndRestoreClosedHistory,
@@ -34,6 +35,7 @@ import { captureCurrentShortcutContext } from './resolveWorkspaceShortcutContext
 export function hasAnyOpenModal(): boolean {
   const ws = useWorkspaceStore.getState();
   const db = useDatabaseStore.getState();
+  const canMountDraft = isInteractiveWorkspace(ws.workspaceKind, ws.projectRoot);
   return (
     hasOpenModalInStack() ||
     ws.settingsOpen ||
@@ -47,7 +49,7 @@ export function hasAnyOpenModal(): boolean {
     db.diffModalOpen ||
     db.transferModalOpen ||
     db.mcpModalOpen ||
-    useDraftStore.getState().open ||
+    (canMountDraft && useDraftStore.getState().open) ||
     useHistoryStore.getState().open ||
     usePresetStore.getState().isPresetModalOpen()
   );
@@ -321,9 +323,11 @@ export async function executeAction(actionId: ActionId): Promise<boolean> {
     }
     case 'peek.sendLineRef':
     case 'peek.sendSnippet': {
-      if (!hasProject || !peek.isOpen || !peek.activeSelection || !peek.relPath) return false;
+      const activePeekTab = peek.tabs.find((t) => t.id === peek.activeTabId);
+      const effectiveRoot = activePeekTab?.projectRoot ?? peek.projectRoot ?? ws.projectRoot;
+      if (!effectiveRoot || !peek.isOpen || !peek.activeSelection || !peek.relPath) return false;
       const sel = peek.activeSelection;
-      const absPath = `${ws.projectRoot}/${peek.relPath}`;
+      const absPath = resolveEffectivePathForRoot(effectiveRoot, peek.relPath);
       const isSnippet = actionId === 'peek.sendSnippet';
       const count = isSnippet
         ? term.injectSnippetToTarget('active', peek.relPath, sel.startLine, sel.endLine, sel.text)

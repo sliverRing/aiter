@@ -219,6 +219,17 @@ impl IdeBridgeHandle {
             if guard.last_active_window.as_deref() == Some(window_label) {
                 guard.last_active_window = guard.contexts_by_window.keys().next().cloned();
             }
+            if guard
+                .active_context
+                .as_ref()
+                .is_some_and(|ctx| ctx.window_label == window_label)
+            {
+                guard.active_context = guard
+                    .last_active_window
+                    .as_ref()
+                    .and_then(|lbl| guard.contexts_by_window.get(lbl))
+                    .cloned();
+            }
         }
     }
 

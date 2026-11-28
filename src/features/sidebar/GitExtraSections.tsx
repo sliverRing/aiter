@@ -194,15 +194,15 @@ export function GitExtraSections({
                 stashes.map((item) => (
                   <div
                     key={item.reference}
-                    className="group flex items-center justify-between gap-1 rounded-skin-sm px-1.5 py-1 text-[11px] hover:bg-hover"
+                    className="group relative flex items-center justify-between gap-1 rounded-skin-sm px-1.5 py-1 text-[11px] hover:bg-hover"
                   >
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-primary">{item.message || item.reference}</div>
-                      <div className="truncate font-mono text-[9.5px] text-muted">
+                      <div className="truncate font-mono text-[10px] text-muted">
                         {item.relativeTime}
                       </div>
                     </div>
-                    <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
+                    <div className="skin-floating-actions pointer-events-none absolute top-1/2 right-1.5 z-10 flex -translate-y-1/2 items-center gap-0.5 rounded-skin-sm px-1 py-0.5 opacity-0 transition-opacity duration-120 group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100">
                       <button
                         type="button"
                         onClick={() => void runStashAction('apply', item.reference, null)}

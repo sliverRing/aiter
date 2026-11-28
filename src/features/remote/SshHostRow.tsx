@@ -16,6 +16,7 @@ export interface SshHostRowProps {
   onSelectBastionTunnel: (host: SshHostConfig) => void;
   onTestHost: (host: SshHostConfig) => void;
   onEditHost: (host: SshHostConfig) => void;
+  onDeleteHost?: ((host: SshHostConfig) => void) | undefined;
   onUnlinkProject?: ((host: SshHostConfig) => void) | undefined;
 }
 
@@ -43,6 +44,7 @@ export function SshHostRow({
   onSelectBastionTunnel,
   onTestHost,
   onEditHost,
+  onDeleteHost,
   onUnlinkProject,
 }: SshHostRowProps) {
   const { t } = useI18n();
@@ -81,11 +83,13 @@ export function SshHostRow({
         : t('remote.splitDisabledNoSpace')
       : t('remote.connectSplitBtn');
 
+  const displayTarget = resolveHostDisplayTarget(host);
+
   return (
     <div
       data-ssh-host-card={host.id}
       data-ssh-host-role={host.role}
-      className="skin-card-section skin-list-item group flex min-h-[42px] items-center justify-between gap-2 px-3 py-1.5"
+      className="skin-card-section skin-list-item group relative flex min-h-[44px] items-center gap-2 overflow-hidden px-3 py-1.5"
     >
       <button
         type="button"
@@ -109,13 +113,16 @@ export function SshHostRow({
         </div>
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-1.5">
-            <span className="truncate font-display text-[12.5px] font-semibold text-primary">
+            <span
+              data-ssh-host-title="true"
+              className="min-w-0 flex-1 truncate font-display text-[12.5px] font-semibold text-primary"
+            >
               {host.name}
             </span>
             {host.envTag ? (
               <span
                 className={[
-                  'shrink-0 rounded-[4px] px-1.5 py-0.5 font-mono text-[9.5px] font-semibold',
+                  'shrink-0 rounded-[4px] px-1.5 py-0.5 font-mono text-[10px] leading-none font-semibold',
                   host.envTag === 'prod'
                     ? 'bg-status-deleted/15 text-status-deleted'
                     : host.envTag === 'staging'
@@ -126,34 +133,23 @@ export function SshHostRow({
                 {host.envTag.toUpperCase()}
               </span>
             ) : null}
-            {host.role === 'bastion' ? (
-              <span className="shrink-0 rounded-[4px] bg-hover px-1.5 py-0.5 text-[9.5px] text-secondary">
-                {t('remote.bastionBadge')}
-              </span>
-            ) : host.role === 'sftp-only' ? (
-              <span className="shrink-0 rounded-[4px] bg-hover px-1.5 py-0.5 text-[9.5px] text-accent-alt">
-                {t('remote.sftpOnlyBadge')}
-              </span>
-            ) : null}
             {activeSessionCount > 0 ? (
-              <span className="shrink-0 rounded-full bg-status-added/15 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-status-added tabular-nums-strict">
+              <span className="shrink-0 rounded-full bg-status-added/15 px-1.5 py-0.5 font-mono text-[10px] leading-none font-semibold text-status-added tabular-nums-strict">
                 ×{activeSessionCount}
               </span>
             ) : null}
-            {isReadOnlyConfig && !isGitIdentity ? (
-              <span className="shrink-0 rounded-[4px] bg-hover px-1.5 py-0.5 text-[9.5px] text-muted">
-                ssh/config
-              </span>
-            ) : null}
+          </div>
+          <div className="mt-0.5 flex min-w-0 items-center gap-1.5 font-mono text-[10.5px] text-muted">
+            <span className="min-w-0 flex-1 truncate">{displayTarget}</span>
             {testResult ? (
               <span
                 data-ssh-test-badge={testResult.ok ? 'ok' : 'error'}
                 data-tooltip={testTooltip}
                 className={[
-                  'inline-flex max-w-[164px] shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[9.5px] font-medium tabular-nums-strict',
+                  'inline-flex max-w-[126px] shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] leading-none font-medium tabular-nums-strict',
                   testResult.ok
                     ? 'bg-status-added/15 font-mono text-status-added'
-                    : 'bg-status-deleted/15 text-status-deleted',
+                    : 'bg-status-deleted/15 font-sans text-status-deleted',
                 ].join(' ')}
               >
                 <span
@@ -170,107 +166,125 @@ export function SshHostRow({
                     : t('remote.testFailedBadge')}
                 </span>
               </span>
-            ) : null}
-          </div>
-          <div className="flex min-w-0 items-center gap-1.5 font-mono text-[10.5px] text-muted">
-            <span className="min-w-0 truncate">{resolveHostDisplayTarget(host)}</span>
-            {host.defaultRemoteDir ? (
-              <span className="max-w-[150px] shrink-0 truncate">· {host.defaultRemoteDir}</span>
+            ) : host.role === 'bastion' ? (
+              <span className="shrink-0 rounded-[4px] bg-hover px-1.5 py-0.5 font-sans text-[10px] leading-none text-secondary">
+                {t('remote.bastionBadge')}
+              </span>
+            ) : host.role === 'sftp-only' ? (
+              <span className="shrink-0 rounded-[4px] bg-hover px-1.5 py-0.5 font-sans text-[10px] leading-none text-accent-alt">
+                {t('remote.sftpOnlyBadge')}
+              </span>
+            ) : host.defaultRemoteDir ? (
+              <span className="max-w-[110px] shrink-0 truncate">· {host.defaultRemoteDir}</span>
+            ) : isReadOnlyConfig && !isGitIdentity ? (
+              <span className="shrink-0 rounded-[4px] bg-hover px-1 py-0.5 text-[10px] leading-none text-muted">
+                ssh/config
+              </span>
             ) : null}
           </div>
         </div>
       </button>
 
-      {isGitIdentity ? (
-        <div className="flex shrink-0 items-center gap-1">
+      <div
+        data-ssh-host-actions="true"
+        className={[
+          'skin-floating-actions absolute top-1/2 right-2 z-10 flex -translate-y-1/2 items-center gap-0.5 rounded-skin-sm px-1 py-0.5 transition-opacity duration-150',
+          isTesting
+            ? 'pointer-events-auto opacity-100'
+            : 'pointer-events-none opacity-0 group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100',
+        ].join(' ')}
+      >
+        {isGitIdentity ? (
           <button
             type="button"
             disabled={isTesting}
             onClick={() => onTestHost(host)}
-            className="glass-pill cursor-pointer rounded-skin-sm px-2.5 py-1 text-[11px] font-medium text-secondary hover:text-primary disabled:opacity-50"
+            className="h-[24px] cursor-pointer rounded-skin-sm px-2 text-[10.5px] font-medium text-secondary hover:bg-hover hover:text-primary disabled:opacity-50"
           >
             {isTesting ? t('remote.testingBtn') : t('remote.verifyGitBtn')}
           </button>
+        ) : (
+          <>
+            {showSplitBtn ? (
+              <button
+                type="button"
+                data-ssh-split-btn={host.id}
+                disabled={splitDisabled}
+                aria-label={t('remote.connectSplitBtn')}
+                data-tooltip={splitTooltip}
+                onClick={() => onConnectSsh(host, 'split-right')}
+                className="flex h-[24px] w-[24px] cursor-pointer items-center justify-center rounded-skin-sm text-secondary hover:bg-hover hover:text-primary disabled:cursor-not-allowed disabled:opacity-35"
+              >
+                <SkinIcon name="split-horizontal" size={14} packId={packId} />
+              </button>
+            ) : null}
+            {host.role === 'bastion' ? (
+              <button
+                type="button"
+                aria-label={t('remote.emergencyShellTip')}
+                data-tooltip={t('remote.emergencyShellTip')}
+                onClick={() => onConnectSsh(host, 'tab')}
+                className="flex h-[24px] w-[24px] cursor-pointer items-center justify-center rounded-skin-sm text-secondary hover:bg-hover hover:text-primary"
+              >
+                <SkinIcon name="cli-shell" size={14} packId={packId} />
+              </button>
+            ) : null}
+            {host.role === 'server' || host.role === 'sftp-only' ? (
+              <button
+                type="button"
+                data-ssh-sftp-btn={host.id}
+                aria-label={t('remote.openSftpBtn')}
+                data-tooltip={t('remote.openSftpBtn')}
+                onClick={() => onOpenSftp(host)}
+                className="flex h-[24px] w-[24px] cursor-pointer items-center justify-center rounded-skin-sm text-accent-alt hover:bg-hover hover:text-primary"
+              >
+                <SkinIcon name="folder-open" size={14} packId={packId} />
+              </button>
+            ) : null}
+            <button
+              type="button"
+              disabled={isTesting}
+              aria-label={t('remote.testBtn')}
+              data-tooltip={isTesting ? t('remote.testingBtn') : t('remote.testBtn')}
+              onClick={() => onTestHost(host)}
+              className="flex h-[24px] w-[24px] cursor-pointer items-center justify-center rounded-skin-sm text-secondary hover:bg-hover hover:text-primary disabled:opacity-45"
+            >
+              <SkinIcon name="port-live" size={14} packId={packId} />
+            </button>
+          </>
+        )}
+        <button
+          type="button"
+          aria-label={t('remote.editBtn')}
+          data-tooltip={t('remote.editBtn')}
+          onClick={() => onEditHost(host)}
+          className="flex h-[24px] w-[24px] cursor-pointer items-center justify-center rounded-skin-sm text-secondary hover:bg-hover hover:text-primary"
+        >
+          <SkinIcon name="settings" size={14} packId={packId} />
+        </button>
+        {onUnlinkProject ? (
           <button
             type="button"
-            aria-label={t('remote.editBtn')}
-            data-tooltip={t('remote.editBtn')}
-            onClick={() => onEditHost(host)}
-            className="flex h-[26px] w-[26px] cursor-pointer items-center justify-center rounded-skin-sm text-muted opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 hover:bg-hover hover:text-primary"
+            aria-label={t('remote.unlinkProjectBtn')}
+            data-tooltip={t('remote.unlinkProjectBtn')}
+            onClick={() => onUnlinkProject(host)}
+            className="flex h-[24px] w-[24px] cursor-pointer items-center justify-center rounded-skin-sm text-muted hover:bg-hover hover:text-status-deleted"
           >
-            <SkinIcon name="settings" size={14} packId={packId} />
+            <SkinIcon name="close" size={14} packId={packId} />
           </button>
-        </div>
-      ) : (
-        <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
-          {showSplitBtn ? (
-            <button
-              type="button"
-              data-ssh-split-btn={host.id}
-              disabled={splitDisabled}
-              aria-label={t('remote.connectSplitBtn')}
-              data-tooltip={splitTooltip}
-              onClick={() => onConnectSsh(host, 'split-right')}
-              className="flex h-[26px] w-[26px] cursor-pointer items-center justify-center rounded-skin-sm text-secondary hover:bg-hover hover:text-primary disabled:cursor-not-allowed disabled:opacity-35"
-            >
-              <SkinIcon name="split-horizontal" size={14} packId={packId} />
-            </button>
-          ) : null}
-          {host.role === 'bastion' ? (
-            <button
-              type="button"
-              aria-label={t('remote.emergencyShellTip')}
-              data-tooltip={t('remote.emergencyShellTip')}
-              onClick={() => onConnectSsh(host, 'tab')}
-              className="flex h-[26px] w-[26px] cursor-pointer items-center justify-center rounded-skin-sm text-secondary hover:bg-hover hover:text-primary"
-            >
-              <SkinIcon name="cli-shell" size={14} packId={packId} />
-            </button>
-          ) : null}
-          {host.role === 'server' || host.role === 'sftp-only' ? (
-            <button
-              type="button"
-              data-ssh-sftp-btn={host.id}
-              aria-label={t('remote.openSftpBtn')}
-              data-tooltip={t('remote.openSftpBtn')}
-              onClick={() => onOpenSftp(host)}
-              className="flex h-[26px] w-[26px] cursor-pointer items-center justify-center rounded-skin-sm text-accent-alt hover:bg-hover hover:text-primary"
-            >
-              <SkinIcon name="folder-open" size={14} packId={packId} />
-            </button>
-          ) : null}
+        ) : onDeleteHost && !isReadOnlyConfig ? (
           <button
             type="button"
-            disabled={isTesting}
-            aria-label={t('remote.testBtn')}
-            data-tooltip={isTesting ? t('remote.testingBtn') : t('remote.testBtn')}
-            onClick={() => onTestHost(host)}
-            className="flex h-[26px] w-[26px] cursor-pointer items-center justify-center rounded-skin-sm text-secondary hover:bg-hover hover:text-primary disabled:opacity-45"
+            data-ssh-delete-btn={host.id}
+            aria-label={t('remote.deleteBtn')}
+            data-tooltip={t('remote.deleteBtn')}
+            onClick={() => onDeleteHost(host)}
+            className="flex h-[24px] w-[24px] cursor-pointer items-center justify-center rounded-skin-sm text-muted hover:bg-hover hover:text-status-deleted"
           >
-            <SkinIcon name="port-live" size={14} packId={packId} />
+            <SkinIcon name="trash" size={14} packId={packId} />
           </button>
-          <button
-            type="button"
-            aria-label={t('remote.editBtn')}
-            data-tooltip={t('remote.editBtn')}
-            onClick={() => onEditHost(host)}
-            className="flex h-[26px] w-[26px] cursor-pointer items-center justify-center rounded-skin-sm text-secondary hover:bg-hover hover:text-primary"
-          >
-            <SkinIcon name="settings" size={14} packId={packId} />
-          </button>
-          {onUnlinkProject ? (
-            <button
-              type="button"
-              aria-label={t('remote.unlinkProjectBtn')}
-              data-tooltip={t('remote.unlinkProjectBtn')}
-              onClick={() => onUnlinkProject(host)}
-              className="flex h-[26px] w-[26px] cursor-pointer items-center justify-center rounded-skin-sm text-muted hover:bg-hover hover:text-status-deleted"
-            >
-              <SkinIcon name="close" size={14} packId={packId} />
-            </button>
-          ) : null}
-        </div>
-      )}
+        ) : null}
+      </div>
     </div>
   );
 }

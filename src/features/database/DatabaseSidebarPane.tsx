@@ -357,7 +357,7 @@ export function DatabaseSidebarPane() {
                         });
                       }}
                       data-tooltip={t('db.openEr')}
-                      className="cursor-pointer rounded-[3px] p-0.5 text-muted opacity-0 transition-opacity hover:bg-active hover:text-primary group-hover:opacity-100"
+                      className="pointer-events-none cursor-pointer rounded-[3px] p-0.5 text-muted opacity-0 transition-opacity hover:bg-active hover:text-primary focus-visible:pointer-events-auto focus-visible:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100"
                     >
                       <SkinIcon name="db-er" size={14} packId={packId} />
                     </button>
@@ -384,7 +384,7 @@ export function DatabaseSidebarPane() {
                       );
                     }}
                     data-tooltip={conn.engine === 'redis' ? t('db.openRedis') : t('db.newConsole')}
-                    className="cursor-pointer rounded-[3px] p-0.5 text-muted opacity-0 transition-opacity hover:bg-active hover:text-primary group-hover:opacity-100"
+                    className="pointer-events-none cursor-pointer rounded-[3px] p-0.5 text-muted opacity-0 transition-opacity hover:bg-active hover:text-primary focus-visible:pointer-events-auto focus-visible:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100"
                   >
                     <SkinIcon
                       name={conn.engine === 'redis' ? 'db-key' : 'db-console'}
@@ -528,7 +528,7 @@ export function DatabaseSidebarPane() {
                                           <span className="min-w-0 flex-1 truncate">
                                             {tbl.name}
                                           </span>
-                                          <span className="shrink-0 font-mono text-[9.5px] text-muted opacity-0 transition-opacity group-hover/tbl:opacity-100">
+                                          <span className="pointer-events-none shrink-0 font-mono text-[10px] text-muted opacity-0 transition-opacity group-hover/tbl:opacity-100">
                                             {tbl.columns.length}c
                                           </span>
                                         </button>

@@ -25,10 +25,15 @@ export function extractPeekSelection(
   let top = 12;
   let left = 12;
   if (coords && rect) {
+    const capsuleW =
+      container?.querySelector<HTMLElement>('[data-selection-capsule]')?.offsetWidth || 320;
     const rawTop = coords.top - rect.top - 42;
     top =
       rawTop < 8 ? Math.min(Math.max(8, coords.bottom - rect.top + 8), rect.height - 44) : rawTop;
-    left = Math.min(Math.max(10, coords.left - rect.left), Math.max(10, rect.width - 320));
+    left = Math.min(
+      Math.max(10, coords.left - rect.left),
+      Math.max(10, rect.width - capsuleW - 12),
+    );
   }
 
   return {

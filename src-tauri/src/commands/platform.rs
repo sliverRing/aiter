@@ -7,7 +7,8 @@ use crate::contracts::{
     WindowOpenDbWorkbenchResult, WindowOpenScratchResult, WindowOpenSshWorkbenchResult,
 };
 use crate::error::{AppError, ErrorCode};
-use crate::services::platform::{cli_installer, quick_terminal, resolve_home_dir, OpenTarget};
+use crate::services::platform::{cli_installer, resolve_home_dir, OpenTarget};
+use crate::shell::quick_terminal;
 use crate::AppState;
 
 #[tauri::command]
@@ -89,6 +90,13 @@ pub fn window_mark_scratch(
     cwd: Option<String>,
 ) -> Result<(), AppError> {
     let label = window.label();
+    let (cur_kind, _) = state.window_registry.window_snapshot(label);
+    if label.starts_with("peek-") || cur_kind == crate::contracts::WorkspaceKind::RemoteSftp {
+        return Err(AppError::new(
+            ErrorCode::InvalidInput,
+            "Restricted window cannot switch into Scratch workspace",
+        ));
+    }
     state
         .window_registry
         .set_kind(label, crate::contracts::WorkspaceKind::ScratchHome);

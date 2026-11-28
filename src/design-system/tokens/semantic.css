@@ -39,7 +39,6 @@
     --bg-sidebar: rgb(var(--rgb-bg-sidebar) / var(--opacity-sidebar));
     --bg-terminal: rgb(var(--rgb-bg-terminal) / var(--opacity-terminal));
     --bg-drawer: rgb(var(--rgb-bg-drawer) / var(--opacity-drawer));
-    --bg-popover: rgb(var(--rgb-bg-drawer) / 0.96);
     --bg-surface: rgb(var(--rgb-bg-surface) / var(--opacity-surface));
 
     /* Day/night calibrated surface & interactive tokens (overridden per skin) */
@@ -52,8 +51,8 @@
     --surface-active-row: rgb(var(--rgb-bg-active) / 0.24);
     --surface-keycap: rgba(255, 255, 255, 0.08);
     --border-keycap: rgba(255, 255, 255, 0.13);
-    --btn-primary-bg: var(--accent);
-    --btn-primary-hover: #6e92bd;
+    --btn-primary-bg: #3b6392;
+    --btn-primary-hover: #4973a6;
     --btn-primary-text: #f8fafc;
     --btn-secondary-bg: rgba(255, 255, 255, 0.08);
     --btn-secondary-hover: rgba(255, 255, 255, 0.14);

@@ -31,7 +31,9 @@ export function projectSkinToCssVars(
   const fontBadge =
     skin.meta.chromeStyle === 'arcade' || skin.meta.chromeStyle === 'pixel'
       ? '"Silkscreen", "PingFang SC", sans-serif'
-      : skin.meta.chromeStyle === 'field' || skin.meta.chromeStyle === 'eink'
+      : skin.meta.chromeStyle === 'field' ||
+          skin.meta.chromeStyle === 'ceramic' ||
+          skin.meta.chromeStyle === 'eink'
         ? '"JetBrains Mono", "SF Mono", ui-monospace, Menlo, monospace'
         : skin.typography.displayFont;
 
@@ -126,6 +128,8 @@ export function projectScopedSkinVars(
     '--color-subtle': skin.tokens.border,
     '--color-strong': skin.tokens.borderStrong,
     '--color-specular': skin.glass.specularBorder,
+    '--color-hover': skin.tokens.bgHover,
+    '--color-active': skin.tokens.bgActive,
     '--radius-skin-sm': skin.chrome.radiusSm,
     '--radius-skin-md': skin.chrome.radiusMd,
     '--radius-skin-lg': radiusLg,

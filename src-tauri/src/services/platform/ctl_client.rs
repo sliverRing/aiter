@@ -124,6 +124,9 @@ pub fn run_ctl_cli(args: &[String]) -> i32 {
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixStream;
 
+    if args.first().map(String::as_str) == Some("askpass") {
+        return crate::services::ssh_askpass::redeem_askpass_from_env();
+    }
     if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help" | "help") {
         print_help();
         return 0;
@@ -193,7 +196,10 @@ pub fn run_ctl_cli(args: &[String]) -> i32 {
 }
 
 #[cfg(not(unix))]
-pub fn run_ctl_cli(_args: &[String]) -> i32 {
+pub fn run_ctl_cli(args: &[String]) -> i32 {
+    if args.first().map(String::as_str) == Some("askpass") {
+        return crate::services::ssh_askpass::redeem_askpass_from_env();
+    }
     eprintln!("aiter ctl is only supported on Unix hosts");
     1
 }

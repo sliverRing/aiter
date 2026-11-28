@@ -65,9 +65,17 @@ export function normalizeIpcError(err: unknown): AppErrorPayload {
       };
     }
   }
+  const fallbackMessage =
+    err instanceof Error
+      ? err.message
+      : typeof err === 'object' &&
+          err !== null &&
+          typeof (err as { message?: unknown }).message === 'string'
+        ? (err as { message: string }).message
+        : String(err);
   return {
     code: 'INTERNAL_ERROR',
-    message: err instanceof Error ? err.message : String(err),
+    message: fallbackMessage,
     params: null,
   };
 }

@@ -1,10 +1,10 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import type { DirEntryNode } from '@/core/contracts/generated';
 import { useI18n } from '@/core/i18n';
 import { type SemanticIconId, SkinIcon } from '@/design-system/icons';
-import { clampPopoverCoords, usePresence } from '@/design-system/primitives';
+import { clampPopoverCoords, pushEscapeLayer, usePresence } from '@/design-system/primitives';
 import { useSkinStore } from '@/skins';
 
 export function clampContextMenuPos(
@@ -35,6 +35,7 @@ export type ContextMenuAction =
   | 'open-peek'
   | 'view-diff'
   | 'sftp-download'
+  | 'cd-terminal'
   | 'new-file'
   | 'new-folder'
   | 'rename'
@@ -62,7 +63,10 @@ export function TreeContextMenu({
 }: TreeContextMenuProps) {
   const { t } = useI18n();
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
+  const menuId = useId();
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   const lastMenuRef = useRef<ContextMenuState | null>(null);
   if (menu) lastMenuRef.current = menu;
   const activeMenu = menu ?? lastMenuRef.current;
@@ -84,26 +88,30 @@ export function TreeContextMenu({
     const onMouseDown = (e: MouseEvent) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) onClose();
     };
-    const onScroll = () => onClose();
-    const onBlur = () => onClose();
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        onClose();
+    const onScroll = (e: Event) => {
+      const target = e.target;
+      if (target instanceof Node && menuRef.current?.contains(target)) return;
+      if (
+        target instanceof Element &&
+        (target.classList.contains('xterm-viewport') ||
+          target.closest('[data-focus-scope="terminal"], .glass-peek-panel'))
+      ) {
+        return;
       }
+      onClose();
     };
+    const onBlur = () => onCloseRef.current();
+    const releaseEscape = pushEscapeLayer(menuId, () => onCloseRef.current(), 'popover');
     window.addEventListener('mousedown', onMouseDown, true);
     window.addEventListener('scroll', onScroll, true);
     window.addEventListener('blur', onBlur);
-    window.addEventListener('keydown', onKey, true);
     return () => {
+      releaseEscape();
       window.removeEventListener('mousedown', onMouseDown, true);
       window.removeEventListener('scroll', onScroll, true);
       window.removeEventListener('blur', onBlur);
-      window.removeEventListener('keydown', onKey, true);
     };
-  }, [menu, onClose]);
+  }, [menu, menuId, onClose]);
 
   if (!mounted || !activeMenu) return null;
 
@@ -145,6 +153,15 @@ export function TreeContextMenu({
         ]
       : []),
     [
+      ...(activeMenu.node.isDir
+        ? [
+            {
+              id: 'cd-terminal' as const,
+              label: t('sidebar.menu.cdInTerminal'),
+              icon: 'cli-shell' as const,
+            },
+          ]
+        : []),
       { id: 'send-terminal', label: t('sidebar.menu.sendToTerminal'), icon: 'send-to-terminal' },
       { id: 'copy-rel', label: t('sidebar.menu.copyRelPath'), icon: 'copy-path' },
       { id: 'copy-abs', label: t('sidebar.menu.copyAbsPath'), icon: 'copy-path' },

@@ -57,9 +57,9 @@ export function ModalShell({
   onCloseRef.current = onClose;
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || phase === 'exiting') return;
     return pushEscapeLayer(modalId, () => onCloseRef.current(), 'modal');
-  }, [open, modalId]);
+  }, [open, phase, modalId]);
 
   if (!open) return null;
 
@@ -73,7 +73,7 @@ export function ModalShell({
       aria-label={ariaLabel}
       data-phase={phase}
       onMouseDown={(e) => {
-        if (closeOnBackdrop && e.target === e.currentTarget) {
+        if (phase !== 'exiting' && closeOnBackdrop && e.target === e.currentTarget) {
           onClose();
         }
       }}
@@ -81,13 +81,14 @@ export function ModalShell({
         'overlay-backdrop fixed inset-0 flex justify-center bg-app/55 px-4',
         isPalette ? 'items-start pt-[76px]' : 'items-center',
         nested ? 'z-[var(--z-modal-nested)]' : 'z-[var(--z-modal)]',
+        phase === 'exiting' ? 'pointer-events-none' : '',
         backdropClassName ?? '',
       ].join(' ')}
     >
       <div
         data-phase={phase}
         className={[
-          'overlay-sheet glass-surface skin-modal modal-enter flex w-full flex-col overflow-hidden rounded-skin-md text-[12px] text-primary',
+          'overlay-sheet glass-surface skin-modal flex w-full flex-col overflow-hidden rounded-skin-md text-[12px] text-primary',
           maxWidthClassName,
           sheetClassName ?? '',
         ].join(' ')}

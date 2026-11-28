@@ -9,9 +9,9 @@
     --surface-active-row: rgba(127, 176, 136, 0.16);
     --surface-keycap: rgba(204, 224, 210, 0.07);
     --border-keycap: rgba(224, 159, 103, 0.25);
-    --btn-primary-bg: #4f7e59;
-    --btn-primary-hover: #5c8e67;
-    --btn-primary-text: #f4faf5;
+    --btn-primary-bg: #7fb088;
+    --btn-primary-hover: #94c09c;
+    --btn-primary-text: #0e1611;
     --btn-secondary-bg: rgba(204, 224, 210, 0.075);
     --btn-secondary-hover: rgba(204, 224, 210, 0.135);
     --specular-highlight: inset 0 1px 0 rgba(182, 220, 190, 0.16);

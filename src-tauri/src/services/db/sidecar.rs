@@ -14,7 +14,7 @@ use crate::contracts::{
 };
 use crate::error::{AppError, ErrorCode};
 use crate::services::config_io::{read_json_or_default, write_json_atomic};
-use crate::services::db::guard::is_write_sql;
+use crate::services::db::guard::{detect_unsafe_query_for_engine, is_write_sql_for_engine};
 use crate::services::db::DbDriver;
 
 const DRIVERS_MANIFEST_FILE: &str = "manifest.json";
@@ -476,11 +476,24 @@ impl DbDriver for SidecarDbDriver {
         opts: &ExecOptions,
         read_only: bool,
     ) -> Result<DbQueryExecResult, AppError> {
-        if read_only && is_write_sql(sql) {
+        if read_only && is_write_sql_for_engine(sql, self.config.engine) {
             return Err(AppError::new(
                 ErrorCode::DbReadOnlyBlocked,
                 "Write statement blocked by read-only protection",
             ));
+        }
+        if !opts.confirm_unsafe {
+            if let Some(finding) = detect_unsafe_query_for_engine(sql, self.config.engine) {
+                return Ok(DbQueryExecResult {
+                    query_id: query_id.to_string(),
+                    result_sets: Vec::new(),
+                    elapsed_ms: 0,
+                    explain_plan_json: None,
+                    requires_unsafe_confirm: true,
+                    risk_kind: Some(finding.kind),
+                    risk_preview_sql: Some(finding.preview_sql),
+                });
+            }
         }
         self.rpc_call(
             "execute_query",

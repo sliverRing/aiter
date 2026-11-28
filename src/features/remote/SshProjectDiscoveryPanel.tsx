@@ -9,6 +9,7 @@ import { formatAppError, useI18n } from '@/core/i18n';
 import { normalizeIpcError, windowOpenSshWorkbench } from '@/core/ipc';
 import { useToastStore } from '@/core/toast';
 import { SkinIcon } from '@/design-system/icons';
+import { Checkbox } from '@/design-system/primitives';
 import { useSkinStore } from '@/skins';
 import { resolveHostDisplayTarget } from './sshCommandParser';
 import { useRemoteStore } from './store';
@@ -207,23 +208,32 @@ export function SshProjectDiscoveryPanel({
               {linkableGlobalHosts.map((gh) => {
                 const checked = gh.pinnedProjectRoots.includes(projectRoot);
                 return (
-                  <label
+                  <div
                     key={gh.id}
+                    onClick={() => void togglePinHost(gh)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        void togglePinHost(gh);
+                      }
+                    }}
+                    // biome-ignore lint/a11y/useSemanticElements: row wraps custom Checkbox button
+                    role="button"
+                    tabIndex={0}
                     className="flex cursor-pointer items-center justify-between gap-2 rounded-skin-sm px-2 py-1 text-[11.5px] hover:bg-hover"
                   >
                     <div className="flex min-w-0 items-center gap-2">
-                      <input
-                        type="checkbox"
+                      <Checkbox
                         checked={checked}
-                        onChange={() => void togglePinHost(gh)}
-                        className="accent-current"
+                        label={gh.name}
+                        onCheckedChange={() => void togglePinHost(gh)}
                       />
                       <span className="truncate font-medium text-primary">{gh.name}</span>
                       <span className="truncate font-mono text-[10.5px] text-muted">
                         {resolveHostDisplayTarget(gh)}
                       </span>
                     </div>
-                  </label>
+                  </div>
                 );
               })}
             </div>
@@ -276,31 +286,33 @@ export function SshProjectDiscoveryPanel({
             key={gitCand.id}
             className="skin-card-section flex items-center justify-between gap-2 px-3 py-2 text-[11.5px]"
           >
-            <div className="flex min-w-0 items-center gap-2">
-              <SkinIcon
-                name="git-changes"
-                size={14}
-                packId={packId}
-                className="shrink-0 text-accent-alt"
-              />
-              <span className="text-secondary">{t('remote.gitChannelTitle')}:</span>
-              <span className="truncate font-mono text-primary">
-                {gitCand.username || 'git'}@{gitCand.host}
-              </span>
-              {testRes ? (
-                <span
-                  className={[
-                    'rounded-full px-1.5 py-0.5 font-mono text-[9.5px]',
-                    testRes.ok
-                      ? 'bg-status-added/15 text-status-added'
-                      : 'bg-status-deleted/15 text-status-deleted',
-                  ].join(' ')}
-                >
-                  {testRes.ok
-                    ? `${Number(testRes.latencyMs)}ms · Git SSH`
-                    : t('remote.testFailedBadge')}
+            <div className="min-w-0 flex-1">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <SkinIcon
+                  name="git-changes"
+                  size={14}
+                  packId={packId}
+                  className="shrink-0 text-accent-alt"
+                />
+                <span className="shrink-0 text-secondary">{t('remote.gitChannelTitle')}:</span>
+                <span className="min-w-0 truncate font-mono text-primary">
+                  {gitCand.username || 'git'}@{gitCand.host}
                 </span>
-              ) : null}
+                {testRes ? (
+                  <span
+                    className={[
+                      'shrink-0 rounded-full px-1.5 py-0.5 font-mono text-[10px] leading-none tabular-nums-strict',
+                      testRes.ok
+                        ? 'bg-status-added/15 text-status-added'
+                        : 'bg-status-deleted/15 text-status-deleted',
+                    ].join(' ')}
+                  >
+                    {testRes.ok
+                      ? `${Number(testRes.latencyMs)}ms · Git SSH`
+                      : t('remote.testFailedBadge')}
+                  </span>
+                ) : null}
+              </div>
             </div>
             <button
               type="button"

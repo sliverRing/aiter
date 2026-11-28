@@ -78,7 +78,7 @@ export function NeonFrame({
 export function CrtFrame({
   size = 16,
   className,
-  strokeWidth = 1.2,
+  strokeWidth = 1.25,
   shapeRendering = 'geometricPrecision',
   children,
 }: SkinFrameProps) {
@@ -248,6 +248,32 @@ export function EinkFrame({
       strokeWidth={strokeWidth}
       strokeLinecap="butt"
       strokeLinejoin="miter"
+      shapeRendering={shapeRendering}
+      className={className}
+      aria-hidden="true"
+    >
+      {children}
+    </svg>
+  );
+}
+
+export function CeramicFrame({
+  size = 16,
+  className,
+  strokeWidth = 1.35,
+  shapeRendering = 'geometricPrecision',
+  children,
+}: SkinFrameProps) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={strokeWidth}
+      strokeLinecap="square"
+      strokeLinejoin="round"
       shapeRendering={shapeRendering}
       className={className}
       aria-hidden="true"

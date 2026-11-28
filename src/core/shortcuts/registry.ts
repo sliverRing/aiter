@@ -361,6 +361,10 @@ export function isMacPlatform(): boolean {
   return navigator.platform.toUpperCase().includes('MAC');
 }
 
+export function getPrimaryModPrefix(): string {
+  return isMacPlatform() ? '⌘' : 'Ctrl+';
+}
+
 export function getShortcutKeycaps(id: ActionId): string[] {
   const entry = ACTION_SHORTCUTS[id];
   return isMacPlatform() ? entry.macKeycap : entry.winKeycap;

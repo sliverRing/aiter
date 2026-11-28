@@ -40,7 +40,10 @@ impl ClaudeLockManager {
         if self.port == 0 {
             return;
         }
-        let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        let Some(home) = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from)
+        else {
             return;
         };
         let ide_dir = home.join(".claude").join("ide");
@@ -56,7 +59,7 @@ impl ClaudeLockManager {
             workspace_folders: folders,
             ide_name: "Aiter",
             transport: "ws",
-            running_in_windows: false,
+            running_in_windows: cfg!(windows),
             auth_token: &self.auth_token,
         };
         if let Ok(json) = serde_json::to_string_pretty(&payload) {

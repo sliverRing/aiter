@@ -1,4 +1,4 @@
-import type { SshAuthMethod, SshHostConfig } from '@/core/contracts/generated';
+import type { SshAuthMethod, SshHostConfig, SshHostSaveRequest } from '@/core/contracts/generated';
 
 export interface ParsedSshCommand {
   name?: string | undefined;
@@ -174,4 +174,69 @@ export function resolveHostDisplayTarget(
   const userPrefix = host.username.trim() ? `${host.username.trim()}@` : '';
   const portSuffix = host.port !== 22 ? `:${host.port}` : '';
   return `${userPrefix}${host.host}${portSuffix}`;
+}
+
+const GIT_FORGE_HOST_RE =
+  /(?:^|\.)(?:github\.com|gitlab\.[a-z.]+|bitbucket\.org|gitee\.com|codeberg\.org|ssh\.dev\.azure\.com)$/i;
+
+export function isLikelyGitSshTarget(rawInput: string, parsed: ParsedSshCommand): boolean {
+  const user = parsed.username.trim().toLowerCase();
+  if (user === 'git' && GIT_FORGE_HOST_RE.test(parsed.host)) return true;
+  if (/\bssh\b[^;|&\n]*\s-T\b/.test(rawInput) && user === 'git') return true;
+  return false;
+}
+
+export async function resolveAndSavePastedSshCommand(
+  rawInput: string,
+  hosts: readonly SshHostConfig[],
+  saveHost: (req: SshHostSaveRequest) => Promise<SshHostConfig>,
+): Promise<SshHostConfig | null> {
+  const parsed = parseSshCommand(rawInput);
+  if (!parsed) return null;
+
+  const jumpHost = parsed.jumpHostHint
+    ? hosts.find(
+        (h) =>
+          h.id === parsed.jumpHostHint ||
+          h.name.toLowerCase() === parsed.jumpHostHint?.toLowerCase() ||
+          h.host.toLowerCase() === parsed.jumpHostHint?.toLowerCase() ||
+          resolveHostDisplayTarget(h).toLowerCase() === parsed.jumpHostHint?.toLowerCase(),
+      )
+    : undefined;
+
+  const existing = hosts.find(
+    (h) =>
+      h.host.toLowerCase() === parsed.host.toLowerCase() &&
+      h.port === parsed.port &&
+      (!parsed.username || h.username === parsed.username) &&
+      (!jumpHost || h.jumpHostId === jumpHost.id),
+  );
+  if (existing) return existing;
+
+  const isGit = isLikelyGitSshTarget(rawInput, parsed);
+  return saveHost({
+    host: {
+      id: '',
+      name: parsed.name || parsed.host,
+      group: null,
+      host: parsed.host,
+      port: parsed.port,
+      username: parsed.username || (isGit ? 'git' : 'root'),
+      authMethod: parsed.authMethod ?? 'agent',
+      privateKeyPath: parsed.privateKeyPath ?? null,
+      secretRefId: null,
+      jumpHostId: jumpHost?.id ?? null,
+      defaultRemoteDir: null,
+      envTag: null,
+      env: null,
+      source: 'aiter',
+      role: isGit ? 'git-identity' : 'server',
+      roleOverride: isGit ? 'git-identity' : null,
+      pinnedProjectRoots: [],
+      workbenchVisible: true,
+      lastConnectedAtMs: null,
+    },
+    secretValue: null,
+    clearSecret: false,
+  });
 }

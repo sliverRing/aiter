@@ -1,7 +1,7 @@
 {
   "name": "aiter",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.0.1",
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",
   "scripts": {
@@ -28,6 +28,7 @@
     "test:be": "cargo test --manifest-path src-tauri/Cargo.toml",
     "check:be": "cargo fmt --manifest-path src-tauri/Cargo.toml --check && cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings && cargo test --manifest-path src-tauri/Cargo.toml",
     "verify": "node scripts/verify-all.mjs",
+    "verify:live": "node scripts/verify-live-app.mjs",
     "check": "node scripts/verify-all.mjs"
   },
   "dependencies": {

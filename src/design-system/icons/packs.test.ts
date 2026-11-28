@@ -8,6 +8,7 @@ import { ICON_PACKS, REGISTERED_ICON_PACK_IDS, SEMANTIC_ICON_IDS, SkinIcon } fro
 const EXPECTED_PACK_IDS = [
   'obsidian-pro',
   'titanium-field',
+  'ceramic-studio',
   'nordic-frost',
   'botanical-moss',
   'rose-dusk',
@@ -20,7 +21,7 @@ const EXPECTED_PACK_IDS = [
 ];
 
 describe('bespoke skin icon packs', () => {
-  it('registers all 11 independent SVG icon packs', () => {
+  it('registers all 12 independent SVG icon packs', () => {
     for (const packId of EXPECTED_PACK_IDS) {
       expect(REGISTERED_ICON_PACK_IDS).toContain(packId);
     }

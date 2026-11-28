@@ -97,7 +97,7 @@ impl WindowRegistry {
                             project_root: None,
                             scratch_cwd: prev_cwd,
                             remote_host_id: None,
-                            fs_provider: Some(Arc::new(LocalFsProvider::new(&home))),
+                            fs_provider: Some(Arc::new(LocalFsProvider::new_scratch(&home))),
                             sftp_provider: None,
                         },
                     );
@@ -334,21 +334,29 @@ impl WindowRegistry {
     }
 
     pub fn remove_window(&self, label: &str) {
+        let mut dropped_entry = None;
+        let mut dropped_pool = None;
         if let Ok(mut guard) = self.inner.lock() {
-            guard.windows.remove(label);
-            guard.sftp_pool.remove(label);
+            dropped_entry = guard.windows.remove(label);
+            dropped_pool = guard.sftp_pool.remove(label);
             guard.peek_sources.remove(label);
             guard.peek_payloads.remove(label);
         }
+        drop(dropped_entry);
+        drop(dropped_pool);
     }
 
     pub fn clear_all(&self) {
+        let mut dropped_windows = HashMap::new();
+        let mut dropped_pools = HashMap::new();
         if let Ok(mut guard) = self.inner.lock() {
-            guard.windows.clear();
-            guard.sftp_pool.clear();
+            dropped_windows = std::mem::take(&mut guard.windows);
+            dropped_pools = std::mem::take(&mut guard.sftp_pool);
             guard.peek_sources.clear();
             guard.peek_payloads.clear();
         }
+        drop(dropped_windows);
+        drop(dropped_pools);
     }
 
     pub fn window_snapshot(&self, label: &str) -> (WorkspaceKind, Option<String>) {
@@ -373,24 +381,38 @@ impl WindowRegistry {
     where
         F: Fn(&str) -> bool,
     {
-        let mut guard = self.inner.lock().ok()?;
-        let dead: Vec<String> = guard
-            .windows
-            .keys()
-            .filter(|lbl| !is_live(lbl))
-            .cloned()
-            .collect();
-        for lbl in dead {
-            guard.windows.remove(&lbl);
-        }
-        guard
-            .windows
-            .iter()
-            .find(|(lbl, entry)| {
-                entry.project_root.as_deref() == Some(canonical_path)
-                    && ignore_label != Some(lbl.as_str())
-            })
-            .map(|(lbl, _)| lbl.clone())
+        let mut dropped_entries = Vec::new();
+        let mut dropped_pools = Vec::new();
+        let found = {
+            let mut guard = self.inner.lock().ok()?;
+            let dead: Vec<String> = guard
+                .windows
+                .keys()
+                .filter(|lbl| !is_live(lbl))
+                .cloned()
+                .collect();
+            for lbl in dead {
+                if let Some(e) = guard.windows.remove(&lbl) {
+                    dropped_entries.push(e);
+                }
+                if let Some(p) = guard.sftp_pool.remove(&lbl) {
+                    dropped_pools.push(p);
+                }
+                guard.peek_sources.remove(&lbl);
+                guard.peek_payloads.remove(&lbl);
+            }
+            guard
+                .windows
+                .iter()
+                .find(|(lbl, entry)| {
+                    entry.project_root.as_deref() == Some(canonical_path)
+                        && ignore_label != Some(lbl.as_str())
+                })
+                .map(|(lbl, _)| lbl.clone())
+        };
+        drop(dropped_entries);
+        drop(dropped_pools);
+        found
     }
 
     pub fn find_live_welcome_window<F>(&self, is_live: F) -> Option<String>
@@ -478,16 +500,25 @@ impl WindowRegistry {
         {
             return Ok(());
         }
-        // Allow sibling git worktrees managed under <parent>/.worktrees/ or <repo>-worktrees
+        // Allow only verified git worktrees (<repo>-worktrees/*, <parent>/.worktrees/*, or .git gitdir link)
+        if norm_req.starts_with(&format!("{norm_bound}-worktrees/"))
+            || norm_req.starts_with(&format!("{norm_bound}-worktrees\\"))
+        {
+            return Ok(());
+        }
         if let (Some(req_parent), Some(bound_parent)) = (
             std::path::Path::new(&norm_req).parent(),
             std::path::Path::new(&norm_bound).parent(),
         ) {
-            if req_parent == bound_parent
-                || req_parent.ends_with(".worktrees") && req_parent.parent() == Some(bound_parent)
-            {
+            if req_parent.ends_with(".worktrees") && req_parent.parent() == Some(bound_parent) {
                 return Ok(());
             }
+        }
+        if is_linked_git_worktree_of(
+            std::path::Path::new(&norm_req),
+            std::path::Path::new(&norm_bound),
+        ) {
+            return Ok(());
         }
         Err(AppError::new(
             ErrorCode::PathOutOfBounds,
@@ -582,27 +613,18 @@ impl WindowRegistry {
         Ok(Arc::new(LocalFsProvider::new(req_trimmed)))
     }
 
-    pub fn bind_peek_provider(&self, peek_label: &str, source_label: &str, fallback_root: &str) {
+    pub fn bind_peek_provider(&self, peek_label: &str, source_label: &str, _fallback_root: &str) {
         if let Ok(mut guard) = self.inner.lock() {
             let source_entry = guard.windows.get(source_label).cloned();
             if let Some(src) = source_entry {
-                let provider = src.fs_provider.or_else(|| {
-                    (!fallback_root.trim().is_empty()).then(|| {
-                        Arc::new(LocalFsProvider::new(fallback_root))
-                            as Arc<dyn WorkspaceFsProvider>
-                    })
-                });
-                let root = src.project_root.or_else(|| {
-                    (!fallback_root.trim().is_empty()).then(|| fallback_root.to_string())
-                });
                 guard.windows.insert(
                     peek_label.to_string(),
                     WindowEntry {
                         kind: src.kind,
-                        project_root: root,
+                        project_root: src.project_root,
                         scratch_cwd: None,
                         remote_host_id: src.remote_host_id,
-                        fs_provider: provider,
+                        fs_provider: src.fs_provider,
                         sftp_provider: src.sftp_provider,
                     },
                 );
@@ -656,6 +678,39 @@ impl WindowRegistry {
             })
             .unwrap_or_default()
     }
+}
+
+fn is_linked_git_worktree_of(req_dir: &std::path::Path, bound_dir: &std::path::Path) -> bool {
+    let dot_git = req_dir.join(".git");
+    let Ok(meta) = std::fs::symlink_metadata(&dot_git) else {
+        return false;
+    };
+    if !meta.file_type().is_file() {
+        return false;
+    }
+    let Ok(raw) = std::fs::read_to_string(&dot_git) else {
+        return false;
+    };
+    let Some(gitdir_raw) = raw
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("gitdir:").map(str::trim))
+    else {
+        return false;
+    };
+    let candidate = std::path::Path::new(gitdir_raw);
+    let resolved = if candidate.is_absolute() {
+        candidate.to_path_buf()
+    } else {
+        req_dir.join(candidate)
+    };
+    let Ok(canon_gitdir) = std::fs::canonicalize(&resolved) else {
+        return false;
+    };
+    let Ok(canon_worktrees_root) = std::fs::canonicalize(bound_dir.join(".git").join("worktrees"))
+    else {
+        return false;
+    };
+    canon_gitdir.starts_with(&canon_worktrees_root)
 }
 
 #[cfg(test)]
@@ -714,5 +769,48 @@ mod tests {
         assert_eq!(orphans, vec!["peek-1".to_string(), "peek-2".to_string()]);
         assert_eq!(reg.take_peek_source("peek-1"), None);
         assert_eq!(reg.take_peek_source("peek-3").as_deref(), Some("other"));
+    }
+
+    #[test]
+    fn authorize_project_root_blocks_sibling_dirs_and_allows_verified_worktrees() {
+        let base =
+            std::env::temp_dir().join(format!("aiter_winreg_sibling_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let project = base.join("my-app");
+        let sibling_ssh = base.join(".ssh");
+        let sibling_other = base.join("other-repo");
+        let managed_wt = base.join("my-app-worktrees").join("feat-a");
+        let linked_wt = base.join("ext-wt");
+        let wt_gitdir = project.join(".git").join("worktrees").join("ext-wt");
+        let _ = std::fs::create_dir_all(&wt_gitdir);
+        let _ = std::fs::create_dir_all(&sibling_ssh);
+        let _ = std::fs::create_dir_all(&sibling_other);
+        let _ = std::fs::create_dir_all(&managed_wt);
+        let _ = std::fs::create_dir_all(&linked_wt);
+        let _ = std::fs::write(
+            linked_wt.join(".git"),
+            format!("gitdir: {}\n", wt_gitdir.to_string_lossy()),
+        );
+
+        let reg = WindowRegistry::new_with_main();
+        reg.register_local_project("main", &project.to_string_lossy());
+
+        assert!(reg
+            .authorize_project_root("main", &project.to_string_lossy())
+            .is_ok());
+        assert!(reg
+            .authorize_project_root("main", &managed_wt.to_string_lossy())
+            .is_ok());
+        assert!(reg
+            .authorize_project_root("main", &linked_wt.to_string_lossy())
+            .is_ok());
+        assert!(reg
+            .authorize_project_root("main", &sibling_ssh.to_string_lossy())
+            .is_err());
+        assert!(reg
+            .authorize_project_root("main", &sibling_other.to_string_lossy())
+            .is_err());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

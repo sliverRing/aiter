@@ -45,6 +45,7 @@ export function SshTunnelsAndDockerPane({
   const [tunnelRemotePort, setTunnelRemotePort] = useState('5432');
   const [tunnelLocalPort, setTunnelLocalPort] = useState('');
   const [acquiringTunnel, setAcquiringTunnel] = useState(false);
+  const [portConflictMsg, setPortConflictMsg] = useState<string | null>(null);
 
   useEffect(() => {
     if (preferredTunnelHostId && tunnelCapableHosts.some((h) => h.id === preferredTunnelHostId)) {
@@ -54,13 +55,14 @@ export function SshTunnelsAndDockerPane({
     }
   }, [preferredTunnelHostId, tunnelCapableHosts, tunnelHostId]);
 
-  const handleStartTunnel = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const startTunnelInternal = async (forceRandomLocalPort: boolean) => {
     const targetHostId = tunnelHostId || tunnelCapableHosts[0]?.id;
     const remotePortNum = Number.parseInt(tunnelRemotePort, 10);
-    const localPortNum = tunnelLocalPort.trim() ? Number.parseInt(tunnelLocalPort, 10) : null;
+    const localPortNum =
+      !forceRandomLocalPort && tunnelLocalPort.trim() ? Number.parseInt(tunnelLocalPort, 10) : null;
     if (!targetHostId || !Number.isFinite(remotePortNum) || remotePortNum <= 0) return;
     setAcquiringTunnel(true);
+    setPortConflictMsg(null);
     try {
       const info = await acquireTunnel({
         hostId: targetHostId,
@@ -78,10 +80,19 @@ export function SshTunnelsAndDockerPane({
       );
       setTunnelLocalPort('');
     } catch (err: unknown) {
-      showToast(formatAppError(normalizeIpcError(err), t), 'error');
+      const msg = formatAppError(normalizeIpcError(err), t);
+      if (localPortNum !== null) {
+        setPortConflictMsg(msg);
+      }
+      showToast(msg, 'error');
     } finally {
       setAcquiringTunnel(false);
     }
+  };
+
+  const handleStartTunnel = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await startTunnelInternal(false);
   };
 
   const showTunnels = mode === 'tunnels-only' || mode === 'combined';
@@ -163,6 +174,19 @@ export function SshTunnelsAndDockerPane({
                 {t('remote.tunnelAcquireBtn')}
               </button>
             </div>
+            {portConflictMsg ? (
+              <div className="col-span-full flex items-center justify-between gap-2 rounded-skin-sm border border-subtle bg-status-modified/10 px-2.5 py-1.5 text-[11px]">
+                <span className="truncate text-secondary">{portConflictMsg}</span>
+                <button
+                  type="button"
+                  disabled={acquiringTunnel}
+                  onClick={() => void startTunnelInternal(true)}
+                  className="skin-btn-secondary h-[24px] shrink-0 cursor-pointer px-2 text-[10.5px] font-medium"
+                >
+                  {t('remote.tunnelRetryAutoPortBtn')}
+                </button>
+              </div>
+            ) : null}
           </form>
 
           {tunnels.length === 0 ? (

@@ -102,8 +102,8 @@ describe('skin engine & store', () => {
   });
 
   it('groups skins into independent families with optional dual variants only for Obsidian', () => {
-    expect(BUILTIN_SKINS).toHaveLength(12);
-    expect(SKIN_FAMILIES).toHaveLength(11);
+    expect(BUILTIN_SKINS).toHaveLength(13);
+    expect(SKIN_FAMILIES).toHaveLength(12);
     const obsidian = SKIN_FAMILIES.find((f) => f.id === 'obsidian');
     expect(obsidian?.variants).toHaveLength(2);
     for (const family of SKIN_FAMILIES.filter((f) => f.id !== 'obsidian')) {

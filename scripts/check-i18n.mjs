@@ -53,6 +53,17 @@ for (const key of zhKeys) {
       `Placeholder mismatch for "${key}": zh-CN has [${zhParams}], en-US has [${enParams}]`,
     );
   }
+  const hardcodedModRe = /\bCmd\+|⌘|⌥|⌃/;
+  if (hardcodedModRe.test(zhVal)) {
+    errors.push(
+      `Hardcoded Apple modifier in zh-CN.ts "${key}": "${zhVal}" (use {mod} placeholder)`,
+    );
+  }
+  if (hardcodedModRe.test(enVal)) {
+    errors.push(
+      `Hardcoded Apple modifier in en-US.ts "${key}": "${enVal}" (use {mod} placeholder)`,
+    );
+  }
 }
 
 function walkTsx(dir) {
@@ -72,7 +83,11 @@ function walkTsx(dir) {
 const ATTR_LITERAL_RE = /\b(?:aria-label|ariaLabel|placeholder|data-tooltip)="([^"]+)"/g;
 const TECH_LITERAL_ALLOW_RE = /^(?:\/|~\/|https?:\/\/|127\.0\.0\.1|localhost|root$|[0-9]+$)/;
 
-for (const file of walkTsx(path.join(ROOT_DIR, 'src/features'))) {
+const uiScanFiles = [
+  ...walkTsx(path.join(ROOT_DIR, 'src/features')),
+  ...walkTsx(path.join(ROOT_DIR, 'src/design-system')),
+];
+for (const file of uiScanFiles) {
   const rel = path.relative(ROOT_DIR, file).replace(/\\/g, '/');
   const lines = fs.readFileSync(file, 'utf8').split('\n');
   lines.forEach((line, idx) => {

@@ -20,6 +20,7 @@ import {
   ptyResize,
   ptySpawn,
   ptyWrite,
+  sftpBindWindowHost,
   sshTunnelReconnectHost,
 } from '@/core/ipc';
 import { isMacPlatform } from '@/core/shortcuts/registry';
@@ -294,6 +295,14 @@ export function XtermPane({
     const getLinkContext = (): TerminalLinkContext => {
       const currentPane = useTerminalStore.getState().panes[paneId];
       const ws = useWorkspaceStore.getState();
+      if (currentPane?.launchSpec?.remoteKind === 'ssh') {
+        const sshCwd = currentPane.liveCwd ?? currentPane.launchSpec.sshRemoteDir ?? '/';
+        return {
+          projectRoot: '/',
+          liveCwd: sshCwd.startsWith('/') ? sshCwd : '/',
+          localHostname: null,
+        };
+      }
       const effectiveRoot =
         currentPane?.worktreeRoot ||
         projectRoot ||
@@ -312,6 +321,32 @@ export function XtermPane({
     const activateResolvedLink = (target: ResolvedTerminalLinkTarget) => {
       if (target.kind === 'url') {
         void openExternalUrl(target.target);
+        return;
+      }
+      const currentPane = useTerminalStore.getState().panes[paneId];
+      const sshHostId =
+        currentPane?.launchSpec?.remoteKind === 'ssh' ? currentPane.launchSpec.sshHostId : null;
+      if (sshHostId) {
+        const fullRemotePath = target.absPath.startsWith('/')
+          ? target.absPath
+          : `/${target.absPath}`;
+        const slashIdx = fullRemotePath.lastIndexOf('/');
+        const parentDir = slashIdx <= 0 ? '/' : fullRemotePath.slice(0, slashIdx);
+        const fileName = fullRemotePath.slice(slashIdx + 1);
+        if (!fileName) return;
+        void sftpBindWindowHost(sshHostId, parentDir)
+          .then((bound) =>
+            usePeekStore.getState().openFile(fileName, {
+              mode: 'code',
+              line: target.line ?? null,
+              projectRoot: bound.virtualRoot,
+              sftpEnvTag: bound.envTag,
+              sftpHostLabel: bound.hostName,
+            }),
+          )
+          .catch((err: unknown) =>
+            showGlobalToast(formatAppError(normalizeIpcError(err), translate()), 'error'),
+          );
         return;
       }
       if (isQuickTerminalRef.current) {

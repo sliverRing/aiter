@@ -218,12 +218,17 @@ pub async fn fs_format_file(
     let provider = state
         .window_registry
         .resolve_fs_provider(Some(window.label()), &project_root)?;
-    let root = provider.root().to_string();
+    let is_remote = provider.is_remote();
+    let root = if is_remote {
+        std::env::temp_dir().to_string_lossy().to_string()
+    } else {
+        provider.root().to_string()
+    };
     let env_service = state.env_service.clone();
     let cfg_service = state.config_service.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let resolved_env = env_service.get_or_probe();
-        let trusted = cfg_service.is_local_binaries_trusted(&root);
+        let trusted = !is_remote && cfg_service.is_local_binaries_trusted(&root);
         fs_format::format_file_content(&root, &rel_path, &content, &resolved_env, trusted)
     })
     .await

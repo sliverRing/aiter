@@ -84,23 +84,35 @@ fn normalize_detach_target(
 }
 
 #[tauri::command]
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub async fn window_detach_peek(
+    window: tauri::Window,
     app: AppHandle,
     state: State<'_, AppState>,
     project_root: String,
     rel_path: String,
     mode: PeekViewMode,
     line: Option<u32>,
-    source_window_label: String,
+    _source_window_label: String,
     initial_state: Option<HotExitState>,
 ) -> Result<String, AppError> {
+    let source_window_label = window.label().to_string();
     let (src_kind, _) = state.window_registry.window_snapshot(&source_window_label);
-    if src_kind == crate::contracts::WorkspaceKind::RemoteSftp {
+    if matches!(
+        src_kind,
+        crate::contracts::WorkspaceKind::RemoteSftp | crate::contracts::WorkspaceKind::SshWorkbench
+    ) || project_root.trim().starts_with("sftp://")
+    {
         return Err(AppError::new(
             ErrorCode::InvalidInput,
-            "Remote SFTP windows cannot detach local preview windows",
+            "Remote SFTP workspaces cannot detach preview windows",
         ));
+    }
+    if src_kind == crate::contracts::WorkspaceKind::LocalProject && !project_root.trim().is_empty()
+    {
+        state
+            .window_registry
+            .authorize_project_root(&source_window_label, &project_root)?;
     }
     let (norm_root, norm_rel, label) =
         normalize_detach_target(&source_window_label, &project_root, &rel_path)?;
@@ -206,20 +218,34 @@ pub fn window_take_peek_payload(
 
 #[tauri::command]
 pub fn window_emit_peek_inject(
+    window: tauri::Window,
     app: AppHandle,
     target_window_label: String,
     payload: PeekInjectEvent,
 ) -> Result<(), AppError> {
+    if !window.label().starts_with("peek-") {
+        return Err(AppError::new(
+            ErrorCode::InvalidInput,
+            "Only detached peek windows can emit peek-inject",
+        ));
+    }
     app.emit_to(&target_window_label, "peek-inject", payload)
         .map_err(|err| AppError::new(ErrorCode::WindowNotFound, err.to_string()))
 }
 
 #[tauri::command]
 pub fn window_emit_peek_closed(
+    window: tauri::Window,
     app: AppHandle,
     target_window_label: String,
     payload: PeekDetachedClosedEvent,
 ) -> Result<(), AppError> {
+    if !window.label().starts_with("peek-") {
+        return Err(AppError::new(
+            ErrorCode::InvalidInput,
+            "Only detached peek windows can emit peek-detached-closed",
+        ));
+    }
     let _ = app.emit_to(&target_window_label, "peek-detached-closed", payload);
     Ok(())
 }

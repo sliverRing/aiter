@@ -7,16 +7,17 @@ use tauri::{AppHandle, Manager};
 
 use crate::contracts::LocalePreference;
 use crate::error::{AppError, ErrorCode};
-use crate::services::platform::menu::{menu_strings, resolve_native_locale};
-use crate::services::platform::quick_terminal::{
-    ensure_or_show_main_window, ensure_or_show_main_window_for_open, open_scratch_window,
-    toggle_quick_terminal_from_tray, QUICK_TERMINAL_LABEL,
+use crate::shell::menu::{menu_strings, resolve_native_locale};
+use crate::shell::quick_terminal::{
+    ensure_or_show_main_window, ensure_or_show_main_window_for_open, open_db_workbench_window,
+    open_scratch_window, open_ssh_workbench_window, toggle_quick_terminal_from_tray,
+    QUICK_TERMINAL_LABEL,
 };
 use crate::AppState;
 
 pub const TRAY_ID: &str = "aiter-tray";
 
-const TRAY_ICON_PNG: &[u8] = include_bytes!("../../../icons/tray-template.png");
+const TRAY_ICON_PNG: &[u8] = include_bytes!("../../icons/tray-template.png");
 
 fn build_tray_menu(
     app: &AppHandle,
@@ -156,10 +157,10 @@ pub fn handle_tray_menu_action(app: &AppHandle, id: &str) {
             let _ = open_scratch_window(app, None);
         }
         "tray.new-db-workbench" => {
-            let _ = crate::services::platform::quick_terminal::open_db_workbench_window(app);
+            let _ = open_db_workbench_window(app);
         }
         "tray.new-ssh-workbench" => {
-            let _ = crate::services::platform::quick_terminal::open_ssh_workbench_window(app, None);
+            let _ = open_ssh_workbench_window(app, None);
         }
         "tray.open-project" => {
             let _ = ensure_or_show_main_window_for_open(app, "auto");

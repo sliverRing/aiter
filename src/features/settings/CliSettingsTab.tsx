@@ -462,9 +462,9 @@ export function CliSettingsTab() {
                               type="button"
                               aria-label={t('settings.cli.removeTriggerAria')}
                               onClick={() => removeTrigger(preset, pattern)}
-                              className="cursor-pointer text-muted hover:text-status-deleted"
+                              className="inline-flex cursor-pointer items-center text-muted hover:text-status-deleted"
                             >
-                              ×
+                              <SkinIcon name="close" size={14} packId={packId} />
                             </button>
                           </span>
                         ))}

@@ -102,8 +102,20 @@
     border: 1px solid #161816;
   }
 
+  :root[data-chrome-style="eink"] .welcome-cta-flat:hover {
+    background: #282c28;
+    border-color: #282c28;
+  }
+
   :root[data-chrome-style="eink"] .welcome-cta-flat *,
   :root[data-chrome-style="eink"] .welcome-cta-flat .text-accent-alt {
+    color: #fafbf8;
+  }
+
+  :root[data-chrome-style="eink"] .welcome-cta-flat .keycap-flat {
+    background: rgba(250, 251, 248, 0.14);
+    border-color: rgba(250, 251, 248, 0.38);
+    box-shadow: none;
     color: #fafbf8;
   }
 }

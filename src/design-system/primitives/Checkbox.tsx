@@ -32,7 +32,7 @@ export function Checkbox({
       className={[
         'inline-flex h-[15px] w-[15px] shrink-0 cursor-pointer items-center justify-center rounded-skin-sm border transition-colors focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-45 select-none',
         checked
-          ? 'border-accent bg-accent text-[var(--btn-primary-text)]'
+          ? 'border-[var(--btn-primary-bg)] bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]'
           : 'border-strong bg-terminal hover:border-accent/60',
         className ?? '',
       ].join(' ')}

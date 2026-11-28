@@ -13,6 +13,7 @@ import { formatAppError, useI18n } from '@/core/i18n';
 import { normalizeIpcError } from '@/core/ipc';
 import { useToastStore } from '@/core/toast';
 import { CliBrandEmblem, SkinIcon } from '@/design-system/icons';
+import { SegmentedControl } from '@/design-system/primitives';
 import { usePresetStore } from '@/features/presets';
 import { useTerminalStore } from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
@@ -141,9 +142,25 @@ export function AiSessionsPane({
     }
     const cleanCwd = summary.cwd.trim().replace(/\/+$/, '');
     const cleanRoot = (projectRoot ?? '').trim().replace(/\/+$/, '');
-    if (cleanRoot && cleanCwd && cleanCwd !== cleanRoot && !cleanCwd.startsWith(`${cleanRoot}/`)) {
+    const isNonLocalWorkspace =
+      workspaceKind === 'ssh-workbench' ||
+      workspaceKind === 'database-workbench' ||
+      workspaceKind === 'remote-sftp';
+    if (
+      cleanCwd &&
+      (isNonLocalWorkspace ||
+        (cleanRoot && cleanCwd !== cleanRoot && !cleanCwd.startsWith(`${cleanRoot}/`)))
+    ) {
+      setPendingExactLaunch({
+        cliType: summary.cliType,
+        sessionId: summary.sessionId,
+        cwd: cleanCwd,
+        title: summary.title,
+        fork: Boolean(opts.fork),
+      });
       onCloseModal();
       void openProjectPath(cleanCwd, 'new-window').catch((err: unknown) => {
+        setPendingExactLaunch(null);
         showToast(formatAppError(normalizeIpcError(err)), 'error');
       });
       return;
@@ -218,46 +235,31 @@ export function AiSessionsPane({
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1">
+        <div className="flex items-center">
           {hasProject ? (
-            scopeOptions.map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => onChangeScope(opt.id)}
-                className={[
-                  'glass-pill cursor-pointer rounded-skin-sm px-2 py-0.5 text-[11px] transition-colors',
-                  scope === opt.id
-                    ? 'bg-active font-medium text-primary'
-                    : 'text-secondary hover:text-primary',
-                ].join(' ')}
-              >
-                {opt.label}
-              </button>
-            ))
+            <SegmentedControl
+              size="xs"
+              value={scope}
+              onChange={onChangeScope}
+              ariaLabel={t('history.scopeAllProjects')}
+              options={scopeOptions}
+            />
           ) : (
             <span className="glass-pill rounded-skin-sm bg-active px-2 py-0.5 text-[11px] font-medium text-primary">
               {t('history.scopeAllProjects')}
             </span>
           )}
         </div>
-        <div className="flex flex-wrap items-center gap-1">
-          {cliOptions.map((opt) => (
-            <button
-              key={opt.id ?? 'all'}
-              type="button"
-              onClick={() => onChangeCli(opt.id)}
-              className={[
-                'glass-pill cursor-pointer rounded-skin-sm px-2 py-0.5 text-[11px] transition-colors',
-                cliFilter === opt.id
-                  ? 'bg-active font-medium text-accent-alt'
-                  : 'text-secondary hover:text-primary',
-              ].join(' ')}
-            >
-              {opt.label}
-            </button>
-          ))}
-        </div>
+        <SegmentedControl
+          size="xs"
+          value={cliFilter ?? '__all__'}
+          onChange={(val) => onChangeCli(val === '__all__' ? null : (val as SessionCliKind))}
+          ariaLabel={t('settings.tabCli')}
+          options={cliOptions.map((opt) => ({
+            id: opt.id ?? '__all__',
+            label: opt.label,
+          }))}
+        />
       </div>
 
       <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 md:grid-cols-12">

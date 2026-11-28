@@ -7,6 +7,7 @@ import './design-system/tokens/components.css';
 import './design-system/tokens/file-icons.css';
 import './design-system/tokens/animations.css';
 import './design-system/tokens/skins/field.css';
+import './design-system/tokens/skins/ceramic.css';
 import './design-system/tokens/skins/frost.css';
 import './design-system/tokens/skins/moss.css';
 import './design-system/tokens/skins/dusk.css';

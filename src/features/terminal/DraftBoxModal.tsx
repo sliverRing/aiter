@@ -14,8 +14,9 @@ import {
   historyDraftsSearch,
   normalizeIpcError,
 } from '@/core/ipc';
+import { isInteractiveWorkspace } from '@/core/sftpVirtualRoot';
 import { isImeComposing } from '@/core/shortcuts/ime';
-import { getShortcutKeycaps } from '@/core/shortcuts/registry';
+import { getPrimaryModPrefix, getShortcutKeycaps } from '@/core/shortcuts/registry';
 import { useToastStore } from '@/core/toast';
 import { expandSnippetBody, formatImagePasteRef } from '@/core/utils';
 import { SkinIcon } from '@/design-system/icons';
@@ -56,7 +57,14 @@ export function DraftBoxModal() {
   const workspaceKind = useWorkspaceStore((s) => s.workspaceKind);
   const homeDir = useWorkspaceStore((s) => s.homeDir);
   const projectBranch = useWorkspaceStore((s) => s.projectConfig?.gitBranch ?? null);
-  const isWorkspaceActive = projectRoot !== null || workspaceKind === 'scratch-home';
+  const isWorkspaceActive = isInteractiveWorkspace(workspaceKind, projectRoot);
+  const draftHistoryRoot =
+    projectRoot ??
+    (workspaceKind === 'ssh-workbench'
+      ? '__aiter_ssh_workbench__'
+      : workspaceKind === 'database-workbench'
+        ? '__aiter_db_workbench__'
+        : null);
   const clipRoot = projectRoot ?? (homeDir || '/');
   const selectedPath = useTreeStore((s) => s.selectedPath ?? '');
 
@@ -139,7 +147,7 @@ export function DraftBoxModal() {
       return;
     }
     let cancelled = false;
-    void historyDraftsSearch('', projectRoot, 20).then(
+    void historyDraftsSearch('', draftHistoryRoot, 20).then(
       (entries) => {
         if (!cancelled) setRecentDrafts(entries);
       },
@@ -148,7 +156,7 @@ export function DraftBoxModal() {
     return () => {
       cancelled = true;
     };
-  }, [open, projectRoot]);
+  }, [open, draftHistoryRoot]);
 
   useEffect(() => {
     if (!open || !pendingInsert) return;
@@ -182,7 +190,7 @@ export function DraftBoxModal() {
     if (targetMode === 'broadcast') {
       const sent = sendBatch(text, includeRemoteSsh);
       if (sent > 0) {
-        void historyDraftRecord(projectRoot, text, 'broadcast').catch(() => {});
+        void historyDraftRecord(draftHistoryRoot, text, 'broadcast').catch(() => {});
         clearDraftText();
         closeDraft();
         if (!includeRemoteSsh && remoteSshRunning > 0) {
@@ -197,7 +205,7 @@ export function DraftBoxModal() {
       return;
     }
     if (sendOne(text)) {
-      void historyDraftRecord(projectRoot, text, 'active').catch(() => {});
+      void historyDraftRecord(draftHistoryRoot, text, 'active').catch(() => {});
       clearDraftText();
       closeDraft();
       showToast(t('draft.sentOne'), 'info');
@@ -230,6 +238,7 @@ export function DraftBoxModal() {
       onClose={closeDraft}
       phase={phase}
       maxWidthClassName="max-w-[660px]"
+      sheetClassName="max-h-[86vh]"
       headerIcon={
         <SkinIcon name="draft-box" size={16} packId={packId} className="text-accent-alt" />
       }
@@ -260,7 +269,7 @@ export function DraftBoxModal() {
         />
       }
     >
-      <div className="p-4">
+      <div className="min-h-0 flex-1 overflow-y-auto p-4">
         {targetMode === 'broadcast' && remoteSshRunning > 0 ? (
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-skin-sm border border-subtle bg-status-modified/10 px-2.5 py-1.5 text-[11px] text-primary">
             <span className="text-secondary">
@@ -340,7 +349,7 @@ export function DraftBoxModal() {
               }
             }
           }}
-          placeholder={t('draft.placeholder')}
+          placeholder={t('draft.placeholder', { mod: getPrimaryModPrefix() })}
           className="skin-input w-full resize-y px-3 py-2.5 text-[13px] leading-relaxed text-primary placeholder:text-muted outline-none"
         />
 

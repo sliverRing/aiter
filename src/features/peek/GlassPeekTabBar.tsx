@@ -13,6 +13,7 @@ export interface GlassPeekTabBarProps {
   tabs: readonly GlassTabState[];
   activeTabId: string | null;
   paneIndex?: number | undefined;
+  isFocused?: boolean | undefined;
   presentation?: PeekPresentation | undefined;
   dockSide?: PeekDockSide | undefined;
   onSelectTab: (tabId: string) => void;
@@ -51,6 +52,7 @@ export function GlassPeekTabBar({
   tabs,
   activeTabId,
   paneIndex,
+  isFocused = true,
   presentation,
   dockSide = 'right',
   onSelectTab,
@@ -90,6 +92,7 @@ export function GlassPeekTabBar({
 
   return (
     <div
+      data-focused={paneIndex !== undefined ? (isFocused ? 'true' : 'false') : undefined}
       onMouseDown={(e) => {
         if (!onStartPanelDrag) return;
         const target = e.target as HTMLElement | null;
@@ -97,13 +100,13 @@ export function GlassPeekTabBar({
         onStartPanelDrag(e);
       }}
       className={[
-        'flex h-pane-header w-full shrink-0 items-center justify-between gap-2 border-b border-subtle bg-sidebar/55 px-2 select-none',
+        'skin-pane-header flex h-pane-header w-full shrink-0 items-center justify-between gap-2 border-b border-subtle bg-sidebar/55 px-2 select-none',
         onStartPanelDrag ? 'cursor-grab active:cursor-grabbing' : '',
       ].join(' ')}
     >
       {paneIndex !== undefined ? (
-        <span className="skin-pane-index shrink-0 font-mono text-[10px] font-semibold">
-          [{paneIndex}]
+        <span className="skin-pane-index inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center border border-subtle bg-surface/75 px-1 font-mono text-[10px] font-semibold">
+          {paneIndex}
         </span>
       ) : null}
       {onStartPanelDrag ? (
@@ -176,10 +179,10 @@ export function GlassPeekTabBar({
                 setDragOverId(null);
               }}
               className={[
-                'tab-enter skin-tab group/gtab flex h-[22px] max-w-[180px] shrink-0 items-center gap-1 rounded-skin-sm pr-1.5 text-[11px]',
+                'tab-enter skin-tab group/gtab flex h-[22px] max-w-[180px] shrink-0 items-center gap-1 rounded-skin-sm border pr-1.5 text-[11px]',
                 active
-                  ? 'border border-transparent font-medium text-primary'
-                  : 'border border-transparent text-secondary hover:bg-hover/70 hover:text-primary',
+                  ? 'font-medium text-primary'
+                  : 'border-transparent text-secondary hover:bg-hover/70 hover:text-primary',
                 dropTarget ? 'ring-1 ring-inset ring-accent-alt' : '',
               ].join(' ')}
             >

@@ -51,7 +51,7 @@ function readVersion() {
   const conf = JSON.parse(
     fs.readFileSync(path.join(ROOT_DIR, 'src-tauri', 'tauri.conf.json'), 'utf8'),
   );
-  return conf.version ?? '0.1.0';
+  return conf.version ?? '0.0.1';
 }
 
 function signAndPackageMacTarget({ triple, version, skipDmg, packExistingOnly, identity }) {
@@ -79,6 +79,10 @@ function signAndPackageMacTarget({ triple, version, skipDmg, packExistingOnly, i
 
   if (!fs.existsSync(mcpBinPath)) {
     console.error(`Missing required bundled MCP binary at ${mcpBinPath}`);
+    process.exit(1);
+  }
+  if (!fs.existsSync(ctlBinPath)) {
+    console.error(`Missing required bundled CTL binary at ${ctlBinPath}`);
     process.exit(1);
   }
 
@@ -153,6 +157,17 @@ function signAndPackageMacTarget({ triple, version, skipDmg, packExistingOnly, i
       dmgPath,
     ]);
     fs.rmSync(stageDir, { recursive: true, force: true });
+    if (identity !== '-') {
+      run('codesign', [
+        '--force',
+        ...(identity.startsWith('Developer ID Application:') ? ['--timestamp'] : []),
+        '--sign',
+        identity,
+        '--identifier',
+        'com.sliver.aiter.dmg',
+        dmgPath,
+      ]);
+    }
   }
   return { appPath, dmgPath };
 }
@@ -176,7 +191,12 @@ const isAll = argSet.has('--all');
 const isUniversal = argSet.has('--universal');
 const packExistingOnly = argSet.has('--pack-existing');
 const skipDmg = argSet.has('--no-dmg');
-const syncWebsiteFlag = argSet.has('--sync-website') || isAll;
+if (argSet.has('--sync-website')) {
+  console.error(
+    'Refusing --sync-website in build-macos-app.mjs (unnotarized DMGs). Run `pnpm release:all` to notarize & sync official-website/downloads/.',
+  );
+  process.exit(1);
+}
 const targetIdx = rawArgs.indexOf('--target');
 const explicitTarget = targetIdx >= 0 ? (rawArgs[targetIdx + 1] ?? null) : null;
 
@@ -259,10 +279,4 @@ if (process.platform !== 'darwin') {
           : explicitTarget;
     signAndPackageMacTarget({ triple, version, skipDmg, packExistingOnly, identity });
   }
-}
-
-const websiteSync = path.join(ROOT_DIR, 'official-website', 'sync-releases.mjs');
-if (syncWebsiteFlag && fs.existsSync(websiteSync)) {
-  console.log('==> Found official-website/; syncing packages to official-website/downloads/...');
-  run(process.execPath, [websiteSync]);
 }

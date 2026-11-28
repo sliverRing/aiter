@@ -64,22 +64,25 @@ test.describe('WebKit WebGL2 Highp Pipeline, Terminal Protocol & 8-Skin Switchin
     await expect(settingsDialog.getByText('/ship')).toBeVisible();
     await expect(settingsDialog.getByText('发布前自检')).toBeVisible();
 
-    // Switch to 外观 and verify 3 cards per row + all 11 skin families rendered
+    // Switch to 外观 and verify 3 cards per row + all 12 skin families (full 3x4 grid) rendered
     await settingsDialog.getByRole('button', { name: '外观' }).click();
 
     const cards = settingsDialog.locator('[data-skin-grid="true"] .skin-preview-card');
-    await expect(cards).toHaveCount(11);
+    await expect(cards).toHaveCount(12);
 
-    const row0Tops = await Promise.all(
-      [0, 1, 2].map(async (i) => Math.round((await cards.nth(i).boundingBox())?.y ?? -1)),
+    const [t0 = -1, t1 = -1, t2 = -1, row1Top = -1] = await cards.evaluateAll((els) =>
+      els.slice(0, 4).map((el) => Math.round(el.getBoundingClientRect().top)),
     );
-    const row1Top = Math.round((await cards.nth(3).boundingBox())?.y ?? -1);
-    expect(row0Tops[0]).toBeGreaterThan(0);
-    expect(row0Tops[1]).toBe(row0Tops[0]);
-    expect(row0Tops[2]).toBe(row0Tops[0]);
-    expect(row1Top).toBeGreaterThan((row0Tops[0] ?? 0) + 60);
+    expect(t0).toBeGreaterThan(0);
+    expect(t1).toBe(t0);
+    expect(t2).toBe(t0);
+    expect(row1Top).toBeGreaterThan(t0 + 60);
 
-    // Click Nordic Frost, Botanical Moss, Rosé Dusk, and Carta E-Ink directly in the 3-column grid
+    // Click Ceramic Studio (new daylight industrial skin), Nordic Frost, Botanical Moss, Rosé Dusk, and Carta E-Ink
+    await settingsDialog.getByText('Ceramic Studio').first().click();
+    await expect(html).toHaveAttribute('data-skin', 'ceramic-studio');
+    await expect(html).toHaveAttribute('data-chrome-style', 'ceramic');
+    await expect(html).toHaveAttribute('data-mode', 'light');
     await settingsDialog.getByText('Nordic Frost').first().click();
     await expect(html).toHaveAttribute('data-skin', 'nordic-frost');
     await expect(html).toHaveAttribute('data-chrome-style', 'frost');

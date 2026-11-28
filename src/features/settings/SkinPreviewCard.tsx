@@ -3,6 +3,7 @@ import type { CSSProperties } from 'react';
 import type { SkinDefinition } from '@/core/contracts/generated';
 import { useI18n } from '@/core/i18n';
 import { SkinBrandEmblem, SkinIcon } from '@/design-system/icons';
+import { SegmentedControl } from '@/design-system/primitives';
 import { type SkinFamily, projectScopedSkinVars } from '@/skins';
 
 export interface SkinPreviewCardProps {
@@ -20,6 +21,8 @@ function getSpecimenMeta(
   switch (chromeStyle) {
     case 'field':
       return { cmd: 'aiter --tx6', badge: 'FLD', dotClass: 'h-1.5 w-1.5 rounded-[1px]' };
+    case 'ceramic':
+      return { cmd: 'aiter --op1', badge: 'OP1', dotClass: 'h-1.5 w-1.5 rounded-[1px]' };
     case 'frost':
       return { cmd: 'aiter --arc', badge: 'ICE', dotClass: 'h-1.5 w-1.5 rounded-full' };
     case 'moss':
@@ -154,28 +157,19 @@ export function SkinPreviewCard({
         </button>
 
         {isDual ? (
-          <div className="flex shrink-0 items-center gap-0.5 rounded-skin-sm bg-sidebar p-0.5 text-[10px]">
-            {family.variants.map((variant) => {
-              const varActive = variant.meta.id === activeSkinId;
-              return (
-                <button
-                  key={variant.meta.id}
-                  type="button"
-                  onClick={() => onSelectSkin(variant.meta.id)}
-                  className={[
-                    'cursor-pointer rounded-[4px] px-1.5 py-0.5 font-medium transition-colors',
-                    varActive
-                      ? 'bg-active text-primary'
-                      : 'text-muted hover:bg-hover hover:text-primary',
-                  ].join(' ')}
-                >
-                  {variant.meta.mode === 'dark'
-                    ? t('settings.appearance.variantDark')
-                    : t('settings.appearance.variantLight')}
-                </button>
-              );
-            })}
-          </div>
+          <SegmentedControl
+            size="xs"
+            value={previewSkin.meta.id}
+            onChange={onSelectSkin}
+            ariaLabel={family.name}
+            options={family.variants.map((variant) => ({
+              id: variant.meta.id,
+              label:
+                variant.meta.mode === 'dark'
+                  ? t('settings.appearance.variantDark')
+                  : t('settings.appearance.variantLight'),
+            }))}
+          />
         ) : (
           <span className="shrink-0 text-[10.5px] text-muted">{modeLabel}</span>
         )}

@@ -75,6 +75,24 @@ pub fn record_db_query(
         params![&id, &clean, connection_name],
     )
     .map_err(|e| map_sqlite_err(&e))?;
+    let _ = conn.execute(
+        "DELETE FROM db_query_history_fts WHERE id IN (
+            SELECT id FROM db_query_history
+            WHERE favorite = 0
+            ORDER BY created_at DESC
+            LIMIT -1 OFFSET 5000
+        )",
+        [],
+    );
+    let _ = conn.execute(
+        "DELETE FROM db_query_history WHERE id IN (
+            SELECT id FROM db_query_history
+            WHERE favorite = 0
+            ORDER BY created_at DESC
+            LIMIT -1 OFFSET 5000
+        )",
+        [],
+    );
 
     Ok(Some(DbQueryHistoryEntry {
         id,

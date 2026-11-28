@@ -32,41 +32,46 @@ const REMOTE_HASH_MISMATCH_PREFIX: &str = "AITER_HASH_MISMATCH";
 
 struct ControlSocketGuard {
     socket_path: PathBuf,
-    ssh_service: Arc<SshHostService>,
-    host_id: String,
     env_map: Option<HashMap<String, String>>,
 }
 
 impl Drop for ControlSocketGuard {
     fn drop(&mut self) {
-        let path_env = self
-            .env_map
-            .as_ref()
-            .and_then(|m| m.get("PATH").map(String::as_str));
-        if let Ok(inv) = self.ssh_service.build_invocation(
-            &self.host_id,
-            SshInvocationMode::NonInteractiveCmd,
-            None,
-            None,
-            path_env,
-        ) {
-            let mut cmd = Command::new(&inv.binary_path);
-            cmd.args(["-O", "exit", "-o"])
-                .arg(format!(
-                    "ControlPath={}",
-                    self.socket_path.to_string_lossy()
-                ))
-                .args(&inv.args)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            crate::services::env_probe::apply_env_map(&mut cmd, self.env_map.as_ref());
-            for (k, v) in &inv.extra_env {
-                cmd.env(k, v);
-            }
-            let _ = cmd.status();
+        #[cfg(unix)]
+        {
+            let sock = self.socket_path.clone();
+            let path_env = self.env_map.as_ref().and_then(|m| m.get("PATH").cloned());
+            std::thread::spawn(move || {
+                if sock.exists() {
+                    let ssh_bin = resolve_ssh_binary("ssh", path_env.as_deref());
+                    let mut cmd = Command::new(ssh_bin);
+                    cmd.args([
+                        "-O",
+                        "exit",
+                        "-o",
+                        &format!("ControlPath={}", sock.to_string_lossy()),
+                        "--",
+                        "localhost",
+                    ])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null());
+                    if let Ok(child) = cmd.spawn() {
+                        let _ = crate::services::env_probe::wait_child_with_timeout(
+                            child,
+                            std::time::Duration::from_secs(3),
+                            4096,
+                        );
+                    }
+                }
+                let _ = fs::remove_file(&sock);
+            });
         }
-        let _ = fs::remove_file(&self.socket_path);
+        #[cfg(not(unix))]
+        {
+            let _ = &self.env_map;
+            let _ = fs::remove_file(&self.socket_path);
+        }
     }
 }
 
@@ -103,12 +108,14 @@ impl SftpFsProvider {
         let initial_sftp_only = ssh_service
             .find_host(&host_id)
             .is_ok_and(|h| h.role == SshHostRole::SftpOnly);
-        let socket_path =
-            std::env::temp_dir().join(format!("aiter-sftp-{}.sock", Uuid::new_v4().simple()));
+        let short_id = &Uuid::new_v4().simple().to_string()[..16];
+        let socket_path = if cfg!(unix) {
+            PathBuf::from(format!("/tmp/aiter-cm-{short_id}.sock"))
+        } else {
+            std::env::temp_dir().join(format!("aiter-cm-{short_id}.sock"))
+        };
         let socket_guard = Arc::new(ControlSocketGuard {
             socket_path,
-            ssh_service: Arc::clone(&ssh_service),
-            host_id: host_id.clone(),
             env_map: env_map.clone(),
         });
         Self {
@@ -297,13 +304,12 @@ impl SftpFsProvider {
         Ok(output.stdout)
     }
 
-    #[allow(clippy::too_many_lines)]
     pub fn upload_local_file(
         &self,
         local_path: &str,
         remote_rel_dir: &str,
     ) -> Result<SftpTransferResult, AppError> {
-        let local = Path::new(local_path);
+        let local = crate::services::fs_service::validate_safe_export_path(local_path)?;
         if !local.is_file() {
             return Err(AppError::new(
                 ErrorCode::InvalidInput,
@@ -320,91 +326,17 @@ impl SftpFsProvider {
             format!("{}/{}", remote_rel_dir.trim_matches('/'), file_name)
         };
         let target_remote = resolve_remote_path(&self.root, &rel_target)?;
-        let bytes_transferred = fs::metadata(local).map(|m| m.len()).unwrap_or(0);
-        if self.use_sftp_subsystem() {
-            return sftp_subsystem::subsystem_upload_file(
-                &self.ssh_service,
-                &self.host_id,
-                &self.socket_guard.socket_path,
-                self.env_map.as_ref(),
-                local_path,
-                &target_remote,
-                bytes_transferred,
-            );
-        }
-
-        let inv = self.ssh_service.build_invocation(
+        let bytes_transferred = fs::metadata(&local).map(|m| m.len()).unwrap_or(0);
+        let clean_local = local.to_string_lossy().to_string();
+        sftp_subsystem::subsystem_upload_file(
+            &self.ssh_service,
             &self.host_id,
-            SshInvocationMode::NonInteractiveCmd,
-            None,
-            None,
-            self.path_env(),
-        )?;
-        let scp_bin = resolve_ssh_binary("scp", self.path_env());
-        let mut cmd = Command::new(scp_bin);
-        cmd.args([
-            "-q",
-            "-o",
-            &format!(
-                "ControlPath={}",
-                self.socket_guard.socket_path.to_string_lossy()
-            ),
-            "-o",
-            "ControlMaster=auto",
-            "-o",
-            "ControlPersist=120",
-        ]);
-        if inv.host.port != 22 {
-            cmd.args(["-P", &inv.host.port.to_string()]);
-        }
-        if let Some(key) = &inv.host.private_key_path {
-            cmd.args(["-i", &crate::services::ssh_service::expand_tilde_path(key)]);
-        }
-        if local_path.chars().any(char::is_control) || target_remote.chars().any(char::is_control) {
-            return Err(AppError::new(
-                ErrorCode::InvalidInput,
-                "Transfer paths cannot contain control characters",
-            ));
-        }
-        let remote_spec = format!("{}:{}", format_scp_host(&inv.host), target_remote);
-        cmd.arg("--")
-            .arg(local_path)
-            .arg(remote_spec)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        crate::services::env_probe::apply_env_map(&mut cmd, self.env_map.as_ref());
-        for (k, v) in &inv.extra_env {
-            cmd.env(k, v);
-        }
-        let child = cmd
-            .spawn()
-            .map_err(|err| AppError::new(ErrorCode::SftpError, err.to_string()))?;
-        let timed = crate::services::env_probe::wait_child_with_timeout(
-            child,
-            std::time::Duration::from_secs(120),
-            512 * 1024,
-        )
-        .map_err(|err| AppError::new(ErrorCode::SftpError, err.to_string()))?;
-        if timed.timed_out {
-            return Err(AppError::new(ErrorCode::Timeout, "SCP upload timed out"));
-        }
-        if !timed.status.is_some_and(|s| s.success()) {
-            let stderr = String::from_utf8_lossy(&timed.stderr).trim().to_string();
-            return Err(AppError::new(
-                ErrorCode::SftpError,
-                if stderr.is_empty() {
-                    "SCP upload failed".to_string()
-                } else {
-                    stderr
-                },
-            ));
-        }
-        Ok(SftpTransferResult {
-            local_path: local_path.to_string(),
-            remote_path: target_remote,
+            &self.socket_guard.socket_path,
+            self.env_map.as_ref(),
+            &clean_local,
+            &target_remote,
             bytes_transferred,
-        })
+        )
     }
 
     pub fn download_remote_file(
@@ -412,91 +344,17 @@ impl SftpFsProvider {
         remote_rel_path: &str,
         local_dest_path: &str,
     ) -> Result<SftpTransferResult, AppError> {
+        let safe_dest = crate::services::fs_service::validate_safe_export_path(local_dest_path)?;
         let remote_abs = resolve_remote_path(&self.root, remote_rel_path)?;
-        if self.use_sftp_subsystem() {
-            return sftp_subsystem::subsystem_download_file(
-                &self.ssh_service,
-                &self.host_id,
-                &self.socket_guard.socket_path,
-                self.env_map.as_ref(),
-                &remote_abs,
-                local_dest_path,
-            );
-        }
-        let inv = self.ssh_service.build_invocation(
+        let clean_dest = safe_dest.to_string_lossy().to_string();
+        sftp_subsystem::subsystem_download_file(
+            &self.ssh_service,
             &self.host_id,
-            SshInvocationMode::NonInteractiveCmd,
-            None,
-            None,
-            self.path_env(),
-        )?;
-        let scp_bin = resolve_ssh_binary("scp", self.path_env());
-        let mut cmd = Command::new(scp_bin);
-        cmd.args([
-            "-q",
-            "-o",
-            &format!(
-                "ControlPath={}",
-                self.socket_guard.socket_path.to_string_lossy()
-            ),
-            "-o",
-            "ControlMaster=auto",
-            "-o",
-            "ControlPersist=120",
-        ]);
-        if inv.host.port != 22 {
-            cmd.args(["-P", &inv.host.port.to_string()]);
-        }
-        if let Some(key) = &inv.host.private_key_path {
-            cmd.args(["-i", &crate::services::ssh_service::expand_tilde_path(key)]);
-        }
-        if local_dest_path.chars().any(char::is_control) || remote_abs.chars().any(char::is_control)
-        {
-            return Err(AppError::new(
-                ErrorCode::InvalidInput,
-                "Transfer paths cannot contain control characters",
-            ));
-        }
-        let remote_spec = format!("{}:{}", format_scp_host(&inv.host), remote_abs);
-        cmd.arg("--")
-            .arg(remote_spec)
-            .arg(local_dest_path)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        crate::services::env_probe::apply_env_map(&mut cmd, self.env_map.as_ref());
-        for (k, v) in &inv.extra_env {
-            cmd.env(k, v);
-        }
-        let child = cmd
-            .spawn()
-            .map_err(|err| AppError::new(ErrorCode::SftpError, err.to_string()))?;
-        let timed = crate::services::env_probe::wait_child_with_timeout(
-            child,
-            std::time::Duration::from_secs(120),
-            512 * 1024,
+            &self.socket_guard.socket_path,
+            self.env_map.as_ref(),
+            &remote_abs,
+            &clean_dest,
         )
-        .map_err(|err| AppError::new(ErrorCode::SftpError, err.to_string()))?;
-        if timed.timed_out {
-            return Err(AppError::new(ErrorCode::Timeout, "SCP download timed out"));
-        }
-        if !timed.status.is_some_and(|s| s.success()) {
-            let stderr = String::from_utf8_lossy(&timed.stderr).trim().to_string();
-            return Err(AppError::new(
-                ErrorCode::SftpError,
-                if stderr.is_empty() {
-                    "SCP download failed".to_string()
-                } else {
-                    stderr
-                },
-            ));
-        }
-        let bytes_transferred = fs::metadata(local_dest_path).map(|m| m.len()).unwrap_or(0);
-        Ok(SftpTransferResult {
-            local_path: local_dest_path.to_string(),
-            remote_path: remote_abs,
-            bytes_transferred,
-        })
     }
 
     pub fn sample_host_stats(&self) -> Result<SshHostStats, AppError> {
@@ -731,6 +589,29 @@ impl WorkspaceFsProvider for SftpFsProvider {
         }
         let target_abs = resolve_remote_path(&self.root, rel_path)?;
         let (byte_size, raw) = if self.use_sftp_subsystem() {
+            let st = sftp_subsystem::subsystem_stat_entry(
+                &self.ssh_service,
+                &self.host_id,
+                &self.socket_guard.socket_path,
+                self.env_map.as_ref(),
+                &target_abs,
+            )?;
+            if st.is_dir {
+                return Err(AppError::new(
+                    ErrorCode::InvalidInput,
+                    "Cannot read a remote directory as a file",
+                ));
+            }
+            if st.size > MAX_PEEK_READ_BYTES {
+                return Ok(FileReadResult {
+                    rel_path: rel_path.trim_start_matches("./").to_string(),
+                    content: String::new(),
+                    encoding: "utf-8".to_string(),
+                    is_binary: false,
+                    byte_size: st.size,
+                    truncated: true,
+                });
+            }
             let full = sftp_subsystem::subsystem_fetch_bytes(
                 &self.ssh_service,
                 &self.host_id,
@@ -738,14 +619,7 @@ impl WorkspaceFsProvider for SftpFsProvider {
                 self.env_map.as_ref(),
                 &target_abs,
             )?;
-            let total = u64::try_from(full.len()).unwrap_or(0);
-            let max_usize = usize::try_from(MAX_PEEK_READ_BYTES).unwrap_or(full.len());
-            let sliced = if full.len() > max_usize {
-                full[..max_usize].to_vec()
-            } else {
-                full
-            };
-            (total, sliced)
+            (st.size, full)
         } else {
             let sz = self.remote_stat_size(&target_abs)?;
             let q = sh_single_quote(&target_abs);
@@ -791,14 +665,14 @@ impl WorkspaceFsProvider for SftpFsProvider {
                 .clamp(MIN_CHUNK_READ_BYTES, MAX_CHUNK_READ_BYTES),
         );
         let (byte_size, raw_start, buf) = if self.use_sftp_subsystem() {
-            let full = sftp_subsystem::subsystem_fetch_bytes(
+            let (sz, full) = sftp_subsystem::subsystem_fetch_bytes_bounded(
                 &self.ssh_service,
                 &self.host_id,
                 &self.socket_guard.socket_path,
                 self.env_map.as_ref(),
                 &target_abs,
+                16 * 1024 * 1024,
             )?;
-            let sz = u64::try_from(full.len()).unwrap_or(0);
             let start = if from_end {
                 sz.saturating_sub(chunk_len)
             } else {
@@ -893,17 +767,18 @@ impl WorkspaceFsProvider for SftpFsProvider {
             .and_then(|g| g.get(&target_abs).cloned());
         if let Some(prev_sig) = expected_sig {
             let current_raw = if self.use_sftp_subsystem() {
-                sftp_subsystem::subsystem_fetch_bytes(
+                let (_, bytes) = sftp_subsystem::subsystem_fetch_bytes_bounded(
                     &self.ssh_service,
                     &self.host_id,
                     &self.socket_guard.socket_path,
                     self.env_map.as_ref(),
                     &target_abs,
-                )
-                .unwrap_or_default()
+                    16 * 1024 * 1024,
+                )?;
+                bytes
             } else {
                 let q = sh_single_quote(&target_abs);
-                self.run_remote_checked(&format!("cat -- {q} 2>/dev/null || true"))?
+                self.run_remote_checked(&format!("if [ -e {q} ]; then cat -- {q}; fi"))?
             };
             let current_sig = compute_content_sig(&current_raw);
             if current_sig != prev_sig {
@@ -930,7 +805,9 @@ impl WorkspaceFsProvider for SftpFsProvider {
         let q = sh_single_quote(&target_abs);
         let tmp_abs = format!("{target_abs}.aiter-tmp-{}", Uuid::new_v4().simple());
         let qt = sh_single_quote(&tmp_abs);
-        let cmd = format!("cat > {qt} && mv -f -- {qt} {q}");
+        let cmd = format!(
+            "if [ -L {q} ]; then cat > {q}; elif [ -e {q} ]; then cp -p -- {q} {qt} && cat > {qt} && mv -f -- {qt} {q}; else cat > {qt} && mv -f -- {qt} {q}; fi"
+        );
         let output = self.run_remote_shell(&cmd, Some(content.as_bytes()))?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
@@ -1011,21 +888,14 @@ impl WorkspaceFsProvider for SftpFsProvider {
         })?;
         let target_abs = resolve_remote_path(&self.root, rel_path)?;
         let (byte_size, bytes) = if self.use_sftp_subsystem() {
-            let buf = sftp_subsystem::subsystem_fetch_bytes(
+            sftp_subsystem::subsystem_fetch_bytes_bounded(
                 &self.ssh_service,
                 &self.host_id,
                 &self.socket_guard.socket_path,
                 self.env_map.as_ref(),
                 &target_abs,
-            )?;
-            let sz = u64::try_from(buf.len()).unwrap_or(0);
-            if sz > MAX_REMOTE_IMAGE_BYTES {
-                return Err(AppError::new(
-                    ErrorCode::InvalidInput,
-                    "Image exceeds 10MB preview limit",
-                ));
-            }
-            (sz, buf)
+                MAX_REMOTE_IMAGE_BYTES,
+            )?
         } else {
             let sz = self.remote_stat_size(&target_abs)?;
             if sz > MAX_REMOTE_IMAGE_BYTES {
@@ -1053,6 +923,10 @@ impl WorkspaceFsProvider for SftpFsProvider {
             "Remote SFTP entries have no local filesystem path",
         ))
     }
+
+    fn is_remote(&self) -> bool {
+        true
+    }
 }
 
 #[must_use]
@@ -1071,16 +945,6 @@ pub fn parse_sftp_virtual_root(raw: &str) -> Option<(&str, String)> {
         Some(0) => None,
         Some(idx) => Some((&rest[..idx], normalize_remote_root(&rest[idx..]))),
         None => Some((rest, "/".to_string())),
-    }
-}
-
-fn format_scp_host(host: &crate::contracts::SshHostConfig) -> String {
-    if host.source == crate::contracts::SshHostSource::SshConfig {
-        host.name.clone()
-    } else if host.username.trim().is_empty() {
-        host.host.clone()
-    } else {
-        format!("{}@{}", host.username.trim(), host.host)
     }
 }
 

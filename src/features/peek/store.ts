@@ -19,10 +19,13 @@ import {
   gitCommitDiff,
   historyHotExitLoad,
   normalizeIpcError,
+  sftpBindWindowHost,
   windowDetachPeek,
 } from '@/core/ipc';
+import { parseSftpVirtualRoot } from '@/core/sftpVirtualRoot';
 import { pushClosedHistory } from '@/core/shortcuts/closedItemsHistory';
 import { showToast } from '@/core/toast';
+import { useRemoteStore } from '@/features/remote';
 import { useWorkspaceStore } from '@/features/workspace';
 import {
   type DetachedPeekSnapshot,
@@ -273,18 +276,26 @@ export const usePeekStore = create<PeekState>((set, get) => ({
     const root = opts?.projectRoot ?? state.projectRoot ?? ws.projectRoot;
     if (!root) return;
 
+    const parsedSftp = parseSftpVirtualRoot(root);
+    const remoteState = parsedSftp ? useRemoteStore.getState() : null;
+    const matchedHost =
+      parsedSftp && remoteState
+        ? (remoteState.globalHosts.find((h) => h.id === parsedSftp.hostId) ??
+          remoteState.hosts.find((h) => h.id === parsedSftp.hostId) ??
+          null)
+        : null;
     const effectiveEnvTag =
       opts?.sftpEnvTag !== undefined
         ? opts.sftpEnvTag
         : ws.workspaceKind === 'remote-sftp'
           ? ws.remoteEnvTag
-          : null;
+          : (matchedHost?.envTag ?? null);
     const effectiveHostLabel =
       opts?.sftpHostLabel !== undefined
         ? opts.sftpHostLabel
         : ws.workspaceKind === 'remote-sftp'
           ? ws.remoteHostName
-          : null;
+          : (matchedHost?.name ?? null);
 
     const existingSameProject = state.tabs.find(
       (t) =>
@@ -698,6 +709,9 @@ export const usePeekStore = create<PeekState>((set, get) => ({
       relPath: target.relPath,
       viewMode: target.viewMode,
       targetLine: target.targetLine,
+      projectRoot: target.projectRoot,
+      sftpEnvTag: target.sftpEnvTag,
+      sftpHostLabel: target.sftpHostLabel,
       dbMeta: target.dbMeta,
     };
     const nextClosed = [...state.closedTabs, closedEntry].slice(-15);
@@ -725,6 +739,13 @@ export const usePeekStore = create<PeekState>((set, get) => ({
         await get().openFile(closedEntry.relPath, {
           mode: closedEntry.viewMode,
           line: closedEntry.targetLine,
+          ...(closedEntry.projectRoot !== undefined
+            ? { projectRoot: closedEntry.projectRoot }
+            : {}),
+          ...(closedEntry.sftpEnvTag !== undefined ? { sftpEnvTag: closedEntry.sftpEnvTag } : {}),
+          ...(closedEntry.sftpHostLabel !== undefined
+            ? { sftpHostLabel: closedEntry.sftpHostLabel }
+            : {}),
         });
         return true;
       },
@@ -979,11 +1000,28 @@ export const usePeekStore = create<PeekState>((set, get) => ({
   adoptTabsFromSplit: (projectRoot, incomingTabs, incomingActiveTabId) => {
     if (incomingTabs.length === 0) return;
     set((s) => {
-      const baseTabs = s.projectRoot === projectRoot || !s.projectRoot ? s.tabs : [];
+      const incomingAllSftp = incomingTabs.every((t) =>
+        Boolean((t.projectRoot ?? projectRoot)?.startsWith('sftp://')),
+      );
+      const existingAllSftp =
+        s.tabs.length > 0 &&
+        s.tabs.every((t) => Boolean((t.projectRoot ?? s.projectRoot)?.startsWith('sftp://')));
+      const baseTabs =
+        s.projectRoot === projectRoot || !s.projectRoot || (incomingAllSftp && existingAllSftp)
+          ? s.tabs
+          : [];
       const merged = [...baseTabs];
-      for (const tab of incomingTabs) {
+      for (const rawTab of incomingTabs) {
+        const tab = rawTab.projectRoot ? rawTab : { ...rawTab, projectRoot };
+        const tabRoot = tab.projectRoot ?? projectRoot;
         if (
-          !merged.some((existing) => existing.id === tab.id || existing.relPath === tab.relPath)
+          !merged.some(
+            (existing) =>
+              existing.id === tab.id ||
+              ((existing.projectRoot ?? s.projectRoot) === tabRoot &&
+                existing.relPath === tab.relPath &&
+                existing.commitHash === tab.commitHash),
+          )
         ) {
           merged.push(tab);
         }
@@ -1271,29 +1309,53 @@ export const usePeekStore = create<PeekState>((set, get) => ({
     const savedDbTabs = saved.dbTabs ?? [];
     if (saved.tabs.length === 0 && savedDbTabs.length === 0) return;
 
-    const hydratedFiles: GlassTabState[] = saved.tabs.map((entry) => ({
-      id: `glass-tab-${++tabSeq}`,
-      kind: entry.viewMode === 'diff' ? 'diff' : entry.viewMode === 'preview' ? 'preview' : 'code',
-      title: basenameOfPath(entry.relPath),
-      relPath: entry.relPath,
-      viewMode: entry.viewMode,
-      diffLayout: 'unified',
-      diffScope: 'head',
-      commitHash: null,
-      commitShortHash: null,
-      targetLine: entry.targetLine,
-      jumpNonce: entry.targetLine !== null ? 1 : 0,
-      loading: true,
-      saving: false,
-      error: null,
-      fileData: null,
-      diffData: null,
-      draftContent: entry.draftContent,
-      savedContent: entry.savedContent,
-      isDirty: entry.isDirty,
-      diskChangedWhileDirty: false,
-      chunkState: null,
-    }));
+    const isSentinelRoot = projectRoot.startsWith('__aiter_') && projectRoot.endsWith('__');
+    const ws = useWorkspaceStore.getState();
+    const remoteState = useRemoteStore.getState();
+
+    const hydratedFiles: GlassTabState[] = saved.tabs.map((entry) => {
+      const tabRoot = entry.projectRoot ?? (isSentinelRoot ? undefined : projectRoot);
+      const parsedSftp = parseSftpVirtualRoot(tabRoot);
+      const matchedHost = parsedSftp
+        ? (remoteState.globalHosts.find((h) => h.id === parsedSftp.hostId) ??
+          remoteState.hosts.find((h) => h.id === parsedSftp.hostId) ??
+          null)
+        : null;
+      const sftpEnvTag =
+        entry.sftpEnvTag ??
+        (ws.workspaceKind === 'remote-sftp' ? ws.remoteEnvTag : (matchedHost?.envTag ?? null));
+      const sftpHostLabel =
+        entry.sftpHostLabel ??
+        (ws.workspaceKind === 'remote-sftp' ? ws.remoteHostName : (matchedHost?.name ?? null));
+      return {
+        id: `glass-tab-${++tabSeq}`,
+        kind:
+          entry.viewMode === 'diff' ? 'diff' : entry.viewMode === 'preview' ? 'preview' : 'code',
+        title: basenameOfPath(entry.relPath),
+        relPath: entry.relPath,
+        viewMode: entry.viewMode,
+        diffLayout: 'unified',
+        diffScope: 'head',
+        commitHash: null,
+        commitShortHash: null,
+        targetLine: entry.targetLine,
+        jumpNonce: entry.targetLine !== null ? 1 : 0,
+        loading: Boolean(tabRoot),
+        saving: false,
+        error: null,
+        fileData: null,
+        diffData: null,
+        draftContent: entry.draftContent,
+        savedContent: entry.savedContent,
+        isDirty: entry.isDirty,
+        diskChangedWhileDirty: false,
+        chunkState: null,
+        ...(tabRoot !== undefined ? { projectRoot: tabRoot } : {}),
+        sftpEnvTag,
+        sftpHostLabel,
+        prodUnlocked: false,
+      };
+    });
 
     const hydratedDb: GlassTabState[] = savedDbTabs.map((entry) => {
       const kind = (
@@ -1362,8 +1424,12 @@ export const usePeekStore = create<PeekState>((set, get) => ({
         ? saved.dockSide
         : 'right';
 
+    const effectiveStoreRoot = isSentinelRoot
+      ? (hydratedFiles.find((t) => t.projectRoot)?.projectRoot ?? null)
+      : projectRoot;
+
     set({
-      projectRoot,
+      projectRoot: effectiveStoreRoot,
       isOpen:
         opts?.open ??
         (saved.isOpen || hydratedFiles.some((t) => t.isDirty) || hydratedDb.length > 0),
@@ -1376,13 +1442,31 @@ export const usePeekStore = create<PeekState>((set, get) => ({
       ...syncActiveTabMirror(hydrated, activeTab?.id ?? null),
     });
 
+    const uniqueSftpRoots = Array.from(
+      new Set(
+        hydratedFiles
+          .map((t) => t.projectRoot)
+          .filter((r): r is string => Boolean(r?.startsWith('sftp://'))),
+      ),
+    );
+    if (uniqueSftpRoots.length > 0) {
+      await Promise.all(
+        uniqueSftpRoots.map(async (vRoot) => {
+          const parsed = parseSftpVirtualRoot(vRoot);
+          if (!parsed) return;
+          await sftpBindWindowHost(parsed.hostId, parsed.remoteRoot).catch(() => null);
+        }),
+      );
+    }
+
     await Promise.all(
       hydratedFiles.map(async (tab, index) => {
         const entry = saved.tabs[index];
-        if (!entry || !projectRoot) return;
+        const tabRoot = tab.projectRoot ?? effectiveStoreRoot;
+        if (!entry || !tabRoot) return;
         const seq = nextLoadSeq(tab.id);
         try {
-          const loaded = await loadPeekPayload(projectRoot, tab.relPath, tab.viewMode);
+          const loaded = await loadPeekPayload(tabRoot, tab.relPath, tab.viewMode);
           if (resetGeneration !== gen || tabLoadSeqs.get(tab.id) !== seq) return;
           set((s) => {
             const updated = updateTabById(s.tabs, tab.id, (curr) => {

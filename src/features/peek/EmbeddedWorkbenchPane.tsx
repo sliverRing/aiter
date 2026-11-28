@@ -57,6 +57,7 @@ export function EmbeddedWorkbenchPane({
   const dismissDiskConflict = useWorkbenchPanesStore((s) => s.dismissDiskConflict);
   const toggleWordWrap = useWorkbenchPanesStore((s) => s.toggleWordWrap);
   const toggleMarkdownSplit = useWorkbenchPanesStore((s) => s.toggleMarkdownSplit);
+  const setTabProdUnlocked = useWorkbenchPanesStore((s) => s.setTabProdUnlocked);
   const formatFile = useWorkbenchPanesStore((s) => s.formatFile);
   const updateDbTabMetaByTabId = useWorkbenchPanesStore((s) => s.updateDbTabMetaByTabId);
   const setActiveSelection = useWorkbenchPanesStore((s) => s.setActiveSelection);
@@ -142,6 +143,14 @@ export function EmbeddedWorkbenchPane({
     }
   }, [isFocused]);
 
+  const effectivePaneRoot = activeTab?.projectRoot || wbPane.projectRoot || projectRoot;
+  const activeTabIsSftp = isRemoteSftp || Boolean(effectivePaneRoot.startsWith('sftp://'));
+  const canDetachPane =
+    !isRemoteSftp &&
+    workspaceKind !== 'ssh-workbench' &&
+    !wbPane.projectRoot.startsWith('sftp://') &&
+    !wbPane.tabs.some((tab) => tab.projectRoot?.startsWith('sftp://'));
+
   return (
     <div
       ref={containerRef}
@@ -159,13 +168,14 @@ export function EmbeddedWorkbenchPane({
         tabs={wbPane.tabs}
         activeTabId={wbPane.activeTabId}
         paneIndex={paneIndex}
+        isFocused={isFocused}
         onSelectTab={(tabId) => selectTab(paneId, tabId)}
         onCloseTab={(tabId) => closeTab(paneId, tabId)}
         onReorderTab={(fromId, toId) => reorderTab(paneId, fromId, toId)}
         onToggleZoom={paneCount > 1 ? () => toggleZoomPane(paneId) : undefined}
         isZoomed={isZoomed}
         onFloatBack={() => floatBackToGlass(paneId)}
-        onDetach={isRemoteSftp ? undefined : () => void detachPaneToWindow(paneId)}
+        onDetach={canDetachPane ? () => void detachPaneToWindow(paneId) : undefined}
         onClose={handleClosePane}
         closeLabel={t('workbench.closePaneAria')}
       />
@@ -173,8 +183,8 @@ export function EmbeddedWorkbenchPane({
         <GlassTabContent
           key={activeTab.id}
           tab={activeTab}
-          projectRoot={wbPane.projectRoot || projectRoot}
-          isRemoteSftp={isRemoteSftp}
+          projectRoot={effectivePaneRoot}
+          isRemoteSftp={activeTabIsSftp}
           gitEntries={gitEntries}
           markdownSplit={wbPane.markdownSplit}
           wordWrap={wbPane.wordWrap}
@@ -182,7 +192,7 @@ export function EmbeddedWorkbenchPane({
           activeSelection={wbPane.activeSelection}
           feedPanes={feedPanes}
           onToggleMarkdownSplit={() => toggleMarkdownSplit(paneId)}
-          onSendToLocalAi={isRemoteSftp ? () => void handleSendToLocalAi(activeTab) : undefined}
+          onSendToLocalAi={activeTabIsSftp ? () => void handleSendToLocalAi(activeTab) : undefined}
           onSetViewMode={(mode) => void setViewMode(paneId, activeTab.id, mode)}
           onSetDiffLayout={(layout) => setDiffLayout(paneId, activeTab.id, layout)}
           onSetDiffScope={(scope) => void setDiffScope(paneId, activeTab.id, scope)}
@@ -204,6 +214,9 @@ export function EmbeddedWorkbenchPane({
           onSendSnippet={handleSendSnippet}
           onOpenRelPath={(targetPath, opts) => void openFileInPane(paneId, targetPath, opts)}
           onUpdateDbMeta={(patch) => updateDbTabMetaByTabId(activeTab.id, patch)}
+          onToggleProdUnlock={() =>
+            setTabProdUnlocked(paneId, activeTab.id, !activeTab.prodUnlocked)
+          }
           onOpenDbTab={(req) => {
             openDbTabInPane(paneId, req);
           }}

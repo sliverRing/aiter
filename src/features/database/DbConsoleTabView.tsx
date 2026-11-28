@@ -28,7 +28,13 @@ import {
 import { getShortcutKeycaps } from '@/core/shortcuts/registry';
 import { copyWithToast } from '@/core/utils';
 import { SkinIcon } from '@/design-system/icons';
-import { IconButton, Keycap, usePresence, useResizeDrag } from '@/design-system/primitives';
+import {
+  IconButton,
+  Keycap,
+  SegmentedControl,
+  usePresence,
+  useResizeDrag,
+} from '@/design-system/primitives';
 import {
   type DbGlassTabMeta,
   buildCodemirrorTheme,
@@ -378,21 +384,23 @@ export function DbConsoleTabView({ tabId, connection, meta, onUpdateMeta }: DbCo
               <>
                 <div className="flex shrink-0 items-center justify-between border-b border-subtle bg-sidebar/40 px-2.5 py-1 text-[11px]">
                   <div className="flex items-center gap-1">
-                    {execResult.resultSets.map((rs, idx) => (
-                      <button
-                        key={getStableKey(rs)}
-                        type="button"
-                        onClick={() => setActiveResultIdx(idx)}
-                        className={[
-                          'cursor-pointer rounded-[4px] px-2 py-0.5',
-                          activeResultIdx === idx
-                            ? 'bg-active font-medium text-primary'
-                            : 'text-muted hover:text-primary',
-                        ].join(' ')}
-                      >
-                        {t('db.resultSetTab', { idx: idx + 1 })}
-                      </button>
-                    ))}
+                    {execResult.resultSets.length > 1 ? (
+                      <SegmentedControl
+                        size="xs"
+                        value={String(activeResultIdx)}
+                        onChange={(val) => setActiveResultIdx(Number(val))}
+                        ariaLabel={t('db.resultSetTab', { idx: activeResultIdx + 1 })}
+                        options={execResult.resultSets.map((rs, idx) => ({
+                          id: String(idx),
+                          label: t('db.resultSetTab', { idx: idx + 1 }),
+                          title: getStableKey(rs),
+                        }))}
+                      />
+                    ) : (
+                      <span className="rounded-[4px] bg-active px-2 py-0.5 font-medium text-primary">
+                        {t('db.resultSetTab', { idx: 1 })}
+                      </span>
+                    )}
                   </div>
                   <div className="flex items-center gap-2 font-mono text-[10.5px] text-muted">
                     {currentRs ? (
@@ -466,13 +474,18 @@ export function DbConsoleTabView({ tabId, connection, meta, onUpdateMeta }: DbCo
               />
               <button
                 type="button"
+                aria-pressed={favoritesOnly}
+                aria-label={t('history.pinBtn')}
+                data-tooltip={t('history.pinBtn')}
                 onClick={() => setFavoritesOnly((v) => !v)}
                 className={[
-                  'cursor-pointer rounded-[4px] px-1.5 py-1 text-[10px]',
-                  favoritesOnly ? 'bg-active text-accent-alt' : 'text-muted hover:text-primary',
+                  'flex h-[24px] w-[24px] cursor-pointer items-center justify-center rounded-[4px] transition-colors',
+                  favoritesOnly
+                    ? 'bg-active text-accent-alt'
+                    : 'text-muted hover:bg-hover hover:text-primary',
                 ].join(' ')}
               >
-                ★
+                <SkinIcon name="pin" size={14} />
               </button>
             </div>
             <div className="flex-1 space-y-1 overflow-y-auto">
@@ -499,23 +512,25 @@ export function DbConsoleTabView({ tabId, connection, meta, onUpdateMeta }: DbCo
                   </button>
                   <div className="mt-1 flex items-center justify-between text-[9.5px] text-muted">
                     <span>{h.elapsedMs}ms</span>
-                    <div className="flex gap-1.5">
-                      <button
-                        type="button"
+                    <div className="flex items-center gap-1">
+                      <IconButton
+                        variant="ghost"
+                        active={h.favorite}
+                        label={h.favorite ? t('history.unpinBtn') : t('history.pinBtn')}
                         onClick={() =>
                           void dbQueryHistoryToggleFavorite(h.id).then(() => loadHistory())
                         }
-                        className="cursor-pointer hover:text-accent-alt"
+                        className="h-[18px] w-[18px] px-0"
                       >
-                        {h.favorite ? '★' : '☆'}
-                      </button>
+                        <SkinIcon name="pin" size={14} />
+                      </IconButton>
                       <IconButton
                         variant="ghost"
                         label={t('pane.closeAria')}
                         onClick={() => void dbQueryHistoryDelete(h.id).then(() => loadHistory())}
                         className="h-[18px] w-[18px] px-0 hover:text-status-deleted"
                       >
-                        <SkinIcon name="close" size={14} />
+                        <SkinIcon name="trash" size={14} />
                       </IconButton>
                     </div>
                   </div>

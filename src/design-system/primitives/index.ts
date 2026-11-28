@@ -1,3 +1,5 @@
+export { AdaptiveTabBar } from './AdaptiveTabBar';
+export type { AdaptiveTabBarProps, AdaptiveTabItem } from './AdaptiveTabBar';
 export { Badge } from './Badge';
 export type { BadgeProps, BadgeTone } from './Badge';
 export { Checkbox } from './Checkbox';

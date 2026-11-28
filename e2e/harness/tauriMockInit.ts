@@ -29,6 +29,7 @@ export interface AiterE2eBridge {
   getSavedProjectConfig: () => ProjectConfig;
   getCompiledFragmentShaders: () => string[];
   getClipboardText: () => string;
+  getGitSyncHistory: () => string[];
 }
 
 declare global {
@@ -122,6 +123,35 @@ export function installTauriHarness(seed: MockHarnessSeed): void {
   let nextCallbackId = 1;
   const eventListeners = new Map<string, number[]>();
   let clipboardText = '';
+  const gitState = structuredClone(seed.gitStatus);
+  const gitBranchState = structuredClone(seed.gitBranches);
+  const gitSyncHistory: string[] = [];
+  let divergedRemote = false;
+  let commitSeq = 1;
+  const gitStashes: Array<{
+    index: number;
+    reference: string;
+    message: string;
+    relativeTime: string;
+    savedEntries: MockHarnessSeed['gitStatus']['entries'];
+  }> = [];
+  const gitLogs: Array<{
+    hash: string;
+    shortHash: string;
+    subject: string;
+    author: string;
+    relativeDate: string;
+    files: Array<{ relPath: string; status: 'modified' | 'added' }>;
+  }> = [
+    {
+      hash: '97a36c0000000000000000000000000000000001',
+      shortHash: '97a36c0',
+      subject: 'init demo-service',
+      author: 'Tester',
+      relativeDate: '2 minutes ago',
+      files: [{ relPath: 'README.md', status: 'modified' }],
+    },
+  ];
 
   interface LivePtyEntry extends SpawnedPtySnapshot {
     channelId: number | null;
@@ -328,10 +358,6 @@ export function installTauriHarness(seed: MockHarnessSeed): void {
           quarantined: false,
           windows: structuredClone(state.savedWindows),
         };
-      case 'history_windows_save':
-        state.savedWindows = structuredClone((rec.windows as SavedWindowEntry[]) ?? []);
-        persist();
-        return null;
       case 'history_heartbeat_ack':
       case 'window_set_vibrancy':
       case 'window_set_title':
@@ -455,18 +481,226 @@ export function installTauriHarness(seed: MockHarnessSeed): void {
             score: 100 - i,
           }));
       }
-      case 'fs_search_content':
-        return { matches: [], truncated: false, filesSearched: Object.keys(seed.files).length };
+      case 'fs_search_content': {
+        const req = (rec.req ?? {}) as { query?: string };
+        const q = String(req.query ?? '').trim();
+        if (!q) {
+          return {
+            groups: [],
+            totalMatches: 0,
+            totalFiles: 0,
+            truncated: false,
+            skippedLargeFiles: 0,
+          };
+        }
+        const groups = Object.entries(seed.files)
+          .map(([relPath, content]) => {
+            const matches = content
+              .split('\n')
+              .map((lineText, idx) => ({ lineText, lineNumber: idx + 1, col: lineText.indexOf(q) }))
+              .filter((m) => m.col >= 0)
+              .map((m) => ({
+                lineNumber: m.lineNumber,
+                column: m.col + 1,
+                matchLength: q.length,
+                lineText: m.lineText,
+              }));
+            return { relPath, matches };
+          })
+          .filter((g) => g.matches.length > 0);
+        const totalMatches = groups.reduce((acc, g) => acc + g.matches.length, 0);
+        return {
+          groups,
+          totalMatches,
+          totalFiles: groups.length,
+          truncated: false,
+          skippedLargeFiles: 0,
+        };
+      }
+      case 'fs_replace_content': {
+        const req = (rec.req ?? {}) as {
+          query?: string;
+          replacement?: string;
+          relPaths?: string[] | null;
+          dryRun?: boolean;
+        };
+        const q = String(req.query ?? '');
+        const rep = String(req.replacement ?? '');
+        const dryRun = Boolean(req.dryRun);
+        const allowed = req.relPaths ? new Set(req.relPaths) : null;
+        const filesSummary: Array<{ relPath: string; replacements: number }> = [];
+        let totalReplacements = 0;
+        for (const [relPath, content] of Object.entries(seed.files)) {
+          if (allowed && !allowed.has(relPath)) continue;
+          if (!q || !content.includes(q)) continue;
+          const parts = content.split(q);
+          const count = parts.length - 1;
+          if (!dryRun) {
+            seed.files[relPath] = parts.join(rep);
+            gitState.entries[relPath] = 'modified';
+            gitState.unstagedEntries[relPath] = 'modified';
+          }
+          filesSummary.push({ relPath, replacements: count });
+          totalReplacements += count;
+        }
+        return {
+          files: filesSummary,
+          totalReplacements,
+          totalFiles: filesSummary.length,
+          dryRun,
+        };
+      }
       case 'git_status':
-        return structuredClone(seed.gitStatus);
+        return structuredClone(gitState);
+      case 'git_diff_file':
+      case 'git_commit_diff': {
+        const relPath = String(rec.relPath ?? 'README.md');
+        const mod = seed.files[relPath] ?? '// modified\n';
+        return {
+          relPath,
+          originalContent: '// base\n',
+          modifiedContent: mod,
+          unifiedPatch: `--- a/${relPath}\n+++ b/${relPath}\n@@ -1 +1 @@\n-// base\n+${mod.split('\n')[0] ?? ''}\n`,
+          status: 'modified',
+          isBinary: false,
+          scope: (rec.scope as 'head' | 'worktree' | 'staged') ?? 'head',
+        };
+      }
+      case 'git_stage_files': {
+        const paths = Array.isArray(rec.relPaths) ? (rec.relPaths as string[]) : [];
+        const targets = paths.length === 0 ? Object.keys(gitState.unstagedEntries) : paths;
+        for (const p of targets) {
+          const st = gitState.unstagedEntries[p] ?? gitState.entries[p];
+          if (st) {
+            gitState.stagedEntries[p] = st === 'untracked' ? 'added' : st;
+            delete gitState.unstagedEntries[p];
+            gitState.entries[p] = gitState.stagedEntries[p];
+          }
+        }
+        return null;
+      }
+      case 'git_unstage_files': {
+        const paths = Array.isArray(rec.relPaths) ? (rec.relPaths as string[]) : [];
+        const targets = paths.length === 0 ? Object.keys(gitState.stagedEntries) : paths;
+        for (const p of targets) {
+          const st = gitState.stagedEntries[p];
+          if (st) {
+            gitState.unstagedEntries[p] = st;
+            delete gitState.stagedEntries[p];
+          }
+        }
+        return null;
+      }
+      case 'git_commit': {
+        const msg = String(rec.message ?? '').trim();
+        const isAmend = Boolean(rec.amend);
+        const stagedKeys = Object.keys(gitState.stagedEntries);
+        if (!msg || (stagedKeys.length === 0 && !isAmend)) {
+          throw { code: 'GIT_ERROR', message: 'nothing added to commit' };
+        }
+        if (isAmend && gitState.ahead === 0) {
+          divergedRemote = true;
+        }
+        const files = stagedKeys.map((relPath) => ({
+          relPath,
+          status: 'modified' as const,
+        }));
+        gitState.stagedEntries = {};
+        const nextEntries: typeof gitState.entries = {};
+        for (const [k, v] of Object.entries(gitState.unstagedEntries)) {
+          nextEntries[k] = v;
+        }
+        gitState.entries = nextEntries;
+        gitState.ahead = isAmend && gitState.ahead > 0 ? gitState.ahead : gitState.ahead + 1;
+        if (divergedRemote) gitState.behind = 1;
+        commitSeq += 1;
+        const shortHash = `c0ffee${commitSeq}`;
+        gitLogs.unshift({
+          hash: `${shortHash}000000000000000000000000000000000`,
+          shortHash,
+          subject: msg,
+          author: 'Tester',
+          relativeDate: 'just now',
+          files,
+        });
+        return { hash: shortHash, summary: `[${gitState.branch ?? 'main'} ${shortHash}] ${msg}` };
+      }
+      case 'git_sync': {
+        const action = String(rec.action ?? 'fetch');
+        gitSyncHistory.push(action);
+        await new Promise((r) => setTimeout(r, 40));
+        if (action === 'push' && divergedRemote) {
+          throw {
+            code: 'GIT_ERROR',
+            message: '! [rejected] main -> main (non-fast-forward)',
+          };
+        }
+        if (action === 'push' || action === 'pushForceWithLease') {
+          divergedRemote = false;
+          gitState.ahead = 0;
+          gitState.behind = 0;
+          return { action, summary: 'main -> main' };
+        }
+        if (action === 'pull') {
+          gitState.behind = 0;
+          return { action, summary: 'Already up to date.' };
+        }
+        return { action, summary: 'Fetched origin' };
+      }
       case 'git_branches':
-        return structuredClone(seed.gitBranches);
+        return structuredClone(gitBranchState);
+      case 'git_checkout': {
+        const branch = String(rec.branch ?? '').trim();
+        const create = Boolean(rec.create);
+        for (const b of gitBranchState.branches) b.isCurrent = false;
+        if (create) {
+          gitBranchState.branches.unshift({
+            name: branch,
+            isCurrent: true,
+            upstream: null,
+            lastCommitSubject: gitLogs[0]?.subject ?? 'HEAD',
+          });
+        } else {
+          const found = gitBranchState.branches.find((b) => b.name === branch);
+          if (found) found.isCurrent = true;
+        }
+        gitBranchState.currentBranch = branch;
+        gitState.branch = branch;
+        return null;
+      }
+      case 'git_stash_list':
+        return gitStashes.map(({ savedEntries: _s, ...rest }) => structuredClone(rest));
+      case 'git_stash_action': {
+        const action = String(rec.action ?? 'save');
+        if (action === 'save') {
+          const idx = gitStashes.length;
+          gitStashes.unshift({
+            index: idx,
+            reference: `stash@{${idx}}`,
+            message: String(rec.message ?? '') || 'WIP on main',
+            relativeTime: 'just now',
+            savedEntries: structuredClone(gitState.entries),
+          });
+          gitState.entries = {};
+          gitState.stagedEntries = {};
+          gitState.unstagedEntries = {};
+        } else if (action === 'pop' || action === 'apply') {
+          const item = gitStashes[0];
+          if (item) {
+            gitState.entries = structuredClone(item.savedEntries);
+            gitState.unstagedEntries = structuredClone(item.savedEntries);
+            if (action === 'pop') gitStashes.shift();
+          }
+        } else if (action === 'drop') {
+          gitStashes.shift();
+        }
+        return 'ok';
+      }
+      case 'git_log':
+        return structuredClone(gitLogs);
       case 'git_checkpoint_create':
         return { checkpoint: null };
-      case 'git_stash_list':
-      case 'git_log':
       case 'git_checkpoint_list':
-      case 'ssh_hosts_list':
       case 'docker_list_containers':
       case 'ssh_tunnel_status':
       case 'db_connections_list':
@@ -608,6 +842,58 @@ export function installTauriHarness(seed: MockHarnessSeed): void {
           truncated: false,
         };
       }
+      case 'ssh_hosts_list':
+        return [
+          {
+            id: 'aiter:prod-gateway',
+            name: 'prod-gateway',
+            group: null,
+            host: '10.168.80.106',
+            port: 22,
+            username: 'root',
+            authMethod: 'agent',
+            privateKeyPath: null,
+            secretRefId: null,
+            jumpHostId: null,
+            defaultRemoteDir: '/srv/app',
+            envTag: 'prod',
+            env: null,
+            source: 'aiter',
+            role: 'server',
+            roleOverride: null,
+            pinnedProjectRoots: [],
+            workbenchVisible: true,
+            lastConnectedAtMs: null,
+          },
+          {
+            id: 'ssh-config:gitee.com',
+            name: 'gitee.com',
+            group: null,
+            host: 'gitee.com',
+            port: 22,
+            username: 'git',
+            authMethod: 'agent',
+            privateKeyPath: null,
+            secretRefId: null,
+            jumpHostId: null,
+            defaultRemoteDir: null,
+            envTag: null,
+            env: null,
+            source: 'ssh-config',
+            role: 'git-identity',
+            roleOverride: null,
+            pinnedProjectRoots: [],
+            workbenchVisible: false,
+            lastConnectedAtMs: null,
+          },
+        ];
+      case 'ssh_host_test':
+        return {
+          ok: true,
+          latencyMs: 659,
+          message: 'Git SSH',
+          serverBanner: String(rec.hostId ?? '').includes('gitee') ? 'Git SSH' : 'OpenSSH_9.6',
+        };
       default:
         return null;
     }
@@ -657,6 +943,7 @@ export function installTauriHarness(seed: MockHarnessSeed): void {
       getSavedProjectConfig: () => structuredClone(state.projectConfig),
       getCompiledFragmentShaders: () => [...compiledFragmentShaders],
       getClipboardText: () => clipboardText,
+      getGitSyncHistory: () => [...gitSyncHistory],
     } satisfies AiterE2eBridge,
   });
 }

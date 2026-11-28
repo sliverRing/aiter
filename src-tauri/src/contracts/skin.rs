@@ -15,6 +15,7 @@ pub enum SkinMode {
 pub enum ChromeStyle {
     Modern,
     Field,
+    Ceramic,
     Frost,
     Moss,
     Dusk,
@@ -33,6 +34,8 @@ pub enum ShadowStyle {
     GlassSoft,
     #[serde(rename = "field-glass")]
     FieldGlass,
+    #[serde(rename = "ceramic-glass")]
+    CeramicGlass,
     #[serde(rename = "frost-glass")]
     FrostGlass,
     #[serde(rename = "moss-glass")]

@@ -54,18 +54,31 @@ export function useDismissiblePopover(
       onCloseRef.current();
     };
 
-    const handleScrollOrResize = () => {
+    const handleResize = () => {
+      onCloseRef.current();
+    };
+
+    const handleScroll = (event: Event) => {
+      const target = event.target;
+      if (target instanceof Node) {
+        if (menuRef.current?.contains(target)) return;
+        if (anchorRef?.current) {
+          if (!target.contains(anchorRef.current)) return;
+        } else if (target !== document && target !== document.documentElement) {
+          return;
+        }
+      }
       onCloseRef.current();
     };
 
     window.addEventListener('mousedown', handleMouseDown, true);
-    window.addEventListener('resize', handleScrollOrResize);
-    window.addEventListener('scroll', handleScrollOrResize, true);
+    window.addEventListener('resize', handleResize);
+    window.addEventListener('scroll', handleScroll, true);
     return () => {
       removeEscape();
       window.removeEventListener('mousedown', handleMouseDown, true);
-      window.removeEventListener('resize', handleScrollOrResize);
-      window.removeEventListener('scroll', handleScrollOrResize, true);
+      window.removeEventListener('resize', handleResize);
+      window.removeEventListener('scroll', handleScroll, true);
     };
   }, [open, popoverId, menuRef, anchorRef]);
 }

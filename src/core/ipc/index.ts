@@ -71,6 +71,7 @@ export {
   onRemoteSendToLocalAi,
   onDbTransferProgress,
   onSettingsChanged,
+  onSftpRootChanged,
   subscribeTauriEvent,
 } from './events';
 export type { MenuCloseActionMode, MenuOpenProjectMode, UnlistenFn } from './events';
@@ -134,7 +135,6 @@ export {
   historySnapshotTogglePin,
   historySnapshotsList,
   historyWindowsRestorePlan,
-  historyWindowsSave,
 } from './history';
 export { lspDetect, lspRpcSend, lspStart, lspStop } from './lsp';
 export {

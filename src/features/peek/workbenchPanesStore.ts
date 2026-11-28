@@ -10,7 +10,9 @@ import type {
 } from '@/core/contracts/generated';
 import { formatAppError, translate } from '@/core/i18n';
 import { normalizeIpcError, windowDetachPeek } from '@/core/ipc';
+import { parseSftpVirtualRoot } from '@/core/sftpVirtualRoot';
 import { pushClosedHistory } from '@/core/shortcuts/closedItemsHistory';
+import { useRemoteStore } from '@/features/remote';
 import { registerWorkbenchBridge, useTerminalStore } from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
 import { lspClient } from './lspClient';
@@ -97,6 +99,7 @@ interface WorkbenchPanesState {
   dismissDiskConflict: (paneId: string, tabId: string) => void;
   toggleWordWrap: (paneId: string) => void;
   toggleMarkdownSplit: (paneId: string) => void;
+  setTabProdUnlocked: (paneId: string, tabId: string, unlocked: boolean) => void;
   formatFile: (paneId: string, tabId: string) => Promise<void>;
   updateDbTabMetaByTabId: (tabId: string, patch: Partial<DbGlassTabMeta>) => void;
   setActiveSelection: (paneId: string, selection: PeekSelection | null) => void;
@@ -495,6 +498,19 @@ export const useWorkbenchPanesStore = create<WorkbenchPanesState>((set, get) => 
       }
       return;
     }
+    const ws = useWorkspaceStore.getState();
+    const parsedSftp = parseSftpVirtualRoot(root);
+    const remoteState = parsedSftp ? useRemoteStore.getState() : null;
+    const matchedHost =
+      parsedSftp && remoteState
+        ? (remoteState.globalHosts.find((h) => h.id === parsedSftp.hostId) ??
+          remoteState.hosts.find((h) => h.id === parsedSftp.hostId) ??
+          null)
+        : null;
+    const sftpEnvTag =
+      ws.workspaceKind === 'remote-sftp' ? ws.remoteEnvTag : (matchedHost?.envTag ?? null);
+    const sftpHostLabel =
+      ws.workspaceKind === 'remote-sftp' ? ws.remoteHostName : (matchedHost?.name ?? null);
     const newId = `wb-tab-${++wbTabSeq}`;
     const newTab: GlassTabState = {
       id: newId,
@@ -518,6 +534,10 @@ export const useWorkbenchPanesStore = create<WorkbenchPanesState>((set, get) => 
       isDirty: false,
       diskChangedWhileDirty: false,
       chunkState: null,
+      projectRoot: root,
+      sftpEnvTag,
+      sftpHostLabel,
+      prodUnlocked: false,
     };
     const seq = nextWbLoadSeq(newId);
     const gen = wbResetGeneration;
@@ -613,9 +633,11 @@ export const useWorkbenchPanesStore = create<WorkbenchPanesState>((set, get) => 
           return true;
         }
         await usePeekStore.getState().openFile(target.relPath, {
-          projectRoot: pane.projectRoot,
+          projectRoot: target.projectRoot ?? pane.projectRoot,
           mode: target.viewMode,
           line: target.targetLine,
+          ...(target.sftpEnvTag !== undefined ? { sftpEnvTag: target.sftpEnvTag } : {}),
+          ...(target.sftpHostLabel !== undefined ? { sftpHostLabel: target.sftpHostLabel } : {}),
         });
         return true;
       },
@@ -723,6 +745,14 @@ export const useWorkbenchPanesStore = create<WorkbenchPanesState>((set, get) => 
       panes: updateWorkbenchPane(s.panes, paneId, (curr) => ({
         ...curr,
         markdownSplit: !curr.markdownSplit,
+      })),
+    })),
+
+  setTabProdUnlocked: (paneId, tabId, unlocked) =>
+    set((s) => ({
+      panes: updateWorkbenchPane(s.panes, paneId, (curr) => ({
+        ...curr,
+        tabs: updateTabById(curr.tabs, tabId, { prodUnlocked: unlocked }),
       })),
     })),
 

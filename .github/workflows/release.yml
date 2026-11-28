@@ -95,11 +95,15 @@ jobs:
       - name: Stage aiter-mcp & aiter-ctl sidecar binaries
         run: node scripts/stage-sidecar-bins.mjs --target ${{ matrix.rust_target }}
 
-      - name: Detect prerelease tag
+      - name: Verify tag matches manifest & detect prerelease
         id: meta
         shell: bash
         run: |
           VER=$(node -p "require('./package.json').version")
+          if [[ "${GITHUB_REF_NAME:-}" == v* ]] && [[ "${GITHUB_REF_NAME}" != "v${VER}" ]]; then
+            echo "::error::Git tag (${GITHUB_REF_NAME}) does not match package.json version (v${VER})"
+            exit 1
+          fi
           if [[ "$VER" == 0.* ]] || [[ "$VER" == *-* ]] || [[ "${GITHUB_REF_NAME:-}" == *-* ]]; then
             echo "prerelease=true" >> "$GITHUB_OUTPUT"
           else
@@ -136,6 +140,22 @@ jobs:
           prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
           args: ${{ matrix.args }}
 
+      - name: Verify macOS signature & notarization staple
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          FOUND_DMG=0
+          while IFS= read -r -d '' dmg; do
+            FOUND_DMG=1
+            codesign --verify --strict --verbose=2 "$dmg"
+            xcrun stapler validate "$dmg"
+            spctl -a -vvv -t install "$dmg"
+          done < <(find src-tauri/target -path '*/bundle/dmg/*.dmg' -print0)
+          if [[ "$FOUND_DMG" -eq 0 ]]; then
+            echo "::error::No macOS DMG produced for ${{ matrix.label }}"
+            exit 1
+          fi
+
       - name: Generate SHA256SUMS fragment
         shell: bash
         run: |
@@ -165,12 +185,23 @@ jobs:
           pattern: sha256sums-*
           merge-multiple: true
           path: checksums
-      - name: Upload merged SHA256SUMS.txt to Release
+      - name: Upload merged SHA256SUMS.txt to Draft Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           cat checksums/SHA256SUMS-*.txt | sort -k2 > SHA256SUMS.txt
           REL_ID=$(gh api "repos/${GITHUB_REPOSITORY}/releases" --jq ".[] | select(.tag_name == \"${GITHUB_REF_NAME}\") | .id" | head -n1)
-          if [ -n "$REL_ID" ]; then
-            gh release upload "${GITHUB_REF_NAME}" SHA256SUMS.txt --clobber || true
+          if [ -z "$REL_ID" ]; then
+            echo "::error::Release for ${GITHUB_REF_NAME} not found"
+            exit 1
           fi
+          OLD_ASSET_ID=$(gh api "repos/${GITHUB_REPOSITORY}/releases/${REL_ID}/assets" --jq '.[] | select(.name == "SHA256SUMS.txt") | .id' | head -n1)
+          if [ -n "$OLD_ASSET_ID" ]; then
+            gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/assets/${OLD_ASSET_ID}"
+          fi
+          curl --fail --silent --show-error -X POST \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            -H "Content-Type: text/plain; charset=utf-8" \
+            --data-binary @SHA256SUMS.txt \
+            "https://uploads.github.com/repos/${GITHUB_REPOSITORY}/releases/${REL_ID}/assets?name=SHA256SUMS.txt" > /dev/null

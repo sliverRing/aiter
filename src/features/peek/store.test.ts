@@ -13,6 +13,16 @@ const ipcMocks = vi.hoisted(() => ({
   windowDetachPeek: vi.fn(),
   windowTakePeekPayload: vi.fn(),
   historyHotExitLoad: vi.fn(),
+  sftpBindWindowHost: vi.fn(() =>
+    Promise.resolve({
+      hostId: 'prod-1',
+      hostName: 'prod-1',
+      virtualRoot: 'sftp://prod-1/etc',
+      remoteRoot: '/etc',
+      envTag: 'prod' as const,
+      role: 'server' as const,
+    }),
+  ),
 }));
 
 vi.mock('@/core/ipc', () => ({
@@ -21,6 +31,7 @@ vi.mock('@/core/ipc', () => ({
   fsReadFileChunk: ipcMocks.fsReadFileChunk,
   fsFormatFile: ipcMocks.fsFormatFile,
   fsWriteFile: ipcMocks.fsWriteFile,
+  sftpBindWindowHost: ipcMocks.sftpBindWindowHost,
   lspDetect: vi.fn(() => Promise.resolve([])),
   lspStart: vi.fn(() => Promise.reject(new Error('not available'))),
   lspRpcSend: vi.fn(() => Promise.resolve()),
@@ -500,6 +511,9 @@ describe('usePeekStore', () => {
         tabs: [
           {
             relPath: 'src/a.ts',
+            projectRoot: null,
+            sftpEnvTag: null,
+            sftpHostLabel: null,
             viewMode: 'code',
             draftContent: 'const a = 1;\n',
             savedContent: 'const a = 1;\n',
@@ -508,6 +522,9 @@ describe('usePeekStore', () => {
           },
           {
             relPath: 'docs/b.md',
+            projectRoot: null,
+            sftpEnvTag: null,
+            sftpHostLabel: null,
             viewMode: 'preview',
             draftContent: '# B edited\n',
             savedContent: '# B\n',
@@ -526,5 +543,47 @@ describe('usePeekStore', () => {
     expect(restored.relPath).toBe('src/a.ts');
     expect(restored.tabs[1]?.draftContent).toBe('# B edited\n');
     expect(restored.tabs[1]?.isDirty).toBe(true);
+  });
+
+  it('keeps multi-host SFTP tabs isolated and preserves PROD read-only lock across Hot Exit', async () => {
+    ipcMocks.fsReadFile.mockImplementation(async (root: string, relPath: string) => ({
+      relPath,
+      content: `# from ${root}/${relPath}\n`,
+      encoding: 'utf-8',
+      isBinary: false,
+      byteSize: 24,
+      truncated: false,
+    }));
+
+    await usePeekStore.getState().openFile('nginx.conf', {
+      projectRoot: 'sftp://host-a/etc/nginx',
+      sftpEnvTag: 'prod',
+      sftpHostLabel: 'prod-a',
+    });
+    await usePeekStore.getState().openFile('nginx.conf', {
+      projectRoot: 'sftp://host-b/etc/nginx',
+      sftpEnvTag: 'dev',
+      sftpHostLabel: 'dev-b',
+    });
+
+    const openTabs = usePeekStore.getState().tabs;
+    expect(openTabs).toHaveLength(2);
+    expect(openTabs[0]?.sftpEnvTag).toBe('prod');
+    expect(openTabs[0]?.prodUnlocked).toBe(false);
+    expect(openTabs[1]?.sftpEnvTag).toBe('dev');
+
+    const snapshot = usePeekStore.getState().buildHotExitState();
+    expect(snapshot.tabs[0]?.projectRoot).toBe('sftp://host-a/etc/nginx');
+    expect(snapshot.tabs[0]?.sftpEnvTag).toBe('prod');
+    expect(snapshot.tabs[1]?.projectRoot).toBe('sftp://host-b/etc/nginx');
+
+    usePeekStore.getState().reset();
+    await usePeekStore.getState().hydrateFromHotExitState('__aiter_ssh_workbench__', snapshot);
+    const hydrated = usePeekStore.getState().tabs;
+    expect(hydrated).toHaveLength(2);
+    expect(ipcMocks.sftpBindWindowHost).toHaveBeenCalledWith('host-a', '/etc/nginx');
+    expect(ipcMocks.sftpBindWindowHost).toHaveBeenCalledWith('host-b', '/etc/nginx');
+    expect(hydrated[0]?.sftpEnvTag).toBe('prod');
+    expect(hydrated[0]?.prodUnlocked).toBe(false);
   });
 });

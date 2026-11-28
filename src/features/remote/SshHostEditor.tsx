@@ -12,6 +12,7 @@ import { isImeComposing } from '@/core/shortcuts/ime';
 import { useToastStore } from '@/core/toast';
 import { SkinIcon } from '@/design-system/icons';
 import { SegmentedControl, Select } from '@/design-system/primitives';
+import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
 import { parseSshCommand } from './sshCommandParser';
 import { useRemoteStore } from './store';
@@ -42,6 +43,7 @@ export function SshHostEditor({
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
   const saveHost = useRemoteStore((s) => s.saveHost);
   const patchHostPrefs = useRemoteStore((s) => s.patchHostPrefs);
+  const homeDir = useWorkspaceStore((s) => s.homeDir);
   const showToast = useToastStore((s) => s.showToast);
   const isReadOnlySshConfig = initial.source === 'ssh-config';
 
@@ -84,7 +86,8 @@ export function SshHostEditor({
   };
 
   const handleBrowseKey = async () => {
-    const picked = await pickExecutableFile(t('remote.browseKeyBtn'));
+    const defaultDir = homeDir ? `${homeDir.replace(/\/+$/, '')}/.ssh` : undefined;
+    const picked = await pickExecutableFile(t('remote.browseKeyBtn'), defaultDir);
     if (picked) {
       setPrivateKeyPath(picked);
       setAuthMethod('privateKey');
