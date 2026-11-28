@@ -72,7 +72,7 @@ export const titaniumFieldSkin: SkinDefinition = {
   terminal: {
     background: '#0E0D0C',
     foreground: '#EAE2D3',
-    cursor: '#EB5E28',
+    cursor: '#F06830',
     cursorAccent: '#0E0D0C',
     selectionBackground: 'rgba(223, 160, 78, 0.26)',
     black: '#1C1A18',
@@ -83,7 +83,7 @@ export const titaniumFieldSkin: SkinDefinition = {
     magenta: '#C98792',
     cyan: '#7EB39E',
     white: '#D4CBB9',
-    brightBlack: '#91877A',
+    brightBlack: '#9A9082',
     brightRed: '#EE826F',
     brightGreen: '#AFCB8B',
     brightYellow: '#ECC074',

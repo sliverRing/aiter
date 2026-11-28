@@ -53,6 +53,9 @@ if [[ -n "${AITER_EXTRA_PATH_DIR:-}" ]]; then
     *) export PATH="$AITER_EXTRA_PATH_DIR:$PATH" ;;
   esac
 fi
+if [[ -n "${AITER_COLORFGBG:-}" ]]; then
+  export COLORFGBG="$AITER_COLORFGBG"
+fi
 
 if [[ -z "${AITER_SHELL_INTEGRATION_LOADED:-}" && -o interactive ]]; then
   export AITER_SHELL_INTEGRATION_LOADED=1
@@ -127,6 +130,9 @@ if [ -n "${AITER_EXTRA_PATH_DIR:-}" ]; then
     *":$AITER_EXTRA_PATH_DIR:"*) ;;
     *) export PATH="$AITER_EXTRA_PATH_DIR:$PATH" ;;
   esac
+fi
+if [ -n "${AITER_COLORFGBG:-}" ]; then
+  export COLORFGBG="$AITER_COLORFGBG"
 fi
 
 if [ -z "${AITER_SHELL_INTEGRATION_LOADED:-}" ]; then
@@ -211,6 +217,9 @@ fi
 const FISH_INIT_SCRIPT: &str = r#"# Aiter shell integration (fish)
 if set -q AITER_EXTRA_PATH_DIR; and test -n "$AITER_EXTRA_PATH_DIR"; and not contains -- "$AITER_EXTRA_PATH_DIR" $PATH
   set -gx PATH "$AITER_EXTRA_PATH_DIR" $PATH
+end
+if set -q AITER_COLORFGBG; and test -n "$AITER_COLORFGBG"
+  set -gx COLORFGBG "$AITER_COLORFGBG"
 end
 
 if not set -q AITER_SHELL_INTEGRATION_LOADED
@@ -304,6 +313,7 @@ pub fn prepare_shell_integration_with_command<S: ::std::hash::BuildHasher>(
             );
             let script = format!(
                 "if [ -n \"${{AITER_EXTRA_PATH_DIR:-}}\" ]; then export PATH=\"$AITER_EXTRA_PATH_DIR:$PATH\"; fi; \
+                 if [ -n \"${{AITER_COLORFGBG:-}}\" ]; then export COLORFGBG=\"$AITER_COLORFGBG\"; fi; \
                  if [ \"${{AITER_NOTIFY_INITIAL_CMD:-0}}\" = \"1\" ]; then printf '\\033]133;C\\007'; fi; \
                  {full_cmd}; __aiter_init_rc=$?; \
                  if [ \"${{AITER_NOTIFY_INITIAL_CMD:-0}}\" = \"1\" ]; then printf '\\033]133;D;%s\\007' \"$__aiter_init_rc\"; fi; \
@@ -319,6 +329,7 @@ pub fn prepare_shell_integration_with_command<S: ::std::hash::BuildHasher>(
             let bash_init_str = bash_init.to_string_lossy().to_string();
             let script = format!(
                 "if [ -n \"${{AITER_EXTRA_PATH_DIR:-}}\" ]; then export PATH=\"$AITER_EXTRA_PATH_DIR:$PATH\"; fi; \
+                 if [ -n \"${{AITER_COLORFGBG:-}}\" ]; then export COLORFGBG=\"$AITER_COLORFGBG\"; fi; \
                  if [ \"${{AITER_NOTIFY_INITIAL_CMD:-0}}\" = \"1\" ]; then printf '\\033]133;C\\007'; fi; \
                  {full_cmd}; __aiter_init_rc=$?; \
                  if [ \"${{AITER_NOTIFY_INITIAL_CMD:-0}}\" = \"1\" ]; then printf '\\033]133;D;%s\\007' \"$__aiter_init_rc\"; fi; \
@@ -334,6 +345,7 @@ pub fn prepare_shell_integration_with_command<S: ::std::hash::BuildHasher>(
             let escaped = fish_init.to_string_lossy().replace('\'', "\\'");
             let init_cmd = format!(
                 "if set -q AITER_EXTRA_PATH_DIR; and test -n \"$AITER_EXTRA_PATH_DIR\"; set -gx PATH \"$AITER_EXTRA_PATH_DIR\" $PATH; end; \
+                 if set -q AITER_COLORFGBG; and test -n \"$AITER_COLORFGBG\"; set -gx COLORFGBG \"$AITER_COLORFGBG\"; end; \
                  if test \"$AITER_NOTIFY_INITIAL_CMD\" = \"1\"; printf '\\e]133;C\\a'; end; \
                  {full_cmd}; set -l __aiter_init_rc $status; \
                  if test \"$AITER_NOTIFY_INITIAL_CMD\" = \"1\"; printf '\\e]133;D;%s\\a' \"$__aiter_init_rc\"; end; \

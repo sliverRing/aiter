@@ -238,6 +238,25 @@ fn build_spawn_command(
         for (k, v) in extra_env {
             cmd.env(k, v);
         }
+        if let Some(fgbg) = extra_env.get("COLORFGBG") {
+            if !fgbg.trim().is_empty() {
+                cmd.env("AITER_COLORFGBG", fgbg);
+            }
+            if is_local_aider_launch(req) && !has_explicit_aider_theme(req, env_map, extra_env) {
+                let is_light = fgbg
+                    .rsplit(';')
+                    .next()
+                    .is_some_and(|bg| matches!(bg.trim(), "7" | "15"));
+                cmd.env(
+                    if is_light {
+                        "AIDER_LIGHT_MODE"
+                    } else {
+                        "AIDER_DARK_MODE"
+                    },
+                    "true",
+                );
+            }
+        }
     }
     if let Some(launch) = shell_launch {
         for (k, v) in launch.extra_env {
@@ -245,6 +264,53 @@ fn build_spawn_command(
         }
     }
     cmd
+}
+
+fn is_local_aider_launch(req: &PtySpawnRequest) -> bool {
+    if req.ssh_host_id.is_some() {
+        return false;
+    }
+    let preset = req
+        .preset_id
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let base_cmd = req
+        .command
+        .as_deref()
+        .map(str::trim)
+        .and_then(|c| Path::new(c).file_name())
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    preset == "aider" || base_cmd == "aider" || base_cmd == "aider.exe"
+}
+
+fn has_explicit_aider_theme(
+    req: &PtySpawnRequest,
+    env_map: &HashMap<String, String>,
+    extra_env: &HashMap<String, String>,
+) -> bool {
+    let has_arg = req.args.as_ref().is_some_and(|args| {
+        args.iter().any(|a| {
+            matches!(
+                a.as_str(),
+                "--dark-mode"
+                    | "--light-mode"
+                    | "--user-input-color"
+                    | "--assistant-output-color"
+                    | "--code-theme"
+            ) || a.starts_with("--user-input-color=")
+                || a.starts_with("--assistant-output-color=")
+                || a.starts_with("--code-theme=")
+        })
+    });
+    has_arg
+        || env_map.contains_key("AIDER_DARK_MODE")
+        || env_map.contains_key("AIDER_LIGHT_MODE")
+        || extra_env.contains_key("AIDER_DARK_MODE")
+        || extra_env.contains_key("AIDER_LIGHT_MODE")
 }
 
 fn resolve_pane_title(shell: &str, command: Option<&str>) -> String {

@@ -19,6 +19,7 @@ export {
 } from './presets/registry';
 export type { SkinFamily } from './presets/registry';
 export {
+  TERMINAL_DARK_MIN_CONTRAST_RATIO,
   TERMINAL_LIGHT_MIN_CONTRAST_RATIO,
   TERMINAL_MIN_CONTRAST_RATIO,
   buildExtendedAnsiPalette,
@@ -27,6 +28,15 @@ export {
   getAnsiPaletteColor,
   resolveEffectiveMinContrast,
 } from './terminalTheme';
+export {
+  contrastRatioRgb,
+  ensureReadableTerminalRgb,
+  installTerminalContrastGuard,
+  relativeLuminanceRgb,
+  resolveDimTerminalRgb,
+  toXtermColor,
+} from './terminalContrastGuard';
+export type { RgbChannels, XtermResolvedColor } from './terminalContrastGuard';
 export {
   CustomBackgroundStage,
   releaseCachedBackgroundUrlIfUnused,

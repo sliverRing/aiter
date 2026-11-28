@@ -250,3 +250,72 @@ fn pty_stream_state_caps_partial_line_overwrites_cr_and_includes_tail() {
     assert_eq!(tail_after.len(), 1);
     assert_eq!(tail_after[0].len(), MAX_PARTIAL_LINE_BYTES);
 }
+
+#[test]
+fn build_spawn_command_injects_aider_polarity_env_and_preserves_colorfgbg() {
+    use std::collections::HashMap;
+    use std::ffi::OsStr;
+    use std::path::Path;
+
+    let env_map = HashMap::from([("PATH".to_string(), "/usr/bin".to_string())]);
+    let light_req = PtySpawnRequest {
+        window_label: "main".to_string(),
+        pane_id: None,
+        cwd: None,
+        preset_id: Some("aider".to_string()),
+        command: Some("aider".to_string()),
+        args: None,
+        env: Some(HashMap::from([(
+            "COLORFGBG".to_string(),
+            "0;15".to_string(),
+        )])),
+        triggers: None,
+        ssh_host_id: None,
+        ssh_remote_dir: None,
+        cols: 80,
+        rows: 24,
+        pixel_width: None,
+        pixel_height: None,
+    };
+    let light_cmd =
+        super::build_spawn_command("/bin/zsh", &env_map, &light_req, Path::new("/tmp"), &[]);
+    assert_eq!(light_cmd.get_env("COLORFGBG"), Some(OsStr::new("0;15")));
+    assert_eq!(
+        light_cmd.get_env("AITER_COLORFGBG"),
+        Some(OsStr::new("0;15"))
+    );
+    assert_eq!(
+        light_cmd.get_env("AIDER_LIGHT_MODE"),
+        Some(OsStr::new("true"))
+    );
+    assert_eq!(light_cmd.get_env("AIDER_DARK_MODE"), None);
+
+    let dark_req = PtySpawnRequest {
+        env: Some(HashMap::from([(
+            "COLORFGBG".to_string(),
+            "15;0".to_string(),
+        )])),
+        ..light_req.clone()
+    };
+    let dark_cmd =
+        super::build_spawn_command("/bin/zsh", &env_map, &dark_req, Path::new("/tmp"), &[]);
+    assert_eq!(
+        dark_cmd.get_env("AIDER_DARK_MODE"),
+        Some(OsStr::new("true"))
+    );
+    assert_eq!(dark_cmd.get_env("AIDER_LIGHT_MODE"), None);
+
+    let explicit_req = PtySpawnRequest {
+        args: Some(vec!["--dark-mode".to_string()]),
+        ..light_req
+    };
+    let explicit_cmd = super::build_spawn_command(
+        "/bin/zsh",
+        &env_map,
+        &explicit_req,
+        Path::new("/tmp"),
+        &["--dark-mode".to_string()],
+    );
+    assert_eq!(explicit_cmd.get_env("AIDER_LIGHT_MODE"), None);
+    assert_eq!(explicit_cmd.get_env("AIDER_DARK_MODE"), None);
+}

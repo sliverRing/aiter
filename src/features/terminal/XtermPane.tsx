@@ -43,6 +43,7 @@ import { useWorkspaceStore } from '@/features/workspace';
 import {
   buildXtermTheme,
   getAnsiPaletteColor,
+  installTerminalContrastGuard,
   resolveEffectiveMinContrast,
   useSkinStore,
 } from '@/skins';
@@ -184,6 +185,7 @@ export function XtermPane({
   const fitRef = useRef<FitAddon | null>(null);
   const searchAddonRef = useRef<SearchAddon | null>(null);
   const webglRef = useRef<WebglAddon | null>(null);
+  const contrastGuardRef = useRef<ReturnType<typeof installTerminalContrastGuard> | null>(null);
   const blockTrackerRef = useRef<CommandBlockTracker | null>(null);
   const fitAndResizeRef = useRef<(() => void) | null>(null);
   const writeUserInputRef = useRef<((input: string) => void) | null>(null);
@@ -357,7 +359,7 @@ export function XtermPane({
       scrollback: initialState.terminalScrollback,
       cursorBlink: initialState.terminalCursorBlink,
       cursorStyle: initialState.terminalCursorStyle,
-      allowTransparency: true,
+      allowTransparency: initialCustomWorkspaceBg,
       drawBoldTextInBrightColors: false,
       macOptionIsMeta: initialState.macOptionIsMeta,
       macOptionClickForcesSelection: true,
@@ -385,6 +387,8 @@ export function XtermPane({
     term.loadAddon(unicode11Addon);
     term.unicode.activeVersion = '11';
     term.open(host);
+    const contrastGuard = installTerminalContrastGuard(term);
+    contrastGuardRef.current = contrastGuard;
     didInitOptionsRef.current = false;
     prevTabVisibleRef.current = isTabVisibleRef.current;
     if (host.clientWidth > 0 && host.clientHeight > 0) {
@@ -491,9 +495,8 @@ export function XtermPane({
       });
     };
     writeUserInputRef.current = writeUserInput;
-    const writeProtocolReply = (reply: string) => {
-      if (!isLivePty() || !activePtyId) return;
-      const targetPtyId = activePtyId;
+    let pendingProtocolReplies: string[] = [];
+    const dispatchProtocolReply = (targetPtyId: string, reply: string) => {
       void ptyWrite(targetPtyId, encoder.encode(reply)).catch((err: unknown) => {
         if (disposed) return;
         const appErr = normalizeIpcError(err);
@@ -502,6 +505,17 @@ export function XtermPane({
           useTerminalStore.getState().clearPanePty(paneId, targetPtyId);
         }
       });
+    };
+    const writeProtocolReply = (reply: string) => {
+      if (disposed) return;
+      if (!activePtyId) {
+        if (pendingProtocolReplies.length < 32) {
+          pendingProtocolReplies.push(reply);
+        }
+        return;
+      }
+      if (!isLivePty()) return;
+      dispatchProtocolReply(activePtyId, reply);
     };
     const imeGuard = attachImeInputGuard(term, (input) => {
       if (isPaneActiveForInput()) {
@@ -750,11 +764,6 @@ export function XtermPane({
     };
     host.addEventListener('paste', onPasteCapture, true);
 
-    const spawnEnv: Record<string, string> = {
-      COLORFGBG: resolveColorFgBg(spawnSkin.meta.mode),
-      ...(launchSpec.env ?? {}),
-    };
-
     const resizeController = createResizeSettleController({
       term,
       fitAddon,
@@ -775,6 +784,7 @@ export function XtermPane({
     const spawnSession = (isReconnect = false) => {
       if (disposed) return;
       const myGen = ++spawnGen;
+      pendingProtocolReplies = [];
       if (isReconnect) {
         if (activePtyId) {
           void ptyKill(activePtyId);
@@ -785,6 +795,12 @@ export function XtermPane({
           void sshTunnelReconnectHost(launchSpec.sshHostId).catch(() => {});
         }
       }
+      const livePolarity = useSkinStore.getState().activeSkin.meta.mode;
+      setSpawnPolarity(livePolarity);
+      const spawnEnv: Record<string, string> = {
+        COLORFGBG: resolveColorFgBg(livePolarity),
+        ...(launchSpec.env ?? {}),
+      };
       const { pixelWidth, pixelHeight } = measureTerminalPixels(term, host);
       const initialCols = Math.max(10, term.cols || 80);
       const initialRows = Math.max(4, term.rows || 24);
@@ -822,6 +838,11 @@ export function XtermPane({
               resp.resolvedCwd,
               resp.assignedSessionId,
             );
+          if (pendingProtocolReplies.length > 0) {
+            const queued = pendingProtocolReplies.join('');
+            pendingProtocolReplies = [];
+            dispatchProtocolReply(resp.ptyId, queued);
+          }
           if (cliKind) {
             const spawnedPane = useTerminalStore.getState().panes[paneId];
             sessionBinder.setSpawnContext({
@@ -901,6 +922,8 @@ export function XtermPane({
       fitAndResizeRef.current = null;
       writeUserInputRef.current = null;
       syncMarkersRef.current = null;
+      contrastGuardRef.current = null;
+      contrastGuard.dispose();
       termRef.current = null;
       term.dispose();
       releaseWebgl(paneId);
@@ -1015,11 +1038,13 @@ export function XtermPane({
     } else if (!customWorkspaceBg && isTabVisibleRef.current && !webglRef.current) {
       attachPaneWebglAddon(paneId, term, webglRef);
     }
-    term.options.theme = buildXtermTheme(activeSkin, customWorkspaceBg);
+    term.options.allowTransparency = customWorkspaceBg;
     term.options.minimumContrastRatio = resolveEffectiveMinContrast(
       activeSkin.meta.mode,
       terminalMinContrast,
     );
+    term.options.theme = buildXtermTheme(activeSkin, customWorkspaceBg);
+    contrastGuardRef.current?.invalidate();
     term.options.macOptionIsMeta = macOptionIsMeta;
     term.options.fontFamily = monoFont?.trim() || activeSkin.typography.monoFontFallback;
     term.options.fontSize = terminalFontSize;

@@ -138,15 +138,14 @@ describe('skin engine & store', () => {
     }
   });
 
-  it('meets WCAG AA (>= 4.5:1) contrast across terminal foreground and ANSI 16 foreground colors for all skins', () => {
-    const fgAnsiKeys = [
+  it('meets WCAG AA (>= 4.5:1) contrast across terminal foreground and polarity-aware ANSI 16 slots for all skins', () => {
+    const sharedFgAnsiKeys = [
       'red',
       'green',
       'yellow',
       'blue',
       'magenta',
       'cyan',
-      'white',
       'brightBlack',
       'brightRed',
       'brightGreen',
@@ -154,7 +153,6 @@ describe('skin engine & store', () => {
       'brightBlue',
       'brightMagenta',
       'brightCyan',
-      'brightWhite',
     ] as const;
 
     for (const skin of BUILTIN_SKINS) {
@@ -165,8 +163,19 @@ describe('skin engine & store', () => {
         expect(contrastRatio(skin.terminal.black, skin.terminal.background)).toBeGreaterThanOrEqual(
           10,
         );
+        expect(contrastRatio(skin.terminal.black, skin.terminal.white)).toBeGreaterThanOrEqual(10);
+        expect(
+          contrastRatio(skin.terminal.black, skin.terminal.brightWhite),
+        ).toBeGreaterThanOrEqual(12);
+      } else {
+        expect(contrastRatio(skin.terminal.white, skin.terminal.background)).toBeGreaterThanOrEqual(
+          7,
+        );
+        expect(
+          contrastRatio(skin.terminal.brightWhite, skin.terminal.background),
+        ).toBeGreaterThanOrEqual(10);
       }
-      for (const key of fgAnsiKeys) {
+      for (const key of sharedFgAnsiKeys) {
         expect(
           contrastRatio(skin.terminal[key], skin.terminal.background),
           `${skin.meta.id}.terminal.${key}`,

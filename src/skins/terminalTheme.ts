@@ -4,13 +4,16 @@ import type { SkinDefinition } from '@/core/contracts/generated';
 import { hexToRgbChannels } from './engine';
 
 export const TERMINAL_MIN_CONTRAST_RATIO = 1;
-export const TERMINAL_LIGHT_MIN_CONTRAST_RATIO = 5.6;
+export const TERMINAL_DARK_MIN_CONTRAST_RATIO = 4.5;
+export const TERMINAL_LIGHT_MIN_CONTRAST_RATIO = 5.8;
 
 /**
  * Computes the effective `@xterm/xterm` minimum contrast ratio.
- * Dark skins default to `1` so TrueColor CLI shading stays faithful; light skins
- * enforce at least `5.6:1` so hardcoded dark-mode CLI palettes (pale `#E2E8F0`
- * text on light backgrounds or dark `#1D4ED8` text on dark code pills) stay legible.
+ *
+ * Stored preference presets (`1` = Auto, `3` = Soft, `4.5` = High) map to
+ * skin-polarity-aware contrast floors so both dark skins (`>= 4.5:1` default)
+ * and light skins (`>= 5.8:1` default) stay crisp across all 5 built-in CLIs,
+ * `SGR 2` dim metadata, and live dark↔light theme switches.
  */
 export function resolveEffectiveMinContrast(
   mode: SkinDefinition['meta']['mode'],
@@ -19,6 +22,15 @@ export function resolveEffectiveMinContrast(
   const safe = Number.isFinite(configuredRatio)
     ? Math.max(TERMINAL_MIN_CONTRAST_RATIO, configuredRatio)
     : TERMINAL_MIN_CONTRAST_RATIO;
+  if (Math.abs(safe - 3) < 0.25) {
+    return mode === 'light' ? 4.8 : 3.5;
+  }
+  if (safe >= 4.4 && safe <= 4.6) {
+    return mode === 'light' ? 7.0 : 5.8;
+  }
+  if (safe <= 1.2) {
+    return mode === 'light' ? TERMINAL_LIGHT_MIN_CONTRAST_RATIO : TERMINAL_DARK_MIN_CONTRAST_RATIO;
+  }
   return mode === 'light' ? Math.max(TERMINAL_LIGHT_MIN_CONTRAST_RATIO, safe) : safe;
 }
 

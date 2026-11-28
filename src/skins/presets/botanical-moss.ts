@@ -83,7 +83,7 @@ export const botanicalMossSkin: SkinDefinition = {
     magenta: '#D397B4',
     cyan: '#83C092',
     white: '#D3DDD5',
-    brightBlack: '#7E9486',
+    brightBlack: '#869D8E',
     brightRed: '#EE9490',
     brightGreen: '#ACD49F',
     brightYellow: '#E8C784',

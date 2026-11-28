@@ -7,6 +7,14 @@ import { obsidianProSkin } from './presets/obsidian-pro';
 import { BUILTIN_SKINS } from './presets/registry';
 import { warmPaperSkin } from './presets/warm-paper';
 import {
+  type RgbChannels,
+  contrastRatioRgb,
+  ensureReadableTerminalRgb,
+  relativeLuminanceRgb,
+  resolveDimTerminalRgb,
+} from './terminalContrastGuard';
+import {
+  TERMINAL_DARK_MIN_CONTRAST_RATIO,
   TERMINAL_LIGHT_MIN_CONTRAST_RATIO,
   TERMINAL_MIN_CONTRAST_RATIO,
   buildXtermTheme,
@@ -14,12 +22,15 @@ import {
   resolveEffectiveMinContrast,
 } from './terminalTheme';
 
-function luminance(hex: string): number {
+function parseHexRgb(hex: string): RgbChannels {
   const [r = 0, g = 0, b = 0] = hexToRgbChannels(hex)
     .split(' ')
-    .map((n) => Number.parseInt(n, 10) / 255)
-    .map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    .map((n) => Number.parseInt(n, 10));
+  return [r, g, b];
+}
+
+function luminance(hex: string): number {
+  return relativeLuminanceRgb(parseHexRgb(hex));
 }
 
 describe('buildXtermTheme', () => {
@@ -77,16 +88,72 @@ describe('buildXtermTheme', () => {
     expect(buildXtermTheme(obsidianProSkin, true).background).toMatch(/^#[0-9a-f]{6}00$/);
   });
 
-  it('enforces high contrast floor (>= 5.6:1) automatically on all light skins while preserving 1:1 default on dark skins', () => {
-    expect(resolveEffectiveMinContrast(obsidianProSkin.meta.mode, 1)).toBe(1);
-    expect(resolveEffectiveMinContrast(obsidianProSkin.meta.mode, 4.5)).toBe(4.5);
+  it('enforces adaptive polarity contrast floors across both dark and light skins', () => {
+    expect(resolveEffectiveMinContrast(obsidianProSkin.meta.mode, 1)).toBe(
+      TERMINAL_DARK_MIN_CONTRAST_RATIO,
+    );
+    expect(resolveEffectiveMinContrast(obsidianProSkin.meta.mode, 3)).toBe(3.5);
+    expect(resolveEffectiveMinContrast(obsidianProSkin.meta.mode, 4.5)).toBe(5.8);
     expect(resolveEffectiveMinContrast(obsidianDaySkin.meta.mode, 1)).toBe(
       TERMINAL_LIGHT_MIN_CONTRAST_RATIO,
     );
     expect(resolveEffectiveMinContrast(warmPaperSkin.meta.mode, 1)).toBe(
       TERMINAL_LIGHT_MIN_CONTRAST_RATIO,
     );
-    expect(TERMINAL_LIGHT_MIN_CONTRAST_RATIO).toBeGreaterThanOrEqual(5.5);
-    expect(resolveEffectiveMinContrast(obsidianDaySkin.meta.mode, 7)).toBe(7);
+    expect(TERMINAL_DARK_MIN_CONTRAST_RATIO).toBeGreaterThanOrEqual(4.5);
+    expect(TERMINAL_LIGHT_MIN_CONTRAST_RATIO).toBeGreaterThanOrEqual(5.8);
+    expect(resolveEffectiveMinContrast(obsidianDaySkin.meta.mode, 4.5)).toBe(7);
+  });
+
+  it('guarantees readable normal & SGR-2 dim contrast for all 5 CLIs across all 12 skins', () => {
+    const cliForegroundSamples: RgbChannels[] = [
+      [153, 153, 153], // Claude Code subtle gray
+      [136, 136, 136], // Ink mid-gray
+      [215, 215, 215], // Claude / Codex dark-theme primary on light switch
+      [215, 119, 87], // Claude terracotta accent
+      [177, 185, 249], // Claude lavender accent
+      [0, 255, 255], // Aider --dark-mode cyan
+      [50, 255, 50], // Aider --dark-mode lime
+      [0, 0, 255], // Aider default blue on dark skins
+      [68, 68, 68], // zsh-autosuggestions / ANSI 238 dark gray
+      [26, 24, 22], // Light-theme dark ink on dark switch
+    ];
+
+    for (const skin of BUILTIN_SKINS) {
+      const bgRgb = parseHexRgb(skin.terminal.background);
+      const fgPrimary = parseHexRgb(skin.terminal.foreground);
+      const brightBlack = parseHexRgb(skin.terminal.brightBlack);
+      const minNormal = resolveEffectiveMinContrast(skin.meta.mode, 1);
+      const expectedDimFloor = skin.meta.mode === 'light' ? 4.5 : 3.8;
+
+      // Native ANSI brightBlack and cursor must already be crisp without fallback
+      expect(contrastRatioRgb(bgRgb, brightBlack)).toBeGreaterThanOrEqual(5.8);
+      expect(contrastRatioRgb(bgRgb, parseHexRgb(skin.terminal.cursor))).toBeGreaterThanOrEqual(
+        5.4,
+      );
+
+      // Light skins must keep ANSI 7/15 light so \x1b[30;47m pills and OSC 4;15;? match COLORFGBG=0;15
+      if (skin.meta.mode === 'light') {
+        expect(luminance(skin.terminal.white)).toBeGreaterThan(0.7);
+        expect(luminance(skin.terminal.brightWhite)).toBeGreaterThan(0.84);
+        expect(
+          contrastRatioRgb(parseHexRgb(skin.terminal.white), parseHexRgb(skin.terminal.black)),
+        ).toBeGreaterThanOrEqual(11);
+      }
+
+      // SGR 2 dim on primary foreground and brightBlack stays legible while preserving hierarchy
+      const dimFg = resolveDimTerminalRgb(bgRgb, fgPrimary, minNormal);
+      const dimGray = resolveDimTerminalRgb(bgRgb, brightBlack, minNormal);
+      expect(contrastRatioRgb(bgRgb, dimFg)).toBeGreaterThanOrEqual(expectedDimFloor);
+      expect(contrastRatioRgb(bgRgb, dimFg)).toBeLessThan(contrastRatioRgb(bgRgb, fgPrimary) - 4);
+      expect(contrastRatioRgb(bgRgb, dimGray)).toBeGreaterThanOrEqual(expectedDimFloor);
+
+      for (const sample of cliForegroundSamples) {
+        const normalOut = ensureReadableTerminalRgb(bgRgb, sample, minNormal) ?? sample;
+        const dimOut = resolveDimTerminalRgb(bgRgb, sample, minNormal);
+        expect(contrastRatioRgb(bgRgb, normalOut)).toBeGreaterThanOrEqual(minNormal - 0.08);
+        expect(contrastRatioRgb(bgRgb, dimOut)).toBeGreaterThanOrEqual(expectedDimFloor - 0.05);
+      }
+    }
   });
 });

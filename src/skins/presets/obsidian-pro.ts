@@ -81,7 +81,7 @@ export const obsidianProSkin: SkinDefinition = {
     magenta: '#BB9AF7',
     cyan: '#73DACA',
     white: '#C8D3E6',
-    brightBlack: '#7A88A1',
+    brightBlack: '#8492AD',
     brightRed: '#FF8990',
     brightGreen: '#B9F27C',
     brightYellow: '#F2D492',

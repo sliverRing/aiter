@@ -82,7 +82,7 @@ export const roseDuskSkin: SkinDefinition = {
     magenta: '#C4A7E7',
     cyan: '#EA9A97',
     white: '#DFDAD9',
-    brightBlack: '#8E88A8',
+    brightBlack: '#9791B2',
     brightRed: '#F596B0',
     brightGreen: '#A6D9D8',
     brightYellow: '#FAD296',
