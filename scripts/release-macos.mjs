@@ -100,8 +100,9 @@ function releaseMacTarget(triple) {
   const appPath = path.join(bundleRoot, 'macos', 'Aiter.app');
   const mcpBinPath = path.join(appPath, 'Contents', 'MacOS', 'aiter-mcp');
   const ctlBinPath = path.join(appPath, 'Contents', 'MacOS', 'aiter-ctl');
-  if (!fs.existsSync(mcpBinPath) || !fs.existsSync(ctlBinPath)) {
-    console.error(`Missing bundled aiter-mcp or aiter-ctl binary inside ${appPath}`);
+  const kvmBinPath = path.join(appPath, 'Contents', 'MacOS', 'aiter-kvm');
+  if (!fs.existsSync(mcpBinPath) || !fs.existsSync(ctlBinPath) || !fs.existsSync(kvmBinPath)) {
+    console.error(`Missing bundled aiter-mcp, aiter-ctl, or aiter-kvm binary inside ${appPath}`);
     process.exit(1);
   }
 

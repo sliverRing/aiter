@@ -15,6 +15,7 @@ import { Keycap, ModalShell, usePresence } from '@/design-system/primitives';
 import { useDatabaseStore } from '@/features/database';
 import { useHistoryStore } from '@/features/history';
 import { extractDocumentSymbols, usePeekStore } from '@/features/peek';
+import { usePeerLinkStore } from '@/features/peer-link';
 import { resolveHostDisplayTarget, useRemoteStore } from '@/features/remote';
 import { useSearchStore } from '@/features/search';
 import { useTreeStore } from '@/features/sidebar';
@@ -63,6 +64,7 @@ export function QuickOpenModal() {
     workspaceKind === 'ssh-workbench';
   const trimmedQuery = query.trimStart();
   const isCommandHandoff = trimmedQuery.startsWith('>');
+  const isPeerLinkHandoff = trimmedQuery.toLowerCase().startsWith('link:');
   const isHistoryMode = trimmedQuery.toLowerCase().startsWith('h:');
   const isSearchMode = trimmedQuery.toLowerCase().startsWith('f:');
   const explicitSshPrefix = trimmedQuery.toLowerCase().startsWith('ssh:');
@@ -117,6 +119,12 @@ export function QuickOpenModal() {
     setQuickOpenVisible(false);
     useWorkspaceStore.getState().setCommandPaletteVisible(true);
   }, [visible, isCommandHandoff, setQuickOpenVisible]);
+
+  useEffect(() => {
+    if (!visible || !isPeerLinkHandoff) return;
+    setQuickOpenVisible(false);
+    usePeerLinkStore.getState().setModalOpen(true);
+  }, [visible, isPeerLinkHandoff, setQuickOpenVisible]);
 
   const sshItems = useMemo(() => {
     if (!isSshMode) return [];

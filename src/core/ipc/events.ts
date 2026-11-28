@@ -13,6 +13,8 @@ import type {
   PeekDetachedClosedEvent,
   PeekInjectEvent,
   PeekOpenFileEvent,
+  PeerBeamItem,
+  PeerLinkStatusSnapshot,
   PtyExitEvent,
   PtyOscCwdEvent,
   PtyStatusEvent,
@@ -141,6 +143,20 @@ export async function onIdeBridgeAction(
 
 export async function onSftpRootChanged(handler: (newRoot: string) => void): Promise<UnlistenFn> {
   return getCurrentWindow().listen<string>('sftp-root-changed', (e) => handler(e.payload));
+}
+
+export async function onPeerLinkUpdated(
+  handler: (snapshot: PeerLinkStatusSnapshot) => void,
+): Promise<UnlistenFn> {
+  return getCurrentWindow().listen<PeerLinkStatusSnapshot>('peer-link-updated', (e) =>
+    handler(e.payload),
+  );
+}
+
+export async function onPeerBeamReceived(
+  handler: (item: PeerBeamItem) => void,
+): Promise<UnlistenFn> {
+  return getCurrentWindow().listen<PeerBeamItem>('peer-beam-received', (e) => handler(e.payload));
 }
 
 export function subscribeTauriEvent<T>(

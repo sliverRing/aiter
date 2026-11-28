@@ -35,6 +35,10 @@ export const SEMANTIC_ICON_IDS = [
   'db-console',
   'db-er',
   'db-key',
+  'peer-link',
+  'peer-beam',
+  'peer-shield',
+  'peer-kvm',
   // File System (11)
   'folder-closed',
   'folder-open',

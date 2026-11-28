@@ -4,7 +4,8 @@ use std::sync::Arc;
 use tauri::{Emitter, Manager, RunEvent, WindowEvent};
 
 use crate::contracts::{
-    FsChangedEvent, GitStatusChangedEvent, IdeBridgeActionEvent, SavedWindowEntry, WorkspaceKind,
+    FsChangedEvent, GitStatusChangedEvent, IdeBridgeActionEvent, PeerBeamItem,
+    PeerLinkStatusSnapshot, SavedWindowEntry, WorkspaceKind,
 };
 use crate::services::config_service::ConfigService;
 use crate::services::db::DbManager;
@@ -13,6 +14,7 @@ use crate::services::fs_watcher::{FsWatchEventSink, FsWatcherManager};
 use crate::services::history::HistoryService;
 use crate::services::ide_bridge::IdeBridgeEventSink;
 use crate::services::lsp_manager::LspManager;
+use crate::services::peer_link::{PeerLinkEventSink, PeerLinkService};
 use crate::services::platform::{
     self, secret_store::default_secret_store, OpenTarget, PlatformState,
 };
@@ -154,6 +156,20 @@ impl IdeBridgeEventSink for TauriIdeBridgeSink {
     }
 }
 
+struct TauriPeerLinkSink {
+    app: tauri::AppHandle,
+}
+
+impl PeerLinkEventSink for TauriPeerLinkSink {
+    fn on_snapshot(&self, snapshot: PeerLinkStatusSnapshot) {
+        let _ = self.app.emit("peer-link-updated", snapshot);
+    }
+
+    fn on_beam_received(&self, item: PeerBeamItem) {
+        let _ = self.app.emit("peer-beam-received", item);
+    }
+}
+
 pub struct AppState {
     pub env_service: EnvService,
     pub pty_manager: Arc<dyn PtyManager>,
@@ -164,6 +180,7 @@ pub struct AppState {
     pub ssh_service: Arc<SshHostService>,
     pub ssh_tunnel_manager: Arc<SshTunnelManager>,
     pub db_manager: Arc<DbManager>,
+    pub peer_link: Arc<PeerLinkService>,
     pub window_registry: WindowRegistry,
     pub app_quitting: AtomicBool,
     pub last_window_sync_ms: AtomicI64,
@@ -288,6 +305,7 @@ fn handle_app_run_event(app_handle: &tauri::AppHandle, event: &RunEvent) {
             state.pty_manager.kill_all();
             state.lsp_manager.stop_all();
             state.db_manager.disconnect_all();
+            state.peer_link.shutdown_runtime();
             state.ssh_tunnel_manager.stop_all();
             state.fs_watcher.unwatch_all();
             state.window_registry.clear_all();
@@ -361,6 +379,14 @@ fn setup_app(
         Arc::clone(&secret_store),
     ));
     let ssh_tunnel_manager = Arc::new(SshTunnelManager::new(Arc::clone(&ssh_service)));
+    let peer_link = PeerLinkService::new(
+        &data_dir,
+        secret_store.as_ref(),
+        history_service.clone(),
+        Arc::new(TauriPeerLinkSink {
+            app: app.handle().clone(),
+        }),
+    )?;
     let db_manager = Arc::new(
         DbManager::new(data_dir, secret_store, Arc::clone(&ssh_tunnel_manager))
             .with_env_service(Arc::new(env_service.clone())),
@@ -397,6 +423,7 @@ fn setup_app(
         ssh_service,
         ssh_tunnel_manager,
         db_manager,
+        peer_link,
         window_registry: WindowRegistry::new_with_main(),
         app_quitting: AtomicBool::new(false),
         last_window_sync_ms: AtomicI64::new(0),
@@ -607,6 +634,18 @@ pub fn run() {
             commands::db::db_import_data,
             commands::db::db_transfer_cancel,
             commands::db::db_mcp_status,
+            commands::peer_link::peer_link_get_status,
+            commands::peer_link::peer_link_set_enabled,
+            commands::peer_link::peer_link_open_pin,
+            commands::peer_link::peer_link_connect_and_pair,
+            commands::peer_link::peer_link_respond_pairing,
+            commands::peer_link::peer_link_update_grant,
+            commands::peer_link::peer_link_revoke_peer,
+            commands::peer_link::peer_link_send_beam,
+            commands::peer_link::peer_link_respond_beam,
+            commands::peer_link::peer_link_set_kvm_enabled,
+            commands::peer_link::peer_link_toggle_kvm_lock,
+            commands::peer_link::peer_link_panic_disconnect,
         ])
         .on_menu_event(|app, event| handle_menu_event(app, &event))
         .on_window_event(|window, event| {

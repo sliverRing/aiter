@@ -401,4 +401,24 @@ impl HistoryService {
         )
         .map_err(|e| db::map_sqlite_err(&e))
     }
+
+    pub fn record_peer_audit(
+        &self,
+        peer_node_id: &str,
+        peer_name: &str,
+        event_kind: &str,
+        detail: &str,
+        remote_addr: Option<&str>,
+    ) -> Result<(), AppError> {
+        let conn = self.lock_conn()?;
+        let id = uuid::Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+        conn.execute(
+            "INSERT INTO peer_audit_logs (id, peer_node_id, peer_name, event_kind, detail, remote_addr, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            rusqlite::params![id, peer_node_id, peer_name, event_kind, detail, remote_addr, now],
+        )
+        .map_err(|e| db::map_sqlite_err(&e))?;
+        Ok(())
+    }
 }

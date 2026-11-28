@@ -64,6 +64,8 @@ export {
   onPeekDetachedClosed,
   onPeekInject,
   onPeekOpenFile,
+  onPeerBeamReceived,
+  onPeerLinkUpdated,
   onPtyExit,
   onPtyOscCwd,
   onPtyStatus,
@@ -137,6 +139,20 @@ export {
   historyWindowsRestorePlan,
 } from './history';
 export { lspDetect, lspRpcSend, lspStart, lspStop } from './lsp';
+export {
+  peerLinkConnectAndPair,
+  peerLinkGetStatus,
+  peerLinkOpenPin,
+  peerLinkPanicDisconnect,
+  peerLinkRespondBeam,
+  peerLinkRespondPairing,
+  peerLinkRevokePeer,
+  peerLinkSendBeam,
+  peerLinkSetEnabled,
+  peerLinkSetKvmEnabled,
+  peerLinkToggleKvmLock,
+  peerLinkUpdateGrant,
+} from './peerLink';
 export {
   ideBridgeSyncContext,
   platformGetStatus,
@@ -213,13 +229,17 @@ export { snippetsList, snippetsSave } from './snippet';
 export {
   clipboardReadText,
   clipboardWriteText,
+  closeCurrentWindow,
   destroyCurrentWindow,
   getCurrentWindowLabel,
   isCurrentWindowFullscreen,
+  isCurrentWindowMaximized,
+  minimizeCurrentWindow,
   onWindowCloseRequested,
   onWindowFileDrop,
   onWindowResized,
   openExternalUrl,
+  toggleMaximizeCurrentWindow,
   windowDetachPeek,
   windowEmitPeekClosed,
   windowEmitPeekInject,

@@ -279,4 +279,30 @@ export const frostActionIcons = {
       <path d="M7.8 8h5.6M11.4 8v2.2M13.2 8v1.6" stroke="var(--accent-alt)" />
     </FrostFrame>
   ),
+  'peer-link': (p) => (
+    <FrostFrame {...p}>
+      <rect x="2" y="3.2" width="5.2" height="4.2" rx="1" />
+      <rect x="8.8" y="8.6" width="5.2" height="4.2" rx="1" stroke="var(--accent-alt)" />
+      <path d="M7.2 5.3h2.2v3.3M8.8 10.7H6.6V7.4" stroke="var(--accent)" />
+    </FrostFrame>
+  ),
+  'peer-beam': (p) => (
+    <FrostFrame {...p}>
+      <path d="M2.4 8.2 13.4 3l-4.2 10.4-2.1-4.1-4.7-1.1Z" />
+      <path d="m7.1 9.3 6.3-6.3" stroke="var(--accent)" />
+    </FrostFrame>
+  ),
+  'peer-shield': (p) => (
+    <FrostFrame {...p}>
+      <path d="M8 2.3 13 4.2v3.7c0 3-2.1 5-5 5.9-2.9-.9-5-2.9-5-5.9V4.2L8 2.3Z" />
+      <path d="m5.8 8 1.5 1.5 3-3" stroke="var(--accent)" />
+    </FrostFrame>
+  ),
+  'peer-kvm': (p) => (
+    <FrostFrame {...p}>
+      <rect x="2" y="3.2" width="5" height="6.4" rx="1" />
+      <rect x="9" y="3.2" width="5" height="6.4" rx="1" stroke="var(--accent)" />
+      <path d="M5.6 6.4h4.8M8.8 5l1.6 1.4-1.6 1.4M3.5 12.6h9" stroke="var(--accent-alt)" />
+    </FrostFrame>
+  ),
 } satisfies Record<string, SvgIconComponent>;

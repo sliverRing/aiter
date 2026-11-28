@@ -169,8 +169,14 @@ function checkStaticReleaseGates() {
     fs.readFileSync(path.join(ROOT_DIR, 'src-tauri/tauri.sidecar.conf.json'), 'utf8'),
   );
   const extBins = sidecarConf.bundle?.externalBin ?? [];
-  if (!extBins.includes('binaries/aiter-mcp') || !extBins.includes('binaries/aiter-ctl')) {
-    console.error('Sidecar packaging gate failed: externalBin missing aiter-mcp or aiter-ctl');
+  if (
+    !extBins.includes('binaries/aiter-mcp') ||
+    !extBins.includes('binaries/aiter-ctl') ||
+    !extBins.includes('binaries/aiter-kvm')
+  ) {
+    console.error(
+      'Sidecar packaging gate failed: externalBin missing aiter-mcp, aiter-ctl, or aiter-kvm',
+    );
     process.exit(1);
   }
   const buildScript = fs.readFileSync(path.join(ROOT_DIR, 'scripts/build-macos-app.mjs'), 'utf8');

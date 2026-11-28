@@ -1,0 +1,87 @@
+import type {
+  PairingSessionView,
+  PeerBeamSendRequest,
+  PeerCapabilityScope,
+  PeerGrantUpdateRequest,
+  PeerKvmStatus,
+  PeerLinkStatusSnapshot,
+} from '@/core/contracts/generated';
+import { invokeCommand } from './client';
+
+export async function peerLinkGetStatus(): Promise<PeerLinkStatusSnapshot> {
+  return invokeCommand<PeerLinkStatusSnapshot>('peer_link_get_status');
+}
+
+export async function peerLinkSetEnabled(enabled: boolean): Promise<PeerLinkStatusSnapshot> {
+  return invokeCommand<PeerLinkStatusSnapshot>('peer_link_set_enabled', { enabled });
+}
+
+export async function peerLinkOpenPin(): Promise<PairingSessionView> {
+  return invokeCommand<PairingSessionView>('peer_link_open_pin');
+}
+
+export async function peerLinkConnectAndPair(
+  target: string,
+  pin: string,
+  scope: PeerCapabilityScope,
+): Promise<PeerLinkStatusSnapshot> {
+  return invokeCommand<PeerLinkStatusSnapshot>('peer_link_connect_and_pair', {
+    target,
+    pin,
+    scope,
+  });
+}
+
+export async function peerLinkRespondPairing(
+  approve: boolean,
+  scope: PeerCapabilityScope,
+): Promise<PeerLinkStatusSnapshot> {
+  return invokeCommand<PeerLinkStatusSnapshot>('peer_link_respond_pairing', {
+    approve,
+    scope,
+  });
+}
+
+export async function peerLinkUpdateGrant(
+  request: PeerGrantUpdateRequest,
+): Promise<PeerLinkStatusSnapshot> {
+  return invokeCommand<PeerLinkStatusSnapshot>('peer_link_update_grant', { request });
+}
+
+export async function peerLinkRevokePeer(nodeId: string): Promise<PeerLinkStatusSnapshot> {
+  return invokeCommand<PeerLinkStatusSnapshot>('peer_link_revoke_peer', { nodeId });
+}
+
+export async function peerLinkSendBeam(
+  request: PeerBeamSendRequest,
+): Promise<PeerLinkStatusSnapshot> {
+  return invokeCommand<PeerLinkStatusSnapshot>('peer_link_send_beam', { request });
+}
+
+export async function peerLinkRespondBeam(
+  beamId: string,
+  accept: boolean,
+): Promise<PeerLinkStatusSnapshot> {
+  return invokeCommand<PeerLinkStatusSnapshot>('peer_link_respond_beam', {
+    beamId,
+    accept,
+  });
+}
+
+export async function peerLinkSetKvmEnabled(
+  enabled: boolean,
+  promptAccessibility: boolean,
+): Promise<PeerKvmStatus> {
+  return invokeCommand<PeerKvmStatus>('peer_link_set_kvm_enabled', {
+    enabled,
+    promptAccessibility,
+  });
+}
+
+export async function peerLinkToggleKvmLock(): Promise<PeerKvmStatus> {
+  return invokeCommand<PeerKvmStatus>('peer_link_toggle_kvm_lock');
+}
+
+export async function peerLinkPanicDisconnect(): Promise<PeerLinkStatusSnapshot> {
+  return invokeCommand<PeerLinkStatusSnapshot>('peer_link_panic_disconnect');
+}

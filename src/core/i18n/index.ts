@@ -78,6 +78,10 @@ export function formatAppError(err: AppErrorPayload, t: TranslateFn = translate(
     BACKGROUND_MEDIA_TOO_LARGE: () =>
       t('error.BACKGROUND_MEDIA_TOO_LARGE', { maxMb: findParam(err, 'maxMb') || '40' }),
     BACKGROUND_MEDIA_UNSUPPORTED: () => t('error.BACKGROUND_MEDIA_UNSUPPORTED'),
+    PEER_LINK_ERROR: () => t('error.PEER_LINK_ERROR', { detail: err.message }),
+    PEER_AUTH_FAILED: () => t('error.PEER_AUTH_FAILED', { detail: err.message }),
+    PEER_RATE_LIMITED: () => t('error.PEER_RATE_LIMITED', { detail: err.message }),
+    KVM_PERMISSION_DENIED: () => t('error.KVM_PERMISSION_DENIED', { detail: err.message }),
     INTERNAL_ERROR: () => t('error.INTERNAL_ERROR', { detail: err.message }),
   };
   const base = map[err.code]();
@@ -97,6 +101,7 @@ const LOCAL_NETWORK_ERROR_CODES = new Set<ErrorCode>([
   'TUNNEL_ERROR',
   'DB_ERROR',
   'DB_DRIVER_ERROR',
+  'PEER_LINK_ERROR',
 ]);
 
 function findParam(err: AppErrorPayload, key: string): string | undefined {

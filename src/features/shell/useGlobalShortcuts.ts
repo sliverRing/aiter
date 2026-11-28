@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 
+import { closeCurrentWindow } from '@/core/ipc';
 import { isInteractiveWorkspace } from '@/core/sftpVirtualRoot';
 import { isActionAllowedInScope, resolveActiveFocusScope } from '@/core/shortcuts/focusScope';
 import { isMacPlatform } from '@/core/shortcuts/registry';
@@ -77,6 +78,21 @@ export function useGlobalShortcuts() {
       if (!e.altKey && e.shiftKey && (key === 's' || e.code === 'KeyS')) {
         e.preventDefault();
         void executeAction('workspace.sshManager');
+        return;
+      }
+      if (e.altKey && !e.shiftKey && (key === 'm' || e.code === 'KeyM')) {
+        e.preventDefault();
+        void executeAction('workspace.peerLink');
+        return;
+      }
+      if (!e.altKey && e.shiftKey && (key === 'b' || e.code === 'KeyB')) {
+        e.preventDefault();
+        void executeAction('workspace.peerBeam');
+        return;
+      }
+      if (e.altKey && !e.shiftKey && (key === 'k' || e.code === 'KeyK')) {
+        e.preventDefault();
+        void executeAction('workspace.kvmLockCursor');
         return;
       }
       if ((key === 't' || e.code === 'KeyT') && e.altKey && !e.shiftKey) {
@@ -291,6 +307,9 @@ export function useGlobalShortcuts() {
       ) {
         e.preventDefault();
         void executeAction('terminal.copyLastOutput');
+      } else if (!isMac && key === 'w' && e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        void closeCurrentWindow();
       } else if (key === 'w' && !e.shiftKey && !e.altKey) {
         e.preventDefault();
         void executeAction('terminal.closePane');

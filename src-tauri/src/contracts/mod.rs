@@ -9,6 +9,7 @@ pub mod history;
 pub mod layout;
 pub mod lsp;
 pub mod peek;
+pub mod peer_link;
 pub mod platform;
 pub mod preset;
 pub mod project;
@@ -28,6 +29,7 @@ pub use history::*;
 pub use layout::*;
 pub use lsp::*;
 pub use peek::*;
+pub use peer_link::*;
 pub use platform::*;
 pub use preset::*;
 pub use project::*;
@@ -61,31 +63,35 @@ mod bindings {
         DbSchemaDiffRequest, DbSchemaDiffResult, DbSchemaNode, DbSchemaTree, DbSessionStatus,
         DbSortSpec, DbSourceOrigin, DbSslMode, DbTableDesignSpec, DbTableMeta,
         DbTransferEngineMode, DbTransferProgressEvent, DbTriggerMeta, DetectResult, DetectStatus,
-        DirEntryNode, DockerContainerInfo, DraftHistoryEntry, DriverCapabilities, EnvProbeSource,
-        EnvSummary, ExecOptions, FileChunkReadResult, FileReadResult, FinderActionStatus,
-        FormatFileResult, FsChangedEvent, FsEntryKind, FuzzyFileMatch, GitBranchItem,
-        GitBranchOverview, GitCommitFileEntry, GitCommitResult, GitDiffResult, GitDiffScope,
-        GitFileStatus, GitHunkAction, GitLogEntry, GitStashAction, GitStashItem,
+        DirEntryNode, DiscoveredPeer, DockerContainerInfo, DraftHistoryEntry, DriverCapabilities,
+        EnvProbeSource, EnvSummary, ExecOptions, FileChunkReadResult, FileReadResult,
+        FinderActionStatus, FormatFileResult, FsChangedEvent, FsEntryKind, FuzzyFileMatch,
+        GitBranchItem, GitBranchOverview, GitCommitFileEntry, GitCommitResult, GitDiffResult,
+        GitDiffScope, GitFileStatus, GitHunkAction, GitLogEntry, GitStashAction, GitStashItem,
         GitStatusChangedEvent, GitStatusSnapshot, GitSyncAction, GitSyncResult,
         GitWorktreeCreateRequest, GitWorktreeCreateResult, GitWorktreeItem, HistoryScope,
         HotExitDbTabEntry, HotExitState, HotExitTabEntry, IdeBridgeActionEvent,
         IdeContextSyncRequest, IdeDiagnosticItem, IdeSelectionRange, ImagePreviewResult,
-        InstallRecipe, LayoutCommandEvent, LocalePreference, LspDetectItem, LspRpcRecvEvent,
-        LspServerId, LspStartResult, MutationReceipt, NamedLayoutTemplate, PaneStatus,
-        PathRegisterPlan, PathRegisterResult, PeekDetachedClosedEvent, PeekInjectEvent,
-        PeekInjectKind, PeekOpenFileEvent, PeekViewMode, PlatformStatus, PresetInstallRecipes,
-        ProgressState, ProjectConfig, ProjectConfigPatch, ProjectLastLayout, ProjectSummary,
-        PromptSnippet, PtyExitEvent, PtyOscCwdEvent, PtyProgress, PtySpawnRequest,
-        PtySpawnResponse, PtyStatusEvent, PtyTailResponse, QueryColumnMeta, QueryResultSet,
-        RemoteSendToAiEvent, SavedClipboardImage, SavedWindowEntry, SessionCliKind,
-        SftpBindHostResult, SftpTransferResult, SkinDefinition, SplitLayoutNode, SshAuthMethod,
+        InstallRecipe, KvmEdgeSide, KvmModifierProfile, LayoutCommandEvent, LocalePreference,
+        LspDetectItem, LspRpcRecvEvent, LspServerId, LspStartResult, MutationReceipt,
+        NamedLayoutTemplate, PairingSessionView, PaneStatus, PathRegisterPlan, PathRegisterResult,
+        PeekDetachedClosedEvent, PeekInjectEvent, PeekInjectKind, PeekOpenFileEvent, PeekViewMode,
+        PeerBeamItem, PeerBeamKind, PeerBeamSendRequest, PeerCapabilityScope,
+        PeerGrantUpdateRequest, PeerKvmStatus, PeerLinkStatusSnapshot, PeerPairingDirection,
+        PeerPairingPhase, PeerRouteKind, PlatformStatus, PresetInstallRecipes, ProgressState,
+        ProjectConfig, ProjectConfigPatch, ProjectLastLayout, ProjectSummary, PromptSnippet,
+        PtyExitEvent, PtyOscCwdEvent, PtyProgress, PtySpawnRequest, PtySpawnResponse,
+        PtyStatusEvent, PtyTailResponse, QueryColumnMeta, QueryResultSet, RemoteSendToAiEvent,
+        SavedClipboardImage, SavedWindowEntry, SessionCliKind, SftpBindHostResult,
+        SftpTransferResult, SkinDefinition, SplitLayoutNode, SshAuthMethod,
         SshConfigHostPatchRequest, SshDiscoveredHost, SshEnvTag, SshHostConfig, SshHostRole,
         SshHostSaveRequest, SshHostSource, SshHostStats, SshHostTestResult,
         SshTunnelAcquireRequest, SshTunnelInfo, SshTunnelStatus, TablePageRequest,
-        TerminalCursorStyle, TurnCheckpoint, TurnCheckpointCreateResult, TurnCheckpointDiffEntry,
-        TurnCheckpointPreview, VibrancyMaterial, WindowBootContext, WindowOpenDbWorkbenchResult,
-        WindowOpenProjectResult, WindowOpenRemoteSftpResult, WindowOpenScratchResult,
-        WindowOpenSshWorkbenchResult, WindowRestorePlan, WorkspaceKind, WorkspaceSnapshotRecord,
+        TerminalCursorStyle, TrustedPeerInfo, TurnCheckpoint, TurnCheckpointCreateResult,
+        TurnCheckpointDiffEntry, TurnCheckpointPreview, VibrancyMaterial, WindowBootContext,
+        WindowOpenDbWorkbenchResult, WindowOpenProjectResult, WindowOpenRemoteSftpResult,
+        WindowOpenScratchResult, WindowOpenSshWorkbenchResult, WindowRestorePlan, WorkspaceKind,
+        WorkspaceSnapshotRecord,
     };
 
     #[test]
@@ -290,6 +296,21 @@ mod bindings {
         DbImportResult::export_all(&cfg)?;
         DbTransferProgressEvent::export_all(&cfg)?;
         DbMcpStatus::export_all(&cfg)?;
+        PeerCapabilityScope::export_all(&cfg)?;
+        PeerRouteKind::export_all(&cfg)?;
+        KvmEdgeSide::export_all(&cfg)?;
+        KvmModifierProfile::export_all(&cfg)?;
+        PeerPairingDirection::export_all(&cfg)?;
+        PeerPairingPhase::export_all(&cfg)?;
+        PeerBeamKind::export_all(&cfg)?;
+        DiscoveredPeer::export_all(&cfg)?;
+        TrustedPeerInfo::export_all(&cfg)?;
+        PairingSessionView::export_all(&cfg)?;
+        PeerBeamItem::export_all(&cfg)?;
+        PeerKvmStatus::export_all(&cfg)?;
+        PeerLinkStatusSnapshot::export_all(&cfg)?;
+        PeerGrantUpdateRequest::export_all(&cfg)?;
+        PeerBeamSendRequest::export_all(&cfg)?;
         Ok(())
     }
 }

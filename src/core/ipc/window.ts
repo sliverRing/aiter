@@ -43,6 +43,32 @@ export async function isCurrentWindowFullscreen(): Promise<boolean> {
   }
 }
 
+export async function isCurrentWindowMaximized(): Promise<boolean> {
+  try {
+    return await getCurrentWindow().isMaximized();
+  } catch {
+    return false;
+  }
+}
+
+export async function minimizeCurrentWindow(): Promise<void> {
+  try {
+    await getCurrentWindow().minimize();
+  } catch {}
+}
+
+export async function toggleMaximizeCurrentWindow(): Promise<void> {
+  try {
+    await getCurrentWindow().toggleMaximize();
+  } catch {}
+}
+
+export async function closeCurrentWindow(): Promise<void> {
+  try {
+    await getCurrentWindow().close();
+  } catch {}
+}
+
 export async function onWindowResized(onResize: () => void): Promise<UnlistenFn> {
   try {
     return await getCurrentWindow().onResized(() => {

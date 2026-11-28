@@ -5,6 +5,7 @@ pub mod fs;
 pub mod git;
 pub mod history;
 pub mod lsp;
+pub mod peer_link;
 pub mod platform;
 pub mod preset;
 pub mod project;

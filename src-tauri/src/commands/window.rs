@@ -166,6 +166,8 @@ pub async fn window_detach_peek(
         .title_bar_style(TitleBarStyle::Overlay)
         .accept_first_mouse(true)
         .traffic_light_position(tauri::LogicalPosition::new(14.0, 22.0));
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.decorations(false).shadow(true);
     let win = builder
         .build()
         .map_err(|err| AppError::new(ErrorCode::InternalError, err.to_string()))?;

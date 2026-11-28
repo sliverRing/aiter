@@ -1114,3 +1114,33 @@
   background-color: var(--scrollbar-thumb-active);
   border-width: 1px;
 }
+
+.window-caption-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 100%;
+  color: var(--text-secondary);
+  background: transparent;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.window-caption-btn:hover {
+  background-color: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.window-caption-btn:active {
+  background-color: var(--bg-active);
+}
+
+.window-caption-btn-close:hover {
+  background-color: #e81123;
+  color: #ffffff;
+}
+
+.window-caption-btn-close:active {
+  background-color: #c50f1f;
+  color: #ffffff;
+}

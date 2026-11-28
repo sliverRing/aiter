@@ -128,6 +128,19 @@ CREATE TABLE IF NOT EXISTS turn_checkpoints (
 
 CREATE INDEX IF NOT EXISTS idx_turn_checkpoints_project
   ON turn_checkpoints (project_root, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS peer_audit_logs (
+  id TEXT PRIMARY KEY,
+  peer_node_id TEXT NOT NULL,
+  peer_name TEXT NOT NULL,
+  event_kind TEXT NOT NULL,
+  detail TEXT NOT NULL,
+  remote_addr TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_peer_audit_logs_created
+  ON peer_audit_logs (created_at DESC);
 ";
 
 pub fn map_sqlite_err(err: &rusqlite::Error) -> AppError {

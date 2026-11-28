@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const TAURI_DIR = path.join(ROOT_DIR, 'src-tauri');
 const BIN_DIR = path.join(TAURI_DIR, 'binaries');
-const SIDECARS = ['aiter-mcp', 'aiter-ctl'];
+const SIDECARS = ['aiter-mcp', 'aiter-ctl', 'aiter-kvm'];
 
 function run(cmd, args) {
   const res = spawnSync(cmd, args, { cwd: ROOT_DIR, stdio: 'inherit' });

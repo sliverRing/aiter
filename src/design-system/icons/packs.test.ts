@@ -28,7 +28,7 @@ describe('bespoke skin icon packs', () => {
   });
 
   it('implements every semantic icon ID across all registered packs', () => {
-    expect(SEMANTIC_ICON_IDS).toHaveLength(68);
+    expect(SEMANTIC_ICON_IDS).toHaveLength(72);
     for (const packId of EXPECTED_PACK_IDS) {
       const pack = ICON_PACKS[packId];
       expect(pack).toBeDefined();
@@ -47,7 +47,7 @@ describe('bespoke skin icon packs', () => {
 
   it('renders icons with aria-hidden and without native SVG <title> tooltips', () => {
     for (const packId of EXPECTED_PACK_IDS) {
-      for (const name of ['sidebar-toggle', 'cli-claude'] as const) {
+      for (const name of ['sidebar-toggle', 'cli-claude', 'peer-link', 'peer-kvm'] as const) {
         const html = renderToString(createElement(SkinIcon, { name, packId }));
         expect(html).toContain('aria-hidden="true"');
         expect(html).not.toContain('<title');

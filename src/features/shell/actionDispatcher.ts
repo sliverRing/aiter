@@ -18,6 +18,7 @@ import { hasOpenModalInStack } from '@/design-system/primitives';
 import { useDatabaseStore } from '@/features/database';
 import { useHistoryStore } from '@/features/history';
 import { usePeekStore, useWorkbenchPanesStore } from '@/features/peek';
+import { usePeerLinkStore } from '@/features/peer-link';
 import { usePresetStore } from '@/features/presets';
 import { useRemoteStore } from '@/features/remote';
 import { useSearchStore } from '@/features/search';
@@ -45,6 +46,7 @@ export function hasAnyOpenModal(): boolean {
     ws.commandPaletteVisible ||
     ws.confirmRequest !== null ||
     useRemoteStore.getState().managerOpen ||
+    usePeerLinkStore.getState().modalOpen ||
     db.connectionModalOpen ||
     db.diffModalOpen ||
     db.transferModalOpen ||
@@ -128,6 +130,7 @@ function closeOtherOverlays(): void {
   ws.setCommandPaletteVisible(false);
   useDraftStore.getState().closeDraft();
   useHistoryStore.getState().setOpen(false);
+  usePeerLinkStore.getState().setModalOpen(false);
 }
 
 export async function executeAction(actionId: ActionId): Promise<boolean> {
@@ -152,6 +155,9 @@ export async function executeAction(actionId: ActionId): Promise<boolean> {
   if (
     ![
       'workspace.sshManager',
+      'workspace.peerLink',
+      'workspace.peerBeam',
+      'workspace.kvmLockCursor',
       'shell.skinSwitcher',
       'workspace.shortcutsModal',
       'workspace.historyCenter',
@@ -198,6 +204,27 @@ export async function executeAction(actionId: ActionId): Promise<boolean> {
       }
       const rem = useRemoteStore.getState();
       rem.setManagerOpen(!rem.managerOpen);
+      return true;
+    }
+    case 'workspace.peerLink': {
+      const peer = usePeerLinkStore.getState();
+      const wasOpen = peer.modalOpen;
+      closeOtherOverlays();
+      peer.setModalOpen(!wasOpen);
+      return true;
+    }
+    case 'workspace.peerBeam': {
+      await usePeerLinkStore.getState().quickBeamClipboard();
+      return true;
+    }
+    case 'workspace.kvmLockCursor': {
+      const peer = usePeerLinkStore.getState();
+      if (peer.snapshot?.kvm.enabled) {
+        await peer.toggleKvmLock();
+      } else {
+        closeOtherOverlays();
+        peer.setModalOpen(true, 'kvm');
+      }
       return true;
     }
     case 'shell.skinSwitcher': {

@@ -19,7 +19,7 @@ import {
 import { isMacPlatform, matchDetachedPeekAction } from '@/core/shortcuts/registry';
 import { useToastStore } from '@/core/toast';
 import { SkinAmbientStage } from '@/design-system/primitives';
-import { useWindowFullscreen } from '@/features/shell';
+import { WindowCaptionControls, useWindowFullscreen } from '@/features/shell';
 import { useWorkspaceStore } from '@/features/workspace';
 import { applySkin, useSkinStore } from '@/skins';
 import { GlassPeekTabBar } from './GlassPeekTabBar';
@@ -376,6 +376,7 @@ export function DetachedPeekView() {
         <div data-tauri-drag-region className="shrink-0 pr-2 font-mono text-[10.5px] text-muted">
           {tabsState.length > 1 ? t('peek.detachedTabsCount', { count: tabsState.length }) : ''}
         </div>
+        <WindowCaptionControls />
       </header>
       <div className="relative z-10 flex min-h-0 flex-1 flex-col overflow-hidden px-2 pb-2">
         <div

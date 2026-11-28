@@ -219,4 +219,33 @@ export const workspaceActionIcons = {
       <rect x="11" y="9" width="2" height="2" />
     </PixelFrame>
   ),
+  'peer-link': (p) => (
+    <PixelFrame {...p}>
+      <rect x="2" y="3" width="5" height="4" fill="var(--accent)" />
+      <rect x="9" y="9" width="5" height="4" fill="var(--accent-alt)" />
+      <rect x="7" y="5" width="2" height="6" />
+    </PixelFrame>
+  ),
+  'peer-beam': (p) => (
+    <PixelFrame {...p}>
+      <rect x="10" y="3" width="3" height="3" fill="var(--accent)" />
+      <rect x="7" y="6" width="3" height="3" fill="var(--accent-alt)" />
+      <rect x="3" y="9" width="4" height="3" />
+    </PixelFrame>
+  ),
+  'peer-shield': (p) => (
+    <PixelFrame {...p}>
+      <rect x="4" y="2" width="8" height="3" fill="var(--accent)" />
+      <rect x="3" y="5" width="10" height="5" />
+      <rect x="5" y="10" width="6" height="3" fill="var(--accent-alt)" />
+    </PixelFrame>
+  ),
+  'peer-kvm': (p) => (
+    <PixelFrame {...p}>
+      <rect x="2" y="3" width="5" height="6" />
+      <rect x="9" y="3" width="5" height="6" fill="var(--accent)" />
+      <rect x="6" y="5" width="4" height="2" fill="var(--accent-alt)" />
+      <rect x="3" y="11" width="10" height="2" />
+    </PixelFrame>
+  ),
 } satisfies Record<string, SvgIconComponent>;

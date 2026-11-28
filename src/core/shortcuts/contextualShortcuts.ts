@@ -395,6 +395,9 @@ export const SHORTCUT_SHEET_CATALOG: readonly ShortcutSheetEntry[] = [
 
   // Remote SSH & Shell Appearance
   fromAction('workspace.sshManager', 'remoteShell', 'remoteShell', ['remote', 'welcome'], true),
+  fromAction('workspace.peerLink', 'remoteShell', 'remoteShell', ['remote', 'welcome'], true),
+  fromAction('workspace.peerBeam', 'remoteShell', 'remoteShell', ['remote', 'terminal']),
+  fromAction('workspace.kvmLockCursor', 'remoteShell', 'remoteShell', ['remote', 'terminal']),
   fromAction('shell.skinSwitcher', 'remoteShell', 'remoteShell', ['welcome']),
   fromAction('shell.toggleGlass', 'remoteShell', 'remoteShell', ['welcome']),
   fromAction('shell.toggleLocale', 'remoteShell', 'remoteShell', ['welcome']),

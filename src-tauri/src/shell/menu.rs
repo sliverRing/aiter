@@ -1,7 +1,10 @@
 use std::sync::OnceLock;
 
+#[cfg(target_os = "macos")]
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
-use tauri::{AppHandle, Runtime};
+use tauri::AppHandle;
+#[cfg(target_os = "macos")]
+use tauri::Runtime;
 
 use crate::contracts::LocalePreference;
 
@@ -11,6 +14,7 @@ pub enum NativeLocale {
     EnUs,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeMenuStrings {
     pub about: &'static str,
@@ -141,6 +145,60 @@ pub fn parse_apple_languages_first(raw: &str) -> Option<&str> {
     None
 }
 
+pub fn parse_windows_reg_locale_first(raw: &str) -> Option<&str> {
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        let Some((_left, right)) = trimmed
+            .split_once("REG_MULTI_SZ")
+            .or_else(|| trimmed.split_once("REG_SZ"))
+        else {
+            continue;
+        };
+        if let Some(first) = right
+            .trim()
+            .split("\\0")
+            .map(str::trim)
+            .find(|s| !s.is_empty())
+        {
+            return Some(first);
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn query_windows_ui_locale() -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let queries = [
+        (r"HKCU\Control Panel\Desktop", "PreferredUILanguages"),
+        (
+            r"HKCU\Control Panel\Desktop\MuiCached",
+            "MachinePreferredUILanguages",
+        ),
+        (r"HKCU\Control Panel\International", "LocaleName"),
+    ];
+    for (subkey, value_name) in queries {
+        if let Ok(out) = Command::new("reg")
+            .args(["query", subkey, "/v", value_name])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+        {
+            if out.status.success() {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                if let Some(tag) = parse_windows_reg_locale_first(&stdout) {
+                    return Some(tag.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
 fn detect_system_locale() -> NativeLocale {
     for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
         if let Ok(val) = std::env::var(key) {
@@ -173,6 +231,17 @@ fn detect_system_locale() -> NativeLocale {
         }
     }
 
+    #[cfg(target_os = "windows")]
+    if let Some(tag) = query_windows_ui_locale() {
+        if let Some(is_zh) = parse_locale_is_zh(&tag) {
+            return if is_zh {
+                NativeLocale::ZhCn
+            } else {
+                NativeLocale::EnUs
+            };
+        }
+    }
+
     NativeLocale::EnUs
 }
 
@@ -185,6 +254,7 @@ pub fn resolve_native_locale(pref: LocalePreference) -> NativeLocale {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn build_file_submenu<R: Runtime>(
     app: &AppHandle<R>,
     s: &NativeMenuStrings,
@@ -225,44 +295,22 @@ fn build_file_submenu<R: Runtime>(
         true,
         Some("CmdOrCtrl+W"),
     )?;
-    #[cfg(target_os = "macos")]
-    {
-        Submenu::with_items(
-            app,
-            s.file_menu,
-            true,
-            &[
-                &open_item,
-                &new_scratch_item,
-                &new_db_item,
-                &new_ssh_item,
-                &sep,
-                &close_tab_item,
-            ],
-        )
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let sep2 = PredefinedMenuItem::separator(app)?;
-        let quit_item = MenuItem::with_id(app, "app.quit", s.quit, true, Some("CmdOrCtrl+Q"))?;
-        Submenu::with_items(
-            app,
-            s.file_menu,
-            true,
-            &[
-                &open_item,
-                &new_scratch_item,
-                &new_db_item,
-                &new_ssh_item,
-                &sep,
-                &close_tab_item,
-                &sep2,
-                &quit_item,
-            ],
-        )
-    }
+    Submenu::with_items(
+        app,
+        s.file_menu,
+        true,
+        &[
+            &open_item,
+            &new_scratch_item,
+            &new_db_item,
+            &new_ssh_item,
+            &sep,
+            &close_tab_item,
+        ],
+    )
 }
 
+#[cfg(target_os = "macos")]
 fn build_edit_submenu<R: Runtime>(
     app: &AppHandle<R>,
     s: &NativeMenuStrings,
@@ -282,6 +330,7 @@ fn build_edit_submenu<R: Runtime>(
     )
 }
 
+#[cfg(target_os = "macos")]
 fn build_window_submenu<R: Runtime>(
     app: &AppHandle<R>,
     s: &NativeMenuStrings,
@@ -302,13 +351,11 @@ fn build_window_submenu<R: Runtime>(
         true,
         &[&minimize, &zoom, &sep, &close_window],
     )?;
-    #[cfg(target_os = "macos")]
-    {
-        let _ = submenu.set_as_windows_menu_for_nsapp();
-    }
+    let _ = submenu.set_as_windows_menu_for_nsapp();
     Ok(submenu)
 }
 
+#[cfg(target_os = "macos")]
 pub fn sync_app_menu(app: &AppHandle, pref: LocalePreference) -> tauri::Result<()> {
     let s = menu_strings(resolve_native_locale(pref));
     let file_submenu = build_file_submenu(app, &s)?;
@@ -316,71 +363,67 @@ pub fn sync_app_menu(app: &AppHandle, pref: LocalePreference) -> tauri::Result<(
     let window_submenu = build_window_submenu(app, &s)?;
     let help_submenu = Submenu::with_items(app, s.help_menu, true, &[])?;
 
-    #[cfg(target_os = "macos")]
-    let menu = {
-        let pkg_name = app.package_info().name.clone();
-        let about = PredefinedMenuItem::about(app, Some(s.about), None)?;
-        let sep1 = PredefinedMenuItem::separator(app)?;
-        let services = PredefinedMenuItem::services(app, Some(s.services))?;
-        let sep2 = PredefinedMenuItem::separator(app)?;
-        let hide = PredefinedMenuItem::hide(app, Some(s.hide))?;
-        let hide_others = PredefinedMenuItem::hide_others(app, Some(s.hide_others))?;
-        let show_all = PredefinedMenuItem::show_all(app, Some(s.show_all))?;
-        let sep3 = PredefinedMenuItem::separator(app)?;
-        let quit = MenuItem::with_id(app, "app.quit", s.quit, true, Some("CmdOrCtrl+Q"))?;
-        let app_submenu = Submenu::with_items(
-            app,
-            pkg_name,
-            true,
-            &[
-                &about,
-                &sep1,
-                &services,
-                &sep2,
-                &hide,
-                &hide_others,
-                &show_all,
-                &sep3,
-                &quit,
-            ],
-        )?;
-        let fullscreen = PredefinedMenuItem::fullscreen(app, Some(s.fullscreen))?;
-        let view_submenu = Submenu::with_items(app, s.view_menu, true, &[&fullscreen])?;
-        let _ = help_submenu.set_as_help_menu_for_nsapp();
+    let pkg_name = app.package_info().name.clone();
+    let about = PredefinedMenuItem::about(app, Some(s.about), None)?;
+    let sep1 = PredefinedMenuItem::separator(app)?;
+    let services = PredefinedMenuItem::services(app, Some(s.services))?;
+    let sep2 = PredefinedMenuItem::separator(app)?;
+    let hide = PredefinedMenuItem::hide(app, Some(s.hide))?;
+    let hide_others = PredefinedMenuItem::hide_others(app, Some(s.hide_others))?;
+    let show_all = PredefinedMenuItem::show_all(app, Some(s.show_all))?;
+    let sep3 = PredefinedMenuItem::separator(app)?;
+    let quit = MenuItem::with_id(app, "app.quit", s.quit, true, Some("CmdOrCtrl+Q"))?;
+    let app_submenu = Submenu::with_items(
+        app,
+        pkg_name,
+        true,
+        &[
+            &about,
+            &sep1,
+            &services,
+            &sep2,
+            &hide,
+            &hide_others,
+            &show_all,
+            &sep3,
+            &quit,
+        ],
+    )?;
+    let fullscreen = PredefinedMenuItem::fullscreen(app, Some(s.fullscreen))?;
+    let view_submenu = Submenu::with_items(app, s.view_menu, true, &[&fullscreen])?;
+    let _ = help_submenu.set_as_help_menu_for_nsapp();
 
-        Menu::with_items(
-            app,
-            &[
-                &app_submenu,
-                &file_submenu,
-                &edit_submenu,
-                &view_submenu,
-                &window_submenu,
-                &help_submenu,
-            ],
-        )?
-    };
-
-    #[cfg(not(target_os = "macos"))]
     let menu = Menu::with_items(
         app,
-        &[&file_submenu, &edit_submenu, &window_submenu, &help_submenu],
+        &[
+            &app_submenu,
+            &file_submenu,
+            &edit_submenu,
+            &view_submenu,
+            &window_submenu,
+            &help_submenu,
+        ],
     )?;
-
     app.set_menu(menu)?;
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+#[allow(clippy::unnecessary_wraps)]
+pub fn sync_app_menu(_app: &AppHandle, _pref: LocalePreference) -> tauri::Result<()> {
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        menu_strings, parse_apple_languages_first, parse_locale_is_zh, resolve_native_locale,
-        NativeLocale,
+        menu_strings, parse_apple_languages_first, parse_locale_is_zh,
+        parse_windows_reg_locale_first, resolve_native_locale, NativeLocale,
     };
     use crate::contracts::LocalePreference;
 
     #[test]
-    fn parses_locale_tags_and_apple_languages() {
+    fn parses_locale_tags_and_apple_and_windows_languages() {
         assert_eq!(parse_locale_is_zh("zh_CN.UTF-8"), Some(true));
         assert_eq!(parse_locale_is_zh("zh-Hans-CN"), Some(true));
         assert_eq!(parse_locale_is_zh("en_US.UTF-8"), Some(false));
@@ -389,6 +432,12 @@ mod tests {
 
         let apple_out = "(\n    \"zh-Hans-CN\",\n    \"en-US\"\n)\n";
         assert_eq!(parse_apple_languages_first(apple_out), Some("zh-Hans-CN"));
+
+        let win_multi = "\r\nHKEY_CURRENT_USER\\Control Panel\\Desktop\\MuiCached\r\n    MachinePreferredUILanguages    REG_MULTI_SZ    zh-CN\\0en-US\r\n\r\n";
+        assert_eq!(parse_windows_reg_locale_first(win_multi), Some("zh-CN"));
+
+        let win_sz = "\r\nHKEY_CURRENT_USER\\Control Panel\\International\r\n    LocaleName    REG_SZ    zh-CN\r\n";
+        assert_eq!(parse_windows_reg_locale_first(win_sz), Some("zh-CN"));
     }
 
     #[test]

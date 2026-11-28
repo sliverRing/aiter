@@ -145,4 +145,30 @@ export const workspaceActionIcons = {
       <path d="M6.8 8h6.6M11.4 8v2.2M13.2 8v1.6" stroke="var(--accent-alt)" />
     </ArcadeFrame>
   ),
+  'peer-link': (p) => (
+    <ArcadeFrame {...p}>
+      <path d="M2 3.2h5.2v4.2H2z" stroke="var(--accent)" />
+      <path d="M8.8 8.6H14v4.2H8.8z" stroke="var(--accent-alt)" />
+      <path d="M7.2 5.3h2.2v3.3M8.8 10.7H6.6V7.4" />
+    </ArcadeFrame>
+  ),
+  'peer-beam': (p) => (
+    <ArcadeFrame {...p}>
+      <path d="M2.4 8.2 13.4 3l-4.2 10.4-2.1-4.1-4.7-1.1Z" stroke="var(--accent)" />
+      <path d="m7.1 9.3 6.3-6.3" stroke="var(--accent-alt)" />
+    </ArcadeFrame>
+  ),
+  'peer-shield': (p) => (
+    <ArcadeFrame {...p}>
+      <path d="M8 2.3 13 4.2v3.7c0 3-2.1 5-5 5.9-2.9-.9-5-2.9-5-5.9V4.2L8 2.3Z" />
+      <path d="m5.8 8 1.5 1.5 3-3" stroke="var(--accent)" />
+    </ArcadeFrame>
+  ),
+  'peer-kvm': (p) => (
+    <ArcadeFrame {...p}>
+      <path d="M2 3.2h5v6.4H2z" />
+      <path d="M9 3.2h5v6.4H9z" stroke="var(--accent)" />
+      <path d="M5.6 6.4h4.8M8.8 5l1.6 1.4-1.6 1.4M3.5 12.6h9" stroke="var(--accent-alt)" />
+    </ArcadeFrame>
+  ),
 } satisfies Record<string, SvgIconComponent>;

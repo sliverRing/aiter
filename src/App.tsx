@@ -29,6 +29,8 @@ import {
   onOpenSshHost,
   onPeekDetachedClosed,
   onPeekInject,
+  onPeerBeamReceived,
+  onPeerLinkUpdated,
   onPtyExit,
   onPtyOscCwd,
   onPtyStatus,
@@ -69,6 +71,7 @@ import {
   usePeekStore,
   useWorkbenchPanesStore,
 } from '@/features/peek';
+import { PeerLinkModal, usePeerLinkStore } from '@/features/peer-link';
 import { InstallRecipeModal, PathRegisterModal, usePresetStore } from '@/features/presets';
 import {
   SshManagerModal,
@@ -125,6 +128,7 @@ function WorkspaceApp() {
 
     void usePresetStore.getState().loadPresets();
     void useDraftStore.getState().loadSnippets();
+    void usePeerLinkStore.getState().refresh();
 
     void Promise.all([
       settingsGet().catch(() => null),
@@ -378,6 +382,13 @@ function WorkspaceApp() {
         }
       }),
       onPtyExit((evt) => useTerminalStore.getState().applyExitEvent(evt)),
+      onPeerLinkUpdated((snap) => usePeerLinkStore.getState().applySnapshot(snap)),
+      onPeerBeamReceived((item) => {
+        showToast(
+          translate()('peerLink.beamReceivedToast', { name: item.fromName, title: item.title }),
+          'info',
+        );
+      }),
       onSettingsChanged((next) => {
         useI18nStore.getState().setPreference(next.locale);
         void useSkinStore.getState().hydrateFromSettings(next);
@@ -1126,6 +1137,7 @@ function WorkspaceApp() {
       <>
         <WelcomeView onOpenHistory={() => useHistoryStore.getState().setOpen(true, 'sessions')} />
         <HistoryCenterModal />
+        <PeerLinkModal />
         <SshManagerModal onConnectSsh={handleConnectSsh} onExecDocker={handleExecDocker} />
         <DbConnectionModal />
         <DbSchemaDiffModal />
@@ -1222,6 +1234,7 @@ function WorkspaceApp() {
       <CommandPaletteModal />
       <DraftBoxModal />
       <HistoryCenterModal />
+      <PeerLinkModal />
       <SshManagerModal
         splitRightGuard={splitRightGuard}
         activeSessionCounts={activeSessionCounts}

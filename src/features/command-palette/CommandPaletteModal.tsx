@@ -30,6 +30,7 @@ import { isNonFastForwardPushError, useTreeStore } from '@/features/sidebar';
 import { useDraftStore, useTerminalStore } from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
+import { buildPeerLinkPaletteItems } from './palettePeerItems';
 
 interface PaletteItem {
   id: string;
@@ -152,6 +153,7 @@ export function CommandPaletteModal() {
         void windowOpenSshWorkbench();
       }),
     },
+    ...buildPeerLinkPaletteItems(t, wrap),
     {
       id: 'draft-box',
       category: t('palette.catTerminal'),

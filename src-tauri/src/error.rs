@@ -37,6 +37,10 @@ pub enum ErrorCode {
     AuthFailed,
     BackgroundMediaTooLarge,
     BackgroundMediaUnsupported,
+    PeerLinkError,
+    PeerAuthFailed,
+    PeerRateLimited,
+    KvmPermissionDenied,
     InternalError,
 }
 

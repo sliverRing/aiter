@@ -5,6 +5,7 @@ import { getShortcutKeycaps, isMacPlatform } from '@/core/shortcuts/registry';
 import { abbreviatePath } from '@/core/utils';
 import { SkinBrandEmblem, SkinIcon } from '@/design-system/icons';
 import { IconButton, Keycap, SkinAmbientStage } from '@/design-system/primitives';
+import { usePeerLinkStore } from '@/features/peer-link';
 import { useWindowFullscreen } from '@/features/shell';
 import { CustomBackgroundStage, useSkinStore } from '@/skins';
 import { useWorkspaceStore } from './store';
@@ -31,6 +32,8 @@ export function WelcomeView({ onOpenHistory }: WelcomeViewProps) {
   const openShortcutsModal = useWorkspaceStore((s) => s.openShortcutsModal);
   const closeShortcutsModal = useWorkspaceStore((s) => s.closeShortcutsModal);
   const setSkinSwitcherOpen = useWorkspaceStore((s) => s.setSkinSwitcherOpen);
+  const peerModalOpen = usePeerLinkStore((s) => s.modalOpen);
+  const setPeerModalOpen = usePeerLinkStore((s) => s.setModalOpen);
 
   const recentProjects = useWorkspaceStore((s) => s.recentProjects);
   const homeDir = useWorkspaceStore((s) => s.homeDir);
@@ -61,6 +64,14 @@ export function WelcomeView({ onOpenHistory }: WelcomeViewProps) {
               <SkinIcon name="resume-session" size={14} packId={packId} />
             </IconButton>
           ) : null}
+          <IconButton
+            label={t('titlebar.peerLinkAria')}
+            shortcut={getShortcutKeycaps('workspace.peerLink')}
+            active={peerModalOpen}
+            onClick={() => setPeerModalOpen(!peerModalOpen)}
+          >
+            <SkinIcon name="peer-link" size={14} packId={packId} />
+          </IconButton>
           <IconButton
             label={t('titlebar.shortcutsAria')}
             shortcut={getShortcutKeycaps('workspace.shortcutsModal')}

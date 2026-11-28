@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "bundle": {
-    "externalBin": ["binaries/aiter-mcp", "binaries/aiter-ctl"]
+    "externalBin": ["binaries/aiter-mcp", "binaries/aiter-ctl", "binaries/aiter-kvm"]
   }
 }

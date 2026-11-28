@@ -1,0 +1,620 @@
+pub mod beam;
+pub mod discovery;
+pub mod identity;
+pub mod kvm_bridge;
+pub mod kvm_coordinator;
+pub mod kvm_wire;
+pub mod pairing;
+pub mod session_loops;
+pub mod transport;
+pub mod trust_store;
+
+use std::collections::{HashMap, VecDeque};
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
+use std::time::Duration;
+
+use chrono::Utc;
+use quinn::{Connection, Endpoint};
+use serde::{Deserialize, Serialize};
+use tokio::io::AsyncReadExt;
+use tokio::sync::{oneshot, watch};
+
+use crate::contracts::{
+    PairingSessionView, PeerBeamItem, PeerBeamSendRequest, PeerCapabilityScope,
+    PeerGrantUpdateRequest, PeerKvmStatus, PeerLinkStatusSnapshot, PeerPairingDirection,
+    PeerPairingPhase,
+};
+use crate::error::{AppError, ErrorCode};
+use crate::services::config_io::{read_json_or_default, write_json_atomic};
+use crate::services::history::HistoryService;
+use crate::services::platform::secret_store::SecretStore;
+
+use self::beam::{accept_held_beam, build_outbound_beam};
+use self::discovery::{
+    encode_quick_connect_uri, enumerate_local_ipv4s, run_discovery_loop, DiscoveryTable,
+};
+use self::identity::{format_short_node_id, NodeIdentity, PeerAdmissionGate};
+use self::kvm_bridge::resolve_machine_name;
+use self::kvm_coordinator::{KvmCoordinator, KvmOutboundSink};
+use self::pairing::{
+    finish_spake2_and_sas, format_pin_display, normalize_pin_digits, sign_pairing_proof,
+    start_spake2_symmetric, verify_pairing_proof, PairDecisionWire, PairFinishWire, PairHelloWire,
+    PairReplyWire, PairingManager,
+};
+use self::session_loops::{activate_trusted_session, spawn_inbound_connection_router};
+use self::transport::{
+    bind_quic_endpoint, build_quic_client_config, build_quic_server_config, dial_first_reachable,
+    extract_peer_node_id, open_tagged_bi, read_json_frame, write_json_frame, STREAM_TAG_BEAM,
+    STREAM_TAG_PAIRING,
+};
+use self::trust_store::TrustedPeerStore;
+
+const PREFS_FILE: &str = "peer_link_prefs.json";
+pub(crate) const MAX_RECENT_BEAMS: usize = 24;
+pub(crate) type ResolvedPairTarget = (Vec<SocketAddr>, Option<String>, Option<String>);
+
+pub(crate) fn peer_rt() -> Result<&'static tokio::runtime::Runtime, AppError> {
+    static RT: OnceLock<Option<tokio::runtime::Runtime>> = OnceLock::new();
+    RT.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("aiter-peer-rt")
+            .enable_all()
+            .build()
+            .ok()
+    })
+    .as_ref()
+    .ok_or_else(|| AppError::new(ErrorCode::InternalError, "Peer Link runtime init failed"))
+}
+
+pub trait PeerLinkEventSink: Send + Sync {
+    fn on_snapshot(&self, snapshot: PeerLinkStatusSnapshot);
+    fn on_beam_received(&self, item: PeerBeamItem);
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PeerLinkPrefs {
+    #[serde(default)]
+    enabled: bool,
+}
+
+struct AdmissionBridge {
+    trust_store: Arc<TrustedPeerStore>,
+    pairing: Arc<PairingManager>,
+}
+
+impl std::fmt::Debug for AdmissionBridge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AdmissionBridge").finish_non_exhaustive()
+    }
+}
+
+impl PeerAdmissionGate for AdmissionBridge {
+    fn is_peer_admitted(&self, node_id: &str) -> bool {
+        self.trust_store.verified_scope(node_id).is_some() || self.pairing.is_pairing_gate_open()
+    }
+}
+
+pub(crate) struct LivePeerEntry {
+    pub(crate) conn: Connection,
+    pub(crate) rtt_ms: Option<u32>,
+}
+
+pub struct PeerLinkService {
+    prefs_path: PathBuf,
+    pub(crate) identity: NodeIdentity,
+    pub(crate) display_name: String,
+    pub(crate) platform: String,
+    pub(crate) trust_store: Arc<TrustedPeerStore>,
+    pub(crate) discovery: Arc<DiscoveryTable>,
+    pub(crate) pairing: Arc<PairingManager>,
+    pub(crate) kvm: Arc<KvmCoordinator>,
+    pub(crate) history: HistoryService,
+    pub(crate) sink: Arc<dyn PeerLinkEventSink>,
+    self_weak: RwLock<Weak<Self>>,
+    enabled: AtomicBool,
+    quic_port: AtomicU16,
+    pub(crate) endpoint: Mutex<Option<Endpoint>>,
+    stop_tx: Mutex<Option<watch::Sender<bool>>>,
+    pub(crate) live_peers: RwLock<HashMap<String, LivePeerEntry>>,
+    pub(crate) inbound_decision_tx: Mutex<Option<oneshot::Sender<(bool, PeerCapabilityScope)>>>,
+    pub(crate) recent_beams: Mutex<VecDeque<PeerBeamItem>>,
+    pub(crate) held_beams: Mutex<HashMap<String, Vec<u8>>>,
+    pub(crate) last_edge_clip_hash: AtomicU64,
+}
+
+impl PeerLinkService {
+    pub fn new(
+        data_dir: &std::path::Path,
+        secret_store: &dyn SecretStore,
+        history: HistoryService,
+        sink: Arc<dyn PeerLinkEventSink>,
+    ) -> Result<Arc<Self>, AppError> {
+        let identity = NodeIdentity::load_or_create(secret_store)?;
+        let trust_store = Arc::new(TrustedPeerStore::new(data_dir, identity.clone()));
+        let discovery = Arc::new(DiscoveryTable::new(identity.node_id.clone()));
+        let pairing = Arc::new(PairingManager::new());
+        let kvm = Arc::new(KvmCoordinator::new());
+        let _ = kvm.refresh_probe(false);
+
+        let prefs_path = data_dir.join(PREFS_FILE);
+        let prefs: PeerLinkPrefs = read_json_or_default(&prefs_path).unwrap_or_default();
+
+        let svc = Arc::new(Self {
+            prefs_path,
+            identity,
+            display_name: resolve_machine_name(),
+            platform: std::env::consts::OS.to_string(),
+            trust_store,
+            discovery,
+            pairing,
+            kvm,
+            history,
+            sink,
+            self_weak: RwLock::new(Weak::new()),
+            enabled: AtomicBool::new(false),
+            quic_port: AtomicU16::new(0),
+            endpoint: Mutex::new(None),
+            stop_tx: Mutex::new(None),
+            live_peers: RwLock::new(HashMap::new()),
+            inbound_decision_tx: Mutex::new(None),
+            recent_beams: Mutex::new(VecDeque::new()),
+            held_beams: Mutex::new(HashMap::new()),
+            last_edge_clip_hash: AtomicU64::new(0),
+        });
+        if let Ok(mut w) = svc.self_weak.write() {
+            *w = Arc::downgrade(&svc);
+        }
+        if prefs.enabled {
+            let boot_svc = Arc::clone(&svc);
+            if let Ok(rt) = peer_rt() {
+                rt.spawn(async move {
+                    let _ = boot_svc.set_enabled(true);
+                });
+            }
+        }
+        Ok(svc)
+    }
+
+    pub(crate) fn as_kvm_weak_sink(&self) -> Weak<dyn KvmOutboundSink> {
+        self.self_weak
+            .read()
+            .ok()
+            .and_then(|w| w.upgrade())
+            .map_or_else(
+                || Weak::<Self>::new() as Weak<dyn KvmOutboundSink>,
+                |arc| Arc::downgrade(&arc) as Weak<dyn KvmOutboundSink>,
+            )
+    }
+
+    pub fn snapshot(&self) -> PeerLinkStatusSnapshot {
+        let enabled = self.enabled.load(Ordering::Relaxed);
+        let port = self.quic_port.load(Ordering::Relaxed);
+        let local_ips: Vec<String> = enumerate_local_ipv4s()
+            .into_iter()
+            .map(|i| i.ip.to_string())
+            .collect();
+        let pin = self.pairing.current_pin();
+        let quick_connect_code = (enabled && port > 0 && !local_ips.is_empty())
+            .then(|| encode_quick_connect_uri(&local_ips, port, pin.as_deref()));
+
+        let live_rtt: HashMap<String, Option<u32>> = self
+            .live_peers
+            .read()
+            .ok()
+            .map_or_else(HashMap::new, |map| {
+                map.iter().map(|(k, v)| (k.clone(), v.rtt_ms)).collect()
+            });
+        let recent_beams = self
+            .recent_beams
+            .lock()
+            .ok()
+            .map_or_else(Vec::new, |q| q.iter().cloned().collect());
+
+        PeerLinkStatusSnapshot {
+            enabled,
+            node_id: self.identity.node_id.clone(),
+            short_id: self.identity.short_id.clone(),
+            display_name: self.display_name.clone(),
+            platform: self.platform.clone(),
+            quic_port: port,
+            local_ips,
+            quick_connect_code,
+            discovered_peers: if enabled {
+                self.discovery.list_fresh()
+            } else {
+                Vec::new()
+            },
+            trusted_peers: self.trust_store.list_views(&live_rtt),
+            active_pairing: self.pairing.active_view(),
+            recent_beams,
+            kvm: self.kvm.status(),
+        }
+    }
+
+    pub(crate) fn notify_state_changed(&self) {
+        self.sink.on_snapshot(self.snapshot());
+    }
+
+    pub fn set_enabled(self: &Arc<Self>, enable: bool) -> Result<PeerLinkStatusSnapshot, AppError> {
+        let _ = write_json_atomic(&self.prefs_path, &PeerLinkPrefs { enabled: enable });
+        if !enable {
+            self.shutdown_runtime();
+            self.notify_state_changed();
+            return Ok(self.snapshot());
+        }
+        if self.enabled.load(Ordering::SeqCst) {
+            return Ok(self.snapshot());
+        }
+
+        let rt = peer_rt()?;
+        let _enter = rt.enter();
+        let gate = Arc::new(AdmissionBridge {
+            trust_store: Arc::clone(&self.trust_store),
+            pairing: Arc::clone(&self.pairing),
+        });
+        let server_cfg = build_quic_server_config(&self.identity, gate)?;
+        let (endpoint, port) = bind_quic_endpoint(server_cfg)?;
+        let (tx, rx) = watch::channel(false);
+
+        if let Ok(mut ep_guard) = self.endpoint.lock() {
+            *ep_guard = Some(endpoint.clone());
+        }
+        if let Ok(mut st_guard) = self.stop_tx.lock() {
+            *st_guard = Some(tx);
+        }
+        self.quic_port.store(port, Ordering::SeqCst);
+        self.enabled.store(true, Ordering::SeqCst);
+
+        let disc_id = self.identity.clone();
+        let disc_name = self.display_name.clone();
+        let disc_plat = self.platform.clone();
+        let disc_table = Arc::clone(&self.discovery);
+        let disc_rx = rx.clone();
+        rt.spawn(async move {
+            run_discovery_loop(disc_id, disc_name, disc_plat, port, disc_table, disc_rx).await;
+        });
+
+        let accept_svc = Arc::clone(self);
+        let accept_ep = endpoint;
+        let mut accept_rx = rx.clone();
+        rt.spawn(async move {
+            loop {
+                tokio::select! {
+                    changed = accept_rx.changed() => {
+                        if changed.is_err() || *accept_rx.borrow() { break; }
+                    }
+                    incoming = accept_ep.accept() => {
+                        let Some(inc) = incoming else { break; };
+                        let s = Arc::clone(&accept_svc);
+                        tokio::spawn(async move {
+                            if let Ok(conn) = inc.await {
+                                spawn_inbound_connection_router(s, conn);
+                            }
+                        });
+                    }
+                }
+            }
+        });
+
+        let reconn_svc = Arc::clone(self);
+        let mut reconn_rx = rx;
+        rt.spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(3));
+            loop {
+                tokio::select! {
+                    changed = reconn_rx.changed() => {
+                        if changed.is_err() || *reconn_rx.borrow() { break; }
+                    }
+                    _ = tick.tick() => {
+                        reconn_svc.try_autoconnect_trusted_peers().await;
+                    }
+                }
+            }
+        });
+
+        self.notify_state_changed();
+        Ok(self.snapshot())
+    }
+
+    pub fn open_pairing_pin(self: &Arc<Self>) -> Result<PairingSessionView, AppError> {
+        if !self.enabled.load(Ordering::Relaxed) {
+            self.set_enabled(true)?;
+        }
+        let view = self.pairing.open_inbound_pin_window()?;
+        self.notify_state_changed();
+        Ok(view)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    pub async fn connect_and_pair(
+        self: &Arc<Self>,
+        target: String,
+        pin_input: String,
+        desired_scope: PeerCapabilityScope,
+    ) -> Result<PeerLinkStatusSnapshot, AppError> {
+        if !self.enabled.load(Ordering::Relaxed) {
+            self.set_enabled(true)?;
+        }
+        let (addrs, uri_pin, expected_node) = self.resolve_pair_target(&target)?;
+        let effective_pin = if pin_input.trim().is_empty() {
+            uri_pin.unwrap_or_default()
+        } else {
+            pin_input
+        };
+        let six_pin = normalize_pin_digits(&effective_pin)?;
+
+        let ep = self
+            .endpoint
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .ok_or_else(|| AppError::new(ErrorCode::PeerLinkError, "Peer Link endpoint offline"))?;
+        let client_cfg = build_quic_client_config(&self.identity, expected_node)?;
+        let conn = dial_first_reachable(&ep, client_cfg, &addrs).await?;
+        let peer_id = extract_peer_node_id(&conn)
+            .ok_or_else(|| AppError::new(ErrorCode::PeerAuthFailed, "Missing peer NodeId"))?
+            .to_ascii_lowercase();
+
+        let (mut send, mut recv) = open_tagged_bi(&conn, STREAM_TAG_PAIRING).await?;
+        let (spake_state, spake_msg_b64) = start_spake2_symmetric(&six_pin);
+        write_json_frame(
+            &mut send,
+            &PairHelloWire {
+                node_id: self.identity.node_id.clone(),
+                display_name: self.display_name.clone(),
+                platform: self.platform.clone(),
+                spake_msg_b64,
+            },
+        )
+        .await?;
+
+        let reply: PairReplyWire = read_json_frame(&mut recv).await?;
+        if !reply.accepted_hello {
+            return Err(AppError::new(
+                ErrorCode::PeerRateLimited,
+                reply
+                    .error
+                    .unwrap_or_else(|| "Pairing rejected".to_string()),
+            ));
+        }
+        let (transcript, sas) = finish_spake2_and_sas(
+            spake_state,
+            &reply.spake_msg_b64,
+            &self.identity.node_id,
+            &peer_id,
+        )?;
+        if !verify_pairing_proof(&peer_id, &transcript, "responder", &reply.proof_sig_b64) {
+            conn.close(10_u32.into(), b"bad-pin");
+            return Err(AppError::new(
+                ErrorCode::PeerAuthFailed,
+                "Incorrect 6-digit pairing code",
+            ));
+        }
+
+        self.pairing.set_active_view(Some(PairingSessionView {
+            session_id: uuid::Uuid::new_v4().to_string(),
+            peer_node_id: peer_id.clone(),
+            peer_short_id: format_short_node_id(&peer_id),
+            peer_name: reply.display_name.clone(),
+            peer_platform: reply.platform.clone(),
+            peer_addr: conn.remote_address().to_string(),
+            direction: PeerPairingDirection::Outgoing,
+            phase: PeerPairingPhase::AwaitingConfirm,
+            pin_code: Some(format_pin_display(&six_pin)),
+            sas_code: Some(sas.clone()),
+            expires_at_ms: Utc::now().timestamp_millis() + 60_000,
+            error: None,
+        }));
+        self.notify_state_changed();
+
+        write_json_frame(
+            &mut send,
+            &PairFinishWire {
+                proof_sig_b64: sign_pairing_proof(&self.identity, &transcript, "initiator"),
+            },
+        )
+        .await?;
+        let _ = send.finish();
+
+        let decision: PairDecisionWire =
+            tokio::time::timeout(Duration::from_secs(62), read_json_frame(&mut recv))
+                .await
+                .map_err(|_| {
+                    AppError::new(ErrorCode::PeerAuthFailed, "Confirmation timed out")
+                })??;
+        self.pairing.clear_session();
+
+        if !decision.approved {
+            self.notify_state_changed();
+            return Err(AppError::new(
+                ErrorCode::PeerAuthFailed,
+                "Peer declined pairing confirmation",
+            ));
+        }
+
+        let final_scope = decision.granted_scope.unwrap_or(desired_scope);
+        self.trust_store.upsert_signed_grant(
+            &peer_id,
+            &reply.display_name,
+            &reply.platform,
+            final_scope,
+            Some(conn.remote_address().to_string()),
+            None,
+        )?;
+        let _ = self.history.record_peer_audit(
+            &peer_id,
+            &reply.display_name,
+            "peer_paired_outbound",
+            &format!("SAS {sas}"),
+            Some(&conn.remote_address().to_string()),
+        );
+        let sess_svc = Arc::clone(self);
+        peer_rt()?.spawn(async move {
+            activate_trusted_session(sess_svc, peer_id, conn).await;
+        });
+        Ok(self.snapshot())
+    }
+
+    pub fn respond_inbound_pairing(
+        &self,
+        approve: bool,
+        scope: PeerCapabilityScope,
+    ) -> PeerLinkStatusSnapshot {
+        if let Ok(mut g) = self.inbound_decision_tx.lock() {
+            if let Some(tx) = g.take() {
+                let _ = tx.send((approve, scope));
+            }
+        }
+        if !approve {
+            self.pairing.clear_session();
+            self.notify_state_changed();
+        }
+        self.snapshot()
+    }
+
+    pub fn update_grant(
+        &self,
+        req: &PeerGrantUpdateRequest,
+    ) -> Result<PeerLinkStatusSnapshot, AppError> {
+        let updated = self.trust_store.update_grant(req)?;
+        let _ = self.history.record_peer_audit(
+            &updated.node_id,
+            &updated.display_name,
+            "grant_updated",
+            &format!("{:?}", updated.scope),
+            updated.last_addr.as_deref(),
+        );
+        self.refresh_kvm_targets();
+        self.notify_state_changed();
+        Ok(self.snapshot())
+    }
+
+    pub fn revoke_peer(&self, node_id: &str) -> Result<PeerLinkStatusSnapshot, AppError> {
+        let norm = node_id.trim().to_ascii_lowercase();
+        let _ = self.trust_store.revoke(&norm)?;
+        if let Ok(mut map) = self.live_peers.write() {
+            if let Some(entry) = map.remove(&norm) {
+                entry.conn.close(20_u32.into(), b"revoked");
+            }
+        }
+        let _ = self
+            .history
+            .record_peer_audit(&norm, "", "peer_revoked", "Revoked by user", None);
+        self.refresh_kvm_targets();
+        self.notify_state_changed();
+        Ok(self.snapshot())
+    }
+
+    pub async fn send_beam(
+        self: &Arc<Self>,
+        req: PeerBeamSendRequest,
+    ) -> Result<PeerLinkStatusSnapshot, AppError> {
+        let target_id = req.target_node_id.trim().to_ascii_lowercase();
+        if self.trust_store.verified_scope(&target_id).is_none() {
+            return Err(AppError::new(
+                ErrorCode::PeerAuthFailed,
+                "Target peer is not trusted",
+            ));
+        }
+        let pkt = build_outbound_beam(&req)?;
+        let conn = self.ensure_peer_connected(&target_id).await?;
+        let (mut send, mut recv) = open_tagged_bi(&conn, STREAM_TAG_BEAM).await?;
+        write_json_frame(&mut send, &pkt).await?;
+        let _ = send.finish();
+        let _ = tokio::time::timeout(Duration::from_secs(5), recv.read_u8()).await;
+        Ok(self.snapshot())
+    }
+
+    pub fn respond_beam(
+        &self,
+        beam_id: &str,
+        accept: bool,
+    ) -> Result<PeerLinkStatusSnapshot, AppError> {
+        let raw_opt = self
+            .held_beams
+            .lock()
+            .ok()
+            .and_then(|mut m| m.remove(beam_id));
+        if let Ok(mut q) = self.recent_beams.lock() {
+            if accept {
+                if let (Some(item), Some(raw)) = (q.iter_mut().find(|i| i.id == beam_id), raw_opt) {
+                    accept_held_beam(item, &raw)?;
+                }
+            } else {
+                q.retain(|i| i.id != beam_id);
+            }
+        }
+        self.notify_state_changed();
+        Ok(self.snapshot())
+    }
+
+    pub fn set_kvm_enabled(
+        self: &Arc<Self>,
+        enable: bool,
+        prompt_accessibility: bool,
+    ) -> Result<PeerKvmStatus, AppError> {
+        let targets = self.compute_eligible_kvm_targets();
+        let weak_sink = self.as_kvm_weak_sink();
+        let status = self
+            .kvm
+            .set_enabled(enable, prompt_accessibility, targets, &weak_sink)?;
+        self.notify_state_changed();
+        Ok(status)
+    }
+
+    pub fn toggle_kvm_cursor_lock(&self) -> PeerKvmStatus {
+        let st = self.kvm.toggle_cursor_lock();
+        self.notify_state_changed();
+        st
+    }
+
+    pub fn panic_disconnect(&self) -> PeerLinkStatusSnapshot {
+        self.kvm.stop_all(&self.as_kvm_weak_sink());
+        if let Ok(mut map) = self.live_peers.write() {
+            for (_, entry) in map.drain() {
+                entry.conn.close(99_u32.into(), b"panic");
+            }
+        }
+        self.pairing.clear_session();
+        let _ = self.history.record_peer_audit(
+            "all",
+            "All Peers",
+            "panic_disconnect",
+            "User triggered emergency disconnect",
+            None,
+        );
+        self.notify_state_changed();
+        self.snapshot()
+    }
+
+    pub fn shutdown_runtime(&self) {
+        self.enabled.store(false, Ordering::SeqCst);
+        self.quic_port.store(0, Ordering::SeqCst);
+        self.kvm.stop_all(&self.as_kvm_weak_sink());
+        if let Ok(mut st) = self.stop_tx.lock() {
+            if let Some(tx) = st.take() {
+                let _ = tx.send(true);
+            }
+        }
+        if let Ok(mut map) = self.live_peers.write() {
+            for (_, entry) in map.drain() {
+                entry.conn.close(0_u32.into(), b"shutdown");
+            }
+        }
+        if let Ok(mut ep) = self.endpoint.lock() {
+            if let Some(e) = ep.take() {
+                e.close(0_u32.into(), b"shutdown");
+            }
+        }
+        self.discovery.clear();
+        self.pairing.clear_session();
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -21,6 +21,7 @@ pub mod install_recipes;
 pub mod lsp_manager;
 pub mod notify_service;
 pub mod path_register;
+pub mod peer_link;
 pub mod platform;
 pub mod presets_builtin;
 pub mod pty_runner;

@@ -9,6 +9,9 @@ export type ActionId =
   | 'workspace.projectSearch'
   | 'workspace.historyCenter'
   | 'workspace.sshManager'
+  | 'workspace.peerLink'
+  | 'workspace.peerBeam'
+  | 'workspace.kvmLockCursor'
   | 'workspace.databasePanel'
   | 'workspace.shortcutsModal'
   | 'workspace.settings'
@@ -114,6 +117,27 @@ export const ACTION_SHORTCUTS: Record<ActionId, ShortcutBinding> = {
     macKeycap: ['Cmd', 'Shift', 'S'],
     winKeycap: ['Ctrl', 'Shift', 'S'],
     descriptionKey: 'titlebar.sshManagerAria',
+    scopes: GLOBAL_SCOPES,
+  },
+  'workspace.peerLink': {
+    id: 'workspace.peerLink',
+    macKeycap: ['Cmd', 'Opt', 'M'],
+    winKeycap: ['Ctrl', 'Alt', 'M'],
+    descriptionKey: 'shortcuts.peerLink',
+    scopes: GLOBAL_SCOPES,
+  },
+  'workspace.peerBeam': {
+    id: 'workspace.peerBeam',
+    macKeycap: ['Cmd', 'Shift', 'B'],
+    winKeycap: ['Ctrl', 'Shift', 'B'],
+    descriptionKey: 'shortcuts.peerBeam',
+    scopes: GLOBAL_SCOPES,
+  },
+  'workspace.kvmLockCursor': {
+    id: 'workspace.kvmLockCursor',
+    macKeycap: ['Cmd', 'Opt', 'K'],
+    winKeycap: ['Ctrl', 'Alt', 'K'],
+    descriptionKey: 'shortcuts.kvmLockCursor',
     scopes: GLOBAL_SCOPES,
   },
   'workspace.databasePanel': {

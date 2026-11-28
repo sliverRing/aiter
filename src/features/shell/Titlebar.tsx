@@ -13,6 +13,7 @@ import {
   encodeTooltipKeys,
   useHorizontalTabStrip,
 } from '@/design-system/primitives';
+import { usePeerLinkStore } from '@/features/peer-link';
 import { RemoteHostStatsBar, useRemoteStore } from '@/features/remote';
 import {
   aggregateTabStatus,
@@ -24,6 +25,7 @@ import {
 } from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
+import { WindowCaptionControls } from './WindowCaptionControls';
 import { captureCurrentShortcutContext } from './resolveWorkspaceShortcutContext';
 import { useWindowFullscreen } from './useWindowFullscreen';
 
@@ -57,6 +59,17 @@ export function Titlebar() {
   const tabs = useTerminalStore((s) => s.tabs);
   const setRemoteManagerOpen = useRemoteStore((s) => s.setManagerOpen);
   const remoteManagerOpen = useRemoteStore((s) => s.managerOpen);
+  const peerModalOpen = usePeerLinkStore((s) => s.modalOpen);
+  const setPeerModalOpen = usePeerLinkStore((s) => s.setModalOpen);
+  const panicDisconnectPeers = usePeerLinkStore((s) => s.panicDisconnect);
+  const [peerConnectedCount, kvmActiveTargetName] = usePeerLinkStore(
+    useShallow((s) => {
+      const snap = s.snapshot;
+      if (!snap) return [0, null] as const;
+      const connected = snap.trustedPeers.filter((p) => p.connected && p.signatureValid).length;
+      return [connected, snap.kvm.activeTargetName] as const;
+    }),
+  );
   const activeTabId = useTerminalStore((s) => s.activeTabId);
   const createTab = useTerminalStore((s) => s.createTab);
   const selectTab = useTerminalStore((s) => s.selectTab);
@@ -472,6 +485,40 @@ export function Titlebar() {
         >
           <SkinIcon name="command-palette" size={14} packId={packId} />
         </IconButton>
+        {peerConnectedCount > 0 || kvmActiveTargetName ? (
+          <div className="glass-pill inline-flex h-[24px] items-center gap-1 rounded-skin-sm pl-2 pr-1 text-[10.5px] font-medium text-primary">
+            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-status-added" />
+            <button
+              type="button"
+              onClick={() => setPeerModalOpen(true, kvmActiveTargetName ? 'kvm' : 'devices')}
+              className="cursor-pointer truncate hover:text-accent-alt"
+            >
+              {kvmActiveTargetName
+                ? t('titlebar.peerKvmActive', { name: kvmActiveTargetName })
+                : t('titlebar.peerConnectedCount', { count: peerConnectedCount })}
+            </button>
+            <button
+              type="button"
+              onClick={() => void panicDisconnectPeers()}
+              className="ml-0.5 cursor-pointer rounded-[4px] px-1 py-0.5 text-[10px] text-status-deleted hover:bg-hover"
+            >
+              {t('titlebar.peerPanicBtn')}
+            </button>
+          </div>
+        ) : null}
+        <IconButton
+          label={t('titlebar.peerLinkAria')}
+          shortcut={getShortcutKeycaps('workspace.peerLink')}
+          active={peerModalOpen}
+          onClick={() => {
+            setQuickOpenVisible(false);
+            setCommandPaletteVisible(false);
+            closeDraft();
+            setPeerModalOpen(!peerModalOpen);
+          }}
+        >
+          <SkinIcon name="peer-link" size={14} packId={packId} />
+        </IconButton>
         <IconButton
           label={
             workspaceKind === 'local-project'
@@ -524,6 +571,7 @@ export function Titlebar() {
           <SkinIcon name="settings" size={14} packId={packId} />
         </IconButton>
       </div>
+      <WindowCaptionControls />
       {viewMenu
         ? (() => {
             const targetTab = tabs.find((item) => item.id === viewMenu.tabId);

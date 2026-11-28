@@ -51,7 +51,7 @@ function readVersion() {
   const conf = JSON.parse(
     fs.readFileSync(path.join(ROOT_DIR, 'src-tauri', 'tauri.conf.json'), 'utf8'),
   );
-  return conf.version ?? '0.0.1';
+  return conf.version ?? '0.0.2';
 }
 
 function signAndPackageMacTarget({ triple, version, skipDmg, packExistingOnly, identity }) {
@@ -60,6 +60,7 @@ function signAndPackageMacTarget({ triple, version, skipDmg, packExistingOnly, i
   const appPath = path.join(bundleRoot, 'macos', 'Aiter.app');
   const mcpBinPath = path.join(appPath, 'Contents', 'MacOS', 'aiter-mcp');
   const ctlBinPath = path.join(appPath, 'Contents', 'MacOS', 'aiter-ctl');
+  const kvmBinPath = path.join(appPath, 'Contents', 'MacOS', 'aiter-kvm');
 
   if (!packExistingOnly) {
     const stageArgs = [path.join(ROOT_DIR, 'scripts', 'stage-sidecar-bins.mjs')];
@@ -85,6 +86,10 @@ function signAndPackageMacTarget({ triple, version, skipDmg, packExistingOnly, i
     console.error(`Missing required bundled CTL binary at ${ctlBinPath}`);
     process.exit(1);
   }
+  if (!fs.existsSync(kvmBinPath)) {
+    console.error(`Missing required bundled KVM binary at ${kvmBinPath}`);
+    process.exit(1);
+  }
 
   const hardenedFlags = identity.startsWith('Developer ID Application:')
     ? ['--options', 'runtime', '--timestamp']
@@ -108,6 +113,17 @@ function signAndPackageMacTarget({ triple, version, skipDmg, packExistingOnly, i
       '--identifier',
       'com.sliver.aiter.ctl',
       ctlBinPath,
+    ]);
+  }
+  if (fs.existsSync(kvmBinPath)) {
+    run('codesign', [
+      '--force',
+      ...hardenedFlags,
+      '--sign',
+      identity,
+      '--identifier',
+      'com.sliver.aiter.kvm',
+      kvmBinPath,
     ]);
   }
   run('codesign', [

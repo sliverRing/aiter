@@ -2,8 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, '[0-9]*.[0-9]*.[0-9]*']
   pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -54,3 +55,18 @@ jobs:
 
       - name: Run full verification suite
         run: pnpm verify
+
+      - name: Build Windows NSIS test installer
+        if: runner.os == 'Windows' && github.event_name != 'pull_request'
+        run: |
+          node scripts/stage-sidecar-bins.mjs
+          pnpm exec tauri build --bundles nsis -c src-tauri/tauri.sidecar.conf.json
+
+      - name: Upload Windows NSIS test installer artifact
+        if: runner.os == 'Windows' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Aiter-windows-x64-setup
+          path: src-tauri/target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+          retention-days: 7
