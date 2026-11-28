@@ -29,6 +29,7 @@ export interface GitChangesListProps {
   unstagedEntries?: Record<string, GitFileStatus> | undefined;
   ahead?: number | undefined;
   behind?: number | undefined;
+  upstream?: string | null | undefined;
   pulseMap: Record<string, number>;
   filterQuery: string;
   selectedPath: string | null;
@@ -46,6 +47,7 @@ export function GitChangesList({
   unstagedEntries,
   ahead = 0,
   behind = 0,
+  upstream = null,
   pulseMap,
   filterQuery,
   selectedPath,
@@ -235,6 +237,7 @@ export function GitChangesList({
         totalChangeCount={totalCount}
         ahead={ahead}
         behind={behind}
+        upstream={upstream}
         onMutated={notifyMutated}
       />
 

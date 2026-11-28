@@ -134,8 +134,13 @@ jobs:
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
         with:
           tagName: v__VERSION__
-          releaseName: 'Aiter v__VERSION__'
-          releaseBody: 'See the assets below to download and install this release.'
+          releaseName: 'Aiter v__VERSION__ (Preview)'
+          releaseBody: |
+            > **0.x 预览版破坏性演进声明 / Breaking Changes Notice**
+            > 当前处于 `0.x` 公开预览阶段，后续每次版本更新均可能包含本地配置与元数据的破坏性变更（`1.0` 正式版前不承诺跨版本向后兼容）。
+            > `0.x` preview builds evolve rapidly — subsequent updates will introduce breaking config or local metadata changes prior to `1.0`.
+            >
+            > 完整更新说明 / Full Changelog: https://aiter.3c3it.com/changelog.html
           releaseDraft: true
           prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
           args: ${{ matrix.args }}

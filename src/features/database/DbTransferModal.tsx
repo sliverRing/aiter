@@ -25,6 +25,7 @@ import {
   Switch,
   usePresence,
 } from '@/design-system/primitives';
+import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
 import { useDatabaseStore } from './store';
 
@@ -32,6 +33,7 @@ export function DbTransferModal() {
   const { t } = useI18n();
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
   const showToast = useToastStore((s) => s.showToast);
+  const requestConfirm = useWorkspaceStore((s) => s.requestConfirm);
 
   const open = useDatabaseStore((s) => s.transferModalOpen);
   const initialCtx = useDatabaseStore((s) => s.transferInitialTable);
@@ -117,7 +119,7 @@ export function DbTransferModal() {
     }
   };
 
-  const handleStart = async () => {
+  const executeTransfer = async () => {
     if (!connectionId || !filePath.trim()) return;
     const tid = `xfer-${Date.now()}`;
     setTransferId(tid);
@@ -167,6 +169,25 @@ export function DbTransferModal() {
     } finally {
       setRunning(false);
     }
+  };
+
+  const handleStart = () => {
+    if (!connectionId || !filePath.trim()) return;
+    if (direction === 'import' && format !== 'sql' && truncateBefore) {
+      const targetConn = sqlConns.find((c) => c.id === connectionId);
+      const targetLabel = tableName || 'target';
+      requestConfirm({
+        title: t('db.transferTruncateConfirmTitle'),
+        body: t('db.transferTruncateConfirmBody', { table: targetLabel }),
+        confirmLabel: t('db.transferTruncateConfirmAction'),
+        requireConfirmText: targetConn?.envTag === 'prod' && tableName ? tableName : undefined,
+        onConfirm: () => {
+          void executeTransfer();
+        },
+      });
+      return;
+    }
+    void executeTransfer();
   };
 
   return (

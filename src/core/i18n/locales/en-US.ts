@@ -202,6 +202,9 @@ export const enUS = {
   'titlebar.settingsAria': 'Settings',
   'titlebar.skinSwitcherAria': 'Switch Skin',
   'settings.title': 'Settings',
+  'settings.previewBadge': 'PREVIEW',
+  'settings.previewBreakingNote':
+    '0.x preview builds evolve rapidly; subsequent updates may introduce breaking config or local metadata changes prior to 1.0.',
   'settings.tabGeneral': 'General',
   'settings.tabAppearance': 'Appearance',
   'settings.tabCli': 'CLI & Snippets',
@@ -704,6 +707,23 @@ export const enUS = {
   'git.forcePushConfirmBody':
     'Push was rejected (common after Amend or Rebase). Retry with --force-with-lease (aborts if remote has unseen commits)?',
   'git.forcePushAction': 'Force Push (Safe)',
+  'git.amendPushedConfirmTitle': 'Amend already-pushed commit?',
+  'git.amendPushedConfirmBody':
+    'HEAD is already pushed to remote. Amending rewrites history and will require a safe force push.',
+  'git.amendPushedAction': 'Amend Anyway',
+  'sidebar.trashFileConfirmTitle': 'Move to Trash?',
+  'sidebar.trashFileConfirmBody': 'Move "{name}" to the system Trash?',
+  'sidebar.trashDirConfirmTitle': 'Move folder to Trash?',
+  'sidebar.trashDirConfirmBody': 'Move folder "{name}" and all its contents to the system Trash?',
+  'db.transferTruncateConfirmTitle': 'Truncate target table before import?',
+  'db.transferTruncateConfirmBody':
+    'This will TRUNCATE table "{table}" and erase all existing rows before importing. This cannot be undone.',
+  'db.transferTruncateConfirmAction': 'Truncate & Import',
+  'settings.cli.resetConfirmTitle': 'Reset built-in CLI presets?',
+  'settings.cli.resetConfirmBody':
+    'Restore default paths, arguments, and triggers for all built-in CLI presets?',
+  'settings.cli.deleteSnippetConfirmTitle': 'Delete this snippet?',
+  'settings.cli.deleteSnippetConfirmBody': 'Permanently delete snippet "/{trigger}" ({title})?',
   'git.syncSuccessToast': 'Synced: {summary}',
   'git.stagedGroupTitle': 'Staged',
   'git.unstagedGroupTitle': 'Changes',

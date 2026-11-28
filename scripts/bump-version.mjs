@@ -74,14 +74,16 @@ replaceInFileIfExists('official-website/sync-releases.mjs', (s) =>
     `$1'${nextVersion}'`,
   ),
 );
-replaceInFileIfExists('official-website/index.html', (s) =>
-  s
-    .replace(/("softwareVersion":\s*)"[^"]+"/, `$1"${nextVersion}"`)
-    .replace(
-      /(<span[^>]*\bdata-ver\b[^>]*>)v?[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(<\/span>)/g,
-      `$1v${nextVersion}$2`,
-    ),
-);
+for (const htmlRel of ['official-website/index.html', 'official-website/changelog.html']) {
+  replaceInFileIfExists(htmlRel, (s) =>
+    s
+      .replace(/("softwareVersion":\s*)"[^"]+"/, `$1"${nextVersion}"`)
+      .replace(
+        /(<(?:span|a)[^>]*\bdata-ver\b[^>]*>)v?[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(<\/(?:span|a)>)/g,
+        `$1v${nextVersion}$2`,
+      ),
+  );
+}
 replaceInFileIfExists('official-website/scripts/downloads.js', (s) =>
   s.replace(
     /(const\s+DEFAULT_MANIFEST\s*=\s*\{\r?\n\s*version:\s*)['"][^'"]+['"]/,

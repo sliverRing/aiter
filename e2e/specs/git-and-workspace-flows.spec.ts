@@ -25,11 +25,13 @@ test.describe('Git Smart Commit, Diverged Force-With-Lease, Stash & Search-Repla
     await pushBtn.click();
     await expect(pushBtn).not.toContainText('↑1');
 
-    // Amend already-pushed commit -> auto-fills subject, creates ahead/behind divergence
+    // Amend already-pushed commit -> prompts secondary confirmation before rewriting pushed history
     await appPage.getByRole('button', { name: 'Amend', exact: true }).click();
     await expect(msgInput).toHaveValue('feat: smart stage commit');
     await msgInput.fill('feat: smart stage commit (amended)');
     await appPage.getByRole('button', { name: '提交', exact: true }).click();
+    await expect(appPage.getByText('改写已推送的提交？')).toBeVisible();
+    await appPage.getByRole('button', { name: '继续 Amend' }).click();
 
     await expect(pushBtn).toContainText('↑1');
     await expect(appPage.getByRole('button', { name: /拉取/ })).toContainText('↓1');

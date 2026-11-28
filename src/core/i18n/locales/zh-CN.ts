@@ -199,6 +199,9 @@ export const zhCN = {
   'titlebar.settingsAria': '设置',
   'titlebar.skinSwitcherAria': '切换皮肤',
   'settings.title': '设置',
+  'settings.previewBadge': '预览版',
+  'settings.previewBreakingNote':
+    '0.x 预览阶段快速演进，后续版本更新均可能包含破坏性变更（1.0 前不承诺本地配置与元数据向后兼容）。',
   'settings.tabGeneral': '通用',
   'settings.tabAppearance': '外观',
   'settings.tabCli': 'CLI 与片段',
@@ -696,6 +699,22 @@ export const zhCN = {
   'git.forcePushConfirmBody':
     '推送被远端拒绝（常见于 Amend 或变基后）。使用 --force-with-lease 仅在远端无他人新提交时覆盖，是否继续？',
   'git.forcePushAction': '安全强推',
+  'git.amendPushedConfirmTitle': '改写已推送的提交？',
+  'git.amendPushedConfirmBody':
+    '当前 HEAD 已同步至远端，执行 Amend 将改写提交历史，后续推送需使用安全强推。',
+  'git.amendPushedAction': '继续 Amend',
+  'sidebar.trashFileConfirmTitle': '移到废纸篓？',
+  'sidebar.trashFileConfirmBody': '确定将「{name}」移到系统废纸篓？',
+  'sidebar.trashDirConfirmTitle': '将文件夹移到废纸篓？',
+  'sidebar.trashDirConfirmBody': '确定将文件夹「{name}」及其全部子内容移到系统废纸篓？',
+  'db.transferTruncateConfirmTitle': '清空目标表并导入？',
+  'db.transferTruncateConfirmBody':
+    '将在导入前对表「{table}」执行 TRUNCATE 清空现有数据，此操作不可撤销。',
+  'db.transferTruncateConfirmAction': '清空并导入',
+  'settings.cli.resetConfirmTitle': '恢复默认 CLI 预设？',
+  'settings.cli.resetConfirmBody': '将还原内置 CLI 的默认路径、参数与触发词配置。',
+  'settings.cli.deleteSnippetConfirmTitle': '删除此文本片段？',
+  'settings.cli.deleteSnippetConfirmBody': '将永久移除快捷片段「/{trigger}」（{title}）。',
   'git.syncSuccessToast': '同步完成：{summary}',
   'git.stagedGroupTitle': '已暂存',
   'git.unstagedGroupTitle': '更改',

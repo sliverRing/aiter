@@ -108,6 +108,7 @@ export function FileSidebar({
   const gitUnstagedEntries = useTreeStore((s) => s.gitUnstagedEntries);
   const gitAhead = useTreeStore((s) => s.gitAhead);
   const gitBehind = useTreeStore((s) => s.gitBehind);
+  const gitUpstream = useTreeStore((s) => s.gitUpstream);
   const recentPulseByPath = useTreeStore((s) => s.recentPulseByPath);
   const toggleDir = useTreeStore((s) => s.toggleDir);
   const toggleShowIgnored = useTreeStore((s) => s.toggleShowIgnored);
@@ -407,10 +408,19 @@ export function FileSidebar({
         });
         return;
       }
-      void trashEntry(node.relPath).then(
-        () => showToast(t('toast.trashed', { name: node.name }), 'info'),
-        (err: unknown) => showToast(formatAppError(normalizeIpcError(err), t), 'error'),
-      );
+      requestConfirm({
+        title: node.isDir ? t('sidebar.trashDirConfirmTitle') : t('sidebar.trashFileConfirmTitle'),
+        body: node.isDir
+          ? t('sidebar.trashDirConfirmBody', { name: node.name })
+          : t('sidebar.trashFileConfirmBody', { name: node.name }),
+        confirmLabel: t('sidebar.menu.trash'),
+        onConfirm: () => {
+          void trashEntry(node.relPath).then(
+            () => showToast(t('toast.trashed', { name: node.name }), 'info'),
+            (err: unknown) => showToast(formatAppError(normalizeIpcError(err), t), 'error'),
+          );
+        },
+      });
     }
   };
 
@@ -852,6 +862,7 @@ export function FileSidebar({
                     unstagedEntries={gitUnstagedEntries}
                     ahead={gitAhead}
                     behind={gitBehind}
+                    upstream={gitUpstream}
                     pulseMap={recentPulseByPath}
                     filterQuery={filterQuery}
                     selectedPath={selectedPath}

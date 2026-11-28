@@ -1,3 +1,4 @@
+import { AITER_APP_VERSION } from '@/core/appMeta';
 import { useI18n } from '@/core/i18n';
 import { type SemanticIconId, SkinIcon } from '@/design-system/icons';
 import { IconButton, Keycap, ModalShell, usePresence } from '@/design-system/primitives';
@@ -85,6 +86,22 @@ export function SettingsModal() {
             </button>
           );
         })}
+
+        {AITER_APP_VERSION.startsWith('0.') ? (
+          <div className="mt-auto rounded-skin-sm border border-subtle/60 bg-surface/45 px-2.5 py-2">
+            <div className="flex items-center justify-between gap-1.5">
+              <span className="font-mono text-[11px] font-semibold text-primary">
+                v{AITER_APP_VERSION}
+              </span>
+              <span className="rounded-[4px] bg-status-modified/15 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-status-modified">
+                {t('settings.previewBadge')}
+              </span>
+            </div>
+            <p className="mt-1 text-[10.5px] leading-[1.45] text-muted select-text">
+              {t('settings.previewBreakingNote')}
+            </p>
+          </div>
+        ) : null}
       </aside>
 
       <section className="flex min-w-0 flex-1 flex-col bg-drawer/88">

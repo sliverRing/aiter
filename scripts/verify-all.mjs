@@ -96,23 +96,34 @@ function checkStaticReleaseGates() {
     'utf8',
   );
   const protoVerMatch = termProto.match(/appVersion\.trim\(\)\s*\|\|\s*'([^']+)'/);
-  const siteDownloads = fs.readFileSync(
-    path.join(ROOT_DIR, 'official-website/scripts/downloads.js'),
-    'utf8',
-  );
-  const siteDlVerMatch = siteDownloads.match(/version:\s*'([^']+)'/);
-  const siteIndex = fs.readFileSync(path.join(ROOT_DIR, 'official-website/index.html'), 'utf8');
-  const siteJsonLdVerMatch = siteIndex.match(/"softwareVersion":\s*"([^"]+)"/);
-
   const versions = {
     'package.json': pkg.version,
     'src-tauri/tauri.conf.json': tauriConf.version,
     'src-tauri/Cargo.toml': cargoVerMatch?.[1] ?? '',
     'src/core/appMeta.ts': metaVerMatch?.[1] ?? '',
     'src/core/utils/terminalProtocol.ts': protoVerMatch?.[1] ?? '',
-    'official-website/scripts/downloads.js': siteDlVerMatch?.[1] ?? '',
-    'official-website/index.html': siteJsonLdVerMatch?.[1] ?? '',
   };
+  const websiteDir = path.join(ROOT_DIR, 'official-website');
+  if (fs.existsSync(websiteDir)) {
+    const siteDownloads = fs.readFileSync(path.join(websiteDir, 'scripts/downloads.js'), 'utf8');
+    const siteDlVerMatch = siteDownloads.match(/version:\s*'([^']+)'/);
+    const siteIndex = fs.readFileSync(path.join(websiteDir, 'index.html'), 'utf8');
+    const siteJsonLdVerMatch = siteIndex.match(/"softwareVersion":\s*"([^"]+)"/);
+    const siteChangelog = fs.readFileSync(path.join(websiteDir, 'changelog.html'), 'utf8');
+    const siteClVerMatch = siteChangelog.match(/"softwareVersion":\s*"([^"]+)"/);
+    versions['official-website/scripts/downloads.js'] = siteDlVerMatch?.[1] ?? '';
+    versions['official-website/index.html'] = siteJsonLdVerMatch?.[1] ?? '';
+    versions['official-website/changelog.html'] = siteClVerMatch?.[1] ?? '';
+
+    const changelogSyncScript = path.join(websiteDir, 'sync-changelog.mjs');
+    const clRes = spawnSync(process.execPath, [changelogSyncScript, '--verify'], {
+      cwd: ROOT_DIR,
+      stdio: 'inherit',
+    });
+    if (clRes.status !== 0) {
+      process.exit(clRes.status ?? 1);
+    }
+  }
   const distinct = new Set(Object.values(versions));
   if (distinct.size !== 1 || distinct.has('')) {
     console.error('Version SSOT mismatch detected:', versions);

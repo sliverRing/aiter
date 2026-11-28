@@ -16,6 +16,7 @@ export interface GitCommitSyncBarProps {
   totalChangeCount: number;
   ahead: number;
   behind: number;
+  upstream?: string | null | undefined;
   onMutated: () => void;
 }
 
@@ -31,6 +32,7 @@ export function GitCommitSyncBar({
   totalChangeCount,
   ahead,
   behind,
+  upstream = null,
   onMutated,
 }: GitCommitSyncBarProps) {
   const { t } = useI18n();
@@ -58,16 +60,7 @@ export function GitCommitSyncBar({
     }
   };
 
-  const handleCommit = async () => {
-    const trimmed = message.trim();
-    if (!trimmed) {
-      showToast(t('git.commitEmptyHint'), 'info');
-      return;
-    }
-    if (stagedCount === 0 && totalChangeCount === 0 && !amend) {
-      showToast(t('git.commitNoChangesHint'), 'info');
-      return;
-    }
+  const executeCommit = async (trimmed: string) => {
     if (committing || syncingAction !== null) return;
     setCommitting(true);
     try {
@@ -84,6 +77,31 @@ export function GitCommitSyncBar({
     } finally {
       setCommitting(false);
     }
+  };
+
+  const handleCommit = async () => {
+    const trimmed = message.trim();
+    if (!trimmed) {
+      showToast(t('git.commitEmptyHint'), 'info');
+      return;
+    }
+    if (stagedCount === 0 && totalChangeCount === 0 && !amend) {
+      showToast(t('git.commitNoChangesHint'), 'info');
+      return;
+    }
+    if (committing || syncingAction !== null) return;
+    if (amend && ahead === 0 && Boolean(upstream)) {
+      requestConfirm({
+        title: t('git.amendPushedConfirmTitle'),
+        body: t('git.amendPushedConfirmBody'),
+        confirmLabel: t('git.amendPushedAction'),
+        onConfirm: () => {
+          void executeCommit(trimmed);
+        },
+      });
+      return;
+    }
+    await executeCommit(trimmed);
   };
 
   const handleSync = async (action: GitSyncAction) => {

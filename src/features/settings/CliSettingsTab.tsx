@@ -9,6 +9,7 @@ import { CliBrandEmblem, SkinIcon } from '@/design-system/icons';
 import { Select, Switch } from '@/design-system/primitives';
 import { usePresetStore } from '@/features/presets';
 import { useDraftStore, useTerminalStore } from '@/features/terminal';
+import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
 
 const NEWLINE_OPTIONS = [
@@ -72,6 +73,7 @@ export function CliSettingsTab() {
   const openPathRegisterModal = usePresetStore((s) => s.openPathRegisterModal);
   const openInstallModal = usePresetStore((s) => s.openInstallModal);
   const showToast = useToastStore((s) => s.showToast);
+  const requestConfirm = useWorkspaceStore((s) => s.requestConfirm);
 
   const snippets = useDraftStore((s) => s.snippets);
   const saveSnippets = useDraftStore((s) => s.saveSnippets);
@@ -159,13 +161,18 @@ export function CliSettingsTab() {
     }
   };
 
-  const handleResetBuiltins = async () => {
-    try {
-      await resetBuiltinPresets();
-      showToast(t('settings.cli.resetDefaultsToast'), 'info');
-    } catch (err: unknown) {
-      showToast(formatAppError(normalizeIpcError(err)), 'error');
-    }
+  const handleResetBuiltins = () => {
+    requestConfirm({
+      title: t('settings.cli.resetConfirmTitle'),
+      body: t('settings.cli.resetConfirmBody'),
+      confirmLabel: t('settings.cli.resetDefaultsBtn'),
+      onConfirm: () => {
+        void resetBuiltinPresets().then(
+          () => showToast(t('settings.cli.resetDefaultsToast'), 'info'),
+          (err: unknown) => showToast(formatAppError(normalizeIpcError(err)), 'error'),
+        );
+      },
+    });
   };
 
   const addTrigger = (preset: CliPreset, raw: string) => {
@@ -709,7 +716,19 @@ export function CliSettingsTab() {
                       type="button"
                       aria-label={t('settings.cli.deleteSnippetAria')}
                       data-tooltip={t('settings.cli.deleteSnippetAria')}
-                      onClick={() => void saveSnippets(snippets.filter((s) => s.id !== snippet.id))}
+                      onClick={() =>
+                        requestConfirm({
+                          title: t('settings.cli.deleteSnippetConfirmTitle'),
+                          body: t('settings.cli.deleteSnippetConfirmBody', {
+                            trigger: snippet.trigger,
+                            title: snippet.title,
+                          }),
+                          confirmLabel: t('remote.deleteBtn'),
+                          onConfirm: () => {
+                            void saveSnippets(snippets.filter((s) => s.id !== snippet.id));
+                          },
+                        })
+                      }
                       className="cursor-pointer rounded-[4px] p-1 text-muted hover:bg-hover hover:text-status-deleted"
                     >
                       <SkinIcon name="trash" size={14} packId={packId} />
