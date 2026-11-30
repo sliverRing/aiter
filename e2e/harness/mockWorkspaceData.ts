@@ -7,6 +7,7 @@ import type {
   GitBranchOverview,
   GitStatusSnapshot,
   HotExitState,
+  PresetInstallRecipes,
   ProjectConfig,
 } from '../../src/core/contracts/generated';
 
@@ -17,6 +18,7 @@ export interface MockHarnessSeed {
   projectRoot: string;
   homeDir: string;
   openProjectOnBoot: boolean;
+  install?: { recipes: PresetInstallRecipes[]; exitCode: number; detected: DetectResult };
   database?: { connections: DbConnectionConfig[]; hotExit: HotExitState };
   settings: AppSettings;
   presets: CliPreset[];

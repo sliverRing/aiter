@@ -2,7 +2,7 @@ import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState }
 
 import type { CliPreset, DetectResult } from '@/core/contracts/generated';
 import { formatAppError, useI18n } from '@/core/i18n';
-import { gitWorktreeCreate, normalizeIpcError, pickExecutableFile } from '@/core/ipc';
+import { gitWorktreeCreate, normalizeIpcError } from '@/core/ipc';
 import { useToastStore } from '@/core/toast';
 import { CliBrandEmblem, SkinIcon } from '@/design-system/icons';
 import { Keycap, SkinAmbientStage, hasOpenModalInStack } from '@/design-system/primitives';
@@ -38,7 +38,7 @@ export function QuickLauncher({ paneId, isFocused }: QuickLauncherProps) {
   const detectMap = usePresetStore((s) => s.detectMap);
   const isDetecting = usePresetStore((s) => s.isDetecting);
   const rescanPresets = usePresetStore((s) => s.rescanPresets);
-  const savePresets = usePresetStore((s) => s.savePresets);
+  const handleLocateBinary = usePresetStore((s) => s.locatePresetBinary);
   const openPathRegisterModal = usePresetStore((s) => s.openPathRegisterModal);
   const openInstallModal = usePresetStore((s) => s.openInstallModal);
   const getPresetById = usePresetStore((s) => s.getPresetById);
@@ -72,21 +72,6 @@ export function QuickLauncher({ paneId, isFocused }: QuickLauncherProps) {
     }
     return servers;
   }, [hosts, workspaceKind]);
-
-  const handleLocateBinary = async (target: CliPreset) => {
-    const selected = await pickExecutableFile(t('launcher.locateBinTitle'));
-    if (!selected) return;
-    try {
-      const next = presets.map((p) =>
-        p.id === target.id ? { ...p, command: selected, detectBin: selected } : p,
-      );
-      await savePresets(next);
-      await rescanPresets();
-      showToast(t('launcher.binUpdatedToast', { name: target.name }), 'info');
-    } catch (err: unknown) {
-      showToast(formatAppError(normalizeIpcError(err)), 'error');
-    }
-  };
 
   const launchPresetWithOptionalWorktree = useCallback(
     async (preset: CliPreset, detect?: DetectResult) => {

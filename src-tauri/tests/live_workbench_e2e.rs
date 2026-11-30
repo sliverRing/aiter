@@ -509,6 +509,7 @@ fn live_pty_and_sqlite_prod_guard_e2e() -> Result<(), String> {
         let spawned = pty_mgr
             .spawn(
                 &PtySpawnRequest {
+                    install_recipe_id: None,
                     window_label: "main".to_string(),
                     pane_id: Some("pane-live".to_string()),
                     cwd: Some(sandbox.root.to_string_lossy().to_string()),

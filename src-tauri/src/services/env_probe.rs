@@ -171,6 +171,8 @@ pub fn probe_blocking(shell_override: Option<&str>) -> ResolvedEnv {
     let (source, mut env_map) = read_shell_environment(&shell);
     hydrate_essential_env(&mut env_map);
     let native_path = env_map.get("PATH").cloned().unwrap_or_default();
+    #[cfg(windows)]
+    let native_path = super::windows_path::refresh_native_path(&native_path);
     env_map.insert("PATH".to_string(), merge_fallback_paths(&native_path));
 
     ResolvedEnv {
@@ -383,7 +385,6 @@ pub fn merge_fallback_paths(existing: &str) -> String {
             ordered.push(segment);
         }
     }
-    #[cfg(not(windows))]
     for candidate in supplemental_paths() {
         if candidate.is_dir() && seen.insert(candidate.clone()) {
             ordered.push(candidate);
@@ -400,6 +401,26 @@ pub fn merge_fallback_paths(existing: &str) -> String {
         },
         |os| os.to_string_lossy().to_string(),
     )
+}
+
+#[cfg(windows)]
+fn supplemental_paths() -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for (key, suffix) in [
+        ("USERPROFILE", ".local/bin"),
+        ("APPDATA", "npm"),
+        ("LOCALAPPDATA", "agy/bin"),
+        ("LOCALAPPDATA", "Programs/OpenAI/Codex/bin"),
+        ("LOCALAPPDATA", "Microsoft/WinGet/Links"),
+        ("UV_TOOL_BIN_DIR", ""),
+        ("PIPX_BIN_DIR", ""),
+        ("NPM_CONFIG_PREFIX", ""),
+    ] {
+        if let Some(base) = std::env::var_os(key).filter(|v| !v.is_empty()) {
+            paths.push(PathBuf::from(base).join(suffix));
+        }
+    }
+    paths
 }
 
 #[cfg(not(windows))]
@@ -514,6 +535,13 @@ fn expand_tilde(raw: &str) -> PathBuf {
     PathBuf::from(raw)
 }
 
+fn same_directory(left: &Path, right: &Path) -> bool {
+    #[cfg(windows)]
+    return super::windows_path::dir_key(left) == super::windows_path::dir_key(right);
+    #[cfg(not(windows))]
+    return left == right;
+}
+
 pub fn detect_executable_three_state(
     bin: &str,
     native_path: &str,
@@ -536,7 +564,7 @@ pub fn detect_executable_three_state(
             let parent_dir = abs.parent().map(|p| p.to_string_lossy().to_string());
             let in_native = abs.parent().is_some_and(|dir| {
                 std::env::split_paths(native_path)
-                    .any(|entry| !entry.as_os_str().is_empty() && entry == dir)
+                    .any(|entry| !entry.as_os_str().is_empty() && same_directory(&entry, dir))
             });
             return DetectResult {
                 installed: true,
@@ -591,9 +619,16 @@ fn is_executable(path: &Path) -> bool {
         .is_ok_and(|m| m.is_file() && (m.permissions().mode() & 0o111) != 0)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
 fn is_executable(path: &Path) -> bool {
-    path.is_file()
+    path.extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|ext| {
+            ["exe", "com", "cmd", "bat"]
+                .iter()
+                .any(|known| ext.eq_ignore_ascii_case(known))
+        })
+        && path.is_file()
 }
 
 pub fn apply_env_map<S: std::hash::BuildHasher>(

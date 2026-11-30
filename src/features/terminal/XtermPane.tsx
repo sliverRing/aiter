@@ -6,6 +6,7 @@ import { Terminal } from '@xterm/xterm';
 import { useEffect, useRef, useState } from 'react';
 
 import { AITER_APP_VERSION } from '@/core/appMeta';
+import type { PtyExitEvent } from '@/core/contracts/generated';
 import { formatAppError, translate, useI18n } from '@/core/i18n';
 import {
   clipboardReadText,
@@ -257,7 +258,6 @@ export function XtermPane({
     const isMac = isMacPlatform();
     let hoveredLink: HoveredLinkState | null = null;
     let interceptedTuiLink: ResolvedTerminalLinkTarget | null = null;
-    let handledInstallCompletion = false;
     const hoverPopup = createTerminalHoverPopup(host);
 
     const getLinkContext = (): TerminalLinkContext => {
@@ -608,32 +608,6 @@ export function XtermPane({
         }
         if (completed.exitCode === 0) {
           setFailedBlock(null);
-          const installTarget = launchSpec.installTarget;
-          if (installTarget && !handledInstallCompletion) {
-            handledInstallCompletion = true;
-            void usePresetStore
-              .getState()
-              .rescanPresets()
-              .then(() => {
-                if (disposed) return;
-                const updated = usePresetStore.getState().detectMap[installTarget.presetId];
-                if (!updated?.installed) return;
-                if (
-                  updated.status === 'foundOutsidePath' &&
-                  installTarget.autoRegisterPath &&
-                  updated.missingPathDir
-                ) {
-                  usePresetStore.getState().openPathRegisterModal(updated.missingPathDir);
-                } else {
-                  showGlobalToast(
-                    translate()('installModal.installedReadyToast', {
-                      name: installTarget.presetName,
-                    }),
-                    'info',
-                  );
-                }
-              });
-          }
         } else if (completed.exitCode !== null && completed.exitCode !== 130) {
           const blockData = blockTracker.extractBlockOutput(completed.id);
           const cwd = useTerminalStore.getState().panes[paneId]?.liveCwd ?? projectRootRef.current;
@@ -821,11 +795,26 @@ export function XtermPane({
       const { pixelWidth, pixelHeight } = measureTerminalPixels(term, host);
       const initialCols = Math.max(10, term.cols || 80);
       const initialRows = Math.max(4, term.rows || 24);
+      const pane = useTerminalStore.getState().panes[paneId];
+      const install = pane?.installFinished ? undefined : launchSpec.installTarget;
+      // Set up the callback before spawning: a short-lived installer can exit before IPC returns.
+      let onInstallExit: ((event: PtyExitEvent) => void) | undefined;
+      const exit = install
+        ? new Promise<PtyExitEvent>((resolve) => {
+            onInstallExit = resolve;
+          })
+        : null;
+      const isCurrent = () => !disposed && myGen === spawnGen;
+      const returnToShell = () => {
+        useTerminalStore.getState().finishPaneInstall(paneId, launchSpec);
+        spawnSession();
+      };
       void ptySpawn(
         {
           windowLabel,
           paneId,
           cwd: launchSpec.cwdOverride || initialCwdRef.current || projectRootRef.current,
+          ...(install ? { installRecipeId: install.recipeId } : {}),
           presetId: launchSpec.presetId,
           command: launchSpec.command,
           args: launchSpec.args.length > 0 ? launchSpec.args : null,
@@ -839,8 +828,9 @@ export function XtermPane({
           pixelHeight,
         },
         (chunk) => {
-          if (!disposed && myGen === spawnGen) term.write(chunk);
+          if (isCurrent()) term.write(chunk);
         },
+        onInstallExit,
       ).then(
         (resp) => {
           if (disposed || myGen !== spawnGen) {
@@ -864,6 +854,42 @@ export function XtermPane({
             pendingProtocolReplies = [];
             dispatchProtocolReply(resp.ptyId, queued);
           }
+          if (exit && install) {
+            void exit.then(async (event) => {
+              if (!isCurrent() || event.ptyId !== resp.ptyId) return;
+              activePtyId = null;
+              useTerminalStore.getState().clearPanePty(paneId, event.ptyId);
+              if (event.exitCode === 0) {
+                await usePresetStore.getState().rescanPresets();
+                if (!isCurrent()) return;
+                const { detectMap, error, openPathRegisterModal } = usePresetStore.getState();
+                const result = detectMap[install.presetId];
+                if (!error) {
+                  if (
+                    result?.status === 'foundOutsidePath' &&
+                    install.autoRegisterPath &&
+                    result.missingPathDir
+                  ) {
+                    openPathRegisterModal(result.missingPathDir);
+                  } else {
+                    const key = result?.installed
+                      ? 'installModal.installedReadyToast'
+                      : 'installModal.notDetectedToast';
+                    showGlobalToast(
+                      translate()(key, { name: install.presetName }),
+                      result?.installed ? 'info' : 'error',
+                    );
+                  }
+                }
+              } else {
+                showGlobalToast(
+                  translate()('installModal.failedToast', { name: install.presetName }),
+                  'error',
+                );
+              }
+              returnToShell();
+            });
+          }
           if (cliKind) {
             const spawnedPane = useTerminalStore.getState().panes[paneId];
             sessionBinder.setSpawnContext({
@@ -883,6 +909,7 @@ export function XtermPane({
               useTerminalStore.getState().fallbackPaneToResumeSkeleton(paneId, 'resume-failed');
             }
             showGlobalToast(formatAppError(normalizeIpcError(err), translate()), 'error');
+            if (install) returnToShell();
           }
         },
       );
@@ -893,8 +920,10 @@ export function XtermPane({
         ? Math.min(450, (paneIndexRef.current - 1) * 90)
         : 0;
     const initialSpawnTimer =
-      staggerMs > 0 ? setTimeout(() => spawnSession(false), staggerMs) : null;
-    if (staggerMs === 0) {
+      staggerMs > 0 || launchSpec.installTarget
+        ? setTimeout(() => spawnSession(false), staggerMs)
+        : null;
+    if (initialSpawnTimer === null) {
       spawnSession(false);
     }
 

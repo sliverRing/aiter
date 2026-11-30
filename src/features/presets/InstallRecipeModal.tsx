@@ -1,13 +1,8 @@
 import { useEffect, useState } from 'react';
 
-import type { CliPreset } from '@/core/contracts/generated';
-import { formatAppError, useI18n } from '@/core/i18n';
-import {
-  clipboardWriteText,
-  normalizeIpcError,
-  openExternalUrl,
-  pickExecutableFile,
-} from '@/core/ipc';
+import type { CliPreset, InstallRecipe } from '@/core/contracts/generated';
+import { useI18n } from '@/core/i18n';
+import { clipboardWriteText, openExternalUrl } from '@/core/ipc';
 import { CliBrandEmblem, SkinIcon } from '@/design-system/icons';
 import {
   CodeSnippetBlock,
@@ -23,20 +18,18 @@ export interface InstallRecipeModalProps {
   onRunInstall: (
     paneId: string | null,
     preset: CliPreset,
-    command: string,
+    recipe: InstallRecipe,
     autoRegisterPath: boolean,
   ) => void;
-  onToast?: (text: string, tone?: 'info' | 'error') => void;
 }
 
-export function InstallRecipeModal({ onRunInstall, onToast }: InstallRecipeModalProps) {
+export function InstallRecipeModal({ onRunInstall }: InstallRecipeModalProps) {
   const { t } = useI18n();
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
   const target = usePresetStore((s) => s.installModalTarget);
-  const presets = usePresetStore((s) => s.presets);
+  const locatePresetBinary = usePresetStore((s) => s.locatePresetBinary);
+  const isDetecting = usePresetStore((s) => s.isDetecting);
   const recipesById = usePresetStore((s) => s.installRecipes);
-  const savePresets = usePresetStore((s) => s.savePresets);
-  const rescanPresets = usePresetStore((s) => s.rescanPresets);
   const closeModal = usePresetStore((s) => s.closeInstallModal);
   const { mounted, phase } = usePresence(target !== null, 150);
 
@@ -47,44 +40,28 @@ export function InstallRecipeModal({ onRunInstall, onToast }: InstallRecipeModal
 
   useEffect(() => {
     if (!target) return;
-    const list = usePresetStore.getState().installRecipes[target.preset.id]?.recipes ?? [];
-    const defaultRecipe = list.find((r) => r.recommended) ?? list[0];
-    setSelectedId(defaultRecipe?.id ?? '');
+    setSelectedId('');
     setAutoRegister(true);
   }, [target]);
 
-  useEffect(() => {
-    if (selectedId || recipes.length === 0) return;
-    const defaultRecipe = recipes.find((r) => r.recommended) ?? recipes[0];
-    if (defaultRecipe) setSelectedId(defaultRecipe.id);
-  }, [selectedId, recipes]);
-
   if (!mounted || !target) return null;
 
-  const activeRecipe = recipes.find((r) => r.id === selectedId) ?? recipes[0] ?? null;
+  const activeRecipe =
+    recipes.find((r) => r.id === selectedId && r.available) ??
+    recipes.find((r) => r.recommended && r.available) ??
+    recipes.find((r) => r.available) ??
+    recipes[0];
   const anyAvailable = recipes.some((r) => r.available);
 
   const handleRun = () => {
-    if (!activeRecipe) return;
+    if (isDetecting || !activeRecipe?.available) return;
     const { paneId, preset } = target;
     closeModal();
-    onRunInstall(paneId, preset, activeRecipe.command, autoRegister);
+    onRunInstall(paneId, preset, activeRecipe, autoRegister);
   };
 
   const handleLocateExisting = async () => {
-    const selected = await pickExecutableFile(t('launcher.locateBinTitle'));
-    if (!selected) return;
-    try {
-      const next = presets.map((p) =>
-        p.id === target.preset.id ? { ...p, command: selected, detectBin: selected } : p,
-      );
-      await savePresets(next);
-      await rescanPresets();
-      onToast?.(t('launcher.binUpdatedToast', { name: target.preset.name }), 'info');
-      closeModal();
-    } catch (err: unknown) {
-      onToast?.(formatAppError(normalizeIpcError(err), t), 'error');
-    }
+    if (await locatePresetBinary(target.preset)) closeModal();
   };
 
   return (
@@ -128,7 +105,7 @@ export function InstallRecipeModal({ onRunInstall, onToast }: InstallRecipeModal
             </button>
             <button
               type="button"
-              disabled={!activeRecipe}
+              disabled={isDetecting || !activeRecipe?.available}
               onClick={handleRun}
               className="skin-btn-primary inline-flex h-[30px] cursor-pointer items-center gap-1.5 px-3.5 text-[11.5px] font-medium disabled:opacity-45"
             >
@@ -148,6 +125,7 @@ export function InstallRecipeModal({ onRunInstall, onToast }: InstallRecipeModal
             ariaLabel={t('installModal.title', { name: target.preset.name })}
             options={recipes.map((recipe) => ({
               id: recipe.id,
+              disabled: !recipe.available,
               label: recipe.label,
               badge: recipe.recommended ? (
                 <span className="rounded-[4px] bg-accent/18 px-1 py-0.5 text-[9.5px] font-medium text-accent">
@@ -162,7 +140,7 @@ export function InstallRecipeModal({ onRunInstall, onToast }: InstallRecipeModal
           />
         ) : null}
 
-        {!anyAvailable ? (
+        {!anyAvailable && !isDetecting ? (
           <div className="skin-card-section px-3 py-2 text-[11px] text-muted">
             {t('installModal.noManagerHint')}
           </div>

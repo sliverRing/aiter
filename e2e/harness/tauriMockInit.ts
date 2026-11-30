@@ -12,6 +12,7 @@ export interface SpawnedPtySnapshot {
   ptyId: string;
   paneId: string | null;
   presetId: string | null;
+  installRecipeId: string | null;
   command: string | null;
   args: string[];
   cwd: string;
@@ -52,6 +53,9 @@ declare global {
 
 export function installTauriHarness(seed: MockHarnessSeed): void {
   const STORAGE_KEY = '__aiter_e2e_persisted_v1__';
+  const registeredDirs = new Set<string>();
+  if (seed.install)
+    Object.defineProperty(navigator, 'platform', { configurable: true, value: 'Win32' });
 
   interface PersistedState {
     settings: MockHarnessSeed['settings'];
@@ -429,7 +433,38 @@ export function installTauriHarness(seed: MockHarnessSeed): void {
       case 'presets_detect':
         return structuredClone(seed.detectMap);
       case 'presets_install_recipes':
-        return [];
+        return structuredClone(seed.install?.recipes ?? []);
+      case 'env_list_path_registrations':
+        return [...registeredDirs];
+      case 'env_apply_path_register':
+      case 'env_undo_path_register': {
+        const dir = String(rec.targetDir);
+        const apply = cmd === 'env_apply_path_register';
+        if (apply) registeredDirs.add(dir);
+        else registeredDirs.delete(dir);
+        for (const result of Object.values(seed.detectMap)) {
+          if (result.binPath?.startsWith(`${dir}\\`)) {
+            result.status = apply ? 'inPath' : 'foundOutsidePath';
+            result.missingPathDir = apply ? null : dir;
+          }
+        }
+        return {
+          configPath: 'HKCU\\Environment\\Path',
+          backupPath: 'HKCU\\Software\\Aiter',
+          applied: true,
+          canUndo: apply,
+        };
+      }
+      case 'env_plan_path_register':
+        return {
+          targetDir: rec.targetDir,
+          shell: 'Windows',
+          configPath: 'HKCU\\Environment\\Path',
+          backupPath: 'HKCU\\Software\\Aiter',
+          snippet: rec.targetDir,
+          alreadyRegistered: registeredDirs.has(String(rec.targetDir)),
+          canUndo: registeredDirs.has(String(rec.targetDir)),
+        };
       case 'snippets_list':
         return [];
       case 'snippets_save':
@@ -902,6 +937,7 @@ export function installTauriHarness(seed: MockHarnessSeed): void {
           ptyId,
           paneId: req.paneId,
           presetId: req.presetId,
+          installRecipeId: req.installRecipeId ?? null,
           command: req.command,
           args: spawnArgs,
           cwd: resolvedCwd,
@@ -916,8 +952,32 @@ export function installTauriHarness(seed: MockHarnessSeed): void {
         };
         livePtys.set(ptyId, entry);
 
+        if (req.installRecipeId && seed.install) {
+          const preset = seed.install.recipes.find((p) =>
+            p.recipes.some((r) => r.id === req.installRecipeId),
+          );
+          if (!preset) throw new Error('Unknown test install recipe');
+          const id = channelId;
+          if (id === null) throw new Error('Missing install exit channel');
+          const outputIndex = entry.channelIndex++;
+          seed.detectMap[preset.presetId] = seed.install.detected;
+          // Intentionally finish before the spawn response to cover a fast installer.
+          runCallback(id, {
+            index: entry.channelIndex++,
+            message: { ptyId, exitCode: seed.install.exitCode, signal: null },
+          });
+          // Large PTY chunks are fetched asynchronously by Tauri and can arrive last.
+          runCallback(id, {
+            index: outputIndex,
+            message: encoder.encode(
+              `${'installer output\r\n'.repeat(128)}installer-final-line\r\n`,
+            ),
+          });
+          runCallback(id, { index: entry.channelIndex, end: true });
+        }
         const resolvedTitle = req.command || 'zsh';
         setTimeout(() => {
+          if (req.installRecipeId) return;
           if (cliKind === 'antigravity') {
             sendPtyBytes(
               entry,
@@ -1068,6 +1128,7 @@ export function installTauriHarness(seed: MockHarnessSeed): void {
             ptyId: p.ptyId,
             paneId: p.paneId,
             presetId: p.presetId,
+            installRecipeId: p.installRecipeId,
             command: p.command,
             args: [...p.args],
             cwd: p.cwd,

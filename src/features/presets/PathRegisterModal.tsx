@@ -76,7 +76,7 @@ export function PathRegisterModal({ onToast }: PathRegisterModalProps) {
   const handleUndo = async () => {
     setSubmitting(true);
     try {
-      const res = await envUndoPathRegister();
+      const res = await envUndoPathRegister(targetDir);
       await rescanPresets();
       onToast(t('pathRegister.undoneToast', { path: res.configPath }), 'info');
       closeModal();
@@ -109,7 +109,7 @@ export function PathRegisterModal({ onToast }: PathRegisterModalProps) {
                   onClick={() => void handleUndo()}
                   className="glass-pill h-[30px] cursor-pointer rounded-skin-sm px-3 text-[11.5px] text-secondary hover:text-primary disabled:opacity-50"
                 >
-                  {t('pathRegister.undoBtn')}
+                  {t(plan.shell === 'Windows' ? 'pathRegister.undoDir' : 'pathRegister.undoBtn')}
                 </button>
               ) : null}
             </div>

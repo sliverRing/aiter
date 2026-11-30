@@ -576,6 +576,7 @@ pub fn run() {
             commands::pty::pty_export_bytes,
             commands::env::env_get_summary,
             commands::env::env_plan_path_register,
+            commands::env::env_list_path_registrations,
             commands::env::env_apply_path_register,
             commands::env::env_undo_path_register,
             commands::window::window_set_vibrancy,

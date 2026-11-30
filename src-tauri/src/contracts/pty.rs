@@ -63,6 +63,9 @@ pub struct PtySpawnRequest {
     pub pane_id: Option<String>,
     pub cwd: Option<String>,
     pub preset_id: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub install_recipe_id: Option<String>,
     pub command: Option<String>,
     pub args: Option<Vec<String>>,
     pub env: Option<HashMap<String, String>>,

@@ -47,6 +47,7 @@ export {
 export {
   envApplyPathRegister,
   envGetSummary,
+  envListPathRegistrations,
   envPlanPathRegister,
   envUndoPathRegister,
 } from './env';

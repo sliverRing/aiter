@@ -2,7 +2,7 @@ import { useState } from 'react';
 
 import type { CliPreset, PromptSnippet } from '@/core/contracts/generated';
 import { formatAppError, useI18n } from '@/core/i18n';
-import { normalizeIpcError, pickExecutableFile } from '@/core/ipc';
+import { envUndoPathRegister, normalizeIpcError } from '@/core/ipc';
 import { isImeComposing } from '@/core/shortcuts/ime';
 import { useToastStore } from '@/core/toast';
 import { CliBrandEmblem, SkinIcon } from '@/design-system/icons';
@@ -78,6 +78,8 @@ export function CliSettingsTab() {
   const snippets = useDraftStore((s) => s.snippets);
   const saveSnippets = useDraftStore((s) => s.saveSnippets);
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const registeredDirs = usePresetStore((s) => s.registeredPathDirs);
+  const handleLocateBinary = usePresetStore((s) => s.locatePresetBinary);
   const [triggerDrafts, setTriggerDrafts] = useState<Record<string, string>>({});
   const [titleDrafts, setTitleDrafts] = useState<Record<string, string>>({});
   const [editingSnippetId, setEditingSnippetId] = useState<string | null>(null);
@@ -144,21 +146,6 @@ export function CliSettingsTab() {
   const updatePreset = (target: CliPreset, patch: Partial<CliPreset>) => {
     const next = presets.map((p) => (p.id === target.id ? { ...p, ...patch } : p));
     void savePresets(next);
-  };
-
-  const handleLocateBinary = async (preset: CliPreset) => {
-    const selected = await pickExecutableFile(t('launcher.locateBinTitle'));
-    if (!selected) return;
-    try {
-      const next = presets.map((p) =>
-        p.id === preset.id ? { ...p, command: selected, detectBin: selected } : p,
-      );
-      await savePresets(next);
-      await rescanPresets();
-      showToast(t('launcher.binUpdatedToast', { name: preset.name }), 'info');
-    } catch (err: unknown) {
-      showToast(formatAppError(normalizeIpcError(err)), 'error');
-    }
   };
 
   const handleResetBuiltins = () => {
@@ -499,6 +486,46 @@ export function CliSettingsTab() {
           })}
         </div>
       </section>
+
+      {registeredDirs.length > 0 ? (
+        <section className="space-y-2">
+          <h3 className="px-0.5 text-[11px] font-semibold text-muted">
+            {t('pathRegister.manage')}
+          </h3>
+          <div className="skin-card-section divide-y divide-subtle/45">
+            {registeredDirs.map((dir) => (
+              <div key={dir} className="flex items-center justify-between gap-3 px-4 py-2.5">
+                <span
+                  className="min-w-0 truncate font-mono text-[11px] text-secondary"
+                  data-tooltip={dir}
+                >
+                  {dir}
+                </span>
+                <button
+                  type="button"
+                  className="glass-pill shrink-0 px-2.5 py-1 text-[11px] text-secondary hover:text-primary"
+                  onClick={() =>
+                    requestConfirm({
+                      title: t('pathRegister.undoDir'),
+                      body: dir,
+                      confirmLabel: t('pathRegister.undoDir'),
+                      onConfirm: () => {
+                        void envUndoPathRegister(dir).then(
+                          () => rescanPresets(),
+                          (err: unknown) =>
+                            showToast(formatAppError(normalizeIpcError(err)), 'error'),
+                        );
+                      },
+                    })
+                  }
+                >
+                  {t('pathRegister.undoDir')}
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
+      ) : null}
 
       {uninstalledPresets.length > 0 ? (
         <section className="space-y-2">

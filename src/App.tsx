@@ -4,6 +4,7 @@ import { useShallow } from 'zustand/react/shallow';
 import type {
   CliPreset,
   DockerContainerInfo,
+  InstallRecipe,
   SshEnvTag,
   SshHostConfig,
 } from '@/core/contracts/generated';
@@ -978,14 +979,14 @@ function WorkspaceApp() {
   const handleRunInstall = (
     paneId: string | null,
     preset: CliPreset,
-    command: string,
+    recipe: InstallRecipe,
     autoRegister: boolean,
   ) => {
     const ws = useWorkspaceStore.getState();
     ws.closeSettings();
     const term = useTerminalStore.getState();
     if (paneId) {
-      term.launchInstallCommand(paneId, preset, command, autoRegister);
+      term.launchInstallCommand(paneId, preset, recipe, autoRegister);
       return;
     }
     if (!ws.projectRoot && ws.workspaceKind === 'welcome') {
@@ -996,11 +997,11 @@ function WorkspaceApp() {
       const next = useTerminalStore.getState();
       const firstTab = next.tabs.find((t) => t.id === next.activeTabId) ?? next.tabs[0];
       if (firstTab?.focusedPaneId) {
-        next.launchInstallCommand(firstTab.focusedPaneId, preset, command, autoRegister);
+        next.launchInstallCommand(firstTab.focusedPaneId, preset, recipe, autoRegister);
       }
       return;
     }
-    term.launchInstallInAvailablePane(preset, command, autoRegister);
+    term.launchInstallCommand(null, preset, recipe, autoRegister);
   };
 
   const terminalSlice = useTerminalStore(
@@ -1130,7 +1131,7 @@ function WorkspaceApp() {
         <ShortcutsModal />
         <SkinSwitcherModal />
         <PathRegisterModal onToast={showToast} />
-        <InstallRecipeModal onRunInstall={handleRunInstall} onToast={showToast} />
+        <InstallRecipeModal onRunInstall={handleRunInstall} />
       </>
     );
   }
@@ -1243,7 +1244,7 @@ function WorkspaceApp() {
       <ShortcutsModal />
       <SkinSwitcherModal />
       <PathRegisterModal onToast={showToast} />
-      <InstallRecipeModal onRunInstall={handleRunInstall} onToast={showToast} />
+      <InstallRecipeModal onRunInstall={handleRunInstall} />
     </div>
   );
 }

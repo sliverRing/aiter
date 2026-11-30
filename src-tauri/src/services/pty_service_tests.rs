@@ -55,6 +55,7 @@ fn isolated_shell_env(root: &Path) -> HashMap<String, String> {
 fn windows_shells_open_interactively_and_keep_the_prompt_after_a_cli() -> std::io::Result<()> {
     let root = tempfile::tempdir()?;
     let shell_request = PtySpawnRequest {
+        install_recipe_id: None,
         window_label: "main".into(),
         pane_id: None,
         cwd: None,
@@ -149,6 +150,7 @@ fn spawns_pty_captures_output_and_cleans_up() -> Result<(), Box<dyn std::error::
     let output = Arc::new(Mutex::new(Vec::new()));
     let resp = manager.spawn(
         &PtySpawnRequest {
+            install_recipe_id: None,
             window_label: "main".to_string(),
             pane_id: None,
             cwd: None,
@@ -201,6 +203,7 @@ fn spawn_command_sets_terminal_defaults_before_request_overrides() -> std::io::R
     let integration = tempfile::tempdir()?;
     let env_map = HashMap::from([("PATH".to_string(), "/usr/bin".to_string())]);
     let base_req = PtySpawnRequest {
+        install_recipe_id: None,
         window_label: "main".to_string(),
         pane_id: None,
         cwd: None,
@@ -298,6 +301,7 @@ fn reaps_natural_exit_reports_exit_code_and_skips_dead_write_batch_targets(
     let exits = Arc::new(Mutex::new(Vec::new()));
     let resp = manager.spawn(
         &PtySpawnRequest {
+            install_recipe_id: None,
             window_label: "main".to_string(),
             pane_id: None,
             cwd: None,
@@ -375,6 +379,7 @@ fn build_spawn_command_injects_aider_polarity_env_and_preserves_colorfgbg() -> s
     let integration = tempfile::tempdir()?;
     let env_map = HashMap::from([("PATH".to_string(), "/usr/bin".to_string())]);
     let light_req = PtySpawnRequest {
+        install_recipe_id: None,
         window_label: "main".to_string(),
         pane_id: None,
         cwd: None,

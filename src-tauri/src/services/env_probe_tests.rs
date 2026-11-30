@@ -81,8 +81,12 @@ fn detects_executable_across_in_path_outside_path_and_not_installed() {
     let extra_dir = root.join("extra");
     let _ = fs::create_dir_all(&native_dir);
     let _ = fs::create_dir_all(&extra_dir);
-    let in_native = native_dir.join("claude");
-    let in_extra = extra_dir.join("agy");
+    let in_native = native_dir.join(if cfg!(windows) {
+        "claude.cmd"
+    } else {
+        "claude"
+    });
+    let in_extra = extra_dir.join(if cfg!(windows) { "agy.exe" } else { "agy" });
     let _ = fs::write(&in_native, "#!/bin/sh\n");
     let _ = fs::write(&in_extra, "#!/bin/sh\n");
     #[cfg(unix)]
@@ -126,4 +130,16 @@ fn detects_executable_across_in_path_outside_path_and_not_installed() {
     );
 
     let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+#[cfg(windows)]
+fn locate_existing_rejects_documents_and_extensionless_shims() -> std::io::Result<()> {
+    let root = tempfile::tempdir()?;
+    for name in ["notes.txt", "opencode"] {
+        let file = root.path().join(name);
+        std::fs::write(&file, "")?;
+        assert!(!detect_executable_three_state(&file.to_string_lossy(), "", "").installed);
+    }
+    Ok(())
 }

@@ -3,7 +3,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
+use portable_pty::{
+    native_pty_system, Child, ChildKiller, CommandBuilder, ExitStatus, MasterPty, PtySize,
+};
 use uuid::Uuid;
 
 use crate::contracts::{PtySpawnRequest, PtySpawnResponse, PtyTailResponse};
@@ -13,7 +15,9 @@ use crate::services::env_probe::EnvService;
 use crate::services::pty_runner::{
     build_shell_argv, spawn_output_pipeline, PtyEventSink, PtyOutputSink, PtyStreamState,
 };
-use crate::services::shell_integration::prepare_shell_integration_with_command;
+use crate::services::shell_integration::{
+    prepare_shell_integration_with_command, PreparedShellLaunch,
+};
 
 pub trait PtyManager: Send + Sync {
     #[allow(clippy::too_many_lines)]
@@ -39,11 +43,29 @@ pub trait PtyManager: Send + Sync {
     fn kill_all(&self);
 }
 
+enum SessionChild {
+    Shell(Box<dyn Child + Send + Sync>),
+    Installer(Box<dyn ChildKiller + Send + Sync>),
+}
+
+fn exit_info(status: Option<ExitStatus>) -> (Option<i32>, Option<String>) {
+    let Some(status) = status else {
+        return (None, None);
+    };
+    let signal = status.signal().map(str::to_owned);
+    // Native Windows installers can return HRESULTs with the high bit set.
+    let code = signal
+        .is_none()
+        .then(|| i32::from_ne_bytes(status.exit_code().to_ne_bytes()));
+    (code, signal)
+}
+
 struct PtySession {
     window_label: String,
     master: Mutex<Box<dyn MasterPty + Send>>,
     writer: Mutex<Box<dyn Write + Send>>,
-    child: Mutex<Box<dyn Child + Send + Sync>>,
+    child: Mutex<SessionChild>,
+    #[cfg(unix)]
     child_pid: Option<u32>,
     agy_log_path: Option<PathBuf>,
     stream_state: Arc<PtyStreamState>,
@@ -202,6 +224,20 @@ impl PortablePtyManager {
     }
 }
 
+fn installer_launch(id: &str, path: &str) -> std::io::Result<(PathBuf, PreparedShellLaunch)> {
+    let (program, args) = super::install_recipes::resolve_install_command(id, path)?;
+    #[cfg(windows)]
+    return super::windows_shell::installer_launch(&program, &args);
+    #[cfg(not(windows))]
+    Ok((
+        program,
+        PreparedShellLaunch {
+            argv: args,
+            extra_env: HashMap::new(),
+        },
+    ))
+}
+
 fn build_spawn_command(
     integration_dir: &Path,
     shell: &str,
@@ -210,20 +246,31 @@ fn build_spawn_command(
     resolved_cwd: &Path,
     effective_args: &[String],
 ) -> std::io::Result<CommandBuilder> {
-    let mut cmd = CommandBuilder::new(shell);
-    let original_zdotdir = req
-        .env
-        .as_ref()
-        .and_then(|env| env.get("ZDOTDIR"))
-        .or_else(|| env_map.get("ZDOTDIR"))
-        .map(String::as_str);
-    let shell_launch = prepare_shell_integration_with_command(
-        integration_dir,
-        shell,
-        original_zdotdir,
-        req.command.as_deref(),
-        effective_args,
-    )?;
+    let (mut cmd, shell_launch) = if let Some(id) = &req.install_recipe_id {
+        let path = req
+            .env
+            .as_ref()
+            .and_then(|env| env.get("PATH"))
+            .or_else(|| env_map.get("PATH"))
+            .map_or("", String::as_str);
+        let (program, launch) = installer_launch(id, path)?;
+        (CommandBuilder::new(program), Some(launch))
+    } else {
+        let original_zdotdir = req
+            .env
+            .as_ref()
+            .and_then(|env| env.get("ZDOTDIR"))
+            .or_else(|| env_map.get("ZDOTDIR"))
+            .map(String::as_str);
+        let launch = prepare_shell_integration_with_command(
+            integration_dir,
+            shell,
+            original_zdotdir,
+            req.command.as_deref(),
+            effective_args,
+        )?;
+        (CommandBuilder::new(shell), launch)
+    };
     if let Some(ref launch) = shell_launch {
         cmd.args(&launch.argv);
     } else {
@@ -354,6 +401,18 @@ impl PtyManager for PortablePtyManager {
             ));
         }
 
+        if req.install_recipe_id.is_some()
+            && (req.preset_id.is_some()
+                || req.command.is_some()
+                || req.args.is_some()
+                || req.ssh_host_id.is_some())
+        {
+            return Err(AppError::new(
+                ErrorCode::InvalidInput,
+                "Install recipes launch as standalone local commands",
+            ));
+        }
+
         let resolved_env = self.env_service.get_or_probe();
         let resolved_cwd = Self::resolve_cwd(req.cwd.as_deref());
         let pair = native_pty_system()
@@ -393,12 +452,18 @@ impl PtyManager for PortablePtyManager {
             .map_err(|err| AppError::new(ErrorCode::PtySpawnFailed, err.to_string()))?;
 
         let child_pid = child.process_id();
+        let (session_child, installer) = if req.install_recipe_id.is_some() {
+            (SessionChild::Installer(child.clone_killer()), Some(child))
+        } else {
+            (SessionChild::Shell(child), None)
+        };
         let stream_state = Arc::new(PtyStreamState::new());
         let session = Arc::new(PtySession {
             window_label: req.window_label.clone(),
             master: Mutex::new(pair.master),
             writer: Mutex::new(writer),
-            child: Mutex::new(child),
+            child: Mutex::new(session_child),
+            #[cfg(unix)]
             child_pid,
             agy_log_path,
             stream_state: Arc::clone(&stream_state),
@@ -412,7 +477,26 @@ impl PtyManager for PortablePtyManager {
         let triggers = compile_triggers(req.triggers.as_deref().unwrap_or(&[]));
         let sessions_ref = Arc::clone(&self.sessions);
         let eof_pty_id = pty_id.clone();
+        // ConPTY may keep its output pipe open until the host releases the pseudoconsole.
+        // Wait on the process independently; keep a separate kill handle for closing the pane.
+        let install_exit = installer.map(|mut child| {
+            let registry = Arc::clone(&self.sessions);
+            let id = pty_id.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(exit_info(child.wait().ok()));
+                let session = registry
+                    .lock()
+                    .ok()
+                    .and_then(|mut sessions| sessions.remove(&id));
+                drop(session);
+            });
+            rx
+        });
         let on_eof = Box::new(move |sink_alive: bool| -> (Option<i32>, Option<String>) {
+            if let Some(exit) = install_exit.filter(|_| sink_alive) {
+                return exit.recv().unwrap_or_default();
+            }
             let removed = sessions_ref
                 .lock()
                 .ok()
@@ -424,23 +508,15 @@ impl PtyManager for PortablePtyManager {
                 cleanup_session(&sess);
                 return (None, None);
             }
-            let wait_res = sess
+            let status = sess
                 .child
                 .lock()
                 .ok()
-                .and_then(|mut child| child.wait().ok());
-            match wait_res {
-                Some(status) => {
-                    let signal = status.signal().map(str::to_string);
-                    let exit_code = if signal.is_some() {
-                        None
-                    } else {
-                        i32::try_from(status.exit_code()).ok()
-                    };
-                    (exit_code, signal)
-                }
-                None => (None, None),
-            }
+                .and_then(|mut child| match &mut *child {
+                    SessionChild::Shell(process) => process.wait().ok(),
+                    SessionChild::Installer(_) => None,
+                });
+            exit_info(status)
         });
         spawn_output_pipeline(
             pty_id.clone(),
@@ -606,8 +682,15 @@ fn cleanup_session(session: &PtySession) {
         crate::services::unix_pgid::terminate_process_group(pid);
     }
     if let Ok(mut child) = session.child.lock() {
-        let _ = child.kill();
-        let _ = child.wait();
+        match &mut *child {
+            SessionChild::Shell(process) => {
+                let _ = process.kill();
+                let _ = process.wait();
+            }
+            SessionChild::Installer(killer) => {
+                let _ = killer.kill();
+            }
+        }
     }
     if let Some(ref log_path) = session.agy_log_path {
         let _ = std::fs::remove_file(log_path);

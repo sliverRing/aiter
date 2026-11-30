@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use tauri::ipc::{Channel, InvokeResponseBody};
+use tauri::ipc::{Channel, InvokeResponseBody, IpcResponse};
 use tauri::{AppHandle, Emitter, State, Window};
 
 use crate::contracts::{
@@ -27,6 +27,7 @@ impl PtyOutputSink for TauriOutputSink {
 struct TauriEventSink {
     app: AppHandle,
     window_label: String,
+    install_output: Option<Channel<InvokeResponseBody>>,
 }
 
 impl PtyEventSink for TauriEventSink {
@@ -39,7 +40,11 @@ impl PtyEventSink for TauriEventSink {
     }
 
     fn on_exit(&self, event: PtyExitEvent) {
-        let _ = self.app.emit_to(&self.window_label, "pty-exit", event);
+        if let Some(channel) = &self.install_output {
+            let _ = event.body().and_then(|body| channel.send(body));
+        } else {
+            let _ = self.app.emit_to(&self.window_label, "pty-exit", event);
+        }
     }
 }
 
@@ -61,16 +66,19 @@ pub async fn pty_spawn(
     let bridge_url = state.ide_bridge.base_url();
     let bridge_token = state.ide_bridge.token().map(str::to_string);
     let bridge_port = state.ide_bridge.port();
+    let install_output = req.install_recipe_id.as_ref().map(|_| on_output.clone());
     let output_sink: Arc<dyn PtyOutputSink> = Arc::new(TauriOutputSink { channel: on_output });
     let event_sink: Arc<dyn PtyEventSink> = Arc::new(TauriEventSink {
         app,
         window_label: caller_label,
+        install_output,
     });
 
     tauri::async_runtime::spawn_blocking(move || {
         let mut env_map = req.env.take().unwrap_or_default();
         let ssh_host_id = req.ssh_host_id.clone().filter(|s| !s.trim().is_empty());
-        if ssh_host_id.is_none() {
+        let local_shell = ssh_host_id.is_none() && req.install_recipe_id.is_none();
+        if local_shell {
             if let (Some(sock), Some(tok)) = (ctl_socket, ctl_token) {
                 env_map
                     .entry("AITER_CTL_SOCKET".to_string())
@@ -87,7 +95,7 @@ pub async fn pty_spawn(
                 .or_insert_with(|| pid.clone());
         }
         let preset_name = req.preset_id.as_deref().unwrap_or("").trim();
-        if ssh_host_id.is_none() && preset_name != "agy" && preset_name != "antigravity" {
+        if local_shell && preset_name != "agy" && preset_name != "antigravity" {
             if let (Some(url), Some(tok)) = (bridge_url, bridge_token) {
                 env_map
                     .entry("AITER_IDE_BRIDGE_URL".to_string())

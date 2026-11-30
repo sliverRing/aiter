@@ -1,6 +1,7 @@
 import { Channel } from '@tauri-apps/api/core';
 
 import type {
+  PtyExitEvent,
   PtySpawnRequest,
   PtySpawnResponse,
   PtyTailResponse,
@@ -19,9 +20,15 @@ function toUint8Array(payload: RawBinaryPayload): Uint8Array | null {
 export async function ptySpawn(
   req: PtySpawnRequest,
   onOutput: (chunk: Uint8Array) => void,
+  onInstallExit?: (event: PtyExitEvent) => void,
 ): Promise<PtySpawnResponse> {
-  const channel = new Channel<RawBinaryPayload>();
+  const channel = new Channel<RawBinaryPayload | PtyExitEvent>();
   channel.onmessage = (payload) => {
+    // The exit and all preceding output share Tauri's ordering, including large binary chunks.
+    if ('ptyId' in payload) {
+      onInstallExit?.(payload);
+      return;
+    }
     const bytes = toUint8Array(payload);
     if (bytes && bytes.length > 0) {
       onOutput(bytes);

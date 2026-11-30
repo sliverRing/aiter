@@ -81,7 +81,7 @@ window-vibrancy = "0.8"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 tokio = { version = "1", features = ["signal"] }
-winreg = "0.56"
+winreg = { version = "0.56", features = ["transactions"] }
 windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
   "Win32_Graphics_Gdi",

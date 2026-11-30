@@ -356,10 +356,8 @@ fn prepare_posix_launch(
             let script = format!(
                 "if [ -n \"${{AITER_EXTRA_PATH_DIR:-}}\" ]; then export PATH=\"$AITER_EXTRA_PATH_DIR:$PATH\"; fi; \
                  if [ -n \"${{AITER_COLORFGBG:-}}\" ]; then export COLORFGBG=\"$AITER_COLORFGBG\"; fi; \
-                 if [ \"${{AITER_NOTIFY_INITIAL_CMD:-0}}\" = \"1\" ]; then printf '\\033]133;C\\007'; fi; \
-                 {full_cmd}; __aiter_init_rc=$?; \
-                 if [ \"${{AITER_NOTIFY_INITIAL_CMD:-0}}\" = \"1\" ]; then printf '\\033]133;D;%s\\007' \"$__aiter_init_rc\"; fi; \
-                 unset AITER_NOTIFY_INITIAL_CMD AITER_SHELL_INTEGRATION_LOADED; \
+                 {full_cmd}; \
+                 unset AITER_SHELL_INTEGRATION_LOADED; \
                  export ZDOTDIR={}; {orig_clause}; exec \"$0\" -l -i",
                 shell_quote(&zsh_dir_str)
             );
@@ -372,10 +370,8 @@ fn prepare_posix_launch(
             let script = format!(
                 "if [ -n \"${{AITER_EXTRA_PATH_DIR:-}}\" ]; then export PATH=\"$AITER_EXTRA_PATH_DIR:$PATH\"; fi; \
                  if [ -n \"${{AITER_COLORFGBG:-}}\" ]; then export COLORFGBG=\"$AITER_COLORFGBG\"; fi; \
-                 if [ \"${{AITER_NOTIFY_INITIAL_CMD:-0}}\" = \"1\" ]; then printf '\\033]133;C\\007'; fi; \
-                 {full_cmd}; __aiter_init_rc=$?; \
-                 if [ \"${{AITER_NOTIFY_INITIAL_CMD:-0}}\" = \"1\" ]; then printf '\\033]133;D;%s\\007' \"$__aiter_init_rc\"; fi; \
-                 unset AITER_NOTIFY_INITIAL_CMD AITER_SHELL_INTEGRATION_LOADED; \
+                 {full_cmd}; \
+                 unset AITER_SHELL_INTEGRATION_LOADED; \
                  exec \"$0\" --rcfile {} -i",
                 shell_quote(&bash_init_str)
             );
@@ -388,10 +384,7 @@ fn prepare_posix_launch(
             let init_cmd = format!(
                 "if set -q AITER_EXTRA_PATH_DIR; and test -n \"$AITER_EXTRA_PATH_DIR\"; set -gx PATH \"$AITER_EXTRA_PATH_DIR\" $PATH; end; \
                  if set -q AITER_COLORFGBG; and test -n \"$AITER_COLORFGBG\"; set -gx COLORFGBG \"$AITER_COLORFGBG\"; end; \
-                 if test \"$AITER_NOTIFY_INITIAL_CMD\" = \"1\"; printf '\\e]133;C\\a'; end; \
-                 {full_cmd}; set -l __aiter_init_rc $status; \
-                 if test \"$AITER_NOTIFY_INITIAL_CMD\" = \"1\"; printf '\\e]133;D;%s\\a' \"$__aiter_init_rc\"; end; \
-                 set -e AITER_NOTIFY_INITIAL_CMD"
+                 {full_cmd}"
             );
             launch.argv = vec![
                 "-l".to_string(),
@@ -647,7 +640,6 @@ mod tests {
         )? {
             assert_eq!(cmd_launch.argv.len(), 4);
             assert!(cmd_launch.argv[3].contains("AITER_EXTRA_PATH_DIR"));
-            assert!(cmd_launch.argv[3].contains("AITER_NOTIFY_INITIAL_CMD"));
             assert!(cmd_launch.argv[3].contains("eval 'echo hi'"));
         }
 

@@ -378,6 +378,8 @@ pub fn spawn_output_pipeline(
                 break;
             }
             if tx.send(buf[..read_len].to_vec()).is_err() {
+                #[cfg(windows)]
+                let _ = std::io::copy(&mut reader, &mut std::io::sink());
                 break;
             }
         }
@@ -446,6 +448,7 @@ pub fn spawn_output_pipeline(
                 break;
             }
         }
+        drop(rx);
         let (exit_code, signal) = on_eof(sink_alive);
         if sink_alive {
             event_sink.on_exit(PtyExitEvent {

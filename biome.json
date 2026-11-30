@@ -1,6 +1,7 @@
 {
   "files": {
     "ignore": [
+      ".pnpm-store",
       ".secrets",
       ".tmp-contracts",
       "dist",

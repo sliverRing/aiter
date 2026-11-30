@@ -19,6 +19,10 @@ pub mod ide_bridge;
 pub mod install_recipes;
 pub mod lsp_manager;
 pub mod notify_service;
+#[cfg(not(windows))]
+pub mod path_register;
+#[cfg(windows)]
+#[path = "path_register_windows.rs"]
 pub mod path_register;
 pub mod peer_link;
 pub mod platform;
@@ -38,5 +42,7 @@ pub mod unix_pgid;
 pub mod vibrancy;
 pub mod window_chrome;
 pub mod window_registry;
+#[cfg(windows)]
+mod windows_path;
 #[cfg(any(windows, test))]
 pub mod windows_shell;

@@ -13,6 +13,10 @@ export async function envApplyPathRegister(targetDir: string): Promise<PathRegis
   return invokeCommand<PathRegisterResult>('env_apply_path_register', { targetDir });
 }
 
-export async function envUndoPathRegister(): Promise<PathRegisterResult> {
-  return invokeCommand<PathRegisterResult>('env_undo_path_register');
+export async function envUndoPathRegister(targetDir: string): Promise<PathRegisterResult> {
+  return invokeCommand<PathRegisterResult>('env_undo_path_register', { targetDir });
+}
+
+export function envListPathRegistrations(): Promise<string[]> {
+  return invokeCommand<string[]>('env_list_path_registrations');
 }

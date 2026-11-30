@@ -47,6 +47,7 @@ export type ResumeFallbackReason =
   | 'cli-missing';
 
 export interface InstallLaunchTarget {
+  recipeId: string;
   presetId: string;
   presetName: string;
   autoRegisterPath: boolean;
@@ -88,6 +89,7 @@ export interface PaneModel {
   resumePresetId: string | null;
   resumeFallbackReason: ResumeFallbackReason | null;
   launchSpec: PaneLaunchSpec | null;
+  installFinished?: boolean | undefined;
   status: PaneStatus;
   initialCwd: string | null;
   liveCwd: string | null;

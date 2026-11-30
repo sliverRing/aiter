@@ -5,6 +5,7 @@ import type {
   DetectResult,
   DockerContainerInfo,
   EnvSummary,
+  InstallRecipe,
   LayoutCommandEvent,
   LayoutDirection,
   ProjectConfig,
@@ -169,16 +170,12 @@ interface TerminalState {
   ) => void;
   writeRawToActivePane: (text: string) => boolean;
   launchInstallCommand: (
-    paneId: string,
+    paneId: string | null,
     preset: CliPreset,
-    recipeCommand: string,
+    recipe: InstallRecipe,
     autoRegisterPath: boolean,
   ) => void;
-  launchInstallInAvailablePane: (
-    preset: CliPreset,
-    recipeCommand: string,
-    autoRegisterPath: boolean,
-  ) => void;
+  finishPaneInstall: (paneId: string, spec: PaneLaunchSpec) => void;
   resumePane: (paneId: string, preset: CliPreset, detectResult?: DetectResult) => void;
   showPaneLauncher: (paneId: string) => void;
   restartPane: (paneId: string) => void;
@@ -1291,19 +1288,39 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
       };
     }),
 
-  launchInstallCommand: (paneId, preset, recipeCommand, autoRegisterPath) =>
-    set((state) => {
-      const existing = state.panes[paneId];
-      if (!existing) return state;
+  launchInstallCommand: (requestedPane, preset, recipe, autoRegisterPath) => {
+    if (!recipe.available) return;
+    const state = get();
+    const running = Object.values(state.panes).find(
+      (p) =>
+        p.mode === 'terminal' &&
+        !p.installFinished &&
+        p.launchSpec?.installTarget?.presetId === preset.id,
+    );
+    if (running) {
+      const tab = state.tabs.find((t) => containsPane(t.root, running.id));
+      if (tab) state.selectTab(tab.id);
+      state.focusPane(running.id);
+      return;
+    }
+    const focused = state.tabs.find((t) => t.id === state.activeTabId)?.focusedPaneId;
+    if (!requestedPane && (!focused || state.panes[focused]?.mode !== 'launcher'))
+      state.createTab(null);
+    const next = get();
+    const paneId = requestedPane ?? next.tabs.find((t) => t.id === next.activeTabId)?.focusedPaneId;
+    if (!paneId) return;
+    set((current) => {
+      const existing = current.panes[paneId];
+      if (!existing) return current;
       if (existing.ptyId) void ptyKill(existing.ptyId);
       const title = translate()('installModal.installPaneTitle', {
         name: preset.shortLabel || preset.name,
       });
       const spec: PaneLaunchSpec = {
         presetId: null,
-        command: 'eval',
-        args: [recipeCommand],
-        env: { AITER_NOTIFY_INITIAL_CMD: '1' },
+        command: null,
+        args: [],
+        env: null,
         title,
         fileRefTemplate: preset.fileRefTemplate,
         lineRefTemplate: preset.lineRefTemplate,
@@ -1311,6 +1328,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
         imagePasteMode: preset.imagePasteMode,
         triggers: [],
         installTarget: {
+          recipeId: recipe.id,
           presetId: preset.id,
           presetName: preset.name,
           autoRegisterPath,
@@ -1318,7 +1336,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
       };
       return {
         panes: {
-          ...state.panes,
+          ...current.panes,
           [paneId]: {
             ...existing,
             mode: 'terminal',
@@ -1327,6 +1345,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
             resumeFallbackReason: null,
             title,
             launchSpec: spec,
+            installFinished: false,
             status: 'running',
             activePorts: [],
             exitInfo: null,
@@ -1335,26 +1354,17 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
             lastNotice: null,
           },
         },
-        tabs: state.tabs,
+        tabs: current.tabs,
       };
-    }),
-
-  launchInstallInAvailablePane: (preset, recipeCommand, autoRegisterPath) => {
-    const state = get();
-    const activeTab = state.tabs.find((t) => t.id === state.activeTabId);
-    const focusedPane = activeTab ? state.panes[activeTab.focusedPaneId] : undefined;
-    if (focusedPane && focusedPane.mode === 'launcher' && !focusedPane.ptyId) {
-      get().launchInstallCommand(focusedPane.id, preset, recipeCommand, autoRegisterPath);
-      return;
-    }
-    get().createTab(null);
-    const next = get();
-    const nextTab = next.tabs.find((t) => t.id === next.activeTabId);
-    const targetPaneId = nextTab?.focusedPaneId;
-    if (targetPaneId) {
-      get().launchInstallCommand(targetPaneId, preset, recipeCommand, autoRegisterPath);
-    }
+    });
   },
+
+  finishPaneInstall: (paneId, spec) =>
+    set((state) => {
+      const pane = state.panes[paneId];
+      if (!pane || pane.launchSpec !== spec || pane.installFinished) return state;
+      return { panes: { ...state.panes, [paneId]: { ...pane, installFinished: true } } };
+    }),
 
   resumePane: (paneId, preset, detectResult) =>
     set((state) => {
@@ -1445,7 +1455,10 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
             exitInfo: null,
             ptySpawnedAtMs: Date.now(),
             title: resolvedTitle,
-            status: pane.launchSpec?.command ? 'running' : 'idle',
+            status:
+              pane.launchSpec?.command || (pane.launchSpec?.installTarget && !pane.installFinished)
+                ? 'running'
+                : 'idle',
             liveCwd: pane.liveCwd ?? resolvedCwd ?? pane.initialCwd,
           },
         },

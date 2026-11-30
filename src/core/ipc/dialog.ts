@@ -24,8 +24,10 @@ export async function pickExportTextPath(
 export async function pickExecutableFile(
   title?: string,
   defaultPath?: string,
+  extensions?: string[],
 ): Promise<string | null> {
   const result = await open({
+    ...(extensions ? { filters: [{ name: title ?? 'CLI', extensions }] } : {}),
     directory: false,
     multiple: false,
     ...(title !== undefined ? { title } : {}),

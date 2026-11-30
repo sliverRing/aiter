@@ -359,6 +359,15 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
     });
   });
 
+  const npmRecipe = {
+    id: 'codex-npm',
+    label: 'npm',
+    manager: 'npm',
+    command: 'npm install -g @openai/codex',
+    available: true,
+    recommended: true,
+  };
+
   it('launchInstallCommand equips white-box PTY install env and installTarget metadata', () => {
     const store = useTerminalStore.getState();
     store.initForScratch([CODEX_PRESET], '/repo/aiter');
@@ -366,16 +375,17 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
     store.setPanePty(paneId, 'pty-prev', 'Shell');
     ipcMocks.ptyKill.mockClear();
 
-    store.launchInstallCommand(paneId, CODEX_PRESET, 'npm install -g @openai/codex', true);
+    store.launchInstallCommand(paneId, CODEX_PRESET, npmRecipe, true);
     expect(ipcMocks.ptyKill).toHaveBeenCalledWith('pty-prev');
 
     const pane = useTerminalStore.getState().panes[paneId];
     expect(pane?.mode).toBe('terminal');
     expect(pane?.ptyId).toBeNull();
-    expect(pane?.launchSpec?.command).toBe('eval');
-    expect(pane?.launchSpec?.args).toEqual(['npm install -g @openai/codex']);
-    expect(pane?.launchSpec?.env).toEqual({ AITER_NOTIFY_INITIAL_CMD: '1' });
+    expect(pane?.launchSpec?.command).toBeNull();
+    expect(pane?.launchSpec?.args).toEqual([]);
+    expect(pane?.launchSpec?.env).toBeNull();
     expect(pane?.launchSpec?.installTarget).toEqual({
+      recipeId: 'codex-npm',
       presetId: 'codex',
       presetName: 'Codex CLI',
       autoRegisterPath: true,
@@ -602,25 +612,25 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
     const initialTab = useTerminalStore.getState().tabs[0];
     expect(initialTab).toBeDefined();
     if (!initialTab) return;
-    useTerminalStore
-      .getState()
-      .launchInstallInAvailablePane(CODEX_PRESET, 'npm install -g @openai/codex', true);
+    useTerminalStore.getState().launchInstallCommand(null, CODEX_PRESET, npmRecipe, true);
 
     expect(useTerminalStore.getState().tabs).toHaveLength(1);
     const reusedPane = useTerminalStore.getState().panes[initialTab.focusedPaneId];
     expect(reusedPane?.mode).toBe('terminal');
-    expect(reusedPane?.launchSpec?.command).toBe('eval');
-    expect(reusedPane?.launchSpec?.args).toEqual(['npm install -g @openai/codex']);
+    expect(reusedPane?.launchSpec?.command).toBeNull();
+    expect(reusedPane?.launchSpec?.args).toEqual([]);
     expect(reusedPane?.launchSpec?.installTarget?.presetId).toBe('codex');
 
+    store.launchInstallCommand(null, CODEX_PRESET, npmRecipe, true);
+    expect(useTerminalStore.getState().tabs).toHaveLength(1);
+    if (!reusedPane?.launchSpec) throw new Error('Expected install');
+    store.finishPaneInstall(reusedPane.id, reusedPane.launchSpec);
     // 2. When active pane is already running a live PTY, opens a new tab instead of killing it
     useTerminalStore
       .getState()
       .setPanePty(initialTab.focusedPaneId, 'pty-live-1', 'Codex', '/repo/aiter');
     ipcMocks.ptyKill.mockClear();
-    useTerminalStore
-      .getState()
-      .launchInstallInAvailablePane(CODEX_PRESET, 'brew install --cask codex', false);
+    useTerminalStore.getState().launchInstallCommand(null, CODEX_PRESET, npmRecipe, false);
 
     expect(ipcMocks.ptyKill).not.toHaveBeenCalled();
     expect(useTerminalStore.getState().tabs).toHaveLength(2);
@@ -628,8 +638,8 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
     expect(secondTab).toBeDefined();
     if (!secondTab) return;
     const newPane = useTerminalStore.getState().panes[secondTab.focusedPaneId];
-    expect(newPane?.launchSpec?.command).toBe('eval');
-    expect(newPane?.launchSpec?.args).toEqual(['brew install --cask codex']);
+    expect(newPane?.launchSpec?.command).toBeNull();
+    expect(newPane?.launchSpec?.installTarget?.recipeId).toBe('codex-npm');
   });
 
   it('auto-resumes active exact-session AI panes, lazy-loads inactive tabs, and falls back safely without ID or on early exit', () => {

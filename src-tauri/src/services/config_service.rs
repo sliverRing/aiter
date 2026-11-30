@@ -236,9 +236,6 @@ impl ConfigService {
 
         let mut result = HashMap::new();
         for preset in presets {
-            if !preset.enabled {
-                continue;
-            }
             let bin = preset
                 .detect_bin
                 .as_deref()

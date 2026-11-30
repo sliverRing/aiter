@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::shell_integration::PreparedShellLaunch;
 
@@ -36,35 +36,12 @@ impl WindowsShell {
                 extra_env: HashMap::new(),
             });
         };
-        let app = std::env::current_exe()?;
-        // The development executable has a console subsystem. Packaged builds ship
-        // a console sidecar so the shell waits for the foreground CLI.
-        let runner = if cfg!(debug_assertions)
-            && app
-                .file_stem()
-                .is_some_and(|s| s.eq_ignore_ascii_case("aiter"))
-        {
-            app
-        } else {
-            app.with_file_name("aiter-ctl.exe")
-        };
-        Ok(self.prepare_cli(program, args, &runner))
+        Ok(self.prepare_cli(program, args, &runner_path()?))
     }
 
     pub fn prepare_cli(self, program: &str, args: &[String], runner: &Path) -> PreparedShellLaunch {
-        let payload = serde_json::json!([program, args]).to_string();
-        let mut rest = payload.as_str();
-        let mut extra_env = HashMap::new();
-        let mut keys = Vec::new();
-        // CMD drops inherited variables longer than 8191 UTF-16 units. Each
-        // UTF-8 byte chunk fits that limit, even after accounting for the name.
-        while !rest.is_empty() {
-            let (part, tail) = rest.split_at(rest.floor_char_boundary(8000));
-            let key = format!("{ARGV_ENV_PREFIX}{}", keys.len());
-            extra_env.insert(key.clone(), part.to_owned());
-            keys.push(key);
-            rest = tail;
-        }
+        let mut extra_env = command_payload(program, args);
+        let mut keys: Vec<_> = extra_env.keys().cloned().collect();
         let count = keys.len();
         let runner = dunce::simplified(runner).to_string_lossy();
         keys.push(RUNNER_ENV.to_owned());
@@ -94,6 +71,49 @@ impl WindowsShell {
             extra_env,
         }
     }
+}
+
+fn runner_path() -> io::Result<PathBuf> {
+    let app = std::env::current_exe()?;
+    // The development executable has a console subsystem. Packaged builds ship
+    // a console sidecar so the shell waits for the foreground CLI.
+    Ok(
+        if cfg!(debug_assertions)
+            && app
+                .file_stem()
+                .is_some_and(|s| s.eq_ignore_ascii_case("aiter"))
+        {
+            app
+        } else {
+            app.with_file_name("aiter-ctl.exe")
+        },
+    )
+}
+
+fn command_payload(program: &str, args: &[String]) -> HashMap<String, String> {
+    let payload = serde_json::json!([program, args]).to_string();
+    let mut rest = payload.as_str();
+    let mut extra_env = HashMap::new();
+
+    // CMD drops inherited variables longer than 8191 UTF-16 units. Each
+    // UTF-8 byte chunk fits that limit, even after accounting for the name.
+    while !rest.is_empty() {
+        let (part, tail) = rest.split_at(rest.floor_char_boundary(8000));
+        let key = format!("{ARGV_ENV_PREFIX}{}", extra_env.len());
+        extra_env.insert(key, part.to_owned());
+        rest = tail;
+    }
+    extra_env
+}
+
+#[cfg(windows)]
+pub(super) fn installer_launch(
+    program: &Path,
+    args: &[String],
+) -> io::Result<(PathBuf, PreparedShellLaunch)> {
+    let extra_env = command_payload(&program.to_string_lossy(), args);
+    let argv = vec![RUN_PTY_COMMAND.to_owned(), extra_env.len().to_string()];
+    Ok((runner_path()?, PreparedShellLaunch { argv, extra_env }))
 }
 
 #[cfg(windows)]
