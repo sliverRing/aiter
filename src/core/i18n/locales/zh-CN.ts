@@ -1215,6 +1215,8 @@ export const zhCN = {
   'titlebar.winMaximizeAria': '最大化',
   'titlebar.winRestoreAria': '向下还原',
   'titlebar.winCloseAria': '关闭窗口',
+  'peerLink.identityAccessFailed': '无法访问设备身份，请检查系统凭据权限后重试',
+  'peerLink.identityNeedsActivation': '请先开启设备互联，再修改设备授权',
   'error.PEER_LINK_ERROR': '多设备互联异常：{detail}',
   'error.PEER_AUTH_FAILED': '设备配对或鉴权失败：{detail}',
   'error.PEER_RATE_LIMITED': '配对请求受限：{detail}',

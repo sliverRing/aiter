@@ -1,14 +1,17 @@
-use std::collections::HashMap;
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
 
-use crate::contracts::{KvmEdgeSide, KvmModifierProfile, PeerCapabilityScope};
-use crate::error::AppError;
-use crate::services::platform::secret_store::SecretStore;
+use crate::contracts::{
+    KvmEdgeSide, KvmModifierProfile, PeerBeamItem, PeerCapabilityScope, PeerLinkStatusSnapshot,
+};
+use crate::error::{AppError, ErrorCode};
+use crate::services::history::HistoryService;
+use crate::services::platform::secret_store::{InMemorySecretStore, SecretStore};
 
 use super::discovery::{decode_quick_connect_target, encode_quick_connect_uri};
-use super::identity::{extract_node_id_from_cert, NodeIdentity};
+use super::identity::{extract_node_id_from_cert, LocalIdentity, NodeIdentity};
 use super::kvm_wire::{
     map_hid_for_profile, map_modifiers_for_profile, read_sidecar_frame, write_sidecar_frame,
     KvmControlFrame, KvmDatagram, SidecarIpcFrame, MOD_LEFT_CTRL, MOD_LEFT_META, MOD_LEFT_SHIFT,
@@ -18,28 +21,154 @@ use super::pairing::{
     PairingManager,
 };
 use super::trust_store::TrustedPeerStore;
+use super::{PeerLinkEventSink, PeerLinkPrefs, PeerLinkService, PREFS_FILE};
 
 #[derive(Default)]
-struct MemSecretStore(Mutex<HashMap<String, String>>);
+struct MemSecretStore {
+    secrets: InMemorySecretStore,
+    denied: AtomicBool,
+    reads: AtomicUsize,
+    writes: AtomicUsize,
+}
 
 impl SecretStore for MemSecretStore {
     fn set_secret(&self, id: &str, val: &str) -> Result<(), AppError> {
-        if let Ok(mut g) = self.0.lock() {
-            g.insert(id.to_string(), val.to_string());
-        }
-        Ok(())
+        self.writes.fetch_add(1, Ordering::SeqCst);
+        self.secrets.set_secret(id, val)
     }
 
     fn get_secret(&self, id: &str) -> Result<Option<String>, AppError> {
-        Ok(self.0.lock().ok().and_then(|g| g.get(id).cloned()))
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        if self.denied.load(Ordering::SeqCst) {
+            return Err(AppError::new(ErrorCode::SecretStoreError, "Access denied"));
+        }
+        self.secrets.get_secret(id)
     }
 
     fn delete_secret(&self, id: &str) -> Result<(), AppError> {
-        if let Ok(mut g) = self.0.lock() {
-            g.remove(id);
-        }
-        Ok(())
+        self.secrets.delete_secret(id)
     }
+}
+
+struct SilentSink;
+
+impl PeerLinkEventSink for SilentSink {
+    fn on_snapshot(&self, _: PeerLinkStatusSnapshot) {}
+    fn on_beam_received(&self, _: PeerBeamItem) {}
+}
+
+#[tokio::test]
+async fn disabled_startup_and_status_do_not_access_the_keychain(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let store = Arc::new(MemSecretStore::default());
+    store.denied.store(true, Ordering::SeqCst);
+    let history = HistoryService::new(dir.path().to_owned())?;
+    let svc = PeerLinkService::new(dir.path(), store.clone(), history, Arc::new(SilentSink));
+    assert_eq!(svc.snapshot().node_id, "");
+    assert!(!svc.set_enabled(false).await?.enabled);
+    svc.shutdown_runtime();
+    assert_eq!(store.reads.load(Ordering::SeqCst), 0);
+    assert_eq!(store.writes.load(Ordering::SeqCst), 0);
+    assert!(matches!(svc.set_enabled(true).await, Err(e) if e.code == ErrorCode::SecretStoreError));
+    assert!(
+        matches!(svc.open_pairing_pin().await, Err(e) if e.code == ErrorCode::SecretStoreError)
+    );
+    assert!(!svc.snapshot().enabled);
+    assert_eq!(store.reads.load(Ordering::SeqCst), 2);
+    assert_eq!(store.writes.load(Ordering::SeqCst), 0);
+    let prefs: PeerLinkPrefs = super::read_json_or_default(&dir.path().join(PREFS_FILE))?;
+    assert!(!prefs.enabled);
+    Ok(())
+}
+
+#[test]
+fn denied_identity_read_preserves_original_key_for_retry() -> Result<(), AppError> {
+    let store = MemSecretStore::default();
+    let original = NodeIdentity::load_or_create(&store)?;
+    let local = LocalIdentity::new(None);
+    store.denied.store(true, Ordering::SeqCst);
+    assert!(
+        matches!(local.load_for_listener(&store), Err(e) if e.code == ErrorCode::SecretStoreError)
+    );
+    assert_eq!(store.writes.load(Ordering::SeqCst), 1);
+    store.denied.store(false, Ordering::SeqCst);
+    assert_eq!(local.load_for_listener(&store)?.node_id, original.node_id);
+    assert_eq!(local.load_for_listener(&store)?.node_id, original.node_id);
+    assert_eq!(store.reads.load(Ordering::SeqCst), 3);
+    assert_eq!(store.writes.load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
+#[test]
+fn offline_peer_list_and_revocation_use_no_secrets() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let local = Arc::new(LocalIdentity::new(None));
+    let secrets = Arc::new(MemSecretStore::default());
+    let public_id = local.load_for_listener(secrets.as_ref())?.node_id.clone();
+    let peer_id = NodeIdentity::from_seed([8; 32])?.node_id;
+    TrustedPeerStore::new(dir.path(), local).upsert_signed_grant(
+        &peer_id,
+        "Laptop",
+        "macos",
+        PeerCapabilityScope::OwnDevice,
+        None,
+        None,
+    )?;
+    super::write_json_atomic(
+        &dir.path().join(PREFS_FILE),
+        &PeerLinkPrefs {
+            enabled: false,
+            node_id: Some(public_id.clone()),
+        },
+    )?;
+    secrets.denied.store(true, Ordering::SeqCst);
+    let history = HistoryService::new(dir.path().to_owned())?;
+    let svc = PeerLinkService::new(dir.path(), secrets.clone(), history, Arc::new(SilentSink));
+    let snapshot = svc.snapshot();
+    assert_eq!(snapshot.node_id, public_id);
+    assert!(snapshot
+        .trusted_peers
+        .iter()
+        .any(|p| p.node_id == peer_id && p.signature_valid));
+    assert!(svc.trust_store.verified_scope(&peer_id).is_none());
+    assert!(svc.revoke_peer(&peer_id)?.trusted_peers.is_empty());
+    assert_eq!(secrets.reads.load(Ordering::SeqCst), 1);
+    assert_eq!(secrets.writes.load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn saved_enabled_listener_retries_only_on_request_after_access_denied(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join(PREFS_FILE);
+    super::write_json_atomic(
+        &path,
+        &PeerLinkPrefs {
+            enabled: true,
+            node_id: None,
+        },
+    )?;
+    let secrets = Arc::new(MemSecretStore::default());
+    secrets.denied.store(true, Ordering::SeqCst);
+    let history = HistoryService::new(dir.path().to_owned())?;
+    let svc = PeerLinkService::new(dir.path(), secrets.clone(), history, Arc::new(SilentSink));
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while secrets.reads.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await?;
+    assert!(!svc.snapshot().enabled);
+    assert_eq!(secrets.reads.load(Ordering::SeqCst), 1);
+    svc.set_enabled(false).await?;
+    assert!(!svc.change_enabled(None)?.enabled);
+    assert_eq!(secrets.reads.load(Ordering::SeqCst), 1);
+    assert!(svc.set_enabled(true).await.is_err());
+    assert_eq!(secrets.reads.load(Ordering::SeqCst), 2);
+    assert_eq!(secrets.writes.load(Ordering::SeqCst), 0);
+    Ok(())
 }
 
 #[test]
@@ -57,10 +186,11 @@ fn identity_roundtrips_and_extracts_spki_node_id() -> Result<(), AppError> {
 fn trust_store_rejects_disk_tampered_scope_elevation() -> Result<(), AppError> {
     let dir = std::env::temp_dir().join(format!("aiter-peer-test-{}", uuid::Uuid::new_v4()));
     let _ = fs::create_dir_all(&dir);
-    let identity = NodeIdentity::from_seed([7_u8; 32])?;
+    let identity = Arc::new(LocalIdentity::new(None));
+    identity.load_for_listener(&MemSecretStore::default())?;
     let peer = NodeIdentity::from_seed([9_u8; 32])?;
 
-    let store = TrustedPeerStore::new(&dir, identity.clone());
+    let store = TrustedPeerStore::new(&dir, Arc::clone(&identity));
     store.upsert_signed_grant(
         &peer.node_id,
         "Win11-Box",

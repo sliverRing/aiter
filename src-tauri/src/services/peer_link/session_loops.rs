@@ -54,12 +54,15 @@ async fn handle_inbound_pairing_stream(
     mut recv: RecvStream,
 ) {
     let remote_addr = conn.remote_address();
+    let Ok(identity) = svc.identity.signer() else {
+        return;
+    };
     if svc.pairing.check_ip_rate_limit(remote_addr.ip()).is_err() {
         let _ = write_json_frame(
             &mut send,
             &PairReplyWire {
                 accepted_hello: false,
-                node_id: svc.identity.node_id.clone(),
+                node_id: identity.node_id.clone(),
                 display_name: svc.display_name.clone(),
                 platform: svc.platform.clone(),
                 spake_msg_b64: String::new(),
@@ -89,7 +92,7 @@ async fn handle_inbound_pairing_stream(
         spake_state,
         &hello.spake_msg_b64,
         &peer_id,
-        &svc.identity.node_id,
+        &identity.node_id,
     ) else {
         svc.pairing.record_pin_failure(remote_addr.ip());
         conn.close(7_u32.into(), b"spake-fail");
@@ -98,11 +101,11 @@ async fn handle_inbound_pairing_stream(
 
     let reply = PairReplyWire {
         accepted_hello: true,
-        node_id: svc.identity.node_id.clone(),
+        node_id: identity.node_id.clone(),
         display_name: svc.display_name.clone(),
         platform: svc.platform.clone(),
         spake_msg_b64: out_msg_b64,
-        proof_sig_b64: sign_pairing_proof(&svc.identity, &transcript, "responder"),
+        proof_sig_b64: sign_pairing_proof(identity, &transcript, "responder"),
         error: None,
     };
     if write_json_frame(&mut send, &reply).await.is_err() {
@@ -186,6 +189,9 @@ pub async fn activate_trusted_session(
     peer_id: String,
     conn: Connection,
 ) {
+    let Ok(identity) = svc.identity.signer() else {
+        return;
+    };
     let conn_id = conn.stable_id();
     svc.insert_live_connection(&peer_id, conn.clone());
 
@@ -193,7 +199,7 @@ pub async fn activate_trusted_session(
         let _ = write_json_frame(
             &mut uni,
             &PresenceHelloWire {
-                node_id: svc.identity.node_id.clone(),
+                node_id: identity.node_id.clone(),
                 display_name: svc.display_name.clone(),
                 platform: svc.platform.clone(),
             },

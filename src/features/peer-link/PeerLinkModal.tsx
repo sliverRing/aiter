@@ -76,9 +76,9 @@ export function PeerLinkModal() {
       onClose={() => setModalOpen(false)}
       maxWidthClassName="max-w-[660px]"
       title={t('peerLink.title')}
-      subtitle={`${snapshot.displayName} · ${snapshot.shortId}${
-        snapshot.localIps.length > 0 ? ` · ${snapshot.localIps.join(' / ')}` : ''
-      }`}
+      subtitle={[snapshot.displayName, snapshot.shortId, snapshot.localIps.join(' / ')]
+        .filter(Boolean)
+        .join(' · ')}
       headerIcon={
         <SkinIcon name="peer-link" size={18} packId={packId} className="text-accent-alt" />
       }
@@ -153,8 +153,10 @@ export function PeerLinkModal() {
                 />
                 <div>
                   <div className="text-[12px] font-medium text-primary">
-                    {t('peerLink.thisDeviceLabel')} ·{' '}
-                    <span className="font-mono">{snapshot.shortId}</span>
+                    {t('peerLink.thisDeviceLabel')}
+                    {snapshot.shortId ? (
+                      <span className="font-mono"> · {snapshot.shortId}</span>
+                    ) : null}
                   </div>
                   {snapshot.enabled && snapshot.quicPort > 0 ? (
                     <div className="font-mono text-[10.5px] text-muted">
@@ -357,7 +359,7 @@ export function PeerLinkModal() {
                         <span className="font-mono text-[10px] text-muted">
                           {peer.shortId} · {peer.platform}
                         </span>
-                        {!peer.signatureValid ? (
+                        {snapshot.nodeId && !peer.signatureValid ? (
                           <span className="text-[10px] text-status-deleted">
                             {t('peerLink.tamperedBadge')}
                           </span>

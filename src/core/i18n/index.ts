@@ -44,6 +44,9 @@ export function useI18n() {
 }
 
 export function formatAppError(err: AppErrorPayload, t: TranslateFn = translate()): string {
+  const reason = findParam(err, 'reason');
+  if (reason === 'peerIdentityAccess') return t('peerLink.identityAccessFailed');
+  if (reason === 'peerIdentityOffline') return t('peerLink.identityNeedsActivation');
   const map: Record<ErrorCode, () => string> = {
     INVALID_INPUT: () => t('error.INVALID_INPUT', { detail: err.message }),
     ENV_PROBE_TIMEOUT: () => t('error.ENV_PROBE_TIMEOUT'),

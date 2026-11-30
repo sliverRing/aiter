@@ -1,5 +1,5 @@
 use std::fmt::Write as _;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
@@ -22,18 +22,63 @@ const ED25519_SPKI_PREFIX: [u8; 12] = [
 ];
 pub const ALPN_AITER_LINK: &[u8] = b"aiter-link/1";
 
+pub(super) struct LocalIdentity {
+    signer: OnceLock<NodeIdentity>,
+    cached_node_id: Option<String>,
+}
+
+impl LocalIdentity {
+    pub(super) fn new(cached_node_id: Option<String>) -> Self {
+        Self {
+            signer: OnceLock::new(),
+            cached_node_id: cached_node_id.filter(|id| hex_to_bytes_32(id).is_some()),
+        }
+    }
+
+    // The listener transition lock serializes initialization across all windows.
+    pub(super) fn load_for_listener(
+        &self,
+        secrets: &dyn SecretStore,
+    ) -> Result<&NodeIdentity, AppError> {
+        if let Some(identity) = self.signer.get() {
+            return Ok(identity);
+        }
+        let identity = NodeIdentity::load_or_create(secrets)
+            .map_err(|e| AppError::with_param(e.code, e.message, "reason", "peerIdentityAccess"))?;
+        Ok(self.signer.get_or_init(|| identity))
+    }
+
+    pub(super) fn signer(&self) -> Result<&NodeIdentity, AppError> {
+        self.signer.get().ok_or_else(|| {
+            AppError::with_param(
+                ErrorCode::PeerLinkError,
+                "Peer identity is not loaded",
+                "reason",
+                "peerIdentityOffline",
+            )
+        })
+    }
+
+    // The public ID in preferences is for offline display only.
+    pub(super) fn display_node_id(&self) -> Option<&str> {
+        self.signer
+            .get()
+            .map(|identity| identity.node_id.as_str())
+            .or(self.cached_node_id.as_deref())
+    }
+}
+
 #[derive(Clone)]
 pub struct NodeIdentity {
     signing_key: SigningKey,
     pub node_id: String,
-    pub short_id: String,
     pub cert_der: CertificateDer<'static>,
     pkcs8_der: Vec<u8>,
 }
 
 impl NodeIdentity {
     pub fn load_or_create(secret_store: &dyn SecretStore) -> Result<Self, AppError> {
-        let seed = if let Ok(Some(encoded)) = secret_store.get_secret(SECRET_KEY_ID) {
+        let seed = if let Some(encoded) = secret_store.get_secret(SECRET_KEY_ID)? {
             decode_seed(&encoded)?
         } else {
             let mut fresh = [0_u8; 32];
@@ -51,7 +96,6 @@ impl NodeIdentity {
         let signing_key = SigningKey::from_bytes(&seed);
         let pub_bytes = signing_key.verifying_key().to_bytes();
         let node_id = bytes_to_hex(&pub_bytes);
-        let short_id = format_short_node_id(&node_id);
 
         let pkcs8_doc = signing_key
             .to_pkcs8_der()
@@ -73,7 +117,6 @@ impl NodeIdentity {
         Ok(Self {
             signing_key,
             node_id,
-            short_id,
             cert_der: cert.der().clone(),
             pkcs8_der: pkcs8_vec,
         })
@@ -86,10 +129,6 @@ impl NodeIdentity {
     pub fn sign_bytes(&self, message: &[u8]) -> String {
         let sig: Signature = self.signing_key.sign(message);
         B64.encode(sig.to_bytes())
-    }
-
-    pub fn verify_own_signature(&self, message: &[u8], sig_b64: &str) -> bool {
-        verify_node_signature(&self.node_id, message, sig_b64)
     }
 }
 

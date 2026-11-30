@@ -384,12 +384,12 @@ fn setup_app(
     let ssh_tunnel_manager = Arc::new(SshTunnelManager::new(Arc::clone(&ssh_service)));
     let peer_link = PeerLinkService::new(
         &data_dir,
-        secret_store.as_ref(),
+        Arc::clone(&secret_store),
         history_service.clone(),
         Arc::new(TauriPeerLinkSink {
             app: app.handle().clone(),
         }),
-    )?;
+    );
     let db_manager = Arc::new(
         DbManager::new(data_dir, secret_store, Arc::clone(&ssh_tunnel_manager))
             .with_env_service(Arc::new(env_service.clone())),

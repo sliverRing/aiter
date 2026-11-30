@@ -36,7 +36,7 @@ use self::beam::{accept_held_beam, build_outbound_beam};
 use self::discovery::{
     encode_quick_connect_uri, enumerate_local_ipv4s, run_discovery_loop, DiscoveryTable,
 };
-use self::identity::{format_short_node_id, NodeIdentity, PeerAdmissionGate};
+use self::identity::{format_short_node_id, LocalIdentity, PeerAdmissionGate};
 use self::kvm_bridge::resolve_machine_name;
 use self::kvm_coordinator::{KvmCoordinator, KvmOutboundSink};
 use self::pairing::{
@@ -80,6 +80,8 @@ pub trait PeerLinkEventSink: Send + Sync {
 struct PeerLinkPrefs {
     #[serde(default)]
     enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    node_id: Option<String>,
 }
 
 struct AdmissionBridge {
@@ -106,7 +108,9 @@ pub(crate) struct LivePeerEntry {
 
 pub struct PeerLinkService {
     prefs_path: PathBuf,
-    pub(crate) identity: NodeIdentity,
+    secret_store: Arc<dyn SecretStore>,
+    identity: Arc<LocalIdentity>,
+    pending_restore: Mutex<bool>,
     pub(crate) display_name: String,
     pub(crate) platform: String,
     pub(crate) trust_store: Arc<TrustedPeerStore>,
@@ -130,23 +134,24 @@ pub struct PeerLinkService {
 impl PeerLinkService {
     pub fn new(
         data_dir: &std::path::Path,
-        secret_store: &dyn SecretStore,
+        secret_store: Arc<dyn SecretStore>,
         history: HistoryService,
         sink: Arc<dyn PeerLinkEventSink>,
-    ) -> Result<Arc<Self>, AppError> {
-        let identity = NodeIdentity::load_or_create(secret_store)?;
-        let trust_store = Arc::new(TrustedPeerStore::new(data_dir, identity.clone()));
-        let discovery = Arc::new(DiscoveryTable::new(identity.node_id.clone()));
+    ) -> Arc<Self> {
+        let prefs_path = data_dir.join(PREFS_FILE);
+        let prefs: PeerLinkPrefs = read_json_or_default(&prefs_path).unwrap_or_default();
+        let identity = Arc::new(LocalIdentity::new(prefs.node_id));
+        let trust_store = Arc::new(TrustedPeerStore::new(data_dir, Arc::clone(&identity)));
+        let discovery = Arc::new(DiscoveryTable::default());
         let pairing = Arc::new(PairingManager::new());
         let kvm = Arc::new(KvmCoordinator::new());
         let _ = kvm.refresh_probe(false);
 
-        let prefs_path = data_dir.join(PREFS_FILE);
-        let prefs: PeerLinkPrefs = read_json_or_default(&prefs_path).unwrap_or_default();
-
         let svc = Arc::new(Self {
             prefs_path,
+            secret_store,
             identity,
+            pending_restore: Mutex::new(prefs.enabled),
             display_name: resolve_machine_name(),
             platform: std::env::consts::OS.to_string(),
             trust_store,
@@ -172,12 +177,12 @@ impl PeerLinkService {
         if prefs.enabled {
             let boot_svc = Arc::clone(&svc);
             if let Ok(rt) = peer_rt() {
-                rt.spawn(async move {
-                    let _ = boot_svc.set_enabled(true);
+                rt.spawn_blocking(move || {
+                    let _ = boot_svc.change_enabled(None);
                 });
             }
         }
-        Ok(svc)
+        svc
     }
 
     pub(crate) fn as_kvm_weak_sink(&self) -> Weak<dyn KvmOutboundSink> {
@@ -215,10 +220,11 @@ impl PeerLinkService {
             .ok()
             .map_or_else(Vec::new, |q| q.iter().cloned().collect());
 
+        let node_id = self.identity.display_node_id().unwrap_or_default();
         PeerLinkStatusSnapshot {
             enabled,
-            node_id: self.identity.node_id.clone(),
-            short_id: self.identity.short_id.clone(),
+            node_id: node_id.to_owned(),
+            short_id: format_short_node_id(node_id),
             display_name: self.display_name.clone(),
             platform: self.platform.clone(),
             quic_port: port,
@@ -240,26 +246,67 @@ impl PeerLinkService {
         self.sink.on_snapshot(self.snapshot());
     }
 
-    pub fn set_enabled(self: &Arc<Self>, enable: bool) -> Result<PeerLinkStatusSnapshot, AppError> {
-        let _ = write_json_atomic(&self.prefs_path, &PeerLinkPrefs { enabled: enable });
-        if !enable {
-            self.shutdown_runtime();
-            self.notify_state_changed();
-            return Ok(self.snapshot());
-        }
-        if self.enabled.load(Ordering::SeqCst) {
-            return Ok(self.snapshot());
-        }
+    pub async fn set_enabled(
+        self: &Arc<Self>,
+        enable: bool,
+    ) -> Result<PeerLinkStatusSnapshot, AppError> {
+        let svc = Arc::clone(self);
+        tokio::task::spawn_blocking(move || svc.change_enabled(Some(enable)))
+            .await
+            .map_err(|e| AppError::new(ErrorCode::InternalError, e.to_string()))?
+    }
 
+    // None restores the saved preference unless a window has already issued an explicit request.
+    fn change_enabled(
+        self: &Arc<Self>,
+        request: Option<bool>,
+    ) -> Result<PeerLinkStatusSnapshot, AppError> {
+        let mut pending = self.pending_restore.lock().map_err(|_| {
+            AppError::new(
+                ErrorCode::InternalError,
+                "Peer Link transition lock poisoned",
+            )
+        })?;
+        let restore = std::mem::take(&mut *pending);
+        match request {
+            None if !restore => return Ok(self.snapshot()),
+            Some(false) => {
+                self.stop_runtime();
+                self.save_prefs(false)?;
+            }
+            _ if self.enabled.load(Ordering::SeqCst) => return Ok(self.snapshot()),
+            _ => self.start_runtime()?,
+        }
+        drop(pending);
+        let snapshot = self.snapshot();
+        self.sink.on_snapshot(snapshot.clone());
+        Ok(snapshot)
+    }
+
+    fn save_prefs(&self, enabled: bool) -> Result<(), AppError> {
+        write_json_atomic(
+            &self.prefs_path,
+            &PeerLinkPrefs {
+                enabled,
+                node_id: self.identity.display_node_id().map(str::to_owned),
+            },
+        )
+    }
+
+    fn start_runtime(self: &Arc<Self>) -> Result<(), AppError> {
+        let identity = self
+            .identity
+            .load_for_listener(self.secret_store.as_ref())?;
         let rt = peer_rt()?;
         let _enter = rt.enter();
         let gate = Arc::new(AdmissionBridge {
             trust_store: Arc::clone(&self.trust_store),
             pairing: Arc::clone(&self.pairing),
         });
-        let server_cfg = build_quic_server_config(&self.identity, gate)?;
+        let server_cfg = build_quic_server_config(identity, gate)?;
         let (endpoint, port) = bind_quic_endpoint(server_cfg)?;
         let (tx, rx) = watch::channel(false);
+        self.save_prefs(true)?;
 
         if let Ok(mut ep_guard) = self.endpoint.lock() {
             *ep_guard = Some(endpoint.clone());
@@ -270,7 +317,7 @@ impl PeerLinkService {
         self.quic_port.store(port, Ordering::SeqCst);
         self.enabled.store(true, Ordering::SeqCst);
 
-        let disc_id = self.identity.clone();
+        let disc_id = identity.clone();
         let disc_name = self.display_name.clone();
         let disc_plat = self.platform.clone();
         let disc_table = Arc::clone(&self.discovery);
@@ -317,13 +364,12 @@ impl PeerLinkService {
             }
         });
 
-        self.notify_state_changed();
-        Ok(self.snapshot())
+        Ok(())
     }
 
-    pub fn open_pairing_pin(self: &Arc<Self>) -> Result<PairingSessionView, AppError> {
+    pub async fn open_pairing_pin(self: &Arc<Self>) -> Result<PairingSessionView, AppError> {
         if !self.enabled.load(Ordering::Relaxed) {
-            self.set_enabled(true)?;
+            self.set_enabled(true).await?;
         }
         let view = self.pairing.open_inbound_pin_window()?;
         self.notify_state_changed();
@@ -338,7 +384,7 @@ impl PeerLinkService {
         desired_scope: PeerCapabilityScope,
     ) -> Result<PeerLinkStatusSnapshot, AppError> {
         if !self.enabled.load(Ordering::Relaxed) {
-            self.set_enabled(true)?;
+            self.set_enabled(true).await?;
         }
         let (addrs, uri_pin, expected_node) = self.resolve_pair_target(&target)?;
         let effective_pin = if pin_input.trim().is_empty() {
@@ -354,7 +400,8 @@ impl PeerLinkService {
             .ok()
             .and_then(|g| g.clone())
             .ok_or_else(|| AppError::new(ErrorCode::PeerLinkError, "Peer Link endpoint offline"))?;
-        let client_cfg = build_quic_client_config(&self.identity, expected_node)?;
+        let identity = self.identity.signer()?;
+        let client_cfg = build_quic_client_config(identity, expected_node)?;
         let conn = dial_first_reachable(&ep, client_cfg, &addrs).await?;
         let peer_id = extract_peer_node_id(&conn)
             .ok_or_else(|| AppError::new(ErrorCode::PeerAuthFailed, "Missing peer NodeId"))?
@@ -365,7 +412,7 @@ impl PeerLinkService {
         write_json_frame(
             &mut send,
             &PairHelloWire {
-                node_id: self.identity.node_id.clone(),
+                node_id: identity.node_id.clone(),
                 display_name: self.display_name.clone(),
                 platform: self.platform.clone(),
                 spake_msg_b64,
@@ -385,7 +432,7 @@ impl PeerLinkService {
         let (transcript, sas) = finish_spake2_and_sas(
             spake_state,
             &reply.spake_msg_b64,
-            &self.identity.node_id,
+            &identity.node_id,
             &peer_id,
         )?;
         if !verify_pairing_proof(&peer_id, &transcript, "responder", &reply.proof_sig_b64) {
@@ -415,7 +462,7 @@ impl PeerLinkService {
         write_json_frame(
             &mut send,
             &PairFinishWire {
-                proof_sig_b64: sign_pairing_proof(&self.identity, &transcript, "initiator"),
+                proof_sig_b64: sign_pairing_proof(identity, &transcript, "initiator"),
             },
         )
         .await?;
@@ -593,6 +640,13 @@ impl PeerLinkService {
     }
 
     pub fn shutdown_runtime(&self) {
+        if let Ok(mut pending) = self.pending_restore.lock() {
+            *pending = false;
+            self.stop_runtime();
+        }
+    }
+
+    fn stop_runtime(&self) {
         self.enabled.store(false, Ordering::SeqCst);
         self.quic_port.store(0, Ordering::SeqCst);
         self.kvm.stop_all(&self.as_kvm_weak_sink());

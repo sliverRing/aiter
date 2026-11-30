@@ -39,44 +39,80 @@ pub fn escape_security_arg(raw: &str) -> Result<String, AppError> {
     Ok(out)
 }
 
+#[cfg(target_os = "macos")]
 #[derive(Debug, Default)]
 pub struct MacOsKeychainStore;
 
+#[cfg(any(target_os = "macos", test))]
+fn keychain_item_not_found(exit_code: Option<i32>, message: &str) -> bool {
+    // The exit code truncates OSStatus. Interactive mode also reports the full signed status.
+    exit_code == Some(44)
+        && message.lines().last() == Some("find-generic-password: returned -25300")
+}
+
+#[cfg(target_os = "macos")]
+fn confirm_keychain_item_missing(account: &str) -> Result<bool, AppError> {
+    use security_framework::item::{ItemClass, ItemSearchOptions};
+    use security_framework::os::macos::keychain::SecKeychain;
+
+    // security(1) can report "item not found" after a failed search. Verify existence
+    // without requesting password data. An unavailable default keychain cannot accept a new item.
+    let as_app_error = |e: security_framework::base::Error| {
+        AppError::new(ErrorCode::SecretStoreError, e.to_string())
+    };
+    let result = ItemSearchOptions::new()
+        .class(ItemClass::generic_password())
+        .service(KEYCHAIN_SERVICE)
+        .account(account)
+        .search();
+    match result {
+        Ok(_) => Ok(false),
+        Err(e) if e.code() == -25300 => SecKeychain::default().map(|_| true).map_err(as_app_error),
+        Err(e) => Err(as_app_error(e)),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn run_keychain_command(script_line: &str) -> Result<std::process::Output, AppError> {
+    let mut child = Command::new("/usr/bin/security")
+        .arg("-i")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| {
+            AppError::new(
+                ErrorCode::SecretStoreError,
+                format!("Failed to launch macOS security tool: {err}"),
+            )
+        })?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(script_line.as_bytes()).map_err(|err| {
+            AppError::new(
+                ErrorCode::SecretStoreError,
+                format!("Failed to write Keychain command: {err}"),
+            )
+        })?;
+    }
+
+    child.wait_with_output().map_err(|err| {
+        AppError::new(
+            ErrorCode::SecretStoreError,
+            format!("Failed waiting for Keychain command: {err}"),
+        )
+    })
+}
+
+#[cfg(target_os = "macos")]
 impl SecretStore for MacOsKeychainStore {
     fn set_secret(&self, secret_ref_id: &str, value: &str) -> Result<(), AppError> {
         let acct = escape_security_arg(secret_ref_id)?;
         let svc = escape_security_arg(KEYCHAIN_SERVICE)?;
         let sec = escape_security_arg(value)?;
-        let script_line = format!("add-generic-password -U -s {svc} -a {acct} -w {sec}\n");
-
-        let mut child = Command::new("/usr/bin/security")
-            .arg("-i")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|err| {
-                AppError::new(
-                    ErrorCode::SecretStoreError,
-                    format!("Failed to launch macOS security tool: {err}"),
-                )
-            })?;
-
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(script_line.as_bytes()).map_err(|err| {
-                AppError::new(
-                    ErrorCode::SecretStoreError,
-                    format!("Failed to write Keychain command: {err}"),
-                )
-            })?;
-        }
-
-        let output = child.wait_with_output().map_err(|err| {
-            AppError::new(
-                ErrorCode::SecretStoreError,
-                format!("Failed waiting for Keychain write: {err}"),
-            )
-        })?;
+        let output = run_keychain_command(&format!(
+            "add-generic-password -U -s {svc} -a {acct} -w {sec}\n"
+        ))?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
             return Err(AppError::new(
@@ -92,22 +128,10 @@ impl SecretStore for MacOsKeychainStore {
     }
 
     fn get_secret(&self, secret_ref_id: &str) -> Result<Option<String>, AppError> {
-        let output = Command::new("/usr/bin/security")
-            .args([
-                "find-generic-password",
-                "-s",
-                KEYCHAIN_SERVICE,
-                "-a",
-                secret_ref_id,
-                "-w",
-            ])
-            .output()
-            .map_err(|err| {
-                AppError::new(
-                    ErrorCode::SecretStoreError,
-                    format!("Failed to query Keychain: {err}"),
-                )
-            })?;
+        let acct = escape_security_arg(secret_ref_id)?;
+        let svc = escape_security_arg(KEYCHAIN_SERVICE)?;
+        let output =
+            run_keychain_command(&format!("find-generic-password -s {svc} -a {acct} -w\n"))?;
 
         if output.status.success() {
             let secret = String::from_utf8_lossy(&output.stdout)
@@ -116,12 +140,10 @@ impl SecretStore for MacOsKeychainStore {
             return Ok(Some(secret));
         }
 
-        if output.status.code() == Some(44) {
-            return Ok(None);
-        }
-
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        if stderr.contains("could not be found") {
+        if keychain_item_not_found(output.status.code(), &stderr)
+            && confirm_keychain_item_missing(secret_ref_id)?
+        {
             return Ok(None);
         }
         Err(AppError::new(
@@ -661,6 +683,19 @@ pub fn default_secret_store() -> Arc<dyn SecretStore> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_missing_keychain_item_allows_creation() {
+        assert!(keychain_item_not_found(Some(44), "security: SecKeychainSearchCopyNext: 找不到指定的项目。\nfind-generic-password: returned -25300"));
+        for (code, message) in [
+            (50, "The specified keychain could not be found.\nfind-generic-password: returned -25294"),
+            (37, "A default keychain could not be found.\nfind-generic-password: returned -25307"),
+            (44, "find-generic-password: returned -67796"),
+            (154, "find-generic-password: returned -60006"),
+        ] {
+            assert!(!keychain_item_not_found(Some(code), message));
+        }
+    }
 
     #[test]
     fn file_vault_secret_store_persists_across_instances() -> Result<(), AppError> {

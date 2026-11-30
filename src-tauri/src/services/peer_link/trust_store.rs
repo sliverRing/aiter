@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -12,7 +12,7 @@ use crate::contracts::{
 use crate::error::{AppError, ErrorCode};
 use crate::services::config_io::write_json_atomic;
 
-use super::identity::{format_short_node_id, NodeIdentity};
+use super::identity::{format_short_node_id, verify_node_signature, LocalIdentity};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -46,12 +46,12 @@ struct TrustedPeersFile {
 
 pub struct TrustedPeerStore {
     file_path: PathBuf,
-    identity: NodeIdentity,
+    identity: Arc<LocalIdentity>,
     records: RwLock<HashMap<String, TrustedPeerRecord>>,
 }
 
 impl TrustedPeerStore {
-    pub fn new(data_dir: &std::path::Path, identity: NodeIdentity) -> Self {
+    pub(super) fn new(data_dir: &std::path::Path, identity: Arc<LocalIdentity>) -> Self {
         let file_path = data_dir.join("trusted_peers.json");
         let loaded = Self::read_disk(&file_path);
         Self {
@@ -111,7 +111,13 @@ impl TrustedPeerStore {
         )
     }
 
-    pub fn is_record_valid(&self, rec: &TrustedPeerRecord) -> bool {
+    fn is_record_valid(&self, rec: &TrustedPeerRecord) -> bool {
+        self.identity
+            .signer()
+            .is_ok_and(|identity| Self::verifies(rec, &identity.node_id))
+    }
+
+    fn verifies(rec: &TrustedPeerRecord, local_node_id: &str) -> bool {
         if let Some(exp) = &rec.expires_at {
             if let Ok(dt) = DateTime::parse_from_rfc3339(exp) {
                 if dt.with_timezone(&Utc) <= Utc::now() {
@@ -129,8 +135,7 @@ impl TrustedPeerStore {
             &rec.trusted_at,
             rec.expires_at.as_deref(),
         );
-        self.identity
-            .verify_own_signature(payload.as_bytes(), &rec.grant_signature)
+        verify_node_signature(local_node_id, payload.as_bytes(), &rec.grant_signature)
     }
 
     pub fn verified_scope(&self, node_id: &str) -> Option<PeerCapabilityScope> {
@@ -193,7 +198,7 @@ impl TrustedPeerStore {
             &trusted_at,
             expires_at.as_deref(),
         );
-        let grant_signature = self.identity.sign_bytes(payload.as_bytes());
+        let grant_signature = self.identity.signer()?.sign_bytes(payload.as_bytes());
         let record = TrustedPeerRecord {
             node_id: norm_id.clone(),
             display_name: display_name.trim().to_string(),
@@ -238,7 +243,7 @@ impl TrustedPeerStore {
             &existing.trusted_at,
             expires_at.as_deref(),
         );
-        let grant_signature = self.identity.sign_bytes(payload.as_bytes());
+        let grant_signature = self.identity.signer()?.sign_bytes(payload.as_bytes());
         let updated = TrustedPeerRecord {
             scope: req.scope,
             kvm_edge: req.kvm_edge,
@@ -284,7 +289,10 @@ impl TrustedPeerStore {
         let mut out: Vec<TrustedPeerInfo> = guard
             .values()
             .map(|r| {
-                let valid = self.is_record_valid(r);
+                let valid = self
+                    .identity
+                    .display_node_id()
+                    .is_some_and(|id| Self::verifies(r, id));
                 let conn_rtt = live_rtt.get(&r.node_id).copied();
                 TrustedPeerInfo {
                     node_id: r.node_id.clone(),

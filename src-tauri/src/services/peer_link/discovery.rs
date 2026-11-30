@@ -119,19 +119,12 @@ pub fn decode_quick_connect_target(raw: &str) -> Option<(Vec<SocketAddr>, Option
     (!addrs.is_empty()).then_some((addrs, pin_opt))
 }
 
+#[derive(Default)]
 pub struct DiscoveryTable {
-    own_node_id: String,
     peers: RwLock<HashMap<String, DiscoveredPeer>>,
 }
 
 impl DiscoveryTable {
-    pub fn new(own_node_id: String) -> Self {
-        Self {
-            own_node_id,
-            peers: RwLock::new(HashMap::new()),
-        }
-    }
-
     pub fn clear(&self) {
         if let Ok(mut guard) = self.peers.write() {
             guard.clear();
@@ -167,10 +160,9 @@ impl DiscoveryTable {
             .collect()
     }
 
-    fn ingest_beacon(&self, beacon: SignedDiscoveryBeacon, src_ip: IpAddr) {
+    fn ingest_beacon(&self, beacon: SignedDiscoveryBeacon, src_ip: IpAddr, own_node_id: &str) {
         let norm_id = beacon.node_id.trim().to_ascii_lowercase();
-        if norm_id == self.own_node_id || beacon.magic != "aiter-beacon-v1" || beacon.quic_port == 0
-        {
+        if norm_id == own_node_id || beacon.magic != "aiter-beacon-v1" || beacon.quic_port == 0 {
             return;
         }
         let now_sec = Utc::now().timestamp();
@@ -281,7 +273,7 @@ pub async fn run_discovery_loop(
             recv = sock.recv_from(&mut buf) => {
                 if let Ok((len, src)) = recv {
                     if let Ok(beacon) = serde_json::from_slice::<SignedDiscoveryBeacon>(&buf[..len]) {
-                        table.ingest_beacon(beacon, src.ip());
+                        table.ingest_beacon(beacon, src.ip(), &identity.node_id);
                     }
                 }
             }

@@ -21,14 +21,14 @@ pub async fn peer_link_set_enabled(
     state: State<'_, AppState>,
     enabled: bool,
 ) -> Result<PeerLinkStatusSnapshot, AppError> {
-    state.peer_link.set_enabled(enabled)
+    state.peer_link.set_enabled(enabled).await
 }
 
 #[tauri::command]
 pub async fn peer_link_open_pin(
     state: State<'_, AppState>,
 ) -> Result<PairingSessionView, AppError> {
-    state.peer_link.open_pairing_pin()
+    state.peer_link.open_pairing_pin().await
 }
 
 #[tauri::command]

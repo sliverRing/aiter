@@ -1229,6 +1229,9 @@ export const enUS = {
   'titlebar.winMaximizeAria': 'Maximize',
   'titlebar.winRestoreAria': 'Restore Down',
   'titlebar.winCloseAria': 'Close',
+  'peerLink.identityAccessFailed':
+    'Can’t access the device identity. Check system credential permissions and try again',
+  'peerLink.identityNeedsActivation': 'Turn on Peer Link before changing device permissions',
   'error.PEER_LINK_ERROR': 'Peer Link error: {detail}',
   'error.PEER_AUTH_FAILED': 'Peer authentication failed: {detail}',
   'error.PEER_RATE_LIMITED': 'Pairing rate limited: {detail}',

@@ -191,7 +191,7 @@ impl PeerLinkService {
             .ok()
             .and_then(|g| g.clone())
             .ok_or_else(|| AppError::new(ErrorCode::PeerLinkError, "Peer Link offline"))?;
-        let cfg = build_quic_client_config(&self.identity, Some(node_id.to_string()))?;
+        let cfg = build_quic_client_config(self.identity.signer()?, Some(node_id.to_string()))?;
         let conn = dial_first_reachable(&ep, cfg, &addrs).await?;
         let s = Arc::clone(self);
         let id_owned = node_id.to_string();
