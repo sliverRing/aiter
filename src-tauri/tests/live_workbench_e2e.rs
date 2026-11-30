@@ -513,11 +513,14 @@ fn live_pty_and_sqlite_prod_guard_e2e() -> Result<(), String> {
 
     #[cfg(unix)]
     {
-        let pty_mgr = PortablePtyManager::new(env_service.clone());
+        let pty_mgr =
+            PortablePtyManager::new(env_service.clone(), sandbox.root.join("shell-integration"));
         let output_buf = Arc::new(Mutex::new(Vec::<u8>::new()));
 
         let mut extra_env = HashMap::new();
         extra_env.insert("AITER_LIVE_MARKER".to_string(), "777".to_string());
+        extra_env.insert("HOME".to_string(), sandbox.root.display().to_string());
+        extra_env.insert("ZDOTDIR".to_string(), sandbox.root.display().to_string());
 
         let spawned = pty_mgr
             .spawn(

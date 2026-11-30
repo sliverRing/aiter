@@ -364,9 +364,12 @@ fn handle_app_run_event(app_handle: &tauri::AppHandle, event: &RunEvent) {
 fn setup_app(
     app: &mut tauri::App,
     env_service: EnvService,
-    pty_manager: Arc<dyn PtyManager>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let data_dir = app.path().app_data_dir()?;
+    let pty_manager = Arc::new(PortablePtyManager::new(
+        env_service.clone(),
+        data_dir.join("shell-integration"),
+    ));
     let config_service = ConfigService::new(data_dir.clone());
     let history_service = HistoryService::new(data_dir.clone())?;
     let saved_settings = config_service.get_settings().unwrap_or_default();
@@ -452,7 +455,6 @@ fn setup_app(
 pub fn run() {
     let env_service = EnvService::new();
     env_service.warm_up();
-    let pty_manager: Arc<dyn PtyManager> = Arc::new(PortablePtyManager::new(env_service.clone()));
 
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_clipboard_manager::init())
@@ -669,7 +671,7 @@ pub fn run() {
                 _ => {}
             }
         })
-        .setup(move |app| setup_app(app, env_service, pty_manager));
+        .setup(move |app| setup_app(app, env_service));
 
     let app = match builder.build(tauri::generate_context!()) {
         Ok(app) => app,

@@ -11,30 +11,31 @@ pub struct PreparedShellLaunch {
     pub extra_env: HashMap<String, String>,
 }
 
-const ZSH_ENV_SCRIPT: &str = r#"# Aiter shell integration bootstrap (.zshenv)
-__aiter_si_zdotdir="$ZDOTDIR"
-__aiter_user_zdotdir="${AITER_ORIG_ZDOTDIR:-$HOME}"
-if [[ "$__aiter_user_zdotdir" != "$__aiter_si_zdotdir" && -r "$__aiter_user_zdotdir/.zshenv" ]]; then
-  source "$__aiter_user_zdotdir/.zshenv"
-fi
-if [[ "${ZDOTDIR:-}" != "$__aiter_si_zdotdir" ]]; then
-  if [[ -n "${ZDOTDIR:-}" ]]; then
-    export AITER_ORIG_ZDOTDIR="$ZDOTDIR"
-  fi
-  export ZDOTDIR="$__aiter_si_zdotdir"
-fi
-unset __aiter_si_zdotdir __aiter_user_zdotdir
-"#;
+// Upstream v0.7.1 (e52ee8ca55bcc56a17c828767a3f98f22a68d4eb), including its MIT notice.
+const ZSH_AUTOSUGGESTIONS: &str = include_str!("../../vendor/zsh-autosuggestions.zsh");
 
-const ZSH_PROFILE_SCRIPT: &str = r#"# Aiter shell integration bootstrap (.zprofile)
-__aiter_user_zdotdir="${AITER_ORIG_ZDOTDIR:-$HOME}"
-if [[ -r "$__aiter_user_zdotdir/.zprofile" ]]; then
-  source "$__aiter_user_zdotdir/.zprofile"
+const ZSH_STARTUP_SCRIPT: &str = r#"# Aiter shell integration bootstrap (@startup@)
+__aiter_si_zdotdir="$ZDOTDIR"
+if [[ -n "${AITER_ORIG_ZDOTDIR+x}" ]]; then
+  export ZDOTDIR="$AITER_ORIG_ZDOTDIR"
+else
+  unset ZDOTDIR
 fi
-unset __aiter_user_zdotdir
+__aiter_user_rc="${ZDOTDIR:-$HOME}/@startup@"
+if [[ "$__aiter_user_rc" != "$__aiter_si_zdotdir/@startup@" && -r "$__aiter_user_rc" ]]; then
+  source "$__aiter_user_rc"
+fi
+if [[ -n "${ZDOTDIR:-}" ]]; then
+  export AITER_ORIG_ZDOTDIR="$ZDOTDIR"
+else
+  unset AITER_ORIG_ZDOTDIR
+fi
+export ZDOTDIR="$__aiter_si_zdotdir"
+unset __aiter_si_zdotdir __aiter_user_rc
 "#;
 
 const ZSH_RC_SCRIPT: &str = r#"# Aiter shell integration (.zshrc)
+__aiter_integration_dir="$ZDOTDIR"
 if [[ -n "${AITER_ORIG_ZDOTDIR+x}" ]]; then
   export ZDOTDIR="$AITER_ORIG_ZDOTDIR"
   unset AITER_ORIG_ZDOTDIR
@@ -42,10 +43,19 @@ else
   unset ZDOTDIR
 fi
 __aiter_user_zdotdir="${ZDOTDIR:-$HOME}"
+# macOS /etc/zshrc selected its default history file before ZDOTDIR was restored.
+if [[ "${HISTFILE-}" == "$__aiter_integration_dir/.zsh_history" ]]; then
+  HISTFILE="$__aiter_user_zdotdir/.zsh_history"
+fi
 if [[ -r "$__aiter_user_zdotdir/.zshrc" ]]; then
   source "$__aiter_user_zdotdir/.zshrc"
 fi
 unset __aiter_user_zdotdir
+
+if [[ -o zle && -z ${ZSH_EXECUTION_STRING+x} ]] && (( ! ${+functions[_zsh_autosuggest_start]} )); then
+  source "$__aiter_integration_dir/zsh-autosuggestions.zsh"
+fi
+unset __aiter_integration_dir
 
 if [[ -n "${AITER_EXTRA_PATH_DIR:-}" ]]; then
   case ":$PATH:" in
@@ -282,15 +292,15 @@ fn write_if_changed(path: &Path, content: &str) -> std::io::Result<()> {
     Ok(())
 }
 
-pub fn prepare_shell_integration_with_command<S: ::std::hash::BuildHasher>(
+pub fn prepare_shell_integration_with_command(
     base_dir: &Path,
     shell: &str,
-    env_map: &HashMap<String, String, S>,
+    original_zdotdir: Option<&str>,
     command: Option<&str>,
     args: &[String],
 ) -> Option<PreparedShellLaunch> {
     let clean_cmd = command.map(str::trim).filter(|c| !c.is_empty());
-    let mut launch = prepare_shell_integration(base_dir, shell, env_map)?;
+    let mut launch = prepare_shell_integration(base_dir, shell, original_zdotdir)?;
     let Some(bin) = clean_cmd else {
         return Some(launch);
     };
@@ -365,10 +375,10 @@ pub fn prepare_shell_integration_with_command<S: ::std::hash::BuildHasher>(
     }
 }
 
-pub fn prepare_shell_integration<S: ::std::hash::BuildHasher>(
+fn prepare_shell_integration(
     base_dir: &Path,
     shell: &str,
-    env_map: &HashMap<String, String, S>,
+    original_zdotdir: Option<&str>,
 ) -> Option<PreparedShellLaunch> {
     let base = Path::new(shell).file_name().and_then(|s| s.to_str())?;
     let mut extra_env = HashMap::new();
@@ -377,16 +387,26 @@ pub fn prepare_shell_integration<S: ::std::hash::BuildHasher>(
         "zsh" => {
             let zsh_dir = base_dir.join("zsh");
             fs::create_dir_all(&zsh_dir).ok()?;
-            write_if_changed(&zsh_dir.join(".zshenv"), ZSH_ENV_SCRIPT).ok()?;
-            write_if_changed(&zsh_dir.join(".zprofile"), ZSH_PROFILE_SCRIPT).ok()?;
+            write_if_changed(
+                &zsh_dir.join("zsh-autosuggestions.zsh"),
+                ZSH_AUTOSUGGESTIONS,
+            )
+            .ok()?;
+            for name in [".zshenv", ".zprofile"] {
+                write_if_changed(
+                    &zsh_dir.join(name),
+                    &ZSH_STARTUP_SCRIPT.replace("@startup@", name),
+                )
+                .ok()?;
+            }
             write_if_changed(&zsh_dir.join(".zshrc"), ZSH_RC_SCRIPT).ok()?;
             write_if_changed(&zsh_dir.join(".zlogin"), ZSH_LOGIN_SCRIPT).ok()?;
 
             let zsh_dir_str = zsh_dir.to_string_lossy().to_string();
-            if let Some(orig) = env_map.get("ZDOTDIR") {
-                if !orig.trim().is_empty() && orig != &zsh_dir_str {
-                    extra_env.insert("AITER_ORIG_ZDOTDIR".to_string(), orig.clone());
-                }
+            if let Some(orig) =
+                original_zdotdir.filter(|dir| !dir.is_empty() && *dir != zsh_dir_str)
+            {
+                extra_env.insert("AITER_ORIG_ZDOTDIR".to_string(), orig.to_string());
             }
             extra_env.insert("ZDOTDIR".to_string(), zsh_dir_str);
             Some(PreparedShellLaunch {
@@ -428,7 +448,6 @@ pub fn prepare_shell_integration<S: ::std::hash::BuildHasher>(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
     use std::fs;
     use std::path::PathBuf;
 
@@ -440,16 +459,48 @@ mod tests {
         dir
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn zsh_suggests_from_user_history_and_respects_user_configuration() -> std::io::Result<()> {
+        use std::path::Path;
+        use std::process::Command;
+
+        let zsh = Path::new("/bin/zsh");
+        if !zsh.is_file() {
+            return Ok(());
+        }
+        let root = tempfile::tempdir()?;
+        let profile = root.path().join("user profile");
+        fs::create_dir(&profile)?;
+        let launch = prepare_shell_integration(root.path(), "/bin/zsh", profile.to_str())
+            .ok_or_else(|| std::io::Error::other("could not prepare zsh integration"))?;
+        let output = Command::new(zsh)
+            .env_clear()
+            .env("HOME", root.path())
+            .env("TERM", "xterm-256color")
+            .env("PATH", "/usr/bin:/bin")
+            .envs(launch.extra_env)
+            .args([
+                "-f",
+                "-c",
+                include_str!("tests/zsh_autosuggestions.zsh"),
+                "zsh",
+            ])
+            .args(launch.argv)
+            .output()?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(())
+    }
+
     #[test]
     fn prepares_zsh_bash_fish_and_returns_none_for_unknown_shells() {
         let si_root = temp_base("all");
-        let mut env_map = HashMap::new();
-        env_map.insert(
-            "ZDOTDIR".to_string(),
-            "/Users/tester/.config/zsh".to_string(),
-        );
-
-        let zsh = prepare_shell_integration(&si_root, "/bin/zsh", &env_map);
+        let zsh =
+            prepare_shell_integration(&si_root, "/bin/zsh", Some("/Users/tester/.config/zsh"));
         assert!(zsh.is_some());
         if let Some(launch) = zsh {
             assert_eq!(launch.argv, vec!["-l", "-i"]);
@@ -469,7 +520,7 @@ mod tests {
             assert!(zshrc.contains("133;C;cmdline_url="));
         }
 
-        let bash_res = prepare_shell_integration(&si_root, "/bin/bash", &HashMap::new());
+        let bash_res = prepare_shell_integration(&si_root, "/bin/bash", None);
         assert!(bash_res.is_some());
         if let Some(launch) = bash_res {
             assert_eq!(launch.argv[0], "--rcfile");
@@ -478,8 +529,7 @@ mod tests {
             assert!(init.contains("133;D"));
         }
 
-        let fish_res =
-            prepare_shell_integration(&si_root, "/opt/homebrew/bin/fish", &HashMap::new());
+        let fish_res = prepare_shell_integration(&si_root, "/opt/homebrew/bin/fish", None);
         assert!(fish_res.is_some());
         if let Some(launch) = fish_res {
             assert_eq!(launch.argv[2], "-C");
@@ -488,9 +538,7 @@ mod tests {
             assert!(fish_init.contains("string replace -ai '%2f' '/'"));
         }
 
-        assert!(
-            prepare_shell_integration(&si_root, "/opt/homebrew/bin/nu", &HashMap::new()).is_none()
-        );
+        assert!(prepare_shell_integration(&si_root, "/opt/homebrew/bin/nu", None).is_none());
         let _ = fs::remove_dir_all(&si_root);
     }
 
@@ -505,7 +553,7 @@ mod tests {
         let _ = fs::create_dir_all(&empty_home);
         let _ = fs::create_dir_all(&work_dir);
 
-        if let Some(zsh_launch) = prepare_shell_integration(&si_root, "/bin/zsh", &HashMap::new()) {
+        if let Some(zsh_launch) = prepare_shell_integration(&si_root, "/bin/zsh", None) {
             let zdot = zsh_launch
                 .extra_env
                 .get("ZDOTDIR")
@@ -518,8 +566,7 @@ mod tests {
             }
         }
 
-        if let Some(bash_launch) = prepare_shell_integration(&si_root, "/bin/bash", &HashMap::new())
-        {
+        if let Some(bash_launch) = prepare_shell_integration(&si_root, "/bin/bash", None) {
             let rc_path = &bash_launch.argv[1];
             let syntax = Command::new("/bin/bash").args(["-n", rc_path]).output();
             assert!(syntax.is_ok_and(|o| o.status.success()));
@@ -558,7 +605,7 @@ mod tests {
         if let Some(cmd_launch) = super::prepare_shell_integration_with_command(
             &si_root,
             "/bin/zsh",
-            &HashMap::new(),
+            None,
             Some("eval"),
             &["echo hi".to_string()],
         ) {

@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -44,9 +46,15 @@ fn exports_terminal_text_and_rejects_empty_path() -> Result<(), AppError> {
     Ok(())
 }
 
+fn isolated_shell_env(root: &Path) -> HashMap<String, String> {
+    let path = root.display().to_string();
+    HashMap::from([("HOME".into(), path.clone()), ("ZDOTDIR".into(), path)])
+}
+
 #[test]
-fn spawns_pty_captures_output_and_cleans_up() -> Result<(), AppError> {
-    let manager = PortablePtyManager::new(EnvService::new());
+fn spawns_pty_captures_output_and_cleans_up() -> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    let manager = PortablePtyManager::new(EnvService::new(), root.path().join("integration"));
     let output = Arc::new(Mutex::new(Vec::new()));
     let resp = manager.spawn(
         &PtySpawnRequest {
@@ -56,7 +64,7 @@ fn spawns_pty_captures_output_and_cleans_up() -> Result<(), AppError> {
             preset_id: None,
             command: None,
             args: None,
-            env: None,
+            env: Some(isolated_shell_env(root.path())),
             triggers: None,
             ssh_host_id: None,
             ssh_remote_dir: None,
@@ -96,11 +104,10 @@ fn spawns_pty_captures_output_and_cleans_up() -> Result<(), AppError> {
 }
 
 #[test]
-fn spawn_command_sets_terminal_defaults_before_request_overrides() {
-    use std::collections::HashMap;
+fn spawn_command_sets_terminal_defaults_before_request_overrides() -> std::io::Result<()> {
     use std::ffi::OsStr;
-    use std::path::Path;
 
+    let integration = tempfile::tempdir()?;
     let env_map = HashMap::from([("PATH".to_string(), "/usr/bin".to_string())]);
     let base_req = PtySpawnRequest {
         window_label: "main".to_string(),
@@ -121,8 +128,14 @@ fn spawn_command_sets_terminal_defaults_before_request_overrides() {
         pixel_width: None,
         pixel_height: None,
     };
-    let default_cmd =
-        super::build_spawn_command("/bin/zsh", &env_map, &base_req, Path::new("/tmp"), &[]);
+    let default_cmd = super::build_spawn_command(
+        integration.path(),
+        "/bin/zsh",
+        &env_map,
+        &base_req,
+        Path::new("/tmp"),
+        &[],
+    );
     assert_eq!(
         default_cmd.get_env("TERM"),
         Some(OsStr::new("xterm-256color"))
@@ -145,11 +158,18 @@ fn spawn_command_sets_terminal_defaults_before_request_overrides() {
         env: Some(HashMap::from([
             ("TERM".to_string(), "screen-256color".to_string()),
             ("FORCE_HYPERLINK".to_string(), "0".to_string()),
+            ("ZDOTDIR".to_string(), "/custom profile".to_string()),
         ])),
         ..base_req
     };
-    let override_cmd =
-        super::build_spawn_command("/bin/zsh", &env_map, &override_req, Path::new("/tmp"), &[]);
+    let override_cmd = super::build_spawn_command(
+        integration.path(),
+        "/bin/zsh",
+        &env_map,
+        &override_req,
+        Path::new("/tmp"),
+        &[],
+    );
     assert_eq!(
         override_cmd.get_env("TERM"),
         Some(OsStr::new("screen-256color"))
@@ -158,11 +178,16 @@ fn spawn_command_sets_terminal_defaults_before_request_overrides() {
         override_cmd.get_env("FORCE_HYPERLINK"),
         Some(OsStr::new("0"))
     );
+    assert_eq!(
+        override_cmd.get_env("AITER_ORIG_ZDOTDIR"),
+        Some(OsStr::new("/custom profile"))
+    );
+    Ok(())
 }
 
 #[test]
-fn reaps_natural_exit_reports_exit_code_and_skips_dead_write_batch_targets() -> Result<(), AppError>
-{
+fn reaps_natural_exit_reports_exit_code_and_skips_dead_write_batch_targets(
+) -> Result<(), Box<dyn std::error::Error>> {
     struct CapturingEventSink {
         exits: Arc<Mutex<Vec<PtyExitEvent>>>,
     }
@@ -176,7 +201,8 @@ fn reaps_natural_exit_reports_exit_code_and_skips_dead_write_batch_targets() -> 
         }
     }
 
-    let manager = PortablePtyManager::new(EnvService::new());
+    let root = tempfile::tempdir()?;
+    let manager = PortablePtyManager::new(EnvService::new(), root.path().join("integration"));
     let output = Arc::new(Mutex::new(Vec::new()));
     let exits = Arc::new(Mutex::new(Vec::new()));
     let resp = manager.spawn(
@@ -187,7 +213,7 @@ fn reaps_natural_exit_reports_exit_code_and_skips_dead_write_batch_targets() -> 
             preset_id: None,
             command: None,
             args: None,
-            env: None,
+            env: Some(isolated_shell_env(root.path())),
             triggers: None,
             ssh_host_id: None,
             ssh_remote_dir: None,
@@ -252,11 +278,10 @@ fn pty_stream_state_caps_partial_line_overwrites_cr_and_includes_tail() {
 }
 
 #[test]
-fn build_spawn_command_injects_aider_polarity_env_and_preserves_colorfgbg() {
-    use std::collections::HashMap;
+fn build_spawn_command_injects_aider_polarity_env_and_preserves_colorfgbg() -> std::io::Result<()> {
     use std::ffi::OsStr;
-    use std::path::Path;
 
+    let integration = tempfile::tempdir()?;
     let env_map = HashMap::from([("PATH".to_string(), "/usr/bin".to_string())]);
     let light_req = PtySpawnRequest {
         window_label: "main".to_string(),
@@ -277,8 +302,14 @@ fn build_spawn_command_injects_aider_polarity_env_and_preserves_colorfgbg() {
         pixel_width: None,
         pixel_height: None,
     };
-    let light_cmd =
-        super::build_spawn_command("/bin/zsh", &env_map, &light_req, Path::new("/tmp"), &[]);
+    let light_cmd = super::build_spawn_command(
+        integration.path(),
+        "/bin/zsh",
+        &env_map,
+        &light_req,
+        Path::new("/tmp"),
+        &[],
+    );
     assert_eq!(light_cmd.get_env("COLORFGBG"), Some(OsStr::new("0;15")));
     assert_eq!(
         light_cmd.get_env("AITER_COLORFGBG"),
@@ -297,8 +328,14 @@ fn build_spawn_command_injects_aider_polarity_env_and_preserves_colorfgbg() {
         )])),
         ..light_req.clone()
     };
-    let dark_cmd =
-        super::build_spawn_command("/bin/zsh", &env_map, &dark_req, Path::new("/tmp"), &[]);
+    let dark_cmd = super::build_spawn_command(
+        integration.path(),
+        "/bin/zsh",
+        &env_map,
+        &dark_req,
+        Path::new("/tmp"),
+        &[],
+    );
     assert_eq!(
         dark_cmd.get_env("AIDER_DARK_MODE"),
         Some(OsStr::new("true"))
@@ -310,6 +347,7 @@ fn build_spawn_command_injects_aider_polarity_env_and_preserves_colorfgbg() {
         ..light_req
     };
     let explicit_cmd = super::build_spawn_command(
+        integration.path(),
         "/bin/zsh",
         &env_map,
         &explicit_req,
@@ -318,4 +356,5 @@ fn build_spawn_command_injects_aider_polarity_env_and_preserves_colorfgbg() {
     );
     assert_eq!(explicit_cmd.get_env("AIDER_LIGHT_MODE"), None);
     assert_eq!(explicit_cmd.get_env("AIDER_DARK_MODE"), None);
+    Ok(())
 }

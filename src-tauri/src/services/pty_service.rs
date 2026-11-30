@@ -163,13 +163,15 @@ fn prepare_cli_session_hooks(
 
 pub struct PortablePtyManager {
     env_service: EnvService,
+    shell_integration_dir: PathBuf,
     sessions: Arc<Mutex<HashMap<String, Arc<PtySession>>>>,
 }
 
 impl PortablePtyManager {
-    pub fn new(env_service: EnvService) -> Self {
+    pub fn new(env_service: EnvService, shell_integration_dir: PathBuf) -> Self {
         Self {
             env_service,
+            shell_integration_dir,
             sessions: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -199,6 +201,7 @@ impl PortablePtyManager {
 }
 
 fn build_spawn_command(
+    integration_dir: &Path,
     shell: &str,
     env_map: &HashMap<String, String>,
     req: &PtySpawnRequest,
@@ -206,14 +209,19 @@ fn build_spawn_command(
     effective_args: &[String],
 ) -> CommandBuilder {
     let mut cmd = CommandBuilder::new(shell);
-    let clean_cmd = req
-        .command
-        .as_deref()
-        .map(str::trim)
-        .filter(|c| !c.is_empty());
-    let si_dir = std::env::temp_dir().join("aiter-shell-integration");
-    let shell_launch =
-        prepare_shell_integration_with_command(&si_dir, shell, env_map, clean_cmd, effective_args);
+    let original_zdotdir = req
+        .env
+        .as_ref()
+        .and_then(|env| env.get("ZDOTDIR"))
+        .or_else(|| env_map.get("ZDOTDIR"))
+        .map(String::as_str);
+    let shell_launch = prepare_shell_integration_with_command(
+        integration_dir,
+        shell,
+        original_zdotdir,
+        req.command.as_deref(),
+        effective_args,
+    );
     if let Some(ref launch) = shell_launch {
         cmd.args(&launch.argv);
     } else {
@@ -359,6 +367,7 @@ impl PtyManager for PortablePtyManager {
         let (effective_args, assigned_session_id, agy_log_path) =
             prepare_cli_session_hooks(req, &pty_id);
         let cmd = build_spawn_command(
+            &self.shell_integration_dir,
             &resolved_env.shell,
             &resolved_env.env_map,
             req,
