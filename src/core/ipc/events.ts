@@ -9,11 +9,14 @@ import type {
   GitStatusChangedEvent,
   IdeBridgeActionEvent,
   LayoutCommandEvent,
+  LoginStartupStatus,
   LspRpcRecvEvent,
   PeekDetachedClosedEvent,
   PeekInjectEvent,
   PeekOpenFileEvent,
   PeerBeamItem,
+  PeerCapabilityScope,
+  PeerLatencyUpdate,
   PeerLinkStatusSnapshot,
   PtyExitEvent,
   PtyOscCwdEvent,
@@ -67,6 +70,10 @@ export async function onMenuCloseAction(
 
 export async function onMenuCommandPalette(handler: () => void): Promise<UnlistenFn> {
   return getCurrentWindow().listen('menu-command-palette', () => handler());
+}
+
+export async function onMenuShortcutsModal(handler: () => void): Promise<UnlistenFn> {
+  return getCurrentWindow().listen('menu-shortcuts-modal', () => handler());
 }
 
 export async function onFsChanged(handler: (event: FsChangedEvent) => void): Promise<UnlistenFn> {
@@ -153,6 +160,30 @@ export async function onPeerLinkUpdated(
   handler: (snapshot: PeerLinkStatusSnapshot) => void,
 ): Promise<UnlistenFn> {
   return getCurrentWindow().listen<PeerLinkStatusSnapshot>('peer-link-updated', (e) =>
+    handler(e.payload),
+  );
+}
+
+export async function onLoginStartupChanged(
+  handler: (status: LoginStartupStatus) => void,
+): Promise<UnlistenFn> {
+  return getCurrentWindow().listen<LoginStartupStatus>('login-startup-changed', (e) =>
+    handler(e.payload),
+  );
+}
+
+export async function onPeerLatency(
+  handler: (update: PeerLatencyUpdate) => void,
+): Promise<UnlistenFn> {
+  return getCurrentWindow().listen<PeerLatencyUpdate>('peer-link-latency', (e) =>
+    handler(e.payload),
+  );
+}
+
+export async function onPeerPaired(
+  handler: (scope: PeerCapabilityScope) => void,
+): Promise<UnlistenFn> {
+  return getCurrentWindow().listen<PeerCapabilityScope>('peer-link-paired', (e) =>
     handler(e.payload),
   );
 }

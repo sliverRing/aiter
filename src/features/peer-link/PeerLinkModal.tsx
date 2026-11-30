@@ -38,6 +38,28 @@ export function PeerLinkModal() {
     return () => clearInterval(timer);
   }, [modalOpen]);
 
+  const checkAccessibility = usePeerLinkStore((s) => s.checkAccessibility);
+  const waiting = usePeerLinkStore((s) => s.waitingForAccessibility);
+  const macDevicesOpen = modalOpen && activeTab === 'devices' && snapshot?.platform === 'macos';
+  useEffect(() => {
+    if (!macDevicesOpen) return;
+    const check = () => void checkAccessibility();
+    check();
+    window.addEventListener('focus', check);
+    const timer = waiting ? window.setInterval(check, 1500) : undefined;
+    const expiry = waiting
+      ? window.setTimeout(
+          () => usePeerLinkStore.setState({ waitingForAccessibility: false }),
+          90_000,
+        )
+      : undefined;
+    return () => {
+      window.removeEventListener('focus', check);
+      window.clearInterval(timer);
+      window.clearTimeout(expiry);
+    };
+  }, [macDevicesOpen, waiting, checkAccessibility]);
+
   if (!mounted || !snapshot) return null;
 
   const onlinePeers = snapshot.trustedPeers.filter((p) => p.connected && p.signatureValid).length;

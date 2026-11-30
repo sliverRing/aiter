@@ -218,8 +218,10 @@ impl TrustedPeerStore {
             expires_at,
             grant_signature,
         };
-        guard.insert(norm_id, record.clone());
-        self.persist_locked(&guard)?;
+        let mut next = guard.clone();
+        next.insert(norm_id, record.clone());
+        self.persist_locked(&next)?;
+        *guard = next;
         Ok(record)
     }
 
@@ -390,6 +392,23 @@ impl TrustedPeerStore {
                 }
             }
         }
+    }
+
+    pub fn discard_undelivered_grant(&self, record: &TrustedPeerRecord) -> Result<(), AppError> {
+        let mut guard = self
+            .records
+            .write()
+            .map_err(|_| AppError::new(ErrorCode::InternalError, "Trust store lock poisoned"))?;
+        if guard
+            .get(&record.node_id)
+            .is_some_and(|r| r.grant_signature == record.grant_signature)
+        {
+            let mut next = guard.clone();
+            next.remove(&record.node_id);
+            self.persist_locked(&next)?;
+            *guard = next;
+        }
+        Ok(())
     }
 
     pub fn revoke(&self, node_id: &str) -> Result<bool, AppError> {

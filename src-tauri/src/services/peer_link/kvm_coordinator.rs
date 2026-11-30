@@ -1,7 +1,7 @@
 use std::io::BufReader;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -34,8 +34,10 @@ struct ProbeOutput {
 pub struct KvmCoordinator {
     enabled: AtomicBool,
     daemon_running: AtomicBool,
+    daemon_generation: AtomicU64,
     cursor_locked: AtomicBool,
     accessibility_granted: AtomicBool,
+    probe_lock: Mutex<()>,
     screen_size: Mutex<(u32, u32)>,
     active_target: Mutex<Option<(String, String)>>,
     controlling_master: Mutex<Option<String>>,
@@ -56,8 +58,10 @@ impl KvmCoordinator {
         Self {
             enabled: AtomicBool::new(false),
             daemon_running: AtomicBool::new(false),
+            daemon_generation: AtomicU64::new(0),
             cursor_locked: AtomicBool::new(false),
             accessibility_granted: AtomicBool::new(default_granted),
+            probe_lock: Mutex::default(),
             screen_size: Mutex::new((1920, 1080)),
             active_target: Mutex::new(None),
             controlling_master: Mutex::new(None),
@@ -71,42 +75,48 @@ impl KvmCoordinator {
         cfg!(any(target_os = "macos", target_os = "windows"))
     }
 
-    pub fn refresh_probe(&self, prompt: bool) -> bool {
+    pub fn refresh_probe(&self, prompt: bool) -> Result<bool, AppError> {
+        let _guard = self
+            .probe_lock
+            .lock()
+            .map_err(|e| AppError::new(ErrorCode::KvmAccessCheckFailed, e.to_string()))?;
         if !Self::is_supported_platform() {
-            self.accessibility_granted.store(false, Ordering::Relaxed);
-            return false;
+            return Ok(false);
         }
-        let Some(bin) = resolve_kvm_sidecar_binary() else {
-            let fallback = cfg!(target_os = "windows");
-            self.accessibility_granted
-                .store(fallback, Ordering::Relaxed);
-            return fallback;
-        };
-        let flag = if prompt {
+        let bin = resolve_kvm_sidecar_binary().ok_or_else(|| {
+            AppError::new(
+                ErrorCode::KvmAccessCheckFailed,
+                "KVM permission helper unavailable",
+            )
+        })?;
+        let mut cmd = Command::new(bin);
+        cmd.arg(if prompt {
             "--prompt-accessibility"
         } else {
             "--check-accessibility"
-        };
-        let mut cmd = Command::new(bin);
-        cmd.arg(flag)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+        })
+        .stdin(Stdio::null())
+        .stderr(Stdio::null());
         apply_no_window_flags(&mut cmd);
-
-        if let Ok(output) = cmd.output() {
-            if let Ok(parsed) = serde_json::from_slice::<ProbeOutput>(&output.stdout) {
-                self.accessibility_granted
-                    .store(parsed.accessibility_granted, Ordering::Relaxed);
-                if parsed.width > 0 && parsed.height > 0 {
-                    if let Ok(mut sz) = self.screen_size.lock() {
-                        *sz = (parsed.width, parsed.height);
-                    }
-                }
-                return parsed.accessibility_granted;
+        let output = cmd
+            .output()
+            .map_err(|e| AppError::new(ErrorCode::KvmAccessCheckFailed, e.to_string()))?;
+        if !output.status.success() {
+            return Err(AppError::new(
+                ErrorCode::KvmAccessCheckFailed,
+                "KVM permission check failed",
+            ));
+        }
+        let parsed: ProbeOutput = serde_json::from_slice(&output.stdout)
+            .map_err(|e| AppError::new(ErrorCode::KvmAccessCheckFailed, e.to_string()))?;
+        self.accessibility_granted
+            .store(parsed.accessibility_granted, Ordering::Relaxed);
+        if parsed.width > 0 && parsed.height > 0 {
+            if let Ok(mut size) = self.screen_size.lock() {
+                *size = (parsed.width, parsed.height);
             }
         }
-        self.accessibility_granted.load(Ordering::Relaxed)
+        Ok(parsed.accessibility_granted)
     }
 
     pub fn status(&self) -> PeerKvmStatus {
@@ -130,39 +140,6 @@ impl KvmCoordinator {
             local_screen_width,
             local_screen_height,
         }
-    }
-
-    pub fn set_enabled(
-        self: &Arc<Self>,
-        enable: bool,
-        prompt_accessibility: bool,
-        targets: Vec<KvmEdgeTarget>,
-        sink: &Weak<dyn KvmOutboundSink>,
-    ) -> Result<PeerKvmStatus, AppError> {
-        if !Self::is_supported_platform() {
-            return Err(AppError::new(
-                ErrorCode::KvmPermissionDenied,
-                "Aiter KVM is currently supported on macOS and Windows",
-            ));
-        }
-        if !enable {
-            self.stop_all(sink);
-            return Ok(self.status());
-        }
-        let granted = self.refresh_probe(prompt_accessibility);
-        if !granted {
-            return Err(AppError::new(
-                ErrorCode::KvmPermissionDenied,
-                "Accessibility permission is required to control or inject input",
-            ));
-        }
-        if let Ok(mut guard) = self.cached_targets.lock() {
-            guard.clone_from(&targets);
-        }
-        self.enabled.store(true, Ordering::SeqCst);
-        self.ensure_daemon_spawned(sink)?;
-        self.push_master_config(targets);
-        Ok(self.status())
     }
 
     pub fn toggle_cursor_lock(&self) -> PeerKvmStatus {
@@ -200,7 +177,7 @@ impl KvmCoordinator {
         let granted = if self.accessibility_granted.load(Ordering::Relaxed) {
             true
         } else {
-            self.refresh_probe(false)
+            self.refresh_probe(false).unwrap_or(false)
         };
         if !granted {
             self.enabled.store(false, Ordering::SeqCst);
@@ -219,7 +196,7 @@ impl KvmCoordinator {
         if self.daemon_running.load(Ordering::Relaxed) {
             return true;
         }
-        if !self.refresh_probe(false) {
+        if !self.refresh_probe(false).unwrap_or(false) {
             return false;
         }
         self.ensure_daemon_spawned(sink).is_ok()
@@ -309,6 +286,10 @@ impl KvmCoordinator {
     }
 
     pub fn stop_all(&self, sink: &Weak<dyn KvmOutboundSink>) {
+        let Ok(mut child_slot) = self.child_proc.lock() else {
+            return;
+        };
+        self.daemon_generation.fetch_add(1, Ordering::SeqCst);
         self.enabled.store(false, Ordering::SeqCst);
         self.daemon_running.store(false, Ordering::SeqCst);
         let prev_target = self.active_target.lock().ok().and_then(|mut g| g.take());
@@ -333,11 +314,9 @@ impl KvmCoordinator {
                 );
             }
         }
-        if let Ok(mut proc_guard) = self.child_proc.lock() {
-            if let Some(mut child) = proc_guard.take() {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
+        if let Some(mut child) = child_slot.take() {
+            let _ = child.kill();
+            let _ = child.wait();
         }
     }
 
@@ -366,8 +345,16 @@ impl KvmCoordinator {
         self: &Arc<Self>,
         sink: &Weak<dyn KvmOutboundSink>,
     ) -> Result<(), AppError> {
+        let mut child_slot = self
+            .child_proc
+            .lock()
+            .map_err(|e| AppError::new(ErrorCode::PeerLinkError, e.to_string()))?;
         if self.daemon_running.load(Ordering::SeqCst) {
             return Ok(());
+        }
+        if let Some(mut previous) = child_slot.take() {
+            let _ = previous.kill();
+            let _ = previous.wait();
         }
         let bin_path = resolve_kvm_sidecar_binary().ok_or_else(|| {
             AppError::new(
@@ -398,14 +385,18 @@ impl KvmCoordinator {
         if let Ok(mut g) = self.child_stdin.lock() {
             *g = Some(stdin);
         }
-        if let Ok(mut p) = self.child_proc.lock() {
-            *p = Some(child);
-        }
+        *child_slot = Some(child);
+        let generation = self
+            .daemon_generation
+            .fetch_add(1, Ordering::SeqCst)
+            .wrapping_add(1);
         self.daemon_running.store(true, Ordering::SeqCst);
 
         let hb_coord = Arc::clone(self);
         std::thread::spawn(move || {
-            while hb_coord.daemon_running.load(Ordering::Relaxed) {
+            while hb_coord.daemon_running.load(Ordering::Relaxed)
+                && hb_coord.daemon_generation.load(Ordering::Acquire) == generation
+            {
                 hb_coord.send_to_sidecar(&SidecarIpcFrame::Control(KvmControlFrame::Heartbeat));
                 std::thread::sleep(Duration::from_millis(150));
             }
@@ -416,7 +407,16 @@ impl KvmCoordinator {
         std::thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
             while let Ok(frame) = read_sidecar_frame(&mut reader) {
+                if rd_coord.daemon_generation.load(Ordering::Acquire) != generation {
+                    return;
+                }
                 rd_coord.dispatch_sidecar_stdout(frame, &rd_sink);
+            }
+            let Ok(_slot) = rd_coord.child_proc.lock() else {
+                return;
+            };
+            if rd_coord.daemon_generation.load(Ordering::Acquire) != generation {
+                return;
             }
             rd_coord.daemon_running.store(false, Ordering::SeqCst);
             if let Ok(mut act) = rd_coord.active_target.lock() {

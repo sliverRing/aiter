@@ -73,24 +73,24 @@ mod bindings {
         HotExitDbTabEntry, HotExitState, HotExitTabEntry, IdeBridgeActionEvent,
         IdeContextSyncRequest, IdeDiagnosticItem, IdeSelectionRange, ImagePreviewResult,
         InstallRecipe, KvmEdgeSide, KvmModifierProfile, LayoutCommandEvent, LocalePreference,
-        LspDetectItem, LspRpcRecvEvent, LspServerId, LspStartResult, MutationReceipt,
-        NamedLayoutTemplate, PairingSessionView, PaneStatus, PathRegisterPlan, PathRegisterResult,
-        PeekDetachedClosedEvent, PeekInjectEvent, PeekInjectKind, PeekOpenFileEvent, PeekViewMode,
-        PeerBeamItem, PeerBeamKind, PeerBeamSendRequest, PeerCapabilityScope,
-        PeerGrantUpdateRequest, PeerKvmStatus, PeerLinkStatusSnapshot, PeerPairingDirection,
-        PeerPairingPhase, PeerRouteKind, PlatformStatus, PresetInstallRecipes, ProgressState,
-        ProjectConfig, ProjectConfigPatch, ProjectLastLayout, ProjectSummary, PromptSnippet,
-        PtyExitEvent, PtyOscCwdEvent, PtyProgress, PtySpawnRequest, PtySpawnResponse,
-        PtyStatusEvent, PtyTailResponse, QueryColumnMeta, QueryResultSet, RemoteSendToAiEvent,
-        SavedClipboardImage, SavedWindowEntry, SessionCliKind, SftpBindHostResult,
-        SftpTransferResult, SkinDefinition, SplitLayoutNode, SshAuthMethod,
-        SshConfigHostPatchRequest, SshDiscoveredHost, SshEnvTag, SshHostConfig, SshHostRole,
-        SshHostSaveRequest, SshHostSource, SshHostStats, SshHostTestResult,
-        SshTunnelAcquireRequest, SshTunnelInfo, SshTunnelStatus, TablePageRequest,
-        TerminalCursorStyle, TrustedPeerInfo, VibrancyMaterial, WindowBootContext,
-        WindowOpenDbWorkbenchResult, WindowOpenProjectResult, WindowOpenRemoteSftpResult,
-        WindowOpenScratchResult, WindowOpenSshWorkbenchResult, WindowRestorePlan, WorkspaceKind,
-        WorkspaceSnapshotRecord,
+        LoginStartupStatus, LspDetectItem, LspRpcRecvEvent, LspServerId, LspStartResult,
+        MutationReceipt, NamedLayoutTemplate, PairingSessionView, PaneStatus, PathRegisterPlan,
+        PathRegisterResult, PeekDetachedClosedEvent, PeekInjectEvent, PeekInjectKind,
+        PeekOpenFileEvent, PeekViewMode, PeerBeamItem, PeerBeamKind, PeerBeamSendRequest,
+        PeerCapabilityScope, PeerGrantUpdateRequest, PeerKvmStatus, PeerLatencyUpdate,
+        PeerLinkStatusSnapshot, PeerPairingDirection, PeerPairingPhase, PeerRouteKind,
+        PlatformStatus, PresetInstallRecipes, ProgressState, ProjectConfig, ProjectConfigPatch,
+        ProjectLastLayout, ProjectSummary, PromptSnippet, PtyExitEvent, PtyOscCwdEvent,
+        PtyProgress, PtySpawnRequest, PtySpawnResponse, PtyStatusEvent, PtyTailResponse,
+        QueryColumnMeta, QueryResultSet, RemoteSendToAiEvent, SavedClipboardImage,
+        SavedWindowEntry, SessionCliKind, SftpBindHostResult, SftpTransferResult, SkinDefinition,
+        SplitLayoutNode, SshAuthMethod, SshConfigHostPatchRequest, SshDiscoveredHost, SshEnvTag,
+        SshHostConfig, SshHostRole, SshHostSaveRequest, SshHostSource, SshHostStats,
+        SshHostTestResult, SshTunnelAcquireRequest, SshTunnelInfo, SshTunnelStatus,
+        TablePageRequest, TerminalCursorStyle, TrustedPeerInfo, VibrancyMaterial,
+        WindowBootContext, WindowOpenDbWorkbenchResult, WindowOpenProjectResult,
+        WindowOpenRemoteSftpResult, WindowOpenScratchResult, WindowOpenSshWorkbenchResult,
+        WindowRestorePlan, WorkspaceKind, WorkspaceSnapshotRecord,
     };
 
     #[test]
@@ -145,6 +145,8 @@ mod bindings {
         CliInstallStatus::export_all(&cfg)?;
         FinderActionStatus::export_all(&cfg)?;
         PlatformStatus::export_all(&cfg)?;
+        LoginStartupStatus::export_all(&cfg)?;
+        PeerLatencyUpdate::export_all(&cfg)?;
         CtlCommandEvent::export_all(&cfg)?;
         IdeSelectionRange::export_all(&cfg)?;
         IdeDiagnosticItem::export_all(&cfg)?;

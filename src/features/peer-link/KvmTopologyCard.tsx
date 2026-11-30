@@ -6,7 +6,7 @@ import type {
   TrustedPeerInfo,
 } from '@/core/contracts/generated';
 import { useI18n } from '@/core/i18n';
-import { getShortcutKeycaps, isMacPlatform } from '@/core/shortcuts/registry';
+import { isMacPlatform } from '@/core/shortcuts/registry';
 import { SkinIcon } from '@/design-system/icons';
 import {
   Badge,
@@ -16,7 +16,7 @@ import {
   StatusDot,
 } from '@/design-system/primitives';
 import { useSkinStore } from '@/skins';
-import { KvmDisplayStage } from './KvmDisplayStage';
+import { KvmDisplayStage, formatPeerPlatform } from './KvmDisplayStage';
 import { usePeerLinkStore } from './store';
 
 export interface KvmTopologyCardProps {
@@ -31,14 +31,15 @@ export function KvmTopologyCard({ snapshot }: KvmTopologyCardProps) {
   const busy = usePeerLinkStore((s) => s.busy);
   const setEnabled = usePeerLinkStore((s) => s.setEnabled);
   const connectAndPair = usePeerLinkStore((s) => s.connectAndPair);
-  const setKvmEnabled = usePeerLinkStore((s) => s.setKvmEnabled);
+  const checkAccessibility = usePeerLinkStore((s) => s.checkAccessibility);
+  const waitingForAccessibility = usePeerLinkStore((s) => s.waitingForAccessibility);
+  const requestedAccessibility = usePeerLinkStore((s) => s.requestedAccessibility);
+  const checkingAccessibility = usePeerLinkStore((s) => s.checkingAccessibility);
   const toggleKvmLock = usePeerLinkStore((s) => s.toggleKvmLock);
   const updateGrant = usePeerLinkStore((s) => s.updateGrant);
   const revokePeer = usePeerLinkStore((s) => s.revokePeer);
 
   const isMac = isMacPlatform();
-  const escapeKeys = isMac ? ['Ctrl', 'Opt', 'Cmd', 'Esc'] : ['Ctrl', 'Alt', 'Shift', 'Esc'];
-  const lockKeycaps = getShortcutKeycaps('workspace.kvmLockCursor');
   const { kvm, trustedPeers } = snapshot;
 
   const scopeOptions: ReadonlyArray<SelectOption<PeerCapabilityScope>> = [
@@ -68,23 +69,25 @@ export function KvmTopologyCard({ snapshot }: KvmTopologyCardProps) {
               packId={packId}
               className="shrink-0 text-accent-alt"
             />
-            <span className="text-[11.5px] text-secondary">{t('peerLink.kvmAccessMissing')}</span>
+            <span className="text-[11.5px] text-secondary">
+              {t(
+                waitingForAccessibility ? 'peerLink.kvmAccessPending' : 'peerLink.kvmAccessMissing',
+              )}
+            </span>
           </div>
           <button
             type="button"
-            disabled={busy}
-            onClick={() => void setKvmEnabled(true, true)}
+            disabled={checkingAccessibility}
+            onClick={() => void checkAccessibility(true)}
             className="skin-btn-primary h-[26px] shrink-0 cursor-pointer px-3 text-[11px] font-medium disabled:opacity-45"
           >
-            {t('peerLink.kvmGrantAccessBtn')}
+            {t(requestedAccessibility ? 'peerLink.kvmOpenSettings' : 'peerLink.kvmGrantAccessBtn')}
           </button>
         </div>
       ) : null}
 
       <KvmDisplayStage
         snapshot={snapshot}
-        escapeKeys={escapeKeys}
-        lockKeycaps={lockKeycaps}
         busy={busy}
         onToggleLock={() => void toggleKvmLock()}
         onEnableLink={() => void setEnabled(true)}
@@ -130,7 +133,7 @@ export function KvmTopologyCard({ snapshot }: KvmTopologyCardProps) {
                       )}
                     </div>
                     <div className="mt-0.5 pl-4 font-mono text-[10.5px] text-muted">
-                      {peer.platform}
+                      {formatPeerPlatform(peer.platform)}
                       {peer.peerScreenWidth && peer.peerScreenHeight
                         ? ` · ${peer.peerScreenWidth}×${peer.peerScreenHeight}`
                         : ''}

@@ -86,7 +86,12 @@ fn handle_menu_event(app: &tauri::AppHandle, event: &tauri::menu::MenuEvent) {
         }
         return;
     }
-    if id == "help.command-palette" {
+    if id == "help.command-palette" || id == "help.shortcuts" {
+        let evt = if id == "help.shortcuts" {
+            "menu-shortcuts-modal"
+        } else {
+            "menu-command-palette"
+        };
         let windows = app.webview_windows();
         let target = windows
             .values()
@@ -105,7 +110,7 @@ fn handle_menu_event(app: &tauri::AppHandle, event: &tauri::menu::MenuEvent) {
             });
         if let Some(window) = target {
             let _ = window.set_focus();
-            let _ = app.emit_to(window.label(), "menu-command-palette", ());
+            let _ = app.emit_to(window.label(), evt, ());
         }
         return;
     }
@@ -188,6 +193,20 @@ impl PeerLinkEventSink for TauriPeerLinkSink {
         let _ = self.app.emit("peer-link-updated", snapshot);
     }
 
+    fn on_latency(&self, node_id: &str, rtt_ms: u32) {
+        let _ = self.app.emit(
+            "peer-link-latency",
+            contracts::PeerLatencyUpdate {
+                node_id: node_id.to_owned(),
+                rtt_ms,
+            },
+        );
+    }
+
+    fn on_paired(&self, window: &str, scope: contracts::PeerCapabilityScope) {
+        let _ = self.app.emit_to(window, "peer-link-paired", scope);
+    }
+
     fn on_beam_received(&self, item: PeerBeamItem) {
         let _ = self.app.emit("peer-beam-received", item);
     }
@@ -206,6 +225,8 @@ pub struct AppState {
     pub peer_link: Arc<PeerLinkService>,
     pub window_registry: WindowRegistry,
     pub app_quitting: AtomicBool,
+    pub login_startup: platform::login_startup::LoginStartup,
+    pub(crate) background_login: AtomicBool,
     pub last_window_sync_ms: AtomicI64,
     pub platform: PlatformState,
     pub ctl_server: shell::ctl_server::CtlServerHandle,
@@ -267,12 +288,29 @@ pub(crate) fn collect_open_workspace_windows(
     entries
 }
 
-pub fn quit_application(app_handle: &tauri::AppHandle) {
+fn session_for_save(app_handle: &tauri::AppHandle) -> Option<Vec<SavedWindowEntry>> {
+    let state = app_handle.state::<AppState>();
+    let entries = collect_open_workspace_windows(app_handle);
+    if state.background_login.load(Ordering::Acquire) {
+        if entries.is_empty() {
+            return None;
+        }
+        state.background_login.store(false, Ordering::Release);
+    }
+    Some(entries)
+}
+
+fn save_quit_session(app_handle: &tauri::AppHandle) {
     let state = app_handle.state::<AppState>();
     if !state.app_quitting.swap(true, Ordering::SeqCst) {
-        let entries = collect_open_workspace_windows(app_handle);
-        let _ = state.history_service.save_window_session(entries, true);
+        if let Some(entries) = session_for_save(app_handle) {
+            let _ = state.history_service.save_window_session(entries, true);
+        }
     }
+}
+
+pub fn quit_application(app_handle: &tauri::AppHandle) {
+    save_quit_session(app_handle);
     app_handle.exit(0);
 }
 
@@ -281,7 +319,9 @@ pub(crate) fn sync_live_window_session(app_handle: &tauri::AppHandle) {
     if state.app_quitting.load(Ordering::SeqCst) {
         return;
     }
-    let entries = collect_open_workspace_windows(app_handle);
+    let Some(entries) = session_for_save(app_handle) else {
+        return;
+    };
     let hist = state.history_service.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _ = hist.save_window_session(entries, false);
@@ -310,21 +350,58 @@ fn cleanup_window_resources(window: &tauri::Window) {
     });
 }
 
-fn handle_app_run_event(app_handle: &tauri::AppHandle, event: &RunEvent) {
-    match event {
-        RunEvent::ExitRequested { .. } => {
-            let state = app_handle.state::<AppState>();
-            if !state.app_quitting.swap(true, Ordering::SeqCst) {
-                let entries = collect_open_workspace_windows(app_handle);
-                let _ = state.history_service.save_window_session(entries, true);
+fn open_launch_targets(app_handle: &tauri::AppHandle, targets: Vec<OpenTarget>) {
+    if targets.is_empty() {
+        let _ = shell::quick_terminal::ensure_or_show_main_window(app_handle);
+        return;
+    }
+    let windows = app_handle.webview_windows();
+    let can_boot_main = windows.contains_key("main")
+        || windows.keys().all(|label| {
+            label == shell::quick_terminal::QUICK_TERMINAL_LABEL || label.starts_with("peek-")
+        });
+    if can_boot_main
+        && app_handle
+            .state::<AppState>()
+            .platform
+            .enqueue_pending_if_unbooted(targets.clone())
+    {
+        if !windows.contains_key("main") {
+            let _ = shell::quick_terminal::build_workspace_window(
+                app_handle,
+                "main",
+                "Aiter",
+                "index.html",
+            );
+        }
+        return;
+    }
+    let handle = app_handle.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        for target in targets {
+            match target {
+                OpenTarget::Scratch => {
+                    let _ = shell::quick_terminal::open_scratch_window(&handle, None);
+                }
+                OpenTarget::Project(path) => {
+                    let path_str = path.to_string_lossy().to_string();
+                    let _ = commands::project::open_project_from_external(&handle, &path_str);
+                }
+                OpenTarget::Ssh(host) => {
+                    let focus_host = (!host.trim().is_empty()).then_some(host.as_str());
+                    let _ = shell::quick_terminal::open_ssh_workbench_window(&handle, focus_host);
+                }
             }
         }
+    });
+}
+
+fn handle_app_run_event(app_handle: &tauri::AppHandle, event: &RunEvent) {
+    match event {
+        RunEvent::ExitRequested { .. } => save_quit_session(app_handle),
         RunEvent::Exit => {
+            save_quit_session(app_handle);
             let state = app_handle.state::<AppState>();
-            if !state.app_quitting.swap(true, Ordering::SeqCst) {
-                let entries = collect_open_workspace_windows(app_handle);
-                let _ = state.history_service.save_window_session(entries, true);
-            }
             state.pty_manager.kill_all();
             state.lsp_manager.stop_all();
             state.db_manager.disconnect_all();
@@ -341,37 +418,9 @@ fn handle_app_run_event(app_handle: &tauri::AppHandle, event: &RunEvent) {
                 .iter()
                 .filter_map(|url| platform::parse_open_url(url.as_str()))
                 .collect();
-            if targets.is_empty() {
-                return;
+            if !targets.is_empty() {
+                open_launch_targets(app_handle, targets);
             }
-            if app_handle
-                .state::<AppState>()
-                .platform
-                .enqueue_pending_if_unbooted(targets.clone())
-            {
-                return;
-            }
-            let handle = app_handle.clone();
-            tauri::async_runtime::spawn_blocking(move || {
-                for target in targets {
-                    match target {
-                        OpenTarget::Scratch => {
-                            let _ = shell::quick_terminal::open_scratch_window(&handle, None);
-                        }
-                        OpenTarget::Project(path) => {
-                            let path_str = path.to_string_lossy().to_string();
-                            let _ =
-                                commands::project::open_project_from_external(&handle, &path_str);
-                        }
-                        OpenTarget::Ssh(host) => {
-                            let focus_host = (!host.trim().is_empty()).then_some(host.as_str());
-                            let _ = shell::quick_terminal::open_ssh_workbench_window(
-                                &handle, focus_host,
-                            );
-                        }
-                    }
-                }
-            });
         }
         #[cfg(target_os = "macos")]
         RunEvent::Reopen {
@@ -387,6 +436,7 @@ fn handle_app_run_event(app_handle: &tauri::AppHandle, event: &RunEvent) {
 fn setup_app(
     app: &mut tauri::App,
     env_service: EnvService,
+    background_login: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let data_dir = app.path().app_data_dir()?;
     let pty_manager = Arc::new(PortablePtyManager::new(
@@ -413,6 +463,7 @@ fn setup_app(
             app: app.handle().clone(),
         }),
     );
+    let login_startup = platform::login_startup::LoginStartup::new(data_dir.clone());
     let db_manager = Arc::new(
         DbManager::new(data_dir, secret_store, Arc::clone(&ssh_tunnel_manager))
             .with_env_service(Arc::new(env_service.clone())),
@@ -452,6 +503,8 @@ fn setup_app(
         peer_link,
         window_registry: WindowRegistry::new_with_main(),
         app_quitting: AtomicBool::new(false),
+        login_startup,
+        background_login: AtomicBool::new(background_login),
         last_window_sync_ms: AtomicI64::new(0),
         platform: platform_state,
         ctl_server,
@@ -479,7 +532,40 @@ pub fn run() {
     let env_service = EnvService::new();
     env_service.warm_up();
 
-    let builder = tauri::Builder::default()
+    let background_login =
+        platform::login_startup::is_background_login(&std::env::args().collect::<Vec<_>>());
+    let mut context = tauri::generate_context!();
+    if background_login {
+        if let Some(main) = context
+            .config_mut()
+            .app
+            .windows
+            .iter_mut()
+            .find(|w| w.label == "main")
+        {
+            main.create = false;
+        }
+    }
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.activate_ignoring_other_apps(!background_login);
+    #[cfg(not(target_os = "macos"))]
+    let (ready_tx, ready_rx) = tokio::sync::watch::channel(false);
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(move |app, argv, cwd| {
+        if platform::login_startup::is_background_login(&argv) {
+            return;
+        }
+        let targets = platform::parse_cli_args_from(&argv, std::path::Path::new(&cwd));
+        let handle = app.clone();
+        let mut ready = ready_rx.clone();
+        tauri::async_runtime::spawn(async move {
+            if ready.wait_for(|v| *v).await.is_ok() {
+                tauri::async_runtime::spawn_blocking(move || open_launch_targets(&handle, targets));
+            }
+        });
+    }));
+    let builder = builder
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(
@@ -664,7 +750,11 @@ pub fn run() {
             commands::peer_link::peer_link_revoke_peer,
             commands::peer_link::peer_link_send_beam,
             commands::peer_link::peer_link_respond_beam,
-            commands::peer_link::peer_link_set_kvm_enabled,
+            commands::platform::platform_get_login_startup,
+            commands::platform::platform_set_login_startup,
+            commands::platform::platform_take_login_startup_offer,
+            commands::platform::platform_open_login_settings,
+            commands::peer_link::peer_link_check_accessibility,
             commands::peer_link::peer_link_toggle_kvm_lock,
             commands::peer_link::peer_link_panic_disconnect,
         ])
@@ -690,9 +780,14 @@ pub fn run() {
                 _ => {}
             }
         })
-        .setup(move |app| setup_app(app, env_service));
+        .setup(move |app| {
+            setup_app(app, env_service, background_login)?;
+            #[cfg(not(target_os = "macos"))]
+            let _ = ready_tx.send(true);
+            Ok(())
+        });
 
-    let app = match builder.build(tauri::generate_context!()) {
+    let app = match builder.build(context) {
         Ok(app) => app,
         Err(err) => {
             eprintln!("Fatal Tauri build error: {err}");

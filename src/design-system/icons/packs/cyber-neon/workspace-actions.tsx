@@ -157,11 +157,18 @@ export const workspaceActionIcons = {
       <path d="M8 8h5.6M11.6 8v2.2M13.4 8v1.6" stroke="var(--accent-alt)" />
     </NeonFrame>
   ),
+  'settings-advanced': (p) => (
+    <NeonFrame {...p}>
+      <path d="M2 4.5h2.3m3.5 0H14M2 11.5h6.3m3.5 0H14" />
+      <circle cx="6" cy="4.5" r="1.7" />
+      <circle cx="10" cy="11.5" r="1.7" stroke="var(--accent-alt)" />
+    </NeonFrame>
+  ),
   'peer-link': (p) => (
     <NeonFrame {...p}>
-      <rect x="2" y="3.2" width="5.2" height="4.2" stroke="var(--accent)" />
-      <rect x="8.8" y="8.6" width="5.2" height="4.2" stroke="var(--accent-alt)" />
-      <path d="M7.2 5.3h2.2v3.3M8.8 10.7H6.6V7.4" />
+      <path d="M11.3 4.4V3.3a.9.9 0 0 0-.9-.9h-8a.9.9 0 0 0-.9.9v5.3a.9.9 0 0 0 .9.9h3.4m-1.2.2v2H3" />
+      <rect x="7.6" y="6.5" width="6.6" height="5" rx=".7" stroke="var(--accent-alt)" />
+      <path d="M6.7 13.4h8.4" stroke="var(--accent-alt)" />
     </NeonFrame>
   ),
   'peer-beam': (p) => (

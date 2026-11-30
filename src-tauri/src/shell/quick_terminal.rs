@@ -307,7 +307,16 @@ pub fn ensure_or_show_main_window(app: &AppHandle) -> Result<String, AppError> {
         return Ok(label);
     }
     let label = "main".to_string();
-    let _win = build_workspace_window(app, &label, "Aiter", "index.html?welcome=1")?;
+    let state = app.state::<AppState>();
+    let url = if state
+        .background_login
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
+        "index.html"
+    } else {
+        "index.html?welcome=1"
+    };
+    let _win = build_workspace_window(app, &label, "Aiter", url)?;
     app.state::<AppState>()
         .window_registry
         .set_kind(&label, WorkspaceKind::Welcome);

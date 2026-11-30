@@ -1,3 +1,5 @@
+export { listenPeerLinkEvents } from './events';
+export { PeerConnectionButton } from './PeerConnectionButton';
 export { KvmTopologyCard } from './KvmTopologyCard';
 export { PeerBeamPanel } from './PeerBeamPanel';
 export { PeerDevicesTab } from './PeerDevicesTab';

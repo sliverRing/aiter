@@ -4,6 +4,7 @@ import { type SemanticIconId, SkinIcon } from '@/design-system/icons';
 import { IconButton, Keycap, ModalShell, usePresence } from '@/design-system/primitives';
 import { type SettingsTabId, useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
+import { AdvancedSettingsTab } from './AdvancedSettingsTab';
 import { AppearanceSettingsTab } from './AppearanceSettingsTab';
 import { CliSettingsTab } from './CliSettingsTab';
 import { GeneralSettingsTab } from './GeneralSettingsTab';
@@ -43,6 +44,12 @@ export function SettingsModal() {
       label: t('settings.tabCli'),
       subtitle: t('settings.cli.subtitle'),
       icon: 'cli-shell',
+    },
+    {
+      id: 'advanced',
+      label: t('settings.tabAdvanced'),
+      subtitle: t('settings.advanced.subtitle'),
+      icon: 'settings-advanced',
     },
   ];
 
@@ -131,6 +138,7 @@ export function SettingsModal() {
           <div key={activeTab} className="panel-content-enter">
             {activeTab === 'general' ? <GeneralSettingsTab /> : null}
             {activeTab === 'appearance' ? <AppearanceSettingsTab /> : null}
+            {activeTab === 'advanced' ? <AdvancedSettingsTab /> : null}
             {activeTab === 'cli' ? <CliSettingsTab /> : null}
           </div>
         </div>

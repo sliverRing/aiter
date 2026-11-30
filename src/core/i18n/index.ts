@@ -84,7 +84,9 @@ export function formatAppError(err: AppErrorPayload, t: TranslateFn = translate(
     PEER_LINK_ERROR: () => t('error.PEER_LINK_ERROR', { detail: err.message }),
     PEER_AUTH_FAILED: () => t('error.PEER_AUTH_FAILED', { detail: err.message }),
     PEER_RATE_LIMITED: () => t('error.PEER_RATE_LIMITED', { detail: err.message }),
-    KVM_PERMISSION_DENIED: () => t('error.KVM_PERMISSION_DENIED', { detail: err.message }),
+    PEER_PAIRING_INCOMPLETE: () => t('error.PEER_PAIRING_INCOMPLETE'),
+    KVM_ACCESS_CHECK_FAILED: () => t('error.KVM_ACCESS_CHECK_FAILED'),
+    LOGIN_STARTUP_FAILED: () => t('error.LOGIN_STARTUP_FAILED'),
     INTERNAL_ERROR: () => t('error.INTERNAL_ERROR', { detail: err.message }),
   };
   const base = map[err.code]();

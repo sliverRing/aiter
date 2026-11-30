@@ -146,11 +146,18 @@ export const workspaceActionIcons = {
       <path d="M7.2 8h6.2M11.6 8v2.2M13.2 8v1.6" stroke="var(--accent-alt)" />
     </CrtFrame>
   ),
+  'settings-advanced': (p) => (
+    <CrtFrame {...p}>
+      <path d="M2 4.5h2.3m3.5 0H14M2 11.5h6.3m3.5 0H14" />
+      <rect x="4.5" y="3.0" width="3" height="3" />
+      <rect x="8.5" y="10.0" width="3" height="3" stroke="var(--accent-alt)" />
+    </CrtFrame>
+  ),
   'peer-link': (p) => (
     <CrtFrame {...p}>
-      <rect x="2" y="3.2" width="5.2" height="4.2" />
-      <rect x="8.8" y="8.6" width="5.2" height="4.2" stroke="var(--accent-alt)" />
-      <path d="M7.2 5.3h2.2v3.3M8.8 10.7H6.6V7.4" stroke="var(--accent-alt)" />
+      <path d="M11.3 4.4V2.5H1.6v7H5.8m-1.4 0v2.3H3" />
+      <rect x="7.6" y="6.5" width="6.6" height="5" stroke="var(--accent-alt)" />
+      <path d="M6.7 13.4h8.4" stroke="var(--accent-alt)" />
     </CrtFrame>
   ),
   'peer-beam': (p) => (

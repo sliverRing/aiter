@@ -4,13 +4,18 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PeerLinkStatusSnapshot } from '@/core/contracts/generated';
 
 const ipcMocks = vi.hoisted(() => ({
+  platformTakeLoginStartupOffer: vi.fn(),
+  platformSetLoginStartup: vi.fn(),
   peerLinkSendBeam: vi.fn(),
   peerLinkGetStatus: vi.fn(),
+  peerLinkCheckAccessibility: vi.fn(),
 }));
 
 vi.mock('@/core/ipc', () => ({
   peerLinkSendBeam: ipcMocks.peerLinkSendBeam,
   peerLinkGetStatus: ipcMocks.peerLinkGetStatus,
+  platformTakeLoginStartupOffer: ipcMocks.platformTakeLoginStartupOffer,
+  platformSetLoginStartup: ipcMocks.platformSetLoginStartup,
   peerLinkSetEnabled: vi.fn(),
   peerLinkOpenPin: vi.fn(),
   peerLinkConnectAndPair: vi.fn(),
@@ -18,7 +23,7 @@ vi.mock('@/core/ipc', () => ({
   peerLinkUpdateGrant: vi.fn(),
   peerLinkRevokePeer: vi.fn(),
   peerLinkRespondBeam: vi.fn(),
-  peerLinkSetKvmEnabled: vi.fn(),
+  peerLinkCheckAccessibility: ipcMocks.peerLinkCheckAccessibility,
   peerLinkToggleKvmLock: vi.fn(),
   peerLinkPanicDisconnect: vi.fn(),
   clipboardWriteText: vi.fn(),
@@ -33,6 +38,7 @@ vi.mock('@/core/ipc', () => ({
 
 import { KvmTopologyCard } from './KvmTopologyCard';
 import { PeerBeamPanel } from './PeerBeamPanel';
+import { peerConnectionSummary } from './PeerConnectionButton';
 import { PeerDevicesTab } from './PeerDevicesTab';
 import { usePeerLinkStore } from './store';
 
@@ -107,14 +113,87 @@ describe('Peer Link & Seamless KVM store and components', () => {
     });
   });
 
+  it('offers login startup only after a confirmed own-device pairing and writes only on acceptance', async () => {
+    const store = usePeerLinkStore.getState();
+    const snapshot = sampleSnapshot();
+    store.applySnapshot(snapshot);
+    await store.onPaired('drop-only');
+    await store.onPaired('shared-pane');
+    expect(ipcMocks.platformTakeLoginStartupOffer).not.toHaveBeenCalled();
+    ipcMocks.platformTakeLoginStartupOffer.mockResolvedValueOnce(true).mockResolvedValue(false);
+    await store.onPaired('own-device');
+    expect(usePeerLinkStore.getState().startupOffer).toBe(true);
+    expect(ipcMocks.platformSetLoginStartup).not.toHaveBeenCalled();
+    store.dismissStartupOffer();
+    store.applySnapshot(snapshot);
+    await store.onPaired('own-device');
+    expect(usePeerLinkStore.getState().startupOffer).toBe(false);
+    expect(ipcMocks.platformSetLoginStartup).not.toHaveBeenCalled();
+    usePeerLinkStore.setState({ startupOffer: true });
+    ipcMocks.platformSetLoginStartup.mockResolvedValue('enabled');
+    await store.acceptStartupOffer();
+    expect(ipcMocks.platformSetLoginStartup).toHaveBeenCalledWith(true);
+    expect(usePeerLinkStore.getState().startupOffer).toBe(false);
+  });
+
+  it('shows only measured latency from connected trusted devices or the active target', () => {
+    const snapshot = sampleSnapshot();
+    const peer = snapshot.trustedPeers[0];
+    if (!peer) throw new Error('missing test peer');
+    snapshot.trustedPeers.push(
+      { ...peer, nodeId: 'c', rttMs: 12 },
+      { ...peer, nodeId: 'd', signatureValid: false, rttMs: 100 },
+    );
+    expect(peerConnectionSummary(snapshot)).toMatchObject({ count: 2, latency: '2–12 ms' });
+    snapshot.kvm.activeTargetNodeId = peer.nodeId;
+    expect(peerConnectionSummary(snapshot).latency).toBe('2 ms');
+    peer.rttMs = null;
+    expect(peerConnectionSummary(snapshot).latency).toBe('—');
+    peer.rttMs = 0;
+    expect(peerConnectionSummary(snapshot).latency).toBe('0 ms');
+  });
+
+  it('waits for an asynchronous macOS permission and retries only on user request', async () => {
+    const snapshot = sampleSnapshot();
+    const pending = { ...snapshot.kvm, accessibilityGranted: false, daemonRunning: false };
+    usePeerLinkStore.setState({
+      snapshot,
+      modalOpen: true,
+      waitingForAccessibility: false,
+      requestedAccessibility: false,
+    });
+    ipcMocks.peerLinkCheckAccessibility.mockResolvedValue(pending);
+    const check = usePeerLinkStore.getState().checkAccessibility;
+    await check(true);
+    expect(usePeerLinkStore.getState().waitingForAccessibility).toBe(true);
+    await check();
+    await check(true);
+    ipcMocks.peerLinkCheckAccessibility.mockResolvedValue({
+      ...pending,
+      accessibilityGranted: true,
+    });
+    await check();
+    expect(ipcMocks.peerLinkCheckAccessibility.mock.calls).toEqual([
+      [true, false],
+      [false, false],
+      [true, true],
+      [false, false],
+    ]);
+    expect(usePeerLinkStore.getState().waitingForAccessibility).toBe(false);
+    expect(usePeerLinkStore.getState().snapshot?.kvm.daemonRunning).toBe(false);
+  });
+
   it('renders KVM spatial topology card in both docked-peer and zero-peer invitation states', () => {
     const snap = sampleSnapshot();
     const html = renderToStaticMarkup(<KvmTopologyCard snapshot={snap} />);
     expect(html).toContain('MacStudio');
+    expect(html).toContain('macOS');
     expect(html).toContain('2560×1440');
     expect(html).toContain('Win11-PC');
+    expect(html).toContain('Windows');
+    expect(html).toContain('1920×1080');
     expect(html).toContain('2ms');
-    expect(html).toContain('Esc');
+    expect(html).not.toContain('Esc');
 
     const emptyHtml = renderToStaticMarkup(
       <KvmTopologyCard snapshot={{ ...snap, trustedPeers: [] }} />,
@@ -180,6 +259,7 @@ describe('Peer Link & Seamless KVM store and components', () => {
         phase: 'awaiting-confirm',
         pinCode: null,
         sasCode: '7F3A-91C0',
+        requestedScope: 'own-device',
         expiresAtMs: Date.now() + 60_000,
         error: null,
       },

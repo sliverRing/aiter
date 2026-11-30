@@ -3,10 +3,12 @@ import { useEffect, useState } from 'react';
 import type { PeerCapabilityScope, PeerLinkStatusSnapshot } from '@/core/contracts/generated';
 import { useI18n } from '@/core/i18n';
 import { clipboardWriteText } from '@/core/ipc';
+import { useLoginStartupStore } from '@/core/platform/loginStartup';
 import { showToast } from '@/core/toast';
 import { SkinIcon } from '@/design-system/icons';
 import { Badge, SegmentedControl, Select, type SelectOption } from '@/design-system/primitives';
 import { useSkinStore } from '@/skins';
+import { formatPeerPlatform } from './KvmDisplayStage';
 import { KvmTopologyCard } from './KvmTopologyCard';
 import { usePeerLinkStore } from './store';
 
@@ -16,6 +18,10 @@ export interface PeerDevicesTabProps {
 
 export function PeerDevicesTab({ snapshot }: PeerDevicesTabProps) {
   const { t } = useI18n();
+  const startupOffer = usePeerLinkStore((s) => s.startupOffer);
+  const acceptStartupOffer = usePeerLinkStore((s) => s.acceptStartupOffer);
+  const dismissStartupOffer = usePeerLinkStore((s) => s.dismissStartupOffer);
+  const savingStartup = useLoginStartupStore((s) => s.saving);
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
   const busy = usePeerLinkStore((s) => s.busy);
   const setEnabled = usePeerLinkStore((s) => s.setEnabled);
@@ -27,7 +33,10 @@ export function PeerDevicesTab({ snapshot }: PeerDevicesTabProps) {
   const [targetInput, setTargetInput] = useState('');
   const [pinInput, setPinInput] = useState('');
   const [pairScope, setPairScope] = useState<PeerCapabilityScope>('own-device');
-  const [inboundScope, setInboundScope] = useState<PeerCapabilityScope>('own-device');
+  const [inboundChoice, setInboundChoice] = useState<{
+    sessionId: string;
+    scope: PeerCapabilityScope;
+  } | null>(null);
   const [remainSecs, setRemainSecs] = useState<number>(0);
 
   const activePairing = snapshot.activePairing;
@@ -55,6 +64,15 @@ export function PeerDevicesTab({ snapshot }: PeerDevicesTabProps) {
     { value: 'drop-only', label: t('peerLink.scope.dropOnly') },
   ];
 
+  const requestedScope = activePairing?.requestedScope ?? 'drop-only';
+  const inboundOptions = scopeOptions.slice(
+    scopeOptions.findIndex((option) => option.value === requestedScope),
+  );
+  const inboundScope =
+    activePairing && inboundChoice?.sessionId === activePairing.sessionId
+      ? inboundChoice.scope
+      : requestedScope;
+
   const handleCopyQuickCode = async () => {
     if (!snapshot.quickConnectCode) return;
     await clipboardWriteText(snapshot.quickConnectCode);
@@ -76,6 +94,29 @@ export function PeerDevicesTab({ snapshot }: PeerDevicesTabProps) {
 
   return (
     <div className="space-y-4 text-[12px]">
+      {startupOffer ? (
+        <section className="skin-card-section flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+          <span className="text-secondary">{t('peerLink.loginStartupOffer')}</span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={savingStartup}
+              onClick={dismissStartupOffer}
+              className="glass-pill h-[26px] cursor-pointer rounded-skin-sm px-3 text-[11px] text-secondary"
+            >
+              {t('peerLink.loginStartupLater')}
+            </button>
+            <button
+              type="button"
+              disabled={savingStartup}
+              onClick={() => void acceptStartupOffer()}
+              className="skin-btn-primary h-[26px] cursor-pointer px-3 text-[11px] font-medium"
+            >
+              {t('peerLink.loginStartupEnable')}
+            </button>
+          </div>
+        </section>
+      ) : null}
       {activePairing?.phase === 'awaiting-confirm' && activePairing.sasCode ? (
         <section className="skin-card-section border-strong p-4">
           <div className="space-y-3">
@@ -92,7 +133,7 @@ export function PeerDevicesTab({ snapshot }: PeerDevicesTabProps) {
                 <p className="text-[11.5px] text-secondary">
                   {t('peerLink.sasIncomingBody', {
                     name: activePairing.peerName,
-                    platform: activePairing.peerPlatform,
+                    platform: formatPeerPlatform(activePairing.peerPlatform),
                     addr: activePairing.peerAddr,
                   })}
                 </p>
@@ -100,24 +141,26 @@ export function PeerDevicesTab({ snapshot }: PeerDevicesTabProps) {
                   <SegmentedControl
                     size="sm"
                     value={inboundScope}
-                    onChange={setInboundScope}
-                    options={[
-                      { id: 'own-device', label: t('peerLink.scope.ownDevice') },
-                      { id: 'shared-pane', label: t('peerLink.scope.sharedPane') },
-                      { id: 'drop-only', label: t('peerLink.scope.dropOnly') },
-                    ]}
+                    onChange={(scope) =>
+                      setInboundChoice({ sessionId: activePairing.sessionId, scope })
+                    }
+                    options={inboundOptions.map(({ value, label }) => ({ id: value, label }))}
                   />
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => void respondPairing(false, inboundScope)}
+                      onClick={() =>
+                        void respondPairing(activePairing.sessionId, false, inboundScope)
+                      }
                       className="skin-btn-secondary h-[28px] cursor-pointer px-3 text-[11.5px] font-medium"
                     >
                       {t('peerLink.rejectPairBtn')}
                     </button>
                     <button
                       type="button"
-                      onClick={() => void respondPairing(true, inboundScope)}
+                      onClick={() =>
+                        void respondPairing(activePairing.sessionId, true, inboundScope)
+                      }
                       className="skin-btn-primary h-[28px] cursor-pointer px-3.5 text-[11.5px] font-medium"
                     >
                       {t('peerLink.approvePairBtn')}
@@ -181,7 +224,7 @@ export function PeerDevicesTab({ snapshot }: PeerDevicesTabProps) {
                       </Badge>
                     </div>
                     <div className="mt-0.5 font-mono text-[10.5px] text-muted">
-                      {peer.platform} · {peer.addresses[0]}:{peer.quicPort}
+                      {formatPeerPlatform(peer.platform)} · {peer.addresses[0]}:{peer.quicPort}
                     </div>
                   </div>
                   <button
@@ -263,7 +306,9 @@ export function PeerDevicesTab({ snapshot }: PeerDevicesTabProps) {
                     ) : null}
                     <button
                       type="button"
-                      onClick={() => void respondPairing(false, 'drop-only')}
+                      onClick={() =>
+                        void respondPairing(activePairing.sessionId, false, 'drop-only')
+                      }
                       className="skin-btn-secondary h-[28px] cursor-pointer px-2.5 text-[11px] font-medium"
                     >
                       {t('peerLink.pinCancelBtn')}

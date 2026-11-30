@@ -1,5 +1,6 @@
 pub mod cli_installer;
 pub mod ctl_client;
+pub mod login_startup;
 pub mod secret_store;
 
 use std::fmt::Write as _;
@@ -332,6 +333,10 @@ pub fn parse_open_url(raw: &str) -> Option<OpenTarget> {
 }
 
 pub fn parse_cli_args(args: &[String]) -> Vec<OpenTarget> {
+    parse_cli_args_from(args, std::path::Path::new("."))
+}
+
+pub fn parse_cli_args_from(args: &[String], cwd: &std::path::Path) -> Vec<OpenTarget> {
     let mut targets = Vec::new();
     let mut iter = args.iter().skip(1);
     while let Some(arg) = iter.next() {
@@ -347,7 +352,13 @@ pub fn parse_cli_args(args: &[String]) -> Vec<OpenTarget> {
             targets.push(OpenTarget::Ssh(host_arg));
             continue;
         }
-        if let Some(target) = parse_open_url(arg) {
+        let target = if arg.contains("://") || std::path::Path::new(arg).is_absolute() {
+            parse_open_url(arg)
+        } else {
+            let path = cwd.join(arg);
+            path.is_dir().then_some(OpenTarget::Project(path))
+        };
+        if let Some(target) = target {
             targets.push(target);
         }
     }

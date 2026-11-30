@@ -135,3 +135,13 @@ pub struct IdeBridgeActionEvent {
     pub path: String,
     pub line: Option<u32>,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "kebab-case")]
+#[ts(export)]
+pub enum LoginStartupStatus {
+    Disabled,
+    Configured,
+    Enabled,
+    RequiresApproval,
+}

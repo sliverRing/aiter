@@ -41,7 +41,7 @@ export function PeerBeamPanel({ snapshot }: PeerBeamPanelProps) {
   const selectedPeer = validPeers.find((p) => p.nodeId === targetId);
   const peerOptions: ReadonlyArray<SelectOption<string>> = validPeers.map((p) => ({
     value: p.nodeId,
-    label: `${p.displayName} (${p.connected ? `${p.rttMs ?? 1}ms` : t('peerLink.statusOffline')})`,
+    label: `${p.displayName} (${p.connected ? (p.rttMs === null ? '—' : `${p.rttMs}ms`) : t('peerLink.statusOffline')})`,
   }));
 
   const handleSendClipboard = async () => {

@@ -33,21 +33,30 @@ pub async fn peer_link_open_pin(
 
 #[tauri::command]
 pub async fn peer_link_connect_and_pair(
+    window: tauri::Window,
     state: State<'_, AppState>,
     target: String,
     pin: String,
     scope: PeerCapabilityScope,
 ) -> Result<PeerLinkStatusSnapshot, AppError> {
-    state.peer_link.connect_and_pair(target, pin, scope).await
+    state
+        .peer_link
+        .connect_and_pair(target, pin, scope, window.label().to_owned())
+        .await
 }
 
 #[tauri::command]
 pub async fn peer_link_respond_pairing(
+    window: tauri::Window,
     state: State<'_, AppState>,
+    session_id: String,
     approve: bool,
     scope: PeerCapabilityScope,
 ) -> Result<PeerLinkStatusSnapshot, AppError> {
-    Ok(state.peer_link.respond_inbound_pairing(approve, scope))
+    state
+        .peer_link
+        .respond_inbound_pairing(&session_id, approve, scope, window.label().to_owned())
+        .await
 }
 
 #[tauri::command]
@@ -84,13 +93,13 @@ pub async fn peer_link_respond_beam(
 }
 
 #[tauri::command]
-pub async fn peer_link_set_kvm_enabled(
+pub async fn peer_link_check_accessibility(
     state: State<'_, AppState>,
-    enabled: bool,
-    prompt_accessibility: bool,
+    prompt: bool,
+    open_settings: bool,
 ) -> Result<PeerKvmStatus, AppError> {
     let svc = Arc::clone(&state.peer_link);
-    tauri::async_runtime::spawn_blocking(move || svc.set_kvm_enabled(enabled, prompt_accessibility))
+    tauri::async_runtime::spawn_blocking(move || svc.check_accessibility(prompt, open_settings))
         .await
         .map_err(|e| AppError::new(ErrorCode::InternalError, e.to_string()))?
 }

@@ -53,6 +53,8 @@ impl SecretStore for MemSecretStore {
 struct SilentSink;
 
 impl PeerLinkEventSink for SilentSink {
+    fn on_latency(&self, _: &str, _: u32) {}
+    fn on_paired(&self, _: &str, _: PeerCapabilityScope) {}
     fn on_snapshot(&self, _: PeerLinkStatusSnapshot) {}
     fn on_beam_received(&self, _: PeerBeamItem) {}
 }
@@ -357,5 +359,54 @@ fn symmetric_topology_offset_and_lan_knock_gate_hold() -> Result<(), AppError> {
         assert_eq!(u.kvm_offset, -180);
     }
     let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[tokio::test]
+async fn confirmation_is_bound_to_the_displayed_session_and_disconnect_cancels_it(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let svc = PeerLinkService::new(
+        dir.path(),
+        Arc::new(MemSecretStore::default()),
+        HistoryService::new(dir.path().into())?,
+        Arc::new(SilentSink),
+    );
+    let register = || {
+        svc.register_inbound_confirm(
+            "peer",
+            "Test",
+            "macos",
+            "localhost",
+            "1234",
+            PeerCapabilityScope::DropOnly,
+        )
+    };
+    let (id, mut decision) = register().ok_or("missing first confirmation")?;
+    assert!(register().is_none());
+    assert!(svc
+        .respond_inbound_pairing(
+            "old-window-session",
+            true,
+            PeerCapabilityScope::OwnDevice,
+            "main".into(),
+        )
+        .await
+        .is_err());
+    assert!(matches!(
+        decision.try_recv(),
+        Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+    ));
+    svc.panic_disconnect();
+    assert!(decision.await.is_err());
+    let (_, mut next) = register().ok_or("new confirmation should start immediately")?;
+    assert!(svc
+        .respond_inbound_pairing(&id, true, PeerCapabilityScope::OwnDevice, "main".into())
+        .await
+        .is_err());
+    assert!(matches!(
+        next.try_recv(),
+        Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+    ));
     Ok(())
 }

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, TS)]
 #[serde(rename_all = "kebab-case")]
 #[ts(export)]
 pub enum PeerCapabilityScope {
@@ -105,6 +105,7 @@ pub struct TrustedPeerInfo {
 #[ts(export)]
 pub struct PairingSessionView {
     pub session_id: String,
+    pub requested_scope: Option<PeerCapabilityScope>,
     pub peer_node_id: String,
     pub peer_short_id: String,
     pub peer_name: String,
@@ -192,4 +193,12 @@ pub struct PeerBeamSendRequest {
     pub text: Option<String>,
     pub file_path: Option<String>,
     pub from_clipboard: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct PeerLatencyUpdate {
+    pub node_id: String,
+    pub rtt_ms: u32,
 }

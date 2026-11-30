@@ -33,10 +33,12 @@ export async function peerLinkConnectAndPair(
 }
 
 export async function peerLinkRespondPairing(
+  sessionId: string,
   approve: boolean,
   scope: PeerCapabilityScope,
 ): Promise<PeerLinkStatusSnapshot> {
   return invokeCommand<PeerLinkStatusSnapshot>('peer_link_respond_pairing', {
+    sessionId,
     approve,
     scope,
   });
@@ -68,14 +70,11 @@ export async function peerLinkRespondBeam(
   });
 }
 
-export async function peerLinkSetKvmEnabled(
-  enabled: boolean,
-  promptAccessibility: boolean,
+export async function peerLinkCheckAccessibility(
+  prompt: boolean,
+  openSettings: boolean,
 ): Promise<PeerKvmStatus> {
-  return invokeCommand<PeerKvmStatus>('peer_link_set_kvm_enabled', {
-    enabled,
-    promptAccessibility,
-  });
+  return invokeCommand<PeerKvmStatus>('peer_link_check_accessibility', { prompt, openSettings });
 }
 
 export async function peerLinkToggleKvmLock(): Promise<PeerKvmStatus> {

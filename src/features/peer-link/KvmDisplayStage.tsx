@@ -6,14 +6,10 @@ import type {
   TrustedPeerInfo,
 } from '@/core/contracts/generated';
 import { useI18n } from '@/core/i18n';
-import { SkinBrandEmblem, SkinIcon } from '@/design-system/icons';
-import { Keycap, StatusDot } from '@/design-system/primitives';
-import { useSkinStore } from '@/skins';
+import { StatusDot } from '@/design-system/primitives';
 
 export interface KvmDisplayStageProps {
   snapshot: PeerLinkStatusSnapshot;
-  escapeKeys: readonly string[];
-  lockKeycaps: readonly string[];
   busy?: boolean | undefined;
   onToggleLock: () => void;
   onEnableLink: () => void;
@@ -37,13 +33,57 @@ function clampNum(val: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, val));
 }
 
+export function formatPeerPlatform(platform: string): string {
+  const norm = platform.trim().toLowerCase();
+  if (norm === 'macos' || norm === 'darwin' || norm === 'mac') return 'macOS';
+  if (norm === 'windows' || norm === 'win32' || norm === 'win') return 'Windows';
+  if (norm === 'linux') return 'Linux';
+  return platform;
+}
+
+function PlatformOsGlyph({ platform, className }: { platform: string; className?: string }) {
+  const norm = platform.trim().toLowerCase();
+  if (norm === 'windows' || norm === 'win32' || norm === 'win') {
+    return (
+      <svg aria-hidden="true" viewBox="0 0 20 20" className={className ?? 'h-[18px] w-[18px]'}>
+        <rect x="2.5" y="2.5" width="6.8" height="6.8" rx="1.1" fill="currentColor" />
+        <rect x="10.7" y="2.5" width="6.8" height="6.8" rx="1.1" fill="currentColor" />
+        <rect x="2.5" y="10.7" width="6.8" height="6.8" rx="1.1" fill="currentColor" />
+        <rect x="10.7" y="10.7" width="6.8" height="6.8" rx="1.1" fill="currentColor" />
+      </svg>
+    );
+  }
+  if (norm === 'linux') {
+    return (
+      <svg aria-hidden="true" viewBox="0 0 24 24" className={className ?? 'h-[19px] w-[19px]'}>
+        <path
+          fill="currentColor"
+          fillRule="evenodd"
+          clipRule="evenodd"
+          d="M12 2.5c-2.6 0-4.4 1.95-4.4 4.85 0 1.25.25 2.28.62 3.05C6.75 11.75 5.8 13.7 5.8 15.85c0 2.65 1.55 4.65 3.9 5.2-.45.45-.55 1.05-.1 1.35.55.35 1.65.1 2.4-.45.75.55 1.85.8 2.4.45.45-.3.35-.9-.1-1.35 2.35-.55 3.9-2.55 3.9-5.2 0-2.15-.95-4.1-2.42-5.45.37-.77.62-1.8.62-3.05 0-2.9-1.8-4.85-4.4-4.85zm-1.45 4.1a.85.85 0 1 0 0 1.7.85.85 0 0 0 0-1.7zm2.9 0a.85.85 0 1 0 0 1.7.85.85 0 0 0 0-1.7zM12 8.75c-.85 0-1.55.42-1.55.92 0 .52.7.98 1.55.98s1.55-.46 1.55-.98c0-.5-.7-.92-1.55-.92zm0 3.1c-1.95 0-3.35 1.65-3.35 3.95 0 2.25 1.4 3.85 3.35 3.85s3.35-1.6 3.35-3.85c0-2.3-1.4-3.95-3.35-3.95z"
+        />
+      </svg>
+    );
+  }
+  return (
+    <svg aria-hidden="true" viewBox="0 0 24 24" className={className ?? 'h-[19px] w-[19px]'}>
+      <path
+        fill="currentColor"
+        d="M16.365 2.43c0 1.14-.435 2.22-1.185 3.03-.81.885-2.085 1.56-3.195 1.47-.135-1.095.405-2.25 1.155-3.015.81-.855 2.16-1.485 3.225-1.485zm3.24 14.94c-.51 1.155-.765 1.665-1.425 2.685-.93 1.425-2.235 3.195-3.855 3.21-1.44.015-1.815-.93-3.765-.915-1.95.015-2.37.93-3.81.915-1.62-.015-2.85-1.62-3.78-3.045-2.595-3.96-2.865-8.61-1.26-11.085 1.14-1.755 2.94-2.79 4.635-2.79 1.725 0 2.805.945 4.23.945 1.38 0 2.22-.945 4.215-.945 1.5 0 3.09.81 4.23 2.22-3.705 2.025-3.105 7.305.585 8.805z"
+      />
+    </svg>
+  );
+}
+
 function calcMonitorDims(w: number, h: number, maxRefW: number): { w: number; h: number } {
-  const safeMax = Math.max(1280, maxRefW);
-  const scale = 176 / safeMax;
-  return {
-    w: Math.round(clampNum(w * scale, 126, 186)),
-    h: Math.round(clampNum(h * scale, 74, 108)),
-  };
+  const safeW = Math.max(1280, w);
+  const safeH = Math.max(720, h);
+  const safeMax = Math.max(1920, maxRefW);
+  const ratio = Math.sqrt(safeW / safeMax);
+  const cardW = Math.round(clampNum(196 * (0.58 + 0.42 * ratio), 158, 204));
+  const aspect = clampNum(safeW / safeH, 1.4, 2.25);
+  const cardH = Math.round(clampNum(cardW / aspect, 96, 112));
+  return { w: cardW, h: cardH };
 }
 
 function StandBase({ muted = false }: { muted?: boolean | undefined }) {
@@ -60,8 +100,6 @@ function StandBase({ muted = false }: { muted?: boolean | undefined }) {
 
 export function KvmDisplayStage({
   snapshot,
-  escapeKeys,
-  lockKeycaps,
   busy = false,
   onToggleLock,
   onEnableLink,
@@ -69,9 +107,6 @@ export function KvmDisplayStage({
   onAssignEdge,
 }: KvmDisplayStageProps) {
   const { t } = useI18n();
-  const activeSkin = useSkinStore((s) => s.activeSkin);
-  const packId = activeSkin.icons.packId;
-  const chromeStyle = activeSkin.meta.chromeStyle;
   const localBoxRef = useRef<HTMLDivElement | null>(null);
   const [dragState, setDragState] = useState<DragState | null>(null);
 
@@ -154,29 +189,34 @@ export function KvmDisplayStage({
           style={{ height: `${localDims.h}px` }}
           className="kvm-monitor-screen flex flex-col justify-between overflow-hidden"
         >
-          <div className="flex h-[16px] items-center justify-between border-b border-subtle/60 bg-sidebar/85 px-2">
-            <span className="flex items-center gap-1">
+          <div className="flex h-[19px] shrink-0 items-center justify-between gap-2 border-b border-subtle/60 bg-sidebar/85 px-2.5 whitespace-nowrap">
+            <span className="flex items-center gap-1 whitespace-nowrap">
               <span className="h-1.5 w-1.5 rounded-full bg-accent" />
               <span className="h-1.5 w-1.5 rounded-full bg-accent-alt/80" />
-              <span className="ml-0.5 text-[9px] font-medium text-secondary">
-                {t('peerLink.thisDeviceLabel')}
+              <span className="ml-0.5 text-[9.5px] font-medium text-secondary">
+                {formatPeerPlatform(snapshot.platform)}
               </span>
             </span>
-            <span className="font-mono text-[8.5px] text-muted">
-              {kvm.localScreenWidth}×{kvm.localScreenHeight}
+            <span className="shrink-0 text-[9px] font-medium whitespace-nowrap text-accent-alt">
+              {t('peerLink.thisDeviceLabel')}
             </span>
           </div>
-          <div className="flex flex-col items-center gap-1 px-2">
-            <SkinBrandEmblem size={18} chromeStyle={chromeStyle} />
-            <span className="max-w-full truncate text-[11px] font-semibold text-primary">
+          <div className="flex min-w-0 flex-1 flex-col items-center justify-center gap-1 px-2.5">
+            <PlatformOsGlyph
+              platform={snapshot.platform}
+              className="h-[19px] w-[19px] text-primary"
+            />
+            <span
+              data-tooltip={snapshot.displayName}
+              className="max-w-full truncate text-[11px] leading-tight font-semibold text-primary"
+            >
               {snapshot.displayName}
             </span>
           </div>
-          <div className="mx-auto mb-1.5 flex items-center gap-1 rounded-full border border-subtle/70 bg-surface/85 px-2 py-[2px]">
-            <span className="h-1 w-1 rounded-full bg-accent" />
-            <span className="h-1 w-1 rounded-full bg-accent-alt" />
-            <span className="h-1 w-1 rounded-full bg-status-added/80" />
-            <span className="h-1 w-1 rounded-full bg-muted/60" />
+          <div className="mb-1.5 flex shrink-0 items-center justify-center px-2">
+            <span className="font-mono text-[9px] leading-none whitespace-nowrap text-muted">
+              {kvm.localScreenWidth}×{kvm.localScreenHeight}
+            </span>
           </div>
         </div>
       </div>
@@ -253,24 +293,45 @@ export function KvmDisplayStage({
             style={{ height: `${peerDims.h}px` }}
             className="kvm-monitor-screen flex flex-col justify-between overflow-hidden"
           >
-            <div className="flex h-[16px] items-center justify-between border-b border-subtle/60 bg-sidebar/85 px-2">
-              <span className="flex items-center gap-1">
-                <StatusDot status={ready ? 'running' : 'waiting'} label={peer.displayName} />
-                <span className="text-[9px] text-secondary">{peer.platform}</span>
+            <div className="flex h-[19px] shrink-0 items-center justify-between gap-2 border-b border-subtle/60 bg-sidebar/85 px-2.5 whitespace-nowrap">
+              <span className="flex items-center gap-1.5 whitespace-nowrap">
+                <StatusDot
+                  status={ready ? 'running' : peer.connected ? 'waiting' : 'idle'}
+                  label={peer.displayName}
+                />
+                <span className="text-[9.5px] font-medium text-secondary">
+                  {formatPeerPlatform(peer.platform)}
+                </span>
               </span>
-              <span className="font-mono text-[8.5px] text-muted">
+              <span className="shrink-0 font-mono text-[9px] whitespace-nowrap text-muted">
                 {peer.connected && peer.rttMs !== null
-                  ? `${resText ? `${resText} · ` : ''}${peer.rttMs}ms`
-                  : t('peerLink.statusOffline')}
+                  ? `${peer.rttMs}ms`
+                  : peer.connected
+                    ? t('peerLink.statusConnecting')
+                    : t('peerLink.statusOffline')}
               </span>
             </div>
-            <div className="flex flex-col items-center gap-1 px-2">
-              <SkinIcon name="peer-kvm" size={14} packId={packId} className="text-accent-alt" />
-              <span className="max-w-full truncate text-[11px] font-semibold text-primary">
+            <div className="flex min-w-0 flex-1 flex-col items-center justify-center gap-1 px-2.5">
+              <PlatformOsGlyph
+                platform={peer.platform}
+                className="h-[19px] w-[19px] text-accent-alt"
+              />
+              <span
+                data-tooltip={peer.displayName}
+                className="max-w-full truncate text-[11px] leading-tight font-semibold text-primary"
+              >
                 {peer.displayName}
               </span>
             </div>
-            <div className="mx-3 mb-1.5 h-[3px] rounded-full bg-surface/85" />
+            <div className="mb-1.5 flex shrink-0 items-center justify-center px-2">
+              {resText ? (
+                <span className="font-mono text-[9px] leading-none whitespace-nowrap text-muted">
+                  {resText}
+                </span>
+              ) : (
+                <span className="h-[3px] w-[42px] rounded-full bg-surface/85" />
+              )}
+            </div>
           </div>
         </div>
         {horizontal ? <StandBase muted /> : null}
@@ -280,38 +341,22 @@ export function KvmDisplayStage({
 
   return (
     <div className="kvm-spatial-stage relative overflow-hidden px-5 pt-3.5 pb-5">
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 select-none">
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 select-none">
         <div className="flex items-center gap-1.5 text-[11px] font-medium text-secondary">
           <span>{t('peerLink.kvmStageTitle')}</span>
           <span className="text-[10.5px] font-normal text-muted">
             · {hasAnyDocked ? t('peerLink.kvmDragHint') : t('peerLink.kvmGateHint')}
           </span>
         </div>
-        <div className="flex flex-wrap items-center gap-2 text-[10.5px] text-muted">
-          {kvm.enabled ? (
-            <button
-              type="button"
-              onClick={onToggleLock}
-              className={[
-                'glass-pill inline-flex h-[24px] cursor-pointer items-center gap-1.5 rounded-skin-sm px-2 text-[10.5px] font-medium transition-colors',
-                kvm.cursorLocked
-                  ? 'border-strong bg-active text-accent-alt'
-                  : 'text-secondary hover:text-primary',
-              ].join(' ')}
-            >
-              <span>
-                {kvm.cursorLocked
-                  ? t('peerLink.kvmUnlockCursorBtn')
-                  : t('peerLink.kvmLockCursorBtn')}
-              </span>
-              <Keycap keys={lockKeycaps} />
-            </button>
-          ) : null}
-          <span className="inline-flex items-center gap-1">
-            <span>{t('peerLink.kvmEscapeHint')}</span>
-            <Keycap keys={escapeKeys} />
-          </span>
-        </div>
+        {kvm.enabled && kvm.cursorLocked ? (
+          <button
+            type="button"
+            onClick={onToggleLock}
+            className="glass-pill inline-flex h-[22px] cursor-pointer items-center gap-1.5 rounded-skin-sm border-strong bg-active px-2.5 text-[10.5px] font-medium text-accent-alt transition-colors"
+          >
+            {t('peerLink.kvmUnlockCursorBtn')}
+          </button>
+        ) : null}
       </div>
 
       {!hasAnyDocked ? (

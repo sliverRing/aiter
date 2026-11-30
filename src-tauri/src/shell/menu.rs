@@ -44,6 +44,7 @@ pub struct NativeMenuStrings {
     pub zoom: &'static str,
     pub help_menu: &'static str,
     pub command_palette: &'static str,
+    pub shortcuts_modal: &'static str,
     pub tray_quick_terminal: &'static str,
     pub tray_new_scratch: &'static str,
     pub tray_open_project: &'static str,
@@ -79,6 +80,7 @@ const ZH_CN_STRINGS: NativeMenuStrings = NativeMenuStrings {
     zoom: "缩放",
     help_menu: "帮助",
     command_palette: "命令面板...",
+    shortcuts_modal: "快捷键速查...",
     tray_quick_terminal: "切换快速终端",
     tray_new_scratch: "新建通用终端 (~)",
     tray_open_project: "打开项目...",
@@ -114,6 +116,7 @@ const EN_US_STRINGS: NativeMenuStrings = NativeMenuStrings {
     zoom: "Zoom",
     help_menu: "Help",
     command_palette: "Command Palette...",
+    shortcuts_modal: "Keyboard Shortcuts...",
     tray_quick_terminal: "Toggle Quick Terminal",
     tray_new_scratch: "New General Terminal (~)",
     tray_open_project: "Open Project...",
@@ -368,7 +371,19 @@ pub fn sync_app_menu(app: &AppHandle, pref: LocalePreference) -> tauri::Result<(
         true,
         Some("CmdOrCtrl+K"),
     )?;
-    let help_submenu = Submenu::with_items(app, s.help_menu, true, &[&cmd_palette_item])?;
+    let shortcuts_item = MenuItem::with_id(
+        app,
+        "help.shortcuts",
+        s.shortcuts_modal,
+        true,
+        Some("CmdOrCtrl+/"),
+    )?;
+    let help_submenu = Submenu::with_items(
+        app,
+        s.help_menu,
+        true,
+        &[&cmd_palette_item, &shortcuts_item],
+    )?;
 
     let pkg_name = app.package_info().name.clone();
     let about = PredefinedMenuItem::about(app, Some(s.about), None)?;

@@ -39,13 +39,21 @@ impl PeerLinkService {
         peer_platform: &str,
         peer_addr: &str,
         sas: &str,
-    ) -> oneshot::Receiver<(bool, PeerCapabilityScope)> {
+        requested_scope: PeerCapabilityScope,
+    ) -> Option<(String, oneshot::Receiver<Option<super::PairApproval>>)> {
         let (tx, rx) = oneshot::channel();
-        if let Ok(mut g) = self.inbound_decision_tx.lock() {
-            *g = Some(tx);
+        let id = uuid::Uuid::new_v4().to_string();
+        let mut pending = self.inbound_decision_tx.lock().ok()?;
+        if pending.as_ref().is_some_and(|r| !r.decision.is_closed()) {
+            return None;
         }
+        *pending = Some(super::PendingConfirmation {
+            id: id.clone(),
+            decision: tx,
+        });
         self.pairing.set_active_view(Some(PairingSessionView {
-            session_id: uuid::Uuid::new_v4().to_string(),
+            session_id: id.clone(),
+            requested_scope: Some(requested_scope),
             peer_node_id: peer_id.to_string(),
             peer_short_id: format_short_node_id(peer_id),
             peer_name: peer_name.to_string(),
@@ -58,8 +66,9 @@ impl PeerLinkService {
             expires_at_ms: Utc::now().timestamp_millis() + 60_000,
             error: None,
         }));
+        drop(pending);
         self.notify_state_changed();
-        rx
+        Some((id, rx))
     }
 
     pub(crate) fn insert_live_connection(&self, peer_id: &str, conn: Connection) {
@@ -107,19 +116,56 @@ impl PeerLinkService {
         }
     }
 
-    pub(crate) fn update_live_rtt(&self, peer_id: &str, rtt_ms: u32) {
-        let mut crossed = false;
-        if let Ok(mut map) = self.live_peers.write() {
-            if let Some(entry) = map.get_mut(peer_id) {
-                let was_ok = entry.rtt_ms.is_some_and(|m| m < 50);
-                let now_ok = rtt_ms < 50;
-                crossed = entry.rtt_ms.is_none() || was_ok != now_ok;
-                entry.rtt_ms = Some(rtt_ms);
+    pub(crate) fn remember_paired_window(&self, peer_id: &str, pairing: super::PairAcceptance) {
+        if let Some((window, scope)) = pairing {
+            if let Ok(mut pending) = self.paired_windows.lock() {
+                let now = std::time::Instant::now();
+                pending.retain(|_, p| p.expires > now);
+                pending.insert(
+                    peer_id.to_owned(),
+                    super::PairedWindow {
+                        window,
+                        scope,
+                        expires: now + Duration::from_secs(60),
+                    },
+                );
             }
         }
-        if crossed {
+    }
+
+    pub(crate) fn update_live_rtt(&self, peer_id: &str, connection_id: usize, rtt_ms: u32) {
+        let previous = {
+            let Ok(mut map) = self.live_peers.write() else {
+                return;
+            };
+            let Some(peer) = map.get_mut(peer_id) else {
+                return;
+            };
+            if peer.conn.stable_id() != connection_id {
+                return;
+            }
+            peer.rtt_ms.replace(rtt_ms)
+        };
+        if let Some(intent) = self
+            .paired_windows
+            .lock()
+            .ok()
+            .and_then(|mut m| m.remove(peer_id))
+        {
+            if intent.expires > std::time::Instant::now()
+                && self.trust_store.verified_scope(peer_id) == Some(intent.scope)
+            {
+                self.sink.on_paired(&intent.window, intent.scope);
+            }
+        }
+        if previous == Some(rtt_ms) {
+            return;
+        }
+        if previous.is_none_or(|last| (last < 50) != (rtt_ms < 50)) {
             self.refresh_kvm_targets();
             self.notify_state_changed();
+        } else {
+            self.sink.on_latency(peer_id, rtt_ms);
         }
     }
 
@@ -289,7 +335,7 @@ impl PeerLinkService {
         let id_owned = node_id.to_string();
         let conn_clone = conn.clone();
         peer_rt()?.spawn(async move {
-            activate_trusted_session(s, id_owned, conn_clone).await;
+            activate_trusted_session(s, id_owned, conn_clone, None).await;
         });
         Ok(conn)
     }

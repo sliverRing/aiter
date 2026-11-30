@@ -5,11 +5,13 @@ import type {
   PeerBeamSendRequest,
   PeerCapabilityScope,
   PeerGrantUpdateRequest,
+  PeerLatencyUpdate,
   PeerLinkStatusSnapshot,
 } from '@/core/contracts/generated';
 import { formatAppError, translate } from '@/core/i18n';
 import {
   normalizeIpcError,
+  peerLinkCheckAccessibility,
   peerLinkConnectAndPair,
   peerLinkGetStatus,
   peerLinkOpenPin,
@@ -19,10 +21,11 @@ import {
   peerLinkRevokePeer,
   peerLinkSendBeam,
   peerLinkSetEnabled,
-  peerLinkSetKvmEnabled,
   peerLinkToggleKvmLock,
   peerLinkUpdateGrant,
+  platformTakeLoginStartupOffer,
 } from '@/core/ipc';
+import { useLoginStartupStore } from '@/core/platform/loginStartup';
 import { showToast } from '@/core/toast';
 
 export type PeerLinkTabId = 'devices' | 'kvm' | 'beam';
@@ -34,17 +37,29 @@ interface PeerLinkState {
   busy: boolean;
   setModalOpen: (open: boolean, tab?: PeerLinkTabId) => void;
   setActiveTab: (tab: PeerLinkTabId) => void;
+  startupOffer: boolean;
+  onPaired: (scope: PeerCapabilityScope) => Promise<void>;
+  dismissStartupOffer: () => void;
+  acceptStartupOffer: () => Promise<void>;
+  applyLatency: (update: PeerLatencyUpdate) => void;
   applySnapshot: (snapshot: PeerLinkStatusSnapshot) => void;
   refresh: () => Promise<PeerLinkStatusSnapshot | null>;
   setEnabled: (enabled: boolean) => Promise<void>;
   openPin: () => Promise<PairingSessionView | null>;
   connectAndPair: (target: string, pin: string, scope: PeerCapabilityScope) => Promise<boolean>;
-  respondPairing: (approve: boolean, scope: PeerCapabilityScope) => Promise<void>;
+  respondPairing: (
+    sessionId: string,
+    approve: boolean,
+    scope: PeerCapabilityScope,
+  ) => Promise<void>;
   updateGrant: (request: PeerGrantUpdateRequest) => Promise<void>;
   revokePeer: (nodeId: string) => Promise<void>;
   sendBeam: (request: PeerBeamSendRequest, targetName?: string) => Promise<boolean>;
   respondBeam: (beamId: string, accept: boolean) => Promise<void>;
-  setKvmEnabled: (enabled: boolean, promptAccessibility: boolean) => Promise<void>;
+  waitingForAccessibility: boolean;
+  requestedAccessibility: boolean;
+  checkingAccessibility: boolean;
+  checkAccessibility: (request?: boolean) => Promise<void>;
   toggleKvmLock: () => Promise<void>;
   panicDisconnect: () => Promise<void>;
   quickBeamClipboard: () => Promise<void>;
@@ -64,6 +79,8 @@ export const usePeerLinkStore = create<PeerLinkState>((set, get) => ({
     const nextTab = tab === 'kvm' ? 'devices' : tab;
     set((prev) => ({
       modalOpen: open,
+      startupOffer: open && prev.startupOffer,
+      waitingForAccessibility: open && prev.waitingForAccessibility,
       activeTab: nextTab ?? (prev.activeTab === 'kvm' ? 'devices' : prev.activeTab),
     }));
     if (open) {
@@ -72,6 +89,43 @@ export const usePeerLinkStore = create<PeerLinkState>((set, get) => ({
   },
 
   setActiveTab: (tab) => set({ activeTab: tab === 'kvm' ? 'devices' : tab }),
+
+  startupOffer: false,
+  dismissStartupOffer: () => set({ startupOffer: false }),
+  acceptStartupOffer: async () => {
+    if (await useLoginStartupStore.getState().change(true)) {
+      set({ startupOffer: false });
+      if (useLoginStartupStore.getState().status === 'requires-approval') {
+        await useLoginStartupStore.getState().openSystemSettings();
+      }
+    }
+  },
+  onPaired: async (scope) => {
+    if (scope === 'own-device') {
+      try {
+        if (await platformTakeLoginStartupOffer()) {
+          set({ startupOffer: true, activeTab: 'devices', modalOpen: true });
+          return;
+        }
+      } catch (err: unknown) {
+        toastIpcErr(err);
+      }
+    }
+    showToast(translate()('peerLink.pairedSuccessToast'), 'info');
+  },
+
+  applyLatency: ({ nodeId, rttMs }) =>
+    set(({ snapshot }) => {
+      if (!snapshot) return {};
+      return {
+        snapshot: {
+          ...snapshot,
+          trustedPeers: snapshot.trustedPeers.map((p) =>
+            p.nodeId === nodeId && p.connected ? { ...p, rttMs } : p,
+          ),
+        },
+      };
+    }),
 
   applySnapshot: (snapshot) => {
     const prev = get().snapshot;
@@ -87,9 +141,10 @@ export const usePeerLinkStore = create<PeerLinkState>((set, get) => ({
   },
 
   refresh: async () => {
+    const previous = get().snapshot;
     try {
       const snap = await peerLinkGetStatus();
-      set({ snapshot: snap });
+      if (get().snapshot === previous) set({ snapshot: snap });
       return snap;
     } catch {
       return null;
@@ -127,7 +182,6 @@ export const usePeerLinkStore = create<PeerLinkState>((set, get) => ({
     try {
       const snap = await peerLinkConnectAndPair(target, pin, scope);
       set({ snapshot: snap });
-      showToast(translate()('peerLink.pairedSuccessToast'), 'info');
       return true;
     } catch (err: unknown) {
       toastIpcErr(err);
@@ -137,13 +191,10 @@ export const usePeerLinkStore = create<PeerLinkState>((set, get) => ({
     }
   },
 
-  respondPairing: async (approve, scope) => {
+  respondPairing: async (sessionId, approve, scope) => {
     try {
-      const snap = await peerLinkRespondPairing(approve, scope);
+      const snap = await peerLinkRespondPairing(sessionId, approve, scope);
       set({ snapshot: snap });
-      if (approve) {
-        showToast(translate()('peerLink.pairedSuccessToast'), 'info');
-      }
     } catch (err: unknown) {
       toastIpcErr(err);
     }
@@ -197,16 +248,25 @@ export const usePeerLinkStore = create<PeerLinkState>((set, get) => ({
     }
   },
 
-  setKvmEnabled: async (enabled, promptAccessibility) => {
-    set({ busy: true });
+  requestedAccessibility: false,
+  waitingForAccessibility: false,
+  checkingAccessibility: false,
+  checkAccessibility: async (request = false) => {
+    if (get().checkingAccessibility) return;
+    const openSettings = request && get().requestedAccessibility;
+    set({ checkingAccessibility: true });
     try {
-      const kvm = await peerLinkSetKvmEnabled(enabled, promptAccessibility);
-      set((s) => (s.snapshot ? { snapshot: { ...s.snapshot, kvm } } : {}));
+      const kvm = await peerLinkCheckAccessibility(request, openSettings);
+      set((s) => ({
+        snapshot: s.snapshot ? { ...s.snapshot, kvm } : null,
+        requestedAccessibility: !kvm.accessibilityGranted && (request || s.requestedAccessibility),
+        waitingForAccessibility:
+          s.modalOpen && !kvm.accessibilityGranted && (request || s.waitingForAccessibility),
+      }));
     } catch (err: unknown) {
-      toastIpcErr(err);
-      await get().refresh();
+      if (request) toastIpcErr(err);
     } finally {
-      set({ busy: false });
+      set({ checkingAccessibility: false });
     }
   },
 

@@ -40,7 +40,9 @@ pub enum ErrorCode {
     PeerLinkError,
     PeerAuthFailed,
     PeerRateLimited,
-    KvmPermissionDenied,
+    PeerPairingIncomplete,
+    KvmAccessCheckFailed,
+    LoginStartupFailed,
     InternalError,
 }
 

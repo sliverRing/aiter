@@ -32,7 +32,7 @@ pub fn spawn_inbound_connection_router(svc: Arc<PeerLinkService>, conn: Connecti
         if svc.trust_store.verified_scope(&norm_id).is_some() {
             svc.trust_store
                 .update_last_addr(&norm_id, &conn.remote_address().to_string());
-            activate_trusted_session(svc, norm_id, conn).await;
+            activate_trusted_session(svc, norm_id, conn, None).await;
             return;
         }
         // Untrusted peer admitted only during active PIN window: allow ONLY pairing stream.
@@ -138,72 +138,101 @@ async fn handle_inbound_pairing_stream(
         return;
     }
 
-    let rx = svc.register_inbound_confirm(
+    let requested = hello
+        .requested_scope
+        .unwrap_or(PeerCapabilityScope::DropOnly);
+    let Some((session_id, rx)) = svc.register_inbound_confirm(
         &peer_id,
         &hello.display_name,
         &hello.platform,
         &remote_addr.to_string(),
         &sas,
-    );
-    let decision = tokio::time::timeout(Duration::from_secs(60), rx).await;
-    let (approved, scope) = match decision {
-        Ok(Ok((true, sc))) => (true, sc),
-        _ => (false, PeerCapabilityScope::DropOnly),
-    };
-
-    let _ = write_json_frame(
-        &mut send,
-        &PairDecisionWire {
-            approved,
-            granted_scope: approved.then_some(scope),
-        },
-    )
-    .await;
-    let _ = send.finish();
-
-    svc.pairing.clear_session();
-    if !approved {
-        svc.notify_state_changed();
-        conn.close(9_u32.into(), b"rejected");
+        requested,
+    ) else {
+        conn.close(9_u32.into(), b"confirmation-busy");
         return;
-    }
-
-    let mirrored_edge = if scope == PeerCapabilityScope::OwnDevice {
-        hello.proposed_edge.map(opposite_edge)
-    } else {
-        None
     };
-    if svc
-        .trust_store
-        .upsert_signed_grant(
+    let decision = tokio::select! {
+        result = tokio::time::timeout(Duration::from_secs(60), rx) => result.ok().and_then(Result::ok).flatten(),
+        _ = conn.closed() => None,
+    };
+    let mut pairing = None;
+    let mut failed = false;
+    if let Some(approval) = decision {
+        let scope = approval.scope.min(requested);
+        let mirrored = if scope == PeerCapabilityScope::OwnDevice {
+            hello.proposed_edge.map(opposite_edge)
+        } else {
+            None
+        };
+        let stored = svc.trust_store.upsert_signed_grant(
             &peer_id,
             &hello.display_name,
             &hello.platform,
             scope,
             Some(remote_addr.to_string()),
-            mirrored_edge,
-        )
-        .is_ok()
-    {
-        let _ = svc.history.record_peer_audit(
-            &peer_id,
-            &hello.display_name,
-            "peer_paired_inbound",
-            &format!("SAS {sas}"),
-            Some(&remote_addr.to_string()),
+            mirrored,
         );
-        activate_trusted_session(svc, peer_id, conn).await;
+        match stored {
+            Ok(record) => pairing = Some((approval, record)),
+            Err(e) => {
+                failed = true;
+                let _ = approval.receipt.send(Err(crate::error::AppError::new(
+                    crate::error::ErrorCode::PeerPairingIncomplete,
+                    e.to_string(),
+                )));
+            }
+        }
     }
+    let delivered = tokio::time::timeout(
+        Duration::from_secs(6),
+        write_json_frame(
+            &mut send,
+            &PairDecisionWire {
+                approved: pairing.is_some(),
+                failed,
+                granted_scope: pairing.as_ref().map(|(_, record)| record.scope),
+            },
+        ),
+    )
+    .await
+    .is_ok_and(|res| res.is_ok())
+        && send.finish().is_ok();
+    svc.pairing.finish_session(&session_id);
+    svc.notify_state_changed();
+    let Some((approval, record)) = pairing else {
+        return;
+    };
+    if !delivered {
+        let _ = svc.trust_store.discard_undelivered_grant(&record);
+        let _ = approval.receipt.send(Err(crate::error::AppError::new(
+            crate::error::ErrorCode::PeerPairingIncomplete,
+            "Connection closed",
+        )));
+        return;
+    }
+    let _ = approval.receipt.send(Ok(()));
+    let pairing = (approval.window, record.scope);
+    let _ = svc.history.record_peer_audit(
+        &peer_id,
+        &hello.display_name,
+        "peer_paired_inbound",
+        &format!("SAS {sas}"),
+        Some(&remote_addr.to_string()),
+    );
+    activate_trusted_session(svc, peer_id, conn, Some(pairing)).await;
 }
 
 pub async fn activate_trusted_session(
     svc: Arc<PeerLinkService>,
     peer_id: String,
     conn: Connection,
+    pairing: Option<(String, PeerCapabilityScope)>,
 ) {
     let Ok(identity) = svc.identity.signer() else {
         return;
     };
+    svc.remember_paired_window(&peer_id, pairing);
     let conn_id = conn.stable_id();
     svc.insert_live_connection(&peer_id, conn.clone());
 
@@ -223,8 +252,6 @@ pub async fn activate_trusted_session(
         let _ = uni.finish();
     }
 
-    let _ = measure_peer_rtt(&svc, &peer_id, &conn).await;
-    svc.refresh_kvm_targets();
     svc.notify_state_changed();
 
     let dgram_svc = Arc::clone(&svc);
@@ -292,6 +319,7 @@ pub async fn activate_trusted_session(
         }
     }
 
+    conn.close(0_u32.into(), b"session-ended");
     svc.remove_live_connection_if_matches(&peer_id, conn_id);
     svc.refresh_kvm_targets();
     svc.notify_state_changed();
@@ -316,7 +344,7 @@ async fn measure_peer_rtt(
         return Err(());
     }
     let ms = u32::try_from(start.elapsed().as_millis()).unwrap_or(999);
-    svc.update_live_rtt(peer_id, ms);
+    svc.update_live_rtt(peer_id, conn.stable_id(), ms);
     Ok(ms)
 }
 

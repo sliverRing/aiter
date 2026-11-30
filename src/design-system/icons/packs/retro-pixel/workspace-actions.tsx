@@ -219,11 +219,16 @@ export const workspaceActionIcons = {
       <rect x="11" y="9" width="2" height="2" />
     </PixelFrame>
   ),
+  'settings-advanced': (p) => (
+    <PixelFrame {...p}>
+      <path d="M2 4h3v2H2zm7 0h5v2H9zM5 3h4v4H5zM2 10h7v2H2zm11 0h1v2h-1z" />
+      <path d="M9 9h4v4H9z" fill="var(--accent-alt)" />
+    </PixelFrame>
+  ),
   'peer-link': (p) => (
     <PixelFrame {...p}>
-      <rect x="2" y="3" width="5" height="4" fill="var(--accent)" />
-      <rect x="9" y="9" width="5" height="4" fill="var(--accent-alt)" />
-      <rect x="7" y="5" width="2" height="6" />
+      <path d="M1 2h11v3h-2V4H3v5h3v2H1zm3 10h2v2H3v-1h1z" />
+      <path d="M7 6h8v6H7zm2 2v2h4V8zM6 13h10v1H6z" fillRule="evenodd" fill="var(--accent-alt)" />
     </PixelFrame>
   ),
   'peer-beam': (p) => (

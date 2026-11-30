@@ -79,7 +79,7 @@ describe('ShortcutsModal, Titlebar button replacement, and SettingsModal tab cle
     const skinBtn = host.querySelector<HTMLButtonElement>(
       'button[aria-label="切换皮肤"], button[aria-label="Switch Skin"]',
     );
-    expect(shortcutsBtn).not.toBeNull();
+    expect(shortcutsBtn).toBeNull();
     expect(skinBtn).toBeNull();
 
     // Windowed macOS reserves traffic-light space; fullscreen collapses it cleanly
@@ -99,7 +99,7 @@ describe('ShortcutsModal, Titlebar button replacement, and SettingsModal tab cle
     const settingsNavButtons = Array.from(
       document.body.querySelectorAll<HTMLButtonElement>('aside button'),
     ).map((b) => b.textContent?.trim());
-    expect(settingsNavButtons).toHaveLength(3);
+    expect(settingsNavButtons).toEqual(['General', 'Appearance', 'CLI & Snippets', 'Advanced']);
 
     // Open ShortcutsModal pre-contextualized to Database Workbench
     await act(async () => {

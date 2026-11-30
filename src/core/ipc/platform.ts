@@ -2,6 +2,7 @@ import type {
   CliInstallStatus,
   FinderActionStatus,
   IdeContextSyncRequest,
+  LoginStartupStatus,
   PlatformStatus,
   WindowBootContext,
   WindowOpenDbWorkbenchResult,
@@ -90,4 +91,20 @@ export async function platformUninstallFinderAction(): Promise<FinderActionStatu
 
 export async function ideBridgeSyncContext(req: IdeContextSyncRequest): Promise<void> {
   await invokeCommand<void>('ide_bridge_sync_context', { req });
+}
+
+export function platformGetLoginStartup(): Promise<LoginStartupStatus> {
+  return invokeCommand<LoginStartupStatus>('platform_get_login_startup');
+}
+
+export function platformSetLoginStartup(enabled: boolean): Promise<LoginStartupStatus> {
+  return invokeCommand<LoginStartupStatus>('platform_set_login_startup', { enabled });
+}
+
+export function platformTakeLoginStartupOffer(): Promise<boolean> {
+  return invokeCommand<boolean>('platform_take_login_startup_offer');
+}
+
+export function platformOpenLoginSettings(): Promise<void> {
+  return invokeCommand<void>('platform_open_login_settings');
 }

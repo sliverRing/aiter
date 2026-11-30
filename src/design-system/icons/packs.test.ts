@@ -28,7 +28,7 @@ describe('bespoke skin icon packs', () => {
   });
 
   it('implements every semantic icon ID across all registered packs', () => {
-    expect(SEMANTIC_ICON_IDS).toHaveLength(72);
+    expect(SEMANTIC_ICON_IDS).toHaveLength(73);
     for (const packId of EXPECTED_PACK_IDS) {
       const pack = ICON_PACKS[packId];
       expect(pack).toBeDefined();
@@ -42,6 +42,18 @@ describe('bespoke skin icon packs', () => {
   it('ensures every built-in skin maps to a registered icon pack', () => {
     for (const skin of BUILTIN_SKINS) {
       expect(REGISTERED_ICON_PACK_IDS).toContain(skin.icons.packId);
+    }
+  });
+
+  it('gives advanced settings and device link their own small navigation glyphs', () => {
+    for (const packId of EXPECTED_PACK_IDS) {
+      const pack = ICON_PACKS[packId];
+      expect(pack?.['settings-advanced']).toBeTypeOf('function');
+      if (!pack) continue;
+      const draw = (name: 'settings-advanced' | 'settings' | 'peer-link' | 'peer-kvm') =>
+        renderToString(createElement(pack[name], { size: 14 }));
+      expect(draw('settings-advanced')).not.toBe(draw('settings'));
+      expect(draw('peer-link')).not.toBe(draw('peer-kvm'));
     }
   });
 

@@ -30,6 +30,7 @@ pub struct PairHelloWire {
     pub platform: String,
     pub spake_msg_b64: String,
     #[serde(default)]
+    pub requested_scope: Option<crate::contracts::PeerCapabilityScope>,
     pub proposed_edge: Option<crate::contracts::KvmEdgeSide>,
 }
 
@@ -54,6 +55,8 @@ pub struct PairFinishWire {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PairDecisionWire {
+    #[serde(default)]
+    pub failed: bool,
     pub approved: bool,
     pub granted_scope: Option<crate::contracts::PeerCapabilityScope>,
 }
@@ -109,6 +112,7 @@ impl PairingManager {
             *g = Some((raw_pin.clone(), exp, 0));
         }
         let view = PairingSessionView {
+            requested_scope: None,
             session_id: uuid::Uuid::new_v4().to_string(),
             peer_node_id: String::new(),
             peer_short_id: String::new(),
@@ -231,6 +235,17 @@ impl PairingManager {
         }
         if let Ok(mut a) = self.active.lock() {
             *a = None;
+        }
+    }
+
+    pub fn finish_session(&self, id: &str) {
+        if let Ok(mut active) = self.active.lock() {
+            if active.as_ref().is_some_and(|v| v.session_id == id) {
+                *active = None;
+                if let Ok(mut pin) = self.inbound_pin.lock() {
+                    *pin = None;
+                }
+            }
         }
     }
 

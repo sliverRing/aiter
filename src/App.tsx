@@ -26,12 +26,11 @@ import {
   onMenuCloseAction,
   onMenuCommandPalette,
   onMenuOpenProject,
+  onMenuShortcutsModal,
   onOpenProjectPath,
   onOpenSshHost,
   onPeekDetachedClosed,
   onPeekInject,
-  onPeerBeamReceived,
-  onPeerLinkUpdated,
   onPtyExit,
   onPtyOscCwd,
   onPtyStatus,
@@ -72,7 +71,7 @@ import {
   usePeekStore,
   useWorkbenchPanesStore,
 } from '@/features/peek';
-import { PeerLinkModal, usePeerLinkStore } from '@/features/peer-link';
+import { PeerLinkModal, listenPeerLinkEvents, usePeerLinkStore } from '@/features/peer-link';
 import { InstallRecipeModal, PathRegisterModal, usePresetStore } from '@/features/presets';
 import {
   SshManagerModal,
@@ -383,13 +382,7 @@ function WorkspaceApp() {
         }
       }),
       onPtyExit((evt) => useTerminalStore.getState().applyExitEvent(evt)),
-      onPeerLinkUpdated((snap) => usePeerLinkStore.getState().applySnapshot(snap)),
-      onPeerBeamReceived((item) => {
-        showToast(
-          translate()('peerLink.beamReceivedToast', { name: item.fromName, title: item.title }),
-          'info',
-        );
-      }),
+      ...listenPeerLinkEvents(),
       onSettingsChanged((next) => {
         useI18nStore.getState().setPreference(next.locale);
         void useSkinStore.getState().hydrateFromSettings(next);
@@ -623,6 +616,9 @@ function WorkspaceApp() {
       }),
       onMenuCommandPalette(() => {
         void executeAction('workspace.commandPalette');
+      }),
+      onMenuShortcutsModal(() => {
+        void executeAction('workspace.shortcutsModal');
       }),
       onOpenProjectPath((targetPath) => {
         const ws = useWorkspaceStore.getState();

@@ -272,3 +272,41 @@ pub fn ide_bridge_sync_context(
     state.ide_bridge.sync_context(req);
     Ok(())
 }
+
+#[tauri::command]
+pub async fn platform_get_login_startup(
+    app: AppHandle,
+) -> Result<crate::contracts::LoginStartupStatus, AppError> {
+    use tauri::Manager;
+    tauri::async_runtime::spawn_blocking(move || app.state::<AppState>().login_startup.status())
+        .await
+        .map_err(|e| AppError::new(ErrorCode::InternalError, e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn platform_set_login_startup(
+    app: AppHandle,
+    enabled: bool,
+) -> Result<crate::contracts::LoginStartupStatus, AppError> {
+    use tauri::{Emitter, Manager};
+    tauri::async_runtime::spawn_blocking(move || {
+        let status = app.state::<AppState>().login_startup.set_enabled(enabled)?;
+        let _ = app.emit("login-startup-changed", status);
+        Ok(status)
+    })
+    .await
+    .map_err(|e| AppError::new(ErrorCode::InternalError, e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn platform_take_login_startup_offer(app: AppHandle) -> Result<bool, AppError> {
+    use tauri::Manager;
+    tauri::async_runtime::spawn_blocking(move || app.state::<AppState>().login_startup.take_offer())
+        .await
+        .map_err(|e| AppError::new(ErrorCode::InternalError, e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn platform_open_login_settings() -> Result<(), AppError> {
+    crate::services::platform::login_startup::open_settings()
+}

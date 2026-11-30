@@ -26,7 +26,7 @@ import { isRemoteFsRoot } from '@/core/sftpVirtualRoot';
 
 import type { ShortcutSurfaceContext } from '@/core/shortcuts/contextualShortcuts';
 
-export type SettingsTabId = 'general' | 'appearance' | 'cli';
+export type SettingsTabId = 'general' | 'appearance' | 'cli' | 'advanced';
 
 let pickingFolder = false;
 let layoutPersistSeq = 0;

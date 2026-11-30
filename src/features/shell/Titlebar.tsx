@@ -3,7 +3,6 @@ import { useShallow } from 'zustand/react/shallow';
 
 import { useI18n } from '@/core/i18n';
 import { openExternalUrl } from '@/core/ipc';
-import type { ShortcutSurfaceContext } from '@/core/shortcuts/contextualShortcuts';
 import { getShortcutKeycaps, isMacPlatform } from '@/core/shortcuts/registry';
 import { SkinIcon } from '@/design-system/icons';
 import {
@@ -13,7 +12,7 @@ import {
   encodeTooltipKeys,
   useHorizontalTabStrip,
 } from '@/design-system/primitives';
-import { usePeerLinkStore } from '@/features/peer-link';
+import { PeerConnectionButton, usePeerLinkStore } from '@/features/peer-link';
 import { RemoteHostStatsBar, useRemoteStore } from '@/features/remote';
 import {
   aggregateTabStatus,
@@ -27,7 +26,6 @@ import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
 import { WindowCaptionControls } from './WindowCaptionControls';
 import { WindowMenuBar } from './WindowMenuBar';
-import { captureCurrentShortcutContext } from './resolveWorkspaceShortcutContext';
 import { useWindowFullscreen } from './useWindowFullscreen';
 
 export function Titlebar() {
@@ -45,12 +43,9 @@ export function Titlebar() {
   const sidebarWidth = useWorkspaceStore((s) => s.sidebarWidth);
   const sidebarResizing = useWorkspaceStore((s) => s.sidebarResizing);
   const settingsOpen = useWorkspaceStore((s) => s.settingsOpen);
-  const shortcutsModalOpen = useWorkspaceStore((s) => s.shortcutsModalOpen);
   const toggleSidebar = useWorkspaceStore((s) => s.toggleSidebar);
   const setQuickOpenVisible = useWorkspaceStore((s) => s.setQuickOpenVisible);
   const setCommandPaletteVisible = useWorkspaceStore((s) => s.setCommandPaletteVisible);
-  const openShortcutsModal = useWorkspaceStore((s) => s.openShortcutsModal);
-  const closeShortcutsModal = useWorkspaceStore((s) => s.closeShortcutsModal);
   const openSettings = useWorkspaceStore((s) => s.openSettings);
   const requestConfirm = useWorkspaceStore((s) => s.requestConfirm);
   const toggleDraft = useDraftStore((s) => s.toggleDraft);
@@ -62,15 +57,6 @@ export function Titlebar() {
   const remoteManagerOpen = useRemoteStore((s) => s.managerOpen);
   const peerModalOpen = usePeerLinkStore((s) => s.modalOpen);
   const setPeerModalOpen = usePeerLinkStore((s) => s.setModalOpen);
-  const panicDisconnectPeers = usePeerLinkStore((s) => s.panicDisconnect);
-  const [peerConnectedCount, kvmActiveTargetName] = usePeerLinkStore(
-    useShallow((s) => {
-      const snap = s.snapshot;
-      if (!snap) return [0, null] as const;
-      const connected = snap.trustedPeers.filter((p) => p.connected && p.signatureValid).length;
-      return [connected, snap.kvm.activeTargetName] as const;
-    }),
-  );
   const activeTabId = useTerminalStore((s) => s.activeTabId);
   const createTab = useTerminalStore((s) => s.createTab);
   const selectTab = useTerminalStore((s) => s.selectTab);
@@ -110,7 +96,6 @@ export function Titlebar() {
   const [draggingTabId, setDraggingTabId] = useState<string | null>(null);
   const [dragOverTabId, setDragOverTabId] = useState<string | null>(null);
   const [viewMenu, setViewMenu] = useState<{ tabId: string; x: number; y: number } | null>(null);
-  const pendingShortcutCtxRef = useRef<ShortcutSurfaceContext | null>(null);
   const tabStrip = useHorizontalTabStrip({
     activeId: activeTabId,
     itemCount: tabs.length,
@@ -486,53 +471,16 @@ export function Titlebar() {
             <SkinIcon name="draft-box" size={14} packId={packId} />
           </IconButton>
         ) : null}
-        {peerConnectedCount > 0 || kvmActiveTargetName ? (
-          <div
-            data-active={peerModalOpen ? 'true' : 'false'}
-            className={[
-              'glass-pill inline-flex h-[24px] items-center gap-1 rounded-skin-sm pl-2 pr-1 text-[10.5px] font-medium text-primary',
-              peerModalOpen ? 'border-strong bg-active' : '',
-            ].join(' ')}
-          >
-            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-status-added" />
-            <button
-              type="button"
-              aria-label={t('titlebar.peerLinkAria')}
-              onClick={() => {
-                setQuickOpenVisible(false);
-                setCommandPaletteVisible(false);
-                closeDraft();
-                setPeerModalOpen(!peerModalOpen);
-              }}
-              className="cursor-pointer truncate hover:text-accent-alt"
-            >
-              {kvmActiveTargetName
-                ? t('titlebar.peerKvmActive', { name: kvmActiveTargetName })
-                : t('titlebar.peerConnectedCount', { count: peerConnectedCount })}
-            </button>
-            <button
-              type="button"
-              onClick={() => void panicDisconnectPeers()}
-              className="ml-0.5 cursor-pointer rounded-[4px] px-1 py-0.5 text-[10px] text-status-deleted hover:bg-hover"
-            >
-              {t('titlebar.peerPanicBtn')}
-            </button>
-          </div>
-        ) : (
-          <IconButton
-            label={t('titlebar.peerLinkAria')}
-            shortcut={getShortcutKeycaps('workspace.peerLink')}
-            active={peerModalOpen}
-            onClick={() => {
-              setQuickOpenVisible(false);
-              setCommandPaletteVisible(false);
-              closeDraft();
-              setPeerModalOpen(!peerModalOpen);
-            }}
-          >
-            <SkinIcon name="peer-link" size={14} packId={packId} />
-          </IconButton>
-        )}
+        <PeerConnectionButton
+          packId={packId}
+          open={peerModalOpen}
+          onClick={() => {
+            setQuickOpenVisible(false);
+            setCommandPaletteVisible(false);
+            closeDraft();
+            setPeerModalOpen(!peerModalOpen);
+          }}
+        />
         <IconButton
           label={
             workspaceKind === 'local-project'
@@ -556,26 +504,6 @@ export function Titlebar() {
           <SkinIcon name="remote-server" size={14} packId={packId} />
         </IconButton>
         <div className="mx-0.5 h-3.5 w-[1px] bg-subtle" aria-hidden="true" />
-        <IconButton
-          label={t('titlebar.shortcutsAria')}
-          shortcut={getShortcutKeycaps('workspace.shortcutsModal')}
-          active={shortcutsModalOpen}
-          onMouseDown={() => {
-            pendingShortcutCtxRef.current = captureCurrentShortcutContext();
-          }}
-          onClick={() => {
-            if (shortcutsModalOpen) {
-              closeShortcutsModal();
-              return;
-            }
-            const ctx = pendingShortcutCtxRef.current ?? captureCurrentShortcutContext();
-            pendingShortcutCtxRef.current = null;
-            closeDraft();
-            openShortcutsModal(ctx);
-          }}
-        >
-          <SkinIcon name="keyboard-shortcuts" size={14} packId={packId} />
-        </IconButton>
         <IconButton
           label={t('titlebar.settingsAria')}
           shortcut={getShortcutKeycaps('workspace.settings')}

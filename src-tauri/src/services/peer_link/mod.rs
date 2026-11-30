@@ -70,9 +70,22 @@ pub(crate) fn peer_rt() -> Result<&'static tokio::runtime::Runtime, AppError> {
     .ok_or_else(|| AppError::new(ErrorCode::InternalError, "Peer Link runtime init failed"))
 }
 
+pub(crate) type PairAcceptance = Option<(String, PeerCapabilityScope)>;
+pub(crate) struct PairApproval {
+    window: String,
+    scope: PeerCapabilityScope,
+    receipt: oneshot::Sender<Result<(), AppError>>,
+}
+pub(crate) struct PendingConfirmation {
+    id: String,
+    decision: oneshot::Sender<Option<PairApproval>>,
+}
+
 pub trait PeerLinkEventSink: Send + Sync {
     fn on_snapshot(&self, snapshot: PeerLinkStatusSnapshot);
     fn on_beam_received(&self, item: PeerBeamItem);
+    fn on_latency(&self, node_id: &str, rtt_ms: u32);
+    fn on_paired(&self, window: &str, scope: PeerCapabilityScope);
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -103,6 +116,12 @@ impl PeerAdmissionGate for AdmissionBridge {
     }
 }
 
+struct PairedWindow {
+    window: String,
+    scope: PeerCapabilityScope,
+    expires: std::time::Instant,
+}
+
 pub(crate) struct LivePeerEntry {
     pub(crate) conn: Connection,
     pub(crate) rtt_ms: Option<u32>,
@@ -128,7 +147,8 @@ pub struct PeerLinkService {
     pub(crate) endpoint: Mutex<Option<Endpoint>>,
     stop_tx: Mutex<Option<watch::Sender<bool>>>,
     pub(crate) live_peers: RwLock<HashMap<String, LivePeerEntry>>,
-    pub(crate) inbound_decision_tx: Mutex<Option<oneshot::Sender<(bool, PeerCapabilityScope)>>>,
+    paired_windows: Mutex<HashMap<String, PairedWindow>>,
+    pub(crate) inbound_decision_tx: Mutex<Option<PendingConfirmation>>,
     pub(crate) recent_beams: Mutex<VecDeque<PeerBeamItem>>,
     pub(crate) held_beams: Mutex<HashMap<String, Vec<u8>>>,
     pub(crate) last_edge_clip_hash: AtomicU64,
@@ -169,6 +189,7 @@ impl PeerLinkService {
             endpoint: Mutex::new(None),
             stop_tx: Mutex::new(None),
             live_peers: RwLock::new(HashMap::new()),
+            paired_windows: Mutex::default(),
             inbound_decision_tx: Mutex::new(None),
             recent_beams: Mutex::new(VecDeque::new()),
             held_beams: Mutex::new(HashMap::new()),
@@ -388,6 +409,7 @@ impl PeerLinkService {
         target: String,
         pin_input: String,
         desired_scope: PeerCapabilityScope,
+        window: String,
     ) -> Result<PeerLinkStatusSnapshot, AppError> {
         if !self.enabled.load(Ordering::Relaxed) {
             self.set_enabled(true).await?;
@@ -425,6 +447,7 @@ impl PeerLinkService {
         write_json_frame(
             &mut send,
             &PairHelloWire {
+                requested_scope: Some(desired_scope),
                 node_id: identity.node_id.clone(),
                 display_name: self.display_name.clone(),
                 platform: self.platform.clone(),
@@ -457,8 +480,10 @@ impl PeerLinkService {
             ));
         }
 
+        let session_id = uuid::Uuid::new_v4().to_string();
         self.pairing.set_active_view(Some(PairingSessionView {
-            session_id: uuid::Uuid::new_v4().to_string(),
+            session_id: session_id.clone(),
+            requested_scope: Some(desired_scope),
             peer_node_id: peer_id.clone(),
             peer_short_id: format_short_node_id(&peer_id),
             peer_name: reply.display_name.clone(),
@@ -482,23 +507,31 @@ impl PeerLinkService {
         .await?;
         let _ = send.finish();
 
-        let decision: PairDecisionWire =
-            tokio::time::timeout(Duration::from_secs(62), read_json_frame(&mut recv))
-                .await
-                .map_err(|_| {
-                    AppError::new(ErrorCode::PeerAuthFailed, "Confirmation timed out")
-                })??;
-        self.pairing.clear_session();
+        let decision = tokio::time::timeout(
+            Duration::from_secs(62),
+            read_json_frame::<PairDecisionWire>(&mut recv),
+        )
+        .await
+        .map_err(|_| AppError::new(ErrorCode::PeerAuthFailed, "Confirmation timed out"));
+        self.pairing.finish_session(&session_id);
+        let decision = decision??;
 
         if !decision.approved {
             self.notify_state_changed();
             return Err(AppError::new(
-                ErrorCode::PeerAuthFailed,
-                "Peer declined pairing confirmation",
+                if decision.failed {
+                    ErrorCode::PeerPairingIncomplete
+                } else {
+                    ErrorCode::PeerAuthFailed
+                },
+                "Peer could not confirm pairing",
             ));
         }
 
-        let final_scope = decision.granted_scope.unwrap_or(desired_scope);
+        let final_scope = decision
+            .granted_scope
+            .unwrap_or(PeerCapabilityScope::DropOnly)
+            .min(desired_scope);
         let initial_edge = (final_scope == PeerCapabilityScope::OwnDevice)
             .then_some(proposed_edge)
             .flatten();
@@ -519,26 +552,57 @@ impl PeerLinkService {
         );
         let sess_svc = Arc::clone(self);
         peer_rt()?.spawn(async move {
-            activate_trusted_session(sess_svc, peer_id, conn).await;
+            activate_trusted_session(sess_svc, peer_id, conn, Some((window, final_scope))).await;
         });
         Ok(self.snapshot())
     }
 
-    pub fn respond_inbound_pairing(
+    pub async fn respond_inbound_pairing(
         &self,
+        session_id: &str,
         approve: bool,
         scope: PeerCapabilityScope,
-    ) -> PeerLinkStatusSnapshot {
-        if let Ok(mut g) = self.inbound_decision_tx.lock() {
-            if let Some(tx) = g.take() {
-                let _ = tx.send((approve, scope));
+        window: String,
+    ) -> Result<PeerLinkStatusSnapshot, AppError> {
+        let request = {
+            let mut pending = self.inbound_decision_tx.lock().map_err(|_| {
+                AppError::new(ErrorCode::PeerPairingIncomplete, "Cannot read confirmation")
+            })?;
+            let current = self.pairing.active_view().is_some_and(|v| {
+                v.session_id == session_id && v.expires_at_ms > Utc::now().timestamp_millis()
+            });
+            if current {
+                pending.take_if(|r| r.id == session_id)
+            } else {
+                None
             }
-        }
-        if !approve {
-            self.pairing.clear_session();
+        };
+        if approve {
+            let request = request.ok_or_else(|| {
+                AppError::new(ErrorCode::PeerPairingIncomplete, "Confirmation expired")
+            })?;
+            let (receipt, result) = oneshot::channel();
+            request
+                .decision
+                .send(Some(PairApproval {
+                    window,
+                    scope,
+                    receipt,
+                }))
+                .map_err(|_| {
+                    AppError::new(ErrorCode::PeerPairingIncomplete, "Connection closed")
+                })?;
+            result.await.map_err(|_| {
+                AppError::new(ErrorCode::PeerPairingIncomplete, "Pairing interrupted")
+            })??;
+        } else {
+            if let Some(request) = request {
+                let _ = request.decision.send(None);
+            }
+            self.pairing.finish_session(session_id);
             self.notify_state_changed();
         }
-        self.snapshot()
+        Ok(self.snapshot())
     }
 
     pub fn update_grant(
@@ -546,6 +610,9 @@ impl PeerLinkService {
         req: &PeerGrantUpdateRequest,
     ) -> Result<PeerLinkStatusSnapshot, AppError> {
         let updated = self.trust_store.update_grant(req)?;
+        if let Ok(mut pending) = self.paired_windows.lock() {
+            pending.remove(&updated.node_id);
+        }
         let _ = self.history.record_peer_audit(
             &updated.node_id,
             &updated.display_name,
@@ -574,6 +641,9 @@ impl PeerLinkService {
         let _ = self
             .history
             .record_peer_audit(&norm, "", "peer_revoked", "Revoked by user", None);
+        if let Ok(mut pending) = self.paired_windows.lock() {
+            pending.remove(node_id);
+        }
         self.refresh_kvm_targets();
         self.notify_state_changed();
         Ok(self.snapshot())
@@ -622,24 +692,53 @@ impl PeerLinkService {
         Ok(self.snapshot())
     }
 
-    pub fn set_kvm_enabled(
+    pub fn check_accessibility(
         self: &Arc<Self>,
-        enable: bool,
-        prompt_accessibility: bool,
+        prompt: bool,
+        open_settings: bool,
     ) -> Result<PeerKvmStatus, AppError> {
-        let targets = self.compute_eligible_kvm_targets();
-        let weak_sink = self.as_kvm_weak_sink();
-        let status = self
-            .kvm
-            .set_enabled(enable, prompt_accessibility, targets, &weak_sink)?;
-        self.notify_state_changed();
-        Ok(status)
+        let previous = self.kvm.status().accessibility_granted;
+        let granted = self.kvm.refresh_probe(prompt && !open_settings)?;
+        #[cfg(target_os = "macos")]
+        if open_settings && !granted {
+            let status = std::process::Command::new("/usr/bin/open")
+                .arg(
+                    "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+                )
+                .status()
+                .map_err(|e| AppError::new(ErrorCode::KvmAccessCheckFailed, e.to_string()))?;
+            if !status.success() {
+                return Err(AppError::new(
+                    ErrorCode::KvmAccessCheckFailed,
+                    "Cannot open Accessibility settings",
+                ));
+            }
+        }
+        if granted != previous {
+            if granted {
+                self.refresh_kvm_targets();
+            } else {
+                self.kvm.stop_all(&self.as_kvm_weak_sink());
+            }
+            self.notify_state_changed();
+        }
+        Ok(self.kvm.status())
     }
 
     pub fn toggle_kvm_cursor_lock(&self) -> PeerKvmStatus {
         let st = self.kvm.toggle_cursor_lock();
         self.notify_state_changed();
         st
+    }
+
+    fn cancel_pairings(&self) {
+        if let Ok(mut decision) = self.inbound_decision_tx.lock() {
+            decision.take();
+        }
+        if let Ok(mut pending) = self.paired_windows.lock() {
+            pending.clear();
+        }
+        self.pairing.clear_session();
     }
 
     pub fn panic_disconnect(&self) -> PeerLinkStatusSnapshot {
@@ -649,7 +748,7 @@ impl PeerLinkService {
                 entry.conn.close(99_u32.into(), b"panic");
             }
         }
-        self.pairing.clear_session();
+        self.cancel_pairings();
         let _ = self.history.record_peer_audit(
             "all",
             "All Peers",
@@ -688,7 +787,7 @@ impl PeerLinkService {
             }
         }
         self.discovery.clear();
-        self.pairing.clear_session();
+        self.cancel_pairings();
     }
 }
 

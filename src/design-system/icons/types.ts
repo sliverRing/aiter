@@ -10,6 +10,7 @@ export const SEMANTIC_ICON_IDS = [
   'plus',
   'close',
   'settings',
+  'settings-advanced',
   'skin-switcher',
   'keyboard-shortcuts',
   'draft-box',
