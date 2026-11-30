@@ -9,6 +9,7 @@ use crate::contracts::PeerCapabilityScope;
 
 use super::beam::{materialize_inbound_beam, BeamWirePacket};
 use super::kvm_bridge::hash_bytes;
+use super::kvm_coordinator::KvmOutboundSink;
 use super::kvm_wire::{opposite_edge, KvmControlFrame};
 use super::pairing::{
     finish_spake2_and_sas, is_lan_or_mesh_ip, sign_pairing_proof, start_spake2_symmetric,
@@ -235,6 +236,7 @@ pub async fn activate_trusted_session(
     svc.remember_paired_window(&peer_id, pairing);
     let conn_id = conn.stable_id();
     svc.insert_live_connection(&peer_id, conn.clone());
+    svc.send_kvm_screen(&peer_id);
 
     let (screen_width, screen_height) = svc.kvm.local_screen_size();
     if let Ok(mut uni) = open_tagged_uni(&conn, STREAM_TAG_PRESENCE).await {
@@ -259,13 +261,10 @@ pub async fn activate_trusted_session(
     let dgram_conn = conn.clone();
     tokio::spawn(async move {
         while let Ok(bytes) = dgram_conn.read_datagram().await {
-            if bytes.len() >= 9
-                && dgram_svc.trust_store.verified_scope(&dgram_peer)
-                    == Some(PeerCapabilityScope::OwnDevice)
-            {
-                let mut arr = [0_u8; 9];
-                arr.copy_from_slice(&bytes[..9]);
-                dgram_svc.kvm.handle_remote_datagram(&dgram_peer, arr);
+            if let Some(pointer) = super::kvm_wire::PointerSample::decode(&bytes) {
+                dgram_svc
+                    .kvm
+                    .handle_remote_datagram(&dgram_peer, conn_id, pointer);
             }
         }
     });
@@ -281,7 +280,7 @@ pub async fn activate_trusted_session(
             let s = Arc::clone(&uni_svc);
             let p = uni_peer.clone();
             tokio::spawn(async move {
-                handle_inbound_uni_stream(s, p, tag, recv).await;
+                handle_inbound_uni_stream(s, p, conn_id, tag, recv).await;
             });
         }
     });
@@ -304,7 +303,10 @@ pub async fn activate_trusted_session(
 
     let mut ping_tick = tokio::time::interval(Duration::from_millis(2500));
     loop {
-        ping_tick.tick().await;
+        tokio::select! {
+            _ = conn.closed() => break,
+            _ = ping_tick.tick() => {}
+        }
         if conn.close_reason().is_some() {
             break;
         }
@@ -351,21 +353,50 @@ async fn measure_peer_rtt(
 async fn handle_inbound_uni_stream(
     svc: Arc<PeerLinkService>,
     peer_id: String,
+    conn_id: usize,
     tag: u8,
     mut recv: RecvStream,
 ) {
     match tag {
         STREAM_TAG_PRESENCE => {
             if let Ok(hello) = read_json_frame::<PresenceHelloWire>(&mut recv).await {
-                svc.update_peer_screen_size(&peer_id, hello.screen_width, hello.screen_height);
+                svc.update_peer_screen_size(
+                    &peer_id,
+                    conn_id,
+                    hello.screen_width,
+                    hello.screen_height,
+                );
             }
         }
         STREAM_TAG_KVM_CTRL => {
-            if svc.trust_store.verified_scope(&peer_id) != Some(PeerCapabilityScope::OwnDevice) {
-                return;
-            }
             let weak_sink = svc.as_kvm_weak_sink();
             while let Ok(frame) = read_json_frame::<KvmControlFrame>(&mut recv).await {
+                let Some(input) = svc.input_peer(&peer_id).filter(|p| p.connection == conn_id)
+                else {
+                    return;
+                };
+                if matches!(frame, KvmControlFrame::ScreenUnavailable) {
+                    svc.remote_input_unavailable(&input);
+                    continue;
+                }
+                if !input.allowed()
+                    || (matches!(frame, KvmControlFrame::ScreenEnter { .. })
+                        && !svc.accepts_input_from(&input))
+                {
+                    if let KvmControlFrame::ScreenEnter { pointer, .. } = frame {
+                        svc.on_master_control(
+                            &input,
+                            KvmControlFrame::CaptureRejected {
+                                capture: pointer.capture,
+                            },
+                        );
+                    }
+                    continue;
+                }
+                if let KvmControlFrame::ScreenConfig { screen } = frame {
+                    svc.receive_kvm_screen(&peer_id, conn_id, screen);
+                    continue;
+                }
                 if let KvmControlFrame::SyncTopology {
                     sender_places_receiver_at,
                     sender_offset,
@@ -382,7 +413,7 @@ async fn handle_inbound_uni_stream(
                     }
                     continue;
                 }
-                svc.kvm.handle_remote_control(&peer_id, frame, &weak_sink);
+                svc.kvm.handle_remote_control(&input, frame, &weak_sink);
             }
         }
         _ => {}
@@ -425,8 +456,4 @@ async fn handle_inbound_bi_stream(
         }
         _ => {}
     }
-}
-
-pub fn send_kvm_datagram_fast(conn: &Connection, raw: [u8; 9]) {
-    let _ = conn.send_datagram(raw.to_vec().into());
 }

@@ -83,7 +83,6 @@ pub const FLAG_ALT: u64 = 0x0008_0000;
 pub const FLAG_CMD: u64 = 0x0010_0000;
 
 pub const SELF_INJECTED_TAG: i64 = 0x4149_5452;
-pub const CORNER_DEAD_ZONE_PX: f64 = 48.0;
 
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
@@ -136,8 +135,6 @@ extern "C" {
         display_count: *mut u32,
     ) -> i32;
     pub fn CGDisplayBounds(display: CGDirectDisplayID) -> CGRect;
-    pub fn CGDisplayPixelsWide(display: CGDirectDisplayID) -> usize;
-    pub fn CGDisplayPixelsHigh(display: CGDirectDisplayID) -> usize;
     pub fn CGDisplayHideCursor(display: CGDirectDisplayID) -> i32;
     pub fn CGDisplayShowCursor(display: CGDirectDisplayID) -> i32;
     pub fn CGAssociateMouseAndMouseCursorPosition(connected: bool) -> i32;
@@ -153,6 +150,7 @@ extern "C" {
         user_info: *mut c_void,
     ) -> CFMachPortRef;
     pub fn CGEventTapEnable(tap: CFMachPortRef, enable: bool);
+    pub fn CGEventSetLocation(event: CGEventRef, location: CGPoint);
     pub fn CGEventGetLocation(event: CGEventRef) -> CGPoint;
     pub fn CGEventGetFlags(event: CGEventRef) -> u64;
     pub fn CGEventSetFlags(event: CGEventRef, flags: u64);
@@ -219,7 +217,7 @@ pub const fn mod_bitmap_to_cg_flags(mods: u8) -> u64 {
     out
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct DesktopBounds {
     pub min_x: f64,
     pub min_y: f64,
@@ -227,57 +225,57 @@ pub struct DesktopBounds {
     pub max_y: f64,
 }
 
-impl DesktopBounds {
-    pub fn width(self) -> f64 {
-        (self.max_x - self.min_x).max(640.0)
+pub fn screen_layout() -> (
+    DesktopBounds,
+    aiter_lib::services::peer_link::kvm_pointer::Screen,
+) {
+    use aiter_lib::services::peer_link::kvm_pointer::{DisplayRect, Screen};
+    let mut ids = [0; 32];
+    let mut count = 0;
+    if unsafe { CGGetActiveDisplayList(32, ids.as_mut_ptr(), &raw mut count) } != 0 || count == 0 {
+        ids[0] = unsafe { CGMainDisplayID() };
+        count = 1;
     }
-
-    pub fn height(self) -> f64 {
-        (self.max_y - self.min_y).max(480.0)
+    // Both display bounds and CGEvent locations are in Quartz global points, including on Retina.
+    let mut displays: Vec<_> = ids
+        .iter()
+        .take(count as usize)
+        .map(|id| unsafe { CGDisplayBounds(*id) })
+        .filter(|r| r.size.width > 0.0 && r.size.height > 0.0)
+        .map(|r| DisplayRect {
+            left: r.origin.x.round() as i32,
+            top: r.origin.y.round() as i32,
+            right: (r.origin.x + r.size.width).round() as i32,
+            bottom: (r.origin.y + r.size.height).round() as i32,
+        })
+        .collect();
+    let left = displays.iter().map(|r| r.left).min().unwrap_or(0);
+    let top = displays.iter().map(|r| r.top).min().unwrap_or(0);
+    let right = displays.iter().map(|r| r.right).max().unwrap_or(0);
+    let bottom = displays.iter().map(|r| r.bottom).max().unwrap_or(0);
+    let bounds = DesktopBounds {
+        min_x: f64::from(left),
+        min_y: f64::from(top),
+        max_x: f64::from(right),
+        max_y: f64::from(bottom),
+    };
+    let mut screen = Screen::new(right - left, bottom - top, vec![]);
+    if displays.len() > 1 {
+        for r in &mut displays {
+            r.left -= left;
+            r.right -= left;
+            r.top -= top;
+            r.bottom -= top;
+        }
+        displays.sort_unstable();
+        displays.dedup();
+        screen.displays = displays;
     }
+    (bounds, screen)
 }
 
-pub fn desktop_bounds() -> DesktopBounds {
+pub fn probe_accessibility(prompt: bool) -> bool {
     unsafe {
-        let mut ids = [0_u32; 16];
-        let mut count = 0_u32;
-        if CGGetActiveDisplayList(16, ids.as_mut_ptr(), &raw mut count) == 0 && count > 0 {
-            let mut min_x = f64::MAX;
-            let mut min_y = f64::MAX;
-            let mut max_x = f64::MIN;
-            let mut max_y = f64::MIN;
-            for &id in &ids[..(count as usize).min(16)] {
-                let r = CGDisplayBounds(id);
-                if r.size.width > 0.0 && r.size.height > 0.0 {
-                    min_x = min_x.min(r.origin.x);
-                    min_y = min_y.min(r.origin.y);
-                    max_x = max_x.max(r.origin.x + r.size.width);
-                    max_y = max_y.max(r.origin.y + r.size.height);
-                }
-            }
-            if max_x > min_x && max_y > min_y {
-                return DesktopBounds {
-                    min_x,
-                    min_y,
-                    max_x,
-                    max_y,
-                };
-            }
-        }
-        let id = CGMainDisplayID();
-        let w = (CGDisplayPixelsWide(id).max(640)) as f64;
-        let h = (CGDisplayPixelsHigh(id).max(480)) as f64;
-        DesktopBounds {
-            min_x: 0.0,
-            min_y: 0.0,
-            max_x: w,
-            max_y: h,
-        }
-    }
-}
-
-pub fn probe_accessibility(prompt: bool) -> (bool, u32, u32) {
-    let granted = unsafe {
         if prompt {
             let keys = [kAXTrustedCheckOptionPrompt as CFTypeRef];
             let vals = [kCFBooleanTrue];
@@ -297,9 +295,7 @@ pub fn probe_accessibility(prompt: bool) -> (bool, u32, u32) {
         } else {
             AXIsProcessTrusted()
         }
-    };
-    let b = desktop_bounds();
-    (granted, b.width() as u32, b.height() as u32)
+    }
 }
 
 pub fn enable_background_cursor_control() -> *mut c_void {
@@ -322,10 +318,18 @@ pub fn enable_background_cursor_control() -> *mut c_void {
     }
 }
 
-pub fn post_tagged_mouse(src: *const c_void, ev_type: u32, pt: CGPoint, btn: u32, clicks: i64) {
+pub fn post_tagged_mouse(
+    src: *const c_void,
+    ev_type: u32,
+    pt: CGPoint,
+    btn: u32,
+    clicks: i64,
+    flags: u64,
+) {
     unsafe {
         let ev = CGEventCreateMouseEvent(src, ev_type, pt, btn);
         if !ev.is_null() {
+            CGEventSetFlags(ev, flags);
             if clicks > 0 {
                 CGEventSetIntegerValueField(ev, FIELD_MOUSE_EVENT_CLICK_STATE, clicks);
             }
@@ -350,11 +354,20 @@ pub fn post_tagged_key(src: *const c_void, kc: u16, down: bool, flags: Option<u6
     }
 }
 
-pub fn post_tagged_wheel(src: *const c_void, dx: i16, dy: i16, pixel: bool) {
+pub fn post_tagged_wheel(
+    src: *const c_void,
+    dx: i16,
+    dy: i16,
+    pixel: bool,
+    at: CGPoint,
+    flags: u64,
+) {
     unsafe {
         let units = u32::from(!pixel);
         let ev = CGEventCreateScrollWheelEvent(src, units, 2, i32::from(dy), i32::from(dx));
         if !ev.is_null() {
+            CGEventSetLocation(ev, at);
+            CGEventSetFlags(ev, flags);
             CGEventSetIntegerValueField(ev, FIELD_EVENT_SOURCE_USER_DATA, SELF_INJECTED_TAG);
             CGEventPost(K_CG_HID_EVENT_TAP, ev);
             CFRelease(ev.cast_const());

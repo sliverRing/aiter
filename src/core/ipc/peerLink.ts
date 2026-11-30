@@ -1,4 +1,5 @@
 import type {
+  KvmCorner,
   PairingSessionView,
   PeerBeamSendRequest,
   PeerCapabilityScope,
@@ -87,4 +88,11 @@ export async function peerLinkPanicDisconnect(): Promise<PeerLinkStatusSnapshot>
 
 export async function peerLinkRevealBeam(beamId: string): Promise<void> {
   return invokeCommand<void>('peer_link_reveal_beam', { beamId });
+}
+
+export function peerLinkSetProtectedCorner(
+  corner: KvmCorner,
+  enabled: boolean,
+): Promise<PeerKvmStatus> {
+  return invokeCommand<PeerKvmStatus>('peer_link_set_protected_corner', { corner, enabled });
 }

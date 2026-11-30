@@ -743,6 +743,7 @@ pub fn run() {
             commands::platform::platform_open_login_settings,
             commands::peer_link::peer_link_check_accessibility,
             commands::peer_link::peer_link_toggle_kvm_lock,
+            commands::peer_link::peer_link_set_protected_corner,
             commands::peer_link::peer_link_panic_disconnect,
             commands::peer_link::peer_link_reveal_beam,
         ])

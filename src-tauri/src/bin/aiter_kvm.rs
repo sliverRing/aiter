@@ -24,47 +24,50 @@ struct ProbeJson {
     accessibility_granted: bool,
     width: u32,
     height: u32,
+    displays: Vec<aiter_lib::services::peer_link::kvm_pointer::DisplayRect>,
 }
 
 fn main() {
+    #[cfg(target_os = "windows")]
+    unsafe {
+        let _ = windows_sys::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
+            windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        );
+    }
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--check-accessibility") {
-        let (granted, w, h) = probe_platform(false);
-        print_probe(granted, w, h);
+        print_probe(false);
         return;
     }
     if args.iter().any(|a| a == "--prompt-accessibility") {
-        let (granted, w, h) = probe_platform(true);
-        print_probe(granted, w, h);
+        print_probe(true);
         return;
     }
     run_stdio_daemon();
 }
 
-fn print_probe(accessibility_granted: bool, width: u32, height: u32) {
+fn print_probe(prompt: bool) {
+    #[cfg(target_os = "macos")]
+    let (accessibility_granted, screen) = (
+        kvm_macos_ffi::probe_accessibility(prompt),
+        kvm_macos_ffi::screen_layout().1,
+    );
+    #[cfg(not(target_os = "macos"))]
+    let _ = prompt;
+    #[cfg(target_os = "windows")]
+    let (accessibility_granted, screen) = (true, kvm_windows_ffi::screen_layout().1);
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let (accessibility_granted, screen) = (
+        false,
+        aiter_lib::services::peer_link::kvm_pointer::Screen::new(0, 0, vec![]),
+    );
     if let Ok(json) = serde_json::to_string(&ProbeJson {
         accessibility_granted,
-        width,
-        height,
+        width: screen.width.unsigned_abs(),
+        height: screen.height.unsigned_abs(),
+        displays: screen.displays,
     }) {
         println!("{json}");
-    }
-}
-
-fn probe_platform(prompt: bool) -> (bool, u32, u32) {
-    #[cfg(target_os = "macos")]
-    {
-        kvm_macos::probe_accessibility(prompt)
-    }
-    #[cfg(target_os = "windows")]
-    {
-        let _ = prompt;
-        kvm_windows::probe_screen()
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        let _ = prompt;
-        (false, 1920, 1080)
     }
 }
 
@@ -87,8 +90,7 @@ fn run_stdio_daemon() {
         let _ = write_sidecar_frame(
             &mut out,
             &SidecarIpcFrame::Control(KvmControlFrame::LocalScreenInfo {
-                width: 1920,
-                height: 1080,
+                screen: aiter_lib::services::peer_link::kvm_pointer::Screen::new(0, 0, vec![]),
                 accessibility_granted: false,
             }),
         );

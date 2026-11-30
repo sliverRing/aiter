@@ -43,6 +43,7 @@ const status: PeerLinkStatusSnapshot = {
     activeTargetNodeId: null,
     activeTargetName: null,
     cursorLocked: false,
+    protectedCorners: [],
     localScreenWidth: 1920,
     localScreenHeight: 1080,
   },
@@ -60,11 +61,21 @@ async function connectTestDevice(page: Page) {
     ).__TAURI_INTERNALS__;
     const previous = runtime.invoke;
     let loginEnabled = false;
-    const sync = () => window.__AITER_E2E__.emitTauriEvent('peer-link-updated', snapshot);
+    const sync = () =>
+      window.__AITER_E2E__.emitTauriEvent('peer-link-updated', structuredClone(snapshot));
     runtime.invoke = async (command, args) => {
       switch (command) {
         case 'peer_link_get_status':
-          return snapshot;
+          return structuredClone(snapshot);
+        case 'peer_link_set_protected_corner': {
+          const corner = args.corner as (typeof snapshot.kvm.protectedCorners)[number];
+          snapshot.kvm.protectedCorners = snapshot.kvm.protectedCorners.filter(
+            (item) => item !== corner,
+          );
+          if (args.enabled) snapshot.kvm.protectedCorners.push(corner);
+          sync();
+          return structuredClone(snapshot.kvm);
+        }
         case 'peer_link_panic_disconnect':
           sessionStorage.setItem('test-disconnected', 'true');
           throw new Error('Unexpected disconnect');
@@ -118,6 +129,28 @@ for (const workspace of ['欢迎页', '项目页'] as const) {
   });
 }
 
+test('display layout omits captions and beam devices align with the send cards', async ({
+  appPage,
+}) => {
+  await connectTestDevice(appPage);
+  await appPage.getByRole('button', { name: /1 台互联.*8 ms/ }).click();
+  const dialog = appPage.getByRole('dialog');
+  await expect(dialog.locator('[data-kvm-drop-edge="right"]')).toContainText('Studio');
+  expect.soft(await dialog.getByText('多屏空间排列', { exact: true }).count()).toBe(0);
+  expect.soft(await dialog.getByText(/长按屏幕拖动/).count()).toBe(0);
+
+  await dialog.getByRole('button', { name: '跨机空投' }).click();
+  const device = dialog.getByRole('button', { name: /Studio/ });
+  const sendFiles = dialog.getByRole('button', { name: /发送本地文件/ });
+  await expect(device).toBeVisible();
+  await expect(sendFiles).toBeVisible();
+  expect.soft(await dialog.getByText('投递目标', { exact: true }).count()).toBe(0);
+  const [deviceLeft, cardLeft] = await Promise.all(
+    [device, sendFiles].map((item) => item.evaluate((el) => el.getBoundingClientRect().left)),
+  );
+  expect(deviceLeft).toBe(cardLeft);
+});
+
 test('login startup is opt-in in the pairing panel and reflects the Advanced switch', async ({
   appPage,
 }) => {
@@ -141,4 +174,20 @@ test('login startup is opt-in in the pairing panel and reflects the Advanced swi
   await expect(toggle).toBeChecked();
   await toggle.click();
   await expect(toggle).not.toBeChecked();
+});
+
+test('each local corner can be protected independently in Advanced settings', async ({
+  appPage,
+}) => {
+  await connectTestDevice(appPage);
+  await appPage.getByRole('button', { name: '设置', exact: true }).first().click();
+  await appPage.getByRole('button', { name: '高级', exact: true }).click();
+  const group = appPage.getByRole('group', { name: '禁止从本机这些角落跨屏' });
+  await expect(group.getByRole('switch', { checked: false })).toHaveCount(4);
+  const left = group.getByRole('switch', { name: '左下角' });
+  await left.click();
+  await expect(left).toBeChecked();
+  await expect(group.getByRole('switch', { checked: false })).toHaveCount(3);
+  await left.click();
+  await expect(left).not.toBeChecked();
 });

@@ -152,6 +152,7 @@ export {
   peerLinkRevokePeer,
   peerLinkSendBeam,
   peerLinkSetEnabled,
+  peerLinkSetProtectedCorner,
   peerLinkCheckAccessibility,
   peerLinkToggleKvmLock,
   peerLinkUpdateGrant,

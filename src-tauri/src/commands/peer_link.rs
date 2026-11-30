@@ -105,6 +105,18 @@ pub async fn peer_link_check_accessibility(
 }
 
 #[tauri::command]
+pub async fn peer_link_set_protected_corner(
+    state: State<'_, AppState>,
+    corner: crate::contracts::KvmCorner,
+    enabled: bool,
+) -> Result<PeerKvmStatus, AppError> {
+    let svc = Arc::clone(&state.peer_link);
+    tauri::async_runtime::spawn_blocking(move || svc.set_protected_corner(corner, enabled))
+        .await
+        .map_err(|e| AppError::new(ErrorCode::InternalError, e.to_string()))?
+}
+
+#[tauri::command]
 pub async fn peer_link_toggle_kvm_lock(
     state: State<'_, AppState>,
 ) -> Result<PeerKvmStatus, AppError> {

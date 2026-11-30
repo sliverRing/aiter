@@ -14,7 +14,7 @@ use super::discovery::{decode_quick_connect_target, encode_quick_connect_uri};
 use super::identity::{extract_node_id_from_cert, LocalIdentity, NodeIdentity};
 use super::kvm_wire::{
     map_hid_for_profile, map_modifiers_for_profile, read_sidecar_frame, write_sidecar_frame,
-    KvmControlFrame, KvmDatagram, SidecarIpcFrame, MOD_LEFT_CTRL, MOD_LEFT_META, MOD_LEFT_SHIFT,
+    KvmControlFrame, PointerSample, SidecarIpcFrame, MOD_LEFT_CTRL, MOD_LEFT_META, MOD_LEFT_SHIFT,
 };
 use super::pairing::{
     finish_spake2_and_sas, sign_pairing_proof, start_spake2_symmetric, verify_pairing_proof,
@@ -120,6 +120,7 @@ fn offline_peer_list_and_revocation_use_no_secrets() -> Result<(), Box<dyn std::
     super::write_json_atomic(
         &dir.path().join(PREFS_FILE),
         &PeerLinkPrefs {
+            protected_corners: vec![],
             enabled: false,
             node_id: Some(public_id.clone()),
         },
@@ -148,6 +149,7 @@ async fn saved_enabled_listener_retries_only_on_request_after_access_denied(
     super::write_json_atomic(
         &path,
         &PeerLinkPrefs {
+            protected_corners: vec![],
             enabled: true,
             node_id: None,
         },
@@ -266,20 +268,13 @@ fn spake2_six_digit_pin_agrees_on_sas_and_rejects_wrong_pin() -> Result<(), AppE
 
 #[test]
 fn kvm_wire_datagram_and_mac_intuition_mapping_work() {
-    let orig = KvmDatagram::MouseDelta {
+    let orig = PointerSample {
+        capture: 123_456_789,
         seq: 42,
-        dx: -18,
-        dy: 7,
+        point: super::kvm_pointer::Point::new(1919, 540),
     };
-    assert_eq!(KvmDatagram::decode(&orig.encode()), Some(orig));
-
-    let wheel = KvmDatagram::Wheel {
-        dx: 0,
-        dy: -120,
-        pixel: true,
-    };
-    assert_eq!(KvmDatagram::decode(&wheel.encode()), Some(wheel));
-
+    assert_eq!(PointerSample::decode(&orig.encode()), Some(orig));
+    assert!(PointerSample::decode(&orig.encode()[..9]).is_none());
     // Mac Cmd+Shift -> Windows Ctrl+Shift under MacIntuition
     let mac_mods = MOD_LEFT_META | MOD_LEFT_SHIFT;
     assert_eq!(
@@ -294,8 +289,7 @@ fn kvm_wire_datagram_and_mac_intuition_mapping_work() {
     let mut pipe = Vec::new();
     let frame = SidecarIpcFrame::Control(KvmControlFrame::ScreenEnter {
         target_node_id: "abcd".to_string(),
-        entry_edge: KvmEdgeSide::Right,
-        norm_pos: 32768,
+        pointer: orig,
         modifiers: 0,
     });
     assert!(write_sidecar_frame(&mut pipe, &frame).is_ok());
@@ -317,17 +311,12 @@ fn quick_connect_uri_roundtrips_multi_ip_and_pin() {
 
 #[test]
 fn symmetric_topology_offset_and_lan_knock_gate_hold() -> Result<(), AppError> {
-    use super::kvm_wire::{opposite_edge, shift_norm_pos_by_offset};
+    use super::kvm_wire::opposite_edge;
     use super::pairing::is_lan_or_mesh_ip;
 
     assert!(is_lan_or_mesh_ip(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 8))));
     assert!(is_lan_or_mesh_ip(IpAddr::V4(Ipv4Addr::new(100, 81, 4, 9))));
     assert!(!is_lan_or_mesh_ip(IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8))));
-
-    let start_pos: u16 = 32768;
-    let entered = shift_norm_pos_by_offset(start_pos, 200);
-    let returned = shift_norm_pos_by_offset(entered, -200);
-    assert!(start_pos.abs_diff(returned) <= 1);
 
     let dir = std::env::temp_dir().join(format!("aiter-topo-test-{}", uuid::Uuid::new_v4()));
     let _ = fs::create_dir_all(&dir);
@@ -446,4 +435,91 @@ fn inbound_beam_preserves_unicode_text_titles_and_filenames(
     )?;
     assert_eq!(file_item.title, "安装包 v2.exe");
     Ok(())
+}
+
+#[test]
+fn corner_preferences_survive_offline_restart_without_reading_secrets(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::contracts::KvmCorner::{BottomRight, TopLeft};
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join(PREFS_FILE);
+    let public_id = NodeIdentity::from_seed([8; 32])?.node_id;
+    super::write_json_atomic(
+        &file,
+        &PeerLinkPrefs {
+            enabled: false,
+            node_id: Some(public_id.clone()),
+            protected_corners: vec![],
+        },
+    )?;
+    let secrets = Arc::new(MemSecretStore::default());
+    secrets.denied.store(true, Ordering::SeqCst);
+    let load = || -> Result<_, AppError> {
+        Ok(PeerLinkService::new(
+            dir.path(),
+            secrets.clone(),
+            HistoryService::new(dir.path().to_owned())?,
+            Arc::new(SilentSink),
+        ))
+    };
+    let service = load()?;
+    assert_eq!(service.snapshot().kvm.protected_corners, []);
+    service.set_protected_corner(TopLeft, true)?;
+    service.set_protected_corner(BottomRight, true)?;
+    service.set_protected_corner(TopLeft, false)?;
+    drop(service);
+    assert_eq!(load()?.snapshot().kvm.protected_corners, [BottomRight]);
+    let saved: PeerLinkPrefs = super::read_json_or_default(&file)?;
+    assert!(!saved.enabled);
+    assert_eq!(saved.node_id, Some(public_id));
+    assert_eq!(secrets.reads.load(Ordering::SeqCst), 0);
+    assert_eq!(secrets.writes.load(Ordering::SeqCst), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn ordered_handoffs_and_final_position_cross_real_quic(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use super::identity::PeerAdmissionGate;
+    use super::kvm_channel::KvmChannel;
+    use super::kvm_pointer::Point;
+    use super::transport::{
+        build_quic_client_config, build_quic_server_config, read_json_frame, STREAM_TAG_KVM_CTRL,
+    };
+    use tokio::io::AsyncReadExt;
+    #[derive(Debug)]
+    struct OnlyPeer(String);
+    impl PeerAdmissionGate for OnlyPeer {
+        fn is_peer_admitted(&self, id: &str) -> bool {
+            self.0 == id
+        }
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(5),async {
+        let a=NodeIdentity::from_seed([5;32])?;
+        let b=NodeIdentity::from_seed([6;32])?;
+        let address="127.0.0.1:0".parse()?;
+        let server=quinn::Endpoint::server(build_quic_server_config(&b,Arc::new(OnlyPeer(a.node_id.clone())))?,address)?;
+        let client=quinn::Endpoint::client(address)?;
+        let dial=client.connect_with(build_quic_client_config(&a,Some(b.node_id.clone()))?,server.local_addr()?,"peer.aiter.local")?;
+        let (out,incoming)=tokio::join!(dial,async {server.accept().await.ok_or("closed")?.await.map_err(Box::<dyn std::error::Error>::from)});
+        let (out,incoming)=(out?,incoming?);
+        let channel=KvmChannel::new(out.clone());
+        let first=PointerSample{capture:23,seq:0,point:Point::new(0,540)};
+        let enter=|pointer|KvmControlFrame::ScreenEnter{target_node_id:b.node_id.clone(),pointer,modifiers:0};
+        channel.control(&out,enter(first));
+        let mut wire=incoming.accept_uni().await?;
+        assert_eq!(wire.read_u8().await?,STREAM_TAG_KVM_CTRL);
+        assert!(matches!(read_json_frame(&mut wire).await?,KvmControlFrame::ScreenEnter{pointer,..} if pointer==first));
+        let last=PointerSample{seq:1,point:Point::new(17,550),..first};
+        channel.motion(&out,last);
+        // Await the stationary position on the reliable stream without consuming its datagram.
+        assert!(matches!(read_json_frame(&mut wire).await?,KvmControlFrame::Pointer{pointer} if pointer==last));
+        assert_eq!(PointerSample::decode(&incoming.read_datagram().await?),Some(last));
+        let next=PointerSample{capture:24,..first};
+        channel.control(&out,KvmControlFrame::ScreenLeave);
+        channel.control(&out,enter(next));
+        assert!(matches!(read_json_frame(&mut wire).await?,KvmControlFrame::ScreenLeave));
+        assert!(matches!(read_json_frame(&mut wire).await?,KvmControlFrame::ScreenEnter{pointer,..} if pointer==next));
+        Ok::<_,Box<dyn std::error::Error>>(())
+    }).await?
 }

@@ -132,6 +132,7 @@ export type * from './IdeSelectionRange';
 export type * from './ImagePasteMode';
 export type * from './ImagePreviewResult';
 export type * from './InstallRecipe';
+export type * from './KvmCorner';
 export type * from './KvmEdgeSide';
 export type * from './KvmModifierProfile';
 export type * from './LayoutCommandEvent';

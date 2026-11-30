@@ -72,17 +72,17 @@ mod bindings {
         GitWorktreeCreateRequest, GitWorktreeCreateResult, GitWorktreeItem, HistoryScope,
         HotExitDbTabEntry, HotExitState, HotExitTabEntry, IdeBridgeActionEvent,
         IdeContextSyncRequest, IdeDiagnosticItem, IdeSelectionRange, ImagePreviewResult,
-        InstallRecipe, KvmEdgeSide, KvmModifierProfile, LayoutCommandEvent, LocalePreference,
-        LoginStartupStatus, LspDetectItem, LspRpcRecvEvent, LspServerId, LspStartResult,
-        MutationReceipt, NamedLayoutTemplate, PairingSessionView, PaneStatus, PathRegisterPlan,
-        PathRegisterResult, PeekDetachedClosedEvent, PeekInjectEvent, PeekInjectKind,
-        PeekOpenFileEvent, PeekViewMode, PeerBeamItem, PeerBeamKind, PeerBeamSendRequest,
-        PeerCapabilityScope, PeerGrantUpdateRequest, PeerKvmStatus, PeerLatencyUpdate,
-        PeerLinkStatusSnapshot, PeerPairingDirection, PeerPairingPhase, PeerRouteKind,
-        PlatformStatus, PresetInstallRecipes, ProgressState, ProjectConfig, ProjectConfigPatch,
-        ProjectLastLayout, ProjectSummary, PromptSnippet, PtyExitEvent, PtyOscCwdEvent,
-        PtyProgress, PtySpawnRequest, PtySpawnResponse, PtyStatusEvent, PtyTailResponse,
-        QueryColumnMeta, QueryResultSet, RemoteSendToAiEvent, SavedClipboardImage,
+        InstallRecipe, KvmCorner, KvmEdgeSide, KvmModifierProfile, LayoutCommandEvent,
+        LocalePreference, LoginStartupStatus, LspDetectItem, LspRpcRecvEvent, LspServerId,
+        LspStartResult, MutationReceipt, NamedLayoutTemplate, PairingSessionView, PaneStatus,
+        PathRegisterPlan, PathRegisterResult, PeekDetachedClosedEvent, PeekInjectEvent,
+        PeekInjectKind, PeekOpenFileEvent, PeekViewMode, PeerBeamItem, PeerBeamKind,
+        PeerBeamSendRequest, PeerCapabilityScope, PeerGrantUpdateRequest, PeerKvmStatus,
+        PeerLatencyUpdate, PeerLinkStatusSnapshot, PeerPairingDirection, PeerPairingPhase,
+        PeerRouteKind, PlatformStatus, PresetInstallRecipes, ProgressState, ProjectConfig,
+        ProjectConfigPatch, ProjectLastLayout, ProjectSummary, PromptSnippet, PtyExitEvent,
+        PtyOscCwdEvent, PtyProgress, PtySpawnRequest, PtySpawnResponse, PtyStatusEvent,
+        PtyTailResponse, QueryColumnMeta, QueryResultSet, RemoteSendToAiEvent, SavedClipboardImage,
         SavedWindowEntry, SessionCliKind, SftpBindHostResult, SftpTransferResult, SkinDefinition,
         SplitLayoutNode, SshAuthMethod, SshConfigHostPatchRequest, SshDiscoveredHost, SshEnvTag,
         SshHostConfig, SshHostRole, SshHostSaveRequest, SshHostSource, SshHostStats,
@@ -295,6 +295,7 @@ mod bindings {
         DbMcpStatus::export_all(&cfg)?;
         PeerCapabilityScope::export_all(&cfg)?;
         PeerRouteKind::export_all(&cfg)?;
+        KvmCorner::export_all(&cfg)?;
         KvmEdgeSide::export_all(&cfg)?;
         KvmModifierProfile::export_all(&cfg)?;
         PeerPairingDirection::export_all(&cfg)?;

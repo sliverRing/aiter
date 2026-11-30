@@ -31,6 +31,16 @@ pub enum KvmEdgeSide {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "kebab-case")]
 #[ts(export)]
+pub enum KvmCorner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "kebab-case")]
+#[ts(export)]
 pub enum KvmModifierProfile {
     Native,
     MacIntuition,
@@ -150,6 +160,7 @@ pub struct PeerKvmStatus {
     pub active_target_node_id: Option<String>,
     pub active_target_name: Option<String>,
     pub cursor_locked: bool,
+    pub protected_corners: Vec<KvmCorner>,
     pub local_screen_width: u32,
     pub local_screen_height: u32,
 }

@@ -2,7 +2,8 @@ use std::io::{Read, Write};
 
 use serde::{Deserialize, Serialize};
 
-use crate::contracts::{KvmEdgeSide, KvmModifierProfile};
+use super::kvm_pointer::{Point, Screen};
+use crate::contracts::{KvmCorner, KvmEdgeSide, KvmModifierProfile};
 
 pub const MOD_LEFT_CTRL: u8 = 1 << 0;
 pub const MOD_LEFT_SHIFT: u8 = 1 << 1;
@@ -10,56 +11,67 @@ pub const MOD_LEFT_ALT: u8 = 1 << 2;
 pub const MOD_LEFT_META: u8 = 1 << 3;
 pub const MOD_CAPS_LOCK: u8 = 1 << 4;
 
-pub const DGRAM_TAG_MOUSE_DELTA: u8 = 0x01;
-pub const DGRAM_TAG_WHEEL: u8 = 0x02;
+pub const HELD_MODIFIERS: [(u8, u16); 4] = [
+    (MOD_LEFT_CTRL, 0xe0),
+    (MOD_LEFT_SHIFT, 0xe1),
+    (MOD_LEFT_ALT, 0xe2),
+    (MOD_LEFT_META, 0xe3),
+];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum KvmDatagram {
-    MouseDelta { seq: u32, dx: i16, dy: i16 },
-    Wheel { dx: i16, dy: i16, pixel: bool },
+pub struct PointerAction {
+    pub at: Point,
+    pub restore: Option<Point>,
 }
 
-impl KvmDatagram {
-    pub fn encode(self) -> [u8; 9] {
-        match self {
-            Self::MouseDelta { seq, dx, dy } => {
-                let mut buf = [0_u8; 9];
-                buf[0] = DGRAM_TAG_MOUSE_DELTA;
-                buf[1..5].copy_from_slice(&seq.to_le_bytes());
-                buf[5..7].copy_from_slice(&dx.to_le_bytes());
-                buf[7..9].copy_from_slice(&dy.to_le_bytes());
-                buf
-            }
-            Self::Wheel { dx, dy, pixel } => {
-                let mut buf = [0_u8; 9];
-                buf[0] = DGRAM_TAG_WHEEL;
-                buf[1] = u8::from(pixel);
-                buf[5..7].copy_from_slice(&dx.to_le_bytes());
-                buf[7..9].copy_from_slice(&dy.to_le_bytes());
-                buf
-            }
-        }
+pub const POINTER_PACKET_SIZE: usize = 21;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PointerSample {
+    pub capture: u64,
+    pub seq: u32,
+    pub point: Point,
+}
+impl PointerSample {
+    pub const fn is_newer_than(self, last: Self) -> bool {
+        self.capture == last.capture
+            && self.seq != last.seq
+            && self.seq.wrapping_sub(last.seq) < (1 << 31)
     }
-
-    pub fn decode(raw: &[u8]) -> Option<Self> {
-        if raw.len() < 9 {
+    /// Reliable clicks and wheel events carry their own location. A motion datagram can overtake them.
+    pub fn action_at(self, current: &mut Option<Self>) -> Option<PointerAction> {
+        let last = (*current)?;
+        if last.capture != self.capture {
             return None;
         }
-        match raw[0] {
-            DGRAM_TAG_MOUSE_DELTA => {
-                let seq = u32::from_le_bytes([raw[1], raw[2], raw[3], raw[4]]);
-                let dx = i16::from_le_bytes([raw[5], raw[6]]);
-                let dy = i16::from_le_bytes([raw[7], raw[8]]);
-                Some(Self::MouseDelta { seq, dx, dy })
-            }
-            DGRAM_TAG_WHEEL => {
-                let pixel = raw[1] != 0;
-                let dx = i16::from_le_bytes([raw[5], raw[6]]);
-                let dy = i16::from_le_bytes([raw[7], raw[8]]);
-                Some(Self::Wheel { dx, dy, pixel })
-            }
-            _ => None,
+        if self.is_newer_than(last) {
+            *current = Some(self);
         }
+        let restore = (last.is_newer_than(self) && self.point != last.point).then_some(last.point);
+        Some(PointerAction {
+            at: self.point,
+            restore,
+        })
+    }
+    pub fn encode(self) -> [u8; POINTER_PACKET_SIZE] {
+        let mut raw = [0; POINTER_PACKET_SIZE];
+        raw[0] = 3;
+        raw[1..9].copy_from_slice(&self.capture.to_le_bytes());
+        raw[9..13].copy_from_slice(&self.seq.to_le_bytes());
+        raw[13..17].copy_from_slice(&self.point.x.to_le_bytes());
+        raw[17..21].copy_from_slice(&self.point.y.to_le_bytes());
+        raw
+    }
+    pub fn decode(raw: &[u8]) -> Option<Self> {
+        if raw.len() != POINTER_PACKET_SIZE || raw[0] != 3 {
+            return None;
+        }
+        Some(Self {
+            capture: u64::from_le_bytes(raw[1..9].try_into().ok()?),
+            seq: u32::from_le_bytes(raw[9..13].try_into().ok()?),
+            point: Point::new(
+                i32::from_le_bytes(raw[13..17].try_into().ok()?),
+                i32::from_le_bytes(raw[17..21].try_into().ok()?),
+            ),
+        })
     }
 }
 
@@ -70,6 +82,7 @@ pub struct KvmEdgeTarget {
     pub display_name: String,
     pub platform: String,
     pub edge: KvmEdgeSide,
+    pub screen: Screen,
     #[serde(default)]
     pub offset: i16,
     pub modifier_profile: KvmModifierProfile,
@@ -82,23 +95,32 @@ pub enum KvmControlFrame {
     ConfigureMaster {
         targets: Vec<KvmEdgeTarget>,
         cursor_locked: bool,
+        corners: Vec<KvmCorner>,
     },
     ForceReleaseMaster,
+    CaptureRejected {
+        capture: u64,
+    },
     ScreenEnter {
         target_node_id: String,
-        entry_edge: KvmEdgeSide,
-        norm_pos: u16,
+        pointer: PointerSample,
         modifiers: u8,
     },
     ScreenLeave,
-    EdgeReturn {
-        return_edge: KvmEdgeSide,
-        norm_pos: u16,
+    Pointer {
+        pointer: PointerSample,
+    },
+    Wheel {
+        pointer: PointerSample,
+        dx: i16,
+        dy: i16,
+        pixel: bool,
     },
     MouseButton {
         button: u8,
         down: bool,
         modifiers: u8,
+        pointer: PointerSample,
     },
     KeyHid {
         hid_usage: u16,
@@ -107,11 +129,14 @@ pub enum KvmControlFrame {
     },
     ReleaseAllKeys,
     LocalScreenInfo {
-        width: u32,
-        height: u32,
+        screen: Screen,
         accessibility_granted: bool,
     },
     EscapeTriggered,
+    ScreenUnavailable,
+    ScreenConfig {
+        screen: Screen,
+    },
     SyncTopology {
         sender_places_receiver_at: Option<KvmEdgeSide>,
         #[serde(default)]
@@ -125,7 +150,7 @@ pub enum SidecarIpcFrame {
     Control(KvmControlFrame),
     Datagram {
         target_node_id: String,
-        raw: [u8; 9],
+        pointer: PointerSample,
     },
 }
 
@@ -165,17 +190,6 @@ pub const fn opposite_edge(edge: KvmEdgeSide) -> KvmEdgeSide {
         KvmEdgeSide::Top => KvmEdgeSide::Bottom,
         KvmEdgeSide::Bottom => KvmEdgeSide::Top,
     }
-}
-
-#[allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    clippy::cast_lossless
-)]
-pub fn shift_norm_pos_by_offset(norm_pos: u16, offset_permille: i16) -> u16 {
-    let clamped_off = offset_permille.clamp(-500, 500);
-    let delta = (i64::from(clamped_off) * 65535) / 1000;
-    (i64::from(norm_pos) - delta).clamp(0, 65535) as u16
 }
 
 pub fn map_modifiers_for_profile(modifiers: u8, profile: KvmModifierProfile) -> u8 {

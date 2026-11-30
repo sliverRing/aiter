@@ -1,25 +1,48 @@
 use std::io::BufReader;
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use serde::Deserialize;
 
-use crate::contracts::{KvmEdgeSide, PeerKvmStatus};
+use crate::contracts::{KvmCorner, PeerKvmStatus};
 use crate::error::{AppError, ErrorCode};
 
+use super::kvm_pointer::{DisplayRect, Screen};
 use super::kvm_wire::{
-    opposite_edge, read_sidecar_frame, write_sidecar_frame, KvmControlFrame, KvmEdgeTarget,
+    read_sidecar_frame, write_sidecar_frame, KvmControlFrame, KvmEdgeTarget, PointerSample,
     SidecarIpcFrame,
 };
 
+/// A verified grant for one transport connection. Revoking it invalidates in-flight handlers too.
+#[derive(Debug)]
+pub struct InputPeer {
+    pub node_id: String,
+    pub connection: usize,
+    allowed: AtomicBool,
+}
+impl InputPeer {
+    pub fn new(node_id: &str, connection: usize, allowed: bool) -> Self {
+        Self {
+            node_id: node_id.into(),
+            connection,
+            allowed: AtomicBool::new(allowed),
+        }
+    }
+    pub fn allowed(&self) -> bool {
+        self.allowed.load(Ordering::Acquire)
+    }
+    pub fn revoke(&self) {
+        self.allowed.store(false, Ordering::Release);
+    }
+}
 pub trait KvmOutboundSink: Send + Sync {
-    fn on_master_datagram(&self, target_node_id: &str, raw: [u8; 9]);
-    fn on_master_control(&self, target_node_id: &str, frame: KvmControlFrame);
-    fn on_slave_edge_return(&self, master_node_id: &str, return_edge: KvmEdgeSide, norm_pos: u16);
-    fn resolve_target_offset(&self, peer_node_id: &str) -> i16;
+    fn input_peer(&self, node_id: &str) -> Option<Arc<InputPeer>>;
+    fn on_master_datagram(&self, peer: &InputPeer, pointer: PointerSample);
+    fn on_master_control(&self, peer: &InputPeer, frame: KvmControlFrame);
+    fn on_screen_changed(&self);
     fn on_state_changed(&self);
 }
 
@@ -29,6 +52,22 @@ struct ProbeOutput {
     accessibility_granted: bool,
     width: u32,
     height: u32,
+    displays: Vec<DisplayRect>,
+}
+
+#[derive(Debug, Default)]
+enum InputRole {
+    #[default]
+    Local,
+    Sending {
+        peer: Arc<InputPeer>,
+        name: String,
+        capture: u64,
+    },
+    Receiving {
+        peer: Arc<InputPeer>,
+        capture: u64,
+    },
 }
 
 pub struct KvmCoordinator {
@@ -38,11 +77,10 @@ pub struct KvmCoordinator {
     cursor_locked: AtomicBool,
     accessibility_granted: AtomicBool,
     probe_lock: Mutex<()>,
-    screen_size: Mutex<(u32, u32)>,
-    active_target: Mutex<Option<(String, String)>>,
-    controlling_master: Mutex<Option<String>>,
+    geometry: Mutex<Screen>,
+    role: Mutex<InputRole>,
     cached_targets: Mutex<Vec<KvmEdgeTarget>>,
-    child_stdin: Mutex<Option<ChildStdin>>,
+    child_stdin: Mutex<Option<std::sync::mpsc::SyncSender<SidecarIpcFrame>>>,
     child_proc: Mutex<Option<Child>>,
 }
 
@@ -62,9 +100,8 @@ impl KvmCoordinator {
             cursor_locked: AtomicBool::new(false),
             accessibility_granted: AtomicBool::new(default_granted),
             probe_lock: Mutex::default(),
-            screen_size: Mutex::new((1920, 1080)),
-            active_target: Mutex::new(None),
-            controlling_master: Mutex::new(None),
+            geometry: Mutex::new(Screen::new(0, 0, vec![])),
+            role: Mutex::new(InputRole::Local),
             cached_targets: Mutex::new(Vec::new()),
             child_stdin: Mutex::new(None),
             child_proc: Mutex::new(None),
@@ -111,23 +148,29 @@ impl KvmCoordinator {
             .map_err(|e| AppError::new(ErrorCode::KvmAccessCheckFailed, e.to_string()))?;
         self.accessibility_granted
             .store(parsed.accessibility_granted, Ordering::Relaxed);
-        if parsed.width > 0 && parsed.height > 0 {
-            if let Ok(mut size) = self.screen_size.lock() {
-                *size = (parsed.width, parsed.height);
-            }
-        }
+        let mut screen = Screen::new(
+            i32::try_from(parsed.width).unwrap_or_default(),
+            i32::try_from(parsed.height).unwrap_or_default(),
+            vec![],
+        );
+        screen.displays = parsed.displays;
+        self.update_geometry(screen);
         Ok(parsed.accessibility_granted)
     }
 
     pub fn status(&self) -> PeerKvmStatus {
-        let (local_screen_width, local_screen_height) =
-            self.screen_size.lock().ok().map_or((1920, 1080), |g| *g);
+        let (local_screen_width, local_screen_height) = self.local_screen_size();
         let (active_target_node_id, active_target_name) = self
-            .active_target
+            .role
             .lock()
             .ok()
-            .and_then(|g| g.clone())
-            .map_or((None, None), |(id, name)| (Some(id), Some(name)));
+            .and_then(|role| match &*role {
+                InputRole::Sending { peer, name, .. } => {
+                    Some((Some(peer.node_id.clone()), Some(name.clone())))
+                }
+                _ => None,
+            })
+            .unwrap_or_default();
 
         PeerKvmStatus {
             supported: Self::is_supported_platform(),
@@ -137,6 +180,7 @@ impl KvmCoordinator {
             active_target_node_id,
             active_target_name,
             cursor_locked: self.cursor_locked.load(Ordering::Relaxed),
+            protected_corners: self.corners(),
             local_screen_width,
             local_screen_height,
         }
@@ -155,8 +199,74 @@ impl KvmCoordinator {
         self.status()
     }
 
+    pub fn set_corners(&self, corners: Vec<KvmCorner>) {
+        if let Ok(mut stored) = self.geometry.lock() {
+            stored.corners = corners;
+        }
+    }
+    pub fn corners(&self) -> Vec<KvmCorner> {
+        self.geometry
+            .lock()
+            .map_or_else(|_| Vec::new(), |g| g.corners.clone())
+    }
+    pub fn local_screen(&self) -> Screen {
+        self.geometry
+            .lock()
+            .map_or_else(|_| Screen::new(0, 0, vec![]), |g| g.clone())
+    }
+    fn update_geometry(&self, mut screen: Screen) -> bool {
+        if !screen.valid() {
+            return false;
+        }
+        self.geometry.lock().is_ok_and(|mut g| {
+            screen.corners.clone_from(&g.corners);
+            if *g == screen {
+                false
+            } else {
+                *g = screen;
+                true
+            }
+        })
+    }
+    pub fn peer_disconnected(&self, previous: &Arc<InputPeer>) {
+        if let Ok(mut role) = self.role.lock() {
+            match &*role {
+                InputRole::Sending { peer, .. } if Arc::ptr_eq(peer, previous) => self
+                    .send_to_sidecar(&SidecarIpcFrame::Control(
+                        KvmControlFrame::ForceReleaseMaster,
+                    )),
+                InputRole::Receiving { peer, .. } if Arc::ptr_eq(peer, previous) => {
+                    self.send_to_sidecar(&SidecarIpcFrame::Control(KvmControlFrame::ScreenLeave));
+                    self.send_to_sidecar(&SidecarIpcFrame::Control(
+                        KvmControlFrame::ForceReleaseMaster,
+                    ));
+                }
+                _ => return,
+            }
+            *role = InputRole::Local;
+        }
+    }
+    fn end_session(&self, sink: &Weak<dyn KvmOutboundSink>) {
+        let prev = self
+            .role
+            .lock()
+            .map_or(InputRole::Local, |mut role| std::mem::take(&mut *role));
+        if let Some(sink) = sink.upgrade() {
+            match prev {
+                InputRole::Sending { peer, .. } => {
+                    sink.on_master_control(&peer, KvmControlFrame::ScreenLeave);
+                }
+                InputRole::Receiving { peer, capture } => {
+                    sink.on_master_control(&peer, KvmControlFrame::CaptureRejected { capture });
+                }
+                InputRole::Local => {}
+            }
+        }
+    }
     pub fn local_screen_size(&self) -> (u32, u32) {
-        self.screen_size.lock().ok().map_or((1920, 1080), |g| *g)
+        self.geometry.lock().map_or((0, 0), |g| {
+            (g.width.unsigned_abs(), g.height.unsigned_abs())
+        })
     }
 
     pub fn reconcile_auto(
@@ -204,84 +314,87 @@ impl KvmCoordinator {
 
     pub fn handle_remote_control(
         self: &Arc<Self>,
-        from_node_id: &str,
+        from: &Arc<InputPeer>,
         frame: KvmControlFrame,
         sink: &Weak<dyn KvmOutboundSink>,
     ) {
-        match &frame {
-            KvmControlFrame::ScreenEnter { .. } => {
-                if !self.ensure_slave_ready(sink) {
+        match frame {
+            KvmControlFrame::ScreenEnter { pointer, .. } => {
+                if from.allowed() && self.ensure_slave_ready(sink) {
+                    if let Ok(mut role) = self.role.lock() {
+                        if from.allowed()
+                            && (matches!(*role, InputRole::Local)
+                                || matches!(&*role, InputRole::Receiving{peer,..} if Arc::ptr_eq(peer,from)))
+                        {
+                            *role = InputRole::Receiving {
+                                peer: from.clone(),
+                                capture: pointer.capture,
+                            };
+                            self.send_to_sidecar(&SidecarIpcFrame::Control(frame));
+                            return;
+                        }
+                    }
+                }
+                if let Some(s) = sink.upgrade() {
+                    s.on_master_control(
+                        from,
+                        KvmControlFrame::CaptureRejected {
+                            capture: pointer.capture,
+                        },
+                    );
+                }
+            }
+            KvmControlFrame::CaptureRejected { capture } => {
+                let Ok(mut role) = self.role.lock() else {
+                    return;
+                };
+                let InputRole::Sending {
+                    peer,
+                    capture: active,
+                    ..
+                } = &*role
+                else {
+                    return;
+                };
+                if !Arc::ptr_eq(peer, from) || *active != capture {
                     return;
                 }
-                if let Ok(mut master) = self.controlling_master.lock() {
-                    *master = Some(from_node_id.to_string());
-                }
                 self.send_to_sidecar(&SidecarIpcFrame::Control(frame));
+                *role = InputRole::Local;
+                drop(role);
+                if let Some(s) = sink.upgrade() {
+                    s.on_state_changed();
+                }
             }
-            KvmControlFrame::ScreenLeave | KvmControlFrame::ReleaseAllKeys => {
-                if let Ok(mut master) = self.controlling_master.lock() {
-                    if master.as_deref() == Some(from_node_id)
-                        && matches!(frame, KvmControlFrame::ScreenLeave)
+            KvmControlFrame::ScreenLeave
+            | KvmControlFrame::ReleaseAllKeys
+            | KvmControlFrame::MouseButton { .. }
+            | KvmControlFrame::KeyHid { .. }
+            | KvmControlFrame::Pointer { .. }
+            | KvmControlFrame::Wheel { .. } => {
+                if let Ok(mut role) = self.role.lock() {
+                    if from.allowed()
+                        && matches!(&*role,InputRole::Receiving{peer,..} if Arc::ptr_eq(peer,from))
                     {
-                        *master = None;
+                        if matches!(frame, KvmControlFrame::ScreenLeave) {
+                            *role = InputRole::Local;
+                        }
+                        self.send_to_sidecar(&SidecarIpcFrame::Control(frame));
                     }
-                }
-                self.send_to_sidecar(&SidecarIpcFrame::Control(frame));
-            }
-            KvmControlFrame::EdgeReturn {
-                return_edge,
-                norm_pos,
-            } => {
-                let cleared = if let Ok(mut act) = self.active_target.lock() {
-                    if act.as_ref().is_some_and(|(id, _)| id == from_node_id) {
-                        *act = None;
-                        true
-                    } else {
-                        false
-                    }
-                } else {
-                    false
-                };
-                if cleared {
-                    let offset = sink
-                        .upgrade()
-                        .map_or(0, |s| s.resolve_target_offset(from_node_id));
-                    let adjusted = super::kvm_wire::shift_norm_pos_by_offset(
-                        *norm_pos,
-                        offset.saturating_neg(),
-                    );
-                    self.send_to_sidecar(&SidecarIpcFrame::Control(KvmControlFrame::EdgeReturn {
-                        return_edge: opposite_edge(*return_edge),
-                        norm_pos: adjusted,
-                    }));
-                    if let Some(s) = sink.upgrade() {
-                        s.on_state_changed();
-                    }
-                }
-            }
-            KvmControlFrame::MouseButton { .. } | KvmControlFrame::KeyHid { .. } => {
-                let allowed = self
-                    .controlling_master
-                    .lock()
-                    .is_ok_and(|g| g.as_deref() == Some(from_node_id));
-                if allowed {
-                    self.send_to_sidecar(&SidecarIpcFrame::Control(frame));
                 }
             }
             _ => {}
         }
     }
-
-    pub fn handle_remote_datagram(&self, from_node_id: &str, raw: [u8; 9]) {
-        let allowed = self
-            .controlling_master
-            .lock()
-            .is_ok_and(|g| g.as_deref() == Some(from_node_id));
-        if allowed {
-            self.send_to_sidecar(&SidecarIpcFrame::Datagram {
-                target_node_id: from_node_id.to_string(),
-                raw,
-            });
+    pub fn handle_remote_datagram(&self, id: &str, connection: usize, pointer: PointerSample) {
+        if let Ok(role) = self.role.lock() {
+            if matches!(&*role,InputRole::Receiving{peer,capture} if peer.connection==connection && peer.node_id==id && peer.allowed() && *capture==pointer.capture)
+            {
+                self.send_to_sidecar(&SidecarIpcFrame::Datagram {
+                    target_node_id: id.into(),
+                    pointer,
+                });
+            }
         }
     }
 
@@ -292,29 +405,23 @@ impl KvmCoordinator {
         self.daemon_generation.fetch_add(1, Ordering::SeqCst);
         self.enabled.store(false, Ordering::SeqCst);
         self.daemon_running.store(false, Ordering::SeqCst);
-        let prev_target = self.active_target.lock().ok().and_then(|mut g| g.take());
-        if let Ok(mut m) = self.controlling_master.lock() {
-            *m = None;
-        }
-        if let Some((target_id, _)) = prev_target {
-            if let Some(s) = sink.upgrade() {
-                s.on_master_control(&target_id, KvmControlFrame::ReleaseAllKeys);
-                s.on_master_control(&target_id, KvmControlFrame::ScreenLeave);
-            }
-        }
-        if let Ok(mut stdin_guard) = self.child_stdin.lock() {
-            if let Some(mut stdin) = stdin_guard.take() {
-                let _ = write_sidecar_frame(
-                    &mut stdin,
-                    &SidecarIpcFrame::Control(KvmControlFrame::ForceReleaseMaster),
-                );
-                let _ = write_sidecar_frame(
-                    &mut stdin,
-                    &SidecarIpcFrame::Control(KvmControlFrame::ReleaseAllKeys),
-                );
+        self.end_session(sink);
+        if let Ok(mut guard) = self.child_stdin.lock() {
+            if let Some(tx) = guard.take() {
+                let _ = tx.try_send(SidecarIpcFrame::Control(
+                    KvmControlFrame::ForceReleaseMaster,
+                ));
+                let _ = tx.try_send(SidecarIpcFrame::Control(KvmControlFrame::ReleaseAllKeys));
             }
         }
         if let Some(mut child) = child_slot.take() {
+            // Closing stdin lets the native helper restore the pointer and release held inputs.
+            for _ in 0..20 {
+                if matches!(child.try_wait(), Ok(Some(_))) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -326,16 +433,20 @@ impl KvmCoordinator {
             KvmControlFrame::ConfigureMaster {
                 targets,
                 cursor_locked: locked,
+                corners: self.corners(),
             },
         ));
     }
 
     fn send_to_sidecar(&self, frame: &SidecarIpcFrame) {
+        use std::sync::mpsc::TrySendError;
         if let Ok(mut guard) = self.child_stdin.lock() {
-            if let Some(stdin) = guard.as_mut() {
-                if write_sidecar_frame(stdin, frame).is_err() {
-                    *guard = None;
-                    self.daemon_running.store(false, Ordering::SeqCst);
+            if let Some(tx) = guard.as_ref() {
+                match tx.try_send(frame.clone()) {
+                    Ok(()) | Err(TrySendError::Full(SidecarIpcFrame::Datagram { .. })) => {}
+                    Err(_) => {
+                        guard.take();
+                    }
                 }
             }
         }
@@ -375,16 +486,26 @@ impl KvmCoordinator {
                 format!("Failed to start aiter-kvm: {e}"),
             )
         })?;
-        let stdin = child.stdin.take().ok_or_else(|| {
+        let mut stdin = child.stdin.take().ok_or_else(|| {
             AppError::new(ErrorCode::PeerLinkError, "Missing aiter-kvm stdin pipe")
         })?;
         let stdout = child.stdout.take().ok_or_else(|| {
             AppError::new(ErrorCode::PeerLinkError, "Missing aiter-kvm stdout pipe")
         })?;
 
+        // Never wait for a slow native input pipe while holding the role or connection lock.
+        let (tx, rx) = std::sync::mpsc::sync_channel(256);
+        std::thread::spawn(move || {
+            while let Ok(frame) = rx.recv() {
+                if write_sidecar_frame(&mut stdin, &frame).is_err() {
+                    break;
+                }
+            }
+        });
         if let Ok(mut g) = self.child_stdin.lock() {
-            *g = Some(stdin);
+            *g = Some(tx);
         }
+
         *child_slot = Some(child);
         let generation = self
             .daemon_generation
@@ -419,9 +540,7 @@ impl KvmCoordinator {
                 return;
             }
             rd_coord.daemon_running.store(false, Ordering::SeqCst);
-            if let Ok(mut act) = rd_coord.active_target.lock() {
-                *act = None;
-            }
+            rd_coord.end_session(&rd_sink);
             if let Some(s) = rd_sink.upgrade() {
                 s.on_state_changed();
             }
@@ -434,10 +553,20 @@ impl KvmCoordinator {
         match frame {
             SidecarIpcFrame::Datagram {
                 target_node_id,
-                raw,
+                pointer,
             } => {
-                if let Some(s) = sink.upgrade() {
-                    s.on_master_datagram(&target_node_id, raw);
+                let peer = self.role.lock().ok().and_then(|role| match &*role {
+                    InputRole::Sending { peer, capture, .. }
+                        if peer.allowed()
+                            && peer.node_id == target_node_id
+                            && *capture == pointer.capture =>
+                    {
+                        Some(peer.clone())
+                    }
+                    _ => None,
+                });
+                if let (Some(s), Some(peer)) = (sink.upgrade(), peer) {
+                    s.on_master_datagram(&peer, pointer);
                 }
             }
             SidecarIpcFrame::Control(ctrl) => self.dispatch_sidecar_control(ctrl, sink),
@@ -447,75 +576,92 @@ impl KvmCoordinator {
     fn dispatch_sidecar_control(&self, ctrl: KvmControlFrame, sink: &Weak<dyn KvmOutboundSink>) {
         match ctrl {
             KvmControlFrame::LocalScreenInfo {
-                width,
-                height,
+                screen,
                 accessibility_granted,
             } => {
                 self.accessibility_granted
                     .store(accessibility_granted, Ordering::Relaxed);
-                if width > 0 && height > 0 {
-                    if let Ok(mut sz) = self.screen_size.lock() {
-                        *sz = (width, height);
-                    }
-                }
+                let changed = self.update_geometry(screen);
                 if let Some(s) = sink.upgrade() {
+                    if changed {
+                        s.on_screen_changed();
+                    }
                     s.on_state_changed();
                 }
             }
             KvmControlFrame::ScreenEnter {
-                ref target_node_id, ..
+                ref target_node_id,
+                pointer,
+                ..
             } => {
-                let target_name = self
-                    .cached_targets
-                    .lock()
-                    .ok()
-                    .and_then(|list| {
-                        list.iter()
-                            .find(|t| t.node_id == *target_node_id)
-                            .map(|t| t.display_name.clone())
-                    })
-                    .unwrap_or_else(|| target_node_id.clone());
-                if let Ok(mut act) = self.active_target.lock() {
-                    *act = Some((target_node_id.clone(), target_name));
+                let Some(s) = sink.upgrade() else {
+                    return;
+                };
+                let name = self.cached_targets.lock().ok().and_then(|t| {
+                    t.iter()
+                        .find(|t| &t.node_id == target_node_id)
+                        .map(|t| t.display_name.clone())
+                });
+                let peer = s.input_peer(target_node_id);
+                if let (Some(name), Some(peer), Ok(mut role)) = (name, peer, self.role.lock()) {
+                    if matches!(*role, InputRole::Local) && peer.allowed() {
+                        *role = InputRole::Sending {
+                            peer: peer.clone(),
+                            name,
+                            capture: pointer.capture,
+                        };
+                        drop(role);
+                        s.on_master_control(&peer, ctrl);
+                        s.on_state_changed();
+                        return;
+                    }
                 }
-                if let Some(s) = sink.upgrade() {
-                    s.on_master_control(&target_node_id.clone(), ctrl);
-                    s.on_state_changed();
+                self.send_to_sidecar(&SidecarIpcFrame::Control(
+                    KvmControlFrame::CaptureRejected {
+                        capture: pointer.capture,
+                    },
+                ));
+            }
+            KvmControlFrame::CaptureRejected { capture } => {
+                let peer = self.role.lock().ok().and_then(|mut role| {
+                    if let InputRole::Receiving { peer, capture: c } = &*role {
+                        if *c == capture {
+                            let id = peer.clone();
+                            *role = InputRole::Local;
+                            return Some(id);
+                        }
+                    }
+                    None
+                });
+                if let (Some(peer), Some(s)) = (peer, sink.upgrade()) {
+                    s.on_master_control(&peer, ctrl);
                 }
             }
             KvmControlFrame::ScreenLeave | KvmControlFrame::EscapeTriggered => {
-                let prev = self.active_target.lock().ok().and_then(|mut g| g.take());
-                if let Some((prev_id, _)) = prev {
-                    if let Some(s) = sink.upgrade() {
-                        s.on_master_control(&prev_id, KvmControlFrame::ReleaseAllKeys);
-                        s.on_master_control(&prev_id, KvmControlFrame::ScreenLeave);
-                        s.on_state_changed();
+                let peer = self.role.lock().ok().and_then(|mut role| {
+                    if let InputRole::Sending { peer, .. } = &*role {
+                        let id = peer.clone();
+                        *role = InputRole::Local;
+                        Some(id)
+                    } else {
+                        None
                     }
+                });
+                if let (Some(peer), Some(s)) = (peer, sink.upgrade()) {
+                    s.on_master_control(&peer, KvmControlFrame::ScreenLeave);
+                    s.on_state_changed();
                 }
             }
             KvmControlFrame::MouseButton { .. }
             | KvmControlFrame::KeyHid { .. }
+            | KvmControlFrame::Wheel { .. }
             | KvmControlFrame::ReleaseAllKeys => {
-                let target_opt = self
-                    .active_target
-                    .lock()
-                    .ok()
-                    .and_then(|g| g.as_ref().map(|(id, _)| id.clone()));
-                if let (Some(target_id), Some(s)) = (target_opt, sink.upgrade()) {
-                    s.on_master_control(&target_id, ctrl);
-                }
-            }
-            KvmControlFrame::EdgeReturn {
-                return_edge,
-                norm_pos,
-            } => {
-                let master_opt = self
-                    .controlling_master
-                    .lock()
-                    .ok()
-                    .and_then(|mut g| g.take());
-                if let (Some(master_id), Some(s)) = (master_opt, sink.upgrade()) {
-                    s.on_slave_edge_return(&master_id, return_edge, norm_pos);
+                let peer = self.role.lock().ok().and_then(|role| match &*role {
+                    InputRole::Sending { peer, .. } => Some(peer.clone()),
+                    _ => None,
+                });
+                if let (Some(peer), Some(s)) = (peer, sink.upgrade()) {
+                    s.on_master_control(&peer, ctrl);
                 }
             }
             _ => {}
@@ -566,3 +712,6 @@ pub fn resolve_kvm_sidecar_binary() -> Option<PathBuf> {
     }
     None
 }
+
+#[cfg(test)]
+mod tests;

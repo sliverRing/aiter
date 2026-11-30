@@ -529,15 +529,12 @@ export function KvmDisplayStage({
   };
 
   return (
-    <div className="kvm-spatial-stage relative overflow-hidden px-5 pt-3.5 pb-5">
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 select-none">
-        <div className="flex items-center gap-1.5 text-[11px] font-medium text-secondary">
-          <span>{t('peerLink.kvmStageTitle')}</span>
-          <span className="text-[10.5px] font-normal text-muted">
-            · {hasAnyDocked ? t('peerLink.kvmDragHint') : t('peerLink.kvmGateHint')}
-          </span>
-        </div>
-        {kvm.enabled && kvm.cursorLocked ? (
+    <section
+      aria-label={t('peerLink.kvmStageTitle')}
+      className="kvm-spatial-stage relative overflow-hidden px-5 py-4"
+    >
+      {kvm.enabled && kvm.cursorLocked ? (
+        <div className="mb-2.5 flex justify-end">
           <button
             type="button"
             onClick={onToggleLock}
@@ -545,8 +542,8 @@ export function KvmDisplayStage({
           >
             {t('peerLink.kvmUnlockCursorBtn')}
           </button>
-        ) : null}
-      </div>
+        </div>
+      ) : null}
 
       {!hasAnyDocked ? (
         <div className="flex items-center justify-center gap-3 py-3">
@@ -635,6 +632,6 @@ export function KvmDisplayStage({
           {renderDockedPeer('bottom')}
         </div>
       )}
-    </div>
+    </section>
   );
 }

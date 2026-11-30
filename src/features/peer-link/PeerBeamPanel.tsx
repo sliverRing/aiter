@@ -141,39 +141,35 @@ export function PeerBeamPanel({ snapshot }: PeerBeamPanelProps) {
           </button>
         </div>
       ) : (
-        <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
-          <span className="text-[11px] font-semibold text-muted">
-            {t('peerLink.beamTargetLabel')}
-          </span>
-          <div className="flex flex-wrap items-center gap-1.5">
-            {validPeers.map((peer) => {
-              const active = peer.nodeId === targetId;
-              return (
-                <button
-                  key={peer.nodeId}
-                  type="button"
-                  onClick={() => setTargetId(peer.nodeId)}
-                  className={[
-                    'glass-pill inline-flex h-[26px] cursor-pointer items-center gap-1.5 rounded-skin-sm px-2.5 text-[11.5px] font-medium transition-colors',
-                    active
-                      ? 'border-strong bg-active text-primary'
-                      : 'text-secondary hover:text-primary',
-                  ].join(' ')}
-                >
-                  <StatusDot
-                    status={peer.connected ? 'running' : 'idle'}
-                    label={peer.displayName}
-                  />
-                  <span className="max-w-[160px] truncate">{peer.displayName}</span>
-                  <span className="font-mono text-[10px] text-muted">
-                    {formatPeerPlatform(peer.platform)}
-                    {peer.connected && peer.rttMs !== null ? ` · ${peer.rttMs}ms` : ''}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
+        <fieldset
+          aria-label={t('peerLink.beamTargetLabel')}
+          className="flex min-w-0 flex-wrap items-center gap-1.5"
+        >
+          {validPeers.map((peer) => {
+            const active = peer.nodeId === targetId;
+            return (
+              <button
+                key={peer.nodeId}
+                type="button"
+                aria-pressed={active}
+                onClick={() => setTargetId(peer.nodeId)}
+                className={[
+                  'glass-pill inline-flex h-[26px] cursor-pointer items-center gap-1.5 rounded-skin-sm px-2.5 text-[11.5px] font-medium transition-colors',
+                  active
+                    ? 'border-strong bg-active text-primary'
+                    : 'text-secondary hover:text-primary',
+                ].join(' ')}
+              >
+                <StatusDot status={peer.connected ? 'running' : 'idle'} label={peer.displayName} />
+                <span className="max-w-[160px] truncate">{peer.displayName}</span>
+                <span className="font-mono text-[10px] text-muted">
+                  {formatPeerPlatform(peer.platform)}
+                  {peer.connected && peer.rttMs !== null ? ` · ${peer.rttMs}ms` : ''}
+                </span>
+              </button>
+            );
+          })}
+        </fieldset>
       )}
 
       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">

@@ -2,7 +2,9 @@ pub mod beam;
 pub mod discovery;
 pub mod identity;
 pub mod kvm_bridge;
+mod kvm_channel;
 pub mod kvm_coordinator;
+pub mod kvm_pointer;
 pub mod kvm_wire;
 pub mod pairing;
 pub mod session_loops;
@@ -24,8 +26,7 @@ use tokio::sync::{oneshot, watch};
 
 use crate::contracts::{
     PairingSessionView, PeerBeamItem, PeerBeamSendRequest, PeerCapabilityScope,
-    PeerGrantUpdateRequest, PeerKvmStatus, PeerLinkStatusSnapshot, PeerPairingDirection,
-    PeerPairingPhase,
+    PeerGrantUpdateRequest, PeerLinkStatusSnapshot, PeerPairingDirection, PeerPairingPhase,
 };
 use crate::error::{AppError, ErrorCode};
 use crate::services::config_io::{read_json_or_default, write_json_atomic};
@@ -93,6 +94,8 @@ pub trait PeerLinkEventSink: Send + Sync {
 struct PeerLinkPrefs {
     #[serde(default)]
     enabled: bool,
+    #[serde(default)]
+    protected_corners: Vec<crate::contracts::KvmCorner>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     node_id: Option<String>,
 }
@@ -126,6 +129,9 @@ pub(crate) struct LivePeerEntry {
     pub(crate) conn: Connection,
     pub(crate) rtt_ms: Option<u32>,
     pub(crate) screen_size: Option<(u32, u32)>,
+    pub(crate) pointer_screen: Option<kvm_pointer::Screen>,
+    pub(crate) input: kvm_channel::KvmChannel,
+    pub(crate) input_peer: Arc<kvm_coordinator::InputPeer>,
 }
 
 pub struct PeerLinkService {
@@ -168,6 +174,7 @@ impl PeerLinkService {
         let discovery = Arc::new(DiscoveryTable::default());
         let pairing = Arc::new(PairingManager::new());
         let kvm = Arc::new(KvmCoordinator::new());
+        kvm.set_corners(prefs.protected_corners);
         let _ = kvm.refresh_probe(false);
 
         let svc = Arc::new(Self {
@@ -315,6 +322,7 @@ impl PeerLinkService {
             &self.prefs_path,
             &PeerLinkPrefs {
                 enabled,
+                protected_corners: self.kvm.corners(),
                 node_id: self.identity.display_node_id().map(str::to_owned),
             },
         )
@@ -609,7 +617,14 @@ impl PeerLinkService {
         &self,
         req: &PeerGrantUpdateRequest,
     ) -> Result<PeerLinkStatusSnapshot, AppError> {
+        let previous = self.trust_store.verified_scope(&req.node_id);
         let updated = self.trust_store.update_grant(req)?;
+        if previous != Some(updated.scope) {
+            self.change_input_grant(
+                &updated.node_id,
+                updated.scope == PeerCapabilityScope::OwnDevice,
+            );
+        }
         if let Ok(mut pending) = self.paired_windows.lock() {
             pending.remove(&updated.node_id);
         }
@@ -633,9 +648,12 @@ impl PeerLinkService {
     pub fn revoke_peer(&self, node_id: &str) -> Result<PeerLinkStatusSnapshot, AppError> {
         let norm = node_id.trim().to_ascii_lowercase();
         let _ = self.trust_store.revoke(&norm)?;
-        if let Ok(mut map) = self.live_peers.write() {
-            if let Some(entry) = map.remove(&norm) {
-                entry.conn.close(20_u32.into(), b"revoked");
+        if let Ok(mut live) = self.live_peers.write() {
+            if let Some(peer) = live.remove(&norm) {
+                peer.input_peer.revoke();
+                drop(live);
+                self.kvm.peer_disconnected(&peer.input_peer);
+                peer.conn.close(20u32.into(), b"grant-revoked");
             }
         }
         let _ = self
@@ -692,45 +710,6 @@ impl PeerLinkService {
         Ok(self.snapshot())
     }
 
-    pub fn check_accessibility(
-        self: &Arc<Self>,
-        prompt: bool,
-        open_settings: bool,
-    ) -> Result<PeerKvmStatus, AppError> {
-        let previous = self.kvm.status().accessibility_granted;
-        let granted = self.kvm.refresh_probe(prompt && !open_settings)?;
-        #[cfg(target_os = "macos")]
-        if open_settings && !granted {
-            let status = std::process::Command::new("/usr/bin/open")
-                .arg(
-                    "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
-                )
-                .status()
-                .map_err(|e| AppError::new(ErrorCode::KvmAccessCheckFailed, e.to_string()))?;
-            if !status.success() {
-                return Err(AppError::new(
-                    ErrorCode::KvmAccessCheckFailed,
-                    "Cannot open Accessibility settings",
-                ));
-            }
-        }
-        if granted != previous {
-            if granted {
-                self.refresh_kvm_targets();
-            } else {
-                self.kvm.stop_all(&self.as_kvm_weak_sink());
-            }
-            self.notify_state_changed();
-        }
-        Ok(self.kvm.status())
-    }
-
-    pub fn toggle_kvm_cursor_lock(&self) -> PeerKvmStatus {
-        let st = self.kvm.toggle_cursor_lock();
-        self.notify_state_changed();
-        st
-    }
-
     fn cancel_pairings(&self) {
         if let Ok(mut decision) = self.inbound_decision_tx.lock() {
             decision.take();
@@ -745,6 +724,7 @@ impl PeerLinkService {
         self.kvm.stop_all(&self.as_kvm_weak_sink());
         if let Ok(mut map) = self.live_peers.write() {
             for (_, entry) in map.drain() {
+                entry.input_peer.revoke();
                 entry.conn.close(99_u32.into(), b"panic");
             }
         }
@@ -778,6 +758,7 @@ impl PeerLinkService {
         }
         if let Ok(mut map) = self.live_peers.write() {
             for (_, entry) in map.drain() {
+                entry.input_peer.revoke();
                 entry.conn.close(0_u32.into(), b"shutdown");
             }
         }
@@ -793,3 +774,6 @@ impl PeerLinkService {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod kvm_pointer_tests;

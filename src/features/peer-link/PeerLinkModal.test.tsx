@@ -97,6 +97,7 @@ function sampleSnapshot(): PeerLinkStatusSnapshot {
       activeTargetNodeId: null,
       activeTargetName: null,
       cursorLocked: false,
+      protectedCorners: [],
       localScreenWidth: 2560,
       localScreenHeight: 1440,
     },

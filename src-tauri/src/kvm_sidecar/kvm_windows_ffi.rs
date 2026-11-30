@@ -9,9 +9,7 @@ use std::mem::size_of;
 use std::ptr;
 
 use windows_sys::Win32::Foundation::POINT;
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, SetCursorPos, SM_CXSCREEN, SM_CYSCREEN,
-};
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
 
 const SM_XVIRTUALSCREEN_ID: i32 = 76;
 const SM_YVIRTUALSCREEN_ID: i32 = 77;
@@ -31,8 +29,7 @@ const HWND_TOPMOST_PTR: *mut c_void = -1_isize as *mut c_void;
 const WM_SETCURSOR_MSG: u32 = 0x0020;
 const WM_MOUSEACTIVATE_MSG: u32 = 0x0021;
 const MA_NOACTIVATE_RET: isize = 3;
-pub const WM_APP_ENGAGE_HIDER: u32 = 0x8001;
-pub const WM_APP_RELEASE_HIDER: u32 = 0x8002;
+pub const WM_APP_KVM_INPUT: u32 = 0x8000 + 1;
 
 #[repr(C)]
 struct RawWndClassExW {
@@ -83,7 +80,7 @@ extern "system" {
     pub fn PostMessageW(hwnd: *mut c_void, msg: u32, wparam: usize, lparam: isize) -> i32;
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct WinDesktopBounds {
     pub min_x: i32,
     pub min_y: i32,
@@ -93,11 +90,11 @@ pub struct WinDesktopBounds {
 
 impl WinDesktopBounds {
     pub fn width(self) -> i32 {
-        (self.max_x - self.min_x).max(640)
+        (self.max_x - self.min_x).max(1)
     }
 
     pub fn height(self) -> i32 {
-        (self.max_y - self.min_y).max(480)
+        (self.max_y - self.min_y).max(1)
     }
 
     pub fn center(self) -> POINT {
@@ -108,9 +105,69 @@ impl WinDesktopBounds {
     }
 }
 
-pub fn probe_screen() -> (bool, u32, u32) {
+pub fn capture_anchor(at: POINT, bounds: WinDesktopBounds) -> POINT {
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    unsafe {
+        let mut info: MONITORINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(
+            MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST),
+            &raw mut info,
+        ) != 0
+        {
+            let r = info.rcMonitor;
+            return POINT {
+                x: r.left + (r.right - r.left) / 2,
+                y: r.top + (r.bottom - r.top) / 2,
+            };
+        }
+    }
+    bounds.center()
+}
+
+pub fn screen_layout() -> (
+    WinDesktopBounds,
+    aiter_lib::services::peer_link::kvm_pointer::Screen,
+) {
+    use aiter_lib::services::peer_link::kvm_pointer::{DisplayRect, Screen};
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
+    unsafe extern "system" fn collect(_: HMONITOR, _: HDC, rect: *mut RECT, data: isize) -> i32 {
+        let rect = unsafe { *rect };
+        let list = unsafe { &mut *(data as *mut Vec<DisplayRect>) };
+        list.push(DisplayRect {
+            left: rect.left,
+            top: rect.top,
+            right: rect.right,
+            bottom: rect.bottom,
+        });
+        1
+    }
     let b = desktop_bounds();
-    (true, b.width() as u32, b.height() as u32)
+    let mut screen = Screen::new(b.width(), b.height(), vec![]);
+    unsafe {
+        let _ = EnumDisplayMonitors(
+            ptr::null_mut(),
+            ptr::null(),
+            Some(collect),
+            &raw mut screen.displays as isize,
+        );
+    }
+    if screen.displays.len() <= 1 {
+        screen.displays.clear();
+    } else {
+        for r in &mut screen.displays {
+            r.left -= b.min_x;
+            r.right -= b.min_x;
+            r.top -= b.min_y;
+            r.bottom -= b.min_y;
+        }
+        screen.displays.sort_unstable();
+        screen.displays.dedup();
+    }
+    (b, screen)
 }
 
 pub fn desktop_bounds() -> WinDesktopBounds {
@@ -152,12 +209,8 @@ unsafe extern "system" fn hider_wnd_proc(
             1
         }
         WM_MOUSEACTIVATE_MSG => MA_NOACTIVATE_RET,
-        WM_APP_ENGAGE_HIDER => {
-            engage_hider_on_gui_thread(hwnd, wparam as i32, lparam as i32);
-            0
-        }
-        WM_APP_RELEASE_HIDER => {
-            release_hider_on_gui_thread(hwnd);
+        WM_APP_KVM_INPUT => {
+            crate::kvm_windows::dispatch_next_frame();
             0
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
@@ -235,7 +288,6 @@ pub fn engage_hider_on_gui_thread(hwnd: *mut c_void, cx: i32, cy: i32) {
             SWP_NOACTIVATE_FLAG,
         );
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE_CMD);
-        let _ = SetCursorPos(cx, cy);
         let _ = SetCursor(ptr::null_mut());
     }
 }

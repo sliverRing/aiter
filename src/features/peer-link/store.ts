@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 
 import type {
+  KvmCorner,
   PairingSessionView,
   PeerBeamSendRequest,
   PeerCapabilityScope,
@@ -21,6 +22,7 @@ import {
   peerLinkRevokePeer,
   peerLinkSendBeam,
   peerLinkSetEnabled,
+  peerLinkSetProtectedCorner,
   peerLinkToggleKvmLock,
   peerLinkUpdateGrant,
   platformTakeLoginStartupOffer,
@@ -61,6 +63,7 @@ interface PeerLinkState {
   checkingAccessibility: boolean;
   checkAccessibility: (request?: boolean) => Promise<void>;
   toggleKvmLock: () => Promise<void>;
+  setProtectedCorner: (corner: KvmCorner, enabled: boolean) => Promise<void>;
   panicDisconnect: () => Promise<void>;
   quickBeamClipboard: () => Promise<void>;
 }
@@ -267,6 +270,16 @@ export const usePeerLinkStore = create<PeerLinkState>((set, get) => ({
       if (request) toastIpcErr(err);
     } finally {
       set({ checkingAccessibility: false });
+    }
+  },
+
+  setProtectedCorner: async (corner, enabled) => {
+    const previous = get().snapshot;
+    try {
+      const kvm = await peerLinkSetProtectedCorner(corner, enabled);
+      if (previous && get().snapshot === previous) set({ snapshot: { ...previous, kvm } });
+    } catch (err: unknown) {
+      toastIpcErr(err);
     }
   },
 
