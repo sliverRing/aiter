@@ -121,37 +121,39 @@ export function FloatingMenu({
   useLayoutEffect(() => {
     if (!open) return;
     const el = menuRef.current;
-    const menuW = el?.offsetWidth ?? minWidth ?? 180;
-    const menuH = el?.offsetHeight ?? 200;
-
-    if (position) {
-      setCoords(clampPopoverCoords(position.left, position.top, menuW, menuH));
-      return;
-    }
-
-    const rect = anchorRef?.current?.getBoundingClientRect();
-    if (!rect) return;
-    if (matchAnchorWidth) {
-      setAnchorWidth(rect.width);
-    }
-    const rawX = align === 'end' ? rect.right - Math.max(menuW, rect.width) : rect.left;
-    const rawY = rect.bottom + offsetY;
-    const clamped = clampPopoverCoords(
-      rawX,
-      rawY,
-      Math.max(menuW, matchAnchorWidth ? rect.width : 0),
-      menuH,
-    );
-    if (
-      typeof window !== 'undefined' &&
-      rawY + menuH > window.innerHeight - 8 &&
-      rect.top - menuH - offsetY >= 8
-    ) {
-      setCoords({ left: clamped.left, top: rect.top - menuH - offsetY });
-    } else {
-      setCoords(clamped);
-    }
-  }, [open, position, anchorRef, align, offsetY, matchAnchorWidth, minWidth]);
+    if (!el) return;
+    const anchor = anchorRef?.current;
+    const reposition = () => {
+      const width = el.offsetWidth;
+      const height = el.offsetHeight;
+      let next: PopoverCoords;
+      if (position) {
+        next = clampPopoverCoords(position.left, position.top, width, height);
+      } else if (anchor) {
+        const rect = anchor.getBoundingClientRect();
+        if (matchAnchorWidth) setAnchorWidth(rect.width);
+        const x = align === 'end' ? rect.right - Math.max(width, rect.width) : rect.left;
+        const below = rect.bottom + offsetY;
+        const above = rect.top - height - offsetY;
+        const top = below + height > window.innerHeight - 8 && above >= 8 ? above : below;
+        next = clampPopoverCoords(
+          x,
+          top,
+          Math.max(width, matchAnchorWidth ? rect.width : 0),
+          height,
+        );
+      } else {
+        return;
+      }
+      setCoords((prev) => (prev?.left === next.left && prev.top === next.top ? prev : next));
+    };
+    reposition();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(reposition);
+    observer.observe(el);
+    if (anchor) observer.observe(anchor);
+    return () => observer.disconnect();
+  }, [open, position, anchorRef, align, offsetY, matchAnchorWidth]);
 
   if (!open) return null;
 

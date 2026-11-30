@@ -76,7 +76,7 @@ export function GitBranchPopover({
       offsetY={6}
       minWidth={264}
       ariaLabel={t('git.branchPopoverTitle')}
-      className="flex max-h-[340px] w-[280px] max-w-[320px] flex-col overflow-hidden !p-0"
+      className="flex max-h-[min(340px,calc(100dvh-16px))] w-[280px] max-w-[320px] flex-col overflow-hidden !p-0"
     >
       <div className="flex shrink-0 items-center justify-between border-b border-subtle px-2.5 py-1.5">
         <span className="font-display text-[11px] font-semibold text-primary">

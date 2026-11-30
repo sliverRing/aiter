@@ -1,5 +1,44 @@
 import { expect, test } from '../harness/fixtures';
 
+test.describe('Git branch and worktree popover', () => {
+  const worktrees = Array.from({ length: 20 }, (_, index) => ({
+    path: `/workspace/worktree-${index}`,
+    branch: `feature-${index}`,
+    headShort: '97a36c0',
+    isCurrent: false,
+    isBare: false,
+  }));
+  test.use({
+    viewport: { width: 820, height: 540 },
+    seedOptions: {
+      gitBranches: {
+        currentBranch: 'main',
+        branches: [
+          { name: 'main', isCurrent: true, upstream: 'origin/main', lastCommitSubject: '' },
+        ],
+        worktrees,
+      },
+    },
+  });
+
+  test('fits the asynchronously loaded worktree list above the footer and scrolls to the last row', async ({
+    appPage,
+  }) => {
+    const trigger = appPage.getByRole('button', { name: /^main$/ });
+    await trigger.click();
+    const menu = appPage.getByRole('menu', { name: '分支与 Worktree' });
+    const lastRow = menu.getByRole('button', { name: /worktree-19/ });
+    await expect(lastRow).toBeAttached();
+    const triggerTop = await trigger.evaluate((el) => el.getBoundingClientRect().top);
+    await expect
+      .poll(() => menu.evaluate((el) => el.getBoundingClientRect().bottom))
+      .toBeLessThanOrEqual(triggerTop);
+    await lastRow.scrollIntoViewIfNeeded();
+    await expect(lastRow).toBeInViewport({ ratio: 1 });
+    await expect(menu).toBeInViewport({ ratio: 1 });
+  });
+});
+
 test.describe('Git Smart Commit, Diverged Force-With-Lease, Stash & Search-Replace Flows', () => {
   test('completes unstaged smart commit via Cmd+Enter, push, amend divergence recovery, and branch creation', async ({
     appPage,
