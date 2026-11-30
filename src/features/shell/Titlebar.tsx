@@ -13,7 +13,7 @@ import {
   useHorizontalTabStrip,
 } from '@/design-system/primitives';
 import { PeerConnectionButton, usePeerLinkStore } from '@/features/peer-link';
-import { RemoteHostStatsBar, useRemoteStore } from '@/features/remote';
+import { RemoteHostStatsBar } from '@/features/remote';
 import {
   aggregateTabStatus,
   canCloseTabInWorkspace,
@@ -24,6 +24,7 @@ import {
 } from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
+import { ACTIVITY_RAIL_WIDTH_PX } from './ActivityRail';
 import { WindowCaptionControls } from './WindowCaptionControls';
 import { WindowMenuBar } from './WindowMenuBar';
 import { useWindowFullscreen } from './useWindowFullscreen';
@@ -42,19 +43,15 @@ export function Titlebar() {
   const sidebarCollapsed = useWorkspaceStore((s) => s.sidebarCollapsed);
   const sidebarWidth = useWorkspaceStore((s) => s.sidebarWidth);
   const sidebarResizing = useWorkspaceStore((s) => s.sidebarResizing);
-  const settingsOpen = useWorkspaceStore((s) => s.settingsOpen);
   const toggleSidebar = useWorkspaceStore((s) => s.toggleSidebar);
   const setQuickOpenVisible = useWorkspaceStore((s) => s.setQuickOpenVisible);
   const setCommandPaletteVisible = useWorkspaceStore((s) => s.setCommandPaletteVisible);
-  const openSettings = useWorkspaceStore((s) => s.openSettings);
   const requestConfirm = useWorkspaceStore((s) => s.requestConfirm);
   const toggleDraft = useDraftStore((s) => s.toggleDraft);
   const closeDraft = useDraftStore((s) => s.closeDraft);
   const draftOpen = useDraftStore((s) => s.open);
 
   const tabs = useTerminalStore((s) => s.tabs);
-  const setRemoteManagerOpen = useRemoteStore((s) => s.setManagerOpen);
-  const remoteManagerOpen = useRemoteStore((s) => s.managerOpen);
   const peerModalOpen = usePeerLinkStore((s) => s.modalOpen);
   const setPeerModalOpen = usePeerLinkStore((s) => s.setModalOpen);
   const activeTabId = useTerminalStore((s) => s.activeTabId);
@@ -140,6 +137,7 @@ export function Titlebar() {
   const isFullscreen = useWindowFullscreen();
   const showTrafficLights = isMac && !isFullscreen;
   const hasProject = projectRoot !== null;
+  const isLocalProject = workspaceKind === 'local-project' && hasProject;
   const isDbWorkbench = workspaceKind === 'database-workbench';
   const isSshWorkbench = workspaceKind === 'ssh-workbench';
   const focusedSshHostId = useTerminalStore((s) => {
@@ -151,6 +149,9 @@ export function Titlebar() {
     hasProject || workspaceKind === 'scratch-home' || isDbWorkbench || isSshWorkbench;
   const showOpenProjectBtn = !hasProject && !isDbWorkbench && !isSshWorkbench;
   const compactLeftSpacer = !hasSidebar || sidebarCollapsed;
+  const expandedLeftWidth = isLocalProject
+    ? sidebarWidth + ACTIVITY_RAIL_WIDTH_PX - 2
+    : sidebarWidth;
   const leftBtnCount = (hasSidebar ? 1 : 0) + (showOpenProjectBtn ? 1 : 0);
   const leftBtnsWidthPx = leftBtnCount > 0 ? leftBtnCount * 32 + (leftBtnCount - 1) * 4 : 0;
   const trafficSpacerStyle = showTrafficLights
@@ -163,10 +164,10 @@ export function Titlebar() {
             ? `calc(var(--dim-traffic-lights-safe-w, 76px) + ${leftBtnsWidthPx}px)`
             : `${2 + leftBtnsWidthPx}px`,
         }
-      : { width: `${sidebarWidth}px` }
+      : { width: `${expandedLeftWidth}px` }
     : compactLeftSpacer
       ? undefined
-      : { minWidth: `${sidebarWidth}px` };
+      : { minWidth: `${expandedLeftWidth}px` };
   const showTerminalTabs =
     (!isDbWorkbench || dbTerminalOpen) && (!isSshWorkbench || tabs.length > 0);
 
@@ -481,37 +482,6 @@ export function Titlebar() {
             setPeerModalOpen(!peerModalOpen);
           }}
         />
-        <IconButton
-          label={
-            workspaceKind === 'local-project'
-              ? t('titlebar.projectRemoteAria')
-              : t('titlebar.sshManagerAria')
-          }
-          shortcut={getShortcutKeycaps('workspace.sshManager')}
-          active={remoteManagerOpen}
-          onClick={() => {
-            setQuickOpenVisible(false);
-            setCommandPaletteVisible(false);
-            closeDraft();
-            if (isSshWorkbench) {
-              if (sidebarCollapsed) toggleSidebar();
-              useRemoteStore.getState().focusWorkbenchSearch();
-              return;
-            }
-            setRemoteManagerOpen(true);
-          }}
-        >
-          <SkinIcon name="remote-server" size={14} packId={packId} />
-        </IconButton>
-        <div className="mx-0.5 h-3.5 w-[1px] bg-subtle" aria-hidden="true" />
-        <IconButton
-          label={t('titlebar.settingsAria')}
-          shortcut={getShortcutKeycaps('workspace.settings')}
-          active={settingsOpen}
-          onClick={() => openSettings()}
-        >
-          <SkinIcon name="settings" size={14} packId={packId} />
-        </IconButton>
       </div>
       <WindowCaptionControls />
       {viewMenu

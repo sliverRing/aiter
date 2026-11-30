@@ -84,3 +84,7 @@ export async function peerLinkToggleKvmLock(): Promise<PeerKvmStatus> {
 export async function peerLinkPanicDisconnect(): Promise<PeerLinkStatusSnapshot> {
   return invokeCommand<PeerLinkStatusSnapshot>('peer_link_panic_disconnect');
 }
+
+export async function peerLinkRevealBeam(beamId: string): Promise<void> {
+  return invokeCommand<void>('peer_link_reveal_beam', { beamId });
+}

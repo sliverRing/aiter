@@ -1,10 +1,12 @@
 import type {
   AppSettings,
   CliPreset,
+  DbConnectionConfig,
   DetectResult,
   DirEntryNode,
   GitBranchOverview,
   GitStatusSnapshot,
+  HotExitState,
   ProjectConfig,
 } from '../../src/core/contracts/generated';
 
@@ -15,6 +17,7 @@ export interface MockHarnessSeed {
   projectRoot: string;
   homeDir: string;
   openProjectOnBoot: boolean;
+  database?: { connections: DbConnectionConfig[]; hotExit: HotExitState };
   settings: AppSettings;
   presets: CliPreset[];
   detectMap: Record<string, DetectResult>;

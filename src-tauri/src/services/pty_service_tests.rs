@@ -52,6 +52,97 @@ fn isolated_shell_env(root: &Path) -> HashMap<String, String> {
 }
 
 #[test]
+fn windows_shells_open_interactively_and_keep_the_prompt_after_a_cli() -> std::io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let shell_request = PtySpawnRequest {
+        window_label: "main".into(),
+        pane_id: None,
+        cwd: None,
+        preset_id: None,
+        command: None,
+        args: None,
+        env: None,
+        triggers: None,
+        ssh_host_id: None,
+        ssh_remote_dir: None,
+        cols: 80,
+        rows: 24,
+        pixel_width: None,
+        pixel_height: None,
+    };
+    let cli_request = PtySpawnRequest {
+        command: Some(r"C:\CLI Tools\工具.cmd".into()),
+        ..shell_request.clone()
+    };
+    for (shell, keep_open) in [
+        (r"C:\Windows\System32\CMD.EXE", "/k"),
+        ("powershell.exe", "-NoExit"),
+        ("pwsh.exe", "-NoExit"),
+    ] {
+        let build = |req, args: &[String]| {
+            super::build_spawn_command(root.path(), shell, &HashMap::new(), req, root.path(), args)
+        };
+        let plain = build(&shell_request, &[])?;
+        assert_eq!(
+            plain.get_argv().len(),
+            1,
+            "{shell} received unexpected switches"
+        );
+        let mut args = ["中文 a b", "", "a\"b", "%PATH%", "!name!", "末尾\\", "a&b"]
+            .map(str::to_owned)
+            .to_vec();
+        args.push("🎶中文".repeat(3000));
+        let launch = build(&cli_request, &args)?;
+        assert!(
+            launch.get_argv().iter().any(|arg| arg == keep_open),
+            "{shell}"
+        );
+        let mut payload = String::new();
+        for index in 0.. {
+            let key = format!("AITER_PTY_ARGV_{index}");
+            let Some(part) = launch.get_env(&key).and_then(|s| s.to_str()) else {
+                break;
+            };
+            assert!(part.encode_utf16().count() < 8191);
+            payload.push_str(part);
+        }
+        let (program, actual): (String, Vec<String>) = serde_json::from_str(&payload)?;
+        assert_eq!(Some(&program), cli_request.command.as_ref());
+        assert_eq!(actual, args);
+    }
+    let bash = super::build_spawn_command(
+        root.path(),
+        r"C:\Program Files\Git\bin\BASH.EXE",
+        &HashMap::new(),
+        &shell_request,
+        root.path(),
+        &[],
+    )?;
+    assert_eq!(bash.get_argv()[1], "--rcfile");
+    #[cfg(windows)]
+    assert_eq!(
+        bash.get_env("CHERE_INVOKING"),
+        Some(std::ffi::OsStr::new("1"))
+    );
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn canonical_local_project_becomes_a_drive_path_for_the_terminal() -> std::io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let project = root.path().join("项目 A & B");
+    std::fs::create_dir(&project)?;
+    let canonical = std::fs::canonicalize(&project)?;
+    let cwd = PortablePtyManager::resolve_cwd(canonical.to_str());
+    assert!(
+        matches!(cwd.components().next(), Some(std::path::Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::Disk(_)))
+    );
+    assert_eq!(std::fs::canonicalize(cwd)?, canonical);
+    Ok(())
+}
+
+#[test]
 fn spawns_pty_captures_output_and_cleans_up() -> Result<(), Box<dyn std::error::Error>> {
     let root = tempfile::tempdir()?;
     let manager = PortablePtyManager::new(EnvService::new(), root.path().join("integration"));
@@ -135,7 +226,7 @@ fn spawn_command_sets_terminal_defaults_before_request_overrides() -> std::io::R
         &base_req,
         Path::new("/tmp"),
         &[],
-    );
+    )?;
     assert_eq!(
         default_cmd.get_env("TERM"),
         Some(OsStr::new("xterm-256color"))
@@ -169,7 +260,7 @@ fn spawn_command_sets_terminal_defaults_before_request_overrides() -> std::io::R
         &override_req,
         Path::new("/tmp"),
         &[],
-    );
+    )?;
     assert_eq!(
         override_cmd.get_env("TERM"),
         Some(OsStr::new("screen-256color"))
@@ -309,7 +400,7 @@ fn build_spawn_command_injects_aider_polarity_env_and_preserves_colorfgbg() -> s
         &light_req,
         Path::new("/tmp"),
         &[],
-    );
+    )?;
     assert_eq!(light_cmd.get_env("COLORFGBG"), Some(OsStr::new("0;15")));
     assert_eq!(
         light_cmd.get_env("AITER_COLORFGBG"),
@@ -335,7 +426,7 @@ fn build_spawn_command_injects_aider_polarity_env_and_preserves_colorfgbg() -> s
         &dark_req,
         Path::new("/tmp"),
         &[],
-    );
+    )?;
     assert_eq!(
         dark_cmd.get_env("AIDER_DARK_MODE"),
         Some(OsStr::new("true"))
@@ -353,7 +444,7 @@ fn build_spawn_command_injects_aider_polarity_env_and_preserves_colorfgbg() -> s
         &explicit_req,
         Path::new("/tmp"),
         &["--dark-mode".to_string()],
-    );
+    )?;
     assert_eq!(explicit_cmd.get_env("AIDER_LIGHT_MODE"), None);
     assert_eq!(explicit_cmd.get_env("AIDER_DARK_MODE"), None);
     Ok(())

@@ -375,6 +375,7 @@ export const usePeekStore = create<PeekState>((set, get) => ({
     const baseTabs = state.projectRoot === root || keepMultiHostSftp ? state.tabs : [];
     const newId = `glass-tab-${++tabSeq}`;
     const newTab: GlassTabState = {
+      lifetime: {},
       id: newId,
       kind: requestedMode === 'diff' ? 'diff' : requestedMode === 'preview' ? 'preview' : 'code',
       title: basenameOfPath(relPath),
@@ -470,6 +471,7 @@ export const usePeekStore = create<PeekState>((set, get) => ({
     const baseTabs = state.projectRoot === root ? state.tabs : [];
     const newId = `glass-tab-${++tabSeq}`;
     const newTab: GlassTabState = {
+      lifetime: {},
       id: newId,
       kind: 'diff',
       title: `${basenameOfPath(relPath)} (${shortHash})`,
@@ -559,6 +561,10 @@ export const usePeekStore = create<PeekState>((set, get) => ({
                 initialSort:
                   req.initialSort !== undefined ? req.initialSort : t.dbMeta?.initialSort,
                 initialViewMode: req.initialViewMode ?? t.dbMeta?.initialViewMode,
+                queryNonce:
+                  req.initialFilters !== undefined || req.initialSort !== undefined
+                    ? (t.dbMeta?.queryNonce ?? 0) + 1
+                    : t.dbMeta?.queryNonce,
                 viewModeNonce:
                   req.initialViewMode !== undefined
                     ? (t.dbMeta?.viewModeNonce ?? 0) + 1
@@ -587,6 +593,7 @@ export const usePeekStore = create<PeekState>((set, get) => ({
     const baseTabs = state.projectRoot === root ? state.tabs : [];
     const newId = `glass-tab-${++tabSeq}`;
     const newTab: GlassTabState = {
+      lifetime: {},
       id: newId,
       kind: req.kind,
       title: req.title,
@@ -1328,6 +1335,7 @@ export const usePeekStore = create<PeekState>((set, get) => ({
         entry.sftpHostLabel ??
         (ws.workspaceKind === 'remote-sftp' ? ws.remoteHostName : (matchedHost?.name ?? null));
       return {
+        lifetime: {},
         id: `glass-tab-${++tabSeq}`,
         kind:
           entry.viewMode === 'diff' ? 'diff' : entry.viewMode === 'preview' ? 'preview' : 'code',
@@ -1372,6 +1380,7 @@ export const usePeekStore = create<PeekState>((set, get) => ({
         // ignore malformed saved filter json
       }
       return {
+        lifetime: {},
         id: `glass-tab-${++tabSeq}`,
         kind,
         title: entry.title,

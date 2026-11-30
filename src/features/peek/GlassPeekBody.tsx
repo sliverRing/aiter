@@ -67,6 +67,7 @@ export interface GlassPeekBodyProps {
   onSwitchDiffScope?: ((scope: GitDiffScope) => void) | undefined;
   onReloadFromDisk: () => void;
   onDismissConflict: () => void;
+  restoreActiveSelection?: boolean | undefined;
   onSelectionChange: (selection: PeekSelection | null) => void;
   onSendLineRef: (target: 'active' | 'all' | string) => void;
   onSendSnippet: (target: 'active' | 'all' | string) => void;
@@ -110,6 +111,7 @@ export function GlassPeekBody({
   onSwitchDiffScope,
   onReloadFromDisk,
   onDismissConflict,
+  restoreActiveSelection = true,
   onSelectionChange,
   onSendLineRef,
   onSendSnippet,
@@ -393,6 +395,7 @@ export function GlassPeekBody({
                 markdownSplit ? (
                   <div className="grid h-full min-h-0 grid-cols-2 divide-x divide-subtle overflow-hidden">
                     <LazyCodeMirrorEditor
+                      restoreActiveSelection={restoreActiveSelection}
                       projectRoot={projectRoot}
                       relPath={relPath}
                       content={draftContent}
@@ -439,6 +442,7 @@ export function GlassPeekBody({
                 <StructuredPreview kind={previewKind} relPath={relPath} content={draftContent} />
               ) : (
                 <LazyCodeMirrorEditor
+                  restoreActiveSelection={restoreActiveSelection}
                   projectRoot={projectRoot}
                   relPath={relPath}
                   content={draftContent}

@@ -8,6 +8,7 @@ interface PoolEntry {
   paneId: string;
   addon: DisposableWebglLike;
   onEvict: () => void;
+  isVisible: () => boolean;
   lastUsedSeq: number;
 }
 
@@ -95,6 +96,7 @@ export function acquireWebgl<T extends DisposableWebglLike>(
   paneId: string,
   factory: () => T | null,
   onEvict: () => void,
+  isVisible: () => boolean = () => true,
 ): T | null {
   if (lostPanes.has(paneId)) return null;
   const existing = activeEntries.get(paneId);
@@ -107,7 +109,11 @@ export function acquireWebgl<T extends DisposableWebglLike>(
     let oldest: PoolEntry | null = null;
     for (const candidate of activeEntries.values()) {
       if (candidate.paneId === paneId) continue;
-      if (!oldest || candidate.lastUsedSeq < oldest.lastUsedSeq) {
+      if (
+        !oldest ||
+        (oldest.isVisible() && !candidate.isVisible()) ||
+        (oldest.isVisible() === candidate.isVisible() && candidate.lastUsedSeq < oldest.lastUsedSeq)
+      ) {
         oldest = candidate;
       }
     }
@@ -129,6 +135,7 @@ export function acquireWebgl<T extends DisposableWebglLike>(
     paneId,
     addon,
     onEvict,
+    isVisible,
     lastUsedSeq: accessSeq,
   });
   return addon;
@@ -155,6 +162,7 @@ export function markWebglContextLost(paneId: string): void {
   } catch {
     // Ignore context loss teardown errors
   }
+  entry.onEvict();
 }
 
 export function getActiveWebglPaneIds(): string[] {

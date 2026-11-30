@@ -1,29 +1,17 @@
-import { type CompletionContext, autocompletion } from '@codemirror/autocomplete';
-import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
-import { Compartment, EditorState } from '@codemirror/state';
-import { EditorView, keymap, lineNumbers } from '@codemirror/view';
-import {
-  type MouseEvent as ReactMouseEvent,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react';
+import { defineTabModel } from '@/core/workbench/tabRuntime';
+import { type MouseEvent as ReactMouseEvent, useCallback, useEffect, useState } from 'react';
 
 import type {
   DbConnectionConfig,
   DbQueryExecResult,
   DbQueryHistoryEntry,
 } from '@/core/contracts/generated';
-import { formatAppError, useI18n } from '@/core/i18n';
+import { useI18n } from '@/core/i18n';
 import {
   dbQueryCancel,
-  dbQueryExec,
   dbQueryHistoryDelete,
   dbQueryHistorySearch,
   dbQueryHistoryToggleFavorite,
-  normalizeIpcError,
 } from '@/core/ipc';
 import { getShortcutKeycaps } from '@/core/shortcuts/registry';
 import { copyWithToast } from '@/core/utils';
@@ -35,19 +23,14 @@ import {
   usePresence,
   useResizeDrag,
 } from '@/design-system/primitives';
-import {
-  type DbGlassTabMeta,
-  buildCodemirrorTheme,
-  sqlLanguage,
-  usePeekStore,
-} from '@/features/peek';
-import { useWorkspaceStore } from '@/features/workspace';
-import { useSkinStore } from '@/skins';
+import { type DbGlassTabMeta, usePeekStore } from '@/features/peek';
 import { DbFeedMenu } from './DbFeedMenu';
 import { DbProdBanner } from './DbProdBanner';
 import { DbReadonlyGrid } from './DbReadonlyGrid';
 import { buildTableDdlSnippet, formatRowsAs } from './privacyMask';
 import { useDatabaseStore } from './store';
+import { resolveStatementAtCursor, useSqlEditorView } from './useSqlEditorView';
+import { useTabQuery } from './useTabQuery';
 
 export interface DbConsoleTabViewProps {
   tabId: string;
@@ -67,13 +50,20 @@ function getStableKey(obj: object): string {
   return created;
 }
 
+const useConsoleState = defineTabModel((meta: DbGlassTabMeta) => ({
+  editorHeight: 220,
+  sqlText: meta.draftSql || 'SELECT 1;',
+  execResult: null as DbQueryExecResult | null,
+  activeResultIdx: 0,
+}));
+
 export function DbConsoleTabView({ tabId, connection, meta, onUpdateMeta }: DbConsoleTabViewProps) {
   const { t } = useI18n();
+  const {
+    state: { editorHeight, sqlText, execResult, activeResultIdx },
+    set,
+  } = useConsoleState(meta);
   const trackResize = useResizeDrag();
-  const requestConfirm = useWorkspaceStore((s) => s.requestConfirm);
-  const activeSkin = useSkinStore((s) => s.activeSkin);
-  const monoFont = useSkinStore((s) => s.monoFont);
-  const [editorHeight, setEditorHeight] = useState(220);
 
   const startEditorResize = (e: ReactMouseEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
@@ -81,7 +71,7 @@ export function DbConsoleTabView({ tabId, connection, meta, onUpdateMeta }: DbCo
     const startY = e.clientY;
     const startH = editorHeight;
     trackResize('row-resize', (ev) => {
-      setEditorHeight(Math.min(520, Math.max(110, startH + (ev.clientY - startY))));
+      set('editorHeight', Math.min(520, Math.max(110, startH + (ev.clientY - startY))));
     });
   };
 
@@ -93,164 +83,38 @@ export function DbConsoleTabView({ tabId, connection, meta, onUpdateMeta }: DbCo
     ? (_id: string, patch: Partial<DbGlassTabMeta>) => onUpdateMeta(patch)
     : storeUpdateDbTabMeta;
 
-  const hostRef = useRef<HTMLDivElement | null>(null);
-  const viewRef = useRef<EditorView | null>(null);
-  const initialSqlRef = useRef(meta.draftSql || 'SELECT 1;');
-  const [sqlText, setSqlText] = useState(meta.draftSql || 'SELECT 1;');
-  const [runningQueryId, setRunningQueryId] = useState<string | null>(null);
-  const [execResult, setExecResult] = useState<DbQueryExecResult | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [activeResultIdx, setActiveResultIdx] = useState(0);
-
   const [historyOpen, setHistoryOpen] = useState(false);
   const { mounted: historyMounted, phase: historyPhase } = usePresence(historyOpen, 160);
   const [historyQuery, setHistoryQuery] = useState('');
   const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [historyItems, setHistoryItems] = useState<DbQueryHistoryEntry[]>([]);
 
-  const completionOptions = useMemo(() => {
-    const opts: { label: string; type: string; detail?: string }[] = [];
-    for (const sc of schemaTree?.schemas ?? []) {
-      for (const tbl of [...sc.tables, ...sc.views]) {
-        opts.push({ label: tbl.name, type: 'class', detail: `${sc.schemaName} (${tbl.kind})` });
-        for (const col of tbl.columns) {
-          opts.push({
-            label: col.name,
-            type: 'property',
-            detail: `${tbl.name}.${col.dataType}`,
-          });
-        }
-      }
-    }
-    return opts;
-  }, [schemaTree]);
-
-  const completionRef = useRef(completionOptions);
-  completionRef.current = completionOptions;
-
-  const runSql = useCallback(
-    async (mode: 'all' | 'selection', explain = false, confirmUnsafe = false) => {
-      const view = viewRef.current;
-      let targetSql = sqlText;
-      if (mode === 'selection' && view) {
-        const sel = view.state.selection.main;
-        if (!sel.empty) {
-          targetSql = view.state.sliceDoc(sel.from, sel.to);
-        } else {
-          const docText = view.state.doc.toString();
-          const before = docText.slice(0, sel.head);
-          const after = docText.slice(sel.head);
-          const start = before.lastIndexOf(';') + 1;
-          const endOffset = after.indexOf(';');
-          const end = endOffset === -1 ? docText.length : sel.head + endOffset;
-          targetSql = docText.slice(start, end).trim() || docText;
-        }
-      }
-      if (!targetSql.trim()) return;
-
-      const qid = `q-${Date.now()}`;
-      setRunningQueryId(qid);
-      setErrorMsg(null);
-      try {
-        const res = await dbQueryExec(connection.id, qid, targetSql, {
-          confirmUnsafe,
-          maxRows: 2000,
-          timeoutSecs: 30,
-          explain,
-        });
-        if (res.requiresUnsafeConfirm && !confirmUnsafe) {
-          setRunningQueryId(null);
-          requestConfirm({
-            title: t('db.unsafeTitle'),
-            body: `${t('db.unsafeBody')}\n\n${res.riskPreviewSql ?? targetSql}`,
-            confirmLabel: t('db.unsafeConfirmBtn'),
-            onConfirm: () => {
-              void runSql(mode, explain, true);
-            },
-          });
-          return;
-        }
-        setExecResult(res);
-        setActiveResultIdx(0);
-        if (/\b(?:create|alter|drop|truncate)\b/i.test(targetSql)) {
-          void refreshSchemaSilent(connection.id);
-        }
-      } catch (err: unknown) {
-        setErrorMsg(formatAppError(normalizeIpcError(err), t));
-      } finally {
-        setRunningQueryId(null);
-      }
+  const { runningQueryId, errorMsg, execute, clearError } = useTabQuery(
+    connection.id,
+    (result, sql) => {
+      set('execResult', result);
+      set('activeResultIdx', 0);
+      if (/\b(?:create|alter|drop|truncate)\b/i.test(sql)) void refreshSchemaSilent(connection.id);
     },
-    [connection.id, sqlText, requestConfirm, refreshSchemaSilent, t],
   );
-
-  const runSqlRef = useRef(runSql);
-  runSqlRef.current = runSql;
-  const updateMetaRef = useRef(updateDbTabMeta);
-  updateMetaRef.current = updateDbTabMeta;
-  const themeCompRef = useRef(new Compartment());
-  const initialSkinRef = useRef(activeSkin);
-  const initialFontRef = useRef(monoFont);
-  initialSkinRef.current = activeSkin;
-  initialFontRef.current = monoFont;
-
-  useEffect(() => {
-    const host = hostRef.current;
-    if (!host) return;
-    const schemaComplete = (ctx: CompletionContext) => {
-      const word = ctx.matchBefore(/[\w.]+/);
-      if (!word || (word.from === word.to && !ctx.explicit)) return null;
-      return {
-        from: word.from,
-        options: completionRef.current,
-      };
-    };
-
-    const view = new EditorView({
-      parent: host,
-      state: EditorState.create({
-        doc: initialSqlRef.current,
-        extensions: [
-          lineNumbers(),
-          history(),
-          sqlLanguage,
-          autocompletion({ override: [schemaComplete] }),
-          themeCompRef.current.of(
-            buildCodemirrorTheme(initialSkinRef.current, initialFontRef.current),
-          ),
-          keymap.of([
-            {
-              key: 'Mod-Enter',
-              run: () => {
-                void runSqlRef.current('selection', false, false);
-                return true;
-              },
-            },
-            ...defaultKeymap,
-            ...historyKeymap,
-          ]),
-          EditorView.updateListener.of((upd) => {
-            if (upd.docChanged) {
-              const next = upd.state.doc.toString();
-              setSqlText(next);
-              updateMetaRef.current(tabId, { draftSql: next });
-            }
-          }),
-        ],
-      }),
-    });
-    viewRef.current = view;
-    return () => {
-      view.destroy();
-      viewRef.current = null;
-    };
-  }, [tabId]);
-
-  useEffect(() => {
-    viewRef.current?.dispatch({
-      effects: themeCompRef.current.reconfigure(buildCodemirrorTheme(activeSkin, monoFont)),
-    });
-  }, [activeSkin, monoFont]);
+  const { hostRef, viewRef } = useSqlEditorView({
+    enabled: true,
+    value: sqlText,
+    schemaTree,
+    onChange: (next) => {
+      set('sqlText', next);
+      updateDbTabMeta(tabId, { draftSql: next });
+    },
+    onRunSelection: () => {
+      void runSql('selection');
+    },
+  });
+  function runSql(mode: 'all' | 'selection', explain = false) {
+    return execute(
+      mode === 'selection' ? resolveStatementAtCursor(viewRef.current, sqlText) : sqlText,
+      explain,
+    );
+  }
 
   const loadHistory = useCallback(async () => {
     try {
@@ -282,7 +146,7 @@ export function DbConsoleTabView({ tabId, connection, meta, onUpdateMeta }: DbCo
           <button
             type="button"
             disabled={runningQueryId !== null}
-            onClick={() => void runSql('selection', false, false)}
+            onClick={() => void runSql('selection')}
             className="skin-btn-primary inline-flex h-[24px] cursor-pointer items-center gap-1.5 px-2.5 font-medium disabled:opacity-50"
           >
             <span>{t('db.runSelectionBtn')}</span>
@@ -291,7 +155,7 @@ export function DbConsoleTabView({ tabId, connection, meta, onUpdateMeta }: DbCo
           <button
             type="button"
             disabled={runningQueryId !== null}
-            onClick={() => void runSql('all', false, false)}
+            onClick={() => void runSql('all')}
             className="h-[24px] cursor-pointer rounded-[4px] border border-subtle px-2 text-secondary hover:bg-hover hover:text-primary disabled:opacity-50"
           >
             {t('db.runAllBtn')}
@@ -299,7 +163,7 @@ export function DbConsoleTabView({ tabId, connection, meta, onUpdateMeta }: DbCo
           <button
             type="button"
             disabled={runningQueryId !== null}
-            onClick={() => void runSql('selection', true, false)}
+            onClick={() => void runSql('selection', true)}
             className="h-[24px] cursor-pointer rounded-[4px] border border-subtle px-2 text-secondary hover:bg-hover hover:text-primary disabled:opacity-50"
           >
             {t('db.explainBtn')}
@@ -371,7 +235,7 @@ export function DbConsoleTabView({ tabId, connection, meta, onUpdateMeta }: DbCo
               <IconButton
                 variant="ghost"
                 label={t('pane.closeAria')}
-                onClick={() => setErrorMsg(null)}
+                onClick={clearError}
                 className="h-[20px] w-[20px] shrink-0 px-0"
               >
                 <SkinIcon name="close" size={14} />
@@ -388,7 +252,7 @@ export function DbConsoleTabView({ tabId, connection, meta, onUpdateMeta }: DbCo
                       <SegmentedControl
                         size="xs"
                         value={String(activeResultIdx)}
-                        onChange={(val) => setActiveResultIdx(Number(val))}
+                        onChange={(val) => set('activeResultIdx', Number(val))}
                         ariaLabel={t('db.resultSetTab', { idx: activeResultIdx + 1 })}
                         options={execResult.resultSets.map((rs, idx) => ({
                           id: String(idx),
@@ -497,7 +361,7 @@ export function DbConsoleTabView({ tabId, connection, meta, onUpdateMeta }: DbCo
                   <button
                     type="button"
                     onClick={() => {
-                      setSqlText(h.sqlText);
+                      set('sqlText', h.sqlText);
                       updateDbTabMeta(tabId, { draftSql: h.sqlText });
                       const v = viewRef.current;
                       if (v) {

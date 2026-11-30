@@ -96,8 +96,7 @@ export function SshManagerModal({
       setGitFoldOpen(false);
       return;
     }
-    const scope = isLocalProject && projectRoot ? projectRoot : null;
-    void loadHosts(scope);
+    void loadHosts('*');
     if (isLocalProject && projectRoot) {
       void discoverProjectHosts(projectRoot);
     }

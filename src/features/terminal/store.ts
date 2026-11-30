@@ -1002,7 +1002,6 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
               ...pane,
               title: trimmed,
               customTitle: true,
-              launchSpec: pane.launchSpec ? { ...pane.launchSpec, title: trimmed } : null,
             },
           },
         };
@@ -1023,7 +1022,6 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
             title: fallback,
             customTitle: false,
             promptTitled: false,
-            launchSpec: pane.launchSpec ? { ...pane.launchSpec, title: fallback } : null,
           },
         },
       };
@@ -1081,7 +1079,6 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
         nextPanes[id] = {
           ...pane,
           title: cleanNext,
-          launchSpec: pane.launchSpec ? { ...pane.launchSpec, title: cleanNext } : null,
         };
       }
       const nextPresets = state.cachedPresets.map((item) =>
@@ -1434,7 +1431,9 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
       const pane = state.panes[paneId];
       if (!pane) return state;
       const resolvedTitle =
-        pane.customTitle || pane.promptTitled ? pane.title : pane.launchSpec?.title || title;
+        (pane.launchSpec || pane.customTitle || pane.promptTitled) && pane.title
+          ? pane.title
+          : title;
       return {
         panes: {
           ...state.panes,
@@ -1794,7 +1793,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     const ownerTab = tabs.find((t) => collectLeafPaneIds(t.root).includes(paneId));
     let nextClosedStack = closedStack;
     if (target && target.mode !== 'launcher' && target.mode !== 'workbench' && ownerTab) {
-      const syncTail = target.mode === 'terminal' ? readPaneTailSync(paneId, 200) : [];
+      const syncTail = target.mode === 'terminal' ? readPaneTailSync(paneId, 200) : null;
       const closedEntry: ClosedItem = {
         kind: 'pane',
         tabId: ownerTab.id,
@@ -1804,7 +1803,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
         worktreeRoot: target.worktreeRoot,
         worktreeBranch: target.worktreeBranch,
         aiSessionId: target.aiSessionId,
-        ghostTailLines: syncTail.length > 0 ? syncTail : target.ghostTailLines,
+        ghostTailLines: syncTail ?? target.ghostTailLines,
       };
       nextClosedStack = [...closedStack, closedEntry].slice(-MAX_CLOSED_STACK);
       pushClosedHistory({ source: 'terminal', restore: () => get().reopenLastClosed() });

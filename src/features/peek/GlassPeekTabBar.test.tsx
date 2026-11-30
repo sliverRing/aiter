@@ -7,6 +7,7 @@ import type { GlassTabState } from './tabHelpers';
 function makeGlassTab(id: string, relPath: string): GlassTabState {
   const parts = relPath.split('/');
   return {
+    lifetime: {},
     id,
     kind: 'code',
     relPath,

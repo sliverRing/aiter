@@ -3,6 +3,7 @@ import { ACTION_SHORTCUTS, type ActionId, type FocusScope } from './registry';
 export interface FocusScopeContext {
   activeElement: { closest?: (selector: string) => unknown } | null | undefined;
   hasBlockingModal: boolean;
+  terminalHidden?: boolean;
   peekOpen: boolean;
   peekPresentation: 'overlay' | 'pinned' | 'expanded' | 'detached';
 }
@@ -24,7 +25,7 @@ export function resolveActiveFocusScope(ctx: FocusScopeContext): FocusScope {
     }
   }
 
-  if (ctx.peekOpen && ctx.peekPresentation === 'expanded') {
+  if (ctx.terminalHidden || (ctx.peekOpen && ctx.peekPresentation === 'expanded')) {
     return 'editor';
   }
   return 'terminal';

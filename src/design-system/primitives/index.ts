@@ -28,6 +28,8 @@ export { SegmentedControl } from './SegmentedControl';
 export type { SegmentedControlProps, SegmentedOption } from './SegmentedControl';
 export { Select } from './Select';
 export type { SelectOption, SelectProps } from './Select';
+export { SidebarHeader, SidebarHeaderAction } from './SidebarHeader';
+export type { SidebarHeaderActionProps, SidebarHeaderProps } from './SidebarHeader';
 export { SkinAmbientStage } from './SkinAmbientStage';
 export type { SkinAmbientStageProps } from './SkinAmbientStage';
 export { Slider } from './Slider';

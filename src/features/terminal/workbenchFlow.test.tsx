@@ -387,7 +387,8 @@ describe('workbench tab switching and toast render flows', () => {
     expect(activeTabBlock).toContain('视图 1');
     expect(activeTabBlock).not.toContain('Codex');
     expect(titlebarHtml.match(/aria-label="关闭视图"/g)).toHaveLength(2);
-    expect(treeHtml).toContain('class="tab-stage-enter flex h-full w-full"');
+    expect(treeHtml).not.toContain('tab-stage-enter');
+    expect(treeHtml).toContain('class="flex h-full w-full"');
     expect(treeHtml).toContain('class="hidden h-full w-full"');
     expect(treeHtml).toContain('新建会话');
 
@@ -755,6 +756,7 @@ describe('workbench tab switching and toast render flows', () => {
       tabs: [
         {
           id: 't-1',
+          lifetime: {},
           kind: 'code',
           title: 'a.ts',
           relPath: 'src/a.ts',
@@ -778,6 +780,7 @@ describe('workbench tab switching and toast render flows', () => {
         },
         {
           id: 't-2',
+          lifetime: {},
           kind: 'code',
           title: 'b.ts',
           relPath: 'src/b.ts',
@@ -911,6 +914,7 @@ describe('workbench tab switching and toast render flows', () => {
       tabs: [
         {
           id: 't-md',
+          lifetime: {},
           kind: 'preview',
           title: 'README.md',
           relPath: 'README.md',
@@ -997,6 +1001,7 @@ describe('workbench tab switching and toast render flows', () => {
       tabs: [
         {
           id: 't-hunk',
+          lifetime: {},
           kind: 'diff',
           title: 'a.ts',
           relPath: 'src/a.ts',

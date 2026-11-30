@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 
 import type { DirEntryNode } from '@/core/contracts/generated';
 import { useI18n } from '@/core/i18n';
+import { getRevealInOsKey, getTrashInOsKey } from '@/core/shortcuts/registry';
 import { type SemanticIconId, SkinIcon } from '@/design-system/icons';
 import { clampPopoverCoords, pushEscapeLayer, usePresence } from '@/design-system/primitives';
 import { useSkinStore } from '@/skins';
@@ -171,7 +172,13 @@ export function TreeContextMenu({
       { id: 'new-folder', label: t('sidebar.menu.newFolder'), icon: 'folder-new' },
       { id: 'rename', label: t('sidebar.menu.rename'), icon: 'file-config' },
       ...(!isRemoteSftp
-        ? [{ id: 'reveal' as const, label: t('sidebar.menu.revealOs'), icon: 'reveal-os' as const }]
+        ? [
+            {
+              id: 'reveal' as const,
+              label: t(getRevealInOsKey()),
+              icon: 'reveal-os' as const,
+            },
+          ]
         : []),
     ],
     [
@@ -185,7 +192,7 @@ export function TreeContextMenu({
             },
           ]
         : []),
-      { id: 'trash', label: t('sidebar.menu.trash'), icon: 'trash', danger: true },
+      { id: 'trash', label: t(getTrashInOsKey()), icon: 'trash', danger: true },
     ],
   ];
 

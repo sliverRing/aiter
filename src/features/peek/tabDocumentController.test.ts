@@ -48,6 +48,7 @@ import type { GlassTabState } from './tabHelpers';
 
 function makeCodeTab(overrides?: Partial<GlassTabState>): GlassTabState {
   return {
+    lifetime: {},
     id: 'tab-1',
     kind: 'code',
     title: 'app.ts',

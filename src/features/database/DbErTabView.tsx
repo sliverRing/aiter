@@ -1,3 +1,4 @@
+import { defineTabModel } from '@/core/workbench/tabRuntime';
 import { useMemo, useRef, useState } from 'react';
 
 import type { DbConnectionConfig, DbTableMeta } from '@/core/contracts/generated';
@@ -84,8 +85,20 @@ function serializeSvgWithComputedColors(el: SVGSVGElement): string {
   return new XMLSerializer().serializeToString(clone);
 }
 
+const useDiagramState = defineTabModel(() => ({
+  filter: '',
+  zoom: 1,
+  pan: { x: 24, y: 24 },
+  positions: {} as Record<string, { x: number; y: number }>,
+  selected: {} as Record<string, boolean>,
+}));
+
 export function DbErTabView({ connection, onOpenDbTab }: DbErTabViewProps) {
   const { t } = useI18n();
+  const {
+    state: { filter, zoom, pan, positions, selected },
+    set,
+  } = useDiagramState();
   const showToast = useToastStore((s) => s.showToast);
   const schemaTree = useDatabaseStore((s) => s.schemas[connection.id]);
   const peekOpenDbTab = usePeekStore((s) => s.openDbTab);
@@ -93,11 +106,6 @@ export function DbErTabView({ connection, onOpenDbTab }: DbErTabViewProps) {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const dragMovedRef = useRef(false);
 
-  const [filter, setFilter] = useState('');
-  const [zoom, setZoom] = useState(1);
-  const [pan, setPan] = useState({ x: 24, y: 24 });
-  const [positions, setPositions] = useState<Record<string, { x: number; y: number }>>({});
-  const [selected, setSelected] = useState<Record<string, boolean>>({});
   const [dragSession, setDragSession] = useState<DragSession | null>(null);
 
   const tables = useMemo<DbTableMeta[]>(() => {
@@ -192,13 +200,13 @@ export function DbErTabView({ connection, onOpenDbTab }: DbErTabViewProps) {
           <input
             type="text"
             value={filter}
-            onChange={(e) => setFilter(e.target.value)}
+            onChange={(e) => set('filter', e.target.value)}
             placeholder={t('db.erFilterPlaceholder')}
             className="skin-input h-[24px] w-[180px] px-2 text-primary outline-none"
           />
           <button
             type="button"
-            onClick={() => setZoom((z) => Math.max(0.35, Number((z - 0.15).toFixed(2))))}
+            onClick={() => set('zoom', (z) => Math.max(0.35, Number((z - 0.15).toFixed(2))))}
             className="cursor-pointer rounded-[4px] border border-subtle px-2 py-0.5 text-secondary hover:bg-hover"
           >
             -
@@ -206,7 +214,7 @@ export function DbErTabView({ connection, onOpenDbTab }: DbErTabViewProps) {
           <span className="font-mono text-muted">{Math.round(zoom * 100)}%</span>
           <button
             type="button"
-            onClick={() => setZoom((z) => Math.min(2.5, Number((z + 0.15).toFixed(2))))}
+            onClick={() => set('zoom', (z) => Math.min(2.5, Number((z + 0.15).toFixed(2))))}
             className="cursor-pointer rounded-[4px] border border-subtle px-2 py-0.5 text-secondary hover:bg-hover"
           >
             +
@@ -243,7 +251,7 @@ export function DbErTabView({ connection, onOpenDbTab }: DbErTabViewProps) {
         className="relative min-h-0 flex-1 overflow-hidden bg-terminal/35"
         onWheel={(e) => {
           const factor = e.deltaY > 0 ? -0.08 : 0.08;
-          setZoom((z) => Math.min(2.5, Math.max(0.35, Number((z + factor).toFixed(2)))));
+          set('zoom', (z) => Math.min(2.5, Math.max(0.35, Number((z + factor).toFixed(2)))));
         }}
         onMouseMove={(e) => {
           if (!dragSession) return;
@@ -254,14 +262,14 @@ export function DbErTabView({ connection, onOpenDbTab }: DbErTabViewProps) {
             setDragSession({ ...dragSession, moved: true });
           }
           if (dragSession.kind === 'pan') {
-            setPan({
+            set('pan', {
               x: dragSession.origX + (e.clientX - dragSession.startX),
               y: dragSession.origY + (e.clientY - dragSession.startY),
             });
           } else {
             const dx = (e.clientX - dragSession.startX) / zoom;
             const dy = (e.clientY - dragSession.startY) / zoom;
-            setPositions((prev) => ({
+            set('positions', (prev) => ({
               ...prev,
               [dragSession.table]: { x: dragSession.origX + dx, y: dragSession.origY + dy },
             }));
@@ -340,12 +348,12 @@ export function DbErTabView({ connection, onOpenDbTab }: DbErTabViewProps) {
                       dragMovedRef.current = false;
                       return;
                     }
-                    setSelected((prev) => ({ ...prev, [tbl.name]: !prev[tbl.name] }));
+                    set('selected', (prev) => ({ ...prev, [tbl.name]: !prev[tbl.name] }));
                   }}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault();
-                      setSelected((prev) => ({ ...prev, [tbl.name]: !prev[tbl.name] }));
+                      set('selected', (prev) => ({ ...prev, [tbl.name]: !prev[tbl.name] }));
                     }
                   }}
                   onDoubleClick={() =>
@@ -413,7 +421,7 @@ export function DbErTabView({ connection, onOpenDbTab }: DbErTabViewProps) {
           <IconButton
             variant="ghost"
             label={t('db.erPanLeftAria')}
-            onClick={() => setPan((p) => ({ ...p, x: p.x + 40 }))}
+            onClick={() => set('pan', (p) => ({ ...p, x: p.x + 40 }))}
             className="border border-subtle bg-surface/80"
           >
             <SkinIcon name="chevron-right" size={14} className="rotate-180" />
@@ -421,7 +429,7 @@ export function DbErTabView({ connection, onOpenDbTab }: DbErTabViewProps) {
           <IconButton
             variant="ghost"
             label={t('db.erPanUpAria')}
-            onClick={() => setPan((p) => ({ ...p, y: p.y + 40 }))}
+            onClick={() => set('pan', (p) => ({ ...p, y: p.y + 40 }))}
             className="border border-subtle bg-surface/80"
           >
             <SkinIcon name="chevron-down" size={14} className="rotate-180" />
@@ -429,8 +437,8 @@ export function DbErTabView({ connection, onOpenDbTab }: DbErTabViewProps) {
           <button
             type="button"
             onClick={() => {
-              setPan({ x: 24, y: 24 });
-              setZoom(1);
+              set('pan', { x: 24, y: 24 });
+              set('zoom', 1);
             }}
             className="h-[24px] cursor-pointer rounded-skin-sm border border-subtle bg-surface/80 px-2 text-[10.5px] text-secondary hover:bg-hover hover:text-primary"
           >
@@ -439,7 +447,7 @@ export function DbErTabView({ connection, onOpenDbTab }: DbErTabViewProps) {
           <IconButton
             variant="ghost"
             label={t('db.erPanDownAria')}
-            onClick={() => setPan((p) => ({ ...p, y: p.y - 40 }))}
+            onClick={() => set('pan', (p) => ({ ...p, y: p.y - 40 }))}
             className="border border-subtle bg-surface/80"
           >
             <SkinIcon name="chevron-down" size={14} />
@@ -447,7 +455,7 @@ export function DbErTabView({ connection, onOpenDbTab }: DbErTabViewProps) {
           <IconButton
             variant="ghost"
             label={t('db.erPanRightAria')}
-            onClick={() => setPan((p) => ({ ...p, x: p.x - 40 }))}
+            onClick={() => set('pan', (p) => ({ ...p, x: p.x - 40 }))}
             className="border border-subtle bg-surface/80"
           >
             <SkinIcon name="chevron-right" size={14} />

@@ -1,3 +1,8 @@
+import {
+  captureEditorSession,
+  restoreEditorSession,
+  useEditorTabSession,
+} from '@/core/workbench/editorTabSession';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { bracketMatching, foldGutter, foldKeymap, indentOnInput } from '@codemirror/language';
 import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search';
@@ -100,6 +105,7 @@ export interface CodeMirrorEditorProps {
   onChange: (next: string) => void;
   onSave: () => void;
   onToggleWordWrap?: (() => void) | undefined;
+  restoreActiveSelection?: boolean | undefined;
   onSelectionChange: (selection: PeekSelection | null) => void;
   onCursorChange?: ((info: EditorCursorInfo) => void) | undefined;
   onGoToDefinition?: ((relPath: string, line: number) => void) | undefined;
@@ -119,11 +125,13 @@ export function CodeMirrorEditor({
   onChange,
   onSave,
   onToggleWordWrap,
+  restoreActiveSelection = true,
   onSelectionChange,
   onCursorChange,
   onGoToDefinition,
   onLspStatusChange,
 }: CodeMirrorEditorProps) {
+  const session = useEditorTabSession();
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const compsRef = useRef({
@@ -153,7 +161,7 @@ export function CodeMirrorEditor({
     onLspStatusChange,
   };
   const applyingExternalRef = useRef(false);
-  const lastJumpedKeyRef = useRef<string | null>(null);
+
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const activeSkin = useSkinStore((s) => s.activeSkin);
@@ -167,7 +175,9 @@ export function CodeMirrorEditor({
     const { theme, lang, readOnly: readOnlyComp, wrap, vim, lsp } = compsRef.current;
     const skinState = useSkinStore.getState();
 
+    const restored = restoreEditorSession(session.snapshot, content);
     const state = EditorState.create({
+      ...(restored.selection ? { selection: restored.selection } : {}),
       doc: content,
       extensions: [
         vim.of([]),
@@ -176,6 +186,7 @@ export function CodeMirrorEditor({
         highlightActiveLine(),
         foldGutter(),
         history(),
+        ...restored.extensions,
         drawSelection(),
         rectangularSelection(),
         crosshairCursor(),
@@ -224,6 +235,7 @@ export function CodeMirrorEditor({
     });
 
     const view = new EditorView({ state, parent: host });
+    if (restored.selection && session.snapshot) view.dispatch({ effects: session.snapshot.scroll });
     viewRef.current = view;
     vimSaveHandlers.set(view, () => callbacksRef.current.onSave());
     callbacksRef.current.onCursorChange?.(readCursorInfo(view.state));
@@ -233,10 +245,19 @@ export function CodeMirrorEditor({
         clearTimeout(flashTimerRef.current);
         flashTimerRef.current = null;
       }
+      session.snapshot = captureEditorSession(view);
       view.destroy();
       viewRef.current = null;
     };
   }, []);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    const host = hostRef.current;
+    if (restoreActiveSelection && view && host) {
+      callbacksRef.current.onSelectionChange(extractPeekSelection(view, host));
+    }
+  }, [restoreActiveSelection]);
 
   useEffect(() => {
     const view = viewRef.current;
@@ -342,10 +363,10 @@ export function CodeMirrorEditor({
       targetLine,
       jumpNonce,
       hasContent,
-      lastJumpedKeyRef.current,
+      session.lastJump,
     );
     if (!nextKey || targetLine === null) return;
-    lastJumpedKeyRef.current = nextKey;
+    session.lastJump = nextKey;
 
     const clamped = Math.min(targetLine, view.state.doc.lines);
     const lineInfo = view.state.doc.line(clamped);
@@ -365,7 +386,7 @@ export function CodeMirrorEditor({
         view.dispatch({ effects: setFlashLineEffect.of(null) });
       }
     }, 1600);
-  }, [relPath, targetLine, jumpNonce, hasContent]);
+  }, [relPath, targetLine, jumpNonce, hasContent, session]);
 
   return <div ref={hostRef} className="peek-cm-host" />;
 }

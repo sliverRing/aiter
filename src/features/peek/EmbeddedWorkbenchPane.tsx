@@ -14,6 +14,7 @@ export interface EmbeddedWorkbenchPaneProps {
   paneIndex?: number | undefined;
   paneCount: number;
   isFocused: boolean;
+  isVisible?: boolean | undefined;
   isZoomed: boolean;
 }
 
@@ -22,6 +23,7 @@ export function EmbeddedWorkbenchPane({
   paneIndex,
   paneCount,
   isFocused,
+  isVisible = true,
   isZoomed,
 }: EmbeddedWorkbenchPaneProps) {
   const { t } = useI18n();
@@ -88,6 +90,35 @@ export function EmbeddedWorkbenchPane({
     onDiscardFile: async (tabId) => discardFile(paneId, tabId),
   });
 
+  const containerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    return registerPaneFocusTarget(paneId, () => {
+      const el = containerRef.current;
+      if (!el || !isVisible) return;
+      if (typeof document !== 'undefined' && el.contains(document.activeElement)) return;
+      const cmContent = el.querySelector<HTMLElement>('.cm-content');
+      if (cmContent) {
+        cmContent.focus({ preventScroll: true });
+      } else {
+        el.focus({ preventScroll: true });
+      }
+    });
+  }, [paneId, isVisible]);
+
+  useEffect(() => {
+    if (!isFocused) return;
+    setActiveWorkbenchSurface('workbench');
+    const el = containerRef.current;
+    if (!el || (typeof document !== 'undefined' && el.contains(document.activeElement))) return;
+    const cmContent = el.querySelector<HTMLElement>('.cm-content');
+    if (cmContent) {
+      cmContent.focus({ preventScroll: true });
+    } else {
+      el.focus({ preventScroll: true });
+    }
+  }, [isFocused]);
+
   if (!wbPane) {
     return (
       <div className="panel-island flex h-full w-full items-center justify-center rounded-skin-md text-[12px] text-muted">
@@ -114,34 +145,7 @@ export function EmbeddedWorkbenchPane({
     closePaneForce(paneId);
   };
 
-  const containerRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    return registerPaneFocusTarget(paneId, () => {
-      const el = containerRef.current;
-      if (!el) return;
-      if (typeof document !== 'undefined' && el.contains(document.activeElement)) return;
-      const cmContent = el.querySelector<HTMLElement>('.cm-content');
-      if (cmContent) {
-        cmContent.focus({ preventScroll: true });
-      } else {
-        el.focus({ preventScroll: true });
-      }
-    });
-  }, [paneId]);
-
-  useEffect(() => {
-    if (!isFocused) return;
-    setActiveWorkbenchSurface('workbench');
-    const el = containerRef.current;
-    if (!el || (typeof document !== 'undefined' && el.contains(document.activeElement))) return;
-    const cmContent = el.querySelector<HTMLElement>('.cm-content');
-    if (cmContent) {
-      cmContent.focus({ preventScroll: true });
-    } else {
-      el.focus({ preventScroll: true });
-    }
-  }, [isFocused]);
+  if (!isVisible) return null;
 
   const effectivePaneRoot = activeTab?.projectRoot || wbPane.projectRoot || projectRoot;
   const activeTabIsSftp = isRemoteSftp || Boolean(effectivePaneRoot.startsWith('sftp://'));

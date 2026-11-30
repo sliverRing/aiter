@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { defineTabModel } from '@/core/workbench/tabRuntime';
+import { useEffect } from 'react';
 
 import type {
   DbConnectionConfig,
@@ -40,20 +41,10 @@ function nextDesignerUid(): string {
   return `d_${designerUid}`;
 }
 
-export function DbDesignerTabView({ connection, meta, onUpdateMeta }: DbDesignerTabViewProps) {
-  const { t } = useI18n();
-  const showToast = useToastStore((s) => s.showToast);
-  const requestConfirm = useWorkspaceStore((s) => s.requestConfirm);
-  const session = useDatabaseStore((s) => s.sessions[connection.id]);
-  const schemas = useDatabaseStore((s) => s.schemas[connection.id]);
-  const refreshSchemaSilent = useDatabaseStore((s) => s.refreshSchemaSilent);
-  const effectiveReadOnly =
-    connection.envTag === 'prod' ? (session?.effectiveReadOnly ?? true) : connection.readOnly;
-
-  const isNew = !meta.tableName;
-  const [tableName, setTableName] = useState(meta.tableName ?? 'new_table');
-  const [dirty, setDirty] = useState(false);
-  const [columns, setColumns] = useState<DesignerCol[]>(() => [
+const useDesignerState = defineTabModel((meta: DbGlassTabMeta) => ({
+  tableName: meta.tableName ?? 'new_table',
+  dirty: false,
+  columns: [
     {
       _uid: nextDesignerUid(),
       name: 'id',
@@ -64,17 +55,35 @@ export function DbDesignerTabView({ connection, meta, onUpdateMeta }: DbDesigner
       autoIncrement: true,
       defaultValue: null,
     },
-  ]);
-  const [indexes, setIndexes] = useState<DesignerIdx[]>([]);
-  const [foreignKeys, setForeignKeys] = useState<DesignerFk[]>([]);
-  const [ddlSql, setDdlSql] = useState('');
+  ] as DesignerCol[],
+  indexes: [] as DesignerIdx[],
+  foreignKeys: [] as DesignerFk[],
+  ddlSql: '',
+}));
+
+export function DbDesignerTabView({ connection, meta, onUpdateMeta }: DbDesignerTabViewProps) {
+  const { t } = useI18n();
+  const {
+    state: { tableName, dirty, columns, indexes, foreignKeys, ddlSql },
+    set,
+  } = useDesignerState(meta);
+  const showToast = useToastStore((s) => s.showToast);
+  const requestConfirm = useWorkspaceStore((s) => s.requestConfirm);
+  const session = useDatabaseStore((s) => s.sessions[connection.id]);
+  const schemas = useDatabaseStore((s) => s.schemas[connection.id]);
+  const refreshSchemaSilent = useDatabaseStore((s) => s.refreshSchemaSilent);
+  const effectiveReadOnly =
+    connection.envTag === 'prod' ? (session?.effectiveReadOnly ?? true) : connection.readOnly;
+
+  const isNew = !meta.tableName;
 
   useEffect(() => {
-    if (!meta.tableName || !schemas) return;
+    if (dirty || !meta.tableName || !schemas) return;
     for (const sc of schemas.schemas) {
       const tbl = sc.tables.find((x) => x.name === meta.tableName);
       if (tbl) {
-        setColumns(
+        set(
+          'columns',
           tbl.columns.map((c) => ({
             _uid: nextDesignerUid(),
             name: c.name,
@@ -86,7 +95,8 @@ export function DbDesignerTabView({ connection, meta, onUpdateMeta }: DbDesigner
             defaultValue: c.defaultValue,
           })),
         );
-        setIndexes(
+        set(
+          'indexes',
           tbl.indexes
             .filter((i) => !i.primary)
             .map((i) => ({
@@ -97,7 +107,8 @@ export function DbDesignerTabView({ connection, meta, onUpdateMeta }: DbDesigner
               indexType: i.indexType,
             })),
         );
-        setForeignKeys(
+        set(
+          'foreignKeys',
           tbl.foreignKeys.map((fk) => ({
             _uid: nextDesignerUid(),
             name: fk.name,
@@ -111,7 +122,7 @@ export function DbDesignerTabView({ connection, meta, onUpdateMeta }: DbDesigner
         break;
       }
     }
-  }, [meta.tableName, schemas]);
+  }, [dirty, meta.tableName, schemas, set]);
 
   useEffect(() => {
     if (!tableName.trim() || columns.length === 0) return;
@@ -128,7 +139,7 @@ export function DbDesignerTabView({ connection, meta, onUpdateMeta }: DbDesigner
         foreignKeys: foreignKeys.map(({ _uid: _ignore, ...fk }) => fk),
       }).then(
         (res) => {
-          if (!cancelled) setDdlSql(res.sql);
+          if (!cancelled) set('ddlSql', res.sql);
         },
         () => {},
       );
@@ -146,6 +157,7 @@ export function DbDesignerTabView({ connection, meta, onUpdateMeta }: DbDesigner
     columns,
     indexes,
     foreignKeys,
+    set,
   ]);
 
   const handleApply = () => {
@@ -163,7 +175,7 @@ export function DbDesignerTabView({ connection, meta, onUpdateMeta }: DbDesigner
         }).then(
           () => {
             const committedName = tableName.trim();
-            setDirty(false);
+            set('dirty', false);
             if (committedName) {
               onUpdateMeta?.({ tableName: committedName });
             }
@@ -187,8 +199,8 @@ export function DbDesignerTabView({ connection, meta, onUpdateMeta }: DbDesigner
             value={tableName}
             disabled={effectiveReadOnly}
             onChange={(e) => {
-              setDirty(true);
-              setTableName(e.target.value);
+              set('dirty', true);
+              set('tableName', e.target.value);
             }}
             className="skin-input h-[26px] w-[200px] px-2 font-mono font-semibold text-primary outline-none disabled:opacity-60"
           />
@@ -201,8 +213,8 @@ export function DbDesignerTabView({ connection, meta, onUpdateMeta }: DbDesigner
             type="button"
             disabled={effectiveReadOnly}
             onClick={() => {
-              setDirty(true);
-              setColumns((prev) => [
+              set('dirty', true);
+              set('columns', (prev) => [
                 ...prev,
                 {
                   _uid: nextDesignerUid(),
@@ -224,8 +236,8 @@ export function DbDesignerTabView({ connection, meta, onUpdateMeta }: DbDesigner
             type="button"
             disabled={effectiveReadOnly}
             onClick={() => {
-              setDirty(true);
-              setIndexes((prev) => [
+              set('dirty', true);
+              set('indexes', (prev) => [
                 ...prev,
                 {
                   _uid: nextDesignerUid(),
@@ -244,8 +256,8 @@ export function DbDesignerTabView({ connection, meta, onUpdateMeta }: DbDesigner
             type="button"
             disabled={effectiveReadOnly}
             onClick={() => {
-              setDirty(true);
-              setForeignKeys((prev) => [
+              set('dirty', true);
+              set('foreignKeys', (prev) => [
                 ...prev,
                 {
                   _uid: nextDesignerUid(),
@@ -304,8 +316,8 @@ export function DbDesignerTabView({ connection, meta, onUpdateMeta }: DbDesigner
                     disabled={effectiveReadOnly}
                     value={col.name}
                     onChange={(e) => {
-                      setDirty(true);
-                      setColumns((p) =>
+                      set('dirty', true);
+                      set('columns', (p) =>
                         p.map((c, i) => (i === idx ? { ...c, name: e.target.value } : c)),
                       );
                     }}
@@ -318,8 +330,8 @@ export function DbDesignerTabView({ connection, meta, onUpdateMeta }: DbDesigner
                     disabled={effectiveReadOnly}
                     value={col.dataType}
                     onChange={(e) => {
-                      setDirty(true);
-                      setColumns((p) =>
+                      set('dirty', true);
+                      set('columns', (p) =>
                         p.map((c, i) => (i === idx ? { ...c, dataType: e.target.value } : c)),
                       );
                     }}
@@ -332,8 +344,8 @@ export function DbDesignerTabView({ connection, meta, onUpdateMeta }: DbDesigner
                     disabled={effectiveReadOnly}
                     value={col.lengthPrecision ?? ''}
                     onChange={(e) => {
-                      setDirty(true);
-                      setColumns((p) =>
+                      set('dirty', true);
+                      set('columns', (p) =>
                         p.map((c, i) =>
                           i === idx ? { ...c, lengthPrecision: e.target.value || null } : c,
                         ),
@@ -348,8 +360,8 @@ export function DbDesignerTabView({ connection, meta, onUpdateMeta }: DbDesigner
                     disabled={effectiveReadOnly}
                     label="Nullable"
                     onCheckedChange={(checked) => {
-                      setDirty(true);
-                      setColumns((p) =>
+                      set('dirty', true);
+                      set('columns', (p) =>
                         p.map((c, i) => (i === idx ? { ...c, nullable: checked } : c)),
                       );
                     }}
@@ -361,8 +373,8 @@ export function DbDesignerTabView({ connection, meta, onUpdateMeta }: DbDesigner
                     disabled={effectiveReadOnly}
                     label="Primary key"
                     onCheckedChange={(checked) => {
-                      setDirty(true);
-                      setColumns((p) =>
+                      set('dirty', true);
+                      set('columns', (p) =>
                         p.map((c, i) => (i === idx ? { ...c, primaryKey: checked } : c)),
                       );
                     }}
@@ -374,8 +386,8 @@ export function DbDesignerTabView({ connection, meta, onUpdateMeta }: DbDesigner
                     disabled={effectiveReadOnly}
                     label="Auto increment"
                     onCheckedChange={(checked) => {
-                      setDirty(true);
-                      setColumns((p) =>
+                      set('dirty', true);
+                      set('columns', (p) =>
                         p.map((c, i) => (i === idx ? { ...c, autoIncrement: checked } : c)),
                       );
                     }}
@@ -387,8 +399,8 @@ export function DbDesignerTabView({ connection, meta, onUpdateMeta }: DbDesigner
                     disabled={effectiveReadOnly}
                     value={col.defaultValue ?? ''}
                     onChange={(e) => {
-                      setDirty(true);
-                      setColumns((p) =>
+                      set('dirty', true);
+                      set('columns', (p) =>
                         p.map((c, i) =>
                           i === idx ? { ...c, defaultValue: e.target.value || null } : c,
                         ),
@@ -403,8 +415,8 @@ export function DbDesignerTabView({ connection, meta, onUpdateMeta }: DbDesigner
                     label={t('common.close')}
                     disabled={effectiveReadOnly}
                     onClick={() => {
-                      setDirty(true);
-                      setColumns((p) => p.filter((_, i) => i !== idx));
+                      set('dirty', true);
+                      set('columns', (p) => p.filter((_, i) => i !== idx));
                     }}
                     className="h-[22px] w-[22px] px-0 text-status-deleted hover:text-status-deleted"
                   >
@@ -425,8 +437,8 @@ export function DbDesignerTabView({ connection, meta, onUpdateMeta }: DbDesigner
                   disabled={effectiveReadOnly}
                   value={idxItem.name}
                   onChange={(e) => {
-                    setDirty(true);
-                    setIndexes((p) =>
+                    set('dirty', true);
+                    set('indexes', (p) =>
                       p.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)),
                     );
                   }}
@@ -437,8 +449,8 @@ export function DbDesignerTabView({ connection, meta, onUpdateMeta }: DbDesigner
                   disabled={effectiveReadOnly}
                   value={idxItem.columns.join(', ')}
                   onChange={(e) => {
-                    setDirty(true);
-                    setIndexes((p) =>
+                    set('dirty', true);
+                    set('indexes', (p) =>
                       p.map((x, j) =>
                         j === i
                           ? {
@@ -460,8 +472,10 @@ export function DbDesignerTabView({ connection, meta, onUpdateMeta }: DbDesigner
                     disabled={effectiveReadOnly}
                     label="UNIQUE"
                     onCheckedChange={(checked) => {
-                      setDirty(true);
-                      setIndexes((p) => p.map((x, j) => (j === i ? { ...x, unique: checked } : x)));
+                      set('dirty', true);
+                      set('indexes', (p) =>
+                        p.map((x, j) => (j === i ? { ...x, unique: checked } : x)),
+                      );
                     }}
                   />
                   <span>UNIQUE</span>
@@ -471,8 +485,8 @@ export function DbDesignerTabView({ connection, meta, onUpdateMeta }: DbDesigner
                     variant="ghost"
                     label={t('common.close')}
                     onClick={() => {
-                      setDirty(true);
-                      setIndexes((p) => p.filter((_, j) => j !== i));
+                      set('dirty', true);
+                      set('indexes', (p) => p.filter((_, j) => j !== i));
                     }}
                     className="h-[22px] w-[22px] px-0 text-status-deleted hover:text-status-deleted"
                   >
@@ -493,8 +507,8 @@ export function DbDesignerTabView({ connection, meta, onUpdateMeta }: DbDesigner
                   disabled={effectiveReadOnly}
                   value={fk.columnName}
                   onChange={(e) => {
-                    setDirty(true);
-                    setForeignKeys((p) =>
+                    set('dirty', true);
+                    set('foreignKeys', (p) =>
                       p.map((x, j) => (j === i ? { ...x, columnName: e.target.value } : x)),
                     );
                   }}
@@ -506,8 +520,8 @@ export function DbDesignerTabView({ connection, meta, onUpdateMeta }: DbDesigner
                   disabled={effectiveReadOnly}
                   value={fk.refTable}
                   onChange={(e) => {
-                    setDirty(true);
-                    setForeignKeys((p) =>
+                    set('dirty', true);
+                    set('foreignKeys', (p) =>
                       p.map((x, j) => (j === i ? { ...x, refTable: e.target.value } : x)),
                     );
                   }}
@@ -518,8 +532,8 @@ export function DbDesignerTabView({ connection, meta, onUpdateMeta }: DbDesigner
                   disabled={effectiveReadOnly}
                   value={fk.refColumn}
                   onChange={(e) => {
-                    setDirty(true);
-                    setForeignKeys((p) =>
+                    set('dirty', true);
+                    set('foreignKeys', (p) =>
                       p.map((x, j) => (j === i ? { ...x, refColumn: e.target.value } : x)),
                     );
                   }}
@@ -530,8 +544,8 @@ export function DbDesignerTabView({ connection, meta, onUpdateMeta }: DbDesigner
                     variant="ghost"
                     label={t('common.close')}
                     onClick={() => {
-                      setDirty(true);
-                      setForeignKeys((p) => p.filter((_, j) => j !== i));
+                      set('dirty', true);
+                      set('foreignKeys', (p) => p.filter((_, j) => j !== i));
                     }}
                     className="h-[22px] w-[22px] px-0 text-status-deleted hover:text-status-deleted"
                   >

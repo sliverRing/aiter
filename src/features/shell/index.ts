@@ -1,3 +1,4 @@
+export { ACTIVITY_RAIL_WIDTH_PX, ActivityRail } from './ActivityRail';
 export { ShortcutsModal } from './ShortcutsModal';
 export { Titlebar } from './Titlebar';
 export { ToastOverlay } from './ToastOverlay';

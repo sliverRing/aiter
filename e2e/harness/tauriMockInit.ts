@@ -26,6 +26,17 @@ export interface AiterE2eBridge {
   emitPtyOutput: (ptyId: string, text: string) => void;
   emitTauriEvent: (event: string, payload: unknown) => void;
   getSpawnedPtys: () => SpawnedPtySnapshot[];
+  getPtyResizeCount: () => number;
+  getDbCalls: () => {
+    commits: number;
+    pages: number;
+    scans: number;
+    queries: { id: string; sql: string; confirmed: boolean }[];
+    cancellations: string[];
+  };
+  finishQuery: (id: string) => void;
+  finishCommit: () => void;
+  failNextDbRead: (kind: 'page' | 'scan') => void;
   getSavedProjectConfig: () => ProjectConfig;
   getCompiledFragmentShaders: () => string[];
   getClipboardText: () => string;
@@ -70,7 +81,7 @@ export function installTauriHarness(seed: MockHarnessSeed): void {
     const initial: PersistedState = {
       settings: structuredClone(seed.settings),
       projectConfig: structuredClone(seed.projectConfig),
-      hotExit: null,
+      hotExit: structuredClone(seed.database?.hotExit ?? null),
       savedWindows: seed.openProjectOnBoot
         ? [
             {
@@ -102,6 +113,48 @@ export function installTauriHarness(seed: MockHarnessSeed): void {
   };
 
   const compiledFragmentShaders: string[] = [];
+  let ptyResizeCount = 0;
+  const dbCalls: ReturnType<AiterE2eBridge['getDbCalls']> = {
+    pages: 0,
+    commits: 0,
+    scans: 0,
+    queries: [],
+    cancellations: [],
+  };
+  let pendingCommit: (() => void) | null = null;
+  let failRead: 'page' | 'scan' | null = null;
+  const checkRead = (kind: typeof failRead) => {
+    if (kind === failRead) {
+      failRead = null;
+      throw new Error('fixture temporarily offline');
+    }
+  };
+  const pendingQueries = new Map<string, () => void>();
+  const resultSet = (text: string, withOwners = false) => ({
+    columns: (withOwners ? ['id', 'name', 'owner'] : ['id', 'name']).map((name) => ({
+      name,
+      dataType: 'TEXT',
+      isPrimaryKey: name === 'id',
+      nullable: false,
+      comment: null,
+      fkTargetSchema: null,
+      fkTargetTable: name === 'owner' ? 'owners' : null,
+      fkTargetColumn: name === 'owner' ? 'id' : null,
+    })),
+    rows: (withOwners
+      ? [
+          ['1', text, 'A'],
+          ['2', 'second-cell', 'B'],
+        ]
+      : [['1', text]]
+    ).map((row) => row.map((value) => ({ cellType: 'text', text: value, isNull: false }))),
+    affectedRows: 0,
+    totalRows: 1,
+    truncated: false,
+    elapsedMs: 1,
+    sourceTable: 'items',
+    sourceSchema: null,
+  });
   if (typeof WebGL2RenderingContext !== 'undefined') {
     const proto = WebGL2RenderingContext.prototype;
     const nativeShaderSource = proto.shaderSource;
@@ -703,13 +756,89 @@ export function installTauriHarness(seed: MockHarnessSeed): void {
         return structuredClone(gitLogs);
       case 'docker_list_containers':
       case 'ssh_tunnel_status':
-      case 'db_connections_list':
       case 'db_discover_project_sources':
       case 'history_snapshots_list':
       case 'history_layouts_list':
       case 'history_commands_search':
       case 'history_drafts_search':
         return [];
+      case 'db_connections_list':
+        return structuredClone(seed.database?.connections ?? []);
+      case 'db_connect':
+      case 'db_session_status':
+        return {
+          connectionId: rec.connectionId,
+          connected: true,
+          effectiveReadOnly: false,
+          prodUnlockedUntilEpoch: null,
+          tunnelId: null,
+          tunnelLocalPort: null,
+          serverVersion: 'fixture',
+        };
+      case 'db_driver_status':
+        return [];
+      case 'db_schema_tree':
+        return {
+          connectionId: rec.connectionId,
+          engine: seed.database?.connections.find((c) => c.id === rec.connectionId)?.engine,
+          databaseName: null,
+          schemas: [],
+          fetchedAtEpoch: 0,
+        };
+      case 'db_table_page': {
+        dbCalls.pages++;
+        checkRead('page');
+        const req = rec.req as { table: string; filters: { value: string }[] };
+        return req.table === 'owners'
+          ? resultSet(`owner-${req.filters[0]?.value}`)
+          : resultSet('original-cell', true);
+      }
+      case 'db_redis_scan':
+        dbCalls.scans++;
+        checkRead('scan');
+        return {
+          nextCursor: '0',
+          keys: [{ key: 'fixture-key', valueType: 'string', ttlSecs: -1 }],
+        };
+      case 'db_query_exec': {
+        const id = String(rec.queryId);
+        const sql = String(rec.sql);
+        const confirmed = Boolean((rec.opts as { confirmUnsafe?: boolean })?.confirmUnsafe);
+        dbCalls.queries.push({ id, sql, confirmed });
+        const result = {
+          queryId: id,
+          resultSets: [resultSet('finished-query')],
+          elapsedMs: 1,
+          explainPlanJson: null,
+          requiresUnsafeConfirm: false,
+          riskKind: null,
+          riskPreviewSql: null,
+        };
+        if (sql.startsWith('DROP') && !confirmed)
+          Object.assign(result, { requiresUnsafeConfirm: true, riskPreviewSql: sql });
+        return new Promise((resolve) => {
+          pendingQueries.set(id, () => {
+            pendingQueries.delete(id);
+            resolve(result);
+          });
+        });
+      }
+      case 'db_query_cancel': {
+        const id = String(rec.queryId);
+        dbCalls.cancellations.push(id);
+        pendingQueries.get(id)?.();
+        return null;
+      }
+      case 'db_apply_mutations':
+        dbCalls.commits++;
+        return new Promise((resolve) => {
+          pendingCommit = () => {
+            pendingCommit = null;
+            resolve({ appliedRows: 1 });
+          };
+        });
+      case 'db_preview_mutations':
+        return { statements: ['UPDATE items SET name = ...'] };
       case 'history_ai_sessions_scan':
         return structuredClone(state.aiSessions);
       case 'history_ai_session_bind_latest':
@@ -829,6 +958,7 @@ export function installTauriHarness(seed: MockHarnessSeed): void {
         return null;
       }
       case 'pty_resize':
+        ptyResizeCount++;
         return null;
       case 'pty_kill': {
         const pty = livePtys.get(String(rec.ptyId ?? ''));
@@ -924,6 +1054,13 @@ export function installTauriHarness(seed: MockHarnessSeed): void {
         if (pty) sendPtyBytes(pty, text);
       },
       emitTauriEvent,
+      getPtyResizeCount: () => ptyResizeCount,
+      getDbCalls: () => structuredClone(dbCalls),
+      finishQuery: (id) => pendingQueries.get(id)?.(),
+      finishCommit: () => pendingCommit?.(),
+      failNextDbRead: (kind) => {
+        failRead = kind;
+      },
       getSpawnedPtys: () =>
         Array.from(livePtys.values())
           .filter((p) => !p.killed)

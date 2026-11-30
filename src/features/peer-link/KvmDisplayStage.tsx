@@ -1,4 +1,4 @@
-import { type PointerEvent as ReactPointerEvent, useRef, useState } from 'react';
+import { type PointerEvent as ReactPointerEvent, useEffect, useRef, useState } from 'react';
 
 import type {
   KvmEdgeSide,
@@ -17,20 +17,51 @@ export interface KvmDisplayStageProps {
   onAssignEdge: (peer: TrustedPeerInfo, edge: KvmEdgeSide, offset: number) => void;
 }
 
-interface DragState {
+const HOLD_TO_DRAG_MS = 175;
+const PRE_HOLD_CANCEL_PX = 14;
+
+interface PendingHoldState {
   peer: TrustedPeerInfo;
+  pointerId: number;
   startX: number;
   startY: number;
+  latestX: number;
+  latestY: number;
   origCenterX: number;
   origCenterY: number;
-  dx: number;
-  dy: number;
+  peerW: number;
+  peerH: number;
+  restX: number;
+  restY: number;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+interface DragState {
+  peer: TrustedPeerInfo;
+  pointerId: number;
+  anchorX: number;
+  anchorY: number;
+  origCenterX: number;
+  origCenterY: number;
+  peerW: number;
+  peerH: number;
+  restX: number;
+  restY: number;
+  tx: number;
+  ty: number;
   hoverEdge: KvmEdgeSide;
   hoverOffset: number;
 }
 
 function clampNum(val: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, val));
+}
+
+function dampedPull(delta: number, maxPull = 260, gain = 0.68): number {
+  const scaled = delta * gain;
+  const abs = Math.abs(scaled);
+  if (abs === 0) return 0;
+  return Math.sign(scaled) * maxPull * (1 - Math.exp(-abs / maxPull));
 }
 
 export function formatPeerPlatform(platform: string): string {
@@ -108,7 +139,13 @@ export function KvmDisplayStage({
 }: KvmDisplayStageProps) {
   const { t } = useI18n();
   const localBoxRef = useRef<HTMLDivElement | null>(null);
+  const pendingHoldRef = useRef<PendingHoldState | null>(null);
+  const dragStateRef = useRef<DragState | null>(null);
+  const onAssignEdgeRef = useRef(onAssignEdge);
+  onAssignEdgeRef.current = onAssignEdge;
+  const [pressingNodeId, setPressingNodeId] = useState<string | null>(null);
   const [dragState, setDragState] = useState<DragState | null>(null);
+  dragStateRef.current = dragState;
 
   const { kvm, trustedPeers, discoveredPeers } = snapshot;
   const ownPeers = trustedPeers.filter((p) => p.scope === 'own-device' && p.signatureValid);
@@ -126,59 +163,221 @@ export function KvmDisplayStage({
   const unassignedOwnPeer = ownPeers.find((p) => p.kvmEdge === null);
   const firstDiscovered = discoveredPeers[0];
 
-  const handlePointerDown = (peer: TrustedPeerInfo, e: ReactPointerEvent<HTMLDivElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    e.currentTarget.setPointerCapture(e.pointerId);
-    setDragState({
-      peer,
-      startX: e.clientX,
-      startY: e.clientY,
-      origCenterX: rect.left + rect.width / 2,
-      origCenterY: rect.top + rect.height / 2,
-      dx: 0,
-      dy: 0,
-      hoverEdge: peer.kvmEdge ?? 'right',
-      hoverOffset: peer.kvmOffset,
-    });
-  };
-
-  const handlePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (!dragState) return;
-    const dx = e.clientX - dragState.startX;
-    const dy = e.clientY - dragState.startY;
-    let hoverEdge = dragState.hoverEdge;
-    let hoverOffset = dragState.hoverOffset;
-
-    const localRect = localBoxRef.current?.getBoundingClientRect();
-    if (localRect && localRect.width > 0 && localRect.height > 0) {
-      const cx = dragState.origCenterX + dx;
-      const cy = dragState.origCenterY + dy;
-      const relX = cx - (localRect.left + localRect.width / 2);
-      const relY = cy - (localRect.top + localRect.height / 2);
-      if (Math.abs(relX) / localRect.width >= Math.abs(relY) / localRect.height) {
-        hoverEdge = relX < 0 ? 'left' : 'right';
-        const raw = Math.round((relY / localRect.height) * 1000);
-        hoverOffset = Math.abs(raw) <= 75 ? 0 : clampNum(raw, -450, 450);
-      } else {
-        hoverEdge = relY < 0 ? 'top' : 'bottom';
-        const raw = Math.round((relX / localRect.width) * 1000);
-        hoverOffset = Math.abs(raw) <= 75 ? 0 : clampNum(raw, -450, 450);
+  useEffect(() => {
+    const cancelHold = () => {
+      const hold = pendingHoldRef.current;
+      if (hold) {
+        clearTimeout(hold.timer);
+        pendingHoldRef.current = null;
       }
+      setPressingNodeId(null);
+    };
+
+    const finishDrag = (commit: boolean) => {
+      cancelHold();
+      const current = dragStateRef.current;
+      if (!current) return;
+      dragStateRef.current = null;
+      setDragState(null);
+      if (
+        commit &&
+        (current.hoverEdge !== current.peer.kvmEdge ||
+          current.hoverOffset !== current.peer.kvmOffset)
+      ) {
+        onAssignEdgeRef.current(current.peer, current.hoverEdge, current.hoverOffset);
+      }
+    };
+
+    const onWindowPointerMove = (ev: PointerEvent) => {
+      const hold = pendingHoldRef.current;
+      if (hold && ev.pointerId === hold.pointerId) {
+        if ((ev.buttons & 1) === 0) {
+          cancelHold();
+          return;
+        }
+        hold.latestX = ev.clientX;
+        hold.latestY = ev.clientY;
+        const dist = Math.hypot(ev.clientX - hold.startX, ev.clientY - hold.startY);
+        if (dist > PRE_HOLD_CANCEL_PX) {
+          cancelHold();
+        }
+        return;
+      }
+
+      const drag = dragStateRef.current;
+      if (!drag || ev.pointerId !== drag.pointerId) return;
+      if ((ev.buttons & 1) === 0) {
+        finishDrag(true);
+        return;
+      }
+
+      const pullX = dampedPull(ev.clientX - drag.anchorX);
+      const pullY = dampedPull(ev.clientY - drag.anchorY);
+      let hoverEdge = drag.hoverEdge;
+      let hoverOffset = drag.hoverOffset;
+      let tx = drag.restX + pullX;
+      let ty = drag.restY + pullY;
+
+      const localRect = localBoxRef.current?.getBoundingClientRect();
+      if (localRect && localRect.width > 0 && localRect.height > 0) {
+        const localCx = localRect.left + localRect.width / 2;
+        const localCy = localRect.top + localRect.height / 2;
+        const virtualCx = drag.origCenterX + pullX;
+        const virtualCy = drag.origCenterY + pullY;
+        const relX = virtualCx - localCx;
+        const relY = virtualCy - localCy;
+
+        if (Math.abs(relX) / localRect.width >= Math.abs(relY) / localRect.height) {
+          hoverEdge = relX < 0 ? 'left' : 'right';
+          const raw = Math.round((relY / localRect.height) * 1000);
+          hoverOffset = Math.abs(raw) <= 85 ? 0 : clampNum(raw, -450, 450);
+          const slotCx =
+            hoverEdge === 'left'
+              ? localRect.left - 14 - drag.peerW / 2
+              : localRect.right + 14 + drag.peerW / 2;
+          const slotCy = localCy + (hoverOffset / 1000) * localRect.height;
+          tx += (slotCx - virtualCx) * 0.22;
+          ty += (slotCy - virtualCy) * 0.22;
+        } else {
+          hoverEdge = relY < 0 ? 'top' : 'bottom';
+          const raw = Math.round((relX / localRect.width) * 1000);
+          hoverOffset = Math.abs(raw) <= 85 ? 0 : clampNum(raw, -450, 450);
+          const slotCx = localCx + (hoverOffset / 1000) * localRect.width;
+          const slotCy =
+            hoverEdge === 'top'
+              ? localRect.top - 14 - drag.peerH / 2
+              : localRect.bottom + 14 + drag.peerH / 2;
+          tx += (slotCx - virtualCx) * 0.22;
+          ty += (slotCy - virtualCy) * 0.22;
+        }
+      }
+
+      const next: DragState = { ...drag, tx, ty, hoverEdge, hoverOffset };
+      dragStateRef.current = next;
+      setDragState(next);
+    };
+
+    const onWindowPointerUp = () => finishDrag(true);
+    const onWindowCancel = () => finishDrag(false);
+
+    window.addEventListener('pointermove', onWindowPointerMove);
+    window.addEventListener('pointerup', onWindowPointerUp);
+    window.addEventListener('pointercancel', onWindowCancel);
+    window.addEventListener('blur', onWindowCancel);
+    return () => {
+      cancelHold();
+      window.removeEventListener('pointermove', onWindowPointerMove);
+      window.removeEventListener('pointerup', onWindowPointerUp);
+      window.removeEventListener('pointercancel', onWindowCancel);
+      window.removeEventListener('blur', onWindowCancel);
+    };
+  }, []);
+
+  const handlePointerDown = (
+    peer: TrustedPeerInfo,
+    restX: number,
+    restY: number,
+    peerW: number,
+    peerH: number,
+    e: ReactPointerEvent<HTMLDivElement>,
+  ) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    if (pendingHoldRef.current) {
+      clearTimeout(pendingHoldRef.current.timer);
+      pendingHoldRef.current = null;
     }
-    setDragState({ ...dragState, dx, dy, hoverEdge, hoverOffset });
+    const rect = e.currentTarget.getBoundingClientRect();
+    const origCenterX = rect.left + rect.width / 2;
+    const origCenterY = rect.top + rect.height / 2;
+    const pointerId = e.pointerId;
+    const startX = e.clientX;
+    const startY = e.clientY;
+
+    const timer = setTimeout(() => {
+      const hold = pendingHoldRef.current;
+      if (!hold || hold.pointerId !== pointerId) return;
+      pendingHoldRef.current = null;
+      setPressingNodeId(null);
+      const initial: DragState = {
+        peer,
+        pointerId,
+        anchorX: hold.latestX,
+        anchorY: hold.latestY,
+        origCenterX,
+        origCenterY,
+        peerW,
+        peerH,
+        restX,
+        restY,
+        tx: restX,
+        ty: restY,
+        hoverEdge: peer.kvmEdge ?? 'right',
+        hoverOffset: peer.kvmOffset,
+      };
+      dragStateRef.current = initial;
+      setDragState(initial);
+    }, HOLD_TO_DRAG_MS);
+
+    pendingHoldRef.current = {
+      peer,
+      pointerId,
+      startX,
+      startY,
+      latestX: startX,
+      latestY: startY,
+      origCenterX,
+      origCenterY,
+      peerW,
+      peerH,
+      restX,
+      restY,
+      timer,
+    };
+    setPressingNodeId(peer.nodeId);
   };
 
-  const handlePointerUp = () => {
-    if (!dragState) return;
-    const { peer, hoverEdge, hoverOffset } = dragState;
-    setDragState(null);
-    if (hoverEdge !== peer.kvmEdge || hoverOffset !== peer.kvmOffset) {
-      onAssignEdge(peer, hoverEdge, hoverOffset);
-    }
+  const renderDropBadge = (edge: KvmEdgeSide, label: string, posClass: string) => {
+    if (!dragState || peerAtEdge(edge)) return null;
+    const isOver = dragState.hoverEdge === edge;
+    return (
+      <div
+        data-kvm-drop-edge={edge}
+        data-drop-over={isOver ? 'true' : 'false'}
+        aria-hidden="true"
+        className={[
+          'kvm-monitor-ghost pointer-events-none absolute z-10 flex items-center justify-center rounded-skin-sm px-2.5 py-1 text-[10px] font-medium transition-all duration-150',
+          isOver ? 'scale-105 text-accent-alt' : 'opacity-75 text-muted',
+          posClass,
+        ].join(' ')}
+      >
+        {label}
+      </div>
+    );
   };
 
   const renderLocalMonitor = (showStand: boolean) => (
-    <div className="flex flex-col items-center select-none">
+    <div className="relative flex flex-col items-center select-none">
+      {renderDropBadge(
+        'top',
+        t('peerLink.kvmEdgeTop'),
+        '-top-[30px] left-1/2 -translate-x-1/2 h-[22px] min-w-[64px]',
+      )}
+      {renderDropBadge(
+        'bottom',
+        t('peerLink.kvmEdgeBottom'),
+        '-bottom-[30px] left-1/2 -translate-x-1/2 h-[22px] min-w-[64px]',
+      )}
+      {renderDropBadge(
+        'left',
+        t('peerLink.kvmEdgeLeft'),
+        '-left-[64px] top-1/2 -translate-y-1/2 h-[48px] w-[52px]',
+      )}
+      {renderDropBadge(
+        'right',
+        t('peerLink.kvmEdgeRight'),
+        '-right-[64px] top-1/2 -translate-y-1/2 h-[48px] w-[52px]',
+      )}
       <div
         ref={localBoxRef}
         data-active={kvm.activeTargetNodeId === null ? 'true' : 'false'}
@@ -224,27 +423,13 @@ export function KvmDisplayStage({
     </div>
   );
 
-  const renderSlotOrPeer = (edge: KvmEdgeSide, label: string) => {
+  const renderDockedPeer = (edge: KvmEdgeSide) => {
     const peer = peerAtEdge(edge);
-    const isDraggingThis = Boolean(peer && dragState?.peer.nodeId === peer.nodeId);
+    if (!peer) return null;
+    const isDraggingThis = dragState?.peer.nodeId === peer.nodeId;
+    const isPressingThis = pressingNodeId === peer.nodeId;
     const isDropOver = dragState?.hoverEdge === edge;
     const horizontal = edge === 'left' || edge === 'right';
-
-    if (!peer) {
-      if (!dragState) return null;
-      return (
-        <div
-          data-kvm-drop-edge={edge}
-          data-drop-over={isDropOver ? 'true' : 'false'}
-          className={[
-            'kvm-monitor-ghost flex items-center justify-center text-[10.5px] font-medium text-secondary',
-            horizontal ? 'h-[82px] w-[112px]' : 'h-[40px] w-[142px]',
-          ].join(' ')}
-        >
-          {label}
-        </div>
-      );
-    }
 
     const peerDims = calcMonitorDims(
       peer.peerScreenWidth ?? 1920,
@@ -254,12 +439,8 @@ export function KvmDisplayStage({
     const offsetPx = horizontal
       ? Math.round((peer.kvmOffset / 1000) * localDims.h)
       : Math.round((peer.kvmOffset / 1000) * localDims.w);
-    const restTransform =
-      offsetPx !== 0
-        ? horizontal
-          ? `translate3d(0, ${offsetPx}px, 0)`
-          : `translate3d(${offsetPx}px, 0, 0)`
-        : undefined;
+    const restX = horizontal ? 0 : offsetPx;
+    const restY = horizontal ? offsetPx : 0;
 
     const ready = peer.connected && peer.rttMs !== null && peer.rttMs < 50;
     const active = kvm.activeTargetNodeId === peer.nodeId;
@@ -268,21 +449,29 @@ export function KvmDisplayStage({
         ? `${peer.peerScreenWidth}×${peer.peerScreenHeight}`
         : null;
 
+    const transformVal =
+      isDraggingThis && dragState
+        ? `translate3d(${Math.round(dragState.tx)}px, ${Math.round(dragState.ty)}px, 0) scale(1.03)`
+        : isPressingThis
+          ? `translate3d(${restX}px, ${restY}px, 0) scale(0.985)`
+          : restX !== 0 || restY !== 0
+            ? `translate3d(${restX}px, ${restY}px, 0)`
+            : undefined;
+
     return (
       <div
         data-kvm-drop-edge={edge}
-        onPointerDown={(e) => handlePointerDown(peer, e)}
-        onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
-        onPointerCancel={handlePointerUp}
-        style={
-          isDraggingThis && dragState
-            ? { transform: `translate3d(${dragState.dx}px, ${dragState.dy}px, 0)`, zIndex: 20 }
-            : restTransform
-              ? { transform: restTransform }
-              : undefined
-        }
-        className="flex cursor-grab flex-col items-center select-none active:cursor-grabbing"
+        data-dragging={isDraggingThis ? 'true' : 'false'}
+        onPointerDown={(e) => handlePointerDown(peer, restX, restY, peerDims.w, peerDims.h, e)}
+        style={{
+          transform: transformVal,
+          zIndex: isDraggingThis ? 30 : undefined,
+          transition: isDraggingThis ? 'none' : 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)',
+        }}
+        className={[
+          'flex flex-col items-center touch-none select-none',
+          isDraggingThis ? 'cursor-grabbing' : 'cursor-grab',
+        ].join(' ')}
       >
         <div
           data-active={active || isDropOver ? 'true' : 'false'}
@@ -432,18 +621,18 @@ export function KvmDisplayStage({
           </div>
         </div>
       ) : (
-        <div className="flex flex-col items-center justify-center gap-2 py-2">
-          {renderSlotOrPeer('top', t('peerLink.kvmEdgeTop'))}
+        <div className="flex flex-col items-center justify-center gap-2 py-4">
+          {renderDockedPeer('top')}
           {topPeer ? <span className="kvm-seam-bar h-[2.5px] w-[58px]" /> : null}
           <div className="flex items-center justify-center gap-2">
-            {renderSlotOrPeer('left', t('peerLink.kvmEdgeLeft'))}
+            {renderDockedPeer('left')}
             {leftPeer ? <span className="kvm-seam-bar -mt-2 h-[48px] w-[2.5px]" /> : null}
             {renderLocalMonitor(!bottomPeer)}
             {rightPeer ? <span className="kvm-seam-bar -mt-2 h-[48px] w-[2.5px]" /> : null}
-            {renderSlotOrPeer('right', t('peerLink.kvmEdgeRight'))}
+            {renderDockedPeer('right')}
           </div>
           {bottomPeer ? <span className="kvm-seam-bar h-[2.5px] w-[58px]" /> : null}
-          {renderSlotOrPeer('bottom', t('peerLink.kvmEdgeBottom'))}
+          {renderDockedPeer('bottom')}
         </div>
       )}
     </div>

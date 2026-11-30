@@ -117,3 +117,28 @@ pub async fn peer_link_panic_disconnect(
 ) -> Result<PeerLinkStatusSnapshot, AppError> {
     Ok(state.peer_link.panic_disconnect())
 }
+
+#[tauri::command]
+pub async fn peer_link_reveal_beam(
+    state: State<'_, AppState>,
+    beam_id: String,
+) -> Result<(), AppError> {
+    let saved = state
+        .peer_link
+        .snapshot()
+        .recent_beams
+        .into_iter()
+        .find(|item| item.id == beam_id)
+        .and_then(|item| item.saved_path)
+        .ok_or_else(|| AppError::new(ErrorCode::FsError, "Beam file path unavailable"))?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let target = std::path::Path::new(&saved);
+        if !target.exists() {
+            return Err(AppError::new(ErrorCode::FsError, saved));
+        }
+        tauri_plugin_opener::reveal_item_in_dir(target)
+            .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))
+    })
+    .await
+    .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?
+}

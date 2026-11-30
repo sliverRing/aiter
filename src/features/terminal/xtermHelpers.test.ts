@@ -10,8 +10,24 @@ import {
   type LinkLineLike,
   createOsc8LinkHandler,
   mapStringRangeToCellRange,
+  readPaneTailSync,
+  registerPaneTailReader,
   shouldInterceptTuiLinkClick,
 } from './xtermHelpers';
+
+it('reuses terminal tails until their own buffer changes, including an empty buffer', () => {
+  const read = vi.fn(() => ['first']);
+  const registration = registerPaneTailReader('a', read);
+  expect(readPaneTailSync('a')).toEqual(['first']);
+  expect(readPaneTailSync('a')).toEqual(['first']);
+  expect(read).toHaveBeenCalledTimes(1);
+  registration.invalidate();
+  read.mockReturnValue([]);
+  expect(readPaneTailSync('a')).toEqual([]);
+  expect(read).toHaveBeenCalledTimes(2);
+  registration.dispose();
+  expect(readPaneTailSync('a')).toBeNull();
+});
 
 function buildMockWideLine(tokens: Array<{ ch: string; width: number }>): LinkLineLike {
   const cells: LinkCellLike[] = [];

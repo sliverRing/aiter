@@ -26,6 +26,7 @@ vi.mock('@/core/ipc', () => ({
   peerLinkCheckAccessibility: ipcMocks.peerLinkCheckAccessibility,
   peerLinkToggleKvmLock: vi.fn(),
   peerLinkPanicDisconnect: vi.fn(),
+  peerLinkRevealBeam: vi.fn(),
   clipboardWriteText: vi.fn(),
   fsRevealInOs: vi.fn(),
   pickLocalUploadFiles: vi.fn(() => Promise.resolve([])),
@@ -236,12 +237,54 @@ describe('Peer Link & Seamless KVM store and components', () => {
     expect(usePeerLinkStore.getState().activeTab).toBe('devices');
   });
 
-  it('renders PeerBeamPanel with connected peer target and recent screenshot drop', () => {
+  it('renders PeerBeamPanel with OS-aware file reveal action and distinct text copy preview', () => {
     const snap = sampleSnapshot();
-    const html = renderToStaticMarkup(<PeerBeamPanel snapshot={snap} />);
-    expect(html).toContain('Win11-PC');
-    expect(html).toContain('clipboard-120000.png');
-    expect(html).toContain('/tmp/aiter-clips/clipboard-120000.png');
+    const mixedSnap: PeerLinkStatusSnapshot = {
+      ...snap,
+      recentBeams: [
+        ...snap.recentBeams,
+        {
+          id: 'beam-file-1',
+          fromNodeId: 'b'.repeat(64),
+          fromName: 'DESKTOP-TQ028A9',
+          kind: 'file',
+          title: 'uninstall.exe',
+          textContent: null,
+          byteLen: 2_411_724,
+          savedPath: '/Users/dev/Downloads/uninstall.exe',
+          pendingAccept: false,
+          createdAtMs: 1700000005000,
+        },
+        {
+          id: 'beam-text-1',
+          fromNodeId: 'b'.repeat(64),
+          fromName: 'DESKTOP-TQ028A9',
+          kind: 'text',
+          title: '你好世界',
+          textContent: '你好世界\necho ok',
+          byteLen: 19,
+          savedPath: null,
+          pendingAccept: false,
+          createdAtMs: 1700000010000,
+        },
+      ],
+    };
+    const macHtml = renderToStaticMarkup(<PeerBeamPanel snapshot={mixedSnap} />);
+    expect(macHtml).toContain('Win11-PC');
+    expect(macHtml).toContain('uninstall.exe');
+    expect(macHtml).toContain('在访达中显示');
+    expect(macHtml).toContain('你好世界');
+
+    const origNav = globalThis.navigator;
+    vi.stubGlobal('navigator', { platform: 'Win32', userAgent: 'Windows NT 10.0' });
+    try {
+      const winHtml = renderToStaticMarkup(<PeerBeamPanel snapshot={mixedSnap} />);
+      expect(winHtml).toContain('在资源管理器中显示');
+      expect(winHtml).not.toContain('Finder');
+      expect(winHtml).not.toContain('访达');
+    } finally {
+      vi.stubGlobal('navigator', origNav);
+    }
   });
 
   it('auto-opens modal when an incoming SAS confirmation arrives and one-click beams when 1 peer is online', async () => {

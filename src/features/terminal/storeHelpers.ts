@@ -494,10 +494,10 @@ export function captureLayoutSyncWithGhostTails(
 ): ProjectLastLayout {
   const enriched: Record<string, PaneModel> = {};
   for (const [id, pane] of Object.entries(panes)) {
-    const syncTail = pane.mode === 'terminal' ? readPaneTailSync(id, 200) : [];
+    const syncTail = pane.mode === 'terminal' ? readPaneTailSync(id, 200) : null;
     enriched[id] = {
       ...pane,
-      ghostTailLines: syncTail.length > 0 ? syncTail : pane.ghostTailLines,
+      ghostTailLines: syncTail ?? pane.ghostTailLines,
     };
   }
   return buildLastLayout(tabs, activeTabId, enriched);
@@ -516,13 +516,13 @@ export async function captureLayoutWithGhostTails(
         return;
       }
       const syncTail = readPaneTailSync(id, 200);
-      if (syncTail.length > 0) {
+      if (syncTail !== null) {
         enriched[id] = { ...pane, ghostTailLines: syncTail };
         return;
       }
       if (pane.ptyId) {
         const res = await ptyReadTail(pane.ptyId, 200).catch(() => null);
-        if (res && res.lines.length > 0) {
+        if (res) {
           enriched[id] = { ...pane, ghostTailLines: res.lines };
           return;
         }

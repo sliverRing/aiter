@@ -298,10 +298,42 @@ pub fn prepare_shell_integration_with_command(
     original_zdotdir: Option<&str>,
     command: Option<&str>,
     args: &[String],
+) -> std::io::Result<Option<PreparedShellLaunch>> {
+    let command = command.map(str::trim).filter(|name| !name.is_empty());
+    #[cfg(any(windows, test))]
+    if let Some(shell) = super::windows_shell::WindowsShell::from_name(shell_name(shell)) {
+        return shell.prepare(command, args).map(Some);
+    }
+    Ok(prepare_posix_launch(
+        base_dir,
+        shell,
+        original_zdotdir,
+        command,
+        args,
+    ))
+}
+
+pub(super) fn shell_name(shell: &str) -> &str {
+    let name = shell.rsplit(['/', '\\']).next().unwrap_or(shell);
+    name.rsplit_once('.')
+        .filter(|(_, ext)| ext.eq_ignore_ascii_case("exe"))
+        .map_or(name, |(stem, _)| {
+            ["bash", "fish", "zsh"]
+                .into_iter()
+                .find(|known| stem.eq_ignore_ascii_case(known))
+                .unwrap_or(stem)
+        })
+}
+
+fn prepare_posix_launch(
+    base_dir: &Path,
+    shell: &str,
+    original_zdotdir: Option<&str>,
+    command: Option<&str>,
+    args: &[String],
 ) -> Option<PreparedShellLaunch> {
-    let clean_cmd = command.map(str::trim).filter(|c| !c.is_empty());
     let mut launch = prepare_shell_integration(base_dir, shell, original_zdotdir)?;
-    let Some(bin) = clean_cmd else {
+    let Some(bin) = command else {
         return Some(launch);
     };
 
@@ -312,7 +344,7 @@ pub fn prepare_shell_integration_with_command(
     }
     let full_cmd = cmd_parts.join(" ");
 
-    let base = Path::new(shell).file_name().and_then(|s| s.to_str())?;
+    let base = shell_name(shell);
     match base {
         "zsh" => {
             let zsh_dir = base_dir.join("zsh");
@@ -380,7 +412,7 @@ fn prepare_shell_integration(
     shell: &str,
     original_zdotdir: Option<&str>,
 ) -> Option<PreparedShellLaunch> {
-    let base = Path::new(shell).file_name().and_then(|s| s.to_str())?;
+    let base = shell_name(shell);
     let mut extra_env = HashMap::new();
 
     match base {
@@ -418,6 +450,9 @@ fn prepare_shell_integration(
             fs::create_dir_all(base_dir).ok()?;
             let bash_init = base_dir.join("init.bash");
             write_if_changed(&bash_init, BASH_INIT_SCRIPT).ok()?;
+            // Git for Windows/MSYS login profiles otherwise change to HOME.
+            #[cfg(windows)]
+            extra_env.insert("CHERE_INVOKING".into(), "1".into());
             Some(PreparedShellLaunch {
                 argv: vec![
                     "--rcfile".to_string(),
@@ -544,7 +579,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn validates_shell_syntax_and_bash_exit_code_preservation() {
+    fn validates_shell_syntax_and_bash_exit_code_preservation() -> std::io::Result<()> {
         use std::process::Command;
 
         let si_root = temp_base("exec");
@@ -609,7 +644,7 @@ mod tests {
             None,
             Some("eval"),
             &["echo hi".to_string()],
-        ) {
+        )? {
             assert_eq!(cmd_launch.argv.len(), 4);
             assert!(cmd_launch.argv[3].contains("AITER_EXTRA_PATH_DIR"));
             assert!(cmd_launch.argv[3].contains("AITER_NOTIFY_INITIAL_CMD"));
@@ -617,5 +652,6 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&si_root);
+        Ok(())
     }
 }

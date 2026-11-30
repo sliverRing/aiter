@@ -87,7 +87,7 @@ export function isTerminalProtocolReply(data: string): boolean {
 }
 
 /**
- * Registers DEC Mode 2026, DEC Mode 2031, DECRQM (?2026$p / ?2031$p), XTVERSION,
+ * Registers DEC Mode 2031, its status query, XTVERSION,
  * XTGETTCAP, OSC 4/10/11/12, OSC 7501, modifyOtherKeys, and Kitty keyboard stacks.
  */
 export function registerTerminalProtocolHandlers({
@@ -99,7 +99,6 @@ export function registerTerminalProtocolHandlers({
   onColorSchemeModeChange,
   allowScrollbackClear,
 }: TerminalProtocolOptions): TerminalProtocolController {
-  let syncUpdateEnabled = false;
   let colorSchemeEnabled = false;
   const normalKittyStack: number[] = [];
   const altKittyStack: number[] = [];
@@ -126,10 +125,6 @@ export function registerTerminalProtocolHandlers({
   disposables.push(
     terminal.parser.registerCsiHandler({ prefix: '?', final: 'h' }, (params) => {
       if (params.length !== 1) return false;
-      if (params[0] === 2026) {
-        syncUpdateEnabled = true;
-        return true;
-      }
       if (params[0] === 2031) {
         colorSchemeEnabled = true;
         onColorSchemeModeChange?.(true);
@@ -146,10 +141,6 @@ export function registerTerminalProtocolHandlers({
         altModifyOtherKeys = 0;
       }
       if (params.length !== 1) return false;
-      if (params[0] === 2026) {
-        syncUpdateEnabled = false;
-        return true;
-      }
       if (params[0] === 2031) {
         colorSchemeEnabled = false;
         onColorSchemeModeChange?.(false);
@@ -202,10 +193,6 @@ export function registerTerminalProtocolHandlers({
       { prefix: '?', intermediates: '$', final: 'p' },
       (params) => {
         if (params.length !== 1) return false;
-        if (params[0] === 2026) {
-          onWriteReply(formatDecrpmReply(2026, syncUpdateEnabled ? 1 : 2));
-          return true;
-        }
         if (params[0] === 2031) {
           onWriteReply(formatDecrpmReply(2031, colorSchemeEnabled ? 1 : 2));
           return true;

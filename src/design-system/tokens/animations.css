@@ -337,7 +337,6 @@
     animation: tab-chip-in var(--duration-panel) var(--ease-snappy) both;
   }
 
-  .tab-stage-enter,
   .panel-content-enter {
     animation: soft-stage-enter var(--duration-panel) var(--ease-snappy) both;
   }
@@ -459,7 +458,6 @@
   .cm-aiter-flash-line,
   .modal-enter,
   .tab-enter,
-  .tab-stage-enter,
   .panel-content-enter,
   .stage-slide-right,
   .stage-slide-left,

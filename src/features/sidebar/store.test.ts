@@ -103,12 +103,12 @@ describe('useTreeStore sidebar view & folder state persistence across app restar
     useTreeStore.getState().reset();
   });
 
-  it('restores activeView (e.g. database) and expanded directories after process restart even in non-git folders', async () => {
+  it('restores activeView (e.g. search) and expanded directories after process restart even in non-git folders', async () => {
     await useTreeStore.getState().initProject('/repo/demo');
-    useTreeStore.getState().setActiveView('database');
+    useTreeStore.getState().setActiveView('search');
     await useTreeStore.getState().toggleDir('docs');
 
-    expect(useTreeStore.getState().activeView).toBe('database');
+    expect(useTreeStore.getState().activeView).toBe('search');
     expect(useTreeStore.getState().expandedDirs.docs).toBe(true);
 
     // Simulate cold process restart: store resets in memory, then re-initializes the project
@@ -116,9 +116,9 @@ describe('useTreeStore sidebar view & folder state persistence across app restar
     expect(useTreeStore.getState().activeView).toBe('tree');
 
     await useTreeStore.getState().initProject('/repo/demo');
-    // Even after gitStatus reports isRepo: false, 'database' view and expanded 'docs' stay intact
+    // Even after gitStatus reports isRepo: false, 'search' view and expanded 'docs' stay intact
     await Promise.resolve();
-    expect(useTreeStore.getState().activeView).toBe('database');
+    expect(useTreeStore.getState().activeView).toBe('search');
     expect(useTreeStore.getState().expandedDirs.docs).toBe(true);
     expect(useTreeStore.getState().childrenByDir.docs).toHaveLength(1);
   });

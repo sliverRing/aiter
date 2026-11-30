@@ -18,6 +18,7 @@ pub enum NativeLocale {
 #[derive(Debug, Clone, Copy)]
 pub struct NativeMenuStrings {
     pub about: &'static str,
+    pub settings: &'static str,
     pub services: &'static str,
     pub hide: &'static str,
     pub hide_others: &'static str,
@@ -54,6 +55,7 @@ pub struct NativeMenuStrings {
 
 const ZH_CN_STRINGS: NativeMenuStrings = NativeMenuStrings {
     about: "关于 Aiter",
+    settings: "设置...",
     services: "服务",
     hide: "隐藏 Aiter",
     hide_others: "隐藏其他",
@@ -90,6 +92,7 @@ const ZH_CN_STRINGS: NativeMenuStrings = NativeMenuStrings {
 
 const EN_US_STRINGS: NativeMenuStrings = NativeMenuStrings {
     about: "About Aiter",
+    settings: "Settings...",
     services: "Services",
     hide: "Hide Aiter",
     hide_others: "Hide Others",
@@ -388,6 +391,8 @@ pub fn sync_app_menu(app: &AppHandle, pref: LocalePreference) -> tauri::Result<(
     let pkg_name = app.package_info().name.clone();
     let about = PredefinedMenuItem::about(app, Some(s.about), None)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
+    let settings = MenuItem::with_id(app, "app.settings", s.settings, true, Some("CmdOrCtrl+,"))?;
+    let sep_prefs = PredefinedMenuItem::separator(app)?;
     let services = PredefinedMenuItem::services(app, Some(s.services))?;
     let sep2 = PredefinedMenuItem::separator(app)?;
     let hide = PredefinedMenuItem::hide(app, Some(s.hide))?;
@@ -402,6 +407,8 @@ pub fn sync_app_menu(app: &AppHandle, pref: LocalePreference) -> tauri::Result<(
         &[
             &about,
             &sep1,
+            &settings,
+            &sep_prefs,
             &services,
             &sep2,
             &hide,

@@ -46,8 +46,8 @@ test.describe('WebKit WebGL2 Highp Pipeline, Terminal Protocol & 8-Skin Switchin
     const html = appPage.locator('html');
     await expect(html).toHaveAttribute('data-skin', 'obsidian-pro');
 
-    // Open Settings -> verify General has no redundant startup mode toggle, and CLI & Snippets supports inline create/edit
-    await appPage.locator('header button[aria-label="设置"]').click();
+    // Open Settings via Left Activity Rail -> verify General has no redundant startup mode toggle, and CLI & Snippets supports inline create/edit
+    await appPage.locator('[data-activity-rail="true"] button[aria-label="设置"]').click();
     const settingsDialog = appPage.getByRole('dialog', { name: '设置' });
     await expect(settingsDialog).toBeVisible();
     await expect(settingsDialog.getByText('启动时打开')).toHaveCount(0);

@@ -34,6 +34,7 @@ export interface DbGlassTabMeta {
   initialSort?: DbSortSpec | null | undefined;
   initialViewMode?: 'data' | 'structure' | 'ddl' | undefined;
   viewModeNonce?: number | undefined;
+  queryNonce?: number | undefined;
   envTag?: DbEnvTag | undefined;
 }
 
@@ -49,6 +50,7 @@ export interface LargeFileChunkState {
 }
 
 export interface GlassTabState {
+  readonly lifetime: object;
   id: string;
   kind: GlassTabKind;
   title: string;

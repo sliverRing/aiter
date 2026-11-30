@@ -150,6 +150,7 @@ export async function executeAction(actionId: ActionId): Promise<boolean> {
     hasBlockingModal: anyModal,
     peekOpen: peek.isOpen,
     peekPresentation: peek.presentation,
+    terminalHidden: ws.workspaceKind === 'database-workbench' && !ws.dbTerminalOpen,
   });
 
   if (
@@ -199,6 +200,11 @@ export async function executeAction(actionId: ActionId): Promise<boolean> {
       }
       if (ws.workspaceKind === 'ssh-workbench') {
         if (ws.sidebarCollapsed) ws.toggleSidebar();
+        useRemoteStore.getState().focusWorkbenchSearch();
+        return true;
+      }
+      if (ws.workspaceKind === 'local-project') {
+        ws.setActiveRailDomain('remote');
         useRemoteStore.getState().focusWorkbenchSearch();
         return true;
       }
@@ -265,6 +271,11 @@ export async function executeAction(actionId: ActionId): Promise<boolean> {
         ws.toggleSidebar();
         return true;
       }
+      if (ws.workspaceKind === 'local-project') {
+        closeOtherOverlays();
+        ws.setActiveRailDomain('database');
+        return true;
+      }
       if (
         !inWorkspace ||
         ws.workspaceKind === 'remote-sftp' ||
@@ -310,7 +321,11 @@ export async function executeAction(actionId: ActionId): Promise<boolean> {
     case 'workspace.projectSearch':
       if (!hasProject) return false;
       closeOtherOverlays();
-      if (ws.sidebarCollapsed) ws.toggleSidebar();
+      if (ws.workspaceKind === 'local-project') {
+        ws.setActiveRailDomain('project');
+      } else if (ws.sidebarCollapsed) {
+        ws.toggleSidebar();
+      }
       useTreeStore.getState().setActiveView('search');
       useSearchStore.getState().requestFocus();
       return true;

@@ -1,6 +1,6 @@
 use std::borrow::Cow;
-use std::fs;
-use std::io::Cursor;
+use std::fs::{self, OpenOptions};
+use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
 
 use arboard::{Clipboard, ImageData};
@@ -152,6 +152,7 @@ pub fn materialize_inbound_beam(
     let now_ms = Utc::now().timestamp_millis();
     let byte_len = u64::try_from(pkt.payload.len()).unwrap_or(0);
 
+    let title = display_beam_title(pkt.kind, &pkt.title);
     if scope != PeerCapabilityScope::OwnDevice {
         let text_preview = (pkt.kind == PeerBeamKind::Text).then(|| {
             String::from_utf8_lossy(&pkt.payload)
@@ -164,7 +165,7 @@ pub fn materialize_inbound_beam(
             from_node_id: from_node_id.to_string(),
             from_name: from_name.to_string(),
             kind: pkt.kind,
-            title: sanitize_filename(&pkt.title),
+            title,
             text_content: text_preview,
             byte_len,
             saved_path: None,
@@ -180,7 +181,7 @@ pub fn materialize_inbound_beam(
         from_node_id: from_node_id.to_string(),
         from_name: from_name.to_string(),
         kind: pkt.kind,
-        title: sanitize_filename(&pkt.title),
+        title,
         text_content,
         byte_len,
         saved_path,
@@ -217,7 +218,11 @@ fn apply_trusted_beam(pkt: &BeamWirePacket) -> Result<(Option<String>, Option<St
             Ok((None, Some(text)))
         }
         PeerBeamKind::ImagePng => {
-            let path = write_safe_drop_file("aiter-clips", &pkt.title, "png", &pkt.payload)?;
+            let path = if pkt.auto_clipboard {
+                write_temp_clip_file("aiter-clips", &pkt.title, "png", &pkt.payload)?
+            } else {
+                write_user_beam_file(&pkt.title, "png", &pkt.payload)?
+            };
             if let Ok((w, h, rgba)) = decode_png_to_rgba(&pkt.payload) {
                 if let Ok(mut cb) = Clipboard::new() {
                     let _ = cb.set_image(ImageData {
@@ -230,10 +235,30 @@ fn apply_trusted_beam(pkt: &BeamWirePacket) -> Result<(Option<String>, Option<St
             Ok((Some(path.to_string_lossy().to_string()), None))
         }
         PeerBeamKind::File => {
-            let path = write_safe_drop_file("aiter-drops", &pkt.title, "bin", &pkt.payload)?;
+            let path = write_user_beam_file(&pkt.title, "bin", &pkt.payload)?;
             Ok((Some(path.to_string_lossy().to_string()), None))
         }
     }
+}
+
+fn display_beam_title(kind: PeerBeamKind, raw: &str) -> String {
+    if kind == PeerBeamKind::Text {
+        let preview: String = raw
+            .lines()
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or(raw)
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(60)
+            .collect();
+        let trimmed = preview.trim();
+        return if trimmed.is_empty() {
+            "Text snippet".to_string()
+        } else {
+            trimmed.to_string()
+        };
+    }
+    sanitize_filename(raw)
 }
 
 fn sanitize_filename(raw: &str) -> String {
@@ -243,23 +268,70 @@ fn sanitize_filename(raw: &str) -> String {
         .unwrap_or("beam-item");
     let cleaned: String = base
         .chars()
+        .filter(|c| !c.is_control())
         .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+            if c.is_alphanumeric()
+                || matches!(c, ' ' | '.' | '-' | '_' | '(' | ')' | '[' | ']' | '+')
+            {
                 c
             } else {
                 '_'
             }
         })
-        .take(80)
+        .take(96)
         .collect();
-    if cleaned.trim_matches('.').is_empty() {
+    let trimmed = cleaned.trim().trim_matches('.');
+    if trimmed.is_empty() {
         "beam-item".to_string()
     } else {
-        cleaned
+        trimmed.to_string()
     }
 }
 
-fn write_safe_drop_file(
+fn resolve_user_downloads_dir() -> PathBuf {
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
+    if let Some(h) = home {
+        let dl = h.join("Downloads");
+        if dl.is_dir() {
+            return dl;
+        }
+    }
+    let fallback = std::env::temp_dir().join("aiter-drops");
+    let _ = fs::create_dir_all(&fallback);
+    fallback
+}
+
+fn write_user_beam_file(title: &str, default_ext: &str, bytes: &[u8]) -> Result<PathBuf, AppError> {
+    let dir = resolve_user_downloads_dir();
+    fs::create_dir_all(&dir).map_err(|e| AppError::new(ErrorCode::FsError, e.to_string()))?;
+    let clean = sanitize_filename(title);
+    let (stem, ext) = match clean.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() && !e.is_empty() => (s.to_string(), e.to_string()),
+        _ => (clean, default_ext.to_string()),
+    };
+    for idx in 0..100_u32 {
+        let candidate_name = if idx == 0 {
+            format!("{stem}.{ext}")
+        } else {
+            format!("{stem} ({idx}).{ext}")
+        };
+        let dest = dir.join(candidate_name);
+        match OpenOptions::new().write(true).create_new(true).open(&dest) {
+            Ok(mut f) => {
+                f.write_all(bytes)
+                    .map_err(|e| AppError::new(ErrorCode::FsError, e.to_string()))?;
+                return Ok(dest);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(AppError::new(ErrorCode::FsError, e.to_string())),
+        }
+    }
+    write_temp_clip_file("aiter-drops", title, default_ext, bytes)
+}
+
+fn write_temp_clip_file(
     subdir: &str,
     title: &str,
     default_ext: &str,

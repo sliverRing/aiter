@@ -410,3 +410,40 @@ async fn confirmation_is_bound_to_the_displayed_session_and_disconnect_cancels_i
     ));
     Ok(())
 }
+
+#[test]
+fn inbound_beam_preserves_unicode_text_titles_and_filenames(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let pkt = super::beam::BeamWirePacket {
+        id: "t-1".to_string(),
+        kind: crate::contracts::PeerBeamKind::Text,
+        title: "你好".to_string(),
+        auto_clipboard: false,
+        payload: "你好".as_bytes().to_vec(),
+    };
+    let (item, held) = super::beam::materialize_inbound_beam(
+        "peer-1",
+        "DESKTOP-WIN",
+        PeerCapabilityScope::DropOnly,
+        pkt,
+    )?;
+    assert_eq!(item.title, "你好");
+    assert_eq!(item.text_content.as_deref(), Some("你好"));
+    assert!(held.is_some());
+
+    let file_pkt = super::beam::BeamWirePacket {
+        id: "f-1".to_string(),
+        kind: crate::contracts::PeerBeamKind::File,
+        title: "安装包 v2.exe".to_string(),
+        auto_clipboard: false,
+        payload: vec![1, 2, 3, 4],
+    };
+    let (file_item, _) = super::beam::materialize_inbound_beam(
+        "peer-1",
+        "DESKTOP-WIN",
+        PeerCapabilityScope::DropOnly,
+        file_pkt,
+    )?;
+    assert_eq!(file_item.title, "安装包 v2.exe");
+    Ok(())
+}

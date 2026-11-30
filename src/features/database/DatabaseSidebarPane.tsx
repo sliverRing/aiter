@@ -32,7 +32,11 @@ function useRefMenu(menu: ContextMenuTarget | null): ContextMenuTarget | null {
   return menu ?? cached;
 }
 
-export function DatabaseSidebarPane() {
+export interface DatabaseSidebarPaneProps {
+  hideToolbar?: boolean | undefined;
+}
+
+export function DatabaseSidebarPane({ hideToolbar = false }: DatabaseSidebarPaneProps = {}) {
   const { t } = useI18n();
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
   const showToast = useToastStore((s) => s.showToast);
@@ -167,46 +171,48 @@ export function DatabaseSidebarPane() {
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden">
-      <div className="flex h-pane-header shrink-0 items-center justify-between gap-1 px-2">
-        <button
-          type="button"
-          onClick={() => openConnectionModal(null, null)}
-          data-tooltip={t('db.newConnection')}
-          className="inline-flex h-[22px] min-w-0 cursor-pointer items-center gap-1 rounded-skin-sm bg-active/70 px-2 text-[11px] font-medium text-accent-alt hover:bg-hover"
-        >
-          <SkinIcon name="plus" size={14} packId={packId} className="shrink-0" />
-          <span className="truncate">{t('db.newConnection')}</span>
-        </button>
-        <div className="flex shrink-0 items-center gap-0.5">
+      {!hideToolbar ? (
+        <div className="flex h-pane-header shrink-0 items-center justify-between gap-1 px-2">
           <button
             type="button"
-            onClick={() => setDiffModalOpen(true)}
-            aria-label={t('db.schemaDiff')}
-            data-tooltip={t('db.schemaDiff')}
-            className="cursor-pointer rounded-skin-sm p-1 text-muted hover:bg-hover hover:text-primary"
+            onClick={() => openConnectionModal(null, null)}
+            data-tooltip={t('db.newConnection')}
+            className="inline-flex h-[22px] min-w-0 cursor-pointer items-center gap-1 rounded-skin-sm bg-active/70 px-2 text-[11px] font-medium text-accent-alt hover:bg-hover"
           >
-            <SkinIcon name="view-diff" size={14} packId={packId} />
+            <SkinIcon name="plus" size={14} packId={packId} className="shrink-0" />
+            <span className="truncate">{t('db.newConnection')}</span>
           </button>
-          <button
-            type="button"
-            onClick={() => openTransferModal(null)}
-            aria-label={t('db.transferTitle')}
-            data-tooltip={t('db.transferTitle')}
-            className="cursor-pointer rounded-skin-sm p-1 text-muted hover:bg-hover hover:text-primary"
-          >
-            <SkinIcon name="save" size={14} packId={packId} />
-          </button>
-          <button
-            type="button"
-            onClick={() => setMcpModalOpen(true)}
-            aria-label={t('db.mcpTitle')}
-            data-tooltip={t('db.mcpTitle')}
-            className="cursor-pointer rounded-skin-sm p-1 text-muted hover:bg-hover hover:text-primary"
-          >
-            <SkinIcon name="tunnel-link" size={14} packId={packId} />
-          </button>
+          <div className="flex shrink-0 items-center gap-0.5">
+            <button
+              type="button"
+              onClick={() => setDiffModalOpen(true)}
+              aria-label={t('db.schemaDiff')}
+              data-tooltip={t('db.schemaDiff')}
+              className="cursor-pointer rounded-skin-sm p-1 text-muted hover:bg-hover hover:text-primary"
+            >
+              <SkinIcon name="view-diff" size={14} packId={packId} />
+            </button>
+            <button
+              type="button"
+              onClick={() => openTransferModal(null)}
+              aria-label={t('db.transferTitle')}
+              data-tooltip={t('db.transferTitle')}
+              className="cursor-pointer rounded-skin-sm p-1 text-muted hover:bg-hover hover:text-primary"
+            >
+              <SkinIcon name="save" size={14} packId={packId} />
+            </button>
+            <button
+              type="button"
+              onClick={() => setMcpModalOpen(true)}
+              aria-label={t('db.mcpTitle')}
+              data-tooltip={t('db.mcpTitle')}
+              className="cursor-pointer rounded-skin-sm p-1 text-muted hover:bg-hover hover:text-primary"
+            >
+              <SkinIcon name="tunnel-link" size={14} packId={packId} />
+            </button>
+          </div>
         </div>
-      </div>
+      ) : null}
 
       <div className="shrink-0 px-2 pb-1.5">
         <div className="skin-input flex h-[26px] items-center gap-1.5 px-2.5">

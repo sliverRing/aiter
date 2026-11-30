@@ -19,7 +19,7 @@ const LazyEmbeddedWorkbenchPane = lazy(() =>
   import('@/features/peek').then((m) => ({ default: m.EmbeddedWorkbenchPane })),
 );
 
-export function SplitTreeView() {
+export function SplitTreeView({ hidden = false }: { hidden?: boolean | undefined } = {}) {
   const { t } = useI18n();
   const rootRef = useRef<HTMLDivElement | null>(null);
   const trackResize = useResizeDrag();
@@ -74,16 +74,17 @@ export function SplitTreeView() {
   };
 
   return (
-    <div ref={rootRef} className="relative z-10 min-h-0 min-w-0 flex-1 overflow-hidden">
+    <div
+      ref={rootRef}
+      hidden={hidden}
+      className="relative z-10 min-h-0 min-w-0 flex-1 overflow-hidden"
+    >
       {tabs.map((tab) => {
-        const isVisible = tab.id === activeTabId;
+        const isVisible = !hidden && tab.id === activeTabId;
         const leafOrder = collectLeafPaneIds(tab.root);
         const overlay = computeSplitOverlayLayout(tab.root, tab.zoomedPaneId);
         return (
-          <div
-            key={tab.id}
-            className={isVisible ? 'tab-stage-enter flex h-full w-full' : 'hidden h-full w-full'}
-          >
+          <div key={tab.id} className={isVisible ? 'flex h-full w-full' : 'hidden h-full w-full'}>
             <div className="relative flex h-full w-full min-h-0 min-w-0 flex-1">
               {leafOrder.map((paneId, idx) => {
                 const layout = overlay.panes[paneId];
@@ -123,7 +124,8 @@ export function SplitTreeView() {
                           paneIndex={idx + 1}
                           paneCount={leafOrder.length}
                           isZoomed={tab.zoomedPaneId === paneId}
-                          isFocused={isVisible && tab.focusedPaneId === paneId}
+                          isVisible={isVisible && !layout.hidden}
+                          isFocused={isVisible && !layout.hidden && tab.focusedPaneId === paneId}
                         />
                       </Suspense>
                     ) : (

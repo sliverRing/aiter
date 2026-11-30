@@ -1,3 +1,8 @@
+import {
+  captureEditorSession,
+  restoreEditorSession,
+  useEditorTabSession,
+} from '@/core/workbench/editorTabSession';
 import { type CompletionContext, autocompletion } from '@codemirror/autocomplete';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import { bracketMatching } from '@codemirror/language';
@@ -61,6 +66,7 @@ export function useSqlEditorView({
   onChange,
   onRunSelection,
 }: UseSqlEditorViewOptions) {
+  const session = useEditorTabSession();
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const themeCompRef = useRef(new Compartment());
@@ -107,10 +113,12 @@ export function useSqlEditorView({
       return { from: word.from, options: completionRef.current };
     };
 
+    const restored = restoreEditorSession(session.snapshot, initialDocRef.current);
     const view = new EditorView({
       parent: host,
       state: EditorState.create({
         doc: initialDocRef.current,
+        ...(restored.selection ? { selection: restored.selection } : {}),
         extensions: [
           lineNumbers(),
           drawSelection(),
@@ -120,6 +128,7 @@ export function useSqlEditorView({
           highlightSelectionMatches(),
           search({ top: true }),
           history(),
+          ...restored.extensions,
           sqlLanguage,
           sqlEditorLayoutTheme,
           autocompletion({ override: [schemaComplete] }),
@@ -146,12 +155,14 @@ export function useSqlEditorView({
         ],
       }),
     });
+    if (restored.selection && session.snapshot) view.dispatch({ effects: session.snapshot.scroll });
     viewRef.current = view;
     return () => {
+      session.snapshot = captureEditorSession(view);
       view.destroy();
       viewRef.current = null;
     };
-  }, [enabled]);
+  }, [enabled, session]);
 
   useEffect(() => {
     viewRef.current?.dispatch({

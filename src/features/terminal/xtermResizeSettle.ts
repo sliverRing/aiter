@@ -23,6 +23,8 @@ export function measureTerminalPixels(
 export interface ResizeSettleController {
   schedule: () => void;
   flushNow: () => void;
+  invalidateMetrics: () => void;
+  recordSpawnSize: (cols: number, rows: number, pixelWidth: number, pixelHeight: number) => void;
   dispose: () => void;
 }
 
@@ -42,35 +44,53 @@ export function createResizeSettleController({
   fitAddon: FitAddon;
   host: HTMLElement;
   onFitted?: (() => void) | undefined;
-  onCommitPtySize: (cols: number, rows: number, pixelWidth: number, pixelHeight: number) => void;
+  onCommitPtySize: (
+    cols: number,
+    rows: number,
+    pixelWidth: number,
+    pixelHeight: number,
+  ) => Promise<void> | undefined;
   settleDelayMs?: number;
 }): ResizeSettleController {
   let disposed = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
-  let lastCols = Math.max(10, term.cols || 80);
-  let lastRows = Math.max(4, term.rows || 24);
-  let lastPxWidth = 0;
-  let lastPxHeight = 0;
+  let lastSize: number[] | null = null;
+  let lastHost: { width: number; height: number; dpr: number } | null = null;
 
   const commitFit = () => {
     if (disposed || host.clientWidth <= 0 || host.clientHeight <= 0) return;
-    fitAddon.fit();
+    const width = host.clientWidth;
+    const height = host.clientHeight;
+    const dpr = window.devicePixelRatio;
+    const pixels = measureTerminalPixels(term, host);
+    if (
+      lastHost?.width === width &&
+      lastHost.height === height &&
+      lastHost.dpr === dpr &&
+      lastSize &&
+      lastSize[0] === term.cols &&
+      lastSize[1] === term.rows &&
+      lastSize[2] === pixels.pixelWidth &&
+      lastSize[3] === pixels.pixelHeight
+    )
+      return;
+    const grid = fitAddon.proposeDimensions();
+    if (!grid) return;
+    const needsFit = grid.cols !== term.cols || grid.rows !== term.rows;
+    if (needsFit) fitAddon.fit();
     onFitted?.();
-    const { pixelWidth, pixelHeight } = measureTerminalPixels(term, host);
+    const { pixelWidth, pixelHeight } = needsFit ? measureTerminalPixels(term, host) : pixels;
+    lastHost = { width, height, dpr };
     const cols = Math.max(10, term.cols || 80);
     const rows = Math.max(4, term.rows || 24);
-    if (
-      cols !== lastCols ||
-      rows !== lastRows ||
-      pixelWidth !== lastPxWidth ||
-      pixelHeight !== lastPxHeight
-    ) {
-      lastCols = cols;
-      lastRows = rows;
-      lastPxWidth = pixelWidth;
-      lastPxHeight = pixelHeight;
-      onCommitPtySize(cols, rows, pixelWidth, pixelHeight);
-    }
+    const next = [cols, rows, pixelWidth, pixelHeight];
+    if (lastSize && next.every((value, i) => value === lastSize?.[i])) return;
+    const pending = onCommitPtySize(cols, rows, pixelWidth, pixelHeight);
+    if (!pending) return;
+    lastSize = next;
+    void pending.catch(() => {
+      if (lastSize === next) lastSize = null;
+    });
   };
 
   const schedule = () => {
@@ -95,14 +115,33 @@ export function createResizeSettleController({
     commitFit();
   };
   window.addEventListener('aiter:resize-settled', onDragSettled);
+  const invalidateMetrics = () => {
+    lastHost = null;
+    schedule();
+  };
+  document.fonts.addEventListener('loadingdone', invalidateMetrics);
+  let resolution = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+  const onResolutionChange = () => {
+    resolution.removeEventListener('change', onResolutionChange);
+    resolution = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+    resolution.addEventListener('change', onResolutionChange);
+    schedule();
+  };
+  resolution.addEventListener('change', onResolutionChange);
 
   return {
     schedule,
+    invalidateMetrics,
     flushNow: onDragSettled,
+    recordSpawnSize: (...size) => {
+      lastSize = size;
+    },
     dispose: () => {
       disposed = true;
       if (timer !== null) clearTimeout(timer);
       window.removeEventListener('aiter:resize-settled', onDragSettled);
+      resolution.removeEventListener('change', onResolutionChange);
+      document.fonts.removeEventListener('loadingdone', invalidateMetrics);
     },
   };
 }

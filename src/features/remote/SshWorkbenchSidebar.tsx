@@ -14,7 +14,13 @@ import type { SshSplitRightGuard } from '@/core/sftpVirtualRoot';
 import { isImeComposing } from '@/core/shortcuts/ime';
 import { useToastStore } from '@/core/toast';
 import { SkinIcon } from '@/design-system/icons';
-import { AdaptiveTabBar, Select, useResizeDrag } from '@/design-system/primitives';
+import {
+  AdaptiveTabBar,
+  Select,
+  SidebarHeader,
+  SidebarHeaderAction,
+  useResizeDrag,
+} from '@/design-system/primitives';
 import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
 import { SshHostRow } from './SshHostRow';
@@ -48,6 +54,7 @@ export function SshWorkbenchSidebar({
   const showToast = useToastStore((s) => s.showToast);
   const trackResize = useResizeDrag();
 
+  const workspaceKind = useWorkspaceStore((s) => s.workspaceKind);
   const sidebarWidth = useWorkspaceStore((s) => s.sidebarWidth);
   const sidebarCollapsed = useWorkspaceStore((s) => s.sidebarCollapsed);
   const sidebarResizing = useWorkspaceStore((s) => s.sidebarResizing);
@@ -228,31 +235,22 @@ export function SshWorkbenchSidebar({
           style={{ minWidth: `${sidebarWidth}px` }}
           className="panel-island flex h-full w-full flex-col overflow-hidden rounded-skin-md bg-sidebar select-none"
         >
-          <div className="flex h-pane-header shrink-0 items-center justify-between px-2.5">
-            <div className="flex min-w-0 items-center gap-1.5 font-display text-[11.5px] font-semibold text-primary">
-              <SkinIcon
-                name="remote-server"
-                size={14}
+          <SidebarHeader
+            icon="remote-server"
+            packId={packId}
+            title={
+              workspaceKind === 'local-project' ? t('rail.remote') : t('titlebar.sshWorkbenchTitle')
+            }
+            count={totalServerAssetCount}
+            actions={
+              <SidebarHeaderAction
+                icon="plus"
                 packId={packId}
-                className="shrink-0 text-accent-alt"
+                label={t('remote.newHostBtn')}
+                onClick={() => onEditHost(null)}
               />
-              <span className="truncate">{t('titlebar.sshWorkbenchTitle')}</span>
-              {totalServerAssetCount > 0 ? (
-                <span className="rounded-full bg-hover px-1.5 text-[10px] font-medium text-muted tabular-nums-strict">
-                  {totalServerAssetCount}
-                </span>
-              ) : null}
-            </div>
-            <button
-              type="button"
-              aria-label={t('remote.newHostBtn')}
-              data-tooltip={t('remote.newHostBtn')}
-              onClick={() => onEditHost(null)}
-              className="cursor-pointer rounded-[4px] p-1 text-muted hover:bg-hover hover:text-primary"
-            >
-              <SkinIcon name="plus" size={14} packId={packId} />
-            </button>
-          </div>
+            }
+          />
 
           <div className="shrink-0 px-2 pb-1.5">
             <AdaptiveTabBar

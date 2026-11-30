@@ -19,7 +19,12 @@ import {
 } from '@/core/sftpVirtualRoot';
 import { useToastStore } from '@/core/toast';
 import { SkinIcon } from '@/design-system/icons';
-import { useResizeDrag, useVirtualRows } from '@/design-system/primitives';
+import {
+  SidebarHeader,
+  SidebarHeaderAction,
+  useResizeDrag,
+  useVirtualRows,
+} from '@/design-system/primitives';
 import { DatabaseSidebarPane, useDatabaseStore } from '@/features/database';
 import { useActiveWorkbenchTab, usePeekStore } from '@/features/peek';
 import { SearchSidebarPane } from '@/features/search';
@@ -33,7 +38,7 @@ import { type ContextMenuAction, type ContextMenuState, TreeContextMenu } from '
 import { TreeRow } from './TreeRow';
 import { computeDirGitStatusMap } from './gitTreeHelpers';
 import { refreshGitOnWindowReturn } from './refreshGitOnWindowReturn';
-import { type SidebarViewMode, flattenTreeRows, useTreeStore } from './store';
+import { type SidebarViewMode, flattenTreeRows, useSftpTreeStore, useTreeStore } from './store';
 
 const SIDEBAR_VIEW_ORDER: Record<SidebarViewMode, number> = {
   tree: 0,
@@ -63,9 +68,10 @@ export function FileSidebar({
   const activeSkinId = useSkinStore((s) => s.activeSkin.meta.id);
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
 
+  const useActiveTree = embeddedSftpOnly ? useSftpTreeStore : useTreeStore;
   const workspaceKind = useWorkspaceStore((s) => s.workspaceKind);
   const workspaceProjectRoot = useWorkspaceStore((s) => s.projectRoot) ?? '';
-  const treeProjectRoot = useTreeStore((s) => s.projectRoot) ?? '';
+  const treeProjectRoot = useActiveTree((s) => s.projectRoot) ?? '';
   const projectRoot = embeddedSftpOnly ? treeProjectRoot : workspaceProjectRoot;
   const projectName = useWorkspaceStore((s) => s.projectConfig?.name ?? '');
   const remoteHostName = useWorkspaceStore((s) => s.remoteHostName);
@@ -84,8 +90,8 @@ export function FileSidebar({
   const setSidebarResizing = useWorkspaceStore((s) => s.setSidebarResizing);
   const requestConfirm = useWorkspaceStore((s) => s.requestConfirm);
 
-  const activeView = useTreeStore((s) => s.activeView);
-  const setActiveView = useTreeStore((s) => s.setActiveView);
+  const activeView = useActiveTree((s) => s.activeView);
+  const setActiveView = useActiveTree((s) => s.setActiveView);
   const prevViewRef = useRef<SidebarViewMode>(activeView);
   const viewMotionClass =
     prevViewRef.current === activeView
@@ -96,33 +102,33 @@ export function FileSidebar({
   useEffect(() => {
     prevViewRef.current = activeView;
   }, [activeView]);
-  const childrenByDir = useTreeStore((s) => s.childrenByDir);
-  const expandedDirs = useTreeStore((s) => s.expandedDirs);
-  const showIgnored = useTreeStore((s) => s.showIgnored);
-  const filterQuery = useTreeStore((s) => s.filterQuery);
-  const selectedPath = useTreeStore((s) => s.selectedPath);
-  const inlineAction = useTreeStore((s) => s.inlineAction);
-  const isGitRepo = useTreeStore((s) => s.isGitRepo);
-  const gitBranchState = useTreeStore((s) => s.gitBranch);
-  const gitEntries = useTreeStore((s) => s.gitEntries);
-  const gitStagedEntries = useTreeStore((s) => s.gitStagedEntries);
-  const gitUnstagedEntries = useTreeStore((s) => s.gitUnstagedEntries);
-  const gitAhead = useTreeStore((s) => s.gitAhead);
-  const gitBehind = useTreeStore((s) => s.gitBehind);
-  const gitUpstream = useTreeStore((s) => s.gitUpstream);
-  const recentPulseByPath = useTreeStore((s) => s.recentPulseByPath);
-  const toggleDir = useTreeStore((s) => s.toggleDir);
-  const toggleShowIgnored = useTreeStore((s) => s.toggleShowIgnored);
-  const setFilterQuery = useTreeStore((s) => s.setFilterQuery);
-  const setSelectedPath = useTreeStore((s) => s.setSelectedPath);
-  const startInlineAction = useTreeStore((s) => s.startInlineAction);
-  const refreshAllExpanded = useTreeStore((s) => s.refreshAllExpanded);
-  const refreshGitStatus = useTreeStore((s) => s.refreshGitStatus);
-  const createEntry = useTreeStore((s) => s.createEntry);
-  const renameEntry = useTreeStore((s) => s.renameEntry);
-  const trashEntry = useTreeStore((s) => s.trashEntry);
-  const revealEntry = useTreeStore((s) => s.revealEntry);
-  const revealPathInTree = useTreeStore((s) => s.revealPathInTree);
+  const childrenByDir = useActiveTree((s) => s.childrenByDir);
+  const expandedDirs = useActiveTree((s) => s.expandedDirs);
+  const showIgnored = useActiveTree((s) => s.showIgnored);
+  const filterQuery = useActiveTree((s) => s.filterQuery);
+  const selectedPath = useActiveTree((s) => s.selectedPath);
+  const inlineAction = useActiveTree((s) => s.inlineAction);
+  const isGitRepo = useActiveTree((s) => s.isGitRepo);
+  const gitBranchState = useActiveTree((s) => s.gitBranch);
+  const gitEntries = useActiveTree((s) => s.gitEntries);
+  const gitStagedEntries = useActiveTree((s) => s.gitStagedEntries);
+  const gitUnstagedEntries = useActiveTree((s) => s.gitUnstagedEntries);
+  const gitAhead = useActiveTree((s) => s.gitAhead);
+  const gitBehind = useActiveTree((s) => s.gitBehind);
+  const gitUpstream = useActiveTree((s) => s.gitUpstream);
+  const recentPulseByPath = useActiveTree((s) => s.recentPulseByPath);
+  const toggleDir = useActiveTree((s) => s.toggleDir);
+  const toggleShowIgnored = useActiveTree((s) => s.toggleShowIgnored);
+  const setFilterQuery = useActiveTree((s) => s.setFilterQuery);
+  const setSelectedPath = useActiveTree((s) => s.setSelectedPath);
+  const startInlineAction = useActiveTree((s) => s.startInlineAction);
+  const refreshAllExpanded = useActiveTree((s) => s.refreshAllExpanded);
+  const refreshGitStatus = useActiveTree((s) => s.refreshGitStatus);
+  const createEntry = useActiveTree((s) => s.createEntry);
+  const renameEntry = useActiveTree((s) => s.renameEntry);
+  const trashEntry = useActiveTree((s) => s.trashEntry);
+  const revealEntry = useActiveTree((s) => s.revealEntry);
+  const revealPathInTree = useActiveTree((s) => s.revealPathInTree);
 
   const activeWorkbenchTab = useActiveWorkbenchTab();
   const activeTabSyncKey = activeWorkbenchTab
@@ -163,21 +169,16 @@ export function FileSidebar({
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: sync tree selection & sidebar view only when active workbench tab changes
   useEffect(() => {
-    if (!activeWorkbenchTab || !projectRoot) return;
-    const curView = useTreeStore.getState().activeView;
-    if (activeWorkbenchTab.kind.startsWith('db-')) {
-      if (curView !== 'database' && curView !== 'search') {
-        setActiveView('database');
-      }
-      return;
-    }
+    if (embeddedSftpOnly || !activeWorkbenchTab || !projectRoot) return;
+    if (activeWorkbenchTab.kind.startsWith('db-')) return;
+    const curView = useActiveTree.getState().activeView;
     const targetRelPath = activeWorkbenchTab.relPath;
     if (!targetRelPath) return;
     pendingScrollPathRef.current = targetRelPath;
     void revealPathInTree(targetRelPath);
     if (curView === 'database') {
       setActiveView('tree');
-    } else if (curView === 'changes' && !useTreeStore.getState().gitEntries[targetRelPath]) {
+    } else if (curView === 'changes' && !useActiveTree.getState().gitEntries[targetRelPath]) {
       setActiveView('tree');
     }
   }, [activeTabSyncKey, projectRoot, revealPathInTree, setActiveView]);
@@ -609,21 +610,13 @@ export function FileSidebar({
           style={{ minWidth: `${sidebarWidth}px` }}
           className="panel-island flex h-full w-full flex-col overflow-hidden rounded-skin-md bg-sidebar select-none"
         >
-          <div className="flex h-pane-header shrink-0 items-center justify-between px-2.5">
-            <div
-              data-tooltip={projectRoot || displayProjectName}
-              className="flex min-w-0 items-center gap-1.5 pr-2 font-display text-[11.5px] font-semibold text-primary"
-            >
-              <SkinIcon
-                name={
-                  isRemoteSftp ? 'remote-server' : isDbWorkbench ? 'database' : 'project-folder'
-                }
-                size={14}
-                packId={packId}
-                className="shrink-0 text-accent-alt"
-              />
-              <span className="truncate">{displayProjectName}</span>
-              {isRemoteSftp && remoteEnvTag ? (
+          <SidebarHeader
+            icon={isRemoteSftp ? 'remote-server' : isDbWorkbench ? 'database' : 'project-folder'}
+            packId={packId}
+            title={displayProjectName}
+            tooltip={projectRoot || displayProjectName}
+            badge={
+              isRemoteSftp && remoteEnvTag ? (
                 <span
                   className={[
                     'shrink-0 rounded-[4px] px-1 py-0.5 font-mono text-[9px] font-semibold',
@@ -634,110 +627,89 @@ export function FileSidebar({
                 >
                   {remoteEnvTag.toUpperCase()}
                 </span>
-              ) : null}
-            </div>
-            <div className="flex shrink-0 items-center gap-1">
-              {isRemoteSftp ? (
+              ) : null
+            }
+            actions={
+              isRemoteSftp || projectRoot ? (
                 <>
-                  <button
-                    type="button"
-                    aria-label={t('sftp.followCwdLabel')}
-                    data-tooltip={t('sftp.followCwdLabel')}
-                    onClick={toggleFollowTerminalCwd}
-                    className={[
-                      'cursor-pointer rounded-[4px] p-1 hover:bg-hover',
-                      followTerminalCwd
-                        ? 'bg-active text-accent-alt'
-                        : 'text-muted hover:text-primary',
-                    ].join(' ')}
-                  >
-                    <SkinIcon name="pin" size={14} packId={packId} />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={t('sftp.uploadBtn')}
-                    data-tooltip={t('sftp.uploadBtn')}
-                    onClick={() => void handleUploadFiles()}
-                    className="cursor-pointer rounded-[4px] p-1 text-muted hover:bg-hover hover:text-primary"
-                  >
-                    <SkinIcon name="plus" size={14} packId={packId} />
-                  </button>
+                  {isRemoteSftp ? (
+                    <>
+                      <SidebarHeaderAction
+                        icon="pin"
+                        packId={packId}
+                        label={t('sftp.followCwdLabel')}
+                        active={followTerminalCwd}
+                        onClick={toggleFollowTerminalCwd}
+                      />
+                      <SidebarHeaderAction
+                        icon="plus"
+                        packId={packId}
+                        label={t('sftp.uploadBtn')}
+                        onClick={() => void handleUploadFiles()}
+                      />
+                    </>
+                  ) : null}
+                  {projectRoot ? (
+                    <>
+                      <SidebarHeaderAction
+                        icon="file-new"
+                        packId={packId}
+                        label={t('sidebar.newFileAria')}
+                        onClick={() => {
+                          setCreateInput('');
+                          startInlineAction({
+                            kind: 'create',
+                            entryKind: 'file',
+                            parentDir: selectedDir,
+                          });
+                        }}
+                      />
+                      <SidebarHeaderAction
+                        icon="folder-new"
+                        packId={packId}
+                        label={t('sidebar.newFolderAria')}
+                        onClick={() => {
+                          setCreateInput('');
+                          startInlineAction({
+                            kind: 'create',
+                            entryKind: 'dir',
+                            parentDir: selectedDir,
+                          });
+                        }}
+                      />
+                      <SidebarHeaderAction
+                        icon={showIgnored ? 'eye' : 'eye-off'}
+                        packId={packId}
+                        label={t('sidebar.toggleIgnoredAria')}
+                        tooltip={
+                          showIgnored
+                            ? t('sidebar.hideIgnoredTooltip')
+                            : t('sidebar.showIgnoredTooltip')
+                        }
+                        active={!showIgnored}
+                        onClick={() => void toggleShowIgnored()}
+                      />
+                      <SidebarHeaderAction
+                        icon="resume-session"
+                        packId={packId}
+                        label={t('sidebar.refreshAria')}
+                        onClick={() => {
+                          void refreshAllExpanded();
+                          void refreshGitStatus();
+                        }}
+                      />
+                    </>
+                  ) : null}
                 </>
-              ) : null}
-              {projectRoot ? (
-                <>
-                  <button
-                    type="button"
-                    aria-label={t('sidebar.newFileAria')}
-                    data-tooltip={t('sidebar.newFileAria')}
-                    onClick={() => {
-                      setCreateInput('');
-                      startInlineAction({
-                        kind: 'create',
-                        entryKind: 'file',
-                        parentDir: selectedDir,
-                      });
-                    }}
-                    className="cursor-pointer rounded-[4px] p-1 text-muted hover:bg-hover hover:text-primary"
-                  >
-                    <SkinIcon name="file-new" size={14} packId={packId} />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={t('sidebar.newFolderAria')}
-                    data-tooltip={t('sidebar.newFolderAria')}
-                    onClick={() => {
-                      setCreateInput('');
-                      startInlineAction({
-                        kind: 'create',
-                        entryKind: 'dir',
-                        parentDir: selectedDir,
-                      });
-                    }}
-                    className="cursor-pointer rounded-[4px] p-1 text-muted hover:bg-hover hover:text-primary"
-                  >
-                    <SkinIcon name="folder-new" size={14} packId={packId} />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={t('sidebar.toggleIgnoredAria')}
-                    data-tooltip={
-                      showIgnored
-                        ? t('sidebar.hideIgnoredTooltip')
-                        : t('sidebar.showIgnoredTooltip')
-                    }
-                    onClick={() => void toggleShowIgnored()}
-                    className={[
-                      'cursor-pointer rounded-[4px] p-1 hover:bg-hover',
-                      !showIgnored
-                        ? 'bg-active text-accent-alt'
-                        : 'text-secondary hover:text-primary',
-                    ].join(' ')}
-                  >
-                    <SkinIcon name={showIgnored ? 'eye' : 'eye-off'} size={14} packId={packId} />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={t('sidebar.refreshAria')}
-                    data-tooltip={t('sidebar.refreshAria')}
-                    onClick={() => {
-                      void refreshAllExpanded();
-                      void refreshGitStatus();
-                    }}
-                    className="cursor-pointer rounded-[4px] p-1 text-muted hover:bg-hover hover:text-primary"
-                  >
-                    <SkinIcon name="resume-session" size={14} packId={packId} />
-                  </button>
-                </>
-              ) : null}
-            </div>
-          </div>
+              ) : null
+            }
+          />
 
           {projectRoot ? (
             <SidebarViewTabs
-              activeView={isRemoteSftp && activeView === 'database' ? 'tree' : activeView}
+              activeView={activeView === 'database' ? 'tree' : activeView}
               isGitRepo={isGitRepo}
-              showDatabase={!isRemoteSftp}
+              showDatabase={false}
               changeCount={changeCount}
               packId={packId}
               t={t}

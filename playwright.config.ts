@@ -1,6 +1,6 @@
 import { defineConfig, devices } from '@playwright/test';
 
-const E2E_PORT = 4173;
+const E2E_PORT = Number(process.env.AITER_E2E_PORT) || 4179;
 const E2E_BASE_URL = `http://127.0.0.1:${E2E_PORT}`;
 
 export default defineConfig({
@@ -34,7 +34,7 @@ export default defineConfig({
   webServer: {
     command: `./node_modules/.bin/vite --host 127.0.0.1 --port ${E2E_PORT}`,
     url: E2E_BASE_URL,
-    reuseExistingServer: !process.env.CI,
+    reuseExistingServer: false,
     timeout: 30_000,
   },
 });

@@ -2,6 +2,7 @@ import { Component, type ErrorInfo, type ReactNode } from 'react';
 
 import type { GitDiffScope, GitHunkAction, PeekViewMode } from '@/core/contracts/generated';
 import { translate } from '@/core/i18n';
+import { WorkbenchTabContext } from '@/core/workbench/tabRuntime';
 import { DatabaseGlassTabView } from '@/features/database';
 import { GlassPeekBody } from './GlassPeekBody';
 import { GlassPeekHeader } from './GlassPeekHeader';
@@ -108,7 +109,15 @@ export interface GlassTabContentProps {
   onToggleProdUnlock?: (() => void) | undefined;
 }
 
-export function GlassTabContent({
+export function GlassTabContent(props: GlassTabContentProps) {
+  return (
+    <WorkbenchTabContext.Provider value={props.tab.lifetime}>
+      <TabContent {...props} />
+    </WorkbenchTabContext.Provider>
+  );
+}
+
+function TabContent({
   tab,
   isSecondary = false,
   projectRoot,
@@ -150,10 +159,7 @@ export function GlassTabContent({
 }: GlassTabContentProps) {
   if (tab.kind.startsWith('db-') && tab.dbMeta) {
     return (
-      <div
-        key={tab.id}
-        className="tab-stage-enter flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
-      >
+      <div key={tab.id} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         <GlassTabErrorBoundary resetKey={tab.id}>
           <DatabaseGlassTabView
             tabId={tab.id}
@@ -195,10 +201,7 @@ export function GlassTabContent({
     ) : undefined;
 
   return (
-    <div
-      key={tab.id}
-      className="tab-stage-enter flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
-    >
+    <div key={tab.id} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
       <GlassPeekHeader
         relPath={tab.relPath}
         isDirty={tab.isDirty}
@@ -260,6 +263,7 @@ export function GlassTabContent({
         onSwitchDiffScope={onSetDiffScope}
         onReloadFromDisk={onReloadFromDisk}
         onDismissConflict={onDismissConflict}
+        restoreActiveSelection={!isSecondary}
         onSelectionChange={onSelectionChange}
         onSendLineRef={onSendLineRef}
         onSendSnippet={onSendSnippet}

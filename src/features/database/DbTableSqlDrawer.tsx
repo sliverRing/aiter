@@ -1,4 +1,5 @@
-import { type MouseEvent as ReactMouseEvent, useCallback, useRef, useState } from 'react';
+import { defineTabModel } from '@/core/workbench/tabRuntime';
+import { type MouseEvent as ReactMouseEvent, useState } from 'react';
 
 import type {
   DbConnectionConfig,
@@ -6,15 +7,15 @@ import type {
   DbSchemaTree,
   DbTableMeta,
 } from '@/core/contracts/generated';
-import { formatAppError, useI18n } from '@/core/i18n';
-import { dbQueryCancel, dbQueryExec, normalizeIpcError } from '@/core/ipc';
+import { useI18n } from '@/core/i18n';
+import { dbQueryCancel } from '@/core/ipc';
 import { SkinIcon } from '@/design-system/icons';
 import { IconButton, useResizeDrag } from '@/design-system/primitives';
-import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
 import { DbFeedMenu } from './DbFeedMenu';
 import { buildTableDdlSnippet } from './privacyMask';
 import { resolveStatementAtCursor, useSqlEditorView } from './useSqlEditorView';
+import { useTabQuery } from './useTabQuery';
 
 export interface DbTableSqlDrawerProps {
   connection: DbConnectionConfig;
@@ -27,6 +28,12 @@ export interface DbTableSqlDrawerProps {
   onResetToTable: () => void;
 }
 
+const useDrawerState = defineTabModel(() => ({
+  open: false,
+  drawerHeight: 172,
+  explainText: null as string | null,
+}));
+
 export function DbTableSqlDrawer({
   connection,
   schemaTree,
@@ -38,71 +45,36 @@ export function DbTableSqlDrawer({
   onResetToTable,
 }: DbTableSqlDrawerProps) {
   const { t } = useI18n();
+  const {
+    state: { open, drawerHeight, explainText },
+    set,
+  } = useDrawerState();
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
-  const requestConfirm = useWorkspaceStore((s) => s.requestConfirm);
 
-  const [open, setOpen] = useState(false);
-  const [drawerHeight, setDrawerHeight] = useState(172);
   const [resizing, setResizing] = useState(false);
-  const [runningQueryId, setRunningQueryId] = useState<string | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [explainText, setExplainText] = useState<string | null>(null);
-
-  const runQueryRef = useRef<
-    (mode: 'all' | 'selection', explain?: boolean, confirmUnsafe?: boolean) => Promise<void>
-  >(async () => {});
-
+  const { runningQueryId, errorMsg, execute, clearError } = useTabQuery(
+    connection.id,
+    (result, sql, explain) => {
+      if (explain && result.explainPlanJson) set('explainText', result.explainPlanJson);
+      else onExecResult(result, sql);
+    },
+  );
   const { hostRef, viewRef } = useSqlEditorView({
     enabled: open,
     value: sqlText,
     schemaTree,
     onChange: onSqlChange,
-    onRunSelection: () => void runQueryRef.current('selection', false, false),
-  });
-
-  const runSql = useCallback(
-    async (mode: 'all' | 'selection', explain = false, confirmUnsafe = false) => {
-      const targetSql =
-        mode === 'selection' ? resolveStatementAtCursor(viewRef.current, sqlText) : sqlText;
-      if (!targetSql.trim()) return;
-
-      const qid = `q-${Date.now()}`;
-      setRunningQueryId(qid);
-      setErrorMsg(null);
-      if (!explain) setExplainText(null);
-      try {
-        const res = await dbQueryExec(connection.id, qid, targetSql, {
-          confirmUnsafe,
-          maxRows: 2000,
-          timeoutSecs: 30,
-          explain,
-        });
-        if (res.requiresUnsafeConfirm && !confirmUnsafe) {
-          setRunningQueryId(null);
-          requestConfirm({
-            title: t('db.unsafeTitle'),
-            body: `${t('db.unsafeBody')}\n\n${res.riskPreviewSql ?? targetSql}`,
-            confirmLabel: t('db.unsafeConfirmBtn'),
-            onConfirm: () => {
-              void runSql(mode, explain, true);
-            },
-          });
-          return;
-        }
-        if (explain && res.explainPlanJson) {
-          setExplainText(res.explainPlanJson);
-        } else {
-          onExecResult(res, targetSql);
-        }
-      } catch (err: unknown) {
-        setErrorMsg(formatAppError(normalizeIpcError(err), t));
-      } finally {
-        setRunningQueryId(null);
-      }
+    onRunSelection: () => {
+      void runSql('selection');
     },
-    [connection.id, onExecResult, requestConfirm, sqlText, t, viewRef],
-  );
-  runQueryRef.current = runSql;
+  });
+  function runSql(mode: 'all' | 'selection', explain = false) {
+    if (!explain) set('explainText', null);
+    return execute(
+      mode === 'selection' ? resolveStatementAtCursor(viewRef.current, sqlText) : sqlText,
+      explain,
+    );
+  }
 
   const trackResize = useResizeDrag();
   const startResize = (e: ReactMouseEvent<HTMLDivElement>) => {
@@ -115,7 +87,7 @@ export function DbTableSqlDrawer({
       'row-resize',
       (ev) => {
         const delta = startY - ev.clientY;
-        setDrawerHeight(Math.min(400, Math.max(112, startH + delta)));
+        set('drawerHeight', Math.min(400, Math.max(112, startH + delta)));
       },
       () => setResizing(false),
     );
@@ -151,7 +123,7 @@ export function DbTableSqlDrawer({
           <button
             type="button"
             data-sql-drawer-toggle="true"
-            onClick={() => setOpen((v) => !v)}
+            onClick={() => set('open', (v) => !v)}
             aria-expanded={open}
             data-tooltip={!open ? t('db.sqlDrawerExpandHint') : undefined}
             className={[
@@ -189,7 +161,7 @@ export function DbTableSqlDrawer({
               <button
                 type="button"
                 disabled={runningQueryId !== null}
-                onClick={() => void runSql('selection', false, false)}
+                onClick={() => void runSql('selection')}
                 className="skin-btn-primary h-[22px] cursor-pointer px-2.5 text-[11px] font-medium disabled:opacity-50"
               >
                 {t('db.runSelectionBtn')}
@@ -197,7 +169,7 @@ export function DbTableSqlDrawer({
               <button
                 type="button"
                 disabled={runningQueryId !== null}
-                onClick={() => void runSql('all', false, false)}
+                onClick={() => void runSql('all')}
                 className="h-[22px] cursor-pointer rounded-skin-sm border border-subtle px-2 text-secondary hover:bg-hover hover:text-primary disabled:opacity-50"
               >
                 {t('db.runAllBtn')}
@@ -205,7 +177,7 @@ export function DbTableSqlDrawer({
               <button
                 type="button"
                 disabled={runningQueryId !== null}
-                onClick={() => void runSql('selection', true, false)}
+                onClick={() => void runSql('selection', true)}
                 className="h-[22px] cursor-pointer rounded-skin-sm border border-subtle px-2 text-secondary hover:bg-hover hover:text-primary disabled:opacity-50"
               >
                 {t('db.explainBtn')}
@@ -250,7 +222,7 @@ export function DbTableSqlDrawer({
             />
             <button
               type="button"
-              onClick={() => setOpen(false)}
+              onClick={() => set('open', false)}
               className="h-[22px] cursor-pointer rounded-skin-sm px-2 text-muted hover:bg-hover hover:text-primary"
             >
               {t('db.sqlDrawerCollapseBtn')}
@@ -277,7 +249,7 @@ export function DbTableSqlDrawer({
               <IconButton
                 variant="ghost"
                 label={t('pane.closeAria')}
-                onClick={() => setErrorMsg(null)}
+                onClick={clearError}
                 className="h-[20px] w-[20px] shrink-0 px-0"
               >
                 <SkinIcon name="close" size={14} packId={packId} />

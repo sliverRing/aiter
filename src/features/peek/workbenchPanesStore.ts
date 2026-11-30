@@ -196,6 +196,7 @@ export const useWorkbenchPanesStore = create<WorkbenchPanesState>((set, get) => 
     if (saved.tabs.length === 0 && savedDbTabs.length === 0) return;
 
     const hydratedFiles: GlassTabState[] = saved.tabs.map((entry) => ({
+      lifetime: {},
       id: `wb-tab-${++wbTabSeq}`,
       kind: entry.viewMode === 'diff' ? 'diff' : entry.viewMode === 'preview' ? 'preview' : 'code',
       title: basenameOfPath(entry.relPath),
@@ -234,6 +235,7 @@ export const useWorkbenchPanesStore = create<WorkbenchPanesState>((set, get) => 
         // Ignore malformed saved filter JSON
       }
       return {
+        lifetime: {},
         id: `wb-tab-${++wbTabSeq}`,
         kind,
         title: entry.title,
@@ -394,6 +396,10 @@ export const useWorkbenchPanesStore = create<WorkbenchPanesState>((set, get) => 
                     initialSort:
                       req.initialSort !== undefined ? req.initialSort : t.dbMeta?.initialSort,
                     initialViewMode: req.initialViewMode ?? t.dbMeta?.initialViewMode,
+                    queryNonce:
+                      req.initialFilters !== undefined || req.initialSort !== undefined
+                        ? (t.dbMeta?.queryNonce ?? 0) + 1
+                        : t.dbMeta?.queryNonce,
                     viewModeNonce:
                       req.initialViewMode !== undefined
                         ? (t.dbMeta?.viewModeNonce ?? 0) + 1
@@ -408,6 +414,7 @@ export const useWorkbenchPanesStore = create<WorkbenchPanesState>((set, get) => 
     }
     const newId = `wb-tab-${++wbTabSeq}`;
     const newTab: GlassTabState = {
+      lifetime: {},
       id: newId,
       kind: req.kind,
       title: req.title,
@@ -513,6 +520,7 @@ export const useWorkbenchPanesStore = create<WorkbenchPanesState>((set, get) => 
       ws.workspaceKind === 'remote-sftp' ? ws.remoteHostName : (matchedHost?.name ?? null);
     const newId = `wb-tab-${++wbTabSeq}`;
     const newTab: GlassTabState = {
+      lifetime: {},
       id: newId,
       kind: requestedMode === 'diff' ? 'diff' : requestedMode === 'preview' ? 'preview' : 'code',
       title: basenameOfPath(relPath),
@@ -596,48 +604,51 @@ export const useWorkbenchPanesStore = create<WorkbenchPanesState>((set, get) => 
     if (pane.projectRoot && !target.kind.startsWith('db-') && target.commitHash === null) {
       lspClient.closeDocument(pane.projectRoot, target.relPath);
     }
+    const { relPath, viewMode, targetLine, sftpEnvTag, sftpHostLabel } = target;
+    const closedProjectRoot = target.projectRoot ?? pane.projectRoot;
+    const closedDbTab = target.dbMeta ? { ...target, lifetime: {} } : null;
     pushClosedHistory({
       source: 'workbench',
       restore: async () => {
         if (get().panes[paneId]) {
-          if (target.kind.startsWith('db-') && target.dbMeta) {
+          if (closedDbTab?.dbMeta) {
             const restoredId = `wb-tab-${++wbTabSeq}`;
             set((s) => ({
               panes: updateWorkbenchPane(s.panes, paneId, (curr) => ({
                 ...curr,
-                tabs: [...curr.tabs, { ...target, id: restoredId, isDirty: false }],
+                tabs: [...curr.tabs, { ...closedDbTab, id: restoredId, isDirty: false }],
                 activeTabId: restoredId,
                 activeSelection: null,
               })),
             }));
           } else {
-            await get().openFileInPane(paneId, target.relPath, {
-              mode: target.viewMode,
-              line: target.targetLine,
+            await get().openFileInPane(paneId, relPath, {
+              mode: viewMode,
+              line: targetLine,
             });
           }
           return true;
         }
-        if (target.kind.startsWith('db-') && target.dbMeta) {
+        if (closedDbTab?.dbMeta) {
           usePeekStore.getState().openDbTab({
-            kind: target.kind as DbGlassTabKind,
-            title: target.title,
-            connectionId: target.dbMeta.connectionId,
-            schemaName: target.dbMeta.schemaName,
-            tableName: target.dbMeta.tableName,
-            draftSql: target.dbMeta.draftSql,
-            initialFilters: target.dbMeta.initialFilters,
-            initialSort: target.dbMeta.initialSort,
-            envTag: target.dbMeta.envTag,
+            kind: closedDbTab.kind as DbGlassTabKind,
+            title: closedDbTab.title,
+            connectionId: closedDbTab.dbMeta.connectionId,
+            schemaName: closedDbTab.dbMeta.schemaName,
+            tableName: closedDbTab.dbMeta.tableName,
+            draftSql: closedDbTab.dbMeta.draftSql,
+            initialFilters: closedDbTab.dbMeta.initialFilters,
+            initialSort: closedDbTab.dbMeta.initialSort,
+            envTag: closedDbTab.dbMeta.envTag,
           });
           return true;
         }
-        await usePeekStore.getState().openFile(target.relPath, {
-          projectRoot: target.projectRoot ?? pane.projectRoot,
-          mode: target.viewMode,
-          line: target.targetLine,
-          ...(target.sftpEnvTag !== undefined ? { sftpEnvTag: target.sftpEnvTag } : {}),
-          ...(target.sftpHostLabel !== undefined ? { sftpHostLabel: target.sftpHostLabel } : {}),
+        await usePeekStore.getState().openFile(relPath, {
+          projectRoot: closedProjectRoot,
+          mode: viewMode,
+          line: targetLine,
+          ...(sftpEnvTag !== undefined ? { sftpEnvTag } : {}),
+          ...(sftpHostLabel !== undefined ? { sftpHostLabel } : {}),
         });
         return true;
       },

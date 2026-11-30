@@ -1,6 +1,7 @@
 export { DatabaseEmptyStage } from './DatabaseEmptyStage';
 export { DatabaseGlassTabView } from './DatabaseGlassTabView';
 export { DatabaseSidebarPane } from './DatabaseSidebarPane';
+export { DatabaseWorkbenchSidebar } from './DatabaseWorkbenchSidebar';
 export { DbConnectionModal } from './DbConnectionModal';
 export { DbMcpModal } from './DbMcpModal';
 export { DbSchemaDiffModal } from './DbSchemaDiffModal';

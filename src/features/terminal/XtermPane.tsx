@@ -1,7 +1,7 @@
 import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon } from '@xterm/addon-search';
 import { Unicode11Addon } from '@xterm/addon-unicode11';
-import { WebglAddon } from '@xterm/addon-webgl';
+import type { WebglAddon } from '@xterm/addon-webgl';
 import { Terminal } from '@xterm/xterm';
 import { useEffect, useRef, useState } from 'react';
 
@@ -26,7 +26,6 @@ import {
 import { isMacPlatform } from '@/core/shortcuts/registry';
 import { showToast as showGlobalToast, useToastStore } from '@/core/toast';
 import {
-  Dec2026FrameGate,
   type ResolvedTerminalLinkTarget,
   type TerminalLinkContext,
   type TerminalProtocolController,
@@ -71,13 +70,7 @@ import {
 } from './storeHelpers';
 import { createTerminalHoverPopup } from './terminalHoverPopup';
 import { resolveTerminalKeyEvent } from './terminalKeymap';
-import {
-  acquireWebgl,
-  isWebglBlocked,
-  markWebglContextLost,
-  releaseWebgl,
-  touchWebgl,
-} from './webglPool';
+import { releaseWebgl } from './webglPool';
 import {
   type HoveredLinkState,
   attachTerminalLinkProvider,
@@ -88,7 +81,12 @@ import {
   registerPaneTailReader,
   shouldInterceptTuiLinkClick,
 } from './xtermHelpers';
-import { createResizeSettleController, measureTerminalPixels } from './xtermResizeSettle';
+import { attachPaneWebglAddon } from './xtermRenderer';
+import {
+  type ResizeSettleController,
+  createResizeSettleController,
+  measureTerminalPixels,
+} from './xtermResizeSettle';
 import { createSessionBinder } from './xtermSessionBinder';
 
 const encoder = new TextEncoder();
@@ -115,38 +113,6 @@ export function areVisibleMarkersEqual(
     }
   }
   return true;
-}
-
-function attachPaneWebglAddon(
-  paneId: string,
-  term: Terminal,
-  webglRef: { current: WebglAddon | null },
-): void {
-  if (webglRef.current) {
-    touchWebgl(paneId);
-    return;
-  }
-  if (isWebglBlocked(paneId)) return;
-  try {
-    webglRef.current = acquireWebgl(
-      paneId,
-      () => {
-        const webgl = new WebglAddon();
-        webgl.onContextLoss(() => {
-          markWebglContextLost(paneId);
-          if (webglRef.current === webgl) webglRef.current = null;
-        });
-        term.loadAddon(webgl);
-        return webgl;
-      },
-      () => {
-        webglRef.current = null;
-      },
-    );
-  } catch {
-    markWebglContextLost(paneId);
-    webglRef.current = null;
-  }
 }
 
 export interface XtermPaneProps {
@@ -183,23 +149,25 @@ export function XtermPane({
   const { t } = useI18n();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
-  const fitRef = useRef<FitAddon | null>(null);
+  const activateRendererRef = useRef<(() => void) | null>(null);
+  const invalidateTailRef = useRef<(() => void) | null>(null);
   const searchAddonRef = useRef<SearchAddon | null>(null);
   const webglRef = useRef<WebglAddon | null>(null);
   const contrastGuardRef = useRef<ReturnType<typeof installTerminalContrastGuard> | null>(null);
   const blockTrackerRef = useRef<CommandBlockTracker | null>(null);
-  const fitAndResizeRef = useRef<(() => void) | null>(null);
+  const resizeRef = useRef<ResizeSettleController | null>(null);
   const writeUserInputRef = useRef<((input: string) => void) | null>(null);
   const protocolControllerRef = useRef<TerminalProtocolController | null>(null);
   const syncMarkersRef = useRef<(() => void) | null>(null);
   const spawnPtyRef = useRef<(() => void) | null>(null);
   const lastPromptJumpLineRef = useRef<number | null>(null);
   const programmaticScrollRef = useRef(false);
-  const didInitOptionsRef = useRef(false);
+  const appliedThemeRef = useRef<typeof activeSkin | null>(null);
   const isTabVisibleRef = useRef(isTabVisible);
   isTabVisibleRef.current = isTabVisible;
-  const prevTabVisibleRef = useRef(isTabVisible);
   const initialCwdRef = useRef(initialCwd);
+  const projectRootRef = useRef(projectRoot);
+  projectRootRef.current = projectRoot;
   const paneIndexRef = useRef(paneIndex);
   paneIndexRef.current = paneIndex;
   const isQuickTerminalRef = useRef(isQuickTerminal);
@@ -266,7 +234,7 @@ export function XtermPane({
     const sessionBinder = createSessionBinder(
       paneId,
       cliKind,
-      initialCwdRef.current || projectRoot,
+      initialCwdRef.current || projectRootRef.current,
     );
     let lastAutoCopied = '';
 
@@ -305,7 +273,7 @@ export function XtermPane({
       }
       const effectiveRoot =
         currentPane?.worktreeRoot ||
-        projectRoot ||
+        projectRootRef.current ||
         (ws.workspaceKind === 'scratch-home'
           ? ws.homeDir
           : isQuickTerminalRef.current
@@ -424,28 +392,40 @@ export function XtermPane({
     term.open(host);
     const contrastGuard = installTerminalContrastGuard(term);
     contrastGuardRef.current = contrastGuard;
-    didInitOptionsRef.current = false;
-    prevTabVisibleRef.current = isTabVisibleRef.current;
-    if (host.clientWidth > 0 && host.clientHeight > 0) {
-      fitAddon.fit();
-    }
-    if (isTabVisibleRef.current && !initialCustomWorkspaceBg) {
-      attachPaneWebglAddon(paneId, term, webglRef);
-    }
+    appliedThemeRef.current = initialSkin;
+    const activateRenderer = () => {
+      if (!isTabVisibleRef.current || term.options.allowTransparency) return;
+      attachPaneWebglAddon(
+        paneId,
+        term,
+        webglRef,
+        () => isTabVisibleRef.current,
+        () => resizeRef.current?.invalidateMetrics(),
+      );
+    };
+    activateRendererRef.current = activateRenderer;
+    activateRenderer();
+    if (host.clientWidth > 0 && host.clientHeight > 0) fitAddon.fit();
 
     termRef.current = term;
-    fitRef.current = fitAddon;
     searchAddonRef.current = searchAddon;
     blockTrackerRef.current = blockTracker;
-    const unregisterTailReader = registerPaneTailReader(paneId, (maxLines) =>
+    const tailReader = registerPaneTailReader(paneId, (maxLines) =>
       extractXtermBufferTail(term, maxLines),
     );
+    invalidateTailRef.current = tailReader.invalidate;
+    const bufferResizeDisp = term.onResize(tailReader.invalidate);
     const unregisterFocusTarget = registerPaneFocusTarget(paneId, () => {
-      if (!disposed && !useTerminalStore.getState().panes[paneId]?.searchOpen) {
+      if (
+        !disposed &&
+        isTabVisibleRef.current &&
+        !useTerminalStore.getState().panes[paneId]?.searchOpen
+      ) {
         term.focus();
       }
     });
     const isPaneActiveForInput = (): boolean => {
+      if (!isTabVisibleRef.current) return false;
       if (isQuickTerminalRef.current) return true;
       const st = useTerminalStore.getState();
       const activeTab = st.tabs.find((item) => item.id === st.activeTabId);
@@ -578,7 +558,6 @@ export function XtermPane({
       allowScrollbackClear: () => useSkinStore.getState().allowScrollbackClear,
     });
     protocolControllerRef.current = protocolController;
-    const frameGate = new Dec2026FrameGate((chunk) => term.write(chunk));
     const titleDisp = term.onTitleChange((nextTitle) => {
       if (!disposed) useTerminalStore.getState().setPaneOscTitle(paneId, nextTitle);
     });
@@ -617,7 +596,8 @@ export function XtermPane({
         lastPromptJumpLineRef.current = null;
         setHasCompletedBlock(true);
         if (completed.command.trim().length > 0) {
-          const cmdCwd = useTerminalStore.getState().panes[paneId]?.liveCwd ?? projectRoot;
+          const cmdCwd =
+            useTerminalStore.getState().panes[paneId]?.liveCwd ?? projectRootRef.current;
           void historyCommandRecord(
             useWorkspaceStore.getState().projectRoot,
             cmdCwd,
@@ -656,7 +636,7 @@ export function XtermPane({
           }
         } else if (completed.exitCode !== null && completed.exitCode !== 130) {
           const blockData = blockTracker.extractBlockOutput(completed.id);
-          const cwd = useTerminalStore.getState().panes[paneId]?.liveCwd ?? projectRoot;
+          const cwd = useTerminalStore.getState().panes[paneId]?.liveCwd ?? projectRootRef.current;
           setFailedBlock({
             id: completed.id,
             command: completed.command,
@@ -742,6 +722,7 @@ export function XtermPane({
     };
     const scrollDisp = term.onScroll(syncScrollLock);
     const writeParsedDisp = term.onWriteParsed(() => {
+      tailReader.invalidate();
       const locked = term.buffer.active.viewportY < term.buffer.active.baseY;
       setScrolledUp((prev) => (prev === locked ? prev : locked));
       setHasNewOutput((prev) => (locked ? (prev ? prev : true) : prev ? false : prev));
@@ -787,7 +768,8 @@ export function XtermPane({
     const linkDisp = attachTerminalLinkProvider(term, linkRoutingOpts);
 
     const onPasteCapture = (evt: ClipboardEvent) => {
-      const pasteRoot = useTerminalStore.getState().panes[paneId]?.worktreeRoot || projectRoot;
+      const pasteRoot =
+        useTerminalStore.getState().panes[paneId]?.worktreeRoot || projectRootRef.current;
       handleTerminalImagePaste(
         evt,
         pasteRoot,
@@ -809,11 +791,11 @@ export function XtermPane({
       },
       onCommitPtySize: (cols, rows, pixelWidth, pixelHeight) => {
         if (isLivePty() && activePtyId) {
-          void ptyResize(activePtyId, cols, rows, pixelWidth, pixelHeight).catch(() => {});
+          return ptyResize(activePtyId, cols, rows, pixelWidth, pixelHeight);
         }
       },
     });
-    fitAndResizeRef.current = resizeController.flushNow;
+    resizeRef.current = resizeController;
 
     let spawnGen = 0;
     const spawnSession = (isReconnect = false) => {
@@ -843,7 +825,7 @@ export function XtermPane({
         {
           windowLabel,
           paneId,
-          cwd: launchSpec.cwdOverride || initialCwdRef.current || projectRoot,
+          cwd: launchSpec.cwdOverride || initialCwdRef.current || projectRootRef.current,
           presetId: launchSpec.presetId,
           command: launchSpec.command,
           args: launchSpec.args.length > 0 ? launchSpec.args : null,
@@ -856,7 +838,9 @@ export function XtermPane({
           pixelWidth,
           pixelHeight,
         },
-        (chunk) => frameGate.push(chunk),
+        (chunk) => {
+          if (!disposed && myGen === spawnGen) term.write(chunk);
+        },
       ).then(
         (resp) => {
           if (disposed || myGen !== spawnGen) {
@@ -873,6 +857,8 @@ export function XtermPane({
               resp.resolvedCwd,
               resp.assignedSessionId,
             );
+          resizeController.recordSpawnSize(initialCols, initialRows, pixelWidth, pixelHeight);
+          resizeController.flushNow();
           if (pendingProtocolReplies.length > 0) {
             const queued = pendingProtocolReplies.join('');
             pendingProtocolReplies = [];
@@ -882,7 +868,7 @@ export function XtermPane({
             const spawnedPane = useTerminalStore.getState().panes[paneId];
             sessionBinder.setSpawnContext({
               ptyId: resp.ptyId,
-              cwd: resp.resolvedCwd || initialCwdRef.current || projectRoot,
+              cwd: resp.resolvedCwd || initialCwdRef.current || projectRootRef.current,
               spawnedAtMs: spawnedPane?.ptySpawnedAtMs ?? Date.now(),
               assignedSessionId: resp.assignedSessionId,
             });
@@ -892,7 +878,7 @@ export function XtermPane({
           }
         },
         (err: unknown) => {
-          if (!disposed) {
+          if (!disposed && myGen === spawnGen) {
             if (launchSpec.autoResumed) {
               useTerminalStore.getState().fallbackPaneToResumeSkeleton(paneId, 'resume-failed');
             }
@@ -916,6 +902,8 @@ export function XtermPane({
       resizeController.schedule();
     });
     observer.observe(host);
+    const screen = term.element?.querySelector('.xterm-screen');
+    if (screen) observer.observe(screen);
 
     return () => {
       disposed = true;
@@ -941,47 +929,37 @@ export function XtermPane({
       titleDisp.dispose();
       protocolControllerRef.current = null;
       protocolController.dispose();
-      frameGate.dispose();
       blockTracker.dispose();
       searchAddon.dispose();
       if (activePtyId) {
         useTerminalStore.getState().clearPanePty(paneId, activePtyId);
         void ptyKill(activePtyId);
       }
-      fitRef.current = null;
+      activateRendererRef.current = null;
+      invalidateTailRef.current = null;
       searchAddonRef.current = null;
       blockTrackerRef.current = null;
       term.textarea?.removeEventListener('focus', onTextareaFocus);
       unregisterFocusTarget();
-      unregisterTailReader();
-      fitAndResizeRef.current = null;
+      bufferResizeDisp.dispose();
+      tailReader.dispose();
+      resizeRef.current = null;
       writeUserInputRef.current = null;
       syncMarkersRef.current = null;
       contrastGuardRef.current = null;
       contrastGuard.dispose();
       termRef.current = null;
-      term.dispose();
       releaseWebgl(paneId);
+      term.dispose();
       webglRef.current = null;
     };
-  }, [paneId, projectRoot, windowLabel, launchSpec]);
+  }, [paneId, windowLabel, launchSpec]);
 
   useEffect(() => {
-    const term = termRef.current;
-    if (!term) return;
-    if (prevTabVisibleRef.current === isTabVisible) return;
-    prevTabVisibleRef.current = isTabVisible;
-    if (!isTabVisible) {
-      releaseWebgl(paneId);
-      webglRef.current = null;
-      return;
-    }
-    fitAndResizeRef.current?.();
-    if (!customWorkspaceBg) {
-      attachPaneWebglAddon(paneId, term, webglRef);
-    }
-    term.refresh(0, Math.max(0, term.rows - 1));
-  }, [customWorkspaceBg, paneId, isTabVisible]);
+    if (!isTabVisible) return;
+    activateRendererRef.current?.();
+    resizeRef.current?.flushNow();
+  }, [isTabVisible]);
 
   useEffect(() => {
     if (!isTabVisible || !isFocused) {
@@ -995,15 +973,11 @@ export function XtermPane({
       }
       return;
     }
-    if (!customWorkspaceBg && termRef.current) {
-      attachPaneWebglAddon(paneId, termRef.current, webglRef);
-    } else {
-      touchWebgl(paneId);
-    }
+    activateRendererRef.current?.();
     if (!searchOpen) {
       termRef.current?.focus();
     }
-  }, [customWorkspaceBg, paneId, isTabVisible, isFocused, searchOpen]);
+  }, [isTabVisible, isFocused, searchOpen]);
 
   useEffect(() => {
     if (!isTabVisible || !isFocused) return;
@@ -1061,48 +1035,62 @@ export function XtermPane({
   }, [isTabVisible, isFocused, showToast]);
 
   useEffect(() => {
-    if (!didInitOptionsRef.current) {
-      didInitOptionsRef.current = true;
-      return;
-    }
     const term = termRef.current;
     if (!term) return;
-    if (customWorkspaceBg && webglRef.current) {
-      releaseWebgl(paneId);
-      webglRef.current = null;
-    } else if (!customWorkspaceBg && isTabVisibleRef.current && !webglRef.current) {
-      attachPaneWebglAddon(paneId, term, webglRef);
+    const rendererChanged = term.options.allowTransparency !== customWorkspaceBg;
+    if (rendererChanged) {
+      if (customWorkspaceBg) {
+        releaseWebgl(paneId);
+        webglRef.current = null;
+      }
+      term.options.allowTransparency = customWorkspaceBg;
+      activateRendererRef.current?.();
+      resizeRef.current?.invalidateMetrics();
     }
-    term.options.allowTransparency = customWorkspaceBg;
-    term.options.minimumContrastRatio = resolveEffectiveMinContrast(
-      activeSkin.meta.mode,
-      terminalMinContrast,
-    );
-    term.options.theme = buildXtermTheme(activeSkin, customWorkspaceBg);
-    contrastGuardRef.current?.invalidate();
-    term.options.macOptionIsMeta = macOptionIsMeta;
-    term.options.fontFamily = monoFont?.trim() || activeSkin.typography.monoFontFallback;
+    if (rendererChanged || appliedThemeRef.current !== activeSkin) {
+      term.options.theme = buildXtermTheme(activeSkin, customWorkspaceBg);
+      appliedThemeRef.current = activeSkin;
+      contrastGuardRef.current?.invalidate();
+    }
+  }, [activeSkin, customWorkspaceBg, paneId]);
+
+  const contrast = resolveEffectiveMinContrast(activeSkin.meta.mode, terminalMinContrast);
+  useEffect(() => {
+    const term = termRef.current;
+    if (term && term.options.minimumContrastRatio !== contrast) {
+      term.options.minimumContrastRatio = contrast;
+      contrastGuardRef.current?.invalidate();
+    }
+  }, [contrast]);
+
+  const fontFamily = monoFont?.trim() || activeSkin.typography.monoFontFallback;
+  useEffect(() => {
+    const term = termRef.current;
+    if (
+      !term ||
+      (term.options.fontFamily === fontFamily &&
+        term.options.fontSize === terminalFontSize &&
+        term.options.lineHeight === terminalLineHeight)
+    )
+      return;
+    term.options.fontFamily = fontFamily;
     term.options.fontSize = terminalFontSize;
     term.options.lineHeight = terminalLineHeight;
-    term.options.scrollback = terminalScrollback;
+    resizeRef.current?.invalidateMetrics();
+  }, [fontFamily, terminalFontSize, terminalLineHeight]);
+
+  useEffect(() => {
+    const term = termRef.current;
+    if (!term) return;
+    term.options.macOptionIsMeta = macOptionIsMeta;
     term.options.cursorStyle = terminalCursorStyle;
     term.options.cursorBlink = terminalCursorBlink;
-    webglRef.current?.clearTextureAtlas();
-    fitAndResizeRef.current?.();
-    term.refresh(0, Math.max(0, term.rows - 1));
-  }, [
-    activeSkin,
-    customWorkspaceBg,
-    monoFont,
-    paneId,
-    terminalFontSize,
-    terminalLineHeight,
-    terminalScrollback,
-    terminalCursorStyle,
-    terminalCursorBlink,
-    macOptionIsMeta,
-    terminalMinContrast,
-  ]);
+    if (term.options.scrollback !== terminalScrollback) {
+      term.options.scrollback = terminalScrollback;
+      invalidateTailRef.current?.();
+      resizeRef.current?.invalidateMetrics();
+    }
+  }, [macOptionIsMeta, terminalCursorStyle, terminalCursorBlink, terminalScrollback]);
 
   useEffect(() => {
     const pushed =
@@ -1118,6 +1106,7 @@ export function XtermPane({
     const term = termRef.current;
     if (!term) return;
     term.clear();
+    invalidateTailRef.current?.();
     blockTrackerRef.current?.clear();
     lastPromptJumpLineRef.current = null;
     setVisibleMarkers([]);

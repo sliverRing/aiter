@@ -47,6 +47,25 @@ pub fn handle_menu_event_id(id: &str) -> Option<&'static str> {
     }
 }
 
+fn find_target_workspace_window(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
+    let windows = app.webview_windows();
+    windows
+        .values()
+        .find(|w| {
+            w.is_focused().unwrap_or(false)
+                && w.label() != shell::quick_terminal::QUICK_TERMINAL_LABEL
+                && !w.label().starts_with("peek-")
+        })
+        .cloned()
+        .or_else(|| app.get_webview_window("main"))
+        .or_else(|| {
+            windows.into_values().find(|w| {
+                w.label() != shell::quick_terminal::QUICK_TERMINAL_LABEL
+                    && !w.label().starts_with("peek-")
+            })
+        })
+}
+
 fn handle_menu_event(app: &tauri::AppHandle, event: &tauri::menu::MenuEvent) {
     let id = event.id().as_ref();
     if id == "app.quit" {
@@ -86,29 +105,13 @@ fn handle_menu_event(app: &tauri::AppHandle, event: &tauri::menu::MenuEvent) {
         }
         return;
     }
-    if id == "help.command-palette" || id == "help.shortcuts" {
-        let evt = if id == "help.shortcuts" {
-            "menu-shortcuts-modal"
-        } else {
-            "menu-command-palette"
+    if id == "app.settings" || id == "help.command-palette" || id == "help.shortcuts" {
+        let evt = match id {
+            "app.settings" => "menu-settings",
+            "help.shortcuts" => "menu-shortcuts-modal",
+            _ => "menu-command-palette",
         };
-        let windows = app.webview_windows();
-        let target = windows
-            .values()
-            .find(|w| {
-                w.is_focused().unwrap_or(false)
-                    && w.label() != shell::quick_terminal::QUICK_TERMINAL_LABEL
-                    && !w.label().starts_with("peek-")
-            })
-            .cloned()
-            .or_else(|| app.get_webview_window("main"))
-            .or_else(|| {
-                windows.into_values().find(|w| {
-                    w.label() != shell::quick_terminal::QUICK_TERMINAL_LABEL
-                        && !w.label().starts_with("peek-")
-                })
-            });
-        if let Some(window) = target {
+        if let Some(window) = find_target_workspace_window(app) {
             let _ = window.set_focus();
             let _ = app.emit_to(window.label(), evt, ());
         }
@@ -117,23 +120,7 @@ fn handle_menu_event(app: &tauri::AppHandle, event: &tauri::menu::MenuEvent) {
     let Some(mode) = handle_menu_event_id(id) else {
         return;
     };
-    let windows = app.webview_windows();
-    let target = windows
-        .values()
-        .find(|w| {
-            w.is_focused().unwrap_or(false)
-                && w.label() != shell::quick_terminal::QUICK_TERMINAL_LABEL
-                && !w.label().starts_with("peek-")
-        })
-        .cloned()
-        .or_else(|| app.get_webview_window("main"))
-        .or_else(|| {
-            windows.into_values().find(|w| {
-                w.label() != shell::quick_terminal::QUICK_TERMINAL_LABEL
-                    && !w.label().starts_with("peek-")
-            })
-        });
-    if let Some(window) = target {
+    if let Some(window) = find_target_workspace_window(app) {
         let _ = app.emit_to(window.label(), "menu-open-project", mode);
     } else {
         let _ = shell::quick_terminal::ensure_or_show_main_window_for_open(app, mode);
@@ -757,6 +744,7 @@ pub fn run() {
             commands::peer_link::peer_link_check_accessibility,
             commands::peer_link::peer_link_toggle_kvm_lock,
             commands::peer_link::peer_link_panic_disconnect,
+            commands::peer_link::peer_link_reveal_beam,
         ])
         .on_menu_event(|app, event| handle_menu_event(app, &event))
         .on_window_event(|window, event| {

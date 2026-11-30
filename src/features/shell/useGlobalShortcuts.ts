@@ -169,6 +169,7 @@ export function useGlobalShortcuts() {
         hasBlockingModal: anyModalOpen,
         peekOpen: peek.isOpen,
         peekPresentation: peek.presentation,
+        terminalHidden: ws.workspaceKind === 'database-workbench' && !ws.dbTerminalOpen,
       });
 
       if (key === 'o' && !e.altKey) {

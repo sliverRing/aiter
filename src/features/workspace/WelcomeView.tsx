@@ -26,8 +26,6 @@ export function WelcomeView({ onOpenHistory }: WelcomeViewProps) {
   const chromeStyle = useSkinStore((s) => s.activeSkin.meta.chromeStyle);
   const activeSkinName = useSkinStore((s) => s.activeSkin.meta.name);
   const fxEnabled = useSkinStore((s) => s.fxEnabled);
-  const openSettings = useWorkspaceStore((s) => s.openSettings);
-  const settingsOpen = useWorkspaceStore((s) => s.settingsOpen);
   const setSkinSwitcherOpen = useWorkspaceStore((s) => s.setSkinSwitcherOpen);
   const peerModalOpen = usePeerLinkStore((s) => s.modalOpen);
   const setPeerModalOpen = usePeerLinkStore((s) => s.setModalOpen);
@@ -72,14 +70,6 @@ export function WelcomeView({ onOpenHistory }: WelcomeViewProps) {
             open={peerModalOpen}
             onClick={() => setPeerModalOpen(!peerModalOpen)}
           />
-          <IconButton
-            label={t('titlebar.settingsAria')}
-            shortcut={getShortcutKeycaps('workspace.settings')}
-            active={settingsOpen}
-            onClick={() => openSettings('appearance')}
-          >
-            <SkinIcon name="settings" size={14} packId={packId} />
-          </IconButton>
         </div>
         <WindowCaptionControls />
       </header>

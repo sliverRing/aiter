@@ -66,6 +66,27 @@ describe('webglPool', () => {
     expect(isWebglBlocked('pane-a')).toBe(true);
   });
 
+  it('keeps the least recently used visible renderer when a hidden one can be recycled', () => {
+    const evict = vi.fn();
+    const visible = new Set(['p0', 'p1', 'p2', 'p3', 'p4']);
+    for (let index = 0; index < MAX_ACTIVE_WEBGL_CONTEXTS; index++) {
+      const id = `p${index}`;
+      acquireWebgl(
+        id,
+        () => ({ dispose: vi.fn() }),
+        () => evict(id),
+        () => visible.has(id),
+      );
+    }
+    acquireWebgl(
+      'new',
+      () => ({ dispose: vi.fn() }),
+      () => {},
+    );
+    expect(evict).toHaveBeenCalledWith('p5');
+    expect(getActiveWebglPaneIds()).toContain('p0');
+  });
+
   it('upgrades WebGL2 fragment shader lowp float precision to highp and locks LINEAR atlas filtering', () => {
     const glyphFrag = `#version 300 es
 precision lowp float;

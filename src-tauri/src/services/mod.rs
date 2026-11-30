@@ -38,3 +38,5 @@ pub mod unix_pgid;
 pub mod vibrancy;
 pub mod window_chrome;
 pub mod window_registry;
+#[cfg(any(windows, test))]
+pub mod windows_shell;

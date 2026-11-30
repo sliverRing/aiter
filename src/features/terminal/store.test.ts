@@ -1029,6 +1029,7 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
     if (!tab) return;
     const paneId = tab.focusedPaneId;
     store.launchPanePreset(paneId, agyPreset, false);
+    const runningLaunch = useTerminalStore.getState().panes[paneId]?.launchSpec;
     store.setPanePty(paneId, 'pty-agy-1', 'Antigravity');
     expect(useTerminalStore.getState().panes[paneId]?.title).toBe('Antigravity');
 
@@ -1036,6 +1037,8 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
     store.setPaneOscTitle(paneId, 'Antigravity');
     expect(useTerminalStore.getState().panes[paneId]?.title).toBe('Antigravity');
     store.syncPresetDefaultTitle('antigravity', 'AGY', ['Antigravity', 'Antigravity CLI']);
+    expect(useTerminalStore.getState().panes[paneId]?.launchSpec).toBe(runningLaunch);
+    store.setPanePty(paneId, 'pty-agy-1', 'Antigravity');
     expect(useTerminalStore.getState().panes[paneId]?.title).toBe('AGY');
 
     // First submitted prompt updates non-custom Antigravity pane title
@@ -1046,6 +1049,7 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
 
     // Manual renamePane locks customTitle across OSC/session updates and layout round-trip
     store.renamePane(paneId, '合约审计终端');
+    expect(useTerminalStore.getState().panes[paneId]?.launchSpec).toBe(runningLaunch);
     expect(useTerminalStore.getState().panes[paneId]?.title).toBe('合约审计终端');
     expect(useTerminalStore.getState().panes[paneId]?.customTitle).toBe(true);
     store.setPaneOscTitle(paneId, 'Other dynamic title');
@@ -1054,6 +1058,7 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
 
     // Clearing renamePane restores the current preset shortLabel
     store.renamePane(paneId, '   ');
+    expect(useTerminalStore.getState().panes[paneId]?.launchSpec).toBe(runningLaunch);
     expect(useTerminalStore.getState().panes[paneId]?.customTitle).toBe(false);
     expect(useTerminalStore.getState().panes[paneId]?.title).toBe('AGY');
   });

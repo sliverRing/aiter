@@ -380,9 +380,37 @@ export const ACTION_SHORTCUTS: Record<ActionId, ShortcutBinding> = {
   },
 };
 
+export type HostOsPlatform = 'macos' | 'windows' | 'linux';
+
+export function detectHostPlatform(): HostOsPlatform {
+  if (typeof navigator === 'undefined') return 'macos';
+  const plat = (navigator.platform ?? '').toUpperCase();
+  if (plat.includes('MAC')) return 'macos';
+  if (plat.includes('WIN')) return 'windows';
+  if (plat.includes('LINUX') || plat.includes('X11')) return 'linux';
+  const ua = (navigator.userAgent ?? '').toUpperCase();
+  if (ua.includes('MAC')) return 'macos';
+  if (ua.includes('WIN')) return 'windows';
+  if (ua.includes('LINUX') || ua.includes('X11')) return 'linux';
+  return 'macos';
+}
+
 export function isMacPlatform(): boolean {
-  if (typeof navigator === 'undefined') return true;
-  return navigator.platform.toUpperCase().includes('MAC');
+  return detectHostPlatform() === 'macos';
+}
+
+export function getRevealInOsKey():
+  | 'sidebar.menu.revealOs'
+  | 'sidebar.menu.revealExplorer'
+  | 'sidebar.menu.revealFileManager' {
+  const os = detectHostPlatform();
+  if (os === 'windows') return 'sidebar.menu.revealExplorer';
+  if (os === 'linux') return 'sidebar.menu.revealFileManager';
+  return 'sidebar.menu.revealOs';
+}
+
+export function getTrashInOsKey(): 'sidebar.menu.trash' | 'sidebar.menu.trashRecycleBin' {
+  return detectHostPlatform() === 'windows' ? 'sidebar.menu.trashRecycleBin' : 'sidebar.menu.trash';
 }
 
 export function getPrimaryModPrefix(): string {

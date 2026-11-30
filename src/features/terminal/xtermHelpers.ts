@@ -53,22 +53,30 @@ export function focusPaneDomSync(paneId: string): boolean {
 export function registerPaneTailReader(
   paneId: string,
   reader: (maxLines: number) => string[],
-): () => void {
-  paneTailReaders.set(paneId, reader);
-  return () => {
-    if (paneTailReaders.get(paneId) === reader) {
-      paneTailReaders.delete(paneId);
-    }
+): { invalidate(): void; dispose(): void } {
+  let cached: { limit: number; lines: string[] } | null = null;
+  const read = (limit: number) => {
+    if (cached?.limit !== limit) cached = { limit, lines: reader(limit) };
+    return cached.lines;
+  };
+  paneTailReaders.set(paneId, read);
+  return {
+    invalidate: () => {
+      cached = null;
+    },
+    dispose: () => {
+      if (paneTailReaders.get(paneId) === read) paneTailReaders.delete(paneId);
+    },
   };
 }
 
-export function readPaneTailSync(paneId: string, maxLines = 200): string[] {
+export function readPaneTailSync(paneId: string, maxLines = 200): string[] | null {
   const reader = paneTailReaders.get(paneId);
-  if (!reader) return [];
+  if (!reader) return null;
   try {
     return reader(maxLines);
   } catch {
-    return [];
+    return null;
   }
 }
 

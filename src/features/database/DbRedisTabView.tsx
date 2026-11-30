@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { defineTabModel, defineTabResource } from '@/core/workbench/tabRuntime';
+import { useCallback, useEffect } from 'react';
 
 import type {
   DbConnectionConfig,
@@ -38,28 +39,55 @@ function nextRedisUid(): string {
   return `r_${redisUid}`;
 }
 
+const useRedisRequests = defineTabResource(() => ({
+  pattern: null as string | null,
+  scan: 0,
+  detail: 0,
+}));
+
+const useRedisState = defineTabModel(() => ({
+  pattern: '*',
+  cursor: '0',
+  keys: [] as DbRedisKeyEntry[],
+  selectedKey: null as string | null,
+  detail: null as DbRedisKeyDetail | null,
+  draftStr: '',
+  draftEntries: [] as EditableRedisEntry[],
+  draftTtl: '-1',
+  cmdInput: '',
+  cmdOutput: '',
+}));
+
 export function DbRedisTabView({ connection }: DbRedisTabViewProps) {
   const { t } = useI18n();
+  const {
+    state: {
+      pattern,
+      cursor,
+      keys,
+      selectedKey,
+      detail,
+      draftStr,
+      draftEntries,
+      draftTtl,
+      cmdInput,
+      cmdOutput,
+    },
+    set,
+    read,
+  } = useRedisState();
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
   const showToast = useToastStore((s) => s.showToast);
   const session = useDatabaseStore((s) => s.sessions[connection.id]);
 
-  const [pattern, setPattern] = useState('*');
-  const [cursor, setCursor] = useState('0');
-  const [keys, setKeys] = useState<DbRedisKeyEntry[]>([]);
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
-  const [detail, setDetail] = useState<DbRedisKeyDetail | null>(null);
-  const [draftStr, setDraftStr] = useState('');
-  const [draftEntries, setDraftEntries] = useState<EditableRedisEntry[]>([]);
-  const [draftTtl, setDraftTtl] = useState('-1');
-  const [cmdInput, setCmdInput] = useState('');
-  const [cmdOutput, setCmdOutput] = useState('');
-
   const effectiveReadOnly =
     connection.envTag === 'prod' ? (session?.effectiveReadOnly ?? true) : connection.readOnly;
 
+  const requests = useRedisRequests();
   const runScan = useCallback(
     async (cur: string, append: boolean) => {
+      requests.pattern = pattern;
+      const scan = ++requests.scan;
       try {
         const res = await dbRedisScan({
           connectionId: connection.id,
@@ -67,30 +95,38 @@ export function DbRedisTabView({ connection }: DbRedisTabViewProps) {
           pattern: pattern.trim() || '*',
           count: 100,
         });
-        setCursor(res.nextCursor);
-        setKeys((prev) => (append ? [...prev, ...res.keys] : res.keys));
+        if (scan !== requests.scan) return;
+        set('cursor', res.nextCursor);
+        set('keys', (prev) => (append ? [...prev, ...res.keys] : res.keys));
       } catch (err: unknown) {
+        if (requests.scan !== scan) return;
+        if (!append) requests.pattern = null;
         showToast(formatAppError(normalizeIpcError(err), t), 'error');
       }
     },
-    [connection.id, pattern, showToast, t],
+    [connection.id, pattern, showToast, t, requests, set],
   );
 
   useEffect(() => {
     const timer = setTimeout(() => {
-      void runScan('0', false);
+      if (requests.pattern !== pattern) void runScan('0', false);
     }, 200);
     return () => clearTimeout(timer);
-  }, [runScan]);
+  }, [runScan, requests, pattern]);
 
   const loadDetail = async (key: string) => {
-    setSelectedKey(key);
+    const seq = ++requests.detail;
+    set('selectedKey', key);
     try {
       const res = await dbRedisGet(connection.id, key);
-      setDetail(res);
-      setDraftStr(res.stringValue ?? '');
-      setDraftEntries(res.entries.map((ent) => ({ ...ent, _uid: nextRedisUid() })));
-      setDraftTtl(String(res.ttlSecs));
+      if (seq !== requests.detail || read().selectedKey !== key) return;
+      set('detail', res);
+      set('draftStr', res.stringValue ?? '');
+      set(
+        'draftEntries',
+        res.entries.map((ent) => ({ ...ent, _uid: nextRedisUid() })),
+      );
+      set('draftTtl', String(res.ttlSecs));
     } catch (err: unknown) {
       showToast(formatAppError(normalizeIpcError(err), t), 'error');
     }
@@ -128,8 +164,8 @@ export function DbRedisTabView({ connection }: DbRedisTabViewProps) {
       onConfirm: () => {
         void dbRedisDelete(connection.id, targetKey).then(
           async () => {
-            setDetail(null);
-            setSelectedKey(null);
+            set('detail', null);
+            set('selectedKey', null);
             await runScan('0', false);
           },
           (err: unknown) => showToast(formatAppError(normalizeIpcError(err), t), 'error'),
@@ -142,8 +178,8 @@ export function DbRedisTabView({ connection }: DbRedisTabViewProps) {
     if (!cmdInput.trim()) return;
     try {
       const res = await dbRedisExec(connection.id, cmdInput);
-      setCmdOutput(`> ${cmdInput}\n${res.output}\n(${res.elapsedMs}ms)`);
-      setCmdInput('');
+      set('cmdOutput', `> ${cmdInput}\n${res.output}\n(${res.elapsedMs}ms)`);
+      set('cmdInput', '');
     } catch (err: unknown) {
       showToast(formatAppError(normalizeIpcError(err), t), 'error');
     }
@@ -159,7 +195,7 @@ export function DbRedisTabView({ connection }: DbRedisTabViewProps) {
             <input
               type="text"
               value={pattern}
-              onChange={(e) => setPattern(e.target.value)}
+              onChange={(e) => set('pattern', e.target.value)}
               onKeyDown={(e) => !isImeComposing(e) && e.key === 'Enter' && void runScan('0', false)}
               placeholder={t('db.redisPatternPlaceholder')}
               className="skin-input h-[26px] flex-1 px-2 font-mono text-[11px] text-primary outline-none"
@@ -231,7 +267,7 @@ export function DbRedisTabView({ connection }: DbRedisTabViewProps) {
                       type="text"
                       value={draftTtl}
                       disabled={effectiveReadOnly || detail.truncated}
-                      onChange={(e) => setDraftTtl(e.target.value)}
+                      onChange={(e) => set('draftTtl', e.target.value)}
                       className="skin-input h-[24px] w-[72px] px-1.5 font-mono text-primary outline-none disabled:opacity-60"
                     />
                   </label>
@@ -273,7 +309,7 @@ export function DbRedisTabView({ connection }: DbRedisTabViewProps) {
                 <textarea
                   value={draftStr}
                   disabled={effectiveReadOnly}
-                  onChange={(e) => setDraftStr(e.target.value)}
+                  onChange={(e) => set('draftStr', e.target.value)}
                   className="skin-input min-h-0 flex-1 resize-none p-2.5 font-mono text-[12px] text-primary outline-none"
                 />
               ) : (
@@ -297,7 +333,7 @@ export function DbRedisTabView({ connection }: DbRedisTabViewProps) {
                               disabled={effectiveReadOnly}
                               value={ent.keyOrIndex}
                               onChange={(e) =>
-                                setDraftEntries((prev) =>
+                                set('draftEntries', (prev) =>
                                   prev.map((x, i) =>
                                     i === idx ? { ...x, keyOrIndex: e.target.value } : x,
                                   ),
@@ -312,7 +348,7 @@ export function DbRedisTabView({ connection }: DbRedisTabViewProps) {
                               disabled={effectiveReadOnly}
                               value={ent.value}
                               onChange={(e) =>
-                                setDraftEntries((prev) =>
+                                set('draftEntries', (prev) =>
                                   prev.map((x, i) =>
                                     i === idx ? { ...x, value: e.target.value } : x,
                                   ),
@@ -328,7 +364,7 @@ export function DbRedisTabView({ connection }: DbRedisTabViewProps) {
                                 disabled={effectiveReadOnly}
                                 value={ent.score ?? 0}
                                 onChange={(e) =>
-                                  setDraftEntries((prev) =>
+                                  set('draftEntries', (prev) =>
                                     prev.map((x, i) =>
                                       i === idx ? { ...x, score: Number(e.target.value) } : x,
                                     ),
@@ -366,7 +402,7 @@ export function DbRedisTabView({ connection }: DbRedisTabViewProps) {
               <input
                 type="text"
                 value={cmdInput}
-                onChange={(e) => setCmdInput(e.target.value)}
+                onChange={(e) => set('cmdInput', e.target.value)}
                 onKeyDown={(e) => !isImeComposing(e) && e.key === 'Enter' && void handleExecCmd()}
                 placeholder={t('db.redisConsolePlaceholder')}
                 className="skin-input h-[26px] flex-1 px-2.5 font-mono text-[11.5px] text-primary outline-none"

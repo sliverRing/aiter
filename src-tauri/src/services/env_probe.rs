@@ -481,28 +481,28 @@ pub fn parse_nvm_semver(dir_name: &str) -> (u64, u64, u64) {
 }
 
 pub fn find_executable_in_path(bin: &str, path_env: &str) -> Option<PathBuf> {
-    let has_ext = Path::new(bin).extension().is_some();
-    for dir in std::env::split_paths(path_env).filter(|d| !d.as_os_str().is_empty()) {
-        let candidate = dir.join(bin);
-        if is_executable(&candidate) {
-            return Some(candidate);
-        }
-        #[cfg(windows)]
-        if !has_ext {
-            let pathext =
-                std::env::var("PATHEXT").unwrap_or_else(|_| ".EXE;.CMD;.BAT;.COM".to_string());
-            for ext in pathext.split(';').map(str::trim).filter(|e| !e.is_empty()) {
-                let norm_ext = ext.trim_start_matches('.');
-                let with_ext = dir.join(format!("{bin}.{norm_ext}"));
-                if is_executable(&with_ext) {
-                    return Some(with_ext);
-                }
-            }
-        }
-        #[cfg(not(windows))]
-        let _ = has_ext;
+    #[cfg(windows)]
+    if Path::new(bin).components().count() > 1 {
+        return executable_at(Path::new(bin));
     }
-    None
+    std::env::split_paths(path_env)
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .find_map(|dir| executable_at(&dir.join(bin)))
+}
+
+fn executable_at(path: &Path) -> Option<PathBuf> {
+    #[cfg(windows)]
+    if path.extension().is_none() {
+        // npm installs an extensionless sh wrapper beside its Windows .cmd entry.
+        let extensions = std::env::var("PATHEXT").unwrap_or_else(|_| ".EXE;.CMD;.BAT;.COM".into());
+        return extensions
+            .split(';')
+            .map(str::trim)
+            .filter(|ext| !ext.is_empty())
+            .map(|ext| path.with_extension(ext.trim_start_matches('.')))
+            .find(|candidate| is_executable(candidate));
+    }
+    is_executable(path).then(|| path.to_owned())
 }
 
 fn expand_tilde(raw: &str) -> PathBuf {
@@ -532,8 +532,7 @@ pub fn detect_executable_three_state(
     }
 
     if clean.starts_with('/') || clean.starts_with("~/") || Path::new(clean).is_absolute() {
-        let abs = expand_tilde(clean);
-        if is_executable(&abs) {
+        if let Some(abs) = executable_at(&expand_tilde(clean)) {
             let parent_dir = abs.parent().map(|p| p.to_string_lossy().to_string());
             let in_native = abs.parent().is_some_and(|dir| {
                 std::env::split_paths(native_path)

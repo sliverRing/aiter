@@ -27,6 +27,7 @@ import { isRemoteFsRoot } from '@/core/sftpVirtualRoot';
 import type { ShortcutSurfaceContext } from '@/core/shortcuts/contextualShortcuts';
 
 export type SettingsTabId = 'general' | 'appearance' | 'cli' | 'advanced';
+export type ProjectRailDomain = 'project' | 'remote' | 'database';
 
 let pickingFolder = false;
 let layoutPersistSeq = 0;
@@ -55,6 +56,7 @@ interface WorkspaceState {
   projectRoot: string | null;
   projectConfig: ProjectConfig | null;
   recentProjects: ProjectSummary[];
+  activeRailDomain: ProjectRailDomain;
   sidebarWidth: number;
   sidebarCollapsed: boolean;
   sidebarResizing: boolean;
@@ -87,6 +89,8 @@ interface WorkspaceState {
   openProjectPath: (path: string, mode: 'replace' | 'new-window') => Promise<ProjectConfig | null>;
   browseAndOpenProject: (mode: 'replace' | 'new-window') => Promise<ProjectConfig | null>;
   removeRecent: (path: string) => Promise<void>;
+  setActiveRailDomain: (domain: ProjectRailDomain) => void;
+  selectRailDomain: (domain: ProjectRailDomain) => void;
   toggleSidebar: () => void;
   setSidebarWidth: (width: number, persist?: boolean) => void;
   setSidebarResizing: (resizing: boolean) => void;
@@ -120,6 +124,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   projectRoot: null,
   projectConfig: null,
   recentProjects: [],
+  activeRailDomain: 'project',
   sidebarWidth: 240,
   sidebarCollapsed: false,
   sidebarResizing: false,
@@ -240,6 +245,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     if (cfg) {
       set({
         workspaceKind: 'local-project',
+        activeRailDomain: 'project',
         scratchInitialCwd: null,
         bootReady: true,
         projectRoot: cfg.path,
@@ -270,6 +276,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       const cfg = await projectGetConfig(res.projectRoot);
       set({
         workspaceKind: 'local-project',
+        activeRailDomain: 'project',
         scratchInitialCwd: null,
         bootReady: true,
         projectRoot: cfg.path,
@@ -296,6 +303,29 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   removeRecent: async (path) => {
     await projectRemoveRecent(path);
     await get().loadRecentProjects();
+  },
+  setActiveRailDomain: (domain) => {
+    const wasCollapsed = get().sidebarCollapsed;
+    set({ activeRailDomain: domain, sidebarCollapsed: false });
+    const { projectRoot, workspaceKind } = get();
+    if (wasCollapsed && projectRoot && !isRemoteFsRoot(workspaceKind, projectRoot)) {
+      void projectSaveConfig(projectRoot, {
+        autoLaunchPresetId: null,
+        clearAutoLaunch: null,
+        sidebarWidth: null,
+        sidebarCollapsed: false,
+        lastLayout: null,
+        customPresets: null,
+        trustLocalBinaries: null,
+      });
+    }
+  },
+  selectRailDomain: (domain) => {
+    if (get().activeRailDomain === domain) {
+      get().toggleSidebar();
+    } else {
+      get().setActiveRailDomain(domain);
+    }
   },
   toggleSidebar: () => {
     const next = !get().sidebarCollapsed;

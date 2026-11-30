@@ -187,16 +187,18 @@ impl PortablePtyManager {
     }
 
     fn resolve_cwd(requested: Option<&str>) -> PathBuf {
-        if let Some(raw) = requested {
-            let candidate = Path::new(raw);
-            if candidate.is_dir() {
-                return candidate.to_path_buf();
-            }
+        if let Some(dir) = requested.map(Path::new).filter(|dir| dir.is_dir()) {
+            return dunce::simplified(dir).to_owned();
         }
         std::env::var_os("HOME")
+            .into_iter()
+            .chain(std::env::var_os("USERPROFILE"))
             .map(PathBuf::from)
-            .filter(|p| p.is_dir())
-            .unwrap_or_else(|| PathBuf::from("/"))
+            .find(|dir| dir.is_dir())
+            .map_or_else(
+                || PathBuf::from("/"),
+                |dir| dunce::simplified(&dir).to_owned(),
+            )
     }
 }
 
@@ -207,7 +209,7 @@ fn build_spawn_command(
     req: &PtySpawnRequest,
     resolved_cwd: &Path,
     effective_args: &[String],
-) -> CommandBuilder {
+) -> std::io::Result<CommandBuilder> {
     let mut cmd = CommandBuilder::new(shell);
     let original_zdotdir = req
         .env
@@ -221,7 +223,7 @@ fn build_spawn_command(
         original_zdotdir,
         req.command.as_deref(),
         effective_args,
-    );
+    )?;
     if let Some(ref launch) = shell_launch {
         cmd.args(&launch.argv);
     } else {
@@ -271,7 +273,7 @@ fn build_spawn_command(
             cmd.env(k, v);
         }
     }
-    cmd
+    Ok(cmd)
 }
 
 fn is_local_aider_launch(req: &PtySpawnRequest) -> bool {
@@ -373,7 +375,8 @@ impl PtyManager for PortablePtyManager {
             req,
             &resolved_cwd,
             &effective_args,
-        );
+        )
+        .map_err(|err| AppError::new(ErrorCode::PtySpawnFailed, err.to_string()))?;
         let child = pair
             .slave
             .spawn_command(cmd)

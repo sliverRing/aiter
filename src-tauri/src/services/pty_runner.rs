@@ -1,6 +1,5 @@
 use std::collections::VecDeque;
 use std::io::Read;
-use std::path::Path;
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -131,10 +130,7 @@ pub fn build_shell_argv(shell: &str, command: Option<&str>, args: &[String]) -> 
     }
     let full_cmd = cmd_parts.join(" ");
 
-    let base = Path::new(shell)
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("zsh");
+    let base = super::shell_integration::shell_name(shell);
     match base {
         "fish" => vec!["-l".to_string(), "-C".to_string(), full_cmd],
         _ => vec![

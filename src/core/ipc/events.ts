@@ -76,6 +76,10 @@ export async function onMenuShortcutsModal(handler: () => void): Promise<Unliste
   return getCurrentWindow().listen('menu-shortcuts-modal', () => handler());
 }
 
+export async function onMenuSettings(handler: () => void): Promise<UnlistenFn> {
+  return getCurrentWindow().listen('menu-settings', () => handler());
+}
+
 export async function onFsChanged(handler: (event: FsChangedEvent) => void): Promise<UnlistenFn> {
   return getCurrentWindow().listen<FsChangedEvent>('fs-changed', (e) => handler(e.payload));
 }

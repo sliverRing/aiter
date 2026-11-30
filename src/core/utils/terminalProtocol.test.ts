@@ -1,4 +1,4 @@
-import type { IDisposable, Terminal } from '@xterm/xterm';
+import { type IDisposable, Terminal } from '@xterm/xterm';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -98,6 +98,32 @@ describe('terminalProtocol formatters & classifier', () => {
 });
 
 describe('registerTerminalProtocolHandlers', () => {
+  it('keeps xterm synchronized across writes and reports the native mode exactly once', async () => {
+    const term = new Terminal({ allowProposedApi: true });
+    const replies: string[] = [];
+    const reply = (data: string) => replies.push(data);
+    term.onData(reply);
+    const handlers = registerTerminalProtocolHandlers({
+      terminal: term,
+      appVersion: 'test',
+      getColors: () => ({ mode: 'dark', foreground: '', background: '', cursor: '' }),
+      onWriteReply: reply,
+    });
+    const write = (data: string) => new Promise<void>((resolve) => term.write(data, resolve));
+    try {
+      await write('\x1b[?2026$p\x1b[?202');
+      await write('6h\x1b[2J');
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(term.modes.synchronizedOutputMode).toBe(true);
+      await write('\x1b[?2026$pNEW\x1b[?2026l\x1b[?2026$p');
+      expect(term.modes.synchronizedOutputMode).toBe(false);
+      expect(replies).toEqual(['\x1b[?2026;2$y', '\x1b[?2026;1$y', '\x1b[?2026;2$y']);
+    } finally {
+      handlers.dispose();
+      term.dispose();
+    }
+  });
+
   it('handles DEC 2031 subscription, DECRQM 2026/2031, DSR ?996n, XTVERSION and OSC 10/11/12', () => {
     const { terminal, dispatchCsi, dispatchOsc } = createFakeTerminal();
     let mode: 'dark' | 'light' = 'dark';
@@ -117,7 +143,7 @@ describe('registerTerminalProtocolHandlers', () => {
       onColorSchemeModeChange: onSubChange,
     });
 
-    expect(dispatchCsi({ prefix: '?', intermediates: '$', final: 'p' }, [2026])).toBe(true);
+    expect(dispatchCsi({ prefix: '?', intermediates: '$', final: 'p' }, [2026])).toBe(false);
     expect(dispatchCsi({ prefix: '?', intermediates: '$', final: 'p' }, [2031])).toBe(true);
     expect(dispatchCsi({ prefix: '?', intermediates: '$', final: 'p' }, [25])).toBe(false);
     expect(dispatchCsi({ prefix: '?', final: 'h' }, [2031])).toBe(true);
@@ -137,7 +163,6 @@ describe('registerTerminalProtocolHandlers', () => {
     expect(controller.pushColorSchemeIfSubscribed('dark')).toBe(false);
 
     expect(replies).toEqual([
-      '\x1b[?2026;2$y',
       '\x1b[?2031;2$y',
       '\x1b[?997;1n',
       '\x1bP>|Aiter 0.1.0\x1b\\',
