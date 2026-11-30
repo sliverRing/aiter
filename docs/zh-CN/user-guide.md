@@ -49,7 +49,7 @@ aiter ctl notify --title "CI" "通过"  # 向 Aiter 发送任务完成通知
 
 ---
 
-## 3. Glass 代码工作面与 Git 检查点
+## 3. Glass 代码工作面与 Git
 
 ### 看代码与发引用
 
@@ -59,10 +59,9 @@ aiter ctl notify --title "CI" "通过"  # 向 Aiter 发送任务完成通知
   - 按 `Cmd+L`（`Ctrl+L`）：把 `@path/to/file:10-25` 发进当前焦点终端。
   - 按 `Cmd+Shift+L`（`Ctrl+Shift+L`）：把选中的代码片段内容发进当前终端（也可通过悬浮胶囊定向发往任意分屏或全部 CLI 分屏）。
 
-### Git 日常操作与分屏检查点（`Undo Turn`）
+### Git 日常操作
 
 - 支持文件级 Stage / Unstage、Diff 视图内单块（Hunk）暂存或丢弃、提交、同步、Stash 管理、分支切换及分屏级 Git Worktree 隔离。
-- **Git Checkpoint（回合检查点）**：让 CLI 大改代码前，可在终端分屏顶栏点击快照按钮打一个零污染本地检查点；改坏了随时点击回退按钮预览变更文件差异并一键恢复工作区，无需污染正式提交历史。
 
 ---
 

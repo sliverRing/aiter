@@ -52,7 +52,7 @@
     <text x="268" y="298" font-weight="700">Workspace &amp; Git</text>
     <text x="268" y="318" fill="#94A3B8">FS Search &amp; Watcher</text>
     <text x="268" y="336" fill="#94A3B8">Stage/Hunk/Worktree</text>
-    <text x="268" y="354" fill="#94A3B8">Git Checkpoints &amp; LSP</text>
+    <text x="268" y="354" fill="#94A3B8">Git Diff &amp; LSP</text>
 
     <rect x="456" y="276" width="188" height="98" rx="8" fill="#0A0F1A" stroke="#25334D"/>
     <text x="470" y="298" font-weight="700">Remote &amp; Containers</text>

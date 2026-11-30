@@ -95,10 +95,6 @@ export {
 export {
   gitApplyHunk,
   gitBranches,
-  gitCheckpointCreate,
-  gitCheckpointList,
-  gitCheckpointPreview,
-  gitCheckpointRestore,
   gitCheckout,
   gitCommit,
   gitCommitDiff,

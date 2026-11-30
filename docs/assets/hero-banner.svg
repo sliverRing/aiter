@@ -51,7 +51,7 @@
   <text x="425" y="158" text-anchor="middle" fill="#7CE8FF" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="12" font-weight="600">LOCAL-FIRST</text>
 
   <text x="224" y="206" fill="#CBD5E1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="18" font-weight="500">Multi-Pane CLI Terminal · Glass Code Peek · SSH/SFTP · Database Workbench</text>
-  <text x="224" y="234" fill="#7E8DA6" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="14">多屏 CLI 终端工作台 · 代码速览与 Git 检查点 · 远程 SSH/SFTP · 数据库面板 · 零云端绑定</text>
+  <text x="224" y="234" fill="#7E8DA6" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="14">多屏 CLI 终端工作台 · 代码速览与 Git 变更 · 远程 SSH/SFTP · 数据库面板 · 零云端绑定</text>
 
   <!-- Pill Tags -->
   <g font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="12" fill="#94A3B8">

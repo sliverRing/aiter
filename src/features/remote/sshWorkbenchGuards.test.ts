@@ -27,7 +27,6 @@ vi.mock('@/core/ipc', () => ({
   gitDiscardFile: vi.fn(),
   gitCommitDiff: vi.fn(),
   gitDiffFile: vi.fn(),
-  gitCheckpointCreate: vi.fn(async () => ({ checkpoint: null })),
   historyHotExitLoad: vi.fn(async () => null),
   ptyKill: vi.fn(async () => {}),
   ptyReadTail: vi.fn(async () => []),

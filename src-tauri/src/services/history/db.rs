@@ -115,20 +115,6 @@ CREATE VIRTUAL TABLE IF NOT EXISTS db_query_history_fts USING fts5(
   connection_name
 );
 
-CREATE TABLE IF NOT EXISTS turn_checkpoints (
-  id TEXT PRIMARY KEY,
-  project_root TEXT NOT NULL,
-  pane_id TEXT NOT NULL,
-  tree_oid TEXT NOT NULL,
-  head_oid TEXT,
-  created_at TEXT NOT NULL,
-  summary TEXT NOT NULL,
-  file_count INTEGER NOT NULL DEFAULT 0
-);
-
-CREATE INDEX IF NOT EXISTS idx_turn_checkpoints_project
-  ON turn_checkpoints (project_root, created_at DESC);
-
 CREATE TABLE IF NOT EXISTS peer_audit_logs (
   id TEXT PRIMARY KEY,
   peer_node_id TEXT NOT NULL,

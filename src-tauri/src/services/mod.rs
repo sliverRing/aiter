@@ -11,7 +11,6 @@ pub mod fs_provider;
 pub mod fs_search;
 pub mod fs_service;
 pub mod fs_watcher;
-pub mod git_checkpoint;
 pub mod git_ops;
 pub mod git_service;
 pub mod git_sync;

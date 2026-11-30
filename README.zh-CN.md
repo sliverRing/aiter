@@ -36,7 +36,7 @@
 | :--- | :--- |
 | **多屏 CLI 终端** | 自由横向/纵向分屏、面板单屏放大（`Cmd+Shift+Enter`）、多行草稿箱（`Cmd+E`，支持单面板或当前标签全部分屏广播投递）、剪贴板截图直接粘贴进 CLI、OSC 133 命令块跳转与任务等待提醒。 |
 | **CLI 预设与会话续接** | 开箱支持 **Claude Code**、**Codex CLI**、**Antigravity CLI**、**Aider**、**OpenCode** 五大 CLI 预设与本机历史会话扫描（另含系统默认 Shell 与自定义 CLI 预设），支持文件/行号注入模板、一键精准续接、星标永久归档与跨 CLI 交接。 |
-| **Glass 代码工作面 & Git** | 四栏侧边栏（文件树 / Git 变更 / 全仓搜索 / 数据库）、模糊搜文件（`Cmd+P`）、按需唤醒本机 LSP、文件/块级 Git Stage、分支与 Worktree 切换，以及分屏顶栏一键快照回滚的 **Git Checkpoint**（`Undo Turn`）。 |
+| **Glass 代码工作面 & Git** | 四栏侧边栏（文件树 / Git 变更 / 全仓搜索 / 数据库）、模糊搜文件（`Cmd+P`）、按需唤醒本机 LSP、文件/块级 Git Stage、分支与 Worktree 切换。 |
 | **SSH 工作台与 SFTP** | 独立 **SSH 远程工作台**窗口（左侧资产与跟随目录 SFTP 树 + 右侧多屏终端）与项目级按需关联（`Cmd+Shift+S`），支持四角色自动识别（`server` / `bastion` / `sftp-only` / `git-identity` 自动降噪）、系统钥匙串凭据隔离、`PROD` 远端文件默认只读锁、本地端口转发隧道与 Docker 容器直连。 |
 | **数据库工作台** | 支持独立数据库工作台窗口与项目侧边栏面板（`Cmd+Opt+B`），原生直连 **PostgreSQL、MySQL、SQLite、Redis**（另支持按需扩展 DuckDB、ClickHouse、MongoDB、SQL Server），支持 `.env` / `docker-compose.yml` 自动发现、可视化表结构设计与 ER 图、SQL 变更预览、生产写锁保护及只读 `aiter-mcp` 服务。 |
 | **13 套皮肤 × 12 套图标包** | 内置 `Obsidian Pro`、`Obsidian Day`、`Ceramic Studio`、`Titanium Field`、`Nordic Frost`、`Botanical Moss`、`Rosé Dusk`、`Carta E-Ink`、`Warm Paper`、`Famicom Arcade`、`Retro Pixel`、`Cyber Neon`、`CRT Hacker`；支持 macOS 原生毛玻璃、实底降级与自定义图片/视频背景。 |

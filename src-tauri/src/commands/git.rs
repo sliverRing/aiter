@@ -5,11 +5,10 @@ use tauri::{State, Window};
 use crate::contracts::{
     GitBranchOverview, GitCommitResult, GitDiffResult, GitDiffScope, GitHunkAction, GitLogEntry,
     GitStashAction, GitStashItem, GitStatusSnapshot, GitSyncAction, GitSyncResult,
-    GitWorktreeCreateRequest, GitWorktreeCreateResult, TurnCheckpoint, TurnCheckpointCreateResult,
-    TurnCheckpointPreview,
+    GitWorktreeCreateRequest, GitWorktreeCreateResult,
 };
 use crate::error::{AppError, ErrorCode};
-use crate::services::{git_checkpoint, git_ops, git_service};
+use crate::services::{git_ops, git_service};
 use crate::AppState;
 
 #[tauri::command]
@@ -291,86 +290,6 @@ pub async fn git_commit_diff(
     tauri::async_runtime::spawn_blocking(move || {
         let env_map = env_service.get_or_probe().env_map;
         git_ops::commit_file_diff_with_env(&project_root, &commit_hash, &rel_path, Some(&env_map))
-    })
-    .await
-    .map_err(|err| AppError::new(ErrorCode::GitError, err.to_string()))?
-}
-
-#[tauri::command]
-pub async fn git_checkpoint_create(
-    window: Window,
-    state: State<'_, AppState>,
-    project_root: String,
-    pane_id: String,
-) -> Result<TurnCheckpointCreateResult, AppError> {
-    state
-        .window_registry
-        .authorize_project_root(window.label(), &project_root)?;
-    let env_service = state.env_service.clone();
-    let history = state.history_service.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let env_map = env_service.get_or_probe().env_map;
-        git_checkpoint::create_checkpoint(&history, &project_root, &pane_id, Some(&env_map))
-    })
-    .await
-    .map_err(|err| AppError::new(ErrorCode::GitError, err.to_string()))?
-}
-
-#[tauri::command]
-pub async fn git_checkpoint_list(
-    window: Window,
-    state: State<'_, AppState>,
-    project_root: String,
-) -> Result<Vec<TurnCheckpoint>, AppError> {
-    state
-        .window_registry
-        .authorize_project_root(window.label(), &project_root)?;
-    let history = state.history_service.clone();
-    tauri::async_runtime::spawn_blocking(move || history.list_turn_checkpoints(&project_root))
-        .await
-        .map_err(|err| AppError::new(ErrorCode::GitError, err.to_string()))?
-}
-
-#[tauri::command]
-pub async fn git_checkpoint_preview(
-    window: Window,
-    state: State<'_, AppState>,
-    project_root: String,
-    checkpoint_id: String,
-) -> Result<TurnCheckpointPreview, AppError> {
-    state
-        .window_registry
-        .authorize_project_root(window.label(), &project_root)?;
-    let env_service = state.env_service.clone();
-    let history = state.history_service.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let env_map = env_service.get_or_probe().env_map;
-        git_checkpoint::preview_checkpoint_restore(
-            &history,
-            &project_root,
-            &checkpoint_id,
-            Some(&env_map),
-        )
-    })
-    .await
-    .map_err(|err| AppError::new(ErrorCode::GitError, err.to_string()))?
-}
-
-#[tauri::command]
-pub async fn git_checkpoint_restore(
-    window: Window,
-    state: State<'_, AppState>,
-    project_root: String,
-    checkpoint_id: String,
-) -> Result<TurnCheckpointPreview, AppError> {
-    state
-        .window_registry
-        .authorize_project_root(window.label(), &project_root)?;
-    let env_service = state.env_service.clone();
-    let history = state.history_service.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let env_map = env_service.get_or_probe().env_map;
-        git_checkpoint::restore_checkpoint(&history, &project_root, &checkpoint_id, Some(&env_map))
     })
     .await
     .map_err(|err| AppError::new(ErrorCode::GitError, err.to_string()))?

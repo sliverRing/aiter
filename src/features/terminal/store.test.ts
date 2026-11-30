@@ -17,7 +17,6 @@ vi.mock('@/core/ipc', () => ({
   ptyReadTail: vi.fn(() => Promise.resolve({ ptyId: 'pty-1', lines: [] })),
   settingsSave: vi.fn(() => Promise.resolve()),
   openExternalUrl: vi.fn(() => Promise.resolve()),
-  gitCheckpointCreate: vi.fn(() => Promise.resolve({ checkpoint: null, skippedReason: null })),
 }));
 
 import type { CliPreset, ProjectConfig } from '@/core/contracts/generated';

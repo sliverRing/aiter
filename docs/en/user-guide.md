@@ -49,7 +49,7 @@ Every new pane can launch **Claude Code**, **Codex CLI**, **Antigravity CLI**, *
 
 ---
 
-## 3. Glass Code Peek & Git Checkpoints
+## 3. Glass Code Peek & Git
 
 ### Fast Code Inspection & Context Injection
 
@@ -59,10 +59,9 @@ Every new pane can launch **Claude Code**, **Codex CLI**, **Antigravity CLI**, *
   - `Cmd+L` (`Ctrl+L`): Inserts a formatted file + line-range reference (`@path/to/file:10-25`).
   - `Cmd+Shift+L` (`Ctrl+Shift+L`): Inserts the selected code snippet itself (or pick any specific pane / all CLI panes from the selection capsule).
 
-### Git Staging, Worktrees & Per-Pane Checkpoints (`Undo Turn`)
+### Git Staging and Worktrees
 
 - Stage/unstage whole files or individual diff hunks, commit, sync, manage stashes, switch branches, and isolate panes in Git worktrees.
-- **Git Checkpoints**: Before letting a CLI tool perform a sweeping refactor, click the snapshot button in the terminal pane header to record a zero-pollution local checkpoint. Preview changed files and roll back cleanly in one click without polluting your commit graph.
 
 ---
 

@@ -80,7 +80,7 @@ pnpm verify
 ## 5. 测试编写约定
 
 - **前端测试（Vitest）**：执行 `pnpm test:fe`。默认运行在轻量高速的 `node` 环境，涉及组件 DOM 挂载生命周期验证的测试文件可声明 `@vitest-environment happy-dom`；macOS 下另含基于 Playwright WebKit 的端到端视觉与交互回归套件（`e2e/`）。
-- **后端测试（Cargo Test）**：执行 `pnpm test:be`。覆盖 PTY 读写与清理、Git 检查点、环境变量探测、SQL 安全重写与只读拦截、SSH 配置解析及历史快照持久化。
+- **后端测试（Cargo Test）**：执行 `pnpm test:be`。覆盖 PTY 读写与清理、Git 暂存与储藏、环境变量探测、SQL 安全重写与只读拦截、SSH 配置解析及历史快照持久化。
 
 ---
 

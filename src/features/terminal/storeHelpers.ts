@@ -104,7 +104,6 @@ export interface PaneModel {
   attentionKind: AgentAttentionKind | null;
   attentionSinceMs: number | null;
   oscTitle: string | null;
-  latestCheckpointId: string | null;
   clearNonce: number;
   searchOpen: boolean;
   searchFocusNonce: number;

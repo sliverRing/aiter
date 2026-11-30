@@ -87,8 +87,7 @@ mod bindings {
         SshConfigHostPatchRequest, SshDiscoveredHost, SshEnvTag, SshHostConfig, SshHostRole,
         SshHostSaveRequest, SshHostSource, SshHostStats, SshHostTestResult,
         SshTunnelAcquireRequest, SshTunnelInfo, SshTunnelStatus, TablePageRequest,
-        TerminalCursorStyle, TrustedPeerInfo, TurnCheckpoint, TurnCheckpointCreateResult,
-        TurnCheckpointDiffEntry, TurnCheckpointPreview, VibrancyMaterial, WindowBootContext,
+        TerminalCursorStyle, TrustedPeerInfo, VibrancyMaterial, WindowBootContext,
         WindowOpenDbWorkbenchResult, WindowOpenProjectResult, WindowOpenRemoteSftpResult,
         WindowOpenScratchResult, WindowOpenSshWorkbenchResult, WindowRestorePlan, WorkspaceKind,
         WorkspaceSnapshotRecord,
@@ -194,10 +193,6 @@ mod bindings {
         GitWorktreeItem::export_all(&cfg)?;
         GitWorktreeCreateRequest::export_all(&cfg)?;
         GitWorktreeCreateResult::export_all(&cfg)?;
-        TurnCheckpoint::export_all(&cfg)?;
-        TurnCheckpointCreateResult::export_all(&cfg)?;
-        TurnCheckpointDiffEntry::export_all(&cfg)?;
-        TurnCheckpointPreview::export_all(&cfg)?;
         GitBranchOverview::export_all(&cfg)?;
         GitStashAction::export_all(&cfg)?;
         GitStashItem::export_all(&cfg)?;

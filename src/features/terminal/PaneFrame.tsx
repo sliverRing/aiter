@@ -1,12 +1,8 @@
 import { type DragEvent, useEffect, useRef, useState } from 'react';
 
-import type { TurnCheckpoint } from '@/core/contracts/generated';
 import { formatAppError, useI18n } from '@/core/i18n';
 import {
   clipboardWriteText,
-  gitCheckpointList,
-  gitCheckpointPreview,
-  gitCheckpointRestore,
   gitWorktreeRemove,
   normalizeIpcError,
   openExternalUrl,
@@ -15,10 +11,8 @@ import { getShortcutKeycaps } from '@/core/shortcuts/registry';
 import { useToastStore } from '@/core/toast';
 import { formatRelativeCwd } from '@/core/utils';
 import { SkinIcon } from '@/design-system/icons';
-import { FloatingMenu, StatusDot, encodeTooltipKeys } from '@/design-system/primitives';
-import { usePeekStore } from '@/features/peek';
+import { StatusDot, encodeTooltipKeys } from '@/design-system/primitives';
 import { usePresetStore } from '@/features/presets';
-import { useTreeStore } from '@/features/sidebar';
 import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
 import { QuickLauncher } from './QuickLauncher';
@@ -68,7 +62,6 @@ export function PaneFrame({
   const countBusyInPane = useTerminalStore((s) => s.countBusyInPane);
   const closePaneForce = useTerminalStore((s) => s.closePaneForce);
   const injectPathToPane = useTerminalStore((s) => s.injectPathToPane);
-  const setPaneCheckpoint = useTerminalStore((s) => s.setPaneCheckpoint);
   const renamePane = useTerminalStore((s) => s.renamePane);
   const isEditingTitle = useTerminalStore((s) => s.editingPaneId === paneId);
   const setEditingPaneId = useTerminalStore((s) => s.setEditingPaneId);
@@ -126,84 +119,6 @@ export function PaneFrame({
       body: t('confirm.closePaneBody', { count: busy }),
       onConfirm: () => closePaneForce(paneId),
     });
-  };
-
-  const checkpointRoot = pane.worktreeRoot ?? projectRoot;
-  const undoBtnRef = useRef<HTMLButtonElement | null>(null);
-  const [checkpointMenuOpen, setCheckpointMenuOpen] = useState(false);
-  const [recentCheckpoints, setRecentCheckpoints] = useState<TurnCheckpoint[]>([]);
-
-  const confirmAndRestoreCheckpoint = async (targetCpId: string) => {
-    if (!checkpointRoot) return;
-    const preview = await gitCheckpointPreview(checkpointRoot, targetCpId);
-    if (preview.changes.length === 0) {
-      showToast(t('terminal.undoTurnEmpty'), 'info');
-      return;
-    }
-    const filesSummary = preview.changes
-      .slice(0, 8)
-      .map((c) => `• ${c.relPath}`)
-      .join('\n');
-    const more = preview.changes.length > 8 ? `\n(+${preview.changes.length - 8})` : '';
-    const headNotice = preview.headMoved
-      ? `${t('terminal.undoTurnHeadMoved', {
-          summary: preview.headCommitSummary ?? '',
-        })}\n\n`
-      : '';
-    requestConfirm({
-      title: t('terminal.undoTurnTitle'),
-      body: `${headNotice}${filesSummary}${more}`,
-      onConfirm: () => {
-        void gitCheckpointRestore(checkpointRoot, targetCpId)
-          .then((restored) => {
-            setPaneCheckpoint(paneId, null);
-            void useTreeStore.getState().refreshGitStatus();
-            const modifiedPaths = restored.changes.map((c) => c.relPath);
-            void usePeekStore.getState().handleFsChanged(modifiedPaths, []);
-            showToast(t('terminal.undoTurnDoneToast', { count: restored.changes.length }), 'info');
-          })
-          .catch((err: unknown) => {
-            showToast(formatAppError(normalizeIpcError(err), t), 'error');
-          });
-      },
-    });
-  };
-
-  const handleUndoTurn = async () => {
-    const cpId = pane.latestCheckpointId;
-    if (!cpId || !checkpointRoot) return;
-    try {
-      let chosenId = cpId;
-      const initialPreview = await gitCheckpointPreview(checkpointRoot, cpId);
-      if (initialPreview.changes.length === 0) {
-        const all = await gitCheckpointList(checkpointRoot);
-        const paneCps = all.filter((c) => c.paneId === paneId && c.id !== cpId).slice(0, 6);
-        for (const cand of paneCps) {
-          const p = await gitCheckpointPreview(checkpointRoot, cand.id);
-          if (p.changes.length > 0) {
-            chosenId = cand.id;
-            break;
-          }
-        }
-      }
-      await confirmAndRestoreCheckpoint(chosenId);
-    } catch (err: unknown) {
-      showToast(formatAppError(normalizeIpcError(err), t), 'error');
-    }
-  };
-
-  const handleOpenCheckpointMenu = async () => {
-    if (!checkpointRoot) return;
-    try {
-      const all = await gitCheckpointList(checkpointRoot);
-      const list = all.filter((c) => c.paneId === paneId).slice(0, 8);
-      if (list.length > 0) {
-        setRecentCheckpoints(list);
-        setCheckpointMenuOpen(true);
-      }
-    } catch {
-      // ignore
-    }
   };
 
   const handleRemoveWorktree = () => {
@@ -506,55 +421,6 @@ export function PaneFrame({
             >
               <SkinIcon name="send-to-terminal" size={14} packId={packId} />
             </button>
-          ) : null}
-          {pane.latestCheckpointId && checkpointRoot ? (
-            <>
-              <button
-                ref={undoBtnRef}
-                type="button"
-                aria-label={t('terminal.undoTurnAria')}
-                data-tooltip={t('terminal.undoTurnAria')}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  void handleUndoTurn();
-                }}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  void handleOpenCheckpointMenu();
-                }}
-                className="inline-flex cursor-pointer items-center gap-0.5 rounded-[4px] px-1 py-0.5 text-[10px] text-muted hover:bg-hover hover:text-accent-alt"
-              >
-                <SkinIcon name="discard" size={14} packId={packId} />
-                <span className="hidden lg:inline">{t('terminal.undoTurnBtn')}</span>
-              </button>
-              <FloatingMenu
-                open={checkpointMenuOpen}
-                onClose={() => setCheckpointMenuOpen(false)}
-                anchorRef={undoBtnRef}
-                align="end"
-                minWidth={210}
-              >
-                {recentCheckpoints.map((cp, idx) => (
-                  <button
-                    key={cp.id}
-                    type="button"
-                    onClick={() => {
-                      setCheckpointMenuOpen(false);
-                      void confirmAndRestoreCheckpoint(cp.id).catch((err: unknown) => {
-                        showToast(formatAppError(normalizeIpcError(err), t), 'error');
-                      });
-                    }}
-                    className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-skin-sm px-2.5 py-1.5 text-left text-[11px] text-primary hover:bg-hover"
-                  >
-                    <span className="truncate font-mono">
-                      #{idx + 1} · {cp.createdAt.slice(11, 19) || cp.id.slice(0, 8)}
-                    </span>
-                    <span className="shrink-0 text-[10px] text-muted">{cp.fileCount}</span>
-                  </button>
-                ))}
-              </FloatingMenu>
-            </>
           ) : null}
           <button
             type="button"

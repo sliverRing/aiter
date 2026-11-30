@@ -444,13 +444,6 @@ export const enUS = {
   'shortcuts.jumpNextAttention': 'Jump to Next Attention Pane',
   'titlebar.attentionPending': '{count} pending',
   'titlebar.attentionPendingAria': 'Jump to next pane awaiting attention',
-  'terminal.undoTurnBtn': 'Undo Turn',
-  'terminal.undoTurnAria': 'Preview and undo changes from this turn',
-  'terminal.undoTurnTitle': 'Restore Workspace to Pre-Turn Checkpoint',
-  'terminal.undoTurnHeadMoved':
-    'HEAD advanced since snapshot ({summary}). Changes relative to snapshot:',
-  'terminal.undoTurnEmpty': 'Working tree already matches the checkpoint',
-  'terminal.undoTurnDoneToast': 'Restored {count} changed file(s)',
   'diagnostic.failedHeader': 'Diagnose this failed command:',
   'diagnostic.command': 'Command: {cmd}',
   'diagnostic.exitCode': 'Exit code: {code}',

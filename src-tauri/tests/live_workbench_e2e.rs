@@ -15,13 +15,12 @@ use aiter_lib::error::AppError;
 use aiter_lib::services::config_io::detect_git_branch_with_path;
 use aiter_lib::services::db::DbManager;
 use aiter_lib::services::env_probe::EnvService;
-use aiter_lib::services::history::HistoryService;
 use aiter_lib::services::platform::secret_store::SecretStore;
 use aiter_lib::services::pty_runner::{PtyEventSink, PtyOutputSink};
 use aiter_lib::services::pty_service::{PortablePtyManager, PtyManager};
 use aiter_lib::services::ssh_service::SshHostService;
 use aiter_lib::services::ssh_tunnel::SshTunnelManager;
-use aiter_lib::services::{fs_search, fs_service, git_checkpoint, git_ops, git_service};
+use aiter_lib::services::{fs_search, fs_service, git_ops, git_service};
 
 #[derive(Default)]
 struct InMemorySecrets(Mutex<HashMap<String, String>>);
@@ -142,7 +141,7 @@ fn live_real_workspace_and_full_git_lifecycle() -> Result<(), String> {
         .discover_project_hosts(&real_root)
         .map_err(|e| format!("discover_project_hosts real_root: {e:?}"))?;
 
-    // 2. Full mutating Git + File + Search/Replace + Checkpoint + Worktree lifecycle in isolated repo
+    // 2. Full mutating Git + File + Search/Replace + Worktree lifecycle in isolated repo
     let bare_remote = sandbox.root.join("origin.git");
     let repo_dir = sandbox.root.join("work");
     let collab_dir = sandbox.root.join("collab");
@@ -407,7 +406,7 @@ fn live_real_workspace_and_full_git_lifecycle() -> Result<(), String> {
         );
     }
 
-    // Hunk discard + Stash save/pop + TurnCheckpoint restore + Worktree create/remove
+    // Hunk discard + Stash save/pop + Worktree create/remove
     let diff = git_service::diff_file_with_scope_and_env(
         &repo_str,
         "src/app.ts",
@@ -455,21 +454,6 @@ fn live_real_workspace_and_full_git_lifecycle() -> Result<(), String> {
         Some(&resolved.env_map),
     )
     .map_err(|e| format!("stash pop: {e:?}"))?;
-
-    let history = HistoryService::new(sandbox.root.join("hist")).map_err(|e| format!("{e:?}"))?;
-    let cp_res =
-        git_checkpoint::create_checkpoint(&history, &repo_str, "pane-1", Some(&resolved.env_map))
-            .map_err(|e| format!("checkpoint create: {e:?}"))?;
-    let cp = cp_res
-        .checkpoint
-        .ok_or_else(|| "Expected checkpoint created".to_string())?;
-    fs_service::write_file(&repo_str, "src/broken.ts", "broken();\n")
-        .map_err(|e| format!("write broken: {e:?}"))?;
-    git_checkpoint::restore_checkpoint(&history, &repo_str, &cp.id, Some(&resolved.env_map))
-        .map_err(|e| format!("checkpoint restore: {e:?}"))?;
-    if repo_dir.join("src/broken.ts").exists() {
-        return Err("Expected untracked src/broken.ts removed on checkpoint restore".to_string());
-    }
 
     let wt = git_ops::create_worktree_with_env(
         &GitWorktreeCreateRequest {

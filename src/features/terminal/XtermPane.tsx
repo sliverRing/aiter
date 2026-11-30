@@ -499,7 +499,7 @@ export function XtermPane({
       const targetPtyId = activePtyId;
       lastPromptJumpLineRef.current = null;
       const hasEnter = input.includes('\r') || input.includes('\n');
-      useTerminalStore.getState().markPaneUserInput(paneId, hasEnter);
+      useTerminalStore.getState().markPaneUserInput(paneId);
       if (hasEnter && promptTitleTracker) {
         const pendingHint = useTerminalStore.getState().panes[paneId]?.pendingPromptHint;
         if (pendingHint) {

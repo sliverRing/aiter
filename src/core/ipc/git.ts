@@ -12,9 +12,6 @@ import type {
   GitSyncResult,
   GitWorktreeCreateRequest,
   GitWorktreeCreateResult,
-  TurnCheckpoint,
-  TurnCheckpointCreateResult,
-  TurnCheckpointPreview,
 } from '@/core/contracts/generated';
 import { invokeCommand } from './client';
 
@@ -105,40 +102,6 @@ export async function gitCommitDiff(
   relPath: string,
 ): Promise<GitDiffResult> {
   return invokeCommand<GitDiffResult>('git_commit_diff', { projectRoot, commitHash, relPath });
-}
-
-export async function gitCheckpointCreate(
-  projectRoot: string,
-  paneId: string,
-): Promise<TurnCheckpointCreateResult> {
-  return invokeCommand<TurnCheckpointCreateResult>('git_checkpoint_create', {
-    projectRoot,
-    paneId,
-  });
-}
-
-export async function gitCheckpointList(projectRoot: string): Promise<TurnCheckpoint[]> {
-  return invokeCommand<TurnCheckpoint[]>('git_checkpoint_list', { projectRoot });
-}
-
-export async function gitCheckpointPreview(
-  projectRoot: string,
-  checkpointId: string,
-): Promise<TurnCheckpointPreview> {
-  return invokeCommand<TurnCheckpointPreview>('git_checkpoint_preview', {
-    projectRoot,
-    checkpointId,
-  });
-}
-
-export async function gitCheckpointRestore(
-  projectRoot: string,
-  checkpointId: string,
-): Promise<TurnCheckpointPreview> {
-  return invokeCommand<TurnCheckpointPreview>('git_checkpoint_restore', {
-    projectRoot,
-    checkpointId,
-  });
 }
 
 export async function gitWorktreeCreate(

@@ -17,7 +17,7 @@ import type {
   SshHostConfig,
 } from '@/core/contracts/generated';
 import { translate, useI18nStore } from '@/core/i18n';
-import { gitCheckpointCreate, ptyKill, ptyWrite, ptyWriteBatch, windowNotify } from '@/core/ipc';
+import { ptyKill, ptyWrite, ptyWriteBatch, windowNotify } from '@/core/ipc';
 import { clearClosedHistory, pushClosedHistory } from '@/core/shortcuts/closedItemsHistory';
 import { showToast } from '@/core/toast';
 import {
@@ -72,31 +72,6 @@ import { focusPaneDomSync, readPaneTailSync } from './xtermHelpers';
 const encoder = new TextEncoder();
 const LAST_NOTIFY_MS = new Map<string, number>();
 const NOTIFY_COOLDOWN_MS = 5000;
-const LAST_CHECKPOINT_MS = new Map<string, number>();
-const CHECKPOINT_COOLDOWN_MS = 10_000;
-
-function maybeScheduleAutoCheckpoint(
-  projectRoot: string | null,
-  pane: PaneModel,
-  setPaneCheckpoint: (paneId: string, checkpointId: string | null) => void,
-  force = false,
-): void {
-  const effectiveRoot = pane.worktreeRoot ?? projectRoot;
-  if (!effectiveRoot || pane.mode !== 'terminal' || isRemoteSshPane(pane)) return;
-  if (!pane.presetId || pane.presetId === 'shell') return;
-  const now = Date.now();
-  const prev = LAST_CHECKPOINT_MS.get(pane.id) ?? 0;
-  if (!force && now - prev < CHECKPOINT_COOLDOWN_MS) return;
-  LAST_CHECKPOINT_MS.set(pane.id, now);
-  void gitCheckpointCreate(effectiveRoot, pane.id).then(
-    (res) => {
-      if (res.checkpoint?.id) {
-        setPaneCheckpoint(pane.id, res.checkpoint.id);
-      }
-    },
-    () => {},
-  );
-}
 
 export interface PendingExactSessionLaunch {
   cliType: SessionCliKind;
@@ -216,14 +191,13 @@ interface TerminalState {
   ) => void;
   setPaneLiveCwd: (paneId: string, cwd: string) => void;
   setPaneOscTitle: (paneId: string, title: string) => void;
-  setPaneCheckpoint: (paneId: string, checkpointId: string | null) => void;
   clearPaneWorktree: (paneId: string) => void;
   jumpNextAttention: () => boolean;
   applyOscCwdEvent: (event: PtyOscCwdEvent) => void;
   clearPanePty: (paneId: string, ptyId: string) => void;
   applyStatusEvent: (event: PtyStatusEvent) => void;
   applyExitEvent: (event: PtyExitEvent) => void;
-  markPaneUserInput: (paneId: string, submitted?: boolean) => void;
+  markPaneUserInput: (paneId: string) => void;
   clearActivePane: () => void;
   setPaneSearchOpen: (paneId: string, open: boolean) => void;
   handleLayoutCommand: (event: LayoutCommandEvent) => void;
@@ -334,7 +308,6 @@ function applyPresetLaunchToState(
         attentionKind: null,
         attentionSinceMs: null,
         oscTitle: null,
-        latestCheckpointId: null,
       },
     },
     tabs: state.tabs,
@@ -411,7 +384,6 @@ function hydrateSavedTab(
       attentionKind: null,
       attentionSinceMs: null,
       oscTitle: null,
-      latestCheckpointId: null,
       clearNonce: 0,
       searchOpen: false,
       searchFocusNonce: 0,
@@ -1480,16 +1452,6 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
         },
       };
     });
-    const after = get();
-    const spawnedPane = after.panes[paneId];
-    if (spawnedPane && !spawnedPane.latestCheckpointId) {
-      maybeScheduleAutoCheckpoint(
-        after.workspaceProjectRoot,
-        spawnedPane,
-        after.setPaneCheckpoint,
-        true,
-      );
-    }
   },
 
   setPaneLiveCwd: (paneId, cwd) =>
@@ -1558,18 +1520,6 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
         panes: {
           ...state.panes,
           [paneId]: { ...pane, oscTitle: nextOscTitle, title: nextPaneTitle },
-        },
-      };
-    }),
-
-  setPaneCheckpoint: (paneId, latestCheckpointId) =>
-    set((state) => {
-      const pane = state.panes[paneId];
-      if (!pane || pane.latestCheckpointId === latestCheckpointId) return state;
-      return {
-        panes: {
-          ...state.panes,
-          [paneId]: { ...pane, latestCheckpointId },
         },
       };
     }),
@@ -1717,17 +1667,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     });
   },
 
-  markPaneUserInput: (paneId, submitted = false) => {
-    const prev = get();
-    const paneBefore = prev.panes[paneId];
-    if (
-      paneBefore &&
-      submitted &&
-      paneBefore.attentionKind !== 'permission' &&
-      (paneBefore.status !== 'running' || !paneBefore.latestCheckpointId)
-    ) {
-      maybeScheduleAutoCheckpoint(prev.workspaceProjectRoot, paneBefore, prev.setPaneCheckpoint);
-    }
+  markPaneUserInput: (paneId) =>
     set((state) => {
       const pane = state.panes[paneId];
       if (!pane) return state;
@@ -1757,8 +1697,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
           },
         },
       };
-    });
-  },
+    }),
 
   clearActivePane: () =>
     set((state) => {
@@ -2214,7 +2153,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     const activeTab = get().tabs.find((t) => t.id === get().activeTabId);
     const pane = activeTab ? get().panes[activeTab.focusedPaneId] : undefined;
     if (!pane?.ptyId || pane.mode !== 'terminal') return false;
-    get().markPaneUserInput(pane.id, text.includes('\r') || text.includes('\n'));
+    get().markPaneUserInput(pane.id);
     void ptyWrite(pane.ptyId, encoder.encode(text));
     return true;
   },
@@ -2226,7 +2165,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     const pane = activeTab ? get().panes[activeTab.focusedPaneId] : undefined;
     if (!pane?.ptyId || pane.mode !== 'terminal') return false;
     const quoted = `'${clean.replace(/'/g, `'\\''`)}'`;
-    get().markPaneUserInput(pane.id, true);
+    get().markPaneUserInput(pane.id);
     void ptyWrite(pane.ptyId, encoder.encode(`cd ${quoted}\r`));
     focusPaneDomSync(pane.id);
     return true;

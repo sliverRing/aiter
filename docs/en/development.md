@@ -80,7 +80,7 @@ pnpm verify
 ## 5. Testing Conventions
 
 - **Frontend (`pnpm test:fe`)**: Runs on Vitest (`node` environment by default for speed; DOM lifecycle mount suites opt into `@vitest-environment happy-dom`), complemented on macOS by Playwright WebKit end-to-end tests (`e2e/`).
-- **Backend (`pnpm test:be`)**: Covers PTY spawning and process-group teardown, Git checkpoints, shell environment probing, SQL read-only/mutation guards, SSH config parsing, and session persistence.
+- **Backend (`pnpm test:be`)**: Covers PTY spawning and process-group teardown, Git staging and stashing, shell environment probing, SQL read-only/mutation guards, SSH config parsing, and session persistence.
 
 ---
 

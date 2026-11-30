@@ -97,7 +97,6 @@ function makeMockPane(id: string, mode: PaneMode): PaneModel {
     attentionKind: null,
     attentionSinceMs: null,
     oscTitle: null,
-    latestCheckpointId: null,
     clearNonce: 0,
     searchOpen: false,
     searchFocusNonce: 0,

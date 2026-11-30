@@ -698,9 +698,6 @@ export function installTauriHarness(seed: MockHarnessSeed): void {
       }
       case 'git_log':
         return structuredClone(gitLogs);
-      case 'git_checkpoint_create':
-        return { checkpoint: null };
-      case 'git_checkpoint_list':
       case 'docker_list_containers':
       case 'ssh_tunnel_status':
       case 'db_connections_list':
