@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::UNIX_EPOCH;
 
 use rusqlite::{params, Connection, OpenFlags};
@@ -14,6 +14,7 @@ use crate::contracts::{
 };
 use crate::error::{AppError, ErrorCode};
 use crate::services::env_probe::find_executable_in_path;
+use crate::services::platform::background_command;
 use crate::services::pty_service::agy_log_path_for_pty;
 
 use super::ai_parsers::{clean_single_line, parse_session_file, truncate_chars};
@@ -71,7 +72,7 @@ pub fn resolve_git_worktree_roots(project_root: &str, path_env: Option<&str>) ->
         || "git".to_string(),
         |resolved| resolved.to_string_lossy().to_string(),
     );
-    let Ok(out) = Command::new(&git_bin)
+    let Ok(out) = background_command(&git_bin)
         .args(["-C", project_root, "worktree", "list", "--porcelain"])
         .stdin(Stdio::null())
         .stderr(Stdio::null())

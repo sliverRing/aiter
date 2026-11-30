@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -16,6 +16,7 @@ use crate::error::{AppError, ErrorCode};
 use crate::services::config_io::{read_json_or_default, write_json_atomic};
 use crate::services::db::guard::{detect_unsafe_query_for_engine, is_write_sql_for_engine};
 use crate::services::db::DbDriver;
+use crate::services::platform::background_command;
 
 const DRIVERS_MANIFEST_FILE: &str = "manifest.json";
 
@@ -219,7 +220,7 @@ impl SidecarRegistry {
                         .find(|p| p.is_file())
                 })
                 .unwrap_or_else(|| PathBuf::from(&curl_name));
-            let status = Command::new(curl_bin)
+            let status = background_command(curl_bin)
                 .args(["-fsSL", "--max-time", "120", "-o"])
                 .arg(&dest)
                 .arg(src)
@@ -366,7 +367,7 @@ impl SidecarDbDriver {
         method: &str,
         params: &serde_json::Value,
     ) -> Result<R, AppError> {
-        let mut cmd = Command::new(&self.binary_path);
+        let mut cmd = background_command(&self.binary_path);
         if let Some(map) = &self.env_map {
             cmd.envs(map);
         }

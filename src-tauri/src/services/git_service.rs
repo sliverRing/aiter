@@ -11,6 +11,7 @@ use crate::services::{
     fs_service::{
         decode_text_bytes, read_bounded_file, resolve_safe_path, trash_entry, MAX_PEEK_READ_BYTES,
     },
+    platform::background_command,
 };
 
 pub(crate) fn git_command<S: BuildHasher>(
@@ -18,7 +19,7 @@ pub(crate) fn git_command<S: BuildHasher>(
     cwd: &Path,
     env_map: Option<&HashMap<String, String, S>>,
 ) -> Command {
-    let mut cmd = Command::new(git_bin);
+    let mut cmd = background_command(git_bin);
     cmd.arg("-C").arg(cwd);
     crate::services::env_probe::apply_env_map(&mut cmd, env_map);
     cmd
@@ -314,6 +315,7 @@ pub fn get_status_with_env<S: BuildHasher>(
 
     let output = git_command(&git_bin, &canon_root, env_map)
         .args([
+            "--no-optional-locks",
             "-c",
             "core.quotepath=false",
             "status",
@@ -630,6 +632,44 @@ mod tests {
             .output()
             .is_ok_and(|o| o.status.success());
         assert!(status, "git {args:?} failed");
+    }
+
+    #[test]
+    fn background_status_leaves_the_watched_index_untouched(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use std::time::Duration;
+
+        let repo = tempfile::tempdir()?;
+        let dir = repo.path().to_path_buf();
+        run_git(&dir, &["init"]);
+        let tracked = dir.join("file.txt");
+        fs::write(&tracked, "same content\n")?;
+        run_git(&dir, &["add", "file.txt"]);
+        run_git(
+            &dir,
+            &[
+                "-c",
+                "user.name=Aiter",
+                "-c",
+                "user.email=test@aiter.local",
+                "commit",
+                "-m",
+                "init",
+            ],
+        );
+        let index = dir.join(".git/index");
+        let before = fs::read(&index)?;
+        let file = fs::OpenOptions::new().write(true).open(tracked)?;
+        file.set_modified(file.metadata()?.modified()? - Duration::from_hours(1))?;
+        drop(file);
+
+        let snapshot = get_status(&dir.to_string_lossy())?;
+        assert!(snapshot.is_repo && snapshot.entries.is_empty());
+        assert!(
+            fs::read(index)? == before,
+            "status rewrote the index and would wake the watcher"
+        );
+        Ok(())
     }
 
     #[test]

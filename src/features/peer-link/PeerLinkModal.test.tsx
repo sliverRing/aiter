@@ -33,6 +33,7 @@ vi.mock('@/core/ipc', () => ({
 
 import { KvmTopologyCard } from './KvmTopologyCard';
 import { PeerBeamPanel } from './PeerBeamPanel';
+import { PeerDevicesTab } from './PeerDevicesTab';
 import { usePeerLinkStore } from './store';
 
 function sampleSnapshot(): PeerLinkStatusSnapshot {
@@ -57,7 +58,10 @@ function sampleSnapshot(): PeerLinkStatusSnapshot {
         connected: true,
         rttMs: 2,
         kvmEdge: 'right',
+        kvmOffset: 150,
         kvmModifierProfile: 'mac-intuition',
+        peerScreenWidth: 1920,
+        peerScreenHeight: 1080,
         signatureValid: true,
         trustedAt: '2026-11-28T12:00:00Z',
         expiresAt: null,
@@ -103,7 +107,7 @@ describe('Peer Link & Seamless KVM store and components', () => {
     });
   });
 
-  it('renders KVM spatial topology card with edge peer, screen bounds, and escape chord', () => {
+  it('renders KVM spatial topology card in both docked-peer and zero-peer invitation states', () => {
     const snap = sampleSnapshot();
     const html = renderToStaticMarkup(<KvmTopologyCard snapshot={snap} />);
     expect(html).toContain('MacStudio');
@@ -111,6 +115,46 @@ describe('Peer Link & Seamless KVM store and components', () => {
     expect(html).toContain('Win11-PC');
     expect(html).toContain('2ms');
     expect(html).toContain('Esc');
+
+    const emptyHtml = renderToStaticMarkup(
+      <KvmTopologyCard snapshot={{ ...snap, trustedPeers: [] }} />,
+    );
+    expect(emptyHtml).toContain('MacStudio');
+    expect(emptyHtml).not.toContain('Win11-PC');
+  });
+
+  it('renders unified PeerDevicesTab with proportional stage, peer resolution, and nearby one-click connect', () => {
+    const snap = sampleSnapshot();
+    const liveHtml = renderToStaticMarkup(
+      <PeerDevicesTab
+        snapshot={{
+          ...snap,
+          discoveredPeers: [
+            {
+              nodeId: 'd'.repeat(64),
+              shortId: 'DDDD-DDDD',
+              displayName: 'MacBook-Air',
+              platform: 'macos',
+              addresses: ['192.168.1.45'],
+              quicPort: 47501,
+              routeKind: 'lan-direct',
+              lastSeenMs: Date.now(),
+            },
+          ],
+        }}
+      />,
+    );
+    expect(liveHtml).toContain('Win11-PC');
+    expect(liveHtml).toContain('1920×1080');
+    expect(liveHtml).toContain('2ms');
+    expect(liveHtml).toContain('MacBook-Air');
+    expect(liveHtml).not.toContain('role="switch"');
+
+    const offHtml = renderToStaticMarkup(<PeerDevicesTab snapshot={{ ...snap, enabled: false }} />);
+    expect(offHtml).not.toEqual(liveHtml);
+
+    usePeerLinkStore.getState().setModalOpen(true, 'kvm');
+    expect(usePeerLinkStore.getState().activeTab).toBe('devices');
   });
 
   it('renders PeerBeamPanel with connected peer target and recent screenshot drop', () => {

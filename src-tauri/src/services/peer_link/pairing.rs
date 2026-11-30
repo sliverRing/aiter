@@ -20,6 +20,8 @@ const MAX_PIN_ATTEMPTS: u32 = 3;
 const IP_LOCKOUT_MS: i64 = 60_000;
 const SPAKE2_ID: &[u8] = b"aiter-spake2-sym-v1";
 
+pub const DIRECT_KNOCK_PIN: &str = "000000";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PairHelloWire {
@@ -27,6 +29,8 @@ pub struct PairHelloWire {
     pub display_name: String,
     pub platform: String,
     pub spake_msg_b64: String,
+    #[serde(default)]
+    pub proposed_edge: Option<crate::contracts::KvmEdgeSide>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -133,6 +137,33 @@ impl PairingManager {
             .unwrap_or(false)
     }
 
+    pub fn can_accept_direct_knock(&self) -> bool {
+        let now_ms = Utc::now().timestamp_millis();
+        self.active.lock().ok().is_none_or(|g| match g.as_ref() {
+            None => true,
+            Some(v) => {
+                v.phase == PeerPairingPhase::AwaitingPin
+                    || v.expires_at_ms <= now_ms
+                    || matches!(
+                        v.phase,
+                        PeerPairingPhase::Completed | PeerPairingPhase::Failed
+                    )
+            }
+        })
+    }
+
+    pub fn peek_valid_inbound_pin(&self) -> Option<String> {
+        let now_ms = Utc::now().timestamp_millis();
+        let mut guard = self.inbound_pin.lock().ok()?;
+        if let Some((pin, exp, _)) = guard.as_ref() {
+            if *exp > now_ms {
+                return Some(pin.clone());
+            }
+        }
+        *guard = None;
+        None
+    }
+
     pub fn check_ip_rate_limit(&self, ip: IpAddr) -> Result<(), AppError> {
         let now_ms = Utc::now().timestamp_millis();
         let Ok(guard) = self.ip_limits.lock() else {
@@ -231,6 +262,19 @@ pub fn normalize_pin_digits(raw: &str) -> Result<String, AppError> {
         ));
     }
     Ok(digits)
+}
+
+pub const fn is_lan_or_mesh_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || (o[0] == 100 && (o[1] & 0b1100_0000) == 0b0100_0000)
+        }
+        IpAddr::V6(v6) => v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local(),
+    }
 }
 
 pub fn format_pin_display(six_digits: &str) -> String {

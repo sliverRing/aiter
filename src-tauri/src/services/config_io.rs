@@ -1,13 +1,14 @@
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
 use crate::error::{AppError, ErrorCode};
+use crate::services::platform::background_command;
 
 static CFG_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -70,7 +71,7 @@ pub fn detect_git_branch_with_path(project_dir: &Path, path_env: Option<&str>) -
             || "git".to_string(),
             |resolved| resolved.to_string_lossy().to_string(),
         );
-    let sym_out = Command::new(&git_bin)
+    let sym_out = background_command(&git_bin)
         .arg("-C")
         .arg(project_dir)
         .args(["symbolic-ref", "--quiet", "--short", "HEAD"])
@@ -84,7 +85,7 @@ pub fn detect_git_branch_with_path(project_dir: &Path, path_env: Option<&str>) -
             return Some(branch);
         }
     }
-    let output = Command::new(&git_bin)
+    let output = background_command(&git_bin)
         .arg("-C")
         .arg(project_dir)
         .args(["rev-parse", "--abbrev-ref", "HEAD"])

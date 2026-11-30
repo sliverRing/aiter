@@ -10,6 +10,54 @@ use super::{
 };
 use crate::error::AppError;
 
+#[cfg(windows)]
+#[test]
+fn background_commands_do_not_inherit_the_console() -> std::io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+    use windows_sys::Win32::System::Threading::CREATE_NEW_CONSOLE;
+
+    const DRIVER: &str = "AITER_TEST_PRIVATE_CONSOLE";
+    if std::env::var_os(DRIVER).is_none() {
+        // Guarantee a console for the positive control, including on a headless Windows runner.
+        let output = Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "services::platform::tests::background_commands_do_not_inherit_the_console",
+                "--nocapture",
+            ])
+            .env(DRIVER, "1")
+            .creation_flags(CREATE_NEW_CONSOLE)
+            .show_window(0)
+            .output()?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("private console verified"));
+        return Ok(());
+    }
+
+    let chcp =
+        PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_default()).join("System32/chcp.com");
+    let current_page = || -> std::io::Result<String> {
+        let output = Command::new(&chcp).output()?;
+        assert!(output.status.success());
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    };
+    assert!(Command::new(&chcp).arg("437").output()?.status.success());
+    let _ = super::background_command(&chcp).arg("65001").output()?;
+    assert!(
+        current_page()?.contains("437"),
+        "background child shared its parent's console"
+    );
+    assert!(Command::new(&chcp).arg("65001").output()?.status.success());
+    assert!(current_page()?.contains("65001"));
+    println!("private console verified");
+    Ok(())
+}
+
 fn temp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("aiter_plat_test_{name}_{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);

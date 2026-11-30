@@ -29,10 +29,30 @@ fn sorts_nvm_versions_by_numeric_semver() {
 
 #[test]
 fn merge_fallback_paths_preserves_existing_order_and_dedups() {
-    let merged = merge_fallback_paths("/usr/local/bin:/usr/bin:/usr/local/bin");
-    let parts: Vec<&str> = merged.split(':').collect();
-    assert_eq!(parts.first().copied(), Some("/usr/local/bin"));
-    assert_eq!(parts.iter().filter(|&&p| p == "/usr/local/bin").count(), 1);
+    let first = std::env::temp_dir().join("aiter-first");
+    let second = std::env::temp_dir().join("aiter-second");
+    let paths = std::env::join_paths([&first, &second, &first]).unwrap_or_default();
+    let merged = merge_fallback_paths(&paths.to_string_lossy());
+    let parts: Vec<_> = std::env::split_paths(&merged).collect();
+    assert_eq!(parts.first(), Some(&first));
+    assert_eq!(parts.iter().filter(|p| **p == first).count(), 1);
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_reads_native_path_without_invoking_a_login_shell() {
+    for shell in ["cmd.exe", "powershell.exe", "pwsh.exe"] {
+        let env = super::probe_blocking(Some(shell));
+        assert_eq!(env.source, crate::contracts::EnvProbeSource::Process);
+        assert_eq!(env.native_path, std::env::var("PATH").unwrap_or_default());
+        assert_eq!(
+            env.env_map
+                .keys()
+                .filter(|key| key.eq_ignore_ascii_case("PATH"))
+                .count(),
+            1
+        );
+    }
 }
 
 #[test]
@@ -73,7 +93,8 @@ fn detects_executable_across_in_path_outside_path_and_not_installed() {
     }
 
     let native_path = native_dir.to_string_lossy().to_string();
-    let expanded_path = format!("{native_path}:{}", extra_dir.to_string_lossy());
+    let expanded_path = std::env::join_paths([&native_dir, &extra_dir]).unwrap_or_default();
+    let expanded_path = expanded_path.to_string_lossy();
 
     let r1 = detect_executable_three_state("claude", &native_path, &expanded_path);
     assert_eq!(r1.status, DetectStatus::InPath);

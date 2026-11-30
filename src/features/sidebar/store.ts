@@ -31,6 +31,7 @@ export type SidebarViewMode = 'tree' | 'changes' | 'search' | 'database';
 
 const PULSE_TTL_MS = 30_000;
 let pulsePruneTimer: ReturnType<typeof setTimeout> | null = null;
+let gitRefresh: { pending: boolean; done: Promise<void> } | null = null;
 const dirLoadSeqMap = new Map<string, number>();
 
 const SIDEBAR_UI_KEY_PREFIX = 'aiter.sidebarUi:';
@@ -200,6 +201,7 @@ export const useTreeStore = create<TreeState>((set, get) => ({
   recentPulseByPath: {},
 
   initProject: async (projectRoot, options) => {
+    gitRefresh = null;
     const remote = Boolean(options?.remote);
     if (pulsePruneTimer !== null) {
       clearTimeout(pulsePruneTimer);
@@ -229,6 +231,7 @@ export const useTreeStore = create<TreeState>((set, get) => ({
       recentPulseByPath: {},
     });
     await get().loadDir('');
+    if (get().projectRoot !== projectRoot || get().isRemoteMode !== remote) return;
     if (!remote && savedUi && savedUi.expandedDirs.length > 0) {
       await Promise.all(
         savedUi.expandedDirs.map((dir) =>
@@ -243,7 +246,7 @@ export const useTreeStore = create<TreeState>((set, get) => ({
         await get().toggleDir('src');
       }
     }
-    if (!remote) {
+    if (!remote && get().projectRoot === projectRoot) {
       void get().refreshGitStatus();
     }
   },
@@ -255,16 +258,28 @@ export const useTreeStore = create<TreeState>((set, get) => ({
       return { activeView: nextView };
     }),
 
-  refreshGitStatus: async () => {
+  refreshGitStatus: () => {
     const { projectRoot: root, isRemoteMode } = get();
-    if (!root || isRemoteMode) return;
-    try {
-      const snap = await gitStatus(root);
-      if (get().projectRoot !== root) return;
-      get().applyGitStatusSnapshot(snap);
-    } catch {
-      // Ignore transient git CLI errors while repo index locks settle
+    if (!root || isRemoteMode) return Promise.resolve();
+    if (gitRefresh) {
+      gitRefresh.pending = true;
+      return gitRefresh.done;
     }
+    const request = { pending: false, done: Promise.resolve() };
+    gitRefresh = request;
+    request.done = (async () => {
+      try {
+        do {
+          request.pending = false;
+          const snapshot = await gitStatus(root).catch(() => null);
+          if (gitRefresh !== request) return;
+          if (snapshot) get().applyGitStatusSnapshot(snapshot);
+        } while (request.pending);
+      } finally {
+        if (gitRefresh === request) gitRefresh = null;
+      }
+    })();
+    return request.done;
   },
 
   applyGitStatusSnapshot: (snapshot) =>
@@ -418,6 +433,7 @@ export const useTreeStore = create<TreeState>((set, get) => ({
   },
 
   reset: () => {
+    gitRefresh = null;
     if (pulsePruneTimer !== null) {
       clearTimeout(pulsePruneTimer);
       pulsePruneTimer = null;

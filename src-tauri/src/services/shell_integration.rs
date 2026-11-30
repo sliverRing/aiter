@@ -581,6 +581,7 @@ mod tests {
                 work_dir.display()
             );
             if let Ok(out) = Command::new("/bin/bash")
+                .env_remove("AITER_SHELL_INTEGRATION_LOADED")
                 .env("HOME", &empty_home)
                 .env("HOSTNAME", "localhost")
                 .args(["--noprofile", "--norc", "-c", &script])

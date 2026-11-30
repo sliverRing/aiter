@@ -65,6 +65,10 @@ export async function onMenuCloseAction(
   );
 }
 
+export async function onMenuCommandPalette(handler: () => void): Promise<UnlistenFn> {
+  return getCurrentWindow().listen('menu-command-palette', () => handler());
+}
+
 export async function onFsChanged(handler: (event: FsChangedEvent) => void): Promise<UnlistenFn> {
   return getCurrentWindow().listen<FsChangedEvent>('fs-changed', (e) => handler(e.payload));
 }

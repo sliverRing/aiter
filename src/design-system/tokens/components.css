@@ -944,6 +944,75 @@
     border-color: rgb(var(--rgb-status-deleted) / 0.72);
     background: rgb(var(--rgb-status-deleted) / 0.22);
   }
+
+  .kvm-spatial-stage {
+    background-color: var(--surface-input);
+    background-image: radial-gradient(
+        ellipse 64% 58% at 50% 54%,
+        rgb(var(--rgb-accent) / 0.14),
+        transparent 72%
+      ), radial-gradient(rgb(var(--rgb-text-primary) / 0.1) 1px, transparent 1px);
+    background-size: 100% 100%, 16px 16px;
+    background-position: center, 8px 8px;
+    border: var(--border-width) solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    box-shadow: inset 0 1px 8px rgba(0, 0, 0, 0.18);
+  }
+
+  :root[data-mode="light"] .kvm-spatial-stage {
+    background-image: radial-gradient(
+        ellipse 64% 58% at 50% 54%,
+        rgb(var(--rgb-accent) / 0.1),
+        transparent 72%
+      ), radial-gradient(rgb(var(--rgb-text-primary) / 0.11) 1px, transparent 1px);
+    box-shadow: inset 0 1px 4px rgba(15, 23, 42, 0.05);
+  }
+
+  .kvm-monitor-bezel {
+    background: var(--surface-card);
+    border: var(--border-width) solid var(--border-strong);
+    border-radius: 9px;
+    box-shadow: var(--shadow-card-hover), var(--specular-highlight);
+    transition: border-color var(--duration-fast) var(--ease-snappy), box-shadow
+      var(--duration-fast) var(--ease-snappy);
+  }
+
+  .kvm-monitor-bezel[data-active="true"] {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 1px rgb(var(--rgb-accent) / 0.35), 0 10px 24px rgb(var(--rgb-accent) / 0.16),
+      var(--specular-highlight);
+  }
+
+  .kvm-monitor-screen {
+    background: linear-gradient(
+      152deg,
+      rgb(var(--rgb-accent) / 0.18) 0%,
+      rgb(var(--rgb-bg-app) / 0.94) 55%,
+      rgb(var(--rgb-accent-alt) / 0.14) 100%
+    );
+    border: 1px solid var(--border-subtle);
+    border-radius: 6px;
+  }
+
+  .kvm-monitor-ghost {
+    background: rgb(var(--rgb-bg-surface) / 0.34);
+    border: 1px dashed var(--border-strong);
+    border-radius: 9px;
+    transition: border-color var(--duration-fast) var(--ease-snappy), background
+      var(--duration-fast) var(--ease-snappy), transform var(--duration-fast) var(--ease-snappy);
+  }
+
+  .kvm-monitor-ghost[data-drop-over="true"] {
+    border-style: solid;
+    border-color: var(--accent-alt);
+    background: rgb(var(--rgb-accent-alt) / 0.16);
+  }
+
+  .kvm-seam-bar {
+    background: var(--accent-alt);
+    border-radius: 9999px;
+    box-shadow: 0 0 10px rgb(var(--rgb-accent-alt) / 0.65);
+  }
 }
 
 /* Bespoke tokenized glass scrollbars (keep webkit pseudo-elements active by omitting scrollbar-width) */

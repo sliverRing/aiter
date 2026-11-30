@@ -58,6 +58,7 @@ export {
   onLayoutCommand,
   onLspRpcRecv,
   onMenuCloseAction,
+  onMenuCommandPalette,
   onMenuOpenProject,
   onOpenProjectPath,
   onOpenSshHost,

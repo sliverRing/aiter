@@ -8,10 +8,11 @@
 )]
 
 use std::collections::HashSet;
+use std::ffi::c_void;
 use std::io::BufReader;
 use std::mem::size_of;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicPtr, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -23,8 +24,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEEVENTF_WHEEL, MOUSEINPUT, VK_CONTROL, VK_LWIN, VK_MENU, VK_SHIFT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GetCursorPos, GetMessageW, GetSystemMetrics, SetCursorPos, SetWindowsHookExW,
-    KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, SM_CXSCREEN, SM_CYSCREEN, WH_KEYBOARD_LL, WH_MOUSE_LL,
+    CallNextHookEx, DispatchMessageW, GetCursorPos, GetMessageW, SetCursorPos, SetWindowsHookExW,
+    TranslateMessage, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, WH_KEYBOARD_LL, WH_MOUSE_LL,
     WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
     WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN,
     WM_SYSKEYUP,
@@ -37,6 +38,11 @@ use aiter_lib::services::peer_link::kvm_wire::{
 };
 
 use crate::kvm_keymap::{hid_to_win_vk, win_vk_to_hid};
+pub use crate::kvm_windows_ffi::probe_screen;
+use crate::kvm_windows_ffi::{
+    create_cursor_hider_window, desktop_bounds, engage_hider_on_gui_thread,
+    release_hider_on_gui_thread, PostMessageW, WM_APP_ENGAGE_HIDER, WM_APP_RELEASE_HIDER,
+};
 
 const LLMHF_INJECTED: u32 = 0x01;
 const LLKHF_INJECTED: u32 = 0x10;
@@ -52,7 +58,11 @@ struct WinDaemonState {
     slave_entry_edge: KvmEdgeSide,
     slave_x: i32,
     slave_y: i32,
+    slave_left_down: bool,
+    slave_right_down: bool,
+    slave_mid_down: bool,
     slave_held_vks: HashSet<u16>,
+    cursor_hidden: bool,
 }
 
 struct WinGlobals {
@@ -61,6 +71,7 @@ struct WinGlobals {
     last_hb_ms: AtomicI64,
     stdin_alive: AtomicBool,
     seq: AtomicU32,
+    hider_hwnd: AtomicPtr<c_void>,
 }
 
 static WIN_GLOBALS: OnceLock<WinGlobals> = OnceLock::new();
@@ -71,16 +82,21 @@ fn now_ms() -> i64 {
         .map_or(0, |d| d.as_millis() as i64)
 }
 
-pub fn probe_screen() -> (bool, u32, u32) {
-    let (w, h) = screen_bounds();
-    (true, w as u32, h as u32)
+fn post_engage_hider(g: &WinGlobals, cx: i32, cy: i32) {
+    let hwnd = g.hider_hwnd.load(Ordering::Relaxed);
+    if !hwnd.is_null() {
+        unsafe {
+            let _ = PostMessageW(hwnd, WM_APP_ENGAGE_HIDER, cx as usize, cy as isize);
+        }
+    }
 }
 
-fn screen_bounds() -> (i32, i32) {
-    unsafe {
-        let w = GetSystemMetrics(SM_CXSCREEN).max(640);
-        let h = GetSystemMetrics(SM_CYSCREEN).max(480);
-        (w, h)
+fn post_release_hider(g: &WinGlobals) {
+    let hwnd = g.hider_hwnd.load(Ordering::Relaxed);
+    if !hwnd.is_null() {
+        unsafe {
+            let _ = PostMessageW(hwnd, WM_APP_RELEASE_HIDER, 0, 0);
+        }
     }
 }
 
@@ -91,6 +107,18 @@ fn emit_frame(g: &WinGlobals, frame: &SidecarIpcFrame) {
 }
 
 fn release_held_vks(st: &mut WinDaemonState) {
+    if st.slave_left_down {
+        st.slave_left_down = false;
+        send_mouse_flag(MOUSEEVENTF_LEFTUP, 0);
+    }
+    if st.slave_right_down {
+        st.slave_right_down = false;
+        send_mouse_flag(MOUSEEVENTF_RIGHTUP, 0);
+    }
+    if st.slave_mid_down {
+        st.slave_mid_down = false;
+        send_mouse_flag(MOUSEEVENTF_MIDDLEUP, 0);
+    }
     for vk in st.slave_held_vks.drain() {
         send_vk_input(vk, false);
     }
@@ -135,25 +163,30 @@ fn send_mouse_flag(flags: u32, mouse_data: i32) {
 
 pub fn run_daemon() {
     let (_, w, h) = probe_screen();
+    let b = desktop_bounds();
+    let center = b.center();
+    let hider_hwnd = create_cursor_hider_window();
     let globals = WIN_GLOBALS.get_or_init(|| WinGlobals {
         state: Mutex::new(WinDaemonState {
             targets: Vec::new(),
             cursor_locked: false,
             active_remote: None,
-            anchor_pt: POINT {
-                x: (w / 2) as i32,
-                y: (h / 2) as i32,
-            },
+            anchor_pt: center,
             slave_active: false,
             slave_entry_edge: KvmEdgeSide::Left,
-            slave_x: (w / 2) as i32,
-            slave_y: (h / 2) as i32,
+            slave_x: center.x,
+            slave_y: center.y,
+            slave_left_down: false,
+            slave_right_down: false,
+            slave_mid_down: false,
             slave_held_vks: HashSet::new(),
+            cursor_hidden: false,
         }),
         stdout_lock: Mutex::new(std::io::stdout()),
         last_hb_ms: AtomicI64::new(now_ms()),
         stdin_alive: AtomicBool::new(true),
         seq: AtomicU32::new(1),
+        hider_hwnd: AtomicPtr::new(hider_hwnd),
     });
 
     emit_frame(
@@ -197,7 +230,10 @@ pub fn run_daemon() {
         let _m_hook = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_ll_proc), ptr::null_mut(), 0);
         let _k_hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_ll_proc), ptr::null_mut(), 0);
         let mut msg: MSG = std::mem::zeroed();
-        while GetMessageW(&raw mut msg, ptr::null_mut(), 0, 0) > 0 {}
+        while GetMessageW(&raw mut msg, ptr::null_mut(), 0, 0) > 0 {
+            let _ = TranslateMessage(&raw const msg);
+            let _ = DispatchMessageW(&raw const msg);
+        }
     }
 }
 
@@ -210,38 +246,62 @@ fn handle_stdin_frame(g: &WinGlobals, frame: SidecarIpcFrame) {
             targets,
             cursor_locked,
         }) => {
+            let mut should_release = false;
             if let Ok(mut st) = g.state.lock() {
                 if let Some((ref act_id, _)) = st.active_remote {
                     if !targets.iter().any(|t| t.node_id == *act_id) {
                         st.active_remote = None;
+                        st.cursor_hidden = false;
+                        should_release = true;
                     }
                 }
                 st.targets = targets;
                 st.cursor_locked = cursor_locked;
             }
+            if should_release {
+                post_release_hider(g);
+            }
         }
         SidecarIpcFrame::Control(KvmControlFrame::ForceReleaseMaster) => {
             if let Ok(mut st) = g.state.lock() {
                 st.active_remote = None;
+                st.cursor_hidden = false;
             }
+            post_release_hider(g);
         }
         SidecarIpcFrame::Control(KvmControlFrame::EdgeReturn {
             return_edge,
             norm_pos,
         }) => {
-            let (w, h) = screen_bounds();
+            let b = desktop_bounds();
+            let w = b.width();
+            let h = b.height();
             let ratio = f64::from(norm_pos) / 65535.0;
             let (x, y) = match return_edge {
-                KvmEdgeSide::Left => (6, ((ratio * f64::from(h)) as i32).clamp(8, h - 8)),
-                KvmEdgeSide::Right => (w - 6, ((ratio * f64::from(h)) as i32).clamp(8, h - 8)),
-                KvmEdgeSide::Top => (((ratio * f64::from(w)) as i32).clamp(8, w - 8), 6),
-                KvmEdgeSide::Bottom => (((ratio * f64::from(w)) as i32).clamp(8, w - 8), h - 6),
+                KvmEdgeSide::Left => (
+                    b.min_x + 6,
+                    b.min_y + ((ratio * f64::from(h)) as i32).clamp(8, h - 8),
+                ),
+                KvmEdgeSide::Right => (
+                    b.max_x - 6,
+                    b.min_y + ((ratio * f64::from(h)) as i32).clamp(8, h - 8),
+                ),
+                KvmEdgeSide::Top => (
+                    b.min_x + ((ratio * f64::from(w)) as i32).clamp(8, w - 8),
+                    b.min_y + 6,
+                ),
+                KvmEdgeSide::Bottom => (
+                    b.min_x + ((ratio * f64::from(w)) as i32).clamp(8, w - 8),
+                    b.max_y - 6,
+                ),
             };
             if let Ok(mut st) = g.state.lock() {
                 st.active_remote = None;
-                unsafe {
-                    let _ = SetCursorPos(x, y);
-                }
+                st.cursor_hidden = false;
+            }
+            post_release_hider(g);
+            unsafe {
+                let _ = SetCursorPos(x, y);
             }
         }
         SidecarIpcFrame::Control(KvmControlFrame::ScreenEnter {
@@ -249,27 +309,31 @@ fn handle_stdin_frame(g: &WinGlobals, frame: SidecarIpcFrame) {
             norm_pos,
             ..
         }) => {
-            let (w, h) = screen_bounds();
+            let b = desktop_bounds();
+            let w = b.width();
+            let h = b.height();
             let ratio = f64::from(norm_pos) / 65535.0;
+            post_release_hider(g);
             if let Ok(mut st) = g.state.lock() {
                 st.slave_active = true;
+                st.cursor_hidden = false;
                 st.slave_entry_edge = entry_edge;
                 match entry_edge {
                     KvmEdgeSide::Left => {
-                        st.slave_x = 4;
-                        st.slave_y = ((ratio * f64::from(h)) as i32).clamp(4, h - 4);
+                        st.slave_x = b.min_x + 4;
+                        st.slave_y = b.min_y + ((ratio * f64::from(h)) as i32).clamp(4, h - 4);
                     }
                     KvmEdgeSide::Right => {
-                        st.slave_x = w - 4;
-                        st.slave_y = ((ratio * f64::from(h)) as i32).clamp(4, h - 4);
+                        st.slave_x = b.max_x - 4;
+                        st.slave_y = b.min_y + ((ratio * f64::from(h)) as i32).clamp(4, h - 4);
                     }
                     KvmEdgeSide::Top => {
-                        st.slave_x = ((ratio * f64::from(w)) as i32).clamp(4, w - 4);
-                        st.slave_y = 4;
+                        st.slave_x = b.min_x + ((ratio * f64::from(w)) as i32).clamp(4, w - 4);
+                        st.slave_y = b.min_y + 4;
                     }
                     KvmEdgeSide::Bottom => {
-                        st.slave_x = ((ratio * f64::from(w)) as i32).clamp(4, w - 4);
-                        st.slave_y = h - 4;
+                        st.slave_x = b.min_x + ((ratio * f64::from(w)) as i32).clamp(4, w - 4);
+                        st.slave_y = b.max_y - 4;
                     }
                 }
                 unsafe {
@@ -278,10 +342,13 @@ fn handle_stdin_frame(g: &WinGlobals, frame: SidecarIpcFrame) {
             }
         }
         SidecarIpcFrame::Control(KvmControlFrame::ScreenLeave) => {
+            let b = desktop_bounds();
             if let Ok(mut st) = g.state.lock() {
                 st.slave_active = false;
+                st.cursor_hidden = true;
                 release_held_vks(&mut st);
             }
+            post_engage_hider(g, b.max_x - 2, b.max_y - 2);
         }
         SidecarIpcFrame::Control(KvmControlFrame::ReleaseAllKeys) => {
             if let Ok(mut st) = g.state.lock() {
@@ -289,8 +356,16 @@ fn handle_stdin_frame(g: &WinGlobals, frame: SidecarIpcFrame) {
             }
         }
         SidecarIpcFrame::Control(KvmControlFrame::MouseButton { button, down, .. }) => {
-            let active = g.state.lock().ok().is_some_and(|st| st.slave_active);
-            if !active {
+            if let Ok(mut st) = g.state.lock() {
+                if !st.slave_active {
+                    return;
+                }
+                match button {
+                    0 => st.slave_left_down = down,
+                    1 => st.slave_right_down = down,
+                    _ => st.slave_mid_down = down,
+                }
+            } else {
                 return;
             }
             let flag = match (button, down) {
@@ -342,7 +417,9 @@ fn handle_stdin_frame(g: &WinGlobals, frame: SidecarIpcFrame) {
 }
 
 fn handle_slave_mouse_delta(g: &WinGlobals, dx: i16, dy: i16) {
-    let (w, h) = screen_bounds();
+    let b = desktop_bounds();
+    let w = b.width();
+    let h = b.height();
     let mut return_msg: Option<(KvmEdgeSide, u16)> = None;
 
     if let Ok(mut st) = g.state.lock() {
@@ -351,22 +428,22 @@ fn handle_slave_mouse_delta(g: &WinGlobals, dx: i16, dy: i16) {
         }
         let nx = st.slave_x + i32::from(dx);
         let ny = st.slave_y + i32::from(dy);
-        let in_corner = (nx < CORNER_DEAD_ZONE_PX || nx > w - CORNER_DEAD_ZONE_PX)
-            && (ny < CORNER_DEAD_ZONE_PX || ny > h - CORNER_DEAD_ZONE_PX);
+        let in_corner = (nx < b.min_x + CORNER_DEAD_ZONE_PX || nx > b.max_x - CORNER_DEAD_ZONE_PX)
+            && (ny < b.min_y + CORNER_DEAD_ZONE_PX || ny > b.max_y - CORNER_DEAD_ZONE_PX);
 
         if !in_corner {
             match st.slave_entry_edge {
-                KvmEdgeSide::Left if nx <= 0 && dx < 0 => {
-                    return_msg = Some((KvmEdgeSide::Left, norm_ratio(ny, h)));
+                KvmEdgeSide::Left if nx <= b.min_x && dx < 0 => {
+                    return_msg = Some((KvmEdgeSide::Left, norm_ratio(ny - b.min_y, h)));
                 }
-                KvmEdgeSide::Right if nx >= w - 1 && dx > 0 => {
-                    return_msg = Some((KvmEdgeSide::Right, norm_ratio(ny, h)));
+                KvmEdgeSide::Right if nx >= b.max_x - 1 && dx > 0 => {
+                    return_msg = Some((KvmEdgeSide::Right, norm_ratio(ny - b.min_y, h)));
                 }
-                KvmEdgeSide::Top if ny <= 0 && dy < 0 => {
-                    return_msg = Some((KvmEdgeSide::Top, norm_ratio(nx, w)));
+                KvmEdgeSide::Top if ny <= b.min_y && dy < 0 => {
+                    return_msg = Some((KvmEdgeSide::Top, norm_ratio(nx - b.min_x, w)));
                 }
-                KvmEdgeSide::Bottom if ny >= h - 1 && dy > 0 => {
-                    return_msg = Some((KvmEdgeSide::Bottom, norm_ratio(nx, w)));
+                KvmEdgeSide::Bottom if ny >= b.max_y - 1 && dy > 0 => {
+                    return_msg = Some((KvmEdgeSide::Bottom, norm_ratio(nx - b.min_x, w)));
                 }
                 _ => {}
             }
@@ -374,10 +451,11 @@ fn handle_slave_mouse_delta(g: &WinGlobals, dx: i16, dy: i16) {
 
         if return_msg.is_some() {
             st.slave_active = false;
+            st.cursor_hidden = true;
             release_held_vks(&mut st);
         } else {
-            st.slave_x = nx.clamp(0, w - 1);
-            st.slave_y = ny.clamp(0, h - 1);
+            st.slave_x = nx.clamp(b.min_x, b.max_x - 1);
+            st.slave_y = ny.clamp(b.min_y, b.max_y - 1);
             unsafe {
                 let _ = SetCursorPos(st.slave_x, st.slave_y);
             }
@@ -385,6 +463,7 @@ fn handle_slave_mouse_delta(g: &WinGlobals, dx: i16, dy: i16) {
     }
 
     if let Some((return_edge, norm_pos)) = return_msg {
+        post_engage_hider(g, b.max_x - 2, b.max_y - 2);
         emit_frame(
             g,
             &SidecarIpcFrame::Control(KvmControlFrame::EdgeReturn {
@@ -495,44 +574,54 @@ unsafe extern "system" fn mouse_ll_proc(code: i32, wparam: WPARAM, lparam: LPARA
         return 1;
     }
 
+    if !st.slave_active && st.cursor_hidden {
+        st.cursor_hidden = false;
+        let hwnd = g.hider_hwnd.load(Ordering::Relaxed);
+        release_hider_on_gui_thread(hwnd);
+    }
+
     if !st.cursor_locked && !st.targets.is_empty() && msg == WM_MOUSEMOVE {
         let mut cur = POINT { x: 0, y: 0 };
         let _ = unsafe { GetCursorPos(&raw mut cur) };
-        let (w, h) = screen_bounds();
-        let in_corner = (info.pt.x < CORNER_DEAD_ZONE_PX || info.pt.x > w - CORNER_DEAD_ZONE_PX)
-            && (info.pt.y < CORNER_DEAD_ZONE_PX || info.pt.y > h - CORNER_DEAD_ZONE_PX);
+        let b = desktop_bounds();
+        let w = b.width();
+        let h = b.height();
+        let in_corner = (info.pt.x < b.min_x + CORNER_DEAD_ZONE_PX
+            || info.pt.x > b.max_x - CORNER_DEAD_ZONE_PX)
+            && (info.pt.y < b.min_y + CORNER_DEAD_ZONE_PX
+                || info.pt.y > b.max_y - CORNER_DEAD_ZONE_PX);
 
         if !in_corner {
             let crossed = st.targets.iter().find_map(|t| match t.edge {
-                KvmEdgeSide::Left if info.pt.x <= 0 && info.pt.x < cur.x => Some((
+                KvmEdgeSide::Left if info.pt.x <= b.min_x && info.pt.x < cur.x => Some((
                     t.node_id.clone(),
                     KvmEdgeSide::Left,
-                    norm_ratio(info.pt.y, h),
+                    norm_ratio(info.pt.y - b.min_y, h),
                 )),
-                KvmEdgeSide::Right if info.pt.x >= w - 1 && info.pt.x > cur.x => Some((
+                KvmEdgeSide::Right if info.pt.x >= b.max_x - 1 && info.pt.x > cur.x => Some((
                     t.node_id.clone(),
                     KvmEdgeSide::Right,
-                    norm_ratio(info.pt.y, h),
+                    norm_ratio(info.pt.y - b.min_y, h),
                 )),
-                KvmEdgeSide::Top if info.pt.y <= 0 && info.pt.y < cur.y => Some((
+                KvmEdgeSide::Top if info.pt.y <= b.min_y && info.pt.y < cur.y => Some((
                     t.node_id.clone(),
                     KvmEdgeSide::Top,
-                    norm_ratio(info.pt.x, w),
+                    norm_ratio(info.pt.x - b.min_x, w),
                 )),
-                KvmEdgeSide::Bottom if info.pt.y >= h - 1 && info.pt.y > cur.y => Some((
+                KvmEdgeSide::Bottom if info.pt.y >= b.max_y - 1 && info.pt.y > cur.y => Some((
                     t.node_id.clone(),
                     KvmEdgeSide::Bottom,
-                    norm_ratio(info.pt.x, w),
+                    norm_ratio(info.pt.x - b.min_x, w),
                 )),
                 _ => None,
             });
             if let Some((target_id, edge, norm_pos)) = crossed {
-                let anchor = POINT { x: w / 2, y: h / 2 };
+                let anchor = b.center();
                 st.active_remote = Some((target_id.clone(), edge));
                 st.anchor_pt = anchor;
-                unsafe {
-                    let _ = SetCursorPos(anchor.x, anchor.y);
-                }
+                st.cursor_hidden = true;
+                let hwnd = g.hider_hwnd.load(Ordering::Relaxed);
+                engage_hider_on_gui_thread(hwnd, anchor.x, anchor.y);
                 drop(st);
                 emit_frame(
                     g,
@@ -578,10 +667,13 @@ unsafe extern "system" fn keyboard_ll_proc(code: i32, wparam: WPARAM, lparam: LP
         let mut released = false;
         if let Ok(mut st) = g.state.lock() {
             if st.active_remote.take().is_some() {
+                st.cursor_hidden = false;
                 released = true;
             }
         }
         if released {
+            let hwnd = g.hider_hwnd.load(Ordering::Relaxed);
+            release_hider_on_gui_thread(hwnd);
             emit_frame(
                 g,
                 &SidecarIpcFrame::Control(KvmControlFrame::EscapeTriggered),

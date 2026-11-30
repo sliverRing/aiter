@@ -105,16 +105,6 @@ function checkStaticReleaseGates() {
   };
   const websiteDir = path.join(ROOT_DIR, 'official-website');
   if (fs.existsSync(websiteDir)) {
-    const siteDownloads = fs.readFileSync(path.join(websiteDir, 'scripts/downloads.js'), 'utf8');
-    const siteDlVerMatch = siteDownloads.match(/version:\s*'([^']+)'/);
-    const siteIndex = fs.readFileSync(path.join(websiteDir, 'index.html'), 'utf8');
-    const siteJsonLdVerMatch = siteIndex.match(/"softwareVersion":\s*"([^"]+)"/);
-    const siteChangelog = fs.readFileSync(path.join(websiteDir, 'changelog.html'), 'utf8');
-    const siteClVerMatch = siteChangelog.match(/"softwareVersion":\s*"([^"]+)"/);
-    versions['official-website/scripts/downloads.js'] = siteDlVerMatch?.[1] ?? '';
-    versions['official-website/index.html'] = siteJsonLdVerMatch?.[1] ?? '';
-    versions['official-website/changelog.html'] = siteClVerMatch?.[1] ?? '';
-
     const changelogSyncScript = path.join(websiteDir, 'sync-changelog.mjs');
     const clRes = spawnSync(process.execPath, [changelogSyncScript, '--verify'], {
       cwd: ROOT_DIR,

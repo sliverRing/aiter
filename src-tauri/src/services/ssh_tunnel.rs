@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 use crate::contracts::{SshHostRole, SshTunnelAcquireRequest, SshTunnelInfo, SshTunnelStatus};
 use crate::error::{AppError, ErrorCode};
+use crate::services::platform::background_command;
 use crate::services::ssh_service::{resolve_ssh_binary, SshHostService, SshInvocationMode};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -314,7 +315,7 @@ fn spawn_tunnel_process(
         "127.0.0.1:{local_port}:{}:{}",
         key.remote_host, key.remote_port
     );
-    let mut cmd = Command::new(&inv.binary_path);
+    let mut cmd = background_command(&inv.binary_path);
     cmd.args(["-o", "ExitOnForwardFailure=yes", "-L", &forward_spec]);
     #[cfg(unix)]
     cmd.args(["-M", "-S", &ctl_socket.to_string_lossy()]);
@@ -363,7 +364,7 @@ fn spawn_tunnel_process(
         }
         let ctl_ready = if cfg!(unix) {
             ctl_socket.exists()
-                && Command::new(&ssh_check_bin)
+                && background_command(&ssh_check_bin)
                     .args([
                         "-O",
                         "check",

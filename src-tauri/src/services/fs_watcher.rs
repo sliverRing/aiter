@@ -5,10 +5,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use notify_debouncer_mini::{new_debouncer, notify::RecommendedWatcher, notify::RecursiveMode};
+use notify_debouncer_mini::{
+    new_debouncer_opt,
+    notify::{
+        self,
+        event::{AccessKind, AccessMode},
+        Event, EventHandler, EventKind, RecommendedWatcher, RecursiveMode, Watcher,
+    },
+};
 
 use crate::contracts::{FsChangedEvent, GitStatusChangedEvent};
-use crate::services::git_service;
 
 pub trait FsWatchEventSink: Send + Sync + 'static {
     fn on_fs_changed(&self, window_label: &str, event: FsChangedEvent);
@@ -17,7 +23,41 @@ pub trait FsWatchEventSink: Send + Sync + 'static {
 
 struct ActiveWatcher {
     cancelled: Arc<AtomicBool>,
-    _debouncer: notify_debouncer_mini::Debouncer<RecommendedWatcher>,
+    _debouncer: notify_debouncer_mini::Debouncer<ProjectChangeWatcher>,
+}
+
+// The debouncer keeps only paths. Discard read notifications before Git inspecting a file
+// becomes indistinguishable from an editor modifying it.
+struct ProjectChangeWatcher(RecommendedWatcher);
+
+impl Watcher for ProjectChangeWatcher {
+    fn new<F: EventHandler>(mut handler: F, config: notify::Config) -> notify::Result<Self> {
+        RecommendedWatcher::new(
+            move |event: notify::Result<Event>| {
+                if event.as_ref().is_ok_and(|event| {
+                    event.kind.is_access()
+                        && event.kind != EventKind::Access(AccessKind::Close(AccessMode::Write))
+                }) {
+                    return;
+                }
+                handler.handle_event(event);
+            },
+            config,
+        )
+        .map(Self)
+    }
+
+    fn watch(&mut self, path: &Path, mode: RecursiveMode) -> notify::Result<()> {
+        self.0.watch(path, mode)
+    }
+
+    fn unwatch(&mut self, path: &Path) -> notify::Result<()> {
+        self.0.unwatch(path)
+    }
+
+    fn kind() -> notify::WatcherKind {
+        RecommendedWatcher::kind()
+    }
 }
 
 #[derive(Default)]
@@ -26,7 +66,11 @@ pub struct FsWatcherManager {
 }
 
 pub fn is_git_meta_trigger(rel_path: &str) -> bool {
-    rel_path == ".git/HEAD" || rel_path == ".git/index" || rel_path.starts_with(".git/refs/")
+    matches!(
+        rel_path,
+        ".git/HEAD" | ".git/index" | ".git/config" | ".git/packed-refs"
+    ) || (rel_path.starts_with(".git/refs/")
+        && Path::new(rel_path).extension() != Some(std::ffi::OsStr::new("lock")))
 }
 
 pub fn is_ignored_watch_path(rel_path: &str) -> bool {
@@ -44,82 +88,11 @@ pub fn is_ignored_watch_path(rel_path: &str) -> bool {
     })
 }
 
-fn should_start_worker(
-    inflight: &AtomicBool,
-    pending: &AtomicBool,
-    cancelled: &AtomicBool,
-) -> bool {
-    if cancelled.load(Ordering::Acquire) {
-        return false;
-    }
-    pending.store(true, Ordering::SeqCst);
-    !inflight.swap(true, Ordering::SeqCst)
-}
-
-fn should_continue_worker(
-    inflight: &AtomicBool,
-    pending: &AtomicBool,
-    cancelled: &AtomicBool,
-) -> bool {
-    if cancelled.load(Ordering::Acquire) {
-        inflight.store(false, Ordering::SeqCst);
-        return false;
-    }
-    if pending.swap(false, Ordering::SeqCst) {
-        return true;
-    }
-    inflight.store(false, Ordering::SeqCst);
-    if !cancelled.load(Ordering::Acquire)
-        && pending.load(Ordering::SeqCst)
-        && !inflight.swap(true, Ordering::SeqCst)
-    {
-        return pending.swap(false, Ordering::SeqCst);
-    }
-    false
-}
-
-fn spawn_git_refresh(
-    sink: &Arc<dyn FsWatchEventSink>,
-    path_env: Option<&str>,
-    window_label: &str,
-    project_root: &str,
-    inflight: &Arc<AtomicBool>,
-    pending: &Arc<AtomicBool>,
-    cancelled: &Arc<AtomicBool>,
-) {
-    if !should_start_worker(inflight, pending, cancelled) {
-        return;
-    }
-    let sink_clone = Arc::clone(sink);
-    let path_owned = path_env.map(str::to_string);
-    let label = window_label.to_string();
-    let root = project_root.to_string();
-    let busy = Arc::clone(inflight);
-    let dirty = Arc::clone(pending);
-    let cancel = Arc::clone(cancelled);
-
-    std::thread::spawn(move || {
-        while should_continue_worker(&busy, &dirty, &cancel) {
-            if let Ok(snapshot) = git_service::get_status_with_path(&root, path_owned.as_deref()) {
-                if cancel.load(Ordering::Acquire) {
-                    break;
-                }
-                let payload = GitStatusChangedEvent {
-                    project_root: root.clone(),
-                    snapshot,
-                };
-                sink_clone.on_git_status_changed(&label, payload);
-            }
-        }
-    });
-}
-
 impl FsWatcherManager {
     pub fn watch_project(
         &self,
         window_label: &str,
         project_root: &str,
-        path_env: Option<String>,
         sink: Arc<dyn FsWatchEventSink>,
     ) {
         self.unwatch_window(window_label);
@@ -129,13 +102,11 @@ impl FsWatcherManager {
         let root_str = canon_root.to_string_lossy().to_string();
         let label = window_label.to_string();
         let root_for_cb = root_str.clone();
-        let git_inflight = Arc::new(AtomicBool::new(false));
-        let git_pending = Arc::new(AtomicBool::new(false));
         let cancelled = Arc::new(AtomicBool::new(false));
         let cb_cancelled = Arc::clone(&cancelled);
 
-        let Ok(mut debouncer) = new_debouncer(
-            Duration::from_millis(150),
+        let Ok(mut debouncer) = new_debouncer_opt::<_, ProjectChangeWatcher>(
+            notify_debouncer_mini::Config::default().with_timeout(Duration::from_millis(150)),
             move |res: notify_debouncer_mini::DebounceEventResult| {
                 if cb_cancelled.load(Ordering::Acquire) {
                     return;
@@ -155,11 +126,10 @@ impl FsWatcherManager {
                     if is_ignored_watch_path(&rel_str) {
                         continue;
                     }
+                    trigger_git = true;
                     if is_git_meta_trigger(&rel_str) {
-                        trigger_git = true;
                         continue;
                     }
-                    trigger_git = true;
                     if ev.path.exists() {
                         modified.insert(rel_str);
                     } else {
@@ -177,14 +147,11 @@ impl FsWatcherManager {
                     sink.on_fs_changed(&label, payload);
                 }
                 if trigger_git {
-                    spawn_git_refresh(
-                        &sink,
-                        path_env.as_deref(),
+                    sink.on_git_status_changed(
                         &label,
-                        &root_for_cb,
-                        &git_inflight,
-                        &git_pending,
-                        &cb_cancelled,
+                        GitStatusChangedEvent {
+                            project_root: root_for_cb.clone(),
+                        },
                     );
                 }
             },
@@ -229,16 +196,64 @@ impl FsWatcherManager {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{mpsc, Arc};
+    use std::time::{Duration, Instant};
 
-    use super::{
-        is_git_meta_trigger, is_ignored_watch_path, should_continue_worker, should_start_worker,
-    };
+    use super::{is_git_meta_trigger, is_ignored_watch_path};
+    use crate::contracts::{FsChangedEvent, GitStatusChangedEvent};
+
+    struct StatusEvents(mpsc::Sender<GitStatusChangedEvent>);
+
+    impl super::FsWatchEventSink for StatusEvents {
+        fn on_fs_changed(&self, _: &str, _: FsChangedEvent) {}
+
+        fn on_git_status_changed(&self, _: &str, event: GitStatusChangedEvent) {
+            let _ = self.0.send(event);
+        }
+    }
+
+    #[test]
+    fn a_real_worktree_edit_refreshes_status_then_the_watcher_goes_idle(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let repo = tempfile::tempdir()?;
+        let root = std::fs::canonicalize(repo.path())?;
+        assert!(crate::services::platform::background_command("git")
+            .arg("init")
+            .arg(&root)
+            .output()?
+            .status
+            .success());
+        let (send, receive) = mpsc::channel();
+        let watcher = super::FsWatcherManager::default();
+        watcher.watch_project(
+            "test",
+            &root.to_string_lossy(),
+            Arc::new(StatusEvents(send)),
+        );
+        std::fs::write(root.join("edited.txt"), "changed")?;
+        let mut event = receive.recv_timeout(Duration::from_secs(8))?;
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            assert_eq!(event.project_root, root.to_string_lossy());
+            let snapshot = crate::services::git_service::get_status(&event.project_root)?;
+            assert!(snapshot.entries.contains_key("edited.txt"));
+            match receive.recv_timeout(Duration::from_millis(750)) {
+                Err(mpsc::RecvTimeoutError::Timeout) => break,
+                next => event = next?,
+            }
+            assert!(
+                Instant::now() < deadline,
+                "Git status kept waking its own watcher"
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn filters_build_and_vcs_noise_while_allowing_git_triggers() {
         assert!(is_ignored_watch_path(".git/objects/ab/1234"));
         assert!(is_ignored_watch_path(".git/index.lock"));
+        assert!(is_ignored_watch_path(".git/refs/heads/main.lock"));
         assert!(is_ignored_watch_path("node_modules/react/index.js"));
         assert!(is_ignored_watch_path("src-tauri/target/debug/aiter"));
         assert!(is_ignored_watch_path(".vite/deps/chunk.js"));
@@ -247,28 +262,7 @@ mod tests {
         assert!(!is_ignored_watch_path(".git/index"));
         assert!(is_git_meta_trigger(".git/HEAD"));
         assert!(is_git_meta_trigger(".git/refs/heads/main"));
+        assert!(is_git_meta_trigger(".git/packed-refs"));
         assert!(!is_git_meta_trigger("src/App.tsx"));
-    }
-
-    #[test]
-    fn prevents_lost_wakeup_and_stops_when_cancelled() {
-        let inflight = AtomicBool::new(false);
-        let pending = AtomicBool::new(false);
-        let cancelled = AtomicBool::new(false);
-
-        assert!(should_start_worker(&inflight, &pending, &cancelled));
-        assert!(should_continue_worker(&inflight, &pending, &cancelled));
-        // Second caller while running sets pending and does not spawn duplicate worker
-        assert!(!should_start_worker(&inflight, &pending, &cancelled));
-        assert!(should_continue_worker(&inflight, &pending, &cancelled));
-        // Clean drain clears inflight
-        assert!(!should_continue_worker(&inflight, &pending, &cancelled));
-        assert!(!inflight.load(Ordering::SeqCst));
-
-        // Cancellation blocks subsequent iterations & clears busy flag
-        assert!(should_start_worker(&inflight, &pending, &cancelled));
-        cancelled.store(true, Ordering::SeqCst);
-        assert!(!should_continue_worker(&inflight, &pending, &cancelled));
-        assert!(!inflight.load(Ordering::SeqCst));
     }
 }

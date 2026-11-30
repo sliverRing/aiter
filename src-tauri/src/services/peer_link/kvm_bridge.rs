@@ -21,7 +21,8 @@ use super::discovery::decode_quick_connect_target;
 use super::identity::format_short_node_id;
 use super::kvm_coordinator::KvmOutboundSink;
 use super::kvm_wire::{
-    map_hid_for_profile, map_modifiers_for_profile, KvmControlFrame, KvmEdgeTarget,
+    map_hid_for_profile, map_modifiers_for_profile, shift_norm_pos_by_offset, KvmControlFrame,
+    KvmEdgeTarget,
 };
 use super::session_loops::{activate_trusted_session, send_kvm_datagram_fast};
 use super::transport::{
@@ -63,10 +64,35 @@ impl PeerLinkService {
 
     pub(crate) fn insert_live_connection(&self, peer_id: &str, conn: Connection) {
         if let Ok(mut map) = self.live_peers.write() {
-            if let Some(old) = map.insert(peer_id.to_string(), LivePeerEntry { conn, rtt_ms: None })
-            {
+            if let Some(old) = map.insert(
+                peer_id.to_string(),
+                LivePeerEntry {
+                    conn,
+                    rtt_ms: None,
+                    screen_size: None,
+                },
+            ) {
                 old.conn.close(0_u32.into(), b"replaced");
             }
+        }
+    }
+
+    pub(crate) fn update_peer_screen_size(&self, peer_id: &str, width: u32, height: u32) {
+        if width == 0 || height == 0 {
+            return;
+        }
+        let mut changed = false;
+        if let Ok(mut map) = self.live_peers.write() {
+            if let Some(entry) = map.get_mut(peer_id) {
+                let next = Some((width, height));
+                if entry.screen_size != next {
+                    entry.screen_size = next;
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.notify_state_changed();
         }
     }
 
@@ -122,7 +148,22 @@ impl PeerLinkService {
 
     pub(crate) fn refresh_kvm_targets(&self) {
         let targets = self.compute_eligible_kvm_targets();
-        self.kvm.sync_targets(targets);
+        let should_run = self.enabled.load(Ordering::Relaxed) && self.has_live_own_device();
+        let weak_sink = self.as_kvm_weak_sink();
+        self.kvm.reconcile_auto(should_run, targets, &weak_sink);
+    }
+
+    pub(crate) fn has_live_own_device(&self) -> bool {
+        let live_low_rtt: HashMap<String, bool> =
+            self.live_peers.read().ok().map_or_else(HashMap::new, |m| {
+                m.iter()
+                    .map(|(k, v)| (k.clone(), v.rtt_ms.is_some_and(|ms| ms < 50)))
+                    .collect()
+            });
+        self.trust_store.all_valid_records().into_iter().any(|rec| {
+            rec.scope == PeerCapabilityScope::OwnDevice
+                && live_low_rtt.get(&rec.node_id).copied().unwrap_or(false)
+        })
     }
 
     pub(crate) fn compute_eligible_kvm_targets(&self) -> Vec<KvmEdgeTarget> {
@@ -144,10 +185,61 @@ impl PeerLinkService {
                     display_name: rec.display_name,
                     platform: rec.platform,
                     edge,
+                    offset: rec.kvm_offset,
                     modifier_profile: rec.kvm_modifier_profile,
                 })
             })
             .collect()
+    }
+
+    pub(crate) fn push_topology_to_peer(
+        &self,
+        peer_id: &str,
+        my_edge_of_peer: Option<KvmEdgeSide>,
+        my_offset: i16,
+    ) {
+        let Some(conn) = self
+            .live_peers
+            .read()
+            .ok()
+            .and_then(|m| m.get(peer_id).map(|e| e.conn.clone()))
+        else {
+            return;
+        };
+        let frame = KvmControlFrame::SyncTopology {
+            sender_places_receiver_at: my_edge_of_peer,
+            sender_offset: my_offset,
+        };
+        if let Ok(rt) = peer_rt() {
+            rt.spawn(async move {
+                if let Ok(mut send) = open_tagged_uni(&conn, STREAM_TAG_KVM_CTRL).await {
+                    let _ = write_json_frame(&mut send, &frame).await;
+                    let _ = send.finish();
+                }
+            });
+        }
+    }
+
+    pub(crate) fn spawn_edge_clipboard_sync(self: &Arc<Self>, conn: Connection) {
+        let svc = Arc::clone(self);
+        if let Ok(rt) = peer_rt() {
+            rt.spawn(async move {
+                let Ok(Some(clip_pkt)) =
+                    tokio::task::spawn_blocking(capture_edge_clipboard_beam).await
+                else {
+                    return;
+                };
+                let hash = hash_bytes(&clip_pkt.payload);
+                if svc.last_edge_clip_hash.swap(hash, Ordering::Relaxed) == hash {
+                    return;
+                }
+                if let Ok((mut send, mut recv)) = open_tagged_bi(&conn, STREAM_TAG_BEAM).await {
+                    let _ = write_json_frame(&mut send, &clip_pkt).await;
+                    let _ = send.finish();
+                    let _ = tokio::time::timeout(Duration::from_secs(3), recv.read_u8()).await;
+                }
+            });
+        }
     }
 
     pub(crate) async fn try_autoconnect_trusted_peers(self: &Arc<Self>) {
@@ -273,7 +365,7 @@ impl KvmOutboundSink for PeerLinkService {
             } => KvmControlFrame::ScreenEnter {
                 target_node_id: tid.clone(),
                 entry_edge,
-                norm_pos,
+                norm_pos: shift_norm_pos_by_offset(norm_pos, rec.kvm_offset),
                 modifiers: map_modifiers_for_profile(modifiers, rec.kvm_modifier_profile),
             },
             other => other,
@@ -291,23 +383,8 @@ impl KvmOutboundSink for PeerLinkService {
         }
 
         if is_enter {
-            if let Some(clip_pkt) = capture_edge_clipboard_beam() {
-                let hash = hash_bytes(&clip_pkt.payload);
-                if self.last_edge_clip_hash.swap(hash, Ordering::Relaxed) != hash {
-                    if let Ok(rt) = peer_rt() {
-                        rt.spawn(async move {
-                            if let Ok((mut send, mut recv)) =
-                                open_tagged_bi(&conn, STREAM_TAG_BEAM).await
-                            {
-                                let _ = write_json_frame(&mut send, &clip_pkt).await;
-                                let _ = send.finish();
-                                let _ =
-                                    tokio::time::timeout(Duration::from_secs(3), recv.read_u8())
-                                        .await;
-                            }
-                        });
-                    }
-                }
+            if let Some(arc_self) = self.self_weak.read().ok().and_then(|w| w.upgrade()) {
+                arc_self.spawn_edge_clipboard_sync(conn);
             }
         }
     }
@@ -321,6 +398,7 @@ impl KvmOutboundSink for PeerLinkService {
         else {
             return;
         };
+        let clip_conn = conn.clone();
         if let Ok(rt) = peer_rt() {
             rt.spawn(async move {
                 if let Ok(mut send) = open_tagged_uni(&conn, STREAM_TAG_KVM_CTRL).await {
@@ -336,6 +414,15 @@ impl KvmOutboundSink for PeerLinkService {
                 }
             });
         }
+        if let Some(arc_self) = self.self_weak.read().ok().and_then(|w| w.upgrade()) {
+            arc_self.spawn_edge_clipboard_sync(clip_conn);
+        }
+    }
+
+    fn resolve_target_offset(&self, peer_node_id: &str) -> i16 {
+        self.trust_store
+            .verified_record(peer_node_id)
+            .map_or(0, |r| r.kvm_offset)
     }
 
     fn on_state_changed(&self) {
@@ -343,7 +430,7 @@ impl KvmOutboundSink for PeerLinkService {
     }
 }
 
-fn hash_bytes(bytes: &[u8]) -> u64 {
+pub(crate) fn hash_bytes(bytes: &[u8]) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     bytes.hash(&mut h);
     h.finish()

@@ -1,4 +1,5 @@
 import type { CSSProperties } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 
 import { useI18n } from '@/core/i18n';
 import { getShortcutKeycaps, isMacPlatform } from '@/core/shortcuts/registry';
@@ -6,7 +7,7 @@ import { abbreviatePath } from '@/core/utils';
 import { SkinBrandEmblem, SkinIcon } from '@/design-system/icons';
 import { IconButton, Keycap, SkinAmbientStage } from '@/design-system/primitives';
 import { usePeerLinkStore } from '@/features/peer-link';
-import { useWindowFullscreen } from '@/features/shell';
+import { WindowCaptionControls, WindowMenuBar, useWindowFullscreen } from '@/features/shell';
 import { CustomBackgroundStage, useSkinStore } from '@/skins';
 import { useWorkspaceStore } from './store';
 
@@ -34,6 +35,15 @@ export function WelcomeView({ onOpenHistory }: WelcomeViewProps) {
   const setSkinSwitcherOpen = useWorkspaceStore((s) => s.setSkinSwitcherOpen);
   const peerModalOpen = usePeerLinkStore((s) => s.modalOpen);
   const setPeerModalOpen = usePeerLinkStore((s) => s.setModalOpen);
+  const panicDisconnectPeers = usePeerLinkStore((s) => s.panicDisconnect);
+  const [peerConnectedCount, kvmActiveTargetName] = usePeerLinkStore(
+    useShallow((s) => {
+      const snap = s.snapshot;
+      if (!snap) return [0, null] as const;
+      const connected = snap.trustedPeers.filter((p) => p.connected && p.signatureValid).length;
+      return [connected, snap.kvm.activeTargetName] as const;
+    }),
+  );
 
   const recentProjects = useWorkspaceStore((s) => s.recentProjects);
   const homeDir = useWorkspaceStore((s) => s.homeDir);
@@ -49,7 +59,13 @@ export function WelcomeView({ onOpenHistory }: WelcomeViewProps) {
       <CustomBackgroundStage slot="welcome" />
       <SkinAmbientStage variant="hero" chromeStyle={chromeStyle} fxEnabled={fxEnabled} />
 
-      <header className="relative z-20 flex h-titlebar w-full shrink-0 items-center pr-3 select-none">
+      <header
+        className={[
+          'relative z-20 flex h-titlebar w-full shrink-0 items-center select-none',
+          isMacPlatform() ? 'pr-3' : 'px-2',
+        ].join(' ')}
+      >
+        <WindowMenuBar hasSidebar={false} />
         <div
           data-tauri-drag-region
           className={['h-full flex-1', showTrafficLights ? 'min-w-traffic-safe' : ''].join(' ')}
@@ -64,14 +80,43 @@ export function WelcomeView({ onOpenHistory }: WelcomeViewProps) {
               <SkinIcon name="resume-session" size={14} packId={packId} />
             </IconButton>
           ) : null}
-          <IconButton
-            label={t('titlebar.peerLinkAria')}
-            shortcut={getShortcutKeycaps('workspace.peerLink')}
-            active={peerModalOpen}
-            onClick={() => setPeerModalOpen(!peerModalOpen)}
-          >
-            <SkinIcon name="peer-link" size={14} packId={packId} />
-          </IconButton>
+          {peerConnectedCount > 0 || kvmActiveTargetName ? (
+            <div
+              data-active={peerModalOpen ? 'true' : 'false'}
+              className={[
+                'glass-pill inline-flex h-[24px] items-center gap-1 rounded-skin-sm pl-2 pr-1 text-[10.5px] font-medium text-primary',
+                peerModalOpen ? 'border-strong bg-active' : '',
+              ].join(' ')}
+            >
+              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-status-added" />
+              <button
+                type="button"
+                aria-label={t('titlebar.peerLinkAria')}
+                onClick={() => setPeerModalOpen(!peerModalOpen)}
+                className="cursor-pointer truncate hover:text-accent-alt"
+              >
+                {kvmActiveTargetName
+                  ? t('titlebar.peerKvmActive', { name: kvmActiveTargetName })
+                  : t('titlebar.peerConnectedCount', { count: peerConnectedCount })}
+              </button>
+              <button
+                type="button"
+                onClick={() => void panicDisconnectPeers()}
+                className="ml-0.5 cursor-pointer rounded-[4px] px-1 py-0.5 text-[10px] text-status-deleted hover:bg-hover"
+              >
+                {t('titlebar.peerPanicBtn')}
+              </button>
+            </div>
+          ) : (
+            <IconButton
+              label={t('titlebar.peerLinkAria')}
+              shortcut={getShortcutKeycaps('workspace.peerLink')}
+              active={peerModalOpen}
+              onClick={() => setPeerModalOpen(!peerModalOpen)}
+            >
+              <SkinIcon name="peer-link" size={14} packId={packId} />
+            </IconButton>
+          )}
           <IconButton
             label={t('titlebar.shortcutsAria')}
             shortcut={getShortcutKeycaps('workspace.shortcutsModal')}
@@ -92,6 +137,7 @@ export function WelcomeView({ onOpenHistory }: WelcomeViewProps) {
             <SkinIcon name="settings" size={14} packId={packId} />
           </IconButton>
         </div>
+        <WindowCaptionControls />
       </header>
 
       <main className="relative z-10 flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-6 py-8">

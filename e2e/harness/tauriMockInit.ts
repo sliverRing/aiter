@@ -30,6 +30,7 @@ export interface AiterE2eBridge {
   getCompiledFragmentShaders: () => string[];
   getClipboardText: () => string;
   getGitSyncHistory: () => string[];
+  getGitStatusCount: () => number;
 }
 
 declare global {
@@ -126,6 +127,7 @@ export function installTauriHarness(seed: MockHarnessSeed): void {
   const gitState = structuredClone(seed.gitStatus);
   const gitBranchState = structuredClone(seed.gitBranches);
   const gitSyncHistory: string[] = [];
+  let gitStatusCount = 0;
   let divergedRemote = false;
   let commitSeq = 1;
   const gitStashes: Array<{
@@ -551,6 +553,7 @@ export function installTauriHarness(seed: MockHarnessSeed): void {
         };
       }
       case 'git_status':
+        gitStatusCount++;
         return structuredClone(gitState);
       case 'git_diff_file':
       case 'git_commit_diff': {
@@ -941,6 +944,7 @@ export function installTauriHarness(seed: MockHarnessSeed): void {
       getCompiledFragmentShaders: () => [...compiledFragmentShaders],
       getClipboardText: () => clipboardText,
       getGitSyncHistory: () => [...gitSyncHistory],
+      getGitStatusCount: () => gitStatusCount,
     } satisfies AiterE2eBridge,
   });
 }

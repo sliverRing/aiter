@@ -24,6 +24,7 @@ import {
   onIdeBridgeAction,
   onLayoutCommand,
   onMenuCloseAction,
+  onMenuCommandPalette,
   onMenuOpenProject,
   onOpenProjectPath,
   onOpenSshHost,
@@ -512,7 +513,10 @@ function WorkspaceApp() {
           void useDatabaseStore.getState().refreshAllConnectedSchemasSilent();
         }
       }),
-      onGitStatusChanged((evt) => useTreeStore.getState().applyGitStatusSnapshot(evt.snapshot)),
+      onGitStatusChanged((evt) => {
+        const tree = useTreeStore.getState();
+        if (tree.projectRoot === evt.projectRoot) void tree.refreshGitStatus();
+      }),
       onPeekDetachedClosed((evt) => {
         void usePeekStore.getState().handleDetachedClosed(evt);
       }),
@@ -616,6 +620,9 @@ function WorkspaceApp() {
           return;
         }
         void executeAction('terminal.closePane');
+      }),
+      onMenuCommandPalette(() => {
+        void executeAction('workspace.commandPalette');
       }),
       onOpenProjectPath((targetPath) => {
         const ws = useWorkspaceStore.getState();

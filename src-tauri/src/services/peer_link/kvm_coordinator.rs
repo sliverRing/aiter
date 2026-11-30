@@ -19,6 +19,7 @@ pub trait KvmOutboundSink: Send + Sync {
     fn on_master_datagram(&self, target_node_id: &str, raw: [u8; 9]);
     fn on_master_control(&self, target_node_id: &str, frame: KvmControlFrame);
     fn on_slave_edge_return(&self, master_node_id: &str, return_edge: KvmEdgeSide, norm_pos: u16);
+    fn resolve_target_offset(&self, peer_node_id: &str) -> i16;
     fn on_state_changed(&self);
 }
 
@@ -177,17 +178,37 @@ impl KvmCoordinator {
         self.status()
     }
 
-    pub fn sync_targets(&self, targets: Vec<KvmEdgeTarget>) {
+    pub fn local_screen_size(&self) -> (u32, u32) {
+        self.screen_size.lock().ok().map_or((1920, 1080), |g| *g)
+    }
+
+    pub fn reconcile_auto(
+        self: &Arc<Self>,
+        should_run: bool,
+        targets: Vec<KvmEdgeTarget>,
+        sink: &Weak<dyn KvmOutboundSink>,
+    ) {
         if let Ok(mut guard) = self.cached_targets.lock() {
             guard.clone_from(&targets);
         }
-        if self.daemon_running.load(Ordering::Relaxed) {
-            let effective = if self.enabled.load(Ordering::Relaxed) {
-                targets
-            } else {
-                Vec::new()
-            };
-            self.push_master_config(effective);
+        if !Self::is_supported_platform() || !should_run {
+            if self.daemon_running.load(Ordering::Relaxed) || self.enabled.load(Ordering::Relaxed) {
+                self.stop_all(sink);
+            }
+            return;
+        }
+        let granted = if self.accessibility_granted.load(Ordering::Relaxed) {
+            true
+        } else {
+            self.refresh_probe(false)
+        };
+        if !granted {
+            self.enabled.store(false, Ordering::SeqCst);
+            return;
+        }
+        self.enabled.store(true, Ordering::SeqCst);
+        if self.ensure_daemon_spawned(sink).is_ok() {
+            self.push_master_config(targets);
         }
     }
 
@@ -245,9 +266,16 @@ impl KvmCoordinator {
                     false
                 };
                 if cleared {
+                    let offset = sink
+                        .upgrade()
+                        .map_or(0, |s| s.resolve_target_offset(from_node_id));
+                    let adjusted = super::kvm_wire::shift_norm_pos_by_offset(
+                        *norm_pos,
+                        offset.saturating_neg(),
+                    );
                     self.send_to_sidecar(&SidecarIpcFrame::Control(KvmControlFrame::EdgeReturn {
                         return_edge: opposite_edge(*return_edge),
-                        norm_pos: *norm_pos,
+                        norm_pos: adjusted,
                     }));
                     if let Some(s) = sink.upgrade() {
                         s.on_state_changed();

@@ -86,6 +86,29 @@ fn handle_menu_event(app: &tauri::AppHandle, event: &tauri::menu::MenuEvent) {
         }
         return;
     }
+    if id == "help.command-palette" {
+        let windows = app.webview_windows();
+        let target = windows
+            .values()
+            .find(|w| {
+                w.is_focused().unwrap_or(false)
+                    && w.label() != shell::quick_terminal::QUICK_TERMINAL_LABEL
+                    && !w.label().starts_with("peek-")
+            })
+            .cloned()
+            .or_else(|| app.get_webview_window("main"))
+            .or_else(|| {
+                windows.into_values().find(|w| {
+                    w.label() != shell::quick_terminal::QUICK_TERMINAL_LABEL
+                        && !w.label().starts_with("peek-")
+                })
+            });
+        if let Some(window) = target {
+            let _ = window.set_focus();
+            let _ = app.emit_to(window.label(), "menu-command-palette", ());
+        }
+        return;
+    }
     let Some(mode) = handle_menu_event_id(id) else {
         return;
     };

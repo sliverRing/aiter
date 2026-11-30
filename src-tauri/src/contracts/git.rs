@@ -63,7 +63,6 @@ pub struct GitDiffResult {
 #[ts(export)]
 pub struct GitStatusChangedEvent {
     pub project_root: String,
-    pub snapshot: GitStatusSnapshot,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]

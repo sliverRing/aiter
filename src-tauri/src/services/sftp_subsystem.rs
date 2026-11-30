@@ -1,18 +1,18 @@
 #![allow(clippy::implicit_hasher)]
-
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::Duration;
 
 use uuid::Uuid;
 
 use crate::contracts::{DirEntryNode, FsEntryKind, SftpTransferResult, SshHostSource};
 use crate::error::{AppError, ErrorCode};
+use crate::services::platform::background_command;
 use crate::services::ssh_service::{
     expand_tilde_path, resolve_ssh_binary, SshHostService, SshInvocationMode,
 };
@@ -112,7 +112,7 @@ pub fn run_sftp_batch(
     )?;
     let has_secret = inv.extra_env.contains_key("SSH_ASKPASS");
     let sftp_bin = resolve_ssh_binary("sftp", path_env);
-    let mut cmd = Command::new(sftp_bin);
+    let mut cmd = background_command(sftp_bin);
     cmd.args([
         "-q",
         "-o",

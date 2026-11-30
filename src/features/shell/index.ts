@@ -2,6 +2,7 @@ export { ShortcutsModal } from './ShortcutsModal';
 export { Titlebar } from './Titlebar';
 export { ToastOverlay } from './ToastOverlay';
 export { WindowCaptionControls } from './WindowCaptionControls';
+export { WindowMenuBar } from './WindowMenuBar';
 export {
   closeCurrentWorkspace,
   executeAction,

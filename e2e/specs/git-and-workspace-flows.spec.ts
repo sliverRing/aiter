@@ -1,5 +1,45 @@
 import { expect, test } from '../harness/fixtures';
 
+test('idle project focus notifications do not restart Git', async ({ appPage }) => {
+  const statusCount = () => appPage.evaluate(() => window.__AITER_E2E__.getGitStatusCount());
+  await expect.poll(statusCount).toBeGreaterThan(0);
+  await appPage.clock.install();
+  await appPage.evaluate(() => {
+    window.dispatchEvent(new Event('blur'));
+    window.dispatchEvent(new Event('focus'));
+  });
+  await appPage.clock.runFor(1500);
+  const baseline = await statusCount();
+  await appPage.evaluate(() => {
+    for (let i = 0; i < 8; i++) window.dispatchEvent(new Event('focus'));
+  });
+  await appPage.clock.runFor(1500);
+  expect(await statusCount()).toBe(baseline);
+
+  await appPage.evaluate(() => {
+    for (let i = 0; i < 8; i++) {
+      window.dispatchEvent(new Event('blur'));
+      window.dispatchEvent(new Event('focus'));
+    }
+  });
+  await appPage.clock.runFor(1500);
+  expect(await statusCount()).toBe(baseline + 1);
+  await appPage.clock.runFor(5000);
+  expect(await statusCount()).toBe(baseline + 1);
+
+  await appPage.evaluate(() => {
+    window.__AITER_E2E__.emitTauriEvent('git-status-changed', { projectRoot: '/closed/project' });
+  });
+  expect(await statusCount()).toBe(baseline + 1);
+  await appPage.evaluate(() => {
+    const bridge = window.__AITER_E2E__;
+    bridge.emitTauriEvent('git-status-changed', {
+      projectRoot: bridge.getSavedProjectConfig().path,
+    });
+  });
+  await expect.poll(statusCount).toBe(baseline + 2);
+});
+
 test.describe('Git branch and worktree popover', () => {
   const worktrees = Array.from({ length: 20 }, (_, index) => ({
     path: `/workspace/worktree-${index}`,

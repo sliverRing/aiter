@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex};
 
@@ -22,6 +22,7 @@ use crate::services::fs_service::{
     decode_chunk_utf8, decode_text_bytes, DEFAULT_CHUNK_READ_BYTES, MAX_CHUNK_READ_BYTES,
     MAX_PEEK_READ_BYTES, MIN_CHUNK_READ_BYTES,
 };
+use crate::services::platform::background_command;
 use crate::services::sftp_subsystem;
 use crate::services::ssh_service::{
     resolve_ssh_binary, sh_single_quote, SshHostService, SshInvocationMode,
@@ -44,7 +45,7 @@ impl Drop for ControlSocketGuard {
             std::thread::spawn(move || {
                 if sock.exists() {
                     let ssh_bin = resolve_ssh_binary("ssh", path_env.as_deref());
-                    let mut cmd = Command::new(ssh_bin);
+                    let mut cmd = background_command(ssh_bin);
                     cmd.args([
                         "-O",
                         "exit",
@@ -191,7 +192,7 @@ impl SftpFsProvider {
             None,
             self.path_env(),
         )?;
-        let mut cmd = Command::new(&inv.binary_path);
+        let mut cmd = background_command(&inv.binary_path);
         cmd.args(&inv.args)
             .arg(remote_cmd)
             .stdin(if stdin_bytes.is_some() {

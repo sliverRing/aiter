@@ -43,6 +43,7 @@ pub struct NativeMenuStrings {
     pub minimize: &'static str,
     pub zoom: &'static str,
     pub help_menu: &'static str,
+    pub command_palette: &'static str,
     pub tray_quick_terminal: &'static str,
     pub tray_new_scratch: &'static str,
     pub tray_open_project: &'static str,
@@ -77,6 +78,7 @@ const ZH_CN_STRINGS: NativeMenuStrings = NativeMenuStrings {
     minimize: "最小化",
     zoom: "缩放",
     help_menu: "帮助",
+    command_palette: "命令面板...",
     tray_quick_terminal: "切换快速终端",
     tray_new_scratch: "新建通用终端 (~)",
     tray_open_project: "打开项目...",
@@ -111,6 +113,7 @@ const EN_US_STRINGS: NativeMenuStrings = NativeMenuStrings {
     minimize: "Minimize",
     zoom: "Zoom",
     help_menu: "Help",
+    command_palette: "Command Palette...",
     tray_quick_terminal: "Toggle Quick Terminal",
     tray_new_scratch: "New General Terminal (~)",
     tray_open_project: "Open Project...",
@@ -168,10 +171,9 @@ pub fn parse_windows_reg_locale_first(raw: &str) -> Option<&str> {
 
 #[cfg(target_os = "windows")]
 fn query_windows_ui_locale() -> Option<String> {
-    use std::os::windows::process::CommandExt;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    use crate::services::platform::background_command;
     let queries = [
         (r"HKCU\Control Panel\Desktop", "PreferredUILanguages"),
         (
@@ -181,10 +183,8 @@ fn query_windows_ui_locale() -> Option<String> {
         (r"HKCU\Control Panel\International", "LocaleName"),
     ];
     for (subkey, value_name) in queries {
-        if let Ok(out) = Command::new("reg")
+        if let Ok(out) = background_command("reg")
             .args(["query", subkey, "/v", value_name])
-            .creation_flags(CREATE_NO_WINDOW)
-            .stdin(Stdio::null())
             .stderr(Stdio::null())
             .output()
         {
@@ -361,7 +361,14 @@ pub fn sync_app_menu(app: &AppHandle, pref: LocalePreference) -> tauri::Result<(
     let file_submenu = build_file_submenu(app, &s)?;
     let edit_submenu = build_edit_submenu(app, &s)?;
     let window_submenu = build_window_submenu(app, &s)?;
-    let help_submenu = Submenu::with_items(app, s.help_menu, true, &[])?;
+    let cmd_palette_item = MenuItem::with_id(
+        app,
+        "help.command-palette",
+        s.command_palette,
+        true,
+        Some("CmdOrCtrl+K"),
+    )?;
+    let help_submenu = Submenu::with_items(app, s.help_menu, true, &[&cmd_palette_item])?;
 
     let pkg_name = app.package_info().name.clone();
     let about = PredefinedMenuItem::about(app, Some(s.about), None)?;
@@ -455,7 +462,9 @@ mod tests {
         let en = menu_strings(NativeLocale::EnUs);
         assert_eq!(zh.file_menu, "文件");
         assert_eq!(zh.open_project, "打开项目...");
+        assert_eq!(zh.command_palette, "命令面板...");
         assert_eq!(en.file_menu, "File");
         assert_eq!(en.open_project, "Open Project...");
+        assert_eq!(en.command_palette, "Command Palette...");
     }
 }

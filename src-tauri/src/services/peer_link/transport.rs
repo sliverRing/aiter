@@ -35,6 +35,10 @@ pub struct PresenceHelloWire {
     pub node_id: String,
     pub display_name: String,
     pub platform: String,
+    #[serde(default)]
+    pub screen_width: u32,
+    #[serde(default)]
+    pub screen_height: u32,
 }
 
 fn build_transport_config() -> Arc<TransportConfig> {

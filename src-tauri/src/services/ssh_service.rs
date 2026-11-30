@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -15,6 +15,7 @@ use crate::contracts::{
 use crate::error::{AppError, ErrorCode};
 use crate::services::config_io::{read_json_or_default, write_json_atomic};
 use crate::services::env_probe::find_executable_in_path;
+use crate::services::platform::background_command;
 use crate::services::platform::resolve_home_dir;
 use crate::services::platform::secret_store::SecretStore;
 use crate::services::ssh_askpass::{ensure_askpass_helper, AskpassVault};
@@ -398,7 +399,7 @@ impl SshHostService {
             path_env,
         )?;
         let start = Instant::now();
-        let mut cmd = Command::new(&inv.binary_path);
+        let mut cmd = background_command(&inv.binary_path);
         cmd.args(&inv.args)
             .arg("printf '__AITER_SSH_OK__:%s' \"$(uname -srm 2>/dev/null || echo remote)\"")
             .stdin(Stdio::null())

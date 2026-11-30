@@ -42,7 +42,7 @@ use self::kvm_coordinator::{KvmCoordinator, KvmOutboundSink};
 use self::pairing::{
     finish_spake2_and_sas, format_pin_display, normalize_pin_digits, sign_pairing_proof,
     start_spake2_symmetric, verify_pairing_proof, PairDecisionWire, PairFinishWire, PairHelloWire,
-    PairReplyWire, PairingManager,
+    PairReplyWire, PairingManager, DIRECT_KNOCK_PIN,
 };
 use self::session_loops::{activate_trusted_session, spawn_inbound_connection_router};
 use self::transport::{
@@ -97,13 +97,16 @@ impl std::fmt::Debug for AdmissionBridge {
 
 impl PeerAdmissionGate for AdmissionBridge {
     fn is_peer_admitted(&self, node_id: &str) -> bool {
-        self.trust_store.verified_scope(node_id).is_some() || self.pairing.is_pairing_gate_open()
+        self.trust_store.verified_scope(node_id).is_some()
+            || self.pairing.is_pairing_gate_open()
+            || self.pairing.can_accept_direct_knock()
     }
 }
 
 pub(crate) struct LivePeerEntry {
     pub(crate) conn: Connection,
     pub(crate) rtt_ms: Option<u32>,
+    pub(crate) screen_size: Option<(u32, u32)>,
 }
 
 pub struct PeerLinkService {
@@ -207,13 +210,16 @@ impl PeerLinkService {
         let quick_connect_code = (enabled && port > 0 && !local_ips.is_empty())
             .then(|| encode_quick_connect_uri(&local_ips, port, pin.as_deref()));
 
-        let live_rtt: HashMap<String, Option<u32>> = self
-            .live_peers
-            .read()
-            .ok()
-            .map_or_else(HashMap::new, |map| {
-                map.iter().map(|(k, v)| (k.clone(), v.rtt_ms)).collect()
-            });
+        let mut live_rtt = HashMap::new();
+        let mut peer_screens = HashMap::new();
+        if let Ok(map) = self.live_peers.read() {
+            for (k, v) in map.iter() {
+                live_rtt.insert(k.clone(), v.rtt_ms);
+                if let Some(sz) = v.screen_size {
+                    peer_screens.insert(k.clone(), sz);
+                }
+            }
+        }
         let recent_beams = self
             .recent_beams
             .lock()
@@ -235,7 +241,7 @@ impl PeerLinkService {
             } else {
                 Vec::new()
             },
-            trusted_peers: self.trust_store.list_views(&live_rtt),
+            trusted_peers: self.trust_store.list_views(&live_rtt, &peer_screens),
             active_pairing: self.pairing.active_view(),
             recent_beams,
             kvm: self.kvm.status(),
@@ -392,7 +398,12 @@ impl PeerLinkService {
         } else {
             pin_input
         };
-        let six_pin = normalize_pin_digits(&effective_pin)?;
+        let is_direct_knock = effective_pin.trim().is_empty();
+        let six_pin = if is_direct_knock {
+            DIRECT_KNOCK_PIN.to_string()
+        } else {
+            normalize_pin_digits(&effective_pin)?
+        };
 
         let ep = self
             .endpoint
@@ -407,6 +418,8 @@ impl PeerLinkService {
             .ok_or_else(|| AppError::new(ErrorCode::PeerAuthFailed, "Missing peer NodeId"))?
             .to_ascii_lowercase();
 
+        let proposed_edge = (desired_scope == PeerCapabilityScope::OwnDevice)
+            .then(|| self.trust_store.pick_first_free_edge(&peer_id));
         let (mut send, mut recv) = open_tagged_bi(&conn, STREAM_TAG_PAIRING).await?;
         let (spake_state, spake_msg_b64) = start_spake2_symmetric(&six_pin);
         write_json_frame(
@@ -416,6 +429,7 @@ impl PeerLinkService {
                 display_name: self.display_name.clone(),
                 platform: self.platform.clone(),
                 spake_msg_b64,
+                proposed_edge,
             },
         )
         .await?;
@@ -452,7 +466,7 @@ impl PeerLinkService {
             peer_addr: conn.remote_address().to_string(),
             direction: PeerPairingDirection::Outgoing,
             phase: PeerPairingPhase::AwaitingConfirm,
-            pin_code: Some(format_pin_display(&six_pin)),
+            pin_code: (!is_direct_knock).then(|| format_pin_display(&six_pin)),
             sas_code: Some(sas.clone()),
             expires_at_ms: Utc::now().timestamp_millis() + 60_000,
             error: None,
@@ -485,13 +499,16 @@ impl PeerLinkService {
         }
 
         let final_scope = decision.granted_scope.unwrap_or(desired_scope);
+        let initial_edge = (final_scope == PeerCapabilityScope::OwnDevice)
+            .then_some(proposed_edge)
+            .flatten();
         self.trust_store.upsert_signed_grant(
             &peer_id,
             &reply.display_name,
             &reply.platform,
             final_scope,
             Some(conn.remote_address().to_string()),
-            None,
+            initial_edge,
         )?;
         let _ = self.history.record_peer_audit(
             &peer_id,
@@ -536,6 +553,11 @@ impl PeerLinkService {
             &format!("{:?}", updated.scope),
             updated.last_addr.as_deref(),
         );
+        for rec in self.trust_store.all_valid_records() {
+            if rec.scope == PeerCapabilityScope::OwnDevice {
+                self.push_topology_to_peer(&rec.node_id, rec.kvm_edge, rec.kvm_offset);
+            }
+        }
         self.refresh_kvm_targets();
         self.notify_state_changed();
         Ok(self.snapshot())

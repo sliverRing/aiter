@@ -1,12 +1,13 @@
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use crate::contracts::{FormatFileResult, ImagePreviewResult};
 use crate::error::{AppError, ErrorCode};
 use crate::services::env_probe::ResolvedEnv;
 use crate::services::fs_service;
+use crate::services::platform::background_command;
 
 const MAX_IMAGE_PREVIEW_BYTES: u64 = 8 * 1024 * 1024;
 const BASE64_ALPHABET: &[u8; 64] =
@@ -199,7 +200,7 @@ pub fn format_file_content(
         ) else {
             continue;
         };
-        let mut child = Command::new(&bin_path)
+        let mut child = background_command(&bin_path)
             .args(&cand.args)
             .current_dir(&canon_root)
             .envs(&resolved_env.env_map)

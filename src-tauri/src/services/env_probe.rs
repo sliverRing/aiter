@@ -7,6 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::contracts::{EnvProbeSource, EnvSummary};
+use crate::services::platform::background_command;
 
 const PROBE_TIMEOUT: Duration = Duration::from_millis(5000);
 const LOGIN_FALLBACK_TIMEOUT: Duration = Duration::from_millis(2000);
@@ -19,8 +20,14 @@ static LOCAL_HOSTNAME: OnceLock<Option<String>> = OnceLock::new();
 pub fn local_hostname() -> Option<String> {
     LOCAL_HOSTNAME
         .get_or_init(|| {
-            let from_cmd = Command::new("hostname")
-                .stdin(Stdio::null())
+            #[cfg(windows)]
+            if let Some(name) = std::env::var("COMPUTERNAME")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+            {
+                return Some(name.trim().to_string());
+            }
+            let from_cmd = background_command("hostname")
                 .stderr(Stdio::null())
                 .output()
                 .ok()
@@ -161,29 +168,7 @@ impl EnvService {
 pub fn probe_blocking(shell_override: Option<&str>) -> ResolvedEnv {
     let started = Instant::now();
     let shell = resolve_default_shell(shell_override);
-    let probe_args = login_env_args(&shell);
-    let login_only_args = login_only_env_args(&shell);
-
-    if let Some(raw) = run_probe_command(&shell, &probe_args, PROBE_TIMEOUT)
-        .or_else(|| run_probe_command(&shell, &login_only_args, LOGIN_FALLBACK_TIMEOUT))
-    {
-        let mut env_map = parse_null_env(&raw);
-        hydrate_essential_env(&mut env_map);
-        let native_path = env_map.get("PATH").cloned().unwrap_or_default();
-        env_map.insert("PATH".to_string(), merge_fallback_paths(&native_path));
-        return ResolvedEnv {
-            shell,
-            native_path,
-            env_map,
-            source: EnvProbeSource::LoginShell,
-            duration_ms: u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX),
-        };
-    }
-
-    let mut env_map: HashMap<String, String> = std::env::vars().collect();
-    for ephemeral in ["SHLVL", "PWD", "OLDPWD", "_"] {
-        env_map.remove(ephemeral);
-    }
+    let (source, mut env_map) = read_shell_environment(&shell);
     hydrate_essential_env(&mut env_map);
     let native_path = env_map.get("PATH").cloned().unwrap_or_default();
     env_map.insert("PATH".to_string(), merge_fallback_paths(&native_path));
@@ -192,9 +177,49 @@ pub fn probe_blocking(shell_override: Option<&str>) -> ResolvedEnv {
         shell,
         native_path,
         env_map,
-        source: EnvProbeSource::Fallback,
+        source,
         duration_ms: u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX),
     }
+}
+
+fn read_shell_environment(shell: &str) -> (EnvProbeSource, HashMap<String, String>) {
+    let name = Path::new(shell)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    #[cfg(windows)]
+    if !matches!(
+        name.as_str(),
+        "bash" | "sh" | "zsh" | "fish" | "ksh" | "dash"
+    ) {
+        return (EnvProbeSource::Process, inherited_environment());
+    }
+    let script = login_env_script(&name);
+    run_probe_command(shell, &["-l", "-i", "-c", &script], PROBE_TIMEOUT)
+        .or_else(|| run_probe_command(shell, &["-l", "-c", &script], LOGIN_FALLBACK_TIMEOUT))
+        .map_or_else(
+            || (EnvProbeSource::Fallback, inherited_environment()),
+            |raw| (EnvProbeSource::LoginShell, parse_null_env(&raw)),
+        )
+}
+
+fn inherited_environment() -> HashMap<String, String> {
+    std::env::vars_os()
+        .filter_map(|(key, value)| {
+            let key = key.into_string().ok()?;
+            if matches!(key.as_str(), "SHLVL" | "PWD" | "OLDPWD" | "_") {
+                return None;
+            }
+            #[cfg(windows)]
+            let key = if key.eq_ignore_ascii_case("PATH") {
+                "PATH".to_string()
+            } else {
+                key
+            };
+            Some((key, value.into_string().ok()?))
+        })
+        .collect()
 }
 
 fn hydrate_essential_env(env_map: &mut HashMap<String, String>) {
@@ -247,48 +272,27 @@ fn resolve_default_shell(shell_override: Option<&str>) -> String {
         })
 }
 
-fn login_env_args(shell: &str) -> [&'static str; 4] {
-    let base = Path::new(shell)
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("zsh");
-    match base {
-        "fish" => [
-            "-l",
-            "-i",
-            "-c",
-            "printf '__AITER_ENV_BEGIN__\\0'; env -0; printf '\\0__AITER_ENV_END__'",
-        ],
-        _ => [
-            "-l",
-            "-i",
-            "-c",
-            "printf '__AITER_ENV_BEGIN__\\0'; command env -0; printf '\\0__AITER_ENV_END__'",
-        ],
-    }
-}
-
-fn login_only_env_args(shell: &str) -> [&'static str; 3] {
-    let base = Path::new(shell)
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("zsh");
-    match base {
-        "fish" => [
-            "-l",
-            "-c",
-            "printf '__AITER_ENV_BEGIN__\\0'; env -0; printf '\\0__AITER_ENV_END__'",
-        ],
-        _ => [
-            "-l",
-            "-c",
-            "printf '__AITER_ENV_BEGIN__\\0'; command env -0; printf '\\0__AITER_ENV_END__'",
-        ],
-    }
+fn login_env_script(shell_name: &str) -> String {
+    // MSYS and Cygwin export POSIX paths. Append the native PATH to the same environment dump.
+    let native_path = match (cfg!(windows), shell_name) {
+        (true, "fish") => {
+            r#"if type -q cygpath
+    set -l native_path (cygpath -wp (string join : $PATH))
+    and printf 'PATH=%s\0' "$native_path"
+end"#
+        }
+        (true, _) => {
+            r#"if command -v cygpath >/dev/null && native_path=$(cygpath -wp "$PATH"); then
+    printf 'PATH=%s\0' "$native_path"
+fi"#
+        }
+        _ => "",
+    };
+    format!("printf '__AITER_ENV_BEGIN__\\0'\ncommand env -0\n{native_path}\nprintf '\\0__AITER_ENV_END__'")
 }
 
 fn run_probe_command(shell: &str, args: &[&str], timeout: Duration) -> Option<Vec<u8>> {
-    let mut cmd = Command::new(shell);
+    let mut cmd = background_command(shell);
     cmd.args(args)
         .env("DISABLE_AUTO_UPDATE", "true")
         .env("ZSH_DISABLE_COMPFIX", "true")
@@ -323,10 +327,9 @@ fn run_probe_command(shell: &str, args: &[&str], timeout: Duration) -> Option<Ve
                 return None;
             }
             Ok(None) if Instant::now() >= deadline => {
-                let pid = child.id();
                 thread::spawn(move || {
                     #[cfg(unix)]
-                    crate::services::unix_pgid::terminate_process_group(pid);
+                    crate::services::unix_pgid::terminate_process_group(child.id());
                     let _ = child.kill();
                     let _ = child.wait();
                     let _ = reader.join();
@@ -380,6 +383,7 @@ pub fn merge_fallback_paths(existing: &str) -> String {
             ordered.push(segment);
         }
     }
+    #[cfg(not(windows))]
     for candidate in supplemental_paths() {
         if candidate.is_dir() && seen.insert(candidate.clone()) {
             ordered.push(candidate);
@@ -398,6 +402,7 @@ pub fn merge_fallback_paths(existing: &str) -> String {
     )
 }
 
+#[cfg(not(windows))]
 fn supplemental_paths() -> Vec<PathBuf> {
     let mut paths = vec![
         PathBuf::from("/opt/homebrew/bin"),
@@ -445,6 +450,7 @@ fn supplemental_paths() -> Vec<PathBuf> {
     paths
 }
 
+#[cfg(not(windows))]
 fn push_glob_bins(out: &mut Vec<PathBuf>, parent: &Path, prefix: &str, suffix: &str) {
     let Ok(entries) = std::fs::read_dir(parent) else {
         return;
@@ -613,7 +619,7 @@ pub fn command_with_env(program: &str, resolved: Option<&ResolvedEnv>) -> Comman
             find_executable_in_path(program, search)
         })
         .map_or_else(|| program.to_string(), |p| p.to_string_lossy().to_string());
-    let mut cmd = Command::new(resolved_path);
+    let mut cmd = background_command(resolved_path);
     if let Some(env) = resolved {
         apply_env_map(&mut cmd, Some(&env.env_map));
     }

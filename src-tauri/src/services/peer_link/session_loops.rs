@@ -1,3 +1,4 @@
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -7,10 +8,12 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use crate::contracts::PeerCapabilityScope;
 
 use super::beam::{materialize_inbound_beam, BeamWirePacket};
-use super::kvm_wire::KvmControlFrame;
+use super::kvm_bridge::hash_bytes;
+use super::kvm_wire::{opposite_edge, KvmControlFrame};
 use super::pairing::{
-    finish_spake2_and_sas, sign_pairing_proof, start_spake2_symmetric, verify_pairing_proof,
-    PairDecisionWire, PairFinishWire, PairHelloWire, PairReplyWire,
+    finish_spake2_and_sas, is_lan_or_mesh_ip, sign_pairing_proof, start_spake2_symmetric,
+    verify_pairing_proof, PairDecisionWire, PairFinishWire, PairHelloWire, PairReplyWire,
+    DIRECT_KNOCK_PIN,
 };
 use super::transport::{
     extract_peer_node_id, open_tagged_bi, open_tagged_uni, read_json_frame, write_json_frame,
@@ -74,7 +77,11 @@ async fn handle_inbound_pairing_stream(
         conn.close(3_u32.into(), b"rate-limited");
         return;
     }
-    let Ok(pin) = svc.pairing.consume_valid_inbound_pin() else {
+    let pin = if let Some(explicit_pin) = svc.pairing.peek_valid_inbound_pin() {
+        explicit_pin
+    } else if is_lan_or_mesh_ip(remote_addr.ip()) && svc.pairing.can_accept_direct_knock() {
+        DIRECT_KNOCK_PIN.to_string()
+    } else {
         conn.close(4_u32.into(), b"no-pin");
         return;
     };
@@ -161,6 +168,11 @@ async fn handle_inbound_pairing_stream(
         return;
     }
 
+    let mirrored_edge = if scope == PeerCapabilityScope::OwnDevice {
+        hello.proposed_edge.map(opposite_edge)
+    } else {
+        None
+    };
     if svc
         .trust_store
         .upsert_signed_grant(
@@ -169,7 +181,7 @@ async fn handle_inbound_pairing_stream(
             &hello.platform,
             scope,
             Some(remote_addr.to_string()),
-            None,
+            mirrored_edge,
         )
         .is_ok()
     {
@@ -195,6 +207,7 @@ pub async fn activate_trusted_session(
     let conn_id = conn.stable_id();
     svc.insert_live_connection(&peer_id, conn.clone());
 
+    let (screen_width, screen_height) = svc.kvm.local_screen_size();
     if let Ok(mut uni) = open_tagged_uni(&conn, STREAM_TAG_PRESENCE).await {
         let _ = write_json_frame(
             &mut uni,
@@ -202,6 +215,8 @@ pub async fn activate_trusted_session(
                 node_id: identity.node_id.clone(),
                 display_name: svc.display_name.clone(),
                 platform: svc.platform.clone(),
+                screen_width,
+                screen_height,
             },
         )
         .await;
@@ -269,6 +284,12 @@ pub async fn activate_trusted_session(
         if measure_peer_rtt(&svc, &peer_id, &conn).await.is_err() {
             break;
         }
+        if cfg!(target_os = "macos")
+            && !svc.kvm.status().accessibility_granted
+            && svc.has_live_own_device()
+        {
+            svc.refresh_kvm_targets();
+        }
     }
 
     svc.remove_live_connection_if_matches(&peer_id, conn_id);
@@ -307,7 +328,9 @@ async fn handle_inbound_uni_stream(
 ) {
     match tag {
         STREAM_TAG_PRESENCE => {
-            let _ = read_json_frame::<PresenceHelloWire>(&mut recv).await;
+            if let Ok(hello) = read_json_frame::<PresenceHelloWire>(&mut recv).await {
+                svc.update_peer_screen_size(&peer_id, hello.screen_width, hello.screen_height);
+            }
         }
         STREAM_TAG_KVM_CTRL => {
             if svc.trust_store.verified_scope(&peer_id) != Some(PeerCapabilityScope::OwnDevice) {
@@ -315,6 +338,22 @@ async fn handle_inbound_uni_stream(
             }
             let weak_sink = svc.as_kvm_weak_sink();
             while let Ok(frame) = read_json_frame::<KvmControlFrame>(&mut recv).await {
+                if let KvmControlFrame::SyncTopology {
+                    sender_places_receiver_at,
+                    sender_offset,
+                } = frame
+                {
+                    let mirrored = sender_places_receiver_at.map(opposite_edge);
+                    if svc
+                        .trust_store
+                        .apply_remote_topology(&peer_id, mirrored, sender_offset.saturating_neg())
+                        .unwrap_or(false)
+                    {
+                        svc.refresh_kvm_targets();
+                        svc.notify_state_changed();
+                    }
+                    continue;
+                }
                 svc.kvm.handle_remote_control(&peer_id, frame, &weak_sink);
             }
         }
@@ -344,6 +383,10 @@ async fn handle_inbound_bi_stream(
                 return;
             };
             let is_auto = pkt.auto_clipboard;
+            if is_auto {
+                svc.last_edge_clip_hash
+                    .store(hash_bytes(&pkt.payload), Ordering::Relaxed);
+            }
             if let Ok((item, held)) =
                 materialize_inbound_beam(&peer_id, &rec.display_name, rec.scope, pkt)
             {

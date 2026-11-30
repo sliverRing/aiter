@@ -107,16 +107,9 @@ pub async fn window_register_project(
     state
         .ide_bridge
         .sync_open_workspaces(&state.window_registry.list_local_project_roots());
-    let path_env = state
-        .env_service
-        .get_or_probe()
-        .env_map
-        .get("PATH")
-        .cloned();
     state.fs_watcher.watch_project(
         &window_label,
         &cfg.path,
-        path_env,
         Arc::new(crate::TauriFsWatchSink { app: app.clone() }),
     );
     if let Some(win) = app.get_webview_window(&window_label) {
@@ -204,16 +197,9 @@ pub fn open_or_focus_project_window(
             state
                 .window_registry
                 .register_local_project(&target_label, &cfg.path);
-            let path_env = state
-                .env_service
-                .get_or_probe()
-                .env_map
-                .get("PATH")
-                .cloned();
             state.fs_watcher.watch_project(
                 &target_label,
                 &cfg.path,
-                path_env,
                 Arc::new(crate::TauriFsWatchSink { app: app.clone() }),
             );
             let _ = win.set_title(&format!("Aiter — {}", cfg.name));

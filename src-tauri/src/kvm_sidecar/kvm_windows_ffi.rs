@@ -1,0 +1,249 @@
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss
+)]
+
+use std::ffi::c_void;
+use std::mem::size_of;
+use std::ptr;
+
+use windows_sys::Win32::Foundation::POINT;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetSystemMetrics, SetCursorPos, SM_CXSCREEN, SM_CYSCREEN,
+};
+
+const SM_XVIRTUALSCREEN_ID: i32 = 76;
+const SM_YVIRTUALSCREEN_ID: i32 = 77;
+const SM_CXVIRTUALSCREEN_ID: i32 = 78;
+const SM_CYVIRTUALSCREEN_ID: i32 = 79;
+
+const WS_POPUP_FLAG: u32 = 0x8000_0000;
+const WS_EX_TOPMOST_FLAG: u32 = 0x0000_0008;
+const WS_EX_TOOLWINDOW_FLAG: u32 = 0x0000_0080;
+const WS_EX_LAYERED_FLAG: u32 = 0x0008_0000;
+const WS_EX_NOACTIVATE_FLAG: u32 = 0x0800_0000;
+const LWA_ALPHA_FLAG: u32 = 0x0000_0002;
+const SW_HIDE_CMD: i32 = 0;
+const SW_SHOWNOACTIVATE_CMD: i32 = 4;
+const SWP_NOACTIVATE_FLAG: u32 = 0x0010;
+const HWND_TOPMOST_PTR: *mut c_void = -1_isize as *mut c_void;
+const WM_SETCURSOR_MSG: u32 = 0x0020;
+const WM_MOUSEACTIVATE_MSG: u32 = 0x0021;
+const MA_NOACTIVATE_RET: isize = 3;
+pub const WM_APP_ENGAGE_HIDER: u32 = 0x8001;
+pub const WM_APP_RELEASE_HIDER: u32 = 0x8002;
+
+#[repr(C)]
+struct RawWndClassExW {
+    cb_size: u32,
+    style: u32,
+    lpfn_wnd_proc: Option<unsafe extern "system" fn(*mut c_void, u32, usize, isize) -> isize>,
+    cb_cls_extra: i32,
+    cb_wnd_extra: i32,
+    h_instance: *mut c_void,
+    h_icon: *mut c_void,
+    h_cursor: *mut c_void,
+    hbr_background: *mut c_void,
+    lpsz_menu_name: *const u16,
+    lpsz_class_name: *const u16,
+    h_icon_sm: *mut c_void,
+}
+
+#[link(name = "user32")]
+extern "system" {
+    fn RegisterClassExW(wc: *const RawWndClassExW) -> u16;
+    fn CreateWindowExW(
+        ex_style: u32,
+        class_name: *const u16,
+        window_name: *const u16,
+        style: u32,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        parent: *mut c_void,
+        menu: *mut c_void,
+        instance: *mut c_void,
+        param: *mut c_void,
+    ) -> *mut c_void;
+    fn DefWindowProcW(hwnd: *mut c_void, msg: u32, wparam: usize, lparam: isize) -> isize;
+    fn SetLayeredWindowAttributes(hwnd: *mut c_void, cr_key: u32, alpha: u8, flags: u32) -> i32;
+    fn SetWindowPos(
+        hwnd: *mut c_void,
+        insert_after: *mut c_void,
+        x: i32,
+        y: i32,
+        cx: i32,
+        cy: i32,
+        flags: u32,
+    ) -> i32;
+    fn ShowWindow(hwnd: *mut c_void, cmd_show: i32) -> i32;
+    fn SetCursor(cursor: *mut c_void) -> *mut c_void;
+    pub fn PostMessageW(hwnd: *mut c_void, msg: u32, wparam: usize, lparam: isize) -> i32;
+}
+
+#[derive(Clone, Copy)]
+pub struct WinDesktopBounds {
+    pub min_x: i32,
+    pub min_y: i32,
+    pub max_x: i32,
+    pub max_y: i32,
+}
+
+impl WinDesktopBounds {
+    pub fn width(self) -> i32 {
+        (self.max_x - self.min_x).max(640)
+    }
+
+    pub fn height(self) -> i32 {
+        (self.max_y - self.min_y).max(480)
+    }
+
+    pub fn center(self) -> POINT {
+        POINT {
+            x: self.min_x + self.width() / 2,
+            y: self.min_y + self.height() / 2,
+        }
+    }
+}
+
+pub fn probe_screen() -> (bool, u32, u32) {
+    let b = desktop_bounds();
+    (true, b.width() as u32, b.height() as u32)
+}
+
+pub fn desktop_bounds() -> WinDesktopBounds {
+    unsafe {
+        let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN_ID);
+        let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN_ID);
+        if vw > 0 && vh > 0 {
+            let vx = GetSystemMetrics(SM_XVIRTUALSCREEN_ID);
+            let vy = GetSystemMetrics(SM_YVIRTUALSCREEN_ID);
+            return WinDesktopBounds {
+                min_x: vx,
+                min_y: vy,
+                max_x: vx + vw,
+                max_y: vy + vh,
+            };
+        }
+        let w = GetSystemMetrics(SM_CXSCREEN).max(640);
+        let h = GetSystemMetrics(SM_CYSCREEN).max(480);
+        WinDesktopBounds {
+            min_x: 0,
+            min_y: 0,
+            max_x: w,
+            max_y: h,
+        }
+    }
+}
+
+unsafe extern "system" fn hider_wnd_proc(
+    hwnd: *mut c_void,
+    msg: u32,
+    wparam: usize,
+    lparam: isize,
+) -> isize {
+    match msg {
+        WM_SETCURSOR_MSG => {
+            unsafe {
+                let _ = SetCursor(ptr::null_mut());
+            }
+            1
+        }
+        WM_MOUSEACTIVATE_MSG => MA_NOACTIVATE_RET,
+        WM_APP_ENGAGE_HIDER => {
+            engage_hider_on_gui_thread(hwnd, wparam as i32, lparam as i32);
+            0
+        }
+        WM_APP_RELEASE_HIDER => {
+            release_hider_on_gui_thread(hwnd);
+            0
+        }
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+pub fn create_cursor_hider_window() -> *mut c_void {
+    static CLASS_NAME: [u16; 16] = [
+        b'A' as u16,
+        b'i' as u16,
+        b't' as u16,
+        b'e' as u16,
+        b'r' as u16,
+        b'K' as u16,
+        b'v' as u16,
+        b'm' as u16,
+        b'C' as u16,
+        b'u' as u16,
+        b'r' as u16,
+        b'H' as u16,
+        b'i' as u16,
+        b'd' as u16,
+        b'e' as u16,
+        0,
+    ];
+    let wc = RawWndClassExW {
+        cb_size: size_of::<RawWndClassExW>() as u32,
+        style: 0,
+        lpfn_wnd_proc: Some(hider_wnd_proc),
+        cb_cls_extra: 0,
+        cb_wnd_extra: 0,
+        h_instance: ptr::null_mut(),
+        h_icon: ptr::null_mut(),
+        h_cursor: ptr::null_mut(),
+        hbr_background: ptr::null_mut(),
+        lpsz_menu_name: ptr::null(),
+        lpsz_class_name: CLASS_NAME.as_ptr(),
+        h_icon_sm: ptr::null_mut(),
+    };
+    unsafe {
+        let _ = RegisterClassExW(&raw const wc);
+        let hwnd = CreateWindowExW(
+            WS_EX_TOPMOST_FLAG | WS_EX_TOOLWINDOW_FLAG | WS_EX_LAYERED_FLAG | WS_EX_NOACTIVATE_FLAG,
+            CLASS_NAME.as_ptr(),
+            CLASS_NAME.as_ptr(),
+            WS_POPUP_FLAG,
+            0,
+            0,
+            16,
+            16,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+        );
+        if !hwnd.is_null() {
+            let _ = SetLayeredWindowAttributes(hwnd, 0, 1, LWA_ALPHA_FLAG);
+        }
+        hwnd
+    }
+}
+
+pub fn engage_hider_on_gui_thread(hwnd: *mut c_void, cx: i32, cy: i32) {
+    if hwnd.is_null() {
+        return;
+    }
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            HWND_TOPMOST_PTR,
+            cx - 8,
+            cy - 8,
+            16,
+            16,
+            SWP_NOACTIVATE_FLAG,
+        );
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE_CMD);
+        let _ = SetCursorPos(cx, cy);
+        let _ = SetCursor(ptr::null_mut());
+    }
+}
+
+pub fn release_hider_on_gui_thread(hwnd: *mut c_void) {
+    if !hwnd.is_null() {
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_HIDE_CMD);
+        }
+    }
+}

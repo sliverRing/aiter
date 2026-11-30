@@ -32,6 +32,7 @@ import { SidebarViewTabs } from './SidebarViewTabs';
 import { type ContextMenuAction, type ContextMenuState, TreeContextMenu } from './TreeContextMenu';
 import { TreeRow } from './TreeRow';
 import { computeDirGitStatusMap } from './gitTreeHelpers';
+import { refreshGitOnWindowReturn } from './refreshGitOnWindowReturn';
 import { type SidebarViewMode, flattenTreeRows, useTreeStore } from './store';
 
 const SIDEBAR_VIEW_ORDER: Record<SidebarViewMode, number> = {
@@ -156,11 +157,9 @@ export function FileSidebar({
   }, [activeView, isRemoteSftp, projectRoot, refreshGitStatus]);
 
   useEffect(() => {
-    if (!projectRoot) return;
-    const onFocus = () => void refreshGitStatus();
-    window.addEventListener('focus', onFocus);
-    return () => window.removeEventListener('focus', onFocus);
-  }, [projectRoot, refreshGitStatus]);
+    if (!projectRoot || isRemoteSftp) return;
+    return refreshGitOnWindowReturn(refreshGitStatus);
+  }, [projectRoot, isRemoteSftp, refreshGitStatus]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: sync tree selection & sidebar view only when active workbench tab changes
   useEffect(() => {

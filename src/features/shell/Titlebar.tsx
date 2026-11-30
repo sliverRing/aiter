@@ -26,6 +26,7 @@ import {
 import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
 import { WindowCaptionControls } from './WindowCaptionControls';
+import { WindowMenuBar } from './WindowMenuBar';
 import { captureCurrentShortcutContext } from './resolveWorkspaceShortcutContext';
 import { useWindowFullscreen } from './useWindowFullscreen';
 
@@ -150,8 +151,9 @@ export function Titlebar() {
     });
   };
 
+  const isMac = isMacPlatform();
   const isFullscreen = useWindowFullscreen();
-  const showTrafficLights = isMacPlatform() && !isFullscreen;
+  const showTrafficLights = isMac && !isFullscreen;
   const hasProject = projectRoot !== null;
   const isDbWorkbench = workspaceKind === 'database-workbench';
   const isSshWorkbench = workspaceKind === 'ssh-workbench';
@@ -169,13 +171,17 @@ export function Titlebar() {
   const trafficSpacerStyle = showTrafficLights
     ? { width: 'var(--dim-traffic-lights-safe-w, 76px)' }
     : { width: '2px' };
-  const outerSpacerStyle = compactLeftSpacer
-    ? {
-        width: showTrafficLights
-          ? `calc(var(--dim-traffic-lights-safe-w, 76px) + ${leftBtnsWidthPx}px)`
-          : `${2 + leftBtnsWidthPx}px`,
-      }
-    : { width: `${sidebarWidth}px` };
+  const outerSpacerStyle = isMac
+    ? compactLeftSpacer
+      ? {
+          width: showTrafficLights
+            ? `calc(var(--dim-traffic-lights-safe-w, 76px) + ${leftBtnsWidthPx}px)`
+            : `${2 + leftBtnsWidthPx}px`,
+        }
+      : { width: `${sidebarWidth}px` }
+    : compactLeftSpacer
+      ? undefined
+      : { minWidth: `${sidebarWidth}px` };
   const showTerminalTabs =
     (!isDbWorkbench || dbTerminalOpen) && (!isSshWorkbench || tabs.length > 0);
 
@@ -187,34 +193,40 @@ export function Titlebar() {
         style={outerSpacerStyle}
         className="titlebar-sidebar-spacer flex h-full shrink-0 items-center"
       >
-        <div
-          data-tauri-drag-region
-          data-traffic-spacer="true"
-          data-resizing={sidebarResizing ? 'true' : 'false'}
-          style={trafficSpacerStyle}
-          className="titlebar-sidebar-spacer h-full shrink-0"
-        />
-        <div data-tauri-drag-region="false" className="flex shrink-0 items-center gap-1">
-          {hasSidebar ? (
-            <IconButton
-              label={t('titlebar.sidebarToggleAria')}
-              shortcut={getShortcutKeycaps('workspace.toggleSidebar')}
-              active={!sidebarCollapsed}
-              onClick={toggleSidebar}
-            >
-              <SkinIcon name="sidebar-toggle" size={14} packId={packId} />
-            </IconButton>
-          ) : null}
-          {showOpenProjectBtn ? (
-            <IconButton
-              label={t('titlebar.openProjectAria')}
-              shortcut={getShortcutKeycaps('workspace.openProject')}
-              onClick={() => void browseAndOpenProject('new-window')}
-            >
-              <SkinIcon name="project-folder" size={14} packId={packId} />
-            </IconButton>
-          ) : null}
-        </div>
+        {isMac ? (
+          <>
+            <div
+              data-tauri-drag-region
+              data-traffic-spacer="true"
+              data-resizing={sidebarResizing ? 'true' : 'false'}
+              style={trafficSpacerStyle}
+              className="titlebar-sidebar-spacer h-full shrink-0"
+            />
+            <div data-tauri-drag-region="false" className="flex shrink-0 items-center gap-1">
+              {hasSidebar ? (
+                <IconButton
+                  label={t('titlebar.sidebarToggleAria')}
+                  shortcut={getShortcutKeycaps('workspace.toggleSidebar')}
+                  active={!sidebarCollapsed}
+                  onClick={toggleSidebar}
+                >
+                  <SkinIcon name="sidebar-toggle" size={14} packId={packId} />
+                </IconButton>
+              ) : null}
+              {showOpenProjectBtn ? (
+                <IconButton
+                  label={t('titlebar.openProjectAria')}
+                  shortcut={getShortcutKeycaps('workspace.openProject')}
+                  onClick={() => void browseAndOpenProject('new-window')}
+                >
+                  <SkinIcon name="project-folder" size={14} packId={packId} />
+                </IconButton>
+              ) : null}
+            </div>
+          </>
+        ) : (
+          <WindowMenuBar hasSidebar={hasSidebar} />
+        )}
         {!compactLeftSpacer ? <div data-tauri-drag-region className="h-full flex-1" /> : null}
       </div>
 
@@ -474,23 +486,24 @@ export function Titlebar() {
             <SkinIcon name="draft-box" size={14} packId={packId} />
           </IconButton>
         ) : null}
-        <IconButton
-          label={t('titlebar.commandPaletteAria')}
-          shortcut={getShortcutKeycaps('workspace.commandPalette')}
-          onClick={() => {
-            setQuickOpenVisible(false);
-            closeDraft();
-            setCommandPaletteVisible(true);
-          }}
-        >
-          <SkinIcon name="command-palette" size={14} packId={packId} />
-        </IconButton>
         {peerConnectedCount > 0 || kvmActiveTargetName ? (
-          <div className="glass-pill inline-flex h-[24px] items-center gap-1 rounded-skin-sm pl-2 pr-1 text-[10.5px] font-medium text-primary">
+          <div
+            data-active={peerModalOpen ? 'true' : 'false'}
+            className={[
+              'glass-pill inline-flex h-[24px] items-center gap-1 rounded-skin-sm pl-2 pr-1 text-[10.5px] font-medium text-primary',
+              peerModalOpen ? 'border-strong bg-active' : '',
+            ].join(' ')}
+          >
             <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-status-added" />
             <button
               type="button"
-              onClick={() => setPeerModalOpen(true, kvmActiveTargetName ? 'kvm' : 'devices')}
+              aria-label={t('titlebar.peerLinkAria')}
+              onClick={() => {
+                setQuickOpenVisible(false);
+                setCommandPaletteVisible(false);
+                closeDraft();
+                setPeerModalOpen(!peerModalOpen);
+              }}
               className="cursor-pointer truncate hover:text-accent-alt"
             >
               {kvmActiveTargetName
@@ -505,20 +518,21 @@ export function Titlebar() {
               {t('titlebar.peerPanicBtn')}
             </button>
           </div>
-        ) : null}
-        <IconButton
-          label={t('titlebar.peerLinkAria')}
-          shortcut={getShortcutKeycaps('workspace.peerLink')}
-          active={peerModalOpen}
-          onClick={() => {
-            setQuickOpenVisible(false);
-            setCommandPaletteVisible(false);
-            closeDraft();
-            setPeerModalOpen(!peerModalOpen);
-          }}
-        >
-          <SkinIcon name="peer-link" size={14} packId={packId} />
-        </IconButton>
+        ) : (
+          <IconButton
+            label={t('titlebar.peerLinkAria')}
+            shortcut={getShortcutKeycaps('workspace.peerLink')}
+            active={peerModalOpen}
+            onClick={() => {
+              setQuickOpenVisible(false);
+              setCommandPaletteVisible(false);
+              closeDraft();
+              setPeerModalOpen(!peerModalOpen);
+            }}
+          >
+            <SkinIcon name="peer-link" size={14} packId={packId} />
+          </IconButton>
+        )}
         <IconButton
           label={
             workspaceKind === 'local-project'

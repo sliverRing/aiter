@@ -5,7 +5,7 @@ import { useI18n } from '@/core/i18n';
 import { clipboardWriteText, pickLocalUploadFiles } from '@/core/ipc';
 import { getShortcutKeycaps } from '@/core/shortcuts/registry';
 import { SkinIcon } from '@/design-system/icons';
-import { IconButton, Keycap } from '@/design-system/primitives';
+import { Badge, IconButton, Keycap, Select, type SelectOption } from '@/design-system/primitives';
 import { useSkinStore } from '@/skins';
 import { usePeerLinkStore } from './store';
 
@@ -23,6 +23,7 @@ export function PeerBeamPanel({ snapshot }: PeerBeamPanelProps) {
   const { t } = useI18n();
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
   const busy = usePeerLinkStore((s) => s.busy);
+  const setActiveTab = usePeerLinkStore((s) => s.setActiveTab);
   const sendBeam = usePeerLinkStore((s) => s.sendBeam);
   const respondBeam = usePeerLinkStore((s) => s.respondBeam);
 
@@ -38,6 +39,10 @@ export function PeerBeamPanel({ snapshot }: PeerBeamPanelProps) {
   }, [targetId, validPeers]);
 
   const selectedPeer = validPeers.find((p) => p.nodeId === targetId);
+  const peerOptions: ReadonlyArray<SelectOption<string>> = validPeers.map((p) => ({
+    value: p.nodeId,
+    label: `${p.displayName} (${p.connected ? `${p.rttMs ?? 1}ms` : t('peerLink.statusOffline')})`,
+  }));
 
   const handleSendClipboard = async () => {
     if (!selectedPeer) return;
@@ -83,88 +88,105 @@ export function PeerBeamPanel({ snapshot }: PeerBeamPanelProps) {
   };
 
   return (
-    <div className="space-y-3.5">
-      <div className="flex flex-wrap items-center gap-2">
-        <label className="text-[11.5px] text-secondary" htmlFor="peer-beam-target">
-          {t('peerLink.beamTargetLabel')}
-        </label>
-        <select
-          id="peer-beam-target"
-          value={targetId}
-          disabled={validPeers.length === 0}
-          onChange={(e) => setTargetId(e.target.value)}
-          className="skin-input h-[28px] min-w-[180px] flex-1 rounded-skin-sm px-2.5 text-[12px] text-primary disabled:opacity-45"
-        >
-          {validPeers.length === 0 ? (
-            <option value="">{t('peerLink.trustedEmpty')}</option>
-          ) : (
-            validPeers.map((p) => (
-              <option key={p.nodeId} value={p.nodeId}>
-                {p.displayName} ({p.connected ? `${p.rttMs ?? 1}ms` : t('peerLink.statusOffline')})
-              </option>
-            ))
-          )}
-        </select>
-
-        <button
-          type="button"
-          disabled={!selectedPeer || busy}
-          onClick={() => void handleSendClipboard()}
-          className="glass-pill inline-flex h-[28px] cursor-pointer items-center gap-1.5 rounded-skin-sm border-strong px-2.5 text-[11.5px] font-medium text-primary hover:bg-active disabled:opacity-45"
-        >
-          <SkinIcon name="peer-beam" size={14} packId={packId} className="text-accent-alt" />
-          <span>{t('peerLink.beamSendClipboardBtn')}</span>
-          <Keycap keys={getShortcutKeycaps('workspace.peerBeam')} />
-        </button>
-
-        <button
-          type="button"
-          disabled={!selectedPeer || busy}
-          onClick={() => void handlePickFiles()}
-          className="glass-pill inline-flex h-[28px] cursor-pointer items-center gap-1.5 rounded-skin-sm px-2.5 text-[11.5px] text-secondary hover:text-primary disabled:opacity-45"
-        >
-          <SkinIcon name="file-generic" size={14} packId={packId} />
-          <span>{t('peerLink.beamPickFileBtn')}</span>
-        </button>
-      </div>
-
-      <div className="space-y-1.5">
-        <textarea
-          rows={3}
-          value={textDraft}
-          onChange={(e) => setTextDraft(e.target.value)}
-          onKeyDown={(e) => {
-            if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-              e.preventDefault();
-              void handleSendText();
-            }
-          }}
-          placeholder={t('peerLink.beamTextPlaceholder')}
-          className="skin-input w-full resize-none rounded-skin-sm px-3 py-2 font-mono text-[11.5px] text-primary"
-        />
-        <div className="flex justify-end">
+    <div className="space-y-4 text-[12px]">
+      {validPeers.length === 0 ? (
+        <div className="skin-card-section flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <SkinIcon
+              name="peer-beam"
+              size={16}
+              packId={packId}
+              className="shrink-0 text-accent-alt"
+            />
+            <span className="text-[11.5px] text-secondary">{t('peerLink.beamNoPeerHint')}</span>
+          </div>
           <button
             type="button"
-            disabled={!selectedPeer || !textDraft.trim() || busy}
-            onClick={() => void handleSendText()}
-            className="glass-pill inline-flex h-[26px] cursor-pointer items-center gap-1.5 rounded-skin-sm px-3 text-[11.5px] font-medium text-primary hover:border-strong disabled:opacity-45"
+            onClick={() => setActiveTab('devices')}
+            className="skin-btn-primary h-[26px] shrink-0 cursor-pointer px-3 text-[11px] font-medium"
           >
-            <span>{t('peerLink.beamSendTextBtn')}</span>
+            {t('peerLink.kvmGoPairBtn')}
           </button>
+        </div>
+      ) : null}
+
+      <div className="skin-card-section space-y-3 p-4">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <span className="shrink-0 text-[11.5px] font-medium text-secondary">
+            {t('peerLink.beamTargetLabel')}
+          </span>
+          <Select
+            value={targetId}
+            options={peerOptions}
+            placeholder={t('peerLink.trustedEmpty')}
+            disabled={validPeers.length === 0}
+            ariaLabel={t('peerLink.beamTargetLabel')}
+            onChange={setTargetId}
+            className="min-w-[180px] flex-1"
+          />
+          <button
+            type="button"
+            disabled={!selectedPeer || busy}
+            onClick={() => void handleSendClipboard()}
+            className="skin-btn-primary inline-flex h-[30px] cursor-pointer items-center gap-1.5 px-3 text-[11.5px] font-medium disabled:opacity-45"
+          >
+            <SkinIcon name="peer-beam" size={14} packId={packId} />
+            <span>{t('peerLink.beamSendClipboardBtn')}</span>
+            <Keycap keys={getShortcutKeycaps('workspace.peerBeam')} />
+          </button>
+          <button
+            type="button"
+            disabled={!selectedPeer || busy}
+            onClick={() => void handlePickFiles()}
+            className="skin-btn-secondary inline-flex h-[30px] cursor-pointer items-center gap-1.5 px-3 text-[11.5px] font-medium disabled:opacity-45"
+          >
+            <SkinIcon name="file-generic" size={14} packId={packId} />
+            <span>{t('peerLink.beamPickFileBtn')}</span>
+          </button>
+        </div>
+
+        <div className="space-y-2 border-t border-subtle/60 pt-3">
+          <textarea
+            rows={3}
+            value={textDraft}
+            onChange={(e) => setTextDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                e.preventDefault();
+                void handleSendText();
+              }
+            }}
+            placeholder={t('peerLink.beamTextPlaceholder')}
+            className="skin-input w-full resize-none rounded-skin-sm px-3 py-2 font-mono text-[11.5px] text-primary"
+          />
+          <div className="flex items-center justify-end">
+            <button
+              type="button"
+              disabled={!selectedPeer || !textDraft.trim() || busy}
+              onClick={() => void handleSendText()}
+              className="skin-btn-secondary inline-flex h-[28px] cursor-pointer items-center gap-1.5 px-3.5 text-[11.5px] font-medium disabled:opacity-45"
+            >
+              <span>{t('peerLink.beamSendTextBtn')}</span>
+            </button>
+          </div>
         </div>
       </div>
 
-      <div className="space-y-1.5 border-t border-subtle pt-3">
-        <div className="text-[11px] font-medium text-muted">{t('peerLink.beamRecentTitle')}</div>
+      <section className="space-y-1.5">
+        <div className="flex items-center justify-between px-0.5">
+          <h3 className="text-[11px] font-semibold text-muted">{t('peerLink.beamRecentTitle')}</h3>
+          {snapshot.recentBeams.length > 0 ? (
+            <Badge mono>{snapshot.recentBeams.length}</Badge>
+          ) : null}
+        </div>
         {snapshot.recentBeams.length === 0 ? (
-          <div className="py-4 text-center text-[11.5px] text-muted">{t('peerLink.beamEmpty')}</div>
+          <div className="skin-card-section px-4 py-3 text-[11.5px] text-muted">
+            {t('peerLink.beamEmpty')}
+          </div>
         ) : (
-          <div className="max-h-[180px] space-y-1.5 overflow-y-auto">
+          <div className="skin-card-section divide-y divide-subtle/60">
             {snapshot.recentBeams.map((item) => (
-              <div
-                key={item.id}
-                className="flex items-center justify-between gap-2 rounded-skin-sm border border-subtle bg-hover px-3 py-2"
-              >
+              <div key={item.id} className="flex items-center justify-between gap-3 px-4 py-2.5">
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
                     <SkinIcon
@@ -182,9 +204,8 @@ export function PeerBeamPanel({ snapshot }: PeerBeamPanelProps) {
                     <span className="truncate text-[12px] font-medium text-primary">
                       {item.title}
                     </span>
-                    <span className="shrink-0 text-[10px] text-muted">
-                      {item.fromName} · {formatBytes(item.byteLen)}
-                    </span>
+                    <Badge mono>{formatBytes(item.byteLen)}</Badge>
+                    <span className="shrink-0 text-[10.5px] text-muted">{item.fromName}</span>
                   </div>
                   {item.savedPath ? (
                     <div className="mt-0.5 truncate font-mono text-[10px] text-muted">
@@ -198,14 +219,14 @@ export function PeerBeamPanel({ snapshot }: PeerBeamPanelProps) {
                       <button
                         type="button"
                         onClick={() => void respondBeam(item.id, true)}
-                        className="glass-pill cursor-pointer rounded-skin-sm border-strong px-2 py-0.5 text-[11px] font-medium text-primary"
+                        className="glass-pill h-[24px] cursor-pointer rounded-skin-sm border-strong px-2.5 text-[11px] font-medium text-primary"
                       >
                         {t('peerLink.beamAcceptBtn')}
                       </button>
                       <button
                         type="button"
                         onClick={() => void respondBeam(item.id, false)}
-                        className="glass-pill cursor-pointer rounded-skin-sm px-2 py-0.5 text-[11px] text-muted hover:text-primary"
+                        className="glass-pill h-[24px] cursor-pointer rounded-skin-sm px-2 text-[11px] text-muted hover:text-primary"
                       >
                         {t('peerLink.beamDismissBtn')}
                       </button>
@@ -235,7 +256,7 @@ export function PeerBeamPanel({ snapshot }: PeerBeamPanelProps) {
             ))}
           </div>
         )}
-      </div>
+      </section>
     </div>
   );
 }

@@ -1,9 +1,10 @@
 use std::collections::HashMap;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::Duration;
 
 use crate::contracts::DockerContainerInfo;
 use crate::services::env_probe::{apply_env_map, find_executable_in_path};
+use crate::services::platform::background_command;
 
 pub fn list_running_containers<S: std::hash::BuildHasher>(
     env_map: &HashMap<String, String, S>,
@@ -16,7 +17,7 @@ pub fn list_running_containers<S: std::hash::BuildHasher>(
             |resolved| resolved.to_string_lossy().to_string(),
         );
 
-    let mut cmd = Command::new(&docker_bin);
+    let mut cmd = background_command(&docker_bin);
     cmd.args([
         "ps",
         "--format",

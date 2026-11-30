@@ -3,4 +3,4 @@ import type { KvmEdgeSide } from "./KvmEdgeSide";
 import type { KvmModifierProfile } from "./KvmModifierProfile";
 import type { PeerCapabilityScope } from "./PeerCapabilityScope";
 
-export type PeerGrantUpdateRequest = { nodeId: string, scope: PeerCapabilityScope, kvmEdge: KvmEdgeSide | null, kvmModifierProfile: KvmModifierProfile, };
+export type PeerGrantUpdateRequest = { nodeId: string, scope: PeerCapabilityScope, kvmEdge: KvmEdgeSide | null, kvmOffset: number, kvmModifierProfile: KvmModifierProfile, };

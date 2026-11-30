@@ -91,7 +91,10 @@ pub struct TrustedPeerInfo {
     pub connected: bool,
     pub rtt_ms: Option<u32>,
     pub kvm_edge: Option<KvmEdgeSide>,
+    pub kvm_offset: i16,
     pub kvm_modifier_profile: KvmModifierProfile,
+    pub peer_screen_width: Option<u32>,
+    pub peer_screen_height: Option<u32>,
     pub signature_valid: bool,
     pub trusted_at: String,
     pub expires_at: Option<String>,
@@ -176,6 +179,8 @@ pub struct PeerGrantUpdateRequest {
     pub node_id: String,
     pub scope: PeerCapabilityScope,
     pub kvm_edge: Option<KvmEdgeSide>,
+    #[serde(default)]
+    pub kvm_offset: i16,
     pub kvm_modifier_profile: KvmModifierProfile,
 }
 

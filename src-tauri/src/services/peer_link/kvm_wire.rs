@@ -70,6 +70,8 @@ pub struct KvmEdgeTarget {
     pub display_name: String,
     pub platform: String,
     pub edge: KvmEdgeSide,
+    #[serde(default)]
+    pub offset: i16,
     pub modifier_profile: KvmModifierProfile,
 }
 
@@ -110,6 +112,11 @@ pub enum KvmControlFrame {
         accessibility_granted: bool,
     },
     EscapeTriggered,
+    SyncTopology {
+        sender_places_receiver_at: Option<KvmEdgeSide>,
+        #[serde(default)]
+        sender_offset: i16,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -158,6 +165,17 @@ pub const fn opposite_edge(edge: KvmEdgeSide) -> KvmEdgeSide {
         KvmEdgeSide::Top => KvmEdgeSide::Bottom,
         KvmEdgeSide::Bottom => KvmEdgeSide::Top,
     }
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_lossless
+)]
+pub fn shift_norm_pos_by_offset(norm_pos: u16, offset_permille: i16) -> u16 {
+    let clamped_off = offset_permille.clamp(-500, 500);
+    let delta = (i64::from(clamped_off) * 65535) / 1000;
+    (i64::from(norm_pos) - delta).clamp(0, 65535) as u16
 }
 
 pub fn map_modifiers_for_profile(modifiers: u8, profile: KvmModifierProfile) -> u8 {

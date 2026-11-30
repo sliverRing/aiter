@@ -53,9 +53,16 @@ pub fn enumerate_local_ipv4s() -> Vec<LocalInterfaceV4> {
             continue;
         }
         let octets = ip.octets();
+        // Skip IANA 198.18.0.0/15 benchmark range used by Clash/Surge/Mihomo fake-IP TUN adapters.
+        if octets[0] == 198 && (octets[1] == 18 || octets[1] == 19) {
+            continue;
+        }
         let is_cgnat_mesh = octets[0] == 100 && (64..=127).contains(&octets[1]);
         let is_link_local = octets[0] == 169 && octets[1] == 254;
-        let route_kind = if is_cgnat_mesh || is_link_local {
+        if is_link_local {
+            continue;
+        }
+        let route_kind = if is_cgnat_mesh {
             PeerRouteKind::VirtualMesh
         } else {
             PeerRouteKind::LanDirect

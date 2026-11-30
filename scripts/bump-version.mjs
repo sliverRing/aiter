@@ -68,35 +68,12 @@ replaceInFileIfExists('src/core/utils/terminalProtocol.ts', (s) =>
 replaceInFileIfExists('scripts/build-macos-app.mjs', (s) =>
   s.replace(/(conf\.version\s*\?\?\s*)['"][^'"]+['"]/, `$1'${nextVersion}'`),
 );
-replaceInFileIfExists('official-website/sync-releases.mjs', (s) =>
-  s.replace(
-    /(if\s*\(conf\.version\)\s*return\s*conf\.version;\r?\n\s*\}\r?\n\s*return\s*)['"][^'"]+['"]/,
-    `$1'${nextVersion}'`,
-  ),
-);
-for (const htmlRel of ['official-website/index.html', 'official-website/changelog.html']) {
-  replaceInFileIfExists(htmlRel, (s) =>
-    s
-      .replace(/("softwareVersion":\s*)"[^"]+"/, `$1"${nextVersion}"`)
-      .replace(
-        /(<(?:span|a)[^>]*\bdata-ver\b[^>]*>)v?[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(<\/(?:span|a)>)/g,
-        `$1v${nextVersion}$2`,
-      ),
-  );
-}
-replaceInFileIfExists('official-website/scripts/downloads.js', (s) =>
-  s.replace(
-    /(const\s+DEFAULT_MANIFEST\s*=\s*\{\r?\n\s*version:\s*)['"][^'"]+['"]/,
-    `$1'${nextVersion}'`,
-  ),
-);
-if (fs.existsSync(path.join(ROOT_DIR, 'official-website/downloads/manifest.json'))) {
-  updateJsonVersion('official-website/downloads/manifest.json');
-}
+// Website published version is sourced from official-website/scripts/changelogData.js
+// via sync-releases.mjs / build.mjs when cutting a release (not bumped ahead on dev branches).
 if (fs.existsSync(path.join(ROOT_DIR, 'official-website/promo-video/package.json'))) {
   updateJsonVersion('official-website/promo-video/package.json');
 }
 
 console.log(
-  `Synced version -> ${nextVersion} across package.json, tauri.conf.json, Cargo.toml, Cargo.lock, appMeta.ts, terminalProtocol.ts, and official-website`,
+  `Synced version -> ${nextVersion} across package.json, tauri.conf.json, Cargo.toml, Cargo.lock, appMeta.ts, and terminalProtocol.ts`,
 );

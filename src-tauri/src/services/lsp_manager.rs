@@ -14,6 +14,7 @@ use uuid::Uuid;
 use crate::contracts::{LspDetectItem, LspRpcRecvEvent, LspServerId, LspStartResult};
 use crate::error::{AppError, ErrorCode};
 use crate::services::env_probe::ResolvedEnv;
+use crate::services::platform::background_command;
 
 pub type LspEventSink = Arc<dyn Fn(LspRpcRecvEvent, Vec<String>) + Send + Sync>;
 
@@ -583,7 +584,7 @@ fn build_lsp_command(
     canon_root: &Path,
     resolved_env: &ResolvedEnv,
 ) -> Command {
-    let mut cmd = Command::new(bin_path);
+    let mut cmd = background_command(bin_path);
     cmd.args(args)
         .current_dir(canon_root)
         .envs(&resolved_env.env_map)

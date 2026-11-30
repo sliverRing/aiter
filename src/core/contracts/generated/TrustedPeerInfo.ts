@@ -3,4 +3,4 @@ import type { KvmEdgeSide } from "./KvmEdgeSide";
 import type { KvmModifierProfile } from "./KvmModifierProfile";
 import type { PeerCapabilityScope } from "./PeerCapabilityScope";
 
-export type TrustedPeerInfo = { nodeId: string, shortId: string, displayName: string, platform: string, scope: PeerCapabilityScope, lastAddr: string | null, connected: boolean, rttMs: number | null, kvmEdge: KvmEdgeSide | null, kvmModifierProfile: KvmModifierProfile, signatureValid: boolean, trustedAt: string, expiresAt: string | null, };
+export type TrustedPeerInfo = { nodeId: string, shortId: string, displayName: string, platform: string, scope: PeerCapabilityScope, lastAddr: string | null, connected: boolean, rttMs: number | null, kvmEdge: KvmEdgeSide | null, kvmOffset: number, kvmModifierProfile: KvmModifierProfile, peerScreenWidth: number | null, peerScreenHeight: number | null, signatureValid: boolean, trustedAt: string, expiresAt: string | null, };

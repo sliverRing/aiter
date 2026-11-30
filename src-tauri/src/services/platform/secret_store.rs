@@ -3,7 +3,9 @@ use std::fmt::Write as _;
 use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+#[cfg(not(windows))]
+use std::process::Command;
+use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 
 use sha2::{Digest, Sha256};
@@ -546,7 +548,7 @@ impl SystemWithVaultFallbackStore {
     }
     #[cfg(target_os = "windows")]
     fn dpapi_protect(value: &str) -> Option<String> {
-        let mut child = Command::new("powershell.exe")
+        let mut child = super::background_command("powershell.exe")
             .args([
                 "-NoProfile",
                 "-NonInteractive",
@@ -572,7 +574,7 @@ impl SystemWithVaultFallbackStore {
 
     #[cfg(target_os = "windows")]
     fn dpapi_unprotect(b64_blob: &str) -> Option<String> {
-        let mut child = Command::new("powershell.exe")
+        let mut child = super::background_command("powershell.exe")
             .args([
                 "-NoProfile",
                 "-NonInteractive",

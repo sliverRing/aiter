@@ -12,6 +12,9 @@ mod kvm_macos_ffi;
 #[cfg(target_os = "windows")]
 #[path = "../kvm_sidecar/kvm_windows.rs"]
 mod kvm_windows;
+#[cfg(target_os = "windows")]
+#[path = "../kvm_sidecar/kvm_windows_ffi.rs"]
+mod kvm_windows_ffi;
 
 use serde::Serialize;
 

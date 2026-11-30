@@ -25,6 +25,8 @@ pub struct TrustedPeerRecord {
     pub last_addr: Option<String>,
     #[serde(default)]
     pub kvm_edge: Option<KvmEdgeSide>,
+    #[serde(default)]
+    pub kvm_offset: i16,
     #[serde(default = "default_modifier_profile")]
     pub kvm_modifier_profile: KvmModifierProfile,
     pub trusted_at: String,
@@ -85,6 +87,7 @@ impl TrustedPeerStore {
         node_id: &str,
         scope: PeerCapabilityScope,
         kvm_edge: Option<KvmEdgeSide>,
+        kvm_offset: i16,
         kvm_modifier_profile: KvmModifierProfile,
         trusted_at: &str,
         expires_at: Option<&str>,
@@ -106,7 +109,7 @@ impl TrustedPeerStore {
             KvmModifierProfile::MacIntuition => "mac-intuition",
         };
         format!(
-            "aiter-trust-v1|{node_id}|{scope_str}|{edge_str}|{mod_str}|{trusted_at}|{}",
+            "aiter-trust-v1|{node_id}|{scope_str}|{edge_str}|{kvm_offset}|{mod_str}|{trusted_at}|{}",
             expires_at.unwrap_or("")
         )
     }
@@ -131,6 +134,7 @@ impl TrustedPeerStore {
             &rec.node_id,
             rec.scope,
             rec.kvm_edge,
+            rec.kvm_offset,
             rec.kvm_modifier_profile,
             &rec.trusted_at,
             rec.expires_at.as_deref(),
@@ -182,11 +186,12 @@ impl TrustedPeerStore {
         let existing = guard.get(&norm_id);
         let chosen_edge = kvm_edge.or_else(|| existing.and_then(|r| r.kvm_edge)).or({
             if scope == PeerCapabilityScope::OwnDevice {
-                Some(KvmEdgeSide::Right)
+                Some(Self::first_free_edge_in(&guard, &norm_id))
             } else {
                 None
             }
         });
+        let chosen_offset = existing.map_or(0, |r| r.kvm_offset);
         let chosen_mod = existing.map_or(default_mod, |r| r.kvm_modifier_profile);
         let merged_addr = last_addr.or_else(|| existing.and_then(|r| r.last_addr.clone()));
 
@@ -194,6 +199,7 @@ impl TrustedPeerStore {
             &norm_id,
             scope,
             chosen_edge,
+            chosen_offset,
             chosen_mod,
             &trusted_at,
             expires_at.as_deref(),
@@ -206,6 +212,7 @@ impl TrustedPeerStore {
             scope,
             last_addr: merged_addr,
             kvm_edge: chosen_edge,
+            kvm_offset: chosen_offset,
             kvm_modifier_profile: chosen_mod,
             trusted_at,
             expires_at,
@@ -216,11 +223,42 @@ impl TrustedPeerStore {
         Ok(record)
     }
 
+    pub fn pick_first_free_edge(&self, exclude_node_id: &str) -> KvmEdgeSide {
+        let norm = exclude_node_id.trim().to_ascii_lowercase();
+        let Ok(guard) = self.records.read() else {
+            return KvmEdgeSide::Right;
+        };
+        Self::first_free_edge_in(&guard, &norm)
+    }
+
+    fn first_free_edge_in(
+        map: &HashMap<String, TrustedPeerRecord>,
+        exclude_id: &str,
+    ) -> KvmEdgeSide {
+        for candidate in [
+            KvmEdgeSide::Right,
+            KvmEdgeSide::Left,
+            KvmEdgeSide::Top,
+            KvmEdgeSide::Bottom,
+        ] {
+            let taken = map.values().any(|r| {
+                r.node_id != exclude_id
+                    && r.scope == PeerCapabilityScope::OwnDevice
+                    && r.kvm_edge == Some(candidate)
+            });
+            if !taken {
+                return candidate;
+            }
+        }
+        KvmEdgeSide::Right
+    }
+
     pub fn update_grant(
         &self,
         req: &PeerGrantUpdateRequest,
     ) -> Result<TrustedPeerRecord, AppError> {
         let norm_id = req.node_id.trim().to_ascii_lowercase();
+        let clamped_offset = req.kvm_offset.clamp(-500, 500);
         let mut guard = self
             .records
             .write()
@@ -228,6 +266,44 @@ impl TrustedPeerStore {
         let existing = guard.get(&norm_id).cloned().ok_or_else(|| {
             AppError::new(ErrorCode::InvalidInput, "Trusted peer record not found")
         })?;
+        let signer = self.identity.signer()?;
+
+        // If another OwnDevice occupies the target edge, swap it to the vacated edge so edges stay unique.
+        if req.scope == PeerCapabilityScope::OwnDevice {
+            if let Some(target_edge) = req.kvm_edge {
+                let collider_id = guard.values().find_map(|r| {
+                    (r.node_id != norm_id
+                        && r.scope == PeerCapabilityScope::OwnDevice
+                        && r.kvm_edge == Some(target_edge))
+                    .then(|| r.node_id.clone())
+                });
+                if let Some(cid) = collider_id {
+                    if let Some(col) = guard.get(&cid).cloned() {
+                        let fallback_edge = existing.kvm_edge;
+                        let col_payload = Self::canonical_grant_payload(
+                            &cid,
+                            col.scope,
+                            fallback_edge,
+                            0,
+                            col.kvm_modifier_profile,
+                            &col.trusted_at,
+                            col.expires_at.as_deref(),
+                        );
+                        let col_sig = signer.sign_bytes(col_payload.as_bytes());
+                        guard.insert(
+                            cid,
+                            TrustedPeerRecord {
+                                kvm_edge: fallback_edge,
+                                kvm_offset: 0,
+                                grant_signature: col_sig,
+                                ..col
+                            },
+                        );
+                    }
+                }
+            }
+        }
+
         let now = Utc::now();
         let expires_at = match req.scope {
             PeerCapabilityScope::OwnDevice => None,
@@ -239,14 +315,16 @@ impl TrustedPeerStore {
             &norm_id,
             req.scope,
             req.kvm_edge,
+            clamped_offset,
             req.kvm_modifier_profile,
             &existing.trusted_at,
             expires_at.as_deref(),
         );
-        let grant_signature = self.identity.signer()?.sign_bytes(payload.as_bytes());
+        let grant_signature = signer.sign_bytes(payload.as_bytes());
         let updated = TrustedPeerRecord {
             scope: req.scope,
             kvm_edge: req.kvm_edge,
+            kvm_offset: clamped_offset,
             kvm_modifier_profile: req.kvm_modifier_profile,
             expires_at,
             grant_signature,
@@ -255,6 +333,51 @@ impl TrustedPeerStore {
         guard.insert(norm_id, updated.clone());
         self.persist_locked(&guard)?;
         Ok(updated)
+    }
+
+    pub fn apply_remote_topology(
+        &self,
+        node_id: &str,
+        new_edge: Option<KvmEdgeSide>,
+        new_offset: i16,
+    ) -> Result<bool, AppError> {
+        let norm_id = node_id.trim().to_ascii_lowercase();
+        let clamped_offset = new_offset.clamp(-500, 500);
+        let mut guard = self
+            .records
+            .write()
+            .map_err(|_| AppError::new(ErrorCode::InternalError, "Trust store lock poisoned"))?;
+        let Some(existing) = guard.get(&norm_id).cloned() else {
+            return Ok(false);
+        };
+        if existing.scope != PeerCapabilityScope::OwnDevice {
+            return Ok(false);
+        }
+        if existing.kvm_edge == new_edge && existing.kvm_offset == clamped_offset {
+            return Ok(false);
+        }
+        let signer = self.identity.signer()?;
+        let payload = Self::canonical_grant_payload(
+            &norm_id,
+            existing.scope,
+            new_edge,
+            clamped_offset,
+            existing.kvm_modifier_profile,
+            &existing.trusted_at,
+            existing.expires_at.as_deref(),
+        );
+        let grant_signature = signer.sign_bytes(payload.as_bytes());
+        guard.insert(
+            norm_id,
+            TrustedPeerRecord {
+                kvm_edge: new_edge,
+                kvm_offset: clamped_offset,
+                grant_signature,
+                ..existing
+            },
+        );
+        self.persist_locked(&guard)?;
+        Ok(true)
     }
 
     pub fn update_last_addr(&self, node_id: &str, addr: &str) {
@@ -282,7 +405,11 @@ impl TrustedPeerStore {
         Ok(existed)
     }
 
-    pub fn list_views(&self, live_rtt: &HashMap<String, Option<u32>>) -> Vec<TrustedPeerInfo> {
+    pub fn list_views(
+        &self,
+        live_rtt: &HashMap<String, Option<u32>>,
+        peer_screens: &HashMap<String, (u32, u32)>,
+    ) -> Vec<TrustedPeerInfo> {
         let Ok(guard) = self.records.read() else {
             return Vec::new();
         };
@@ -294,6 +421,7 @@ impl TrustedPeerStore {
                     .display_node_id()
                     .is_some_and(|id| Self::verifies(r, id));
                 let conn_rtt = live_rtt.get(&r.node_id).copied();
+                let screen = peer_screens.get(&r.node_id).copied();
                 TrustedPeerInfo {
                     node_id: r.node_id.clone(),
                     short_id: format_short_node_id(&r.node_id),
@@ -304,7 +432,10 @@ impl TrustedPeerStore {
                     connected: valid && conn_rtt.is_some(),
                     rtt_ms: conn_rtt.flatten(),
                     kvm_edge: r.kvm_edge,
+                    kvm_offset: r.kvm_offset,
                     kvm_modifier_profile: r.kvm_modifier_profile,
+                    peer_screen_width: screen.map(|(w, _)| w),
+                    peer_screen_height: screen.map(|(_, h)| h),
                     signature_valid: valid,
                     trusted_at: r.trusted_at.clone(),
                     expires_at: r.expires_at.clone(),

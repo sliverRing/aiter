@@ -61,16 +61,17 @@ export const usePeerLinkStore = create<PeerLinkState>((set, get) => ({
   busy: false,
 
   setModalOpen: (open, tab) => {
+    const nextTab = tab === 'kvm' ? 'devices' : tab;
     set((prev) => ({
       modalOpen: open,
-      activeTab: tab ?? prev.activeTab,
+      activeTab: nextTab ?? (prev.activeTab === 'kvm' ? 'devices' : prev.activeTab),
     }));
     if (open) {
       void get().refresh();
     }
   },
 
-  setActiveTab: (tab) => set({ activeTab: tab }),
+  setActiveTab: (tab) => set({ activeTab: tab === 'kvm' ? 'devices' : tab }),
 
   applySnapshot: (snapshot) => {
     const prev = get().snapshot;

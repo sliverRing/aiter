@@ -6,6 +6,7 @@ use ts_rs::TS;
 #[ts(export)]
 pub enum EnvProbeSource {
     LoginShell,
+    Process,
     Fallback,
 }
 

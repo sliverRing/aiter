@@ -312,3 +312,50 @@ fn quick_connect_uri_roundtrips_multi_ip_and_pin() {
         assert_eq!(pin.as_deref(), Some("482915"));
     }
 }
+
+#[test]
+fn symmetric_topology_offset_and_lan_knock_gate_hold() -> Result<(), AppError> {
+    use super::kvm_wire::{opposite_edge, shift_norm_pos_by_offset};
+    use super::pairing::is_lan_or_mesh_ip;
+
+    assert!(is_lan_or_mesh_ip(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 8))));
+    assert!(is_lan_or_mesh_ip(IpAddr::V4(Ipv4Addr::new(100, 81, 4, 9))));
+    assert!(!is_lan_or_mesh_ip(IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8))));
+
+    let start_pos: u16 = 32768;
+    let entered = shift_norm_pos_by_offset(start_pos, 200);
+    let returned = shift_norm_pos_by_offset(entered, -200);
+    assert!(start_pos.abs_diff(returned) <= 1);
+
+    let dir = std::env::temp_dir().join(format!("aiter-topo-test-{}", uuid::Uuid::new_v4()));
+    let _ = fs::create_dir_all(&dir);
+    let identity = Arc::new(LocalIdentity::new(None));
+    identity.load_for_listener(&MemSecretStore::default())?;
+    let peer = NodeIdentity::from_seed([33_u8; 32])?;
+
+    let store = TrustedPeerStore::new(&dir, identity);
+    let rec = store.upsert_signed_grant(
+        &peer.node_id,
+        "Studio",
+        "macos",
+        PeerCapabilityScope::OwnDevice,
+        None,
+        Some(KvmEdgeSide::Right),
+    )?;
+    assert_eq!(rec.kvm_edge, Some(KvmEdgeSide::Right));
+
+    let changed = store.apply_remote_topology(
+        &peer.node_id,
+        Some(opposite_edge(KvmEdgeSide::Right)),
+        -180,
+    )?;
+    assert!(changed);
+    let updated = store.verified_record(&peer.node_id);
+    assert!(updated.is_some());
+    if let Some(u) = updated {
+        assert_eq!(u.kvm_edge, Some(KvmEdgeSide::Left));
+        assert_eq!(u.kvm_offset, -180);
+    }
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}

@@ -22,25 +22,24 @@ use aiter_lib::services::peer_link::kvm_wire::{
 };
 
 use crate::kvm_keymap::{hid_to_macos_keycode, macos_keycode_to_hid};
+pub use crate::kvm_macos_ffi::probe_accessibility;
 use crate::kvm_macos_ffi::{
-    cg_flags_to_mod_bitmap, kAXTrustedCheckOptionPrompt, kCFBooleanTrue, kCFRunLoopCommonModes,
-    mod_bitmap_to_cg_flags, AXIsProcessTrusted, AXIsProcessTrustedWithOptions, CFDictionaryCreate,
-    CFMachPortCreateRunLoopSource, CFRelease, CFRunLoopAddSource, CFRunLoopGetCurrent,
-    CFRunLoopRun, CFTypeRef, CGAssociateMouseAndMouseCursorPosition, CGDisplayHideCursor,
-    CGDisplayPixelsHigh, CGDisplayPixelsWide, CGDisplayShowCursor, CGEventCreateKeyboardEvent,
-    CGEventCreateMouseEvent, CGEventCreateScrollWheelEvent, CGEventGetFlags,
-    CGEventGetIntegerValueField, CGEventGetLocation, CGEventPost, CGEventRef, CGEventSetFlags,
-    CGEventSetIntegerValueField, CGEventTapCreate, CGEventTapEnable, CGEventTapProxy,
-    CGMainDisplayID, CGPoint, CGWarpMouseCursorPosition, CORNER_DEAD_ZONE_PX,
-    FIELD_EVENT_SOURCE_USER_DATA, FIELD_KEYBOARD_KEYCODE, FIELD_MOUSE_DELTA_X, FIELD_MOUSE_DELTA_Y,
-    FIELD_SCROLL_DELTA_AXIS_1, FIELD_SCROLL_DELTA_AXIS_2, FLAG_ALT, FLAG_CAPS, FLAG_CMD, FLAG_CTRL,
-    FLAG_SHIFT, K_CG_EVENT_FLAGS_CHANGED, K_CG_EVENT_KEY_DOWN, K_CG_EVENT_KEY_UP,
-    K_CG_EVENT_LEFT_MOUSE_DOWN, K_CG_EVENT_LEFT_MOUSE_DRAGGED, K_CG_EVENT_LEFT_MOUSE_UP,
-    K_CG_EVENT_MOUSE_MOVED, K_CG_EVENT_OTHER_MOUSE_DOWN, K_CG_EVENT_OTHER_MOUSE_DRAGGED,
-    K_CG_EVENT_OTHER_MOUSE_UP, K_CG_EVENT_RIGHT_MOUSE_DOWN, K_CG_EVENT_RIGHT_MOUSE_DRAGGED,
-    K_CG_EVENT_RIGHT_MOUSE_UP, K_CG_EVENT_SCROLL_WHEEL, K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT,
-    K_CG_EVENT_TAP_DISABLED_BY_USER, K_CG_EVENT_TAP_OPTION_DEFAULT, K_CG_HEAD_INSERT_EVENT_TAP,
-    K_CG_HID_EVENT_TAP, SELF_INJECTED_TAG,
+    cg_flags_to_mod_bitmap, desktop_bounds, enable_background_cursor_control,
+    kCFRunLoopCommonModes, mod_bitmap_to_cg_flags, post_tagged_key, post_tagged_mouse,
+    post_tagged_wheel, AXIsProcessTrusted, CFMachPortCreateRunLoopSource, CFRunLoopAddSource,
+    CFRunLoopGetCurrent, CFRunLoopRun, CGAssociateMouseAndMouseCursorPosition, CGDisplayHideCursor,
+    CGDisplayShowCursor, CGEventGetFlags, CGEventGetIntegerValueField, CGEventGetLocation,
+    CGEventRef, CGEventTapCreate, CGEventTapEnable, CGEventTapProxy, CGPoint,
+    CGWarpMouseCursorPosition, DesktopBounds, CORNER_DEAD_ZONE_PX, FIELD_EVENT_SOURCE_USER_DATA,
+    FIELD_KEYBOARD_KEYCODE, FIELD_MOUSE_DELTA_X, FIELD_MOUSE_DELTA_Y, FIELD_SCROLL_DELTA_AXIS_1,
+    FIELD_SCROLL_DELTA_AXIS_2, FLAG_ALT, FLAG_CAPS, FLAG_CMD, FLAG_CTRL, FLAG_SHIFT,
+    K_CG_EVENT_FLAGS_CHANGED, K_CG_EVENT_KEY_DOWN, K_CG_EVENT_KEY_UP, K_CG_EVENT_LEFT_MOUSE_DOWN,
+    K_CG_EVENT_LEFT_MOUSE_DRAGGED, K_CG_EVENT_LEFT_MOUSE_UP, K_CG_EVENT_MOUSE_MOVED,
+    K_CG_EVENT_OTHER_MOUSE_DOWN, K_CG_EVENT_OTHER_MOUSE_DRAGGED, K_CG_EVENT_OTHER_MOUSE_UP,
+    K_CG_EVENT_RIGHT_MOUSE_DOWN, K_CG_EVENT_RIGHT_MOUSE_DRAGGED, K_CG_EVENT_RIGHT_MOUSE_UP,
+    K_CG_EVENT_SCROLL_WHEEL, K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT, K_CG_EVENT_TAP_DISABLED_BY_USER,
+    K_CG_EVENT_TAP_OPTION_DEFAULT, K_CG_HEAD_INSERT_EVENT_TAP, K_CG_HID_EVENT_TAP,
+    K_CG_NULL_DIRECT_DISPLAY, SELF_INJECTED_TAG,
 };
 
 struct DaemonState {
@@ -53,6 +52,13 @@ struct DaemonState {
     slave_x: f64,
     slave_y: f64,
     slave_left_down: bool,
+    slave_right_down: bool,
+    slave_other_down: bool,
+    click_count: i64,
+    last_click_ms: i64,
+    last_click_btn: u8,
+    last_click_x: f64,
+    last_click_y: f64,
     slave_held_keys: HashSet<u16>,
     cursor_hidden: bool,
 }
@@ -64,6 +70,7 @@ struct Globals {
     stdin_alive: AtomicBool,
     seq: AtomicU32,
     tap_port: AtomicPtr<c_void>,
+    event_source: AtomicPtr<c_void>,
 }
 
 static GLOBALS: OnceLock<Globals> = OnceLock::new();
@@ -74,72 +81,66 @@ fn now_ms() -> i64 {
         .map_or(0, |d| d.as_millis() as i64)
 }
 
-pub fn probe_accessibility(prompt: bool) -> (bool, u32, u32) {
-    let granted = unsafe {
-        if prompt {
-            let keys = [kAXTrustedCheckOptionPrompt as CFTypeRef];
-            let vals = [kCFBooleanTrue];
-            let dict = CFDictionaryCreate(
-                ptr::null(),
-                keys.as_ptr(),
-                vals.as_ptr(),
-                1,
-                ptr::null(),
-                ptr::null(),
-            );
-            let ok = AXIsProcessTrustedWithOptions(dict);
-            if !dict.is_null() {
-                CFRelease(dict as CFTypeRef);
-            }
-            ok
-        } else {
-            AXIsProcessTrusted()
-        }
-    };
-    let (w, h) = screen_bounds();
-    (granted, w, h)
-}
-
-fn screen_bounds() -> (u32, u32) {
-    unsafe {
-        let id = CGMainDisplayID();
-        let w = CGDisplayPixelsWide(id).max(640) as u32;
-        let h = CGDisplayPixelsHigh(id).max(480) as u32;
-        (w, h)
-    }
-}
-
 fn emit_frame(g: &Globals, frame: &SidecarIpcFrame) {
     if let Ok(mut out) = g.stdout_lock.lock() {
         let _ = write_sidecar_frame(&mut *out, frame);
     }
 }
 
-fn release_master_capture_visuals(st: &mut DaemonState) {
+fn hide_cursor_if_needed(st: &mut DaemonState, b: DesktopBounds) {
     unsafe {
-        let _ = CGAssociateMouseAndMouseCursorPosition(true);
+        let park = CGPoint {
+            x: (b.max_x - 2.0).max(b.min_x),
+            y: (b.max_y - 2.0).max(b.min_y),
+        };
+        let _ = CGWarpMouseCursorPosition(park);
+        if !st.cursor_hidden {
+            let _ = CGDisplayHideCursor(K_CG_NULL_DIRECT_DISPLAY);
+            st.cursor_hidden = true;
+        }
+    }
+}
+
+fn show_cursor_if_needed(st: &mut DaemonState) {
+    unsafe {
         if st.cursor_hidden {
-            let _ = CGDisplayShowCursor(CGMainDisplayID());
+            let _ = CGDisplayShowCursor(K_CG_NULL_DIRECT_DISPLAY);
             st.cursor_hidden = false;
         }
     }
 }
 
-fn release_slave_keys(st: &mut DaemonState) {
-    for kc in st.slave_held_keys.drain() {
-        unsafe {
-            let ev = CGEventCreateKeyboardEvent(ptr::null(), kc, false);
-            if !ev.is_null() {
-                CGEventSetIntegerValueField(ev, FIELD_EVENT_SOURCE_USER_DATA, SELF_INJECTED_TAG);
-                CGEventPost(K_CG_HID_EVENT_TAP, ev);
-                CFRelease(ev.cast_const());
-            }
-        }
+fn release_master_capture_visuals(st: &mut DaemonState) {
+    unsafe {
+        let _ = CGAssociateMouseAndMouseCursorPosition(true);
     }
-    st.slave_left_down = false;
+    show_cursor_if_needed(st);
+}
+
+fn release_slave_keys(src: *const c_void, st: &mut DaemonState) {
+    let pt = CGPoint {
+        x: st.slave_x,
+        y: st.slave_y,
+    };
+    if st.slave_left_down {
+        st.slave_left_down = false;
+        post_tagged_mouse(src, K_CG_EVENT_LEFT_MOUSE_UP, pt, 0, 1);
+    }
+    if st.slave_right_down {
+        st.slave_right_down = false;
+        post_tagged_mouse(src, K_CG_EVENT_RIGHT_MOUSE_UP, pt, 1, 1);
+    }
+    if st.slave_other_down {
+        st.slave_other_down = false;
+        post_tagged_mouse(src, K_CG_EVENT_OTHER_MOUSE_UP, pt, 2, 1);
+    }
+    for kc in st.slave_held_keys.drain() {
+        post_tagged_key(src, kc, false, None);
+    }
 }
 
 pub fn run_daemon() {
+    let ev_src = enable_background_cursor_control();
     let (granted, w, h) = probe_accessibility(false);
     let globals = GLOBALS.get_or_init(|| Globals {
         state: Mutex::new(DaemonState {
@@ -152,6 +153,13 @@ pub fn run_daemon() {
             slave_x: f64::from(w) / 2.0,
             slave_y: f64::from(h) / 2.0,
             slave_left_down: false,
+            slave_right_down: false,
+            slave_other_down: false,
+            click_count: 1,
+            last_click_ms: 0,
+            last_click_btn: 0,
+            last_click_x: 0.0,
+            last_click_y: 0.0,
             slave_held_keys: HashSet::new(),
             cursor_hidden: false,
         }),
@@ -160,6 +168,7 @@ pub fn run_daemon() {
         stdin_alive: AtomicBool::new(true),
         seq: AtomicU32::new(1),
         tap_port: AtomicPtr::new(ptr::null_mut()),
+        event_source: AtomicPtr::new(ev_src),
     });
 
     emit_frame(
@@ -178,13 +187,14 @@ pub fn run_daemon() {
         let hb_expired = now_ms().saturating_sub(g.last_hb_ms.load(Ordering::Relaxed)) > 900;
         let ax_ok = unsafe { AXIsProcessTrusted() };
         if !g.stdin_alive.load(Ordering::Relaxed) || hb_expired || !ax_ok {
+            let src = g.event_source.load(Ordering::Relaxed).cast_const();
             if let Ok(mut st) = g.state.lock() {
                 release_master_capture_visuals(&mut st);
-                release_slave_keys(&mut st);
+                release_slave_keys(src, &mut st);
             } else {
                 unsafe {
                     let _ = CGAssociateMouseAndMouseCursorPosition(true);
-                    let _ = CGDisplayShowCursor(CGMainDisplayID());
+                    let _ = CGDisplayShowCursor(K_CG_NULL_DIRECT_DISPLAY);
                 }
             }
             std::process::exit(0);
@@ -201,9 +211,10 @@ pub fn run_daemon() {
         }
         if let Some(g) = GLOBALS.get() {
             g.stdin_alive.store(false, Ordering::SeqCst);
+            let src = g.event_source.load(Ordering::Relaxed).cast_const();
             if let Ok(mut st) = g.state.lock() {
                 release_master_capture_visuals(&mut st);
-                release_slave_keys(&mut st);
+                release_slave_keys(src, &mut st);
             }
         }
         std::process::exit(0);
@@ -277,34 +288,35 @@ fn handle_stdin_frame(g: &Globals, frame: SidecarIpcFrame) {
             return_edge,
             norm_pos,
         }) => {
-            let (w, h) = screen_bounds();
-            let fw = f64::from(w);
-            let fh = f64::from(h);
+            let b = desktop_bounds();
+            let fw = b.width();
+            let fh = b.height();
             let ratio = f64::from(norm_pos) / 65535.0;
             let pt = match return_edge {
                 KvmEdgeSide::Left => CGPoint {
-                    x: 6.0,
-                    y: (ratio * fh).clamp(8.0, fh - 8.0),
+                    x: b.min_x + 6.0,
+                    y: b.min_y + (ratio * fh).clamp(8.0, fh - 8.0),
                 },
                 KvmEdgeSide::Right => CGPoint {
-                    x: (fw - 6.0).max(6.0),
-                    y: (ratio * fh).clamp(8.0, fh - 8.0),
+                    x: (b.max_x - 6.0).max(b.min_x + 6.0),
+                    y: b.min_y + (ratio * fh).clamp(8.0, fh - 8.0),
                 },
                 KvmEdgeSide::Top => CGPoint {
-                    x: (ratio * fw).clamp(8.0, fw - 8.0),
-                    y: 6.0,
+                    x: b.min_x + (ratio * fw).clamp(8.0, fw - 8.0),
+                    y: b.min_y + 6.0,
                 },
                 KvmEdgeSide::Bottom => CGPoint {
-                    x: (ratio * fw).clamp(8.0, fw - 8.0),
-                    y: (fh - 6.0).max(6.0),
+                    x: b.min_x + (ratio * fw).clamp(8.0, fw - 8.0),
+                    y: (b.max_y - 6.0).max(b.min_y + 6.0),
                 },
             };
             if let Ok(mut st) = g.state.lock() {
                 st.active_remote = None;
                 unsafe {
+                    let _ = CGAssociateMouseAndMouseCursorPosition(true);
                     let _ = CGWarpMouseCursorPosition(pt);
                 }
-                release_master_capture_visuals(&mut st);
+                show_cursor_if_needed(&mut st);
             }
         }
         SidecarIpcFrame::Control(KvmControlFrame::ScreenEnter {
@@ -312,58 +324,83 @@ fn handle_stdin_frame(g: &Globals, frame: SidecarIpcFrame) {
             norm_pos,
             ..
         }) => {
-            let (w, h) = screen_bounds();
-            let fw = f64::from(w);
-            let fh = f64::from(h);
+            let b = desktop_bounds();
+            let fw = b.width();
+            let fh = b.height();
             let ratio = f64::from(norm_pos) / 65535.0;
+            let src = g.event_source.load(Ordering::Relaxed).cast_const();
             if let Ok(mut st) = g.state.lock() {
                 st.slave_active = true;
                 st.slave_entry_edge = entry_edge;
                 match entry_edge {
                     KvmEdgeSide::Left => {
-                        st.slave_x = 4.0;
-                        st.slave_y = (ratio * fh).clamp(4.0, fh - 4.0);
+                        st.slave_x = b.min_x + 4.0;
+                        st.slave_y = b.min_y + (ratio * fh).clamp(4.0, fh - 4.0);
                     }
                     KvmEdgeSide::Right => {
-                        st.slave_x = fw - 4.0;
-                        st.slave_y = (ratio * fh).clamp(4.0, fh - 4.0);
+                        st.slave_x = b.max_x - 4.0;
+                        st.slave_y = b.min_y + (ratio * fh).clamp(4.0, fh - 4.0);
                     }
                     KvmEdgeSide::Top => {
-                        st.slave_x = (ratio * fw).clamp(4.0, fw - 4.0);
-                        st.slave_y = 4.0;
+                        st.slave_x = b.min_x + (ratio * fw).clamp(4.0, fw - 4.0);
+                        st.slave_y = b.min_y + 4.0;
                     }
                     KvmEdgeSide::Bottom => {
-                        st.slave_x = (ratio * fw).clamp(4.0, fw - 4.0);
-                        st.slave_y = fh - 4.0;
+                        st.slave_x = b.min_x + (ratio * fw).clamp(4.0, fw - 4.0);
+                        st.slave_y = b.max_y - 4.0;
                     }
                 }
                 let pt = CGPoint {
                     x: st.slave_x,
                     y: st.slave_y,
                 };
+                show_cursor_if_needed(&mut st);
                 unsafe {
                     let _ = CGWarpMouseCursorPosition(pt);
                 }
+                post_tagged_mouse(src, K_CG_EVENT_MOUSE_MOVED, pt, 0, 0);
             }
         }
         SidecarIpcFrame::Control(KvmControlFrame::ScreenLeave) => {
+            let b = desktop_bounds();
+            let src = g.event_source.load(Ordering::Relaxed).cast_const();
             if let Ok(mut st) = g.state.lock() {
                 st.slave_active = false;
-                release_slave_keys(&mut st);
+                release_slave_keys(src, &mut st);
+                hide_cursor_if_needed(&mut st, b);
             }
         }
         SidecarIpcFrame::Control(KvmControlFrame::ReleaseAllKeys) => {
+            let src = g.event_source.load(Ordering::Relaxed).cast_const();
             if let Ok(mut st) = g.state.lock() {
-                release_slave_keys(&mut st);
+                release_slave_keys(src, &mut st);
             }
         }
         SidecarIpcFrame::Control(KvmControlFrame::MouseButton { button, down, .. }) => {
+            let src = g.event_source.load(Ordering::Relaxed).cast_const();
+            let now = now_ms();
             if let Ok(mut st) = g.state.lock() {
                 if !st.slave_active {
                     return;
                 }
-                if button == 0 {
-                    st.slave_left_down = down;
+                match button {
+                    0 => st.slave_left_down = down,
+                    1 => st.slave_right_down = down,
+                    _ => st.slave_other_down = down,
+                }
+                if down {
+                    let close_in_time = now.saturating_sub(st.last_click_ms) <= 480;
+                    let close_in_space = (st.slave_x - st.last_click_x).abs() <= 6.0
+                        && (st.slave_y - st.last_click_y).abs() <= 6.0;
+                    if close_in_time && close_in_space && st.last_click_btn == button {
+                        st.click_count = (st.click_count % 3) + 1;
+                    } else {
+                        st.click_count = 1;
+                    }
+                    st.last_click_ms = now;
+                    st.last_click_btn = button;
+                    st.last_click_x = st.slave_x;
+                    st.last_click_y = st.slave_y;
                 }
                 let pt = CGPoint {
                     x: st.slave_x,
@@ -377,18 +414,7 @@ fn handle_stdin_frame(g: &Globals, frame: SidecarIpcFrame) {
                     (_, true) => (K_CG_EVENT_OTHER_MOUSE_DOWN, 2),
                     (_, false) => (K_CG_EVENT_OTHER_MOUSE_UP, 2),
                 };
-                unsafe {
-                    let ev = CGEventCreateMouseEvent(ptr::null(), ev_type, pt, cg_btn);
-                    if !ev.is_null() {
-                        CGEventSetIntegerValueField(
-                            ev,
-                            FIELD_EVENT_SOURCE_USER_DATA,
-                            SELF_INJECTED_TAG,
-                        );
-                        CGEventPost(K_CG_HID_EVENT_TAP, ev);
-                        CFRelease(ev.cast_const());
-                    }
-                }
+                post_tagged_mouse(src, ev_type, pt, cg_btn, st.click_count.max(1));
             }
         }
         SidecarIpcFrame::Control(KvmControlFrame::KeyHid {
@@ -399,6 +425,7 @@ fn handle_stdin_frame(g: &Globals, frame: SidecarIpcFrame) {
             let Some(kc) = hid_to_macos_keycode(hid_usage) else {
                 return;
             };
+            let src = g.event_source.load(Ordering::Relaxed).cast_const();
             if let Ok(mut st) = g.state.lock() {
                 if !st.slave_active {
                     return;
@@ -408,46 +435,17 @@ fn handle_stdin_frame(g: &Globals, frame: SidecarIpcFrame) {
                 } else {
                     st.slave_held_keys.remove(&kc);
                 }
-                unsafe {
-                    let ev = CGEventCreateKeyboardEvent(ptr::null(), kc, down);
-                    if !ev.is_null() {
-                        CGEventSetFlags(ev, mod_bitmap_to_cg_flags(modifiers));
-                        CGEventSetIntegerValueField(
-                            ev,
-                            FIELD_EVENT_SOURCE_USER_DATA,
-                            SELF_INJECTED_TAG,
-                        );
-                        CGEventPost(K_CG_HID_EVENT_TAP, ev);
-                        CFRelease(ev.cast_const());
-                    }
-                }
+                post_tagged_key(src, kc, down, Some(mod_bitmap_to_cg_flags(modifiers)));
             }
         }
         SidecarIpcFrame::Datagram { raw, .. } => {
             let Some(dgram) = KvmDatagram::decode(&raw) else {
                 return;
             };
+            let src = g.event_source.load(Ordering::Relaxed).cast_const();
             match dgram {
                 KvmDatagram::MouseDelta { dx, dy, .. } => handle_slave_mouse_delta(g, dx, dy),
-                KvmDatagram::Wheel { dx, dy, pixel } => unsafe {
-                    let units = u32::from(!pixel);
-                    let ev = CGEventCreateScrollWheelEvent(
-                        ptr::null(),
-                        units,
-                        2,
-                        i32::from(dy),
-                        i32::from(dx),
-                    );
-                    if !ev.is_null() {
-                        CGEventSetIntegerValueField(
-                            ev,
-                            FIELD_EVENT_SOURCE_USER_DATA,
-                            SELF_INJECTED_TAG,
-                        );
-                        CGEventPost(K_CG_HID_EVENT_TAP, ev);
-                        CFRelease(ev.cast_const());
-                    }
-                },
+                KvmDatagram::Wheel { dx, dy, pixel } => post_tagged_wheel(src, dx, dy, pixel),
             }
         }
         SidecarIpcFrame::Control(_) => {}
@@ -455,9 +453,10 @@ fn handle_stdin_frame(g: &Globals, frame: SidecarIpcFrame) {
 }
 
 fn handle_slave_mouse_delta(g: &Globals, dx: i16, dy: i16) {
-    let (w, h) = screen_bounds();
-    let fw = f64::from(w);
-    let fh = f64::from(h);
+    let b = desktop_bounds();
+    let fw = b.width();
+    let fh = b.height();
+    let src = g.event_source.load(Ordering::Relaxed).cast_const();
     let mut return_msg: Option<(KvmEdgeSide, u16)> = None;
 
     if let Ok(mut st) = g.state.lock() {
@@ -466,22 +465,22 @@ fn handle_slave_mouse_delta(g: &Globals, dx: i16, dy: i16) {
         }
         let nx = st.slave_x + f64::from(dx);
         let ny = st.slave_y + f64::from(dy);
-        let in_corner = (nx < CORNER_DEAD_ZONE_PX || nx > fw - CORNER_DEAD_ZONE_PX)
-            && (ny < CORNER_DEAD_ZONE_PX || ny > fh - CORNER_DEAD_ZONE_PX);
+        let in_corner = (nx < b.min_x + CORNER_DEAD_ZONE_PX || nx > b.max_x - CORNER_DEAD_ZONE_PX)
+            && (ny < b.min_y + CORNER_DEAD_ZONE_PX || ny > b.max_y - CORNER_DEAD_ZONE_PX);
 
         if !in_corner {
             match st.slave_entry_edge {
-                KvmEdgeSide::Left if nx <= 0.0 && dx < 0 => {
-                    return_msg = Some((KvmEdgeSide::Left, norm_ratio(ny, fh)));
+                KvmEdgeSide::Left if nx <= b.min_x && dx < 0 => {
+                    return_msg = Some((KvmEdgeSide::Left, norm_ratio(ny - b.min_y, fh)));
                 }
-                KvmEdgeSide::Right if nx >= fw - 1.0 && dx > 0 => {
-                    return_msg = Some((KvmEdgeSide::Right, norm_ratio(ny, fh)));
+                KvmEdgeSide::Right if nx >= b.max_x - 1.0 && dx > 0 => {
+                    return_msg = Some((KvmEdgeSide::Right, norm_ratio(ny - b.min_y, fh)));
                 }
-                KvmEdgeSide::Top if ny <= 0.0 && dy < 0 => {
-                    return_msg = Some((KvmEdgeSide::Top, norm_ratio(nx, fw)));
+                KvmEdgeSide::Top if ny <= b.min_y && dy < 0 => {
+                    return_msg = Some((KvmEdgeSide::Top, norm_ratio(nx - b.min_x, fw)));
                 }
-                KvmEdgeSide::Bottom if ny >= fh - 1.0 && dy > 0 => {
-                    return_msg = Some((KvmEdgeSide::Bottom, norm_ratio(nx, fw)));
+                KvmEdgeSide::Bottom if ny >= b.max_y - 1.0 && dy > 0 => {
+                    return_msg = Some((KvmEdgeSide::Bottom, norm_ratio(nx - b.min_x, fw)));
                 }
                 _ => {}
             }
@@ -489,32 +488,28 @@ fn handle_slave_mouse_delta(g: &Globals, dx: i16, dy: i16) {
 
         if return_msg.is_some() {
             st.slave_active = false;
-            release_slave_keys(&mut st);
+            release_slave_keys(src, &mut st);
+            hide_cursor_if_needed(&mut st, b);
         } else {
-            st.slave_x = nx.clamp(0.0, fw - 1.0);
-            st.slave_y = ny.clamp(0.0, fh - 1.0);
+            st.slave_x = nx.clamp(b.min_x, b.max_x - 1.0);
+            st.slave_y = ny.clamp(b.min_y, b.max_y - 1.0);
             let pt = CGPoint {
                 x: st.slave_x,
                 y: st.slave_y,
             };
-            let ev_type = if st.slave_left_down {
-                K_CG_EVENT_LEFT_MOUSE_DRAGGED
+            let (ev_type, btn) = if st.slave_left_down {
+                (K_CG_EVENT_LEFT_MOUSE_DRAGGED, 0)
+            } else if st.slave_right_down {
+                (K_CG_EVENT_RIGHT_MOUSE_DRAGGED, 1)
+            } else if st.slave_other_down {
+                (K_CG_EVENT_OTHER_MOUSE_DRAGGED, 2)
             } else {
-                K_CG_EVENT_MOUSE_MOVED
+                (K_CG_EVENT_MOUSE_MOVED, 0)
             };
             unsafe {
                 let _ = CGWarpMouseCursorPosition(pt);
-                let ev = CGEventCreateMouseEvent(ptr::null(), ev_type, pt, 0);
-                if !ev.is_null() {
-                    CGEventSetIntegerValueField(
-                        ev,
-                        FIELD_EVENT_SOURCE_USER_DATA,
-                        SELF_INJECTED_TAG,
-                    );
-                    CGEventPost(K_CG_HID_EVENT_TAP, ev);
-                    CFRelease(ev.cast_const());
-                }
             }
+            post_tagged_mouse(src, ev_type, pt, btn, 0);
         }
     }
 
@@ -590,6 +585,19 @@ extern "C" fn event_tap_callback(
         return ptr::null_mut();
     }
 
+    let is_mouse_activity = matches!(
+        event_type,
+        K_CG_EVENT_MOUSE_MOVED
+            | K_CG_EVENT_LEFT_MOUSE_DOWN
+            | K_CG_EVENT_RIGHT_MOUSE_DOWN
+            | K_CG_EVENT_OTHER_MOUSE_DOWN
+            | K_CG_EVENT_LEFT_MOUSE_DRAGGED
+            | K_CG_EVENT_RIGHT_MOUSE_DRAGGED
+    );
+    if !st.slave_active && st.cursor_hidden && is_mouse_activity {
+        show_cursor_if_needed(&mut st);
+    }
+
     // Local Master mode: check edge hit on mouse move when unlocked.
     if !st.cursor_locked
         && !st.targets.is_empty()
@@ -601,38 +609,42 @@ extern "C" fn event_tap_callback(
         let loc = unsafe { CGEventGetLocation(event) };
         let dx = unsafe { CGEventGetIntegerValueField(event, FIELD_MOUSE_DELTA_X) };
         let dy = unsafe { CGEventGetIntegerValueField(event, FIELD_MOUSE_DELTA_Y) };
-        let (w, h) = screen_bounds();
-        let fw = f64::from(w);
-        let fh = f64::from(h);
-        let in_corner = (loc.x < CORNER_DEAD_ZONE_PX || loc.x > fw - CORNER_DEAD_ZONE_PX)
-            && (loc.y < CORNER_DEAD_ZONE_PX || loc.y > fh - CORNER_DEAD_ZONE_PX);
+        let b = desktop_bounds();
+        let fw = b.width();
+        let fh = b.height();
+        let in_corner = (loc.x < b.min_x + CORNER_DEAD_ZONE_PX
+            || loc.x > b.max_x - CORNER_DEAD_ZONE_PX)
+            && (loc.y < b.min_y + CORNER_DEAD_ZONE_PX || loc.y > b.max_y - CORNER_DEAD_ZONE_PX);
 
         if !in_corner {
             let crossed = st.targets.iter().find_map(|t| match t.edge {
-                KvmEdgeSide::Left if loc.x <= 1.0 && dx < 0 => {
-                    Some((t.node_id.clone(), KvmEdgeSide::Left, norm_ratio(loc.y, fh)))
-                }
-                KvmEdgeSide::Right if loc.x >= fw - 2.0 && dx > 0 => {
-                    Some((t.node_id.clone(), KvmEdgeSide::Right, norm_ratio(loc.y, fh)))
-                }
-                KvmEdgeSide::Top if loc.y <= 1.0 && dy < 0 => {
-                    Some((t.node_id.clone(), KvmEdgeSide::Top, norm_ratio(loc.x, fw)))
-                }
-                KvmEdgeSide::Bottom if loc.y >= fh - 2.0 && dy > 0 => Some((
+                KvmEdgeSide::Left if loc.x <= b.min_x + 1.0 && dx < 0 => Some((
+                    t.node_id.clone(),
+                    KvmEdgeSide::Left,
+                    norm_ratio(loc.y - b.min_y, fh),
+                )),
+                KvmEdgeSide::Right if loc.x >= b.max_x - 2.0 && dx > 0 => Some((
+                    t.node_id.clone(),
+                    KvmEdgeSide::Right,
+                    norm_ratio(loc.y - b.min_y, fh),
+                )),
+                KvmEdgeSide::Top if loc.y <= b.min_y + 1.0 && dy < 0 => Some((
+                    t.node_id.clone(),
+                    KvmEdgeSide::Top,
+                    norm_ratio(loc.x - b.min_x, fw),
+                )),
+                KvmEdgeSide::Bottom if loc.y >= b.max_y - 2.0 && dy > 0 => Some((
                     t.node_id.clone(),
                     KvmEdgeSide::Bottom,
-                    norm_ratio(loc.x, fw),
+                    norm_ratio(loc.x - b.min_x, fw),
                 )),
                 _ => None,
             });
             if let Some((target_id, edge, norm_pos)) = crossed {
                 st.active_remote = Some((target_id.clone(), edge));
+                hide_cursor_if_needed(&mut st, b);
                 unsafe {
                     let _ = CGAssociateMouseAndMouseCursorPosition(false);
-                    if !st.cursor_hidden {
-                        let _ = CGDisplayHideCursor(CGMainDisplayID());
-                        st.cursor_hidden = true;
-                    }
                 }
                 drop(st);
                 emit_frame(
