@@ -622,7 +622,25 @@ impl KvmOutboundSink for PeerLinkService {
         self.broadcast_kvm_screen();
     }
     fn on_state_changed(&self) {
-        self.notify_state_changed();
+        // The input reader must drain the next movement even while a UI snapshot is being built.
+        let Ok(rt) = peer_rt() else { return };
+        let sender = self.kvm_status_updates.get_or_init(|| {
+            let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+            let service = self
+                .self_weak
+                .read()
+                .as_deref()
+                .cloned()
+                .unwrap_or_default();
+            rt.spawn(async move {
+                while rx.recv().await.is_some() {
+                    let Some(svc) = service.upgrade() else { break };
+                    let _ = tokio::task::spawn_blocking(move || svc.notify_state_changed()).await;
+                }
+            });
+            tx
+        });
+        let _ = sender.try_send(());
     }
 }
 

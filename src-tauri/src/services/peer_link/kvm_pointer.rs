@@ -1,4 +1,4 @@
-use super::kvm_wire::{KvmEdgeTarget, PointerSample};
+use super::kvm_wire::{opposite_edge, KvmEdgeTarget, PointerSample};
 use crate::contracts::{KvmCorner, KvmEdgeSide};
 use serde::{Deserialize, Serialize};
 
@@ -76,7 +76,9 @@ impl Screen {
             .unwrap_or(bounded)
     }
     fn contains(&self, p: Point) -> bool {
-        self.displays.is_empty() || self.displays.iter().any(|r| r.contains(p))
+        (0..self.width).contains(&p.x)
+            && (0..self.height).contains(&p.y)
+            && (self.displays.is_empty() || self.displays.iter().any(|r| r.contains(p)))
     }
     fn protected(&self, p: Point) -> bool {
         self.corners.iter().any(|corner| match corner {
@@ -136,42 +138,106 @@ fn map_along(value: i32, from: i32, to: i32, offset: i16) -> Option<i32> {
     i32::try_from((numerator * i64::from(to) + divisor / 2) / divisor).ok()
 }
 
+// Map the intersection, then spend the remainder of this same movement on the other screen.
+fn cross_seam(
+    edge: KvmEdgeSide,
+    source: &Screen,
+    destination: &Screen,
+    offset: i16,
+    start: Point,
+    end: Point,
+) -> Option<(Point, Point)> {
+    let (source_max, source_span) = spans(edge, source);
+    let (dest_max, dest_span) = spans(edge, destination);
+    let (seam, other_seam) = if positive(edge) {
+        (source_max, 0)
+    } else {
+        (0, dest_max)
+    };
+    let (from, from_along) = axes(edge, start);
+    let (to, to_along) = axes(edge, end);
+    let across = i64::from(to) - i64::from(from);
+    let along = if across == 0 {
+        to_along
+    } else {
+        let travel = i64::from(to_along) - i64::from(from_along);
+        i32::try_from(i64::from(from_along) + travel * i64::from(seam - from) / across).ok()?
+    }
+    .clamp(0, source_span);
+    let crossing = from_axes(edge, seam, along);
+    if !source.contains(crossing) || source.protected(crossing) {
+        return None;
+    }
+    let mapped = map_along(along, source_span, dest_span, offset)?;
+    if !destination.contains(from_axes(edge, other_seam, mapped)) {
+        return None;
+    }
+    let landing = from_axes(
+        edge,
+        other_seam.saturating_add(to.saturating_sub(seam)),
+        mapped.saturating_add(to_along.saturating_sub(along)),
+    );
+    Some((crossing, destination.clamp(landing)))
+}
+
 impl Capture {
-    pub fn enter(local: &Screen, target: &KvmEdgeTarget, at: Point, delta: Point) -> Option<Self> {
+    pub fn enter(
+        local: &Screen,
+        target: &KvmEdgeTarget,
+        at: Point,
+        delta: Point,
+        previous: Option<Point>,
+    ) -> Option<Self> {
         let remote = &target.screen;
-        if !local.valid()
-            || !remote.valid()
-            || !(-500..=500).contains(&target.offset)
-            || !local.contains(at)
-        {
+        if !local.valid() || !remote.valid() || !(-500..=500).contains(&target.offset) {
             return None;
         }
-        let at = local.clamp(at);
         let edge = target.edge;
-        let (along_axis, along) = axes(edge, at);
-        let (movement, _) = axes(edge, delta);
-        let (local_max, local_along) = spans(edge, local);
-        let (remote_max, remote_along) = spans(edge, remote);
-        let positive = positive(edge);
-        if local.protected(at)
-            || !(if positive {
-                along_axis >= local_max - 1 && movement > 0
-            } else {
-                along_axis <= 1 && movement < 0
-            })
+        let (normal, along) = axes(edge, at);
+        let (movement, tangent) = axes(edge, delta);
+        let (limit, span) = spans(edge, local);
+        // The OS may clip the reported endpoint at the edge but still supply the full delta.
+        // Its absolute endpoint already includes the motion spent reaching the edge.
+        let outward = positive(edge);
+        if (outward && (normal < limit - 1 || movement <= 0))
+            || (!outward && (normal > 1 || movement >= 0))
+            || !local.contains(from_axes(edge, normal.clamp(0, limit), along))
         {
             return None;
         }
-        let point = from_axes(
-            edge,
-            if positive { 0 } else { remote_max },
-            map_along(along, local_along, remote_along, target.offset)?,
-        );
-        if !remote.contains(point) {
+        let seam = if outward { limit } else { 0 };
+        let previous = previous.filter(|p| {
+            let last_along = axes(edge, *p).1;
+            // A cursor warp can change the absolute position without a preceding mouse event.
+            local.contains(*p)
+                && (along == last_along || (along - last_along).signum() == tangent.signum())
+        });
+        let projected = previous.map_or(normal, |p| axes(edge, p).0.saturating_add(movement));
+        let end = if outward {
+            normal.max(projected)
+        } else {
+            normal.min(projected)
+        };
+        if (outward && end < seam) || (!outward && end > seam) {
             return None;
         }
+        let start = previous.unwrap_or_else(|| from_axes(edge, seam, along));
+        let projected_along = axes(edge, start).1.saturating_add(tangent);
+        let end_along = match along {
+            0 if previous.is_some() && tangent < 0 => projected_along.min(along),
+            n if previous.is_some() && n == span && tangent > 0 => projected_along.max(along),
+            _ => along,
+        };
+        let (entry, point) = cross_seam(
+            edge,
+            local,
+            remote,
+            target.offset,
+            start,
+            from_axes(edge, end, end_along),
+        )?;
         Some(Self {
-            entry: at,
+            entry,
             held_buttons: 0,
             target: target.node_id.clone(),
             edge,
@@ -208,7 +274,7 @@ impl Capture {
     pub fn advance(&mut self, delta: Point) -> Motion {
         let old = self.sample.point;
         let next = Point::new(old.x.saturating_add(delta.x), old.y.saturating_add(delta.y));
-        if let Some(local) = self.return_point(old, next, delta) {
+        if let Some(local) = self.return_point(old, next) {
             return Motion::Local(local);
         }
         self.sample.seq = self.sample.seq.wrapping_add(1);
@@ -216,40 +282,22 @@ impl Capture {
         Motion::Remote(self.sample)
     }
 
-    fn return_point(&self, old: Point, next: Point, delta: Point) -> Option<Point> {
+    fn return_point(&self, old: Point, next: Point) -> Option<Point> {
         let near = positive(self.edge);
-        let (pos, along) = axes(self.edge, old);
         let (x, _) = axes(self.edge, next);
-        let (dx, dy) = axes(self.edge, delta);
-        let (remote_max, remote_along) = spans(self.edge, &self.remote);
+        let (remote_max, _) = spans(self.edge, &self.remote);
         let boundary = if near { 0 } else { remote_max };
         if self.held_buttons != 0 || (if near { x >= boundary } else { x <= boundary }) {
             return None;
         }
-        // Intersect the physical motion with the seam before applying its remainder on the source.
-        let distance = i64::from(boundary - pos);
-        let at = along
-            .saturating_add(i32::try_from(i64::from(dy) * distance / i64::from(dx)).ok()?)
-            .clamp(0, remote_along);
-        let crossing = from_axes(self.edge, boundary, at);
-        if !self.remote.contains(crossing) || self.remote.protected(crossing) {
-            return None;
-        }
-        let (local_max, local_along) = spans(self.edge, &self.local);
-        let mapped = map_along(at, remote_along, local_along, -self.offset)?;
-        let local_boundary = if near { local_max } else { 0 };
-        if !self
-            .local
-            .contains(from_axes(self.edge, local_boundary, mapped))
-        {
-            return None;
-        }
-        let overshoot = x.saturating_sub(boundary);
-        let final_along = mapped.saturating_add(along.saturating_add(dy).saturating_sub(at));
-        Some(self.local.clamp(from_axes(
-            self.edge,
-            local_boundary.saturating_add(overshoot),
-            final_along,
-        )))
+        cross_seam(
+            opposite_edge(self.edge),
+            &self.remote,
+            &self.local,
+            -self.offset,
+            old,
+            next,
+        )
+        .map(|(_, landing)| landing)
     }
 }

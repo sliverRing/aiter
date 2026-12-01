@@ -115,19 +115,34 @@ fn send_pointer_at(b: WinDesktopBounds, p: Point, flags: u32, data: i32) -> bool
     };
     unsafe { SendInput(1, &raw const input, size_of::<INPUT>() as i32) == 1 }
 }
-fn emit_frame(g: &WinGlobals, frame: &SidecarIpcFrame) {
-    if let Ok(mut out) = g.stdout_lock.lock() {
-        let _ = write_sidecar_frame(&mut *out, frame);
+fn emit_frame(g: &WinGlobals, frame: &SidecarIpcFrame) -> bool {
+    let sent = g
+        .stdout_lock
+        .lock()
+        .is_ok_and(|mut out| write_sidecar_frame(&mut *out, frame).is_ok());
+    if !sent {
+        g.stdin_alive.store(false, Ordering::Release);
     }
+    sent
+}
+
+fn place_entry_pointer(g: &WinGlobals, st: &mut WinDaemonState, point: Point) -> bool {
+    if st.active_remote.is_some() || !st.screen.valid() {
+        return false;
+    }
+    // A return at the same height can land inside the previous 16x16 hider.
+    release_hider_on_gui_thread(g.hider_hwnd.load(Ordering::Relaxed));
+    st.cursor_hidden = false;
+    move_pointer(st.bounds, st.screen.clamp(point))
 }
 
 fn restore_capture(g: &WinGlobals, st: &mut WinDaemonState) -> bool {
     let capture = st.active_remote.take();
+    st.cursor_hidden = false;
+    release_hider_on_gui_thread(g.hider_hwnd.load(Ordering::Relaxed));
     if let Some(capture) = &capture {
         move_pointer(st.bounds, st.screen.clamp(capture.entry));
     }
-    st.cursor_hidden = false;
-    release_hider_on_gui_thread(g.hider_hwnd.load(Ordering::Relaxed));
     capture.is_some()
 }
 
@@ -147,6 +162,15 @@ fn release_held_vks(st: &mut WinDaemonState) {
     for vk in st.slave_held_vks.drain() {
         send_vk_input(vk, false);
     }
+}
+
+fn reject_slave_capture(g: &WinGlobals, st: &mut WinDaemonState, capture: u64) {
+    st.slave_pointer = None;
+    release_held_vks(st);
+    emit_frame(
+        g,
+        &SidecarIpcFrame::Control(KvmControlFrame::CaptureRejected { capture }),
+    );
 }
 
 fn send_vk_input(vk: u16, down: bool) {
@@ -338,10 +362,7 @@ fn handle_stdin_frame(g: &WinGlobals, frame: SidecarIpcFrame) {
             pointer, modifiers, ..
         }) => {
             if let Ok(mut st) = g.state.lock() {
-                if st.active_remote.is_some()
-                    || !st.screen.valid()
-                    || !move_pointer(st.bounds, st.screen.clamp(pointer.point))
-                {
+                if !place_entry_pointer(g, &mut st, pointer.point) {
                     emit_frame(
                         g,
                         &SidecarIpcFrame::Control(KvmControlFrame::CaptureRejected {
@@ -360,8 +381,6 @@ fn handle_stdin_frame(g: &WinGlobals, frame: SidecarIpcFrame) {
                     }
                 }
                 st.slave_pointer = Some(pointer);
-                st.cursor_hidden = false;
-                release_hider_on_gui_thread(g.hider_hwnd.load(Ordering::Relaxed));
             }
         }
         SidecarIpcFrame::Control(KvmControlFrame::ScreenLeave) => {
@@ -402,15 +421,20 @@ fn handle_stdin_frame(g: &WinGlobals, frame: SidecarIpcFrame) {
                 (_, true) => MOUSEEVENTF_MIDDLEDOWN,
                 (_, false) => MOUSEEVENTF_MIDDLEUP,
             };
-            if send_pointer_at(st.bounds, st.screen.clamp(action.at), flag, 0) {
-                match button {
-                    0 => st.slave_left_down = down,
-                    1 => st.slave_right_down = down,
-                    _ => st.slave_mid_down = down,
-                }
+            if !send_pointer_at(st.bounds, st.screen.clamp(action.at), flag, 0) {
+                reject_slave_capture(g, &mut st, pointer.capture);
+                return;
             }
-            if let Some(point) = action.restore {
-                move_pointer(st.bounds, st.screen.clamp(point));
+            match button {
+                0 => st.slave_left_down = down,
+                1 => st.slave_right_down = down,
+                _ => st.slave_mid_down = down,
+            }
+            if action
+                .restore
+                .is_some_and(|p| !move_pointer(st.bounds, st.screen.clamp(p)))
+            {
+                reject_slave_capture(g, &mut st, pointer.capture);
             }
         }
         SidecarIpcFrame::Control(KvmControlFrame::KeyHid {
@@ -442,6 +466,8 @@ fn handle_stdin_frame(g: &WinGlobals, frame: SidecarIpcFrame) {
                 }
                 if move_pointer(st.bounds, st.screen.clamp(pointer.point)) {
                     st.slave_pointer = Some(pointer);
+                } else {
+                    reject_slave_capture(g, &mut st, pointer.capture);
                 }
             }
         }
@@ -453,14 +479,15 @@ fn handle_stdin_frame(g: &WinGlobals, frame: SidecarIpcFrame) {
                     return;
                 };
                 let at = st.screen.clamp(action.at);
-                if dy != 0 {
-                    send_pointer_at(st.bounds, at, MOUSEEVENTF_WHEEL, i32::from(dy) * 10);
-                }
-                if dx != 0 {
-                    send_pointer_at(st.bounds, at, MOUSEEVENTF_HWHEEL, i32::from(dx) * 10);
-                }
-                if let Some(point) = action.restore {
-                    move_pointer(st.bounds, st.screen.clamp(point));
+                let applied = (dy == 0
+                    || send_pointer_at(st.bounds, at, MOUSEEVENTF_WHEEL, i32::from(dy) * 10))
+                    && (dx == 0
+                        || send_pointer_at(st.bounds, at, MOUSEEVENTF_HWHEEL, i32::from(dx) * 10))
+                    && action
+                        .restore
+                        .is_none_or(|p| move_pointer(st.bounds, st.screen.clamp(p)));
+                if !applied {
+                    reject_slave_capture(g, &mut st, pointer.capture);
                 }
             }
         }
@@ -581,10 +608,11 @@ unsafe extern "system" fn mouse_ll_proc(code: i32, wparam: WPARAM, lparam: LPARA
     {
         let b = st.bounds;
         let at = Point::new(info.pt.x - b.min_x, info.pt.y - b.min_y);
+        let previous = Point::new(cur.x - b.min_x, cur.y - b.min_y);
         if let Some(capture) = st
             .targets
             .iter()
-            .find_map(|t| Capture::enter(&st.screen, t, at, delta))
+            .find_map(|t| Capture::enter(&st.screen, t, at, delta, Some(previous)))
         {
             let frame = KvmControlFrame::ScreenEnter {
                 target_node_id: capture.target.clone(),
@@ -605,8 +633,13 @@ unsafe extern "system" fn mouse_ll_proc(code: i32, wparam: WPARAM, lparam: LPARA
                 release_hider_on_gui_thread(hwnd);
                 return unsafe { CallNextHookEx(ptr::null_mut(), code, wparam, lparam) };
             }
-            emit_frame(g, &SidecarIpcFrame::Control(frame));
-            return 1;
+            if emit_frame(g, &SidecarIpcFrame::Control(frame)) {
+                return 1;
+            }
+            if let Ok(mut st) = g.state.lock() {
+                restore_capture(g, &mut st);
+            }
+            return unsafe { CallNextHookEx(ptr::null_mut(), code, wparam, lparam) };
         }
     }
     drop(st);

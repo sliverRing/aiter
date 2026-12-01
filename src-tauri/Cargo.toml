@@ -91,6 +91,9 @@ windows-sys = { version = "0.61", features = [
   "Win32_UI_WindowsAndMessaging",
 ] }
 
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_StationsAndDesktops", "Win32_Security"] }
+
 [lints.rust]
 unsafe_code = "deny"
 unused_must_use = "deny"

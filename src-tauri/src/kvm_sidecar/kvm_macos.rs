@@ -44,6 +44,7 @@ struct DaemonState {
     targets: Vec<KvmEdgeTarget>,
     cursor_locked: bool,
     active_remote: Option<Capture>,
+    last_local_point: Option<Point>,
     screen: Screen,
     bounds: DesktopBounds,
     slave_modifiers: u8,
@@ -60,6 +61,7 @@ struct DaemonState {
     last_click_y: f64,
     slave_held_keys: HashSet<u16>,
     cursor_hidden: bool,
+    cursor_detached: bool,
 }
 
 struct Globals {
@@ -80,16 +82,20 @@ fn now_ms() -> i64 {
         .map_or(0, |d| d.as_millis() as i64)
 }
 
-fn emit_frame(g: &Globals, frame: &SidecarIpcFrame) {
-    if let Ok(mut out) = g.stdout_lock.lock() {
-        let _ = write_sidecar_frame(&mut *out, frame);
+fn emit_frame(g: &Globals, frame: &SidecarIpcFrame) -> bool {
+    let sent = g
+        .stdout_lock
+        .lock()
+        .is_ok_and(|mut out| write_sidecar_frame(&mut *out, frame).is_ok());
+    if !sent {
+        g.stdin_alive.store(false, Ordering::Release);
     }
+    sent
 }
 
 fn hide_cursor_if_needed(st: &mut DaemonState) {
     unsafe {
-        if !st.cursor_hidden {
-            let _ = CGDisplayHideCursor(K_CG_NULL_DIRECT_DISPLAY);
+        if !st.cursor_hidden && CGDisplayHideCursor(K_CG_NULL_DIRECT_DISPLAY) == 0 {
             st.cursor_hidden = true;
         }
     }
@@ -97,28 +103,27 @@ fn hide_cursor_if_needed(st: &mut DaemonState) {
 
 fn show_cursor_if_needed(st: &mut DaemonState) {
     unsafe {
-        if st.cursor_hidden {
-            let _ = CGDisplayShowCursor(K_CG_NULL_DIRECT_DISPLAY);
+        if st.cursor_hidden && CGDisplayShowCursor(K_CG_NULL_DIRECT_DISPLAY) == 0 {
             st.cursor_hidden = false;
         }
     }
 }
 
 fn release_master_capture_visuals(st: &mut DaemonState) {
-    unsafe {
-        let _ = CGAssociateMouseAndMouseCursorPosition(true);
+    if st.cursor_detached && unsafe { CGAssociateMouseAndMouseCursorPosition(true) } == 0 {
+        st.cursor_detached = false;
     }
     show_cursor_if_needed(st);
 }
 
 fn restore_capture(st: &mut DaemonState) -> bool {
     let Some(capture) = st.active_remote.take() else {
-        show_cursor_if_needed(st);
+        release_master_capture_visuals(st);
         return false;
     };
-    unsafe {
-        let _ = CGWarpMouseCursorPosition(global_point(st.bounds, st.screen.clamp(capture.entry)));
-    }
+    let entry = st.screen.clamp(capture.entry);
+    st.last_local_point =
+        (unsafe { CGWarpMouseCursorPosition(st.bounds.global_point(entry)) } == 0).then_some(entry);
     release_master_capture_visuals(st);
     true
 }
@@ -155,6 +160,7 @@ pub fn run_daemon() {
             targets: Vec::new(),
             cursor_locked: false,
             active_remote: None,
+            last_local_point: bounds.current_cursor_point(),
             slave_pointer: None,
             screen: screen.clone(),
             bounds,
@@ -171,6 +177,7 @@ pub fn run_daemon() {
             last_click_y: 0.0,
             slave_held_keys: HashSet::new(),
             cursor_hidden: false,
+            cursor_detached: false,
         }),
         stdout_lock: Mutex::new(std::io::stdout()),
         last_hb_ms: AtomicI64::new(now_ms()),
@@ -206,6 +213,11 @@ pub fn run_daemon() {
                 }
             }
             std::process::exit(0);
+        }
+        if let Ok(mut st) = g.state.try_lock() {
+            if st.active_remote.is_none() && st.cursor_detached {
+                release_master_capture_visuals(&mut st);
+            }
         }
     });
 
@@ -277,6 +289,7 @@ fn handle_stdin_frame(g: &Globals, frame: SidecarIpcFrame) {
                 if let Ok(mut st) = g.state.lock() {
                     actual.corners.clone_from(&st.screen.corners);
                     if actual.valid() && (actual != st.screen || st.bounds != bounds) {
+                        st.last_local_point = bounds.current_cursor_point();
                         st.bounds = bounds;
                         st.screen = actual.clone();
                         if st.active_remote.is_some() {
@@ -354,6 +367,7 @@ fn handle_stdin_frame(g: &Globals, frame: SidecarIpcFrame) {
                     }
                 }
                 st.slave_pointer = Some(pointer);
+                st.last_local_point = None;
                 move_slave_pointer(src, &mut st, pointer.point);
                 show_cursor_if_needed(&mut st);
             }
@@ -363,6 +377,7 @@ fn handle_stdin_frame(g: &Globals, frame: SidecarIpcFrame) {
             if let Ok(mut st) = g.state.lock() {
                 if st.slave_pointer.take().is_some() {
                     release_slave_keys(src, &mut st);
+                    st.last_local_point = st.bounds.current_cursor_point();
                     hide_cursor_if_needed(&mut st);
                 }
             }
@@ -501,14 +516,8 @@ fn handle_stdin_frame(g: &Globals, frame: SidecarIpcFrame) {
     }
 }
 
-fn global_point(b: DesktopBounds, p: Point) -> CGPoint {
-    CGPoint {
-        x: (b.min_x + f64::from(p.x)).clamp(b.min_x, b.max_x - 1.0),
-        y: (b.min_y + f64::from(p.y)).clamp(b.min_y, b.max_y - 1.0),
-    }
-}
 fn move_slave_pointer(src: *const c_void, st: &mut DaemonState, p: Point) {
-    let pt = global_point(st.bounds, st.screen.clamp(p));
+    let pt = st.bounds.global_point(st.screen.clamp(p));
     st.slave_x = pt.x;
     st.slave_y = pt.y;
     let (event, button) = if st.slave_left_down {
@@ -542,6 +551,9 @@ extern "C" fn event_tap_callback(
     if event_type == K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT
         || event_type == K_CG_EVENT_TAP_DISABLED_BY_USER
     {
+        if let Ok(mut st) = g.state.lock() {
+            st.last_local_point = st.bounds.current_cursor_point();
+        }
         let tap = g.tap_port.load(Ordering::Relaxed);
         if !tap.is_null() {
             unsafe { CGEventTapEnable(tap, true) };
@@ -606,9 +618,10 @@ extern "C" fn event_tap_callback(
                     }
                     Motion::Local(point) => {
                         st.active_remote = None;
-                        unsafe {
-                            let _ = CGWarpMouseCursorPosition(global_point(st.bounds, point));
-                        }
+                        st.last_local_point =
+                            (unsafe { CGWarpMouseCursorPosition(st.bounds.global_point(point)) }
+                                == 0)
+                                .then_some(point);
                         release_master_capture_visuals(&mut st);
                         drop(st);
                         emit_frame(g, &SidecarIpcFrame::Control(KvmControlFrame::ScreenLeave));
@@ -654,35 +667,37 @@ extern "C" fn event_tap_callback(
             | K_CG_EVENT_LEFT_MOUSE_DOWN
             | K_CG_EVENT_RIGHT_MOUSE_DOWN
             | K_CG_EVENT_OTHER_MOUSE_DOWN
+            | K_CG_EVENT_LEFT_MOUSE_UP
+            | K_CG_EVENT_RIGHT_MOUSE_UP
+            | K_CG_EVENT_OTHER_MOUSE_UP
             | K_CG_EVENT_LEFT_MOUSE_DRAGGED
             | K_CG_EVENT_RIGHT_MOUSE_DRAGGED
+            | K_CG_EVENT_OTHER_MOUSE_DRAGGED
     );
-    if st.slave_pointer.is_none() && st.cursor_hidden && is_mouse_activity {
+    if st.slave_pointer.is_some() || !is_mouse_activity {
+        return event;
+    }
+    if st.cursor_hidden {
         show_cursor_if_needed(&mut st);
     }
-
-    // Local Master mode: check edge hit on mouse move when unlocked.
-    if st.slave_pointer.is_none()
-        && !st.cursor_locked
+    let point = st.bounds.local_point(unsafe { CGEventGetLocation(event) });
+    let previous = st.last_local_point.replace(point);
+    if !st.cursor_locked
+        && !st.cursor_detached
         && !st.targets.is_empty()
         && event_type == K_CG_EVENT_MOUSE_MOVED
     {
-        let loc = unsafe { CGEventGetLocation(event) };
-        let b = st.bounds;
-        let point = Point::new(
-            (loc.x - b.min_x).round() as i32,
-            (loc.y - b.min_y).round() as i32,
-        );
         let delta = mouse_delta(event);
         if let Some(capture) = st
             .targets
             .iter()
-            .find_map(|target| Capture::enter(&st.screen, target, point, delta))
+            .find_map(|target| Capture::enter(&st.screen, target, point, delta, previous))
         {
             // Detaching preserves the native delta without moving the cursor to a parking point.
             if unsafe { CGAssociateMouseAndMouseCursorPosition(false) } != 0 {
                 return event;
             }
+            st.cursor_detached = true;
             hide_cursor_if_needed(&mut st);
             let frame = KvmControlFrame::ScreenEnter {
                 target_node_id: capture.target.clone(),
@@ -691,8 +706,12 @@ extern "C" fn event_tap_callback(
             };
             st.active_remote = Some(capture);
             drop(st);
-            emit_frame(g, &SidecarIpcFrame::Control(frame));
-            return ptr::null_mut();
+            if emit_frame(g, &SidecarIpcFrame::Control(frame)) {
+                return ptr::null_mut();
+            }
+            if let Ok(mut st) = g.state.lock() {
+                restore_capture(&mut st);
+            }
         }
     }
 

@@ -3,6 +3,34 @@ use crate::services::peer_link::kvm_pointer::Point;
 use std::sync::mpsc::{sync_channel, TryRecvError};
 
 #[test]
+fn entry_without_a_native_input_writer_keeps_control_local(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let coord = Arc::new(KvmCoordinator::new());
+    coord.daemon_running.store(true, Ordering::SeqCst);
+    let sink: Weak<dyn KvmOutboundSink> =
+        Weak::<crate::services::peer_link::PeerLinkService>::new();
+    let peer = Arc::new(InputPeer::new("peer", 4, true));
+    coord.handle_remote_control(
+        &peer,
+        KvmControlFrame::ScreenEnter {
+            target_node_id: "local".into(),
+            pointer: PointerSample {
+                capture: 41,
+                seq: 0,
+                point: Point::new(16, 300),
+            },
+            modifiers: 0,
+        },
+        &sink,
+    );
+    assert!(matches!(
+        *coord.role.lock().map_err(|_| "role")?,
+        InputRole::Local
+    ));
+    Ok(())
+}
+
+#[test]
 fn stale_connection_cannot_move_or_release_a_new_capture() -> Result<(), Box<dyn std::error::Error>>
 {
     let coord = Arc::new(KvmCoordinator::new());

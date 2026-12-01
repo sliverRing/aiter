@@ -35,7 +35,7 @@ fn height_and_first_real_motion_survive_a_hundred_round_trips() -> Result<(), &'
         for y in [0, 306, 612, 918, 1223] {
             let peer = target(KvmEdgeSide::Right);
             let Some(mut capture) =
-                Capture::enter(&local, &peer, Point::new(4351, y), Point::new(1, 0))
+                Capture::enter(&local, &peer, Point::new(4351, y), Point::new(1, 0), None)
             else {
                 return Err("open seam expected");
             };
@@ -59,9 +59,17 @@ fn height_and_first_real_motion_survive_a_hundred_round_trips() -> Result<(), &'
 fn only_the_protected_corner_of_the_screen_being_left_blocks() -> Result<(), &'static str> {
     let local = Screen::new(4352, 1224, vec![KvmCorner::BottomRight]);
     let mut peer = target(KvmEdgeSide::Right);
-    assert!(Capture::enter(&local, &peer, Point::new(4351, 1223), Point::new(1, 0)).is_none());
+    assert!(Capture::enter(
+        &local,
+        &peer,
+        Point::new(4351, 1223),
+        Point::new(1, 0),
+        None
+    )
+    .is_none());
     peer.screen.corners = vec![KvmCorner::TopLeft];
-    let Some(mut capture) = Capture::enter(&local, &peer, Point::new(4351, 0), Point::new(1, 0))
+    let Some(mut capture) =
+        Capture::enter(&local, &peer, Point::new(4351, 0), Point::new(1, 0), None)
     else {
         return Err("top right must remain open");
     };
@@ -82,8 +90,9 @@ fn offset_gaps_do_not_teleport_and_old_pointer_frames_cannot_win() -> Result<(),
     let local = Screen::new(4352, 1224, vec![]);
     let mut peer = target(KvmEdgeSide::Right);
     peer.offset = 250;
-    assert!(Capture::enter(&local, &peer, Point::new(4351, 40), Point::new(1, 0)).is_none());
-    let Some(mut capture) = Capture::enter(&local, &peer, Point::new(4351, 612), Point::new(1, 0))
+    assert!(Capture::enter(&local, &peer, Point::new(4351, 40), Point::new(1, 0), None).is_none());
+    let Some(mut capture) =
+        Capture::enter(&local, &peer, Point::new(4351, 612), Point::new(1, 0), None)
     else {
         return Err("overlapping edge");
     };
@@ -135,7 +144,7 @@ fn all_four_directions_preserve_the_crossing_and_overshoot() -> Result<(), &'sta
         ),
     ] {
         let mut capture =
-            Capture::enter(&local, &target(edge), at, out).ok_or("missing neighbour")?;
+            Capture::enter(&local, &target(edge), at, out, None).ok_or("missing neighbour")?;
         assert_eq!(capture.sample().point, expected);
         let Motion::Local(point) = capture.advance(Point::new(-7 * out.x, -7 * out.y)) else {
             return Err("missing local return");
@@ -187,8 +196,15 @@ fn display_gaps_and_drag_release_follow_the_reachable_screen() -> Result<(), &'s
             bottom: 1080,
         },
     ];
-    assert!(Capture::enter(&local, &peer, Point::new(4351, 1200), Point::new(1, 0)).is_none());
-    let mut c = Capture::enter(&local, &peer, Point::new(4351, 120), Point::new(1, 0))
+    assert!(Capture::enter(
+        &local,
+        &peer,
+        Point::new(4351, 1200),
+        Point::new(1, 0),
+        None
+    )
+    .is_none());
+    let mut c = Capture::enter(&local, &peer, Point::new(4351, 120), Point::new(1, 0), None)
         .ok_or("reachable edge")?;
     c.button(0, true);
     assert!(matches!(c.advance(Point::new(-20, 0)), Motion::Remote(_)));
@@ -201,5 +217,91 @@ fn display_gaps_and_drag_release_follow_the_reachable_screen() -> Result<(), &'s
         peer.screen.clamp(Point::new(400, 600)),
         Point::new(400, 539)
     );
+    Ok(())
+}
+
+#[test]
+fn entry_carries_only_motion_beyond_each_seam_in_its_first_sample() -> Result<(), &'static str> {
+    let local = Screen::new(4352, 1224, vec![]);
+    for (edge, previous, at, delta, expected) in [
+        (
+            KvmEdgeSide::Right,
+            (4351, 612),
+            (4351, 612),
+            (24, 0),
+            (24, 540),
+        ),
+        (
+            KvmEdgeSide::Right,
+            (4347, 612),
+            (4351, 612),
+            (24, 0),
+            (20, 540),
+        ),
+        (KvmEdgeSide::Left, (4, 612), (0, 612), (-24, 0), (1899, 540)),
+        (
+            KvmEdgeSide::Bottom,
+            (2176, 1219),
+            (2176, 1223),
+            (0, 24),
+            (960, 20),
+        ),
+        (
+            KvmEdgeSide::Top,
+            (2176, 4),
+            (2176, 0),
+            (0, -24),
+            (960, 1059),
+        ),
+        (
+            KvmEdgeSide::Right,
+            (4327, 612),
+            (4351, 612),
+            (24, 0),
+            (0, 540),
+        ),
+    ] {
+        let capture = Capture::enter(
+            &local,
+            &target(edge),
+            Point::new(at.0, at.1),
+            Point::new(delta.0, delta.1),
+            Some(Point::new(previous.0, previous.1)),
+        )
+        .ok_or("reachable seam")?;
+        assert_eq!(capture.sample().point, Point::new(expected.0, expected.1));
+    }
+    Ok(())
+}
+
+#[test]
+fn diagonal_entry_uses_the_height_where_motion_crossed_the_seam() -> Result<(), &'static str> {
+    let local = Screen::new(101, 101, vec![]);
+    let mut peer = target(KvmEdgeSide::Right);
+    peer.screen = Screen::new(201, 201, vec![]);
+    let enter = |at, delta, previous| Capture::enter(&local, &peer, at, delta, Some(previous));
+    let before = Point::new(96, 45);
+    // Reach (100, 47) after four units; the remaining (16, 8) belong to the peer.
+    let capture = enter(Point::new(100, 55), Point::new(20, 10), before).ok_or("diagonal")?;
+    assert_eq!(capture.entry, Point::new(100, 47));
+    assert_eq!(capture.sample().point, Point::new(16, 102));
+    assert!(enter(Point::new(90, 55), Point::new(10, 0), Point::new(80, 55)).is_none());
+    assert!(enter(Point::new(100, 55), Point::new(0, 10), before).is_none());
+    Ok(())
+}
+
+#[test]
+fn clipped_diagonals_and_cursor_warps_respect_the_actual_protected_corner(
+) -> Result<(), &'static str> {
+    let local = Screen::new(101, 101, vec![KvmCorner::TopRight]);
+    let mut peer = target(KvmEdgeSide::Right);
+    peer.screen = Screen::new(101, 101, vec![]);
+    let enter = |before, at, delta| Capture::enter(&local, &peer, at, delta, Some(before));
+    // This crosses at y=45, then hits the top of the desktop. The top-right corner is protected.
+    assert!(enter(Point::new(96, 65), Point::new(100, 0), Point::new(20, -100)).is_none());
+    // Another app can warp the cursor without a mouse event. The next move is purely horizontal.
+    let capture = enter(Point::new(100, 10), Point::new(100, 80), Point::new(1, 0))
+        .ok_or("moved at the unprotected height")?;
+    assert_eq!(capture.entry, Point::new(100, 80));
     Ok(())
 }

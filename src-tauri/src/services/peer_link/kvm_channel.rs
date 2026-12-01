@@ -28,7 +28,12 @@ impl KvmChannel {
     }
     pub fn motion(&self, conn: &Connection, pointer: PointerSample) {
         let _ = conn.send_datagram(pointer.encode().to_vec().into());
-        self.latest.send_replace(Some(pointer));
+        if pointer.seq == 1 {
+            // A datagram can arrive before ScreenEnter. Order the first move with entry as well.
+            self.control(conn, KvmControlFrame::Pointer { pointer });
+        } else {
+            self.latest.send_replace(Some(pointer));
+        }
     }
 }
 async fn run(

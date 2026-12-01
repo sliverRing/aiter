@@ -4,12 +4,16 @@
     clippy::cast_sign_loss
 )]
 
+use std::cell::Cell;
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::ptr;
 
 use windows_sys::Win32::Foundation::POINT;
-use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetCursor, GetCursorInfo, GetSystemMetrics, LoadCursorW, CURSORINFO, HCURSOR, IDC_ARROW,
+    SM_CXSCREEN, SM_CYSCREEN,
+};
 
 const SM_XVIRTUALSCREEN_ID: i32 = 76;
 const SM_YVIRTUALSCREEN_ID: i32 = 77;
@@ -30,6 +34,11 @@ const WM_SETCURSOR_MSG: u32 = 0x0020;
 const WM_MOUSEACTIVATE_MSG: u32 = 0x0021;
 const MA_NOACTIVATE_RET: isize = 3;
 pub const WM_APP_KVM_INPUT: u32 = 0x8000 + 1;
+
+// Only the GUI thread owns the hider. Some Windows hosts have no physical mouse to refresh it.
+thread_local! {
+    static CURSOR_BEFORE_HIDE: Cell<Option<HCURSOR>> = const { Cell::new(None) };
+}
 
 #[repr(C)]
 struct RawWndClassExW {
@@ -202,7 +211,7 @@ unsafe extern "system" fn hider_wnd_proc(
     lparam: isize,
 ) -> isize {
     match msg {
-        WM_SETCURSOR_MSG => {
+        WM_SETCURSOR_MSG if CURSOR_BEFORE_HIDE.get().is_some() => {
             unsafe {
                 let _ = SetCursor(ptr::null_mut());
             }
@@ -278,6 +287,16 @@ pub fn engage_hider_on_gui_thread(hwnd: *mut c_void, cx: i32, cy: i32) {
         return;
     }
     unsafe {
+        if CURSOR_BEFORE_HIDE.get().is_none() {
+            let mut info: CURSORINFO = std::mem::zeroed();
+            info.cbSize = size_of::<CURSORINFO>() as u32;
+            let previous = if GetCursorInfo(&raw mut info) == 0 {
+                GetCursor()
+            } else {
+                info.hCursor
+            };
+            CURSOR_BEFORE_HIDE.set(Some(previous));
+        }
         let _ = SetWindowPos(
             hwnd,
             HWND_TOPMOST_PTR,
@@ -293,9 +312,77 @@ pub fn engage_hider_on_gui_thread(hwnd: *mut c_void, cx: i32, cy: i32) {
 }
 
 pub fn release_hider_on_gui_thread(hwnd: *mut c_void) {
-    if !hwnd.is_null() {
+    if hwnd.is_null() {
+        return;
+    }
+    if let Some(previous) = CURSOR_BEFORE_HIDE.take() {
         unsafe {
+            // Balance our SetCursor(NULL) while we still own the window under the pointer.
+            if GetCursor().is_null() {
+                if !previous.is_null() {
+                    let _ = SetCursor(previous);
+                }
+                if GetCursor().is_null() {
+                    let _ = SetCursor(LoadCursorW(ptr::null_mut(), IDC_ARROW));
+                }
+            }
             let _ = ShowWindow(hwnd, SW_HIDE_CMD);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::System::StationsAndDesktops::{
+        CloseDesktop, CreateDesktopW, GetThreadDesktop, SetThreadDesktop, DESKTOP_CREATEWINDOW,
+        DESKTOP_READOBJECTS, DESKTOP_WRITEOBJECTS,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyWindow, IsWindowVisible};
+
+    #[test]
+    fn stationary_reentry_restores_the_native_cursor() -> std::io::Result<()> {
+        // Exercise User32 without switching the user's input desktop or moving their mouse.
+        let name: Vec<u16> = format!("AiterCursorTest-{}\0", std::process::id())
+            .encode_utf16()
+            .collect();
+        unsafe {
+            let original = GetThreadDesktop(GetCurrentThreadId());
+            let desktop = CreateDesktopW(
+                name.as_ptr(),
+                ptr::null(),
+                ptr::null(),
+                0,
+                DESKTOP_CREATEWINDOW | DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS,
+                ptr::null(),
+            );
+            if desktop.is_null() {
+                return Err(std::io::Error::last_os_error());
+            }
+            if SetThreadDesktop(desktop) == 0 {
+                let error = std::io::Error::last_os_error();
+                CloseDesktop(desktop);
+                return Err(error);
+            }
+            let hwnd = create_cursor_hider_window();
+            let mut restored = !hwnd.is_null();
+            if restored {
+                for _ in 0..2 {
+                    engage_hider_on_gui_thread(hwnd, 8, 540);
+                    restored &= IsWindowVisible(hwnd) != 0 && GetCursor().is_null();
+                    release_hider_on_gui_thread(hwnd);
+                    restored &= IsWindowVisible(hwnd) == 0 && !GetCursor().is_null();
+                }
+                DestroyWindow(hwnd);
+            }
+            let switched_back = SetThreadDesktop(original);
+            CloseDesktop(desktop);
+            assert!(
+                switched_back != 0 && restored,
+                "hider must restore the cursor without another mouse event"
+            );
+        }
+        Ok(())
     }
 }

@@ -231,10 +231,11 @@ impl KvmCoordinator {
     pub fn peer_disconnected(&self, previous: &Arc<InputPeer>) {
         if let Ok(mut role) = self.role.lock() {
             match &*role {
-                InputRole::Sending { peer, .. } if Arc::ptr_eq(peer, previous) => self
-                    .send_to_sidecar(&SidecarIpcFrame::Control(
+                InputRole::Sending { peer, .. } if Arc::ptr_eq(peer, previous) => {
+                    self.send_to_sidecar(&SidecarIpcFrame::Control(
                         KvmControlFrame::ForceReleaseMaster,
-                    )),
+                    ));
+                }
                 InputRole::Receiving { peer, .. } if Arc::ptr_eq(peer, previous) => {
                     self.send_to_sidecar(&SidecarIpcFrame::Control(KvmControlFrame::ScreenLeave));
                     self.send_to_sidecar(&SidecarIpcFrame::Control(
@@ -326,12 +327,14 @@ impl KvmCoordinator {
                             && (matches!(*role, InputRole::Local)
                                 || matches!(&*role, InputRole::Receiving{peer,..} if Arc::ptr_eq(peer,from)))
                         {
-                            *role = InputRole::Receiving {
-                                peer: from.clone(),
-                                capture: pointer.capture,
-                            };
-                            self.send_to_sidecar(&SidecarIpcFrame::Control(frame));
-                            return;
+                            if self.send_to_sidecar(&SidecarIpcFrame::Control(frame)) {
+                                *role = InputRole::Receiving {
+                                    peer: from.clone(),
+                                    capture: pointer.capture,
+                                };
+                                return;
+                            }
+                            *role = InputRole::Local;
                         }
                     }
                 }
@@ -438,18 +441,20 @@ impl KvmCoordinator {
         ));
     }
 
-    fn send_to_sidecar(&self, frame: &SidecarIpcFrame) {
+    fn send_to_sidecar(&self, frame: &SidecarIpcFrame) -> bool {
         use std::sync::mpsc::TrySendError;
         if let Ok(mut guard) = self.child_stdin.lock() {
             if let Some(tx) = guard.as_ref() {
                 match tx.try_send(frame.clone()) {
-                    Ok(()) | Err(TrySendError::Full(SidecarIpcFrame::Datagram { .. })) => {}
+                    Ok(()) => return true,
+                    Err(TrySendError::Full(SidecarIpcFrame::Datagram { .. })) => return false,
                     Err(_) => {
                         guard.take();
                     }
                 }
             }
         }
+        false
     }
 
     fn ensure_daemon_spawned(

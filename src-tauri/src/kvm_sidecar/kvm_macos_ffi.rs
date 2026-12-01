@@ -7,6 +7,7 @@
 use std::ffi::c_void;
 use std::ptr;
 
+use aiter_lib::services::peer_link::kvm_pointer::Point;
 use aiter_lib::services::peer_link::kvm_wire::{
     MOD_CAPS_LOCK, MOD_LEFT_ALT, MOD_LEFT_CTRL, MOD_LEFT_META, MOD_LEFT_SHIFT,
 };
@@ -151,6 +152,7 @@ extern "C" {
     ) -> CFMachPortRef;
     pub fn CGEventTapEnable(tap: CFMachPortRef, enable: bool);
     pub fn CGEventSetLocation(event: CGEventRef, location: CGPoint);
+    fn CGEventCreate(source: CGEventSourceRef) -> CGEventRef;
     pub fn CGEventGetLocation(event: CGEventRef) -> CGPoint;
     pub fn CGEventGetFlags(event: CGEventRef) -> u64;
     pub fn CGEventSetFlags(event: CGEventRef, flags: u64);
@@ -223,6 +225,35 @@ pub struct DesktopBounds {
     pub min_y: f64,
     pub max_x: f64,
     pub max_y: f64,
+}
+
+impl DesktopBounds {
+    pub fn current_cursor_point(self) -> Option<Point> {
+        unsafe {
+            let event = CGEventCreate(ptr::null_mut());
+            if event.is_null() {
+                return None;
+            }
+            let point = self.local_point(CGEventGetLocation(event));
+            CFRelease(event.cast_const());
+            Some(point)
+        }
+    }
+
+    pub fn global_point(self, p: Point) -> CGPoint {
+        CGPoint {
+            x: (self.min_x + f64::from(p.x)).clamp(self.min_x, self.max_x - 1.0),
+            y: (self.min_y + f64::from(p.y)).clamp(self.min_y, self.max_y - 1.0),
+        }
+    }
+
+    pub fn local_point(self, p: CGPoint) -> Point {
+        // Display rectangles are half-open. The last half point on a Retina display is still on it.
+        Point::new(
+            (p.x - self.min_x).floor() as i32,
+            (p.y - self.min_y).floor() as i32,
+        )
+    }
 }
 
 pub fn screen_layout() -> (
@@ -371,6 +402,40 @@ pub fn post_tagged_wheel(
             CGEventSetIntegerValueField(ev, FIELD_EVENT_SOURCE_USER_DATA, SELF_INJECTED_TAG);
             CGEventPost(K_CG_HID_EVENT_TAP, ev);
             CFRelease(ev.cast_const());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires an active macOS desktop"]
+    fn native_cursor_position_is_available_before_the_first_mouse_event() -> Result<(), &'static str>
+    {
+        let (bounds, screen) = screen_layout();
+        let point = bounds.current_cursor_point().ok_or("cursor unavailable")?;
+        assert!(screen.valid());
+        assert_eq!(screen.clamp(point), point);
+        Ok(())
+    }
+
+    #[test]
+    fn retina_fractional_edge_belongs_to_its_display() {
+        let bounds = DesktopBounds {
+            min_x: -2176.0,
+            min_y: 0.0,
+            max_x: 2176.0,
+            max_y: 1224.0,
+        };
+        for (x, y, expected) in [
+            (2175.5, 612.0, Point::new(4351, 612)),
+            (100.0, 1223.75, Point::new(2276, 1223)),
+            (-0.25, 100.0, Point::new(2175, 100)),
+            (0.0, 100.0, Point::new(2176, 100)),
+        ] {
+            assert_eq!(bounds.local_point(CGPoint { x, y }), expected);
         }
     }
 }

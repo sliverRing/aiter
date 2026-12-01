@@ -477,49 +477,114 @@ fn corner_preferences_survive_offline_restart_without_reading_secrets(
     Ok(())
 }
 
+#[derive(Debug)]
+struct OnlyPeer(String);
+impl super::identity::PeerAdmissionGate for OnlyPeer {
+    fn is_peer_admitted(&self, id: &str) -> bool {
+        self.0 == id
+    }
+}
+
 #[tokio::test]
 async fn ordered_handoffs_and_final_position_cross_real_quic(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use super::identity::PeerAdmissionGate;
     use super::kvm_channel::KvmChannel;
     use super::kvm_pointer::Point;
     use super::transport::{
         build_quic_client_config, build_quic_server_config, read_json_frame, STREAM_TAG_KVM_CTRL,
     };
     use tokio::io::AsyncReadExt;
-    #[derive(Debug)]
-    struct OnlyPeer(String);
-    impl PeerAdmissionGate for OnlyPeer {
-        fn is_peer_admitted(&self, id: &str) -> bool {
-            self.0 == id
+    let exchange = async {
+        let a = NodeIdentity::from_seed([5; 32])?;
+        let b = NodeIdentity::from_seed([6; 32])?;
+        let address = "127.0.0.1:0".parse()?;
+        let config = build_quic_server_config(&b, Arc::new(OnlyPeer(a.node_id.clone())))?;
+        let server = quinn::Endpoint::server(config, address)?;
+        let client = quinn::Endpoint::client(address)?;
+        let dial = client.connect_with(
+            build_quic_client_config(&a, Some(b.node_id.clone()))?,
+            server.local_addr()?,
+            "peer.aiter.local",
+        )?;
+        let (out, incoming) = tokio::join!(dial, async {
+            server
+                .accept()
+                .await
+                .ok_or("closed")?
+                .await
+                .map_err(Box::<dyn std::error::Error>::from)
+        });
+        let (out, incoming) = (out?, incoming?);
+        let channel = KvmChannel::new(out.clone());
+        let first = PointerSample {
+            capture: 23,
+            seq: 0,
+            point: Point::new(0, 540),
+        };
+        let enter = |pointer| KvmControlFrame::ScreenEnter {
+            target_node_id: b.node_id.clone(),
+            pointer,
+            modifiers: 0,
+        };
+        channel.control(&out, enter(first));
+        let mut wire = incoming.accept_uni().await?;
+        assert_eq!(wire.read_u8().await?, STREAM_TAG_KVM_CTRL);
+        assert!(
+            matches!(read_json_frame(&mut wire).await?, KvmControlFrame::ScreenEnter { pointer, .. } if pointer == first)
+        );
+        let first_move = PointerSample {
+            seq: 1,
+            point: Point::new(7, 545),
+            ..first
+        };
+        let last = PointerSample {
+            seq: 2,
+            point: Point::new(17, 550),
+            ..first
+        };
+        channel.motion(&out, first_move);
+        channel.motion(&out, last);
+        // The first move and the stationary tail must both survive loss of all motion datagrams.
+        for expected in [first_move, last] {
+            assert!(
+                matches!(read_json_frame(&mut wire).await?, KvmControlFrame::Pointer { pointer } if pointer == expected)
+            );
         }
-    }
-    tokio::time::timeout(std::time::Duration::from_secs(5),async {
-        let a=NodeIdentity::from_seed([5;32])?;
-        let b=NodeIdentity::from_seed([6;32])?;
-        let address="127.0.0.1:0".parse()?;
-        let server=quinn::Endpoint::server(build_quic_server_config(&b,Arc::new(OnlyPeer(a.node_id.clone())))?,address)?;
-        let client=quinn::Endpoint::client(address)?;
-        let dial=client.connect_with(build_quic_client_config(&a,Some(b.node_id.clone()))?,server.local_addr()?,"peer.aiter.local")?;
-        let (out,incoming)=tokio::join!(dial,async {server.accept().await.ok_or("closed")?.await.map_err(Box::<dyn std::error::Error>::from)});
-        let (out,incoming)=(out?,incoming?);
-        let channel=KvmChannel::new(out.clone());
-        let first=PointerSample{capture:23,seq:0,point:Point::new(0,540)};
-        let enter=|pointer|KvmControlFrame::ScreenEnter{target_node_id:b.node_id.clone(),pointer,modifiers:0};
-        channel.control(&out,enter(first));
-        let mut wire=incoming.accept_uni().await?;
-        assert_eq!(wire.read_u8().await?,STREAM_TAG_KVM_CTRL);
-        assert!(matches!(read_json_frame(&mut wire).await?,KvmControlFrame::ScreenEnter{pointer,..} if pointer==first));
-        let last=PointerSample{seq:1,point:Point::new(17,550),..first};
-        channel.motion(&out,last);
-        // Await the stationary position on the reliable stream without consuming its datagram.
-        assert!(matches!(read_json_frame(&mut wire).await?,KvmControlFrame::Pointer{pointer} if pointer==last));
-        assert_eq!(PointerSample::decode(&incoming.read_datagram().await?),Some(last));
-        let next=PointerSample{capture:24,..first};
-        channel.control(&out,KvmControlFrame::ScreenLeave);
-        channel.control(&out,enter(next));
-        assert!(matches!(read_json_frame(&mut wire).await?,KvmControlFrame::ScreenLeave));
-        assert!(matches!(read_json_frame(&mut wire).await?,KvmControlFrame::ScreenEnter{pointer,..} if pointer==next));
-        Ok::<_,Box<dyn std::error::Error>>(())
-    }).await?
+        let mut datagrams = Vec::new();
+        for _ in 0..2 {
+            datagrams.push(PointerSample::decode(&incoming.read_datagram().await?));
+        }
+        assert!(datagrams.contains(&Some(first_move)) && datagrams.contains(&Some(last)));
+        let next = PointerSample {
+            capture: 24,
+            ..first
+        };
+        channel.control(&out, KvmControlFrame::ScreenLeave);
+        channel.control(&out, enter(next));
+        assert!(matches!(
+            read_json_frame(&mut wire).await?,
+            KvmControlFrame::ScreenLeave
+        ));
+        assert!(
+            matches!(read_json_frame(&mut wire).await?, KvmControlFrame::ScreenEnter { pointer, .. } if pointer == next)
+        );
+        // Ignore the motion datagram, as if it arrived before the receiver accepted entry.
+        // Even a quick move and return must deliver its first step before leaving.
+        let step = PointerSample {
+            seq: 1,
+            point: Point::new(12, 540),
+            ..next
+        };
+        channel.motion(&out, step);
+        channel.control(&out, KvmControlFrame::ScreenLeave);
+        assert!(
+            matches!(read_json_frame(&mut wire).await?, KvmControlFrame::Pointer { pointer } if pointer == step)
+        );
+        assert!(matches!(
+            read_json_frame(&mut wire).await?,
+            KvmControlFrame::ScreenLeave
+        ));
+        Ok::<_, Box<dyn std::error::Error>>(())
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), exchange).await?
 }
