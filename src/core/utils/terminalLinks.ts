@@ -36,8 +36,10 @@ const URI_RE =
   /(?:https?:\/\/|file:\/\/|(?:vscode|vscode-insiders|cursor|windsurf):\/\/file\/|localhost:|127\.0\.0\.1:|0\.0\.0\.0:|\[::1\]:)[^\s<>"'`)\]\u3000-\u303f\uff01-\uffef]+/gi;
 const BRACKET_PATH_RE = /<([^<>\r\n]+)>/g;
 const FILE_RE =
-  /(?:^|[\s'"`(\[@\u3000-\u303f\uff01-\uffef])(\.{0,2}\/?(?:[^\s/'"`()\[\]<>{}:;,!?@\u3000-\u303f\uff01-\uffef]+\/)*[^\s/'"`()\[\]<>{}:;,!?@\u3000-\u303f\uff01-\uffef]+\.[A-Za-z][A-Za-z0-9]{0,9})(?::(\d+)(?::(\d+))?|#L(\d+)(?:C(\d+)|-L?\d+)?)?(?=$|[\s'"`)\],;!?\u3000-\u303f\uff01-\uffef]|\.(?=\s|$))/g;
+  /(?:^|[\s'"`(\[@\u3000-\u303f\uff01-\uffef])((?:[A-Za-z]:[\\/]|\\\\[^\\/\s]+\\[^\\/\s]+[\\/]?|\.{0,2}[\\/]?)?(?:[^\s/\\'"`()\[\]<>{}:;,!?@\u3000-\u303f\uff01-\uffef]+[\\/])*[^\s/\\'"`()\[\]<>{}:;,!?@\u3000-\u303f\uff01-\uffef]+\.[A-Za-z][A-Za-z0-9]{0,9})(?::(\d+)(?::(\d+))?|#L(\d+)(?:C(\d+)|-L?\d+)?)?(?=$|[\s'"`)\],;!?\u3000-\u303f\uff01-\uffef]|\.(?=\s|$))/g;
 const TRAILING_PUNCT_RE = /[.,;:!?]+$/;
+const WIN_DRIVE_PREFIX_RE = /^\/?([A-Za-z]):(\/.*|$)/;
+const UNC_PREFIX_RE = /^\/\/([^/]+)\/([^/]+)(\/.*|$)/;
 const HOST_PORT_PREFIX_RE = /^(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):/i;
 const EXTERNAL_TLDS = new Set(['com', 'org', 'net', 'io', 'edu', 'gov', 'cn']);
 const EDITOR_FILE_PREFIX_RE = /^(?:vscode|vscode-insiders|cursor|windsurf):\/\/file(\/.*)$/i;
@@ -107,7 +109,44 @@ function normalizePosixSegments(raw: string, isAbsolute: boolean): string {
   return stack.join('/');
 }
 
+function normalizeRootAwarePath(raw: string): string {
+  const slash = raw.replace(/\\/g, '/').trim();
+  const winDrive = slash.match(WIN_DRIVE_PREFIX_RE);
+  if (winDrive?.[1]) {
+    const drive = winDrive[1].toUpperCase();
+    const tail = normalizePosixSegments(winDrive[2] || '/', true);
+    return tail === '/' ? `${drive}:/` : `${drive}:${tail}`;
+  }
+  const unc = slash.match(UNC_PREFIX_RE);
+  if (unc?.[1] && unc[2]) {
+    const tail = normalizePosixSegments(unc[3] || '/', true);
+    return tail === '/' ? `//${unc[1]}/${unc[2]}` : `//${unc[1]}/${unc[2]}${tail}`;
+  }
+  if (slash.startsWith('/')) {
+    return normalizePosixSegments(slash, true);
+  }
+  return normalizePosixPath(slash);
+}
+
+function isAbsoluteAnyPath(slashPath: string): boolean {
+  return slashPath.startsWith('/') || WIN_DRIVE_PREFIX_RE.test(slashPath);
+}
+
+function isWindowsStylePath(normPath: string): boolean {
+  return /^[A-Za-z]:\//.test(normPath) || normPath.startsWith('//');
+}
+
 function isInsideRoot(absPath: string, normRoot: string): boolean {
+  if (isWindowsStylePath(normRoot)) {
+    if (!isWindowsStylePath(absPath)) return false;
+    const absLower = absPath.toLowerCase();
+    const rootLower = normRoot.toLowerCase();
+    if (/^[A-Za-z]:\/$/.test(rootLower)) {
+      return absLower.startsWith(rootLower) && absPath.length > rootLower.length;
+    }
+    return absLower.startsWith(`${rootLower}/`);
+  }
+  if (isWindowsStylePath(absPath)) return false;
   if (normRoot === '/') return absPath.startsWith('/');
   return absPath.startsWith(`${normRoot}/`);
 }
@@ -185,16 +224,16 @@ export function parseTerminalLinkTarget(
   const slashPath = rawPath.replace(/\\/g, '/').trim();
   if (!slashPath || slashPath.includes('\0')) return null;
 
-  const normRoot = ctx.projectRoot ? normalizePosixPath(ctx.projectRoot.replace(/\\/g, '/')) : '';
-  const normCwd = ctx.liveCwd ? normalizePosixPath(ctx.liveCwd.replace(/\\/g, '/')) : '';
+  const normRoot = ctx.projectRoot ? normalizeRootAwarePath(ctx.projectRoot) : '';
+  const normCwd = ctx.liveCwd ? normalizeRootAwarePath(ctx.liveCwd) : '';
   const baseDir =
     normRoot && normCwd && isInsideRoot(normCwd, normRoot) ? normCwd : normRoot || normCwd;
 
   let absPath: string;
-  if (slashPath.startsWith('/')) {
-    absPath = normalizePosixSegments(slashPath, true);
+  if (isAbsoluteAnyPath(slashPath)) {
+    absPath = normalizeRootAwarePath(slashPath);
   } else if (baseDir) {
-    absPath = normalizePosixSegments(`${baseDir}/${slashPath}`, true);
+    absPath = normalizeRootAwarePath(`${baseDir}/${slashPath}`);
   } else {
     const cleanRel = normalizePosixSegments(slashPath, false);
     if (!cleanRel || cleanRel === '..' || cleanRel.startsWith('../')) return null;
@@ -214,7 +253,9 @@ export function parseTerminalLinkTarget(
     };
   }
   if (isInsideRoot(absPath, normRoot)) {
-    const relPath = normRoot === '/' ? absPath.slice(1) : absPath.slice(normRoot.length + 1);
+    const prefixLen =
+      normRoot === '/' || /^[A-Za-z]:\/$/.test(normRoot) ? normRoot.length : normRoot.length + 1;
+    const relPath = absPath.slice(prefixLen);
     return relPath ? { kind: 'file', relPath, absPath, line, col } : null;
   }
   return { kind: 'external-file', absPath, line, col };
@@ -246,16 +287,22 @@ export function findTerminalLinksInLine(lineText: string): ParsedTerminalLink[] 
   for (const match of lineText.matchAll(BRACKET_PATH_RE)) {
     const fullIndex = match.index ?? -1;
     const inner = match[1]?.trim();
-    if (fullIndex < 0 || !inner || !/[./]/.test(inner)) continue;
+    if (fullIndex < 0 || !inner || !/[./\\]/.test(inner)) continue;
     const pathStart = fullIndex + 1 + (match[1]?.indexOf(inner) ?? 0);
     const pathEnd = pathStart + inner.length;
     if (overlapsRange(pathStart, pathEnd, taken)) continue;
     const parsed = stripLocationSuffix(inner);
-    if (!/\.[A-Za-z][A-Za-z0-9]{0,9}$/.test(parsed.path) && !inner.startsWith('/')) continue;
+    if (
+      !/\.[A-Za-z][A-Za-z0-9]{0,9}$/.test(parsed.path) &&
+      !inner.startsWith('/') &&
+      !WIN_DRIVE_PREFIX_RE.test(inner.replace(/\\/g, '/'))
+    ) {
+      continue;
+    }
     links.push({
       kind: 'file',
       raw: inner,
-      target: parsed.path.replace(/^\.\//, ''),
+      target: parsed.path.replace(/^\.[\\/]/, ''),
       startCol: pathStart,
       endCol: pathEnd,
       line: parsed.line,
@@ -296,9 +343,16 @@ export function findTerminalLinksInLine(lineText: string): ParsedTerminalLink[] 
     const endCol = startCol + pathPart.length + (suffixMatch?.[0].length ?? 0);
     if (overlapsRange(startCol, endCol, taken)) continue;
 
-    const cleanTarget = pathPart.replace(/^\.\//, '');
+    const cleanTarget = pathPart.replace(/^\.[\\/]/, '');
     const ext = cleanTarget.split('.').pop()?.toLowerCase() ?? '';
-    if (!cleanTarget.includes('/') && EXTERNAL_TLDS.has(ext) && lineNum === undefined) continue;
+    if (
+      !cleanTarget.includes('/') &&
+      !cleanTarget.includes('\\') &&
+      EXTERNAL_TLDS.has(ext) &&
+      lineNum === undefined
+    ) {
+      continue;
+    }
 
     links.push({
       kind: 'file',

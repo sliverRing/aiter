@@ -61,7 +61,7 @@ fn owned_index(changes: &Changes, dir: &str) -> Option<usize> {
         .position(|entry| dir_key(Path::new(entry.trim_matches('"'))) == target)
 }
 
-fn remove_owned(path: &str, added: &str) -> String {
+fn remove_owned(path: &str, added: &str) -> (String, bool) {
     // Keep spelling, quotes and empty segments of every unrelated entry.
     let mut quoted = false;
     let mut entries: Vec<_> = path
@@ -72,10 +72,21 @@ fn remove_owned(path: &str, added: &str) -> String {
             c == ';' && !quoted
         })
         .collect();
-    if let Some(index) = entries.iter().rposition(|entry| *entry == added) {
+    let target = dir_key(Path::new(added.trim_matches('"')));
+    let index = entries
+        .iter()
+        .rposition(|entry| *entry == added)
+        .or_else(|| {
+            entries.iter().rposition(|entry| {
+                !entry.is_empty() && dir_key(Path::new(entry.trim_matches('"'))) == target
+            })
+        });
+    if let Some(index) = index {
         entries.remove(index);
+        (entries.join(";"), true)
+    } else {
+        (path.to_owned(), false)
     }
-    entries.join(";")
 }
 
 fn is_registered(
@@ -179,11 +190,16 @@ fn change_path(
         }
         Change::Remove(_) => {
             if let Some(index) = owned {
-                next = remove_owned(original, &changes.entries.remove(index));
-                if changes.entries.is_empty() {
-                    record.delete_value(RECORD_VALUE)?;
-                } else {
-                    record.set_value(RECORD_VALUE, &serde_json::to_string(&changes)?)?;
+                let (updated_path, removed) = remove_owned(original, &changes.entries[index]);
+                next = updated_path;
+                let still_registered = !removed && is_registered(env, current.as_ref(), dir)?;
+                if removed || !still_registered {
+                    changes.entries.remove(index);
+                    if changes.entries.is_empty() {
+                        record.delete_value(RECORD_VALUE)?;
+                    } else {
+                        record.set_value(RECORD_VALUE, &serde_json::to_string(&changes)?)?;
+                    }
                 }
             }
         }
@@ -320,5 +336,25 @@ mod tests {
         drop(root);
         hkcu.delete_subkey_all(isolated)?;
         result
+    }
+
+    #[test]
+    fn remove_owned_matches_case_and_quotes_equivalently() {
+        assert_eq!(
+            remove_owned(r"C:\Keep;d:\tools\cli;E:\Other", r"D:\Tools\CLI"),
+            (r"C:\Keep;E:\Other".to_owned(), true)
+        );
+        assert_eq!(
+            remove_owned(r#"C:\Keep;"d:\tools\cli\";;E:\Other"#, r"D:\Tools\CLI"),
+            (r"C:\Keep;;E:\Other".to_owned(), true)
+        );
+        assert_eq!(
+            remove_owned(r"D:\Tools\CLI;C:\Keep;d:\tools\cli", r"D:\Tools\CLI"),
+            (r"D:\Tools\CLI;C:\Keep".to_owned(), true)
+        );
+        assert_eq!(
+            remove_owned(r"C:\Keep;E:\Other", r"D:\Tools\CLI"),
+            (r"C:\Keep;E:\Other".to_owned(), false)
+        );
     }
 }

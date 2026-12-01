@@ -170,17 +170,27 @@ function checkStaticReleaseGates() {
     process.exit(1);
   }
   const buildScript = fs.readFileSync(path.join(ROOT_DIR, 'scripts/build-macos-app.mjs'), 'utf8');
+  const linuxBuildScript = fs.readFileSync(
+    path.join(ROOT_DIR, 'scripts/build-linux-packages.mjs'),
+    'utf8',
+  );
+  const stageSidecarScript = fs.readFileSync(
+    path.join(ROOT_DIR, 'scripts/stage-sidecar-bins.mjs'),
+    'utf8',
+  );
   const releaseScript = fs.readFileSync(path.join(ROOT_DIR, 'scripts/release-macos.mjs'), 'utf8');
   if (
     !buildScript.includes('aiter-mcp') ||
     !buildScript.includes('aiter-ctl') ||
     !buildScript.includes("'runtime'") ||
+    !stageSidecarScript.includes('aiter-kvm') ||
+    !linuxBuildScript.includes('stage-sidecar-bins.mjs') ||
     !releaseScript.includes('aiter-mcp') ||
     !releaseScript.includes('aiter-ctl') ||
     !releaseScript.includes("'stapler'")
   ) {
     console.error(
-      'Packaging script integrity gate failed: missing aiter-mcp/aiter-ctl/runtime/stapler guard',
+      'Packaging script integrity gate failed: missing aiter-mcp/aiter-ctl/aiter-kvm/runtime/stapler guard',
     );
     process.exit(1);
   }
@@ -208,9 +218,10 @@ const tmpContracts = path.join(ROOT_DIR, '.tmp-contracts');
 
 checkBrandHygiene();
 checkStaticReleaseGates();
-runStep('[1b/10] macOS release proof checks', process.execPath, [
+runStep('[1b/10] Release & packaging script checks', process.execPath, [
   '--test',
   'scripts/verify-macos-release.test.mjs',
+  'scripts/release-tooling.test.mjs',
 ]);
 
 fs.rmSync(tmpContracts, { recursive: true, force: true });

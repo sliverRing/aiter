@@ -782,10 +782,12 @@ function WorkspaceApp() {
       }
       if (presetsLoaded && !dbTerminalInitializedRef.current) {
         dbTerminalInitializedRef.current = true;
-        const ws = useWorkspaceStore.getState();
-        useTerminalStore
-          .getState()
-          .initForScratch(usePresetStore.getState().presets, ws.homeDir || '/');
+        if (useTerminalStore.getState().tabs.length === 0) {
+          const ws = useWorkspaceStore.getState();
+          useTerminalStore
+            .getState()
+            .initForScratch(usePresetStore.getState().presets, ws.homeDir || '/');
+        }
       }
     }
   }, [workspaceKind, projectRoot, dbTerminalOpen, presetsLoaded, bootReady]);
@@ -997,16 +999,26 @@ function WorkspaceApp() {
       term.launchInstallCommand(paneId, preset, recipe, autoRegister);
       return;
     }
-    if (!ws.projectRoot && ws.workspaceKind === 'welcome') {
+    if (
+      !ws.projectRoot &&
+      (ws.workspaceKind === 'welcome' || ws.workspaceKind === 'database-workbench')
+    ) {
       const cwd = ws.homeDir || '/';
-      scratchInitializedRef.current = true;
-      ws.enterScratchHome(cwd);
-      term.initForScratch(usePresetStore.getState().presets, cwd);
+      if (ws.workspaceKind === 'welcome') {
+        scratchInitializedRef.current = true;
+        ws.enterScratchHome(cwd);
+      } else {
+        if (!ws.dbTerminalOpen) ws.setDbTerminalOpen(true);
+        const peekState = usePeekStore.getState();
+        if (peekState.presentation === 'expanded') peekState.setDockSide(peekState.dockSide);
+        dbTerminalInitializedRef.current = true;
+      }
+      if (term.tabs.length === 0 || ws.workspaceKind === 'welcome') {
+        term.initForScratch(usePresetStore.getState().presets, cwd);
+      }
       const next = useTerminalStore.getState();
       const firstTab = next.tabs.find((t) => t.id === next.activeTabId) ?? next.tabs[0];
-      if (firstTab?.focusedPaneId) {
-        next.launchInstallCommand(firstTab.focusedPaneId, preset, recipe, autoRegister);
-      }
+      next.launchInstallCommand(firstTab?.focusedPaneId ?? null, preset, recipe, autoRegister);
       return;
     }
     term.launchInstallCommand(null, preset, recipe, autoRegister);

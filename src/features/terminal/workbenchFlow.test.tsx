@@ -56,6 +56,7 @@ vi.mock('@/core/ipc', () => ({
     Promise.resolve({ windowLabel: 'scratch-1', homeDir: '/Users/tester' }),
   ),
   windowMarkScratch: vi.fn(() => Promise.resolve()),
+  windowMarkDbWorkbench: vi.fn(() => Promise.resolve()),
   windowSetTitle: vi.fn(() => Promise.resolve()),
   historyWindowsSave: vi.fn(() => Promise.resolve()),
   historyWindowsRestorePlan: vi.fn(() =>
@@ -444,13 +445,26 @@ describe('workbench tab switching and toast render flows', () => {
     useWorkspaceStore.getState().enterScratchHome('/Users/tester');
     useTerminalStore.getState().initForScratch([], '/Users/tester');
 
-    const titlebarHtml = renderToString(<Titlebar />);
-    const treeHtml = renderToString(<SplitTreeView />);
     expect(useWorkspaceStore.getState().workspaceKind).toBe('scratch-home');
     expect(useWorkspaceStore.getState().projectRoot).toBeNull();
-    expect(titlebarHtml).toContain('打开项目文件夹');
-    expect(titlebarHtml).not.toContain('切换文件侧栏');
-    expect(treeHtml).toContain('~');
+
+    try {
+      vi.stubGlobal('navigator', { platform: 'MacIntel' });
+      const macTitlebarHtml = renderToString(<Titlebar />);
+      const treeHtml = renderToString(<SplitTreeView />);
+      expect(macTitlebarHtml).toContain('打开项目文件夹');
+      expect(macTitlebarHtml).not.toContain('切换文件侧栏');
+      expect(macTitlebarHtml).not.toContain('data-win-menubar="true"');
+      expect(treeHtml).toContain('~');
+
+      vi.stubGlobal('navigator', { platform: 'Linux x86_64' });
+      const linuxTitlebarHtml = renderToString(<Titlebar />);
+      expect(linuxTitlebarHtml).toContain('data-win-menubar="true"');
+      expect(linuxTitlebarHtml).toContain('文件');
+      expect(linuxTitlebarHtml).not.toContain('切换文件侧栏');
+    } finally {
+      vi.unstubAllGlobals();
+    }
 
     ipcMocks.windowOpenProject.mockResolvedValueOnce({
       windowLabel: 'main',
@@ -1079,5 +1093,53 @@ describe('workbench tab switching and toast render flows', () => {
     expect(sidebarHtml).toContain('file-12.ts');
     expect(sidebarHtml).toContain('file-16.ts');
     expect(sidebarHtml).toContain('min-h-full');
+  });
+
+  it('expands standalone database workbench terminal once before installing without resetting on effect flush (UX-05)', () => {
+    const ws = useWorkspaceStore.getState();
+    ws.enterDatabaseWorkbench();
+    useTerminalStore.getState().resetWorkspace();
+    expect(useWorkspaceStore.getState().dbTerminalOpen).toBe(false);
+    expect(useTerminalStore.getState().tabs).toHaveLength(0);
+
+    // Mirrors handleRunInstall in App.tsx for database-workbench.
+    useWorkspaceStore.getState().setDbTerminalOpen(true);
+    let dbTerminalInitialized = false;
+    if (!dbTerminalInitialized) {
+      dbTerminalInitialized = true;
+      if (useTerminalStore.getState().tabs.length === 0) {
+        useTerminalStore.getState().initForScratch([CODEX_PRESET], '/Users/tester');
+      }
+    }
+    const next = useTerminalStore.getState();
+    const firstTab = next.tabs.find((t) => t.id === next.activeTabId) ?? next.tabs[0];
+    next.launchInstallCommand(
+      firstTab?.focusedPaneId ?? null,
+      CODEX_PRESET,
+      {
+        id: 'codex-npm',
+        manager: 'npm',
+        label: 'npm',
+        command: 'npm i -g @openai/codex',
+        available: true,
+        recommended: true,
+      },
+      true,
+    );
+
+    const installedPaneId = useTerminalStore.getState().tabs[0]?.focusedPaneId ?? '';
+    expect(useWorkspaceStore.getState().dbTerminalOpen).toBe(true);
+    expect(useTerminalStore.getState().tabs).toHaveLength(1);
+    expect(
+      useTerminalStore.getState().panes[installedPaneId]?.launchSpec?.installTarget?.presetId,
+    ).toBe('codex');
+
+    // Effect guard also checks tabs.length === 0 before re-initializing.
+    if (useTerminalStore.getState().tabs.length === 0) {
+      useTerminalStore.getState().initForScratch([CODEX_PRESET], '/Users/tester');
+    }
+    expect(
+      useTerminalStore.getState().panes[installedPaneId]?.launchSpec?.installTarget?.presetId,
+    ).toBe('codex');
   });
 });

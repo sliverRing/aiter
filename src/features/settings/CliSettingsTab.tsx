@@ -511,7 +511,12 @@ export function CliSettingsTab() {
                       confirmLabel: t('pathRegister.undoDir'),
                       onConfirm: () => {
                         void envUndoPathRegister(dir).then(
-                          () => rescanPresets(),
+                          (res) => {
+                            if (res.applied) {
+                              showToast(t('pathRegister.undoneToast', { path: dir }), 'info');
+                            }
+                            void rescanPresets();
+                          },
                           (err: unknown) =>
                             showToast(formatAppError(normalizeIpcError(err)), 'error'),
                         );

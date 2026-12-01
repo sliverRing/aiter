@@ -59,6 +59,7 @@ struct WinDaemonState {
     targets: Vec<KvmEdgeTarget>,
     cursor_locked: bool,
     active_remote: Option<Capture>,
+    capture_anchor: Option<POINT>,
     master_modifiers: ModifierKeys,
     edge_dwell: EdgeDwell,
     local_held_hids: HashSet<u16>,
@@ -116,16 +117,10 @@ fn ensure_hooks_installed(g: &WinGlobals) {
     let mut key = g.key_hook.load(Ordering::Acquire);
     let should_reinstall_mouse = if !mouse.is_null() {
         if let Ok(st) = g.state.try_lock() {
-            if st.active_remote.is_some()
-                && now_ms().saturating_sub(g.last_mouse_hook_ms.load(Ordering::Relaxed)) > 500
-            {
-                let anchor = crate::kvm_windows_ffi::capture_anchor(
-                    POINT {
-                        x: st.bounds.center().x,
-                        y: st.bounds.center().y,
-                    },
-                    st.bounds,
-                );
+            if let Some(anchor) = st.capture_anchor.filter(|_| {
+                st.active_remote.is_some()
+                    && now_ms().saturating_sub(g.last_mouse_hook_ms.load(Ordering::Relaxed)) > 500
+            }) {
                 let mut cur = POINT { x: 0, y: 0 };
                 // SAFETY: GetCursorPos reads current desktop cursor position.
                 let has_cursor = unsafe { GetCursorPos(&raw mut cur) != 0 };
@@ -220,6 +215,7 @@ fn place_entry_pointer(g: &WinGlobals, st: &mut WinDaemonState, point: Point) ->
 fn restore_capture(g: &WinGlobals, st: &mut WinDaemonState) -> bool {
     st.local_held_hids.extend(st.pre_entry_held_hids.drain());
     let capture = st.active_remote.take();
+    st.capture_anchor = None;
     st.cursor_hidden = false;
     let hwnd = g.hider_hwnd.load(Ordering::Relaxed);
     release_hider_on_gui_thread(hwnd);
@@ -325,6 +321,7 @@ pub fn run_daemon() {
             targets: Vec::new(),
             cursor_locked: false,
             active_remote: None,
+            capture_anchor: None,
             master_modifiers: ModifierKeys::default(),
             edge_dwell: EdgeDwell::default(),
             local_held_hids: HashSet::new(),

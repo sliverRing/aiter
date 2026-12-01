@@ -217,3 +217,22 @@ fn fractional_steps_carry_over() {
     assert_eq!(accumulate_steps(&mut carry, -0.5), -1);
     assert_eq!(accumulate_steps(&mut carry, f64::NAN), 0);
 }
+
+#[test]
+fn pushing_control_resets_motion_pacing_for_next_pointer() {
+    let outbox = SidecarOutbox::new(4, Duration::from_millis(40));
+    outbox.set_pointer(sample(1));
+    assert!(matches!(outbox.try_pop(), Some(Outgoing::Pointer(p)) if p == sample(1)));
+
+    outbox.push_control(KvmControlFrame::ForceReleaseMaster);
+    assert!(matches!(
+        outbox.try_pop(),
+        Some(Outgoing::Control(KvmControlFrame::ForceReleaseMaster))
+    ));
+
+    outbox.set_pointer(sample(2));
+    assert!(
+        matches!(outbox.try_pop(), Some(Outgoing::Pointer(p)) if p == sample(2)),
+        "first pointer sample after a control frame must not wait for pacing"
+    );
+}

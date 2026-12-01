@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { PeerLinkStatusSnapshot } from '@/core/contracts/generated';
-import { formatAppError, formatPeerError, translate } from '@/core/i18n';
+import { formatAppError, formatPeerError, translate, useI18nStore } from '@/core/i18n';
 import { normalizeIpcError } from '@/core/ipc/client';
 
 const ipcMocks = vi.hoisted(() => ({
@@ -15,6 +15,7 @@ const ipcMocks = vi.hoisted(() => ({
   peerLinkCancelBeam: vi.fn(),
   peerLinkGetBeamText: vi.fn(),
   peerLinkUpdateGrant: vi.fn(),
+  peerLinkPanicDisconnect: vi.fn(),
 }));
 
 vi.mock('@/core/ipc', () => ({
@@ -34,7 +35,7 @@ vi.mock('@/core/ipc', () => ({
   peerLinkGetBeamText: ipcMocks.peerLinkGetBeamText,
   peerLinkCheckAccessibility: ipcMocks.peerLinkCheckAccessibility,
   peerLinkToggleKvmLock: vi.fn(),
-  peerLinkPanicDisconnect: vi.fn(),
+  peerLinkPanicDisconnect: ipcMocks.peerLinkPanicDisconnect,
   peerLinkRevealBeam: vi.fn(),
   onPeerFileDrag: vi.fn(() => Promise.resolve(() => {})),
   onPeerBeamProgress: vi.fn(() => Promise.resolve(() => {})),
@@ -79,8 +80,8 @@ vi.mock('zustand', async () => {
 });
 
 import { KvmTopologyCard } from './KvmTopologyCard';
-import { PeerBeamPanel } from './PeerBeamPanel';
-import { peerConnectionSummary } from './PeerConnectionButton';
+import { PeerBeamPanel, resolveBeamTargetSelection, submitTextBeamDraft } from './PeerBeamPanel';
+import { PeerConnectionButton, peerConnectionSummary } from './PeerConnectionButton';
 import { PeerDevicesTab } from './PeerDevicesTab';
 import { shouldAnnounceInThisWindow } from './events';
 import { usePeerLinkStore } from './store';
@@ -326,21 +327,38 @@ describe('Peer Link & Seamless KVM store and components', () => {
         },
       ],
     };
-    const t = translate();
+    const prevPreference = useI18nStore.getState().preference;
     try {
-      vi.stubGlobal('navigator', { platform: 'MacIntel' });
-      const macHtml = renderToStaticMarkup(<PeerBeamPanel snapshot={mixedSnap} />);
-      expect(macHtml).toContain('Win11-PC');
-      expect(macHtml).toContain('uninstall.exe');
-      expect(macHtml).toContain(t('sidebar.menu.revealOs'));
-      expect(macHtml).toContain('你好世界');
+      for (const { locale, macLabel, winLabel } of [
+        {
+          locale: 'zh-CN' as const,
+          macLabel: '在访达中显示',
+          winLabel: '在资源管理器中显示',
+        },
+        {
+          locale: 'en-US' as const,
+          macLabel: 'Reveal in Finder',
+          winLabel: 'Reveal in File Explorer',
+        },
+      ]) {
+        useI18nStore.getState().setPreference(locale);
 
-      vi.stubGlobal('navigator', { platform: 'Win32' });
-      const winHtml = renderToStaticMarkup(<PeerBeamPanel snapshot={mixedSnap} />);
-      expect(winHtml).toContain(t('sidebar.menu.revealExplorer'));
-      expect(winHtml).not.toContain(t('sidebar.menu.revealOs'));
+        vi.stubGlobal('navigator', { platform: 'MacIntel' });
+        const macHtml = renderToStaticMarkup(<PeerBeamPanel snapshot={mixedSnap} />);
+        expect(macHtml).toContain('Win11-PC');
+        expect(macHtml).toContain('uninstall.exe');
+        expect(macHtml).toContain(macLabel);
+        expect(macHtml).not.toContain(winLabel);
+        expect(macHtml).toContain('你好世界');
+
+        vi.stubGlobal('navigator', { platform: 'Win32' });
+        const winHtml = renderToStaticMarkup(<PeerBeamPanel snapshot={mixedSnap} />);
+        expect(winHtml).toContain(winLabel);
+        expect(winHtml).not.toContain(macLabel);
+      }
     } finally {
       vi.unstubAllGlobals();
+      useI18nStore.getState().setPreference(prevPreference);
     }
   });
 
@@ -489,6 +507,10 @@ describe('Peer Link & Seamless KVM store and components', () => {
     expect(html).toContain('50%');
     expect(html).toContain(t('peerLink.beamCancelBtn'));
     expect(html).toContain(t('peerLink.beamViewFullBtn'));
+    const sendBtnMatch = html.match(
+      new RegExp(`<button[^>]*>[^]*?${t('peerLink.beamSendTextBtn')}[^]*?</button>`),
+    );
+    expect(sendBtnMatch?.[0]).toContain('<kbd');
 
     ipcMocks.peerLinkSendBeam.mockResolvedValue(snap);
     await usePeerLinkStore.getState().sendFiles('b'.repeat(64), ['/tmp/a.txt', '/tmp/b.txt']);
@@ -526,5 +548,96 @@ describe('Peer Link & Seamless KVM store and components', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('keeps draft recipient unbound when removed (UI-01), dedupes in-flight text sends (UI-02), and preserves newer draft on completion (UI-03)', async () => {
+    const basePeer = sampleSnapshot().trustedPeers[0];
+    if (!basePeer) throw new Error('missing peer');
+    const peerA = { ...basePeer, nodeId: 'a'.repeat(64), displayName: 'PeerA' };
+    const peerB = { ...basePeer, nodeId: 'b'.repeat(64), displayName: 'PeerB' };
+
+    // UI-01: removing PeerA with a non-empty draft clears selection instead of retargeting PeerB.
+    expect(resolveBeamTargetSelection(peerA.nodeId, [peerB], true)).toBe('');
+    expect(resolveBeamTargetSelection('', [peerB], true)).toBe('');
+    expect(resolveBeamTargetSelection(peerA.nodeId, [peerB], false)).toBe(peerB.nodeId);
+
+    // UI-02 & UI-03: concurrent submit ignored while in flight, and newer draft version survives.
+    let resolveFirst!: (ok: boolean) => void;
+    const sendBeam = vi.fn(
+      () =>
+        new Promise<boolean>((r) => {
+          resolveFirst = r;
+        }),
+    );
+    const clearDraft = vi.fn();
+    let version = 1;
+    const sendingRef = { current: false };
+    const setSending = vi.fn();
+
+    const first = submitTextBeamDraft({
+      selectedPeer: peerA,
+      draft: 'draft-v1',
+      draftVersion: version,
+      getCurrentVersion: () => version,
+      sendingRef,
+      setSending,
+      sendBeam,
+      clearDraft,
+    });
+    const duplicate = await submitTextBeamDraft({
+      selectedPeer: peerA,
+      draft: 'draft-v1',
+      draftVersion: version,
+      getCurrentVersion: () => version,
+      sendingRef,
+      setSending,
+      sendBeam,
+      clearDraft,
+    });
+    expect(duplicate).toBe(false);
+    expect(sendBeam).toHaveBeenCalledTimes(1);
+
+    // User edits draft to v2 while v1 is in flight -> completion must NOT clear draft.
+    version = 2;
+    resolveFirst(true);
+    expect(await first).toBe(true);
+    expect(clearDraft).not.toHaveBeenCalled();
+    expect(sendingRef.current).toBe(false);
+
+    // Next submit with matching version clears draft cleanly.
+    const second = submitTextBeamDraft({
+      selectedPeer: peerA,
+      draft: 'draft-v2',
+      draftVersion: version,
+      getCurrentVersion: () => version,
+      sendingRef,
+      setSending,
+      sendBeam: vi.fn(async () => true),
+      clearDraft,
+    });
+    expect(await second).toBe(true);
+    expect(clearDraft).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders an independent titlebar panic disconnect button only when connected (UX-09)', async () => {
+    const t = translate();
+    const snap = sampleSnapshot();
+    usePeerLinkStore.setState({ snapshot: { ...snap, trustedPeers: [] } });
+    const idleHtml = renderToStaticMarkup(
+      <PeerConnectionButton packId="default" open={false} onClick={() => {}} />,
+    );
+    expect(idleHtml).not.toContain(t('peerLink.panicDisconnectBtn'));
+
+    usePeerLinkStore.setState({ snapshot: snap });
+    const connectedHtml = renderToStaticMarkup(
+      <PeerConnectionButton packId="default" open={false} onClick={() => {}} />,
+    );
+    expect(connectedHtml.replaceAll('&amp;', '&')).toContain(t('titlebar.peerLinkAria'));
+    expect(connectedHtml.replaceAll('&amp;', '&')).toContain(t('peerLink.panicDisconnectBtn'));
+    expect(connectedHtml.match(/<button/g)?.length).toBe(2);
+
+    ipcMocks.peerLinkPanicDisconnect.mockResolvedValue({ ...snap, trustedPeers: [] });
+    await usePeerLinkStore.getState().panicDisconnect();
+    expect(ipcMocks.peerLinkPanicDisconnect).toHaveBeenCalledTimes(1);
   });
 });

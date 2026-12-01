@@ -7,7 +7,13 @@ use tauri::State;
 
 use crate::contracts::{EnvSummary, PathRegisterPlan, PathRegisterResult};
 use crate::error::{AppError, ErrorCode};
+#[cfg(windows)]
 use crate::services::path_register::{apply_path_register, plan_path_register, undo_path_register};
+#[cfg(not(windows))]
+use crate::services::path_register::{
+    apply_path_register_with_zdotdir, plan_path_register_with_zdotdir,
+    registered_dirs_with_zdotdir, resolve_user_zdotdir, undo_path_register_with_zdotdir,
+};
 use crate::AppState;
 
 #[cfg(not(windows))]
@@ -46,7 +52,8 @@ pub async fn env_plan_path_register(
         {
             let resolved = env_service.get_or_probe();
             let home = resolve_home_dir(&resolved.env_map)?;
-            plan_path_register(&target_dir, &resolved.shell, &home)
+            let zdotdir = resolve_user_zdotdir(&resolved.env_map);
+            plan_path_register_with_zdotdir(&target_dir, &resolved.shell, &home, zdotdir.as_deref())
         }
     })
     .await
@@ -67,7 +74,13 @@ pub async fn env_apply_path_register(
         let res = {
             let resolved = env_service.get_or_probe();
             let home = resolve_home_dir(&resolved.env_map)?;
-            apply_path_register(&target_dir, &resolved.shell, &home)?
+            let zdotdir = resolve_user_zdotdir(&resolved.env_map);
+            apply_path_register_with_zdotdir(
+                &target_dir,
+                &resolved.shell,
+                &home,
+                zdotdir.as_deref(),
+            )?
         };
         let _ = env_service.refresh();
         cfg.clear_detect_cache();
@@ -91,7 +104,13 @@ pub async fn env_undo_path_register(
         let res = {
             let resolved = env_service.get_or_probe();
             let home = resolve_home_dir(&resolved.env_map)?;
-            undo_path_register(&target_dir, &resolved.shell, &home)?
+            let zdotdir = resolve_user_zdotdir(&resolved.env_map);
+            undo_path_register_with_zdotdir(
+                &target_dir,
+                &resolved.shell,
+                &home,
+                zdotdir.as_deref(),
+            )?
         };
         let _ = env_service.refresh();
         cfg.clear_detect_cache();
@@ -117,9 +136,11 @@ pub async fn env_list_path_registrations(
         #[cfg(not(windows))]
         {
             let resolved = env_service.get_or_probe();
-            crate::services::path_register::registered_dirs(
+            let zdotdir = resolve_user_zdotdir(&resolved.env_map);
+            registered_dirs_with_zdotdir(
                 &resolved.shell,
                 &resolve_home_dir(&resolved.env_map)?,
+                zdotdir.as_deref(),
             )
         }
     })

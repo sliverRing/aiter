@@ -1,9 +1,13 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use uuid::Uuid;
 
-use super::{apply_path_register, plan_path_register, undo_path_register};
+use super::{
+    apply_path_register, apply_path_register_with_zdotdir, plan_path_register,
+    plan_path_register_with_zdotdir, registered_dirs_with_zdotdir, resolve_user_zdotdir,
+    undo_path_register, undo_path_register_with_zdotdir,
+};
 
 fn temp_home(tag: &str) -> (PathBuf, PathBuf) {
     let root = std::env::temp_dir().join(format!("aiter-path-reg-{tag}-{}", Uuid::new_v4()));
@@ -141,5 +145,70 @@ fn preserves_symlink_permissions_and_existing_recovery_file(
     assert_eq!(fs::read(&real)?, original);
     assert_eq!(fs::metadata(&real)?.permissions().mode() & 0o777, 0o640);
     assert_eq!(fs::read_link(rc)?, real);
+    Ok(())
+}
+
+#[test]
+fn zsh_uses_custom_zdotdir_and_skips_aiter_integration_dir(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::collections::HashMap;
+    let root = tempfile::tempdir()?;
+    let home = root.path().join("home");
+    let custom_zdotdir = root.path().join("zsh-config");
+    let aiter_si_dir = root.path().join("aiter-si");
+    let bin_dir = root.path().join("bin");
+    fs::create_dir_all(&home)?;
+    fs::create_dir_all(&custom_zdotdir)?;
+    fs::create_dir_all(&aiter_si_dir)?;
+    fs::create_dir_all(&bin_dir)?;
+    fs::write(custom_zdotdir.join(".zshrc"), "# user custom zdotdir\n")?;
+    fs::write(
+        aiter_si_dir.join(".zshrc"),
+        "# Aiter shell integration (.zshrc)\n",
+    )?;
+
+    let mut si_only = HashMap::new();
+    si_only.insert(
+        "ZDOTDIR".to_string(),
+        aiter_si_dir.to_string_lossy().to_string(),
+    );
+    assert_eq!(resolve_user_zdotdir(&si_only), None);
+
+    let mut env_map = HashMap::new();
+    env_map.insert(
+        "ZDOTDIR".to_string(),
+        aiter_si_dir.to_string_lossy().to_string(),
+    );
+    env_map.insert(
+        "AITER_ORIG_ZDOTDIR".to_string(),
+        custom_zdotdir.to_string_lossy().to_string(),
+    );
+    let resolved_zdot = resolve_user_zdotdir(&env_map);
+    assert_eq!(resolved_zdot.as_deref(), Some(custom_zdotdir.as_path()));
+
+    let bin = bin_dir.to_string_lossy().to_string();
+    let plan = plan_path_register_with_zdotdir(&bin, "/bin/zsh", &home, resolved_zdot.as_deref())?;
+    assert_eq!(
+        Path::new(&plan.config_path),
+        custom_zdotdir.join(".zshrc").as_path()
+    );
+
+    let applied =
+        apply_path_register_with_zdotdir(&bin, "/bin/zsh", &home, resolved_zdot.as_deref())?;
+    assert!(applied.applied);
+    assert!(!home.join(".zshrc").exists());
+    assert!(fs::read_to_string(custom_zdotdir.join(".zshrc"))?.contains(&bin));
+    assert_eq!(
+        registered_dirs_with_zdotdir("/bin/zsh", &home, resolved_zdot.as_deref())?,
+        vec![bin.clone()]
+    );
+
+    let undone =
+        undo_path_register_with_zdotdir(&bin, "/bin/zsh", &home, resolved_zdot.as_deref())?;
+    assert!(undone.applied);
+    assert_eq!(
+        fs::read_to_string(custom_zdotdir.join(".zshrc"))?,
+        "# user custom zdotdir\n"
+    );
     Ok(())
 }

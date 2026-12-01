@@ -79,6 +79,9 @@ impl<C, P> FrameOutbox<C, P> {
         let order = inner.next_order;
         inner.next_order = order.wrapping_add(1);
         inner.controls.push_back((order, frame));
+        // A discrete control (such as ScreenEnter or MouseButton) resets motion pacing so the
+        // very next pointer update leaves immediately without waiting for the coalesce window.
+        inner.last_pointer_at = None;
         drop(inner);
         self.ready.notify_one();
         true

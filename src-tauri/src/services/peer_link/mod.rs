@@ -705,7 +705,7 @@ impl PeerLinkService {
     }
 
     pub fn panic_disconnect(&self) -> PeerLinkStatusSnapshot {
-        self.kvm.stop_all(&self.as_kvm_weak_sink());
+        // Cut live transport grants and streams first so no further remote input can cross.
         if let Ok(mut map) = self.live_peers.write() {
             for (_, entry) in map.drain() {
                 entry.input_peer.revoke();
@@ -713,6 +713,7 @@ impl PeerLinkService {
             }
         }
         self.cancel_pairings();
+        self.kvm.stop_all(&self.as_kvm_weak_sink());
         let _ = self.history.record_peer_audit(
             "all",
             "All Peers",

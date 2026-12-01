@@ -57,3 +57,50 @@ fn window_session_handles_single_close_and_crash_loop_quarantine() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+fn dummy_window(label: &str) -> SavedWindowEntry {
+    SavedWindowEntry {
+        window_label: label.to_string(),
+        workspace_kind: WorkspaceKind::LocalProject,
+        project_root: Some(format!("/repo/{label}")),
+        scratch_cwd: None,
+        remote_host_id: None,
+        remote_root: None,
+        focused: true,
+        x: Some(10),
+        y: Some(20),
+        width: Some(1200),
+        height: Some(800),
+    }
+}
+
+#[test]
+fn ordered_window_session_rejects_stale_and_post_quit_writes() -> Result<(), crate::error::AppError>
+{
+    let dir = std::env::temp_dir().join(format!("aiter-hist-order-{}", Uuid::new_v4()));
+    fs::create_dir_all(&dir).map_err(|e| {
+        crate::error::AppError::new(crate::error::ErrorCode::ConfigIoError, e.to_string())
+    })?;
+    let svc = HistoryService::new(dir.clone())?;
+
+    let seq1 = svc.next_window_session_seq();
+    let seq2 = svc.next_window_session_seq();
+    let seq3 = svc.next_window_session_seq();
+    let seq4 = svc.next_window_session_seq();
+
+    assert!(svc.save_window_session_ordered(seq2, vec![dummy_window("w2")], false)?);
+    assert!(!svc.save_window_session_ordered(seq1, vec![dummy_window("w1")], false)?);
+    assert!(svc.save_window_session_ordered(seq3, vec![dummy_window("w-final")], true)?);
+    assert!(!svc.save_window_session_ordered(seq2, vec![dummy_window("w-stale")], false)?);
+    assert!(!svc.save_window_session_ordered(seq4, vec![dummy_window("w-late")], false)?);
+    svc.remove_window_from_session("w-final")?;
+
+    let raw = fs::read_to_string(dir.join("windows_session.json")).unwrap_or_default();
+    assert!(raw.contains(r#""cleanQuit": true"#));
+    assert!(raw.contains("w-final"));
+    assert!(!raw.contains("w-stale"));
+    assert!(!raw.contains("w-late"));
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}

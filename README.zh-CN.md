@@ -112,7 +112,7 @@ pnpm build:app          # 构建并签名打包本机安装包
 
 - **使用指南**：[简体中文](./docs/zh-CN/user-guide.md) · [English](./docs/en/user-guide.md) — 日常工作流、CLI 联动、SSH 远程工作台与项目隔离、数据库安全锁与 `aiter-mcp` 配置。
 - **架构设计**：[简体中文](./docs/zh-CN/architecture.md) · [English](./docs/en/architecture.md) — 前后端分层边界、五大单一真源（SSOT）、PTY 进程回收与安全模型。
-- **视觉与皮肤系统**：[简体中文](./docs/zh-CN/design-system.md) · [English](./docs/en/design-system.md) — 12 套皮肤与语义 Token 体系、11 套编译期校验 SVG 图标包、毛玻璃与实底规范。
+- **视觉与皮肤系统**：[简体中文](./docs/zh-CN/design-system.md) · [English](./docs/en/design-system.md) — 13 套皮肤与语义 Token 体系、12 套编译期校验 SVG 图标包、毛玻璃与实底规范。
 - **本地开发与构建**：[简体中文](./docs/zh-CN/development.md) · [English](./docs/en/development.md) — 契约生成（`ts-rs`）、10 道自动化门禁（`pnpm verify`）、测试规范与打包流程。
 
 ---

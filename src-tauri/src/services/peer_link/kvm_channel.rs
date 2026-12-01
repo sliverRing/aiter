@@ -25,6 +25,7 @@ struct QueuedControl {
 
 struct ControlQueue {
     items: Mutex<VecDeque<QueuedControl>>,
+    first_motion_capture: Mutex<Option<u64>>,
     closed: AtomicBool,
     notify: Notify,
 }
@@ -33,8 +34,58 @@ impl ControlQueue {
     fn new() -> Self {
         Self {
             items: Mutex::new(VecDeque::with_capacity(64)),
+            first_motion_capture: Mutex::new(None),
             closed: AtomicBool::new(false),
             notify: Notify::new(),
+        }
+    }
+
+    fn reset_first_motion(&self) {
+        if let Ok(mut slot) = self.first_motion_capture.lock() {
+            *slot = None;
+        }
+    }
+
+    fn claim_first_motion(&self, capture: u64) -> bool {
+        let Ok(mut slot) = self.first_motion_capture.lock() else {
+            return false;
+        };
+        if *slot == Some(capture) {
+            false
+        } else {
+            *slot = Some(capture);
+            true
+        }
+    }
+
+    fn enqueue_control(
+        &self,
+        latest: &watch::Sender<Option<PointerSample>>,
+        frame: KvmControlFrame,
+    ) {
+        let mut last_motion = None;
+        if matches!(frame, KvmControlFrame::ScreenEnter { .. }) {
+            self.reset_first_motion();
+        } else if let KvmControlFrame::ScreenLeave { returned_capture } = &frame {
+            // Take this capture's tail before the next entry can replace the watch value.
+            latest.send_if_modified(|cur| {
+                last_motion = cur.take_if(|p| returned_capture.is_none_or(|id| id == p.capture));
+                last_motion.is_some()
+            });
+        }
+        self.push(frame, last_motion);
+    }
+
+    fn enqueue_motion(
+        &self,
+        latest: &watch::Sender<Option<PointerSample>>,
+        pointer: PointerSample,
+    ) {
+        if self.claim_first_motion(pointer.capture) || pointer.seq == 1 {
+            // A datagram can arrive before ScreenEnter, or seq=1 can be coalesced in the sidecar outbox.
+            self.enqueue_control(latest, KvmControlFrame::Pointer { pointer });
+        } else {
+            latest.send_replace(Some(pointer));
         }
     }
 
@@ -101,24 +152,11 @@ impl KvmChannel {
         Self { controls, latest }
     }
     pub fn control(&self, _conn: &Connection, frame: KvmControlFrame) {
-        let mut last_motion = None;
-        if let KvmControlFrame::ScreenLeave { returned_capture } = &frame {
-            // Take this capture's tail before the next entry can replace the watch value.
-            self.latest.send_if_modified(|latest| {
-                last_motion = latest.take_if(|p| returned_capture.is_none_or(|id| id == p.capture));
-                last_motion.is_some()
-            });
-        }
-        self.controls.push(frame, last_motion);
+        self.controls.enqueue_control(&self.latest, frame);
     }
     pub fn motion(&self, conn: &Connection, pointer: PointerSample) {
         let _ = conn.send_datagram(pointer.encode().to_vec().into());
-        if pointer.seq == 1 {
-            // A datagram can arrive before ScreenEnter. Order the first move with entry as well.
-            self.control(conn, KvmControlFrame::Pointer { pointer });
-        } else {
-            self.latest.send_replace(Some(pointer));
-        }
+        self.controls.enqueue_motion(&self.latest, pointer);
     }
 }
 async fn run(
@@ -237,6 +275,50 @@ mod tests {
         assert!(!queue.closed.load(Ordering::Acquire));
         let len = queue.items.lock().map_or(0, |items| items.len());
         assert_eq!(len, CONTROL_QUEUE_CAPACITY);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn coalesced_first_motion_mirrors_reliably_behind_screen_enter(
+    ) -> Result<(), &'static str> {
+        let queue = ControlQueue::new();
+        let (latest, _rx) = watch::channel(None);
+        let entry = PointerSample {
+            capture: 42,
+            seq: 0,
+            point: Point::new(0, 500),
+        };
+        queue.enqueue_control(
+            &latest,
+            KvmControlFrame::ScreenEnter {
+                target_node_id: "peer-1".into(),
+                pointer: entry,
+                modifiers: 0,
+            },
+        );
+        // Simulate seq=1,2 coalesced away inside the sidecar outbox before arrival here.
+        let merged_first = PointerSample {
+            capture: 42,
+            seq: 3,
+            point: Point::new(18, 500),
+        };
+        let later = PointerSample {
+            capture: 42,
+            seq: 4,
+            point: Point::new(35, 500),
+        };
+        queue.enqueue_motion(&latest, merged_first);
+        queue.enqueue_motion(&latest, later);
+
+        let first = queue.recv().await.ok_or("ScreenEnter missing")?;
+        assert!(matches!(first.frame, KvmControlFrame::ScreenEnter { .. }));
+        let second = queue.recv().await.ok_or("reliable first Pointer missing")?;
+        assert!(
+            matches!(second.frame, KvmControlFrame::Pointer { pointer } if pointer == merged_first),
+            "first post-entry motion with coalesced seq must be mirrored reliably behind ScreenEnter"
+        );
+        assert_eq!(queue.items.lock().map_or(99, |items| items.len()), 0);
+        assert_eq!(*latest.borrow(), Some(later));
         Ok(())
     }
 }

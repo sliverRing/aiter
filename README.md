@@ -112,7 +112,7 @@ Every guide is maintained in both English and Simplified Chinese. Start at the *
 
 - **User Guide**: [English](./docs/en/user-guide.md) · [简体中文](./docs/zh-CN/user-guide.md) — Daily workflows, `aiter ctl` automation, SSH Workbench & scoped remotes, database write guards, and `aiter-mcp`.
 - **Architecture**: [English](./docs/en/architecture.md) · [简体中文](./docs/zh-CN/architecture.md) — Frontend/Rust layering, the 5 Single Sources of Truth (SSOT), PTY process-group cleanup, and security model.
-- **Design & Skin System**: [English](./docs/en/design-system.md) · [简体中文](./docs/zh-CN/design-system.md) — 12 built-in skins, semantic CSS tokens, 11 compile-time verified SVG icon packs, and glass/opaque modes.
+- **Design & Skin System**: [English](./docs/en/design-system.md) · [简体中文](./docs/zh-CN/design-system.md) — 13 built-in skins, semantic CSS tokens, 12 compile-time verified SVG icon packs, and glass/opaque modes.
 - **Development & Build**: [English](./docs/en/development.md) · [简体中文](./docs/zh-CN/development.md) — `ts-rs` contract codegen, the 10-stage `pnpm verify` pipeline, testing notes, and packaging.
 
 ---

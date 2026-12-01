@@ -1,0 +1,304 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { pathToFileURL } from 'node:url';
+import {
+  buildDockerContainerScript,
+  parseBuildLinuxArgs,
+  writeBundleChecksums,
+} from './build-linux-packages.mjs';
+import { compareDirectories } from './gen-contracts.mjs';
+import { SIDECARS, resolveTargetDir } from './stage-sidecar-bins.mjs';
+import { formatLiveSummary } from './verify-live-app.mjs';
+import { verifyFullRelease } from './verify-release.mjs';
+
+function makeFullReleaseCandidate() {
+  const context = { tag: 'v0.0.2', commit: '1'.repeat(40), releaseId: '12' };
+  const release = { draft: true, tag_name: context.tag, id: 12, assets: [] };
+  const proofs = {};
+  const sums = [];
+
+  for (const [index, arch] of ['aarch64', 'x64'].entries()) {
+    const sha256 = String(index + 2).repeat(64);
+    const archiveSha256 = String(index + 4).repeat(64);
+    const name = `Aiter_0.0.2_${arch}.dmg`;
+    const archive = `Aiter_${arch}.app.tar.gz`;
+    proofs[arch] = {
+      arch,
+      tag: context.tag,
+      commit: context.commit,
+      release: context.releaseId,
+      name,
+      sha256,
+      archive,
+      archiveSha256,
+      appCdHash: 'a'.repeat(40),
+      notarizationId: '00000000-0000-0000-0000-000000000001',
+    };
+    for (const [filename, hash] of [
+      [name, sha256],
+      [archive, archiveSha256],
+    ]) {
+      release.assets.push({ name: filename, state: 'uploaded', digest: `sha256:${hash}` });
+      sums.push(`${hash}  ${filename}`);
+    }
+  }
+
+  for (const [index, filename] of [
+    'Aiter_0.0.2_x64-setup.exe',
+    'Aiter_0.0.2_amd64.deb',
+    'Aiter_0.0.2_amd64.AppImage',
+  ].entries()) {
+    const hash = String(index + 6).repeat(64);
+    release.assets.push({ name: filename, state: 'uploaded', digest: `sha256:${hash}` });
+    sums.push(`${hash}  ${filename}`);
+  }
+
+  const sumsText = () => sums.join('\n');
+  const syncManifestDigest = () => {
+    const existing = release.assets.find((item) => item.name === 'SHA256SUMS.txt');
+    const digest = `sha256:${createHash('sha256').update(sumsText()).digest('hex')}`;
+    if (existing) {
+      existing.digest = digest;
+    } else {
+      release.assets.push({ name: 'SHA256SUMS.txt', state: 'uploaded', digest });
+    }
+  };
+  syncManifestDigest();
+
+  return {
+    context,
+    release,
+    proofs,
+    sums,
+    syncManifestDigest,
+    check: () => verifyFullRelease(release, proofs, sumsText(), context),
+  };
+}
+
+test('ARCH-03: accepts complete 7-artifact release and rejects missing/stale/tampered assets', () => {
+  makeFullReleaseCandidate().check();
+
+  const cases = [
+    [
+      'missing Windows NSIS installer',
+      (c) => {
+        c.release.assets = c.release.assets.filter((a) => !a.name.endsWith('.exe'));
+        c.sums.splice(
+          c.sums.findIndex((l) => l.endsWith('.exe')),
+          1,
+        );
+        c.syncManifestDigest();
+      },
+    ],
+    [
+      'missing Linux DEB package',
+      (c) => {
+        c.release.assets = c.release.assets.filter((a) => !a.name.endsWith('.deb'));
+        c.sums.splice(
+          c.sums.findIndex((l) => l.endsWith('.deb')),
+          1,
+        );
+        c.syncManifestDigest();
+      },
+    ],
+    [
+      'missing Linux AppImage',
+      (c) => {
+        c.release.assets = c.release.assets.filter((a) => !a.name.endsWith('.AppImage'));
+        c.sums.splice(
+          c.sums.findIndex((l) => l.endsWith('.AppImage')),
+          1,
+        );
+        c.syncManifestDigest();
+      },
+    ],
+    [
+      'stale version Windows installer',
+      (c) => {
+        const asset = c.release.assets.find((a) => a.name.endsWith('.exe'));
+        asset.name = 'Aiter_0.0.1_x64-setup.exe';
+        const idx = c.sums.findIndex((l) => l.endsWith('.exe'));
+        c.sums[idx] = c.sums[idx].replace('0.0.2', '0.0.1');
+        c.syncManifestDigest();
+      },
+    ],
+    [
+      'tampered Linux asset digest',
+      (c) => {
+        const asset = c.release.assets.find((a) => a.name.endsWith('.AppImage'));
+        asset.digest = `sha256:${'f'.repeat(64)}`;
+      },
+    ],
+    [
+      'duplicate checksum line',
+      (c) => {
+        c.sums.push(c.sums[4]);
+        c.syncManifestDigest();
+      },
+    ],
+    [
+      'extra unexpected release asset',
+      (c) => {
+        c.release.assets.push({
+          name: 'Aiter_0.0.1_amd64.deb',
+          state: 'uploaded',
+          digest: `sha256:${'e'.repeat(64)}`,
+        });
+      },
+    ],
+  ];
+
+  for (const [, mutate] of cases) {
+    const candidate = makeFullReleaseCandidate();
+    mutate(candidate);
+    assert.throws(candidate.check);
+  }
+
+  const workflow = fs.readFileSync(path.resolve('.github/workflows/release.yml'), 'utf8');
+  assert.match(workflow, /scripts\/verify-release\.mjs/);
+  assert.doesNotMatch(workflow, /if-no-files-found:\s*ignore\b/);
+});
+
+test('ARCH-04 & ARCH-05: Linux sidecars reuse stage-sidecar-bins and strict AppImage+DEB checks fail if incomplete', () => {
+  assert.deepEqual(SIDECARS, ['aiter-mcp', 'aiter-ctl', 'aiter-kvm']);
+  assert.equal(
+    resolveTargetDir({ CARGO_TARGET_DIR: '/tmp/aiter-linux-target' }, '/repo', '/repo/src-tauri'),
+    '/tmp/aiter-linux-target',
+  );
+  assert.equal(
+    resolveTargetDir({}, '/repo', '/repo/src-tauri'),
+    path.join('/repo/src-tauri', 'target'),
+  );
+
+  const script = buildDockerContainerScript({
+    spec: { triple: 'x86_64-unknown-linux-gnu' },
+    uid: 1000,
+    gid: 1000,
+    bundleArg: parseBuildLinuxArgs(['--verify']).bundleArg,
+  });
+  assert.match(script, /node scripts\/stage-sidecar-bins\.mjs --target x86_64-unknown-linux-gnu/);
+  assert.match(script, /aiter-kvm-x86_64-unknown-linux-gnu/);
+  assert.doesNotMatch(script, /AppImage bundling skipped/);
+
+  const tmpBundle = fs.mkdtempSync(path.join(os.tmpdir(), 'aiter-linux-bundle-'));
+  try {
+    const debDir = path.join(tmpBundle, 'deb');
+    const appImageDir = path.join(tmpBundle, 'appimage');
+    fs.mkdirSync(debDir, { recursive: true });
+    fs.writeFileSync(path.join(debDir, 'Aiter_0.0.2_amd64.deb'), 'deb-bytes');
+
+    assert.throws(
+      () => writeBundleChecksums(tmpBundle),
+      /Missing required Linux bundle artifact\(s\): appimage/,
+    );
+
+    const debOnly = writeBundleChecksums(tmpBundle, parseBuildLinuxArgs(['--deb-only']));
+    assert.equal(debOnly.length, 1);
+
+    fs.mkdirSync(appImageDir, { recursive: true });
+    fs.writeFileSync(path.join(appImageDir, 'Aiter_0.0.2_amd64.AppImage'), 'appimage-bytes');
+    const both = writeBundleChecksums(tmpBundle, parseBuildLinuxArgs(['--verify']));
+    assert.equal(both.length, 2);
+  } finally {
+    fs.rmSync(tmpBundle, { recursive: true, force: true });
+  }
+});
+
+test('ARCH-06 & ARCH-07: live verifier never runs pkill and accurately distinguishes PASS vs SKIP', () => {
+  const src = fs.readFileSync(path.resolve('scripts/verify-live-app.mjs'), 'utf8');
+  assert.doesNotMatch(src, /pkill/);
+  assert.match(src, /--check-accessibility/);
+
+  const linuxSummary = formatLiveSummary(
+    [
+      { id: '1/4', name: 'Rust live_workbench_e2e', status: 'PASS', detail: 'passed' },
+      { id: '2/4', name: 'macOS codesign', status: 'SKIP', detail: 'macOS-only' },
+      { id: '3/4', name: 'MCP stdio', status: 'SKIP', detail: 'not built' },
+      { id: '4/4', name: 'App launch', status: 'SKIP', detail: 'macOS-only' },
+    ],
+    'linux',
+  );
+  assert.match(linuxSummary, /1\/4 PASSED, 3 SKIPPED/);
+  assert.doesNotMatch(linuxSummary, /All 4 real-machine live verification stages PASSED/);
+
+  const macSummary = formatLiveSummary(
+    [
+      { id: '1/4', name: 'Rust live_workbench_e2e', status: 'PASS', detail: 'passed' },
+      { id: '2/4', name: 'macOS codesign', status: 'PASS', detail: 'verified' },
+      { id: '3/4', name: 'MCP stdio', status: 'PASS', detail: 'passed' },
+      { id: '4/4', name: 'App launch', status: 'PASS', detail: 'passed' },
+    ],
+    'darwin',
+  );
+  assert.match(macSummary, /All 4 real-machine live verification stages PASSED\./);
+});
+
+test('ARCH-08: compareDirectories ignores CRLF vs LF differences while catching content diffs', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aiter-contracts-crlf-'));
+  try {
+    const expectedDir = path.join(tmpDir, 'expected');
+    const actualDir = path.join(tmpDir, 'actual');
+    fs.mkdirSync(expectedDir, { recursive: true });
+    fs.mkdirSync(actualDir, { recursive: true });
+
+    fs.writeFileSync(
+      path.join(expectedDir, 'Demo.ts'),
+      'export interface Demo {\n  ok: boolean;\n}\n',
+    );
+    fs.writeFileSync(
+      path.join(actualDir, 'Demo.ts'),
+      'export interface Demo {\r\n  ok: boolean;\r\n}\r\n',
+    );
+    assert.deepEqual(compareDirectories(expectedDir, actualDir), []);
+
+    fs.writeFileSync(
+      path.join(actualDir, 'Demo.ts'),
+      'export interface Demo {\r\n  ok: string;\r\n}\r\n',
+    );
+    assert.deepEqual(compareDirectories(expectedDir, actualDir), [
+      'Out-of-sync contract content: Demo.ts',
+    ]);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('UI-05: 0.x tags resolve to preview channel and render preview badge cleanly', async (t) => {
+  const syncScript = path.resolve('official-website/sync-changelog.mjs');
+  if (!fs.existsSync(syncScript)) {
+    t.skip('official-website/ is local-only and absent in CI checkout');
+    return;
+  }
+  const { renderStaticFallbackBlock, resolveReleaseChannel } = await import(
+    pathToFileURL(syncScript).href
+  );
+
+  assert.equal(resolveReleaseChannel('v0.0.2'), 'preview');
+  assert.equal(resolveReleaseChannel('v0.9.5'), 'preview');
+  assert.equal(resolveReleaseChannel('v1.0.0-rc.1'), 'preview');
+  assert.equal(resolveReleaseChannel('v1.0.0'), 'stable');
+  assert.equal(resolveReleaseChannel('v0.0.2', 'stable'), 'stable');
+  assert.throws(() => resolveReleaseChannel('v0.0.2', 'nightly'));
+
+  const previewHtml = renderStaticFallbackBlock({
+    version: '0.0.2',
+    date: '2026-12-01',
+    channel: 'preview',
+    'zh-CN': { title: 'v0.0.2 公开预览版', summary: '测试摘要' },
+  });
+  assert.match(previewHtml, /cl-badge preview">预览版</);
+  assert.doesNotMatch(previewHtml, /is-stable/);
+
+  const stableHtml = renderStaticFallbackBlock({
+    version: '1.0.0',
+    date: '2026-12-15',
+    channel: 'stable',
+    'zh-CN': { title: 'v1.0.0 正式版', summary: '正式摘要' },
+  });
+  assert.match(stableHtml, /is-stable/);
+  assert.match(stableHtml, /cl-badge stable">正式版</);
+});

@@ -294,8 +294,11 @@ fn session_for_save(app_handle: &tauri::AppHandle) -> Option<Vec<SavedWindowEntr
 fn save_quit_session(app_handle: &tauri::AppHandle) {
     let state = app_handle.state::<AppState>();
     if !state.app_quitting.swap(true, Ordering::SeqCst) {
+        let seq = state.history_service.next_window_session_seq();
         if let Some(entries) = session_for_save(app_handle) {
-            let _ = state.history_service.save_window_session(entries, true);
+            let _ = state
+                .history_service
+                .save_window_session_ordered(seq, entries, true);
         }
     }
 }
@@ -313,9 +316,10 @@ pub(crate) fn sync_live_window_session(app_handle: &tauri::AppHandle) {
     let Some(entries) = session_for_save(app_handle) else {
         return;
     };
+    let seq = state.history_service.next_window_session_seq();
     let hist = state.history_service.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let _ = hist.save_window_session(entries, false);
+        let _ = hist.save_window_session_ordered(seq, entries, false);
     });
 }
 

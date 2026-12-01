@@ -950,3 +950,57 @@ async fn ping_once_succeeds_over_real_quic_and_handles_close(
     assert!(!probe_ping_once(&out, std::time::Duration::from_millis(200)).await);
     Ok(())
 }
+
+#[tokio::test]
+async fn panic_disconnect_immediately_closes_live_connection_and_revokes_input(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use super::kvm_coordinator::KvmOutboundSink;
+    use super::transport::{build_quic_client_config, build_quic_server_config};
+
+    let tmp = tempfile::tempdir()?;
+    let secrets = Arc::new(MemSecretStore::default());
+    let svc = PeerLinkService::new(
+        tmp.path(),
+        secrets.clone(),
+        HistoryService::new(tmp.path().to_owned())?,
+        Arc::new(SilentSink),
+    );
+    let my_id = svc
+        .identity
+        .load_for_listener(secrets.as_ref())?
+        .node_id
+        .clone();
+    let peer = NodeIdentity::from_seed([82; 32])?;
+    let a = NodeIdentity::from_seed([81; 32])?;
+    let server_cfg = build_quic_server_config(&peer, Arc::new(OnlyPeer(a.node_id.clone())))?;
+    let server = quinn::Endpoint::server(server_cfg, "127.0.0.1:0".parse()?)?;
+    let client = quinn::Endpoint::client("127.0.0.1:0".parse()?)?;
+    let dial = client.connect_with(
+        build_quic_client_config(&a, Some(peer.node_id.clone()))?,
+        server.local_addr()?,
+        "peer.aiter.local",
+    )?;
+    let _ = my_id;
+    let (out, incoming) = tokio::join!(dial, async {
+        server
+            .accept()
+            .await
+            .ok_or("closed")?
+            .await
+            .map_err(Box::<dyn std::error::Error>::from)
+    });
+    let (out, incoming) = (out?, incoming?);
+
+    assert!(svc.insert_live_connection(&peer.node_id, out, true));
+    let input = svc.input_peer(&peer.node_id).ok_or("missing input peer")?;
+    svc.panic_disconnect();
+
+    assert!(!input.allowed(), "input grant must be revoked immediately");
+    assert!(svc.input_peer(&peer.node_id).is_none());
+    let reason = tokio::time::timeout(std::time::Duration::from_secs(2), incoming.closed()).await?;
+    assert!(matches!(
+        reason,
+        quinn::ConnectionError::ApplicationClosed(app) if app.error_code == 99_u32.into()
+    ));
+    Ok(())
+}

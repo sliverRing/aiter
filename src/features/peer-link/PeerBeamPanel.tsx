@@ -1,6 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
-import type { PeerBeamItem, PeerLinkStatusSnapshot } from '@/core/contracts/generated';
+import type {
+  PeerBeamItem,
+  PeerBeamSendRequest,
+  PeerLinkStatusSnapshot,
+  TrustedPeerInfo,
+} from '@/core/contracts/generated';
 import { formatPeerError, peerReasonMessage, useI18n } from '@/core/i18n';
 import {
   clipboardWriteText,
@@ -42,6 +47,61 @@ function formatBeamTime(ms: number): string {
   return `${hh}:${mm}`;
 }
 
+export function resolveBeamTargetSelection(
+  currentTargetId: string,
+  validPeers: readonly TrustedPeerInfo[],
+  hasDraft: boolean,
+): string {
+  if (currentTargetId) {
+    if (validPeers.some((peer) => peer.nodeId === currentTargetId)) {
+      return currentTargetId;
+    }
+    if (hasDraft) {
+      return '';
+    }
+  } else if (hasDraft) {
+    return '';
+  }
+  const preferred = validPeers.find((peer) => isPeerReachable(peer)) ?? validPeers[0];
+  return preferred?.nodeId ?? '';
+}
+
+export async function submitTextBeamDraft(params: {
+  selectedPeer: Pick<TrustedPeerInfo, 'nodeId' | 'displayName'> | undefined;
+  draft: string;
+  draftVersion: number;
+  getCurrentVersion: () => number;
+  sendingRef: { current: boolean };
+  setSending: (busy: boolean) => void;
+  sendBeam: (req: PeerBeamSendRequest, targetName?: string) => Promise<boolean>;
+  clearDraft: () => void;
+}): Promise<boolean> {
+  if (!params.selectedPeer || !params.draft.trim() || params.sendingRef.current) {
+    return false;
+  }
+  params.sendingRef.current = true;
+  params.setSending(true);
+  try {
+    const ok = await params.sendBeam(
+      {
+        targetNodeId: params.selectedPeer.nodeId,
+        text: params.draft,
+        filePath: null,
+        fromClipboard: false,
+        clientBeamId: null,
+      },
+      params.selectedPeer.displayName,
+    );
+    if (ok && params.getCurrentVersion() === params.draftVersion) {
+      params.clearDraft();
+    }
+    return ok;
+  } finally {
+    params.sendingRef.current = false;
+    params.setSending(false);
+  }
+}
+
 export function PeerBeamPanel({ snapshot }: PeerBeamPanelProps) {
   const { t } = useI18n();
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
@@ -56,14 +116,19 @@ export function PeerBeamPanel({ snapshot }: PeerBeamPanelProps) {
   const validPeers = snapshot.trustedPeers.filter((p) => p.signatureValid);
   const [targetId, setTargetId] = useState<string>(validPeers[0]?.nodeId ?? '');
   const [textDraft, setTextDraft] = useState('');
+  const [sendingText, setSendingText] = useState(false);
+  const textDraftRef = useRef('');
+  const draftVersionRef = useRef(0);
+  const sendingTextRef = useRef(false);
   const [fullTexts, setFullTexts] = useState<Record<string, string>>({});
   const [expandedTexts, setExpandedTexts] = useState<Record<string, boolean>>({});
   const [loadingTexts, setLoadingTexts] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
-    if (!targetId || !validPeers.some((p) => p.nodeId === targetId)) {
-      const preferred = validPeers.find((p) => isPeerReachable(p)) ?? validPeers[0];
-      setTargetId(preferred?.nodeId ?? '');
+    const hasDraft = textDraftRef.current.trim().length > 0;
+    const next = resolveBeamTargetSelection(targetId, validPeers, hasDraft);
+    if (next !== targetId) {
+      setTargetId(next);
     }
   }, [targetId, validPeers]);
 
@@ -93,17 +158,19 @@ export function PeerBeamPanel({ snapshot }: PeerBeamPanelProps) {
   };
 
   const handleSendText = async () => {
-    if (!selectedPeer || !textDraft.trim()) return;
-    const ok = await sendBeam(
-      {
-        targetNodeId: selectedPeer.nodeId,
-        text: textDraft,
-        filePath: null,
-        fromClipboard: false,
+    await submitTextBeamDraft({
+      selectedPeer,
+      draft: textDraft,
+      draftVersion: draftVersionRef.current,
+      getCurrentVersion: () => draftVersionRef.current,
+      sendingRef: sendingTextRef,
+      setSending: setSendingText,
+      sendBeam,
+      clearDraft: () => {
+        textDraftRef.current = '';
+        setTextDraft('');
       },
-      selectedPeer.displayName,
-    );
-    if (ok) setTextDraft('');
+    });
   };
 
   const handleToggleFullText = async (item: PeerBeamItem) => {
@@ -265,7 +332,12 @@ export function PeerBeamPanel({ snapshot }: PeerBeamPanelProps) {
         <textarea
           rows={3}
           value={textDraft}
-          onChange={(e) => setTextDraft(e.target.value)}
+          onChange={(e) => {
+            const next = e.target.value;
+            textDraftRef.current = next;
+            draftVersionRef.current += 1;
+            setTextDraft(next);
+          }}
           onKeyDown={(e) => {
             if (isPeerBeamSendTextKey(e)) {
               e.preventDefault();
@@ -275,15 +347,15 @@ export function PeerBeamPanel({ snapshot }: PeerBeamPanelProps) {
           placeholder={t('peerLink.beamTextPlaceholder')}
           className="w-full resize-none bg-transparent px-3.5 pt-2.5 pb-2 font-mono text-[11.5px] text-primary placeholder:text-muted outline-none"
         />
-        <div className="flex items-center justify-between border-t border-subtle/60 bg-sidebar/40 px-3 py-1.5">
-          <Keycap keys={sendModKeys} />
+        <div className="flex items-center justify-end border-t border-subtle/60 bg-sidebar/40 px-3 py-1.5">
           <button
             type="button"
-            disabled={!selectedPeer || !textDraft.trim()}
+            disabled={!selectedPeer || !textDraft.trim() || sendingText}
             onClick={() => void handleSendText()}
-            className="skin-btn-primary inline-flex h-[26px] cursor-pointer items-center gap-1.5 px-3 text-[11px] font-medium disabled:opacity-45"
+            className="skin-btn-primary inline-flex h-[28px] cursor-pointer items-center gap-2 px-3 text-[11px] font-medium disabled:cursor-not-allowed disabled:opacity-45"
           >
             <span>{t('peerLink.beamSendTextBtn')}</span>
+            <Keycap keys={sendModKeys} />
           </button>
         </div>
       </div>

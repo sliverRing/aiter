@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use chrono::Utc;
@@ -36,11 +37,18 @@ pub struct AiSessionQuery<'a> {
     pub limit: u32,
 }
 
+#[derive(Default)]
+struct WindowSessionWriteState {
+    last_written_seq: u64,
+    finalized: bool,
+}
+
 #[derive(Clone)]
 pub struct HistoryService {
     data_dir: PathBuf,
     conn: Arc<Mutex<Connection>>,
-    window_session_lock: Arc<Mutex<()>>,
+    window_session_seq: Arc<AtomicU64>,
+    window_session_state: Arc<Mutex<WindowSessionWriteState>>,
 }
 
 impl HistoryService {
@@ -50,7 +58,8 @@ impl HistoryService {
         Ok(Self {
             data_dir,
             conn: Arc::new(Mutex::new(conn)),
-            window_session_lock: Arc::new(Mutex::new(())),
+            window_session_seq: Arc::new(AtomicU64::new(0)),
+            window_session_state: Arc::new(Mutex::new(WindowSessionWriteState::default())),
         })
     }
 
@@ -60,13 +69,17 @@ impl HistoryService {
             .map_err(|_| AppError::new(ErrorCode::InternalError, "History DB lock poisoned"))
     }
 
-    fn lock_window_session(&self) -> Result<MutexGuard<'_, ()>, AppError> {
-        self.window_session_lock.lock().map_err(|_| {
+    fn lock_window_session(&self) -> Result<MutexGuard<'_, WindowSessionWriteState>, AppError> {
+        self.window_session_state.lock().map_err(|_| {
             AppError::new(
                 ErrorCode::InternalError,
                 "Window session file lock poisoned",
             )
         })
+    }
+
+    pub fn next_window_session_seq(&self) -> u64 {
+        self.window_session_seq.fetch_add(1, Ordering::SeqCst) + 1
     }
 
     pub fn begin_boot_and_build_restore_plan(&self) -> Result<WindowRestorePlan, AppError> {
@@ -79,17 +92,42 @@ impl HistoryService {
         window_session::ack_boot_heartbeat(&self.data_dir)
     }
 
+    pub fn save_window_session_ordered(
+        &self,
+        seq: u64,
+        windows: Vec<SavedWindowEntry>,
+        clean_quit: bool,
+    ) -> Result<bool, AppError> {
+        let mut state = self.lock_window_session()?;
+        if state.finalized {
+            return Ok(false);
+        }
+        if !clean_quit && seq <= state.last_written_seq {
+            return Ok(false);
+        }
+        window_session::save_window_session(&self.data_dir, windows, clean_quit)?;
+        state.last_written_seq = state.last_written_seq.max(seq);
+        if clean_quit {
+            state.finalized = true;
+        }
+        Ok(true)
+    }
+
     pub fn save_window_session(
         &self,
         windows: Vec<SavedWindowEntry>,
         clean_quit: bool,
     ) -> Result<(), AppError> {
-        let _guard = self.lock_window_session()?;
-        window_session::save_window_session(&self.data_dir, windows, clean_quit)
+        let seq = self.next_window_session_seq();
+        let _ = self.save_window_session_ordered(seq, windows, clean_quit)?;
+        Ok(())
     }
 
     pub fn remove_window_from_session(&self, window_label: &str) -> Result<(), AppError> {
-        let _guard = self.lock_window_session()?;
+        let state = self.lock_window_session()?;
+        if state.finalized {
+            return Ok(());
+        }
         window_session::remove_window_from_session(&self.data_dir, window_label)
     }
 

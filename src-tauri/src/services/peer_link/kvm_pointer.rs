@@ -188,6 +188,24 @@ fn map_along(value: i32, from: i32, to: i32, offset: i16) -> Option<i32> {
     i32::try_from((numerator * i64::from(to) + divisor / 2) / divisor).ok()
 }
 
+// Scales a non-zero crossing overshoot from `source` units to `destination` units so
+// high-DPI to low-DPI returns never round down to 0 and stall on the outer pixel.
+fn scale_overshoot(raw: i32, source: &Screen, destination: &Screen) -> i32 {
+    if raw == 0 {
+        return 0;
+    }
+    let ratio = destination.units_per_point() / source.units_per_point();
+    #[allow(clippy::cast_possible_truncation)]
+    let scaled = (f64::from(raw) * ratio)
+        .round()
+        .clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32;
+    if scaled == 0 {
+        raw.signum()
+    } else {
+        scaled
+    }
+}
+
 // Map the intersection, then spend the remainder of this same movement on the other screen.
 fn cross_seam(
     edge: KvmEdgeSide,
@@ -224,8 +242,16 @@ fn cross_seam(
     }
     let landing = from_axes(
         edge,
-        other_seam.saturating_add(to.saturating_sub(seam)),
-        mapped.saturating_add(to_along.saturating_sub(along)),
+        other_seam.saturating_add(scale_overshoot(
+            to.saturating_sub(seam),
+            source,
+            destination,
+        )),
+        mapped.saturating_add(scale_overshoot(
+            to_along.saturating_sub(along),
+            source,
+            destination,
+        )),
     );
     Some((crossing, destination.clamp(landing)))
 }

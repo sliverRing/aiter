@@ -110,4 +110,72 @@ describe('terminal link parser', () => {
     expect(parseTerminalLinkTarget('ftp://example.com/file.txt', ctx)).toBeNull();
     expect(parseTerminalLinkTarget('file://prod-server.internal/etc/passwd', ctx)).toBeNull();
   });
+
+  it('resolves Windows drive roots, backslashes, file URIs, and UNC paths inside/outside project (UX-04)', () => {
+    const winCtx = {
+      projectRoot: 'D:\\work\\demo',
+      liveCwd: 'D:\\work\\demo\\packages\\ui',
+      localHostname: 'win-dev',
+    };
+
+    expect(parseTerminalLinkTarget('src\\Button.tsx:42', winCtx)).toEqual({
+      kind: 'file',
+      relPath: 'packages/ui/src/Button.tsx',
+      absPath: 'D:/work/demo/packages/ui/src/Button.tsx',
+      line: 42,
+      col: undefined,
+    });
+    expect(parseTerminalLinkTarget('D:\\work\\demo\\src\\App.tsx:42:8', winCtx)).toEqual({
+      kind: 'file',
+      relPath: 'src/App.tsx',
+      absPath: 'D:/work/demo/src/App.tsx',
+      line: 42,
+      col: 8,
+    });
+    expect(parseTerminalLinkTarget('d:/work/demo/README.md#L12', winCtx)).toEqual({
+      kind: 'file',
+      relPath: 'README.md',
+      absPath: 'D:/work/demo/README.md',
+      line: 12,
+      col: undefined,
+    });
+    expect(parseTerminalLinkTarget('file:///D:/work/demo/src/App.tsx:7', winCtx)).toEqual({
+      kind: 'file',
+      relPath: 'src/App.tsx',
+      absPath: 'D:/work/demo/src/App.tsx',
+      line: 7,
+      col: undefined,
+    });
+    expect(parseTerminalLinkTarget('C:\\Windows\\win.ini:1', winCtx)).toEqual({
+      kind: 'external-file',
+      absPath: 'C:/Windows/win.ini',
+      line: 1,
+      col: undefined,
+    });
+
+    const uncCtx = { projectRoot: '\\\\fileserver\\repo', liveCwd: null };
+    expect(parseTerminalLinkTarget('\\\\fileserver\\repo\\src\\main.ts:5', uncCtx)).toEqual({
+      kind: 'file',
+      relPath: 'src/main.ts',
+      absPath: '//fileserver/repo/src/main.ts',
+      line: 5,
+      col: undefined,
+    });
+
+    const found = findTerminalLinksInLine(
+      'Error in D:\\work\\demo\\src\\App.tsx:42:8 and src\\local.ts:3 done',
+    );
+    expect(found).toHaveLength(2);
+    expect(found[0]).toMatchObject({
+      kind: 'file',
+      target: 'D:\\work\\demo\\src\\App.tsx',
+      line: 42,
+      col: 8,
+    });
+    expect(found[1]).toMatchObject({
+      kind: 'file',
+      target: 'src\\local.ts',
+      line: 3,
+    });
+  });
 });

@@ -70,6 +70,7 @@ pub(super) unsafe extern "system" fn mouse_ll_proc(
                         {
                             let st = &mut *st;
                             st.active_remote = None;
+                            st.capture_anchor = None;
                             st.cursor_hidden = false;
                             st.local_held_hids.extend(st.pre_entry_held_hids.drain());
                         }
@@ -176,6 +177,7 @@ pub(super) unsafe extern "system" fn mouse_ll_proc(
                 st.pre_entry_held_hids = st.local_held_hids.clone();
                 let anchor = crate::kvm_windows_ffi::capture_anchor(info.pt, b);
                 st.cursor_hidden = true;
+                st.capture_anchor = Some(anchor);
                 st.active_remote = Some(capture);
                 drop(st);
                 let hwnd = g.hider_hwnd.load(Ordering::Relaxed);
@@ -184,6 +186,7 @@ pub(super) unsafe extern "system" fn mouse_ll_proc(
                     if let Ok(mut guard) = g.state.lock() {
                         let st = &mut *guard;
                         st.active_remote = None;
+                        st.capture_anchor = None;
                         st.cursor_hidden = false;
                         st.local_held_hids.extend(st.pre_entry_held_hids.drain());
                     }

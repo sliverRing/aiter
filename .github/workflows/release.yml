@@ -129,7 +129,7 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Stage aiter-mcp & aiter-ctl sidecar binaries
+      - name: Stage aiter-mcp, aiter-ctl & aiter-kvm sidecar binaries
         run: node scripts/stage-sidecar-bins.mjs --target ${{ matrix.rust_target }}
 
       - name: Prepare Developer ID and notarization credentials
@@ -167,24 +167,69 @@ jobs:
       - name: Generate SHA256SUMS fragment
         shell: bash
         run: |
+          set -euo pipefail
           mkdir -p dist-checksums
+          out="dist-checksums/SHA256SUMS-${{ matrix.label }}.txt"
+          : > "$out"
+          version=$(node -p "require('./package.json').version")
+
+          hash_exact_one() {
+            local label="$1"
+            local pattern="$2"
+            shift 2
+            local matches=()
+            for dir in "$@"; do
+              [[ -d "$dir" ]] || continue
+              while IFS= read -r -d '' f; do
+                matches+=("$f")
+              done < <(find "$dir" -maxdepth 2 -type f -name "$pattern" -print0)
+            done
+            if [[ ${#matches[@]} -ne 1 ]]; then
+              echo "::error::Expected exactly 1 artifact matching '$pattern' for $label, found ${#matches[@]}"
+              exit 1
+            fi
+            local f="${matches[0]}"
+            if command -v sha256sum >/dev/null 2>&1; then
+              sha256sum "$f" | awk -v base="$(basename "$f")" '{print $1 "  " base}' >> "$out"
+            else
+              shasum -a 256 "$f" | awk -v base="$(basename "$f")" '{print $1 "  " base}' >> "$out"
+            fi
+          }
+
           if [[ -d macos-proof ]]; then
-            jq -r '(.sha256 + "  " + .name), (.archiveSha256 + "  " + .archive)' macos-proof/*.json > "dist-checksums/SHA256SUMS-${{ matrix.label }}.txt"
+            jq -r '(.sha256 + "  " + .name), (.archiveSha256 + "  " + .archive)' macos-proof/*.json > "$out"
+            [[ -s "$out" ]] || { echo "::error::Empty macOS checksum fragment"; exit 1; }
             exit 0
           fi
-          find src-tauri/target -path '*/bundle/*' -type f \( -name '*.dmg' -o -name '*.exe' -o -name '*.msi' -o -name '*.deb' -o -name '*.AppImage' \) -print0 | while IFS= read -r -d '' f; do
-            if command -v sha256sum >/dev/null 2>&1; then
-              sha256sum "$f" | awk -v base="$(basename "$f")" '{print $1 "  " base}' >> "dist-checksums/SHA256SUMS-${{ matrix.label }}.txt"
-            else
-              shasum -a 256 "$f" | awk -v base="$(basename "$f")" '{print $1 "  " base}' >> "dist-checksums/SHA256SUMS-${{ matrix.label }}.txt"
+
+          if [[ "${RUNNER_OS}" == "macOS" ]]; then
+            if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+              echo "::error::Missing macos-proof directory for tagged macOS build"
+              exit 1
             fi
-          done
+            rm -f "$out"
+            exit 0
+          fi
+
+          if [[ "${{ matrix.label }}" == "windows-x64" ]]; then
+            hash_exact_one "windows-x64 NSIS" "Aiter_${version}_x64-setup.exe" \
+              "src-tauri/target/release/bundle/nsis" \
+              "src-tauri/target/${{ matrix.rust_target }}/release/bundle/nsis"
+          elif [[ "${{ matrix.label }}" == "linux-x64" ]]; then
+            hash_exact_one "linux-x64 DEB" "*_${version}_*.deb" \
+              "src-tauri/target/release/bundle/deb" \
+              "src-tauri/target/${{ matrix.rust_target }}/release/bundle/deb"
+            hash_exact_one "linux-x64 AppImage" "*_${version}_*.AppImage" \
+              "src-tauri/target/release/bundle/appimage" \
+              "src-tauri/target/${{ matrix.rust_target }}/release/bundle/appimage"
+          fi
+          [[ -s "$out" ]] || { echo "::error::Missing checksum output for ${{ matrix.label }}"; exit 1; }
 
       - uses: actions/upload-artifact@v4
         with:
           name: sha256sums-${{ matrix.label }}
           path: dist-checksums/SHA256SUMS-${{ matrix.label }}.txt
-          if-no-files-found: ignore
+          if-no-files-found: ${{ startsWith(github.ref, 'refs/tags/v') && 'error' || 'ignore' }}
 
   publish-checksums:
     name: Publish SHA256SUMS
@@ -203,7 +248,7 @@ jobs:
           pattern: notarized-macos-*
           merge-multiple: true
           path: macos-proof
-      - name: Verify both macOS artifacts before publishing the draft
+      - name: Verify all release artifacts and checksums before publishing the draft
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_ID: ${{ needs.verify.outputs.release-id }}
@@ -216,5 +261,5 @@ jobs:
           gh release upload "$GITHUB_REF_NAME" SHA256SUMS.txt --clobber
           [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" == "$BUILD_COMMIT" ]] || { echo "::error::Tag commit changed"; exit 1; }
           gh api "$release" > "$RUNNER_TEMP/release.json"
-          node scripts/verify-macos-release.mjs "$RUNNER_TEMP/release.json" macos-proof SHA256SUMS.txt
+          node scripts/verify-release.mjs "$RUNNER_TEMP/release.json" macos-proof SHA256SUMS.txt
           gh api -X PATCH "$release" -F draft=false -f target_commitish="$BUILD_COMMIT" > /dev/null

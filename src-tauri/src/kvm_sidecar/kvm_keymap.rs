@@ -677,4 +677,48 @@ mod tests {
         }
         Ok(())
     }
+
+    #[test]
+    fn keypad_digits_and_operators_round_trip_distinct_from_top_row() -> Result<(), &'static str> {
+        let top_row_hids: BTreeSet<u16> = (0x1E..=0x27).collect();
+        let top_row_mac: BTreeSet<u16> = top_row_hids
+            .iter()
+            .filter_map(|hid| hid_to_macos_keycode(*hid))
+            .collect();
+        let top_row_win_vks: BTreeSet<u16> = top_row_hids
+            .iter()
+            .filter_map(|hid| hid_to_win_vk(*hid))
+            .collect();
+
+        // Keypad digits 1..9 (0x59..=0x61) and 0 (0x62)
+        for hid in 0x59..=0x62 {
+            assert!(!top_row_hids.contains(&hid));
+
+            let mac_kc = hid_to_macos_keycode(hid).ok_or("missing macOS keypad digit")?;
+            assert!(!top_row_mac.contains(&mac_kc));
+            assert_eq!(macos_keycode_to_hid(mac_kc), Some(hid));
+
+            let win_spec = hid_to_win_key_spec(hid).ok_or("missing Windows keypad digit")?;
+            assert!(win_spec.use_scancode && !win_spec.extended);
+            assert!(!top_row_win_vks.contains(&win_spec.vk));
+            assert_eq!(
+                win_hook_key_to_hid(win_spec.vk, u32::from(win_spec.scan), win_spec.extended),
+                Some(hid)
+            );
+        }
+
+        // Keypad operators: /, *, -, +, Enter, ., =
+        for hid in [0x54, 0x55, 0x56, 0x57, 0x58, 0x63, 0x67] {
+            let mac_kc = hid_to_macos_keycode(hid).ok_or("missing macOS keypad op")?;
+            assert_eq!(macos_keycode_to_hid(mac_kc), Some(hid));
+
+            let win_spec = hid_to_win_key_spec(hid).ok_or("missing Windows keypad op")?;
+            assert_eq!(
+                win_hook_key_to_hid(win_spec.vk, u32::from(win_spec.scan), win_spec.extended),
+                Some(hid)
+            );
+        }
+
+        Ok(())
+    }
 }

@@ -33,6 +33,6 @@
   <key>NSAppSleepDisabled</key>
   <true/>
   <key>NSLocalNetworkUsageDescription</key>
-  <string>Aiter needs local network access to connect to Git repositories, SSH/SFTP hosts, and databases on your local network.</string>
+  <string>Aiter needs local network access to discover and pair your own devices for Peer Link (seamless KVM, clipboard, and file beam), and to connect to Git repositories, SSH/SFTP hosts, and databases on your local network.</string>
 </dict>
 </plist>

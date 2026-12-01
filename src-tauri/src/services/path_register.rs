@@ -35,7 +35,35 @@ fn target_directory(raw: &str) -> Result<String, AppError> {
     Ok(norm)
 }
 
-fn resolve_rc_target(shell: &str, home: &Path) -> (String, PathBuf, bool) {
+fn is_aiter_integration_zshrc(path: &Path) -> bool {
+    fs::read_to_string(path)
+        .is_ok_and(|text| text.starts_with("# Aiter shell integration (.zshrc)"))
+}
+
+/// Resolves the user's real `ZDOTDIR`, skipping Aiter's temporary shell-integration bootstrap dir.
+pub fn resolve_user_zdotdir<S: std::hash::BuildHasher>(
+    env_map: &std::collections::HashMap<String, String, S>,
+) -> Option<PathBuf> {
+    let candidates = [
+        env_map.get("AITER_ORIG_ZDOTDIR").cloned(),
+        std::env::var("AITER_ORIG_ZDOTDIR").ok(),
+        env_map.get("ZDOTDIR").cloned(),
+        std::env::var("ZDOTDIR").ok(),
+    ];
+    for candidate in candidates.into_iter().flatten() {
+        let trimmed = candidate.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let path = PathBuf::from(trimmed);
+        if path.is_absolute() && !is_aiter_integration_zshrc(&path.join(".zshrc")) {
+            return Some(path);
+        }
+    }
+    None
+}
+
+fn resolve_rc_target(shell: &str, home: &Path, zdotdir: Option<&Path>) -> (String, PathBuf, bool) {
     let base = Path::new(shell)
         .file_name()
         .and_then(|s| s.to_str())
@@ -52,7 +80,11 @@ fn resolve_rc_target(shell: &str, home: &Path) -> (String, PathBuf, bool) {
             let chosen = if bp.exists() || !rc.exists() { bp } else { rc };
             ("bash".to_string(), chosen, false)
         }
-        "zsh" => ("zsh".to_string(), home.join(".zshrc"), false),
+        "zsh" => (
+            "zsh".to_string(),
+            zdotdir.unwrap_or(home).join(".zshrc"),
+            false,
+        ),
         other => (other.to_string(), home.join(".profile"), false),
     }
 }
@@ -208,7 +240,15 @@ fn backup_for(path: &Path) -> PathBuf {
 }
 
 pub fn registered_dirs(shell: &str, home: &Path) -> Result<Vec<String>, AppError> {
-    let (_, path, fish) = resolve_rc_target(shell, home);
+    registered_dirs_with_zdotdir(shell, home, None)
+}
+
+pub fn registered_dirs_with_zdotdir(
+    shell: &str,
+    home: &Path,
+    zdotdir: Option<&Path>,
+) -> Result<Vec<String>, AppError> {
+    let (_, path, fish) = resolve_rc_target(shell, home, zdotdir);
     let text = read_rc(&path)?;
     Ok(managed_block(&text)?.map_or_else(Vec::new, |block| {
         text[block.body]
@@ -223,8 +263,17 @@ pub fn plan_path_register(
     shell: &str,
     home: &Path,
 ) -> Result<PathRegisterPlan, AppError> {
+    plan_path_register_with_zdotdir(target_dir, shell, home, None)
+}
+
+pub fn plan_path_register_with_zdotdir(
+    target_dir: &str,
+    shell: &str,
+    home: &Path,
+    zdotdir: Option<&Path>,
+) -> Result<PathRegisterPlan, AppError> {
     let dir = target_directory(target_dir)?;
-    let (shell_name, path, fish) = resolve_rc_target(shell, home);
+    let (shell_name, path, fish) = resolve_rc_target(shell, home, zdotdir);
     let text = read_rc(&path)?;
     let block = managed_block(&text)?;
     let entry = format_path_line(&dir, fish);
@@ -264,6 +313,15 @@ pub fn apply_path_register(
     shell: &str,
     home: &Path,
 ) -> Result<PathRegisterResult, AppError> {
+    apply_path_register_with_zdotdir(target_dir, shell, home, None)
+}
+
+pub fn apply_path_register_with_zdotdir(
+    target_dir: &str,
+    shell: &str,
+    home: &Path,
+    zdotdir: Option<&Path>,
+) -> Result<PathRegisterResult, AppError> {
     let dir = target_directory(target_dir)?;
     if !Path::new(&dir).is_dir() {
         return Err(AppError::new(
@@ -271,7 +329,7 @@ pub fn apply_path_register(
             "PATH directory does not exist",
         ));
     }
-    change_registration(&dir, shell, home, true)
+    change_registration(&dir, shell, home, zdotdir, true)
 }
 
 pub fn undo_path_register(
@@ -279,19 +337,30 @@ pub fn undo_path_register(
     shell: &str,
     home: &Path,
 ) -> Result<PathRegisterResult, AppError> {
-    change_registration(&target_directory(target_dir)?, shell, home, false)
+    undo_path_register_with_zdotdir(target_dir, shell, home, None)
+}
+
+pub fn undo_path_register_with_zdotdir(
+    target_dir: &str,
+    shell: &str,
+    home: &Path,
+    zdotdir: Option<&Path>,
+) -> Result<PathRegisterResult, AppError> {
+    change_registration(&target_directory(target_dir)?, shell, home, zdotdir, false)
 }
 
 fn change_registration(
     dir: &str,
     shell: &str,
     home: &Path,
+    zdotdir: Option<&Path>,
     add: bool,
 ) -> Result<PathRegisterResult, AppError> {
+    let (_, path, fish) = resolve_rc_target(shell, home, zdotdir);
     // The directory stays stable when a writer atomically replaces the config file.
-    let home_lock = fs::File::open(home).map_err(config_error)?;
-    home_lock.lock().map_err(config_error)?;
-    let (_, path, fish) = resolve_rc_target(shell, home);
+    let lock_dir = path.parent().filter(|p| p.is_dir()).unwrap_or(home);
+    let dir_lock = fs::File::open(lock_dir).map_err(config_error)?;
+    dir_lock.lock().map_err(config_error)?;
     let backup = backup_for(&path);
     let text = read_rc(&path)?;
     let block = managed_block(&text)?;

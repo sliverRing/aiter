@@ -1,18 +1,19 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const GENERATED_DIR = path.join(ROOT_DIR, 'src/core/contracts/generated');
 
-function normalizeGeneratedTs(source) {
-  return `${source
-    .replace(/^import \{/gm, 'import type {')
-    .replace(/\r\n/g, '\n')
-    .trimEnd()}\n`;
+export function normalizeLineEndings(source) {
+  return source.replace(/\r\n/g, '\n');
 }
 
-function finalizeDirectory(targetDir) {
+export function normalizeGeneratedTs(source) {
+  return `${normalizeLineEndings(source.replace(/^import \{/gm, 'import type {')).trimEnd()}\n`;
+}
+
+export function finalizeDirectory(targetDir) {
   if (!fs.existsSync(targetDir)) {
     throw new Error(`Missing exported bindings directory: ${targetDir}`);
   }
@@ -35,7 +36,7 @@ function finalizeDirectory(targetDir) {
   fs.writeFileSync(path.join(targetDir, 'index.ts'), lines.join('\n'), 'utf8');
 }
 
-function compareDirectories(expectedDir, actualDir) {
+export function compareDirectories(expectedDir, actualDir) {
   if (!fs.existsSync(actualDir)) {
     return [`Missing directory: ${path.relative(ROOT_DIR, actualDir)}`];
   }
@@ -57,31 +58,33 @@ function compareDirectories(expectedDir, actualDir) {
   }
   for (const file of expectedFiles) {
     if (!actualFiles.includes(file)) continue;
-    const a = fs.readFileSync(path.join(expectedDir, file), 'utf8');
-    const b = fs.readFileSync(path.join(actualDir, file), 'utf8');
+    const a = normalizeLineEndings(fs.readFileSync(path.join(expectedDir, file), 'utf8'));
+    const b = normalizeLineEndings(fs.readFileSync(path.join(actualDir, file), 'utf8'));
     if (a !== b) diffs.push(`Out-of-sync contract content: ${file}`);
   }
   return diffs;
 }
 
-const args = process.argv.slice(2);
-if (args.includes('--compare')) {
-  const idx = args.indexOf('--compare');
-  const compareTarget = path.resolve(ROOT_DIR, args[idx + 1] ?? '.tmp-contracts');
-  try {
-    finalizeDirectory(compareTarget);
-    const diffs = compareDirectories(compareTarget, GENERATED_DIR);
-    if (diffs.length > 0) {
-      console.error('Generated TypeScript contracts are out of sync with Rust SSOT:');
-      for (const diff of diffs) console.error(`  - ${diff}`);
-      console.error('Run `pnpm types:gen` to update them.');
-      process.exit(1);
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const args = process.argv.slice(2);
+  if (args.includes('--compare')) {
+    const idx = args.indexOf('--compare');
+    const compareTarget = path.resolve(ROOT_DIR, args[idx + 1] ?? '.tmp-contracts');
+    try {
+      finalizeDirectory(compareTarget);
+      const diffs = compareDirectories(compareTarget, GENERATED_DIR);
+      if (diffs.length > 0) {
+        console.error('Generated TypeScript contracts are out of sync with Rust SSOT:');
+        for (const diff of diffs) console.error(`  - ${diff}`);
+        console.error('Run `pnpm types:gen` to update them.');
+        process.exit(1);
+      }
+      console.log('Contracts verified against Rust SSOT.');
+    } finally {
+      fs.rmSync(compareTarget, { recursive: true, force: true });
     }
-    console.log('Contracts verified against Rust SSOT.');
-  } finally {
-    fs.rmSync(compareTarget, { recursive: true, force: true });
+  } else {
+    finalizeDirectory(GENERATED_DIR);
+    console.log(`Post-processed contracts in ${path.relative(ROOT_DIR, GENERATED_DIR)}.`);
   }
-} else {
-  finalizeDirectory(GENERATED_DIR);
-  console.log(`Post-processed contracts in ${path.relative(ROOT_DIR, GENERATED_DIR)}.`);
 }

@@ -57,6 +57,7 @@ export function PeerConnectionButton({
 }) {
   const { t } = useI18n();
   const snapshot = usePeerLinkStore((s) => s.snapshot);
+  const panicDisconnect = usePeerLinkStore((s) => s.panicDisconnect);
   const { count, recovering, target, tone, latency } = peerConnectionSummary(snapshot);
   if (count === 0 && !target && !recovering) {
     return (
@@ -76,26 +77,39 @@ export function PeerConnectionButton({
       ? t('peerLink.state.reconnecting')
       : t('titlebar.peerConnectedCount', { count });
   const dotTone: PeerHealthTone = recovering ? 'warn' : tone;
+  const canPanicDisconnect = count > 0 || Boolean(target);
   return (
-    <button
-      type="button"
-      data-no-drag
-      data-active={open}
-      data-health={dotTone}
-      aria-haspopup="dialog"
-      aria-expanded={open}
-      aria-label={`${t('titlebar.peerLinkAria')} · ${status} · ${t('titlebar.peerLatency')} ${latency}`}
-      onClick={onClick}
-      className={`glass-pill inline-flex h-[24px] min-w-0 cursor-pointer items-center gap-1.5 rounded-skin-sm px-2 text-[10.5px] font-medium text-primary hover:bg-hover ${open ? 'border-strong bg-active' : ''}`}
-    >
-      <span
-        aria-hidden="true"
-        className={`h-1.5 w-1.5 shrink-0 rounded-full ${healthDotClass(dotTone)} ${recovering ? 'animate-pulse' : ''}`}
-      />
-      <span className="truncate">{status}</span>
-      <span className="shrink-0 border-l border-subtle pl-1.5 font-mono text-muted tabular-nums">
-        {latency}
-      </span>
-    </button>
+    <div className="inline-flex min-w-0 items-center gap-1">
+      <button
+        type="button"
+        data-no-drag
+        data-active={open}
+        data-health={dotTone}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-label={`${t('titlebar.peerLinkAria')} · ${status} · ${t('titlebar.peerLatency')} ${latency}`}
+        onClick={onClick}
+        className={`glass-pill inline-flex h-[24px] min-w-0 cursor-pointer items-center gap-1.5 rounded-skin-sm px-2 text-[10.5px] font-medium text-primary hover:bg-hover ${open ? 'border-strong bg-active' : ''}`}
+      >
+        <span
+          aria-hidden="true"
+          className={`h-1.5 w-1.5 shrink-0 rounded-full ${healthDotClass(dotTone)} ${recovering ? 'animate-pulse' : ''}`}
+        />
+        <span className="truncate">{status}</span>
+        <span className="shrink-0 border-l border-subtle pl-1.5 font-mono text-muted tabular-nums">
+          {latency}
+        </span>
+      </button>
+      {canPanicDisconnect ? (
+        <IconButton
+          data-no-drag
+          label={t('peerLink.panicDisconnectBtn')}
+          onClick={() => void panicDisconnect()}
+          className="h-[24px] w-[24px] shrink-0 px-0 text-muted hover:text-status-deleted"
+        >
+          <SkinIcon name="close" size={14} packId={packId} />
+        </IconButton>
+      ) : null}
+    </div>
   );
 }

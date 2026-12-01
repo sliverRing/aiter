@@ -382,3 +382,52 @@ fn edge_dwell_is_off_by_default_and_resets_when_the_pointer_backs_off() {
     assert!(!dwell.admit(200, true, 120));
     assert!(dwell.admit(320, true, 120));
 }
+
+#[test]
+fn cross_dpi_return_scales_overshoot_without_stalling_at_zero() -> Result<(), &'static str> {
+    // 150% Windows (2880x1800) returning left into 100% Mac (1728x1117) on the right edge.
+    let mut win = Screen::new(2880, 1800, vec![]);
+    win.scale_milli = 1500;
+    let mut mac = Screen::new(1728, 1117, vec![]);
+    mac.scale_milli = 1000;
+
+    let mut mac_to_win = target(KvmEdgeSide::Right);
+    mac_to_win.screen = win;
+    let mut mac_cap = Capture::enter(
+        &mac,
+        &mac_to_win,
+        Point::new(1727, 500),
+        Point::new(1, 0),
+        None,
+    )
+    .ok_or("mac->win entry expected")?;
+
+    // A 30px return move on 150% Windows scales to 20pt on 100% Mac: point lands well inside Mac.
+    let Motion::Local(landing) = mac_cap.advance(Point::new(-30, 0)) else {
+        return Err("expected return from 150% win to 100% mac");
+    };
+    assert!(
+        landing.x < mac.width - 10,
+        "30px return overshoot must clear edge, got x={}",
+        landing.x
+    );
+
+    // Even a tiny 1px overshoot at high DPI (e.g. 300%) must advance >=1pt off the outer edge.
+    let mut win_300 = Screen::new(3840, 2160, vec![]);
+    win_300.scale_milli = 3000;
+    let mut target_300 = target(KvmEdgeSide::Right);
+    target_300.screen = win_300;
+    let mut cap_300 = Capture::enter(
+        &mac,
+        &target_300,
+        Point::new(1727, 500),
+        Point::new(1, 0),
+        None,
+    )
+    .ok_or("mac->win300 entry expected")?;
+    let Motion::Local(min_landing) = cap_300.advance(Point::new(-1, 0)) else {
+        return Err("expected 1px return from 300% win");
+    };
+    assert_eq!(min_landing.x, mac.width - 2);
+    Ok(())
+}
