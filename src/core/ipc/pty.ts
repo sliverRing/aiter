@@ -71,6 +71,10 @@ export async function ptyKill(ptyId: string): Promise<void> {
   await invokeCommand<void>('pty_kill', { ptyId });
 }
 
+export async function ptyAck(ptyId: string, bytes: number): Promise<void> {
+  await invokeCommand<void>('pty_ack', { ptyId, bytes });
+}
+
 export async function ptyReadTail(ptyId: string, lines = 200): Promise<PtyTailResponse> {
   return invokeCommand<PtyTailResponse>('pty_read_tail', { ptyId, lines });
 }

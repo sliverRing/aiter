@@ -2,12 +2,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   MAX_ACTIVE_WEBGL_CONTEXTS,
+  MAX_WEBGL_LOSS_RETRIES,
+  WEBGL_LOSS_COOLDOWN_MS,
   acquireWebgl,
   getActiveWebglPaneIds,
   installWebgl2PrecisionPatch,
   isWebglBlocked,
   markWebglContextLost,
-  releaseWebgl,
   resetWebglPoolForTests,
   touchWebgl,
   upgradeWebgl2FragmentPrecision,
@@ -50,20 +51,54 @@ describe('webglPool', () => {
     expect(getActiveWebglPaneIds()).toContain('p7');
   });
 
-  it('permanently blocks WebGL reallocation for panes after hardware context loss', () => {
+  it('cools down transient WebGL context losses then self-heals until retry limit is exceeded', () => {
     const factory = vi.fn(() => ({ dispose: vi.fn() }));
-    acquireWebgl('pane-a', factory, () => {});
-    expect(isWebglBlocked('pane-a')).toBe(false);
+    const t0 = 1_000;
+    acquireWebgl(
+      'pane-a',
+      factory,
+      () => {},
+      () => true,
+      t0,
+    );
+    expect(isWebglBlocked('pane-a', t0)).toBe(false);
 
-    markWebglContextLost('pane-a');
-    expect(isWebglBlocked('pane-a')).toBe(true);
-    expect(getActiveWebglPaneIds()).not.toContain('pane-a');
+    // 1st loss: blocked during cooldown, recovers once cooldown elapses
+    markWebglContextLost('pane-a', t0);
+    expect(isWebglBlocked('pane-a', t0 + 100)).toBe(true);
+    expect(
+      acquireWebgl(
+        'pane-a',
+        factory,
+        () => {},
+        () => true,
+        t0 + 100,
+      ),
+    ).toBeNull();
+    expect(
+      acquireWebgl(
+        'pane-a',
+        factory,
+        () => {},
+        () => true,
+        t0 + WEBGL_LOSS_COOLDOWN_MS + 1,
+      ),
+    ).not.toBeNull();
 
-    expect(acquireWebgl('pane-a', factory, () => {})).toBeNull();
-    expect(factory).toHaveBeenCalledTimes(1);
-
-    releaseWebgl('pane-a');
-    expect(isWebglBlocked('pane-a')).toBe(true);
+    // Exceed MAX_WEBGL_LOSS_RETRIES -> permanently blocked
+    for (let i = 0; i < MAX_WEBGL_LOSS_RETRIES; i += 1) {
+      markWebglContextLost('pane-a', t0 + (i + 2) * WEBGL_LOSS_COOLDOWN_MS);
+    }
+    expect(isWebglBlocked('pane-a', t0 + 10_000_000)).toBe(true);
+    expect(
+      acquireWebgl(
+        'pane-a',
+        factory,
+        () => {},
+        () => true,
+        t0 + 10_000_000,
+      ),
+    ).toBeNull();
   });
 
   it('keeps the least recently used visible renderer when a hidden one can be recycled', () => {

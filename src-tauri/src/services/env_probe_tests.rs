@@ -133,6 +133,20 @@ fn detects_executable_across_in_path_outside_path_and_not_installed() {
 }
 
 #[test]
+fn get_fast_or_fallback_does_not_block_while_probe_in_flight() {
+    let service = EnvService::new();
+    if let Ok(mut guard) = service.state.0.lock() {
+        guard.in_flight = true;
+        guard.cached = None;
+    }
+    let started = std::time::Instant::now();
+    let resolved = service.get_fast_or_fallback();
+    assert!(started.elapsed() < std::time::Duration::from_millis(200));
+    assert_eq!(resolved.source, crate::contracts::EnvProbeSource::Fallback);
+    assert!(resolved.env_map.contains_key("PATH"));
+}
+
+#[test]
 #[cfg(windows)]
 fn locate_existing_rejects_documents_and_extensionless_shims() -> std::io::Result<()> {
     let root = tempfile::tempdir()?;

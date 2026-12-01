@@ -29,6 +29,7 @@ export default defineConfig({
     },
   },
   build: {
+    target: 'es2021',
     rollupOptions: {
       onwarn(warning, warn) {
         if (warning.message.includes('circular dependency between chunks')) {

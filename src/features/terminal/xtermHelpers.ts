@@ -1,12 +1,19 @@
 import type { IBufferLine, IBufferRange, IDisposable, ILinkHandler, Terminal } from '@xterm/xterm';
 
-import { clipboardSaveImage, ptyWrite } from '@/core/ipc';
+import {
+  clipboardReadText,
+  clipboardSaveImage,
+  ptyAck,
+  ptyWrite,
+  sftpUploadTempImage,
+} from '@/core/ipc';
 import {
   type ResolvedTerminalLinkTarget,
   type TerminalLinkContext,
   findTerminalLinksInLine,
   formatImagePasteRef,
   parseTerminalLinkTarget,
+  wrapBracketedPaste,
 } from '@/core/utils';
 import type { PaneLaunchSpec } from './storeHelpers';
 import type { TerminalHoverPopup } from './terminalHoverPopup';
@@ -272,6 +279,26 @@ export function attachTerminalLinkProvider(
   });
 }
 
+export function clipboardEventHasImage(data: DataTransfer | null | undefined): boolean {
+  if (!data) return false;
+  if (data.items) {
+    for (let i = 0; i < data.items.length; i += 1) {
+      const item = data.items[i];
+      if (item?.kind === 'file' && item.type.startsWith('image/')) {
+        return true;
+      }
+    }
+  }
+  if (data.files) {
+    for (let i = 0; i < data.files.length; i += 1) {
+      if (data.files[i]?.type.startsWith('image/')) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export function handleTerminalImagePaste(
   event: ClipboardEvent,
   projectRoot: string,
@@ -279,27 +306,229 @@ export function handleTerminalImagePaste(
   launchSpec: PaneLaunchSpec,
   onPasted: (fileName: string) => void,
   onError: (err: unknown) => void,
+  onFallbackText?: (text: string) => void,
 ): void {
+  const hasImage = clipboardEventHasImage(event.clipboardData);
   const plain = event.clipboardData?.getData('text/plain') ?? '';
-  if (plain.length > 0) return;
+  if (!hasImage && plain.length > 0) return;
 
   const ptyId = getPtyId();
   if (!ptyId) return;
 
   event.preventDefault();
-  void clipboardSaveImage(projectRoot).then(
-    (saved) => {
-      if (!saved) return;
+  void clipboardSaveImage(projectRoot)
+    .then(async (saved) => {
+      if (!saved) {
+        if (plain.length > 0) onFallbackText?.(plain);
+        return;
+      }
+      const targetPath = launchSpec.sshHostId
+        ? await sftpUploadTempImage(launchSpec.sshHostId, saved.absPath)
+        : saved.absPath;
       const livePty = getPtyId();
       if (!livePty) return;
       const refText = formatImagePasteRef(
         launchSpec.imagePasteMode,
         launchSpec.fileRefTemplate,
-        saved.absPath,
+        targetPath,
       );
       void ptyWrite(livePty, encoder.encode(refText));
       onPasted(saved.fileName);
+    })
+    .catch((err: unknown) => onError(err));
+}
+
+export async function pasteClipboardIntoTerminal(opts: {
+  projectRoot: string;
+  term: Terminal | null;
+  getPtyId: () => string | null;
+  launchSpec: PaneLaunchSpec;
+  writeText: (payload: string) => void;
+  onImagePasted: (fileName: string) => void;
+  onError: (err: unknown) => void;
+}): Promise<void> {
+  try {
+    const clip = await clipboardReadText();
+    if (clip) {
+      const payload = opts.term?.modes.bracketedPasteMode ? wrapBracketedPaste(clip) : clip;
+      opts.writeText(payload);
+      return;
+    }
+    const saved = await clipboardSaveImage(opts.projectRoot);
+    if (!saved) return;
+    const targetPath = opts.launchSpec.sshHostId
+      ? await sftpUploadTempImage(opts.launchSpec.sshHostId, saved.absPath)
+      : saved.absPath;
+    const livePty = opts.getPtyId();
+    if (!livePty) return;
+    const refText = formatImagePasteRef(
+      opts.launchSpec.imagePasteMode,
+      opts.launchSpec.fileRefTemplate,
+      targetPath,
+    );
+    void ptyWrite(livePty, encoder.encode(refText));
+    opts.onImagePasted(saved.fileName);
+  } catch (err) {
+    opts.onError(err);
+  }
+}
+
+const NON_ERROR_EXIT_1_COMMANDS = new Set([
+  'grep',
+  'egrep',
+  'fgrep',
+  'rg',
+  'ag',
+  'ack',
+  'diff',
+  'cmp',
+  'test',
+  '[',
+  'which',
+  'where',
+  'whereis',
+  'pgrep',
+  'lsof',
+  'findstr',
+]);
+const SHELL_WRAPPERS = new Set(['sudo', 'env', 'command', 'time', 'nohup']);
+const SUPPRESSED_SIGNAL_EXITS = new Set([130, 141, 143]);
+
+export function shouldSuppressFailedExitBanner(command: string, exitCode: number | null): boolean {
+  if (exitCode === null || exitCode === 0 || SUPPRESSED_SIGNAL_EXITS.has(exitCode)) {
+    return true;
+  }
+  if (exitCode !== 1) return false;
+  const lastSegment =
+    command
+      .split('|')
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0)
+      .at(-1) ?? '';
+  if (!lastSegment) return false;
+
+  const tokens = lastSegment.split(/\s+/);
+  let idx = 0;
+  while (idx < tokens.length) {
+    const tok = tokens[idx] ?? '';
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tok) || SHELL_WRAPPERS.has(tok)) {
+      idx += 1;
+      continue;
+    }
+    break;
+  }
+  const rawBin = tokens[idx];
+  if (!rawBin) return false;
+  const baseBin = rawBin
+    .replace(/^.*[/\\]/, '')
+    .replace(/\.exe$/i, '')
+    .toLowerCase();
+  if (NON_ERROR_EXIT_1_COMMANDS.has(baseBin)) return true;
+  if (baseBin === 'git') {
+    for (let i = idx + 1; i < tokens.length; i += 1) {
+      const arg = tokens[i] ?? '';
+      if (arg === '-C' || arg === '-c' || arg === '--git-dir' || arg === '--work-tree') {
+        i += 1;
+        continue;
+      }
+      if (arg.startsWith('-')) continue;
+      return arg === 'diff' || arg === 'status' || arg === 'grep';
+    }
+  }
+  return false;
+}
+
+export function writePreservingScrollback(
+  term: Terminal,
+  chunk: Uint8Array | string,
+  onWritten?: () => void,
+): void {
+  const buf = term.buffer.active;
+  const wasLocked = buf.type !== 'alternate' && buf.viewportY < buf.baseY;
+  const savedViewportY = buf.viewportY;
+  if (!wasLocked) {
+    if (onWritten) {
+      term.write(chunk, onWritten);
+    } else {
+      term.write(chunk);
+    }
+    return;
+  }
+  term.write(chunk, () => {
+    const cur = term.buffer.active;
+    if (
+      cur.type !== 'alternate' &&
+      cur.baseY > 0 &&
+      cur.viewportY >= cur.baseY &&
+      cur.viewportY !== savedViewportY
+    ) {
+      term.scrollToLine(Math.min(savedViewportY, cur.baseY));
+    }
+    onWritten?.();
+  });
+}
+
+const PTY_ACK_BATCH_BYTES = 64 * 1024;
+const PTY_ACK_FLUSH_MS = 32;
+
+export function createPtyBackpressureWriter(
+  term: Terminal,
+  getPtyId: () => string | null,
+): { write: (chunk: Uint8Array | string) => void; dispose: () => void } {
+  let pendingBytes = 0;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let disposed = false;
+
+  const flush = () => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (pendingBytes <= 0) return;
+    const ptyId = getPtyId();
+    const bytes = pendingBytes;
+    pendingBytes = 0;
+    if (ptyId) {
+      void ptyAck(ptyId, bytes).catch(() => {});
+    }
+  };
+
+  const recordAck = (bytes: number) => {
+    if (disposed || bytes <= 0) return;
+    pendingBytes += bytes;
+    if (pendingBytes >= PTY_ACK_BATCH_BYTES) {
+      flush();
+    } else if (timer === null) {
+      timer = setTimeout(flush, PTY_ACK_FLUSH_MS);
+    }
+  };
+
+  return {
+    write(chunk) {
+      if (disposed) return;
+      const byteLen =
+        typeof chunk === 'string' ? encoder.encode(chunk).byteLength : chunk.byteLength;
+      writePreservingScrollback(term, chunk, () => recordAck(byteLen));
     },
-    (err: unknown) => onError(err),
-  );
+    dispose() {
+      flush();
+      disposed = true;
+    },
+  };
+}
+
+export function formatShellCdCommand(dirPath: string, shellHint?: string | null): string {
+  const isWindowsPath = /^[A-Za-z]:[\\/]/.test(dirPath) || /^\\\\/.test(dirPath);
+  if (isWindowsPath) {
+    const hint = (shellHint ?? '').trim();
+    if (/\b(?:bash|zsh|fish|sh)(?:\.exe)?\b/i.test(hint)) {
+      return `cd '${dirPath.replace(/'/g, `'\\''`)}'\r`;
+    }
+    const winPath = dirPath.replace(/\//g, '\\');
+    if (/\bcmd(?:\.exe)?\b/i.test(hint)) {
+      return `cd /d "${winPath.replace(/"/g, '')}"\r`;
+    }
+    return `Set-Location -LiteralPath '${winPath.replace(/'/g, "''")}'\r`;
+  }
+  return `cd '${dirPath.replace(/'/g, `'\\''`)}'\r`;
 }

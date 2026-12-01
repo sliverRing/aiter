@@ -573,7 +573,7 @@ fn parse_osc21337(
 
 fn parse_osc_notice(osc: &str) -> Option<String> {
     if let Some(rest) = osc.strip_prefix("9;") {
-        if rest.starts_with("4;") {
+        if rest.starts_with("4;") || rest.starts_with("9;") {
             return None;
         }
         let msg = rest.trim();
@@ -759,5 +759,12 @@ mod tests {
             scan_terminal_signals(b"\x1b]21337;status=working;indicator=busy;msg=Compiling\x07");
         assert_eq!(iterm.agent_state, Some(AgentStatusState::Working));
         assert_eq!(iterm.status_detail.as_deref(), Some("Compiling"));
+
+        let win_cwd = scan_terminal_signals(b"\x1b]9;9;\"C:\\Users\\dev\\repo\"\x07");
+        assert_eq!(win_cwd.notice, None);
+        assert!(!win_cwd.bell);
+
+        let notify = scan_terminal_signals(b"\x1b]9;Build ready\x07");
+        assert_eq!(notify.notice.as_deref(), Some("Build ready"));
     }
 }

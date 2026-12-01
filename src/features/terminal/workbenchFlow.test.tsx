@@ -9,6 +9,7 @@ const ipcMocks = vi.hoisted(() => ({
 vi.mock('@/core/ipc', () => ({
   getCurrentWindowLabel: () => 'main',
   ptyKill: ipcMocks.ptyKill,
+  ptyAck: vi.fn(() => Promise.resolve()),
   ptyReadTail: vi.fn(() => Promise.resolve({ ptyId: 'pty-1', lines: [] })),
   ptyWrite: vi.fn(() => Promise.resolve()),
   ptyWriteBatch: vi.fn(() => Promise.resolve()),

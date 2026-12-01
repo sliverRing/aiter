@@ -108,7 +108,7 @@ export function XtermPaneOverlays({
           type="button"
           onClick={onScrollToBottom}
           className={[
-            'glass-surface modal-enter absolute right-3 z-20 inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-medium text-primary transition-colors hover:border-strong',
+            'glass-surface modal-enter absolute right-3 z-20 inline-flex cursor-pointer items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[10.5px] font-medium text-primary transition-colors hover:border-strong',
             scrollBottomClass,
           ].join(' ')}
         >
@@ -120,8 +120,8 @@ export function XtermPaneOverlays({
       {failedBlock ? (
         <div
           className={[
-            'glass-surface modal-enter absolute right-3 z-20 flex max-w-[calc(100%-24px)] items-center gap-1.5 rounded-skin-md px-2.5 py-1 text-[11px] text-primary',
-            exitMessage ? 'bottom-14' : 'bottom-3',
+            'glass-surface modal-enter absolute right-3 z-20 flex max-w-[calc(100%-24px)] flex-wrap items-center gap-1.5 rounded-skin-md px-2.5 py-1 text-[11px] text-primary',
+            exitMessage && !isSshPane ? 'bottom-14' : 'bottom-3',
           ].join(' ')}
         >
           <span className="shrink-0 rounded-[4px] bg-status-deleted/15 px-1.5 py-0.5 font-mono text-[10px] font-medium text-status-deleted tabular-nums-strict">

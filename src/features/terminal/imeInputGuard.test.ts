@@ -198,4 +198,23 @@ describe('ImeInputGuard', () => {
     expect(textarea.listenerCount('compositionstart')).toBe(0);
     expect(textarea.listenerCount('compositionend')).toBe(0);
   });
+
+  it('forwards insertReplacementText and orphaned insertFromComposition without duplication', () => {
+    const commits: string[] = [];
+    const guard = new ImeInputGuard((text) => commits.push(text));
+
+    // Orphaned insertFromComposition (Linux WebKitGTK / IBus without compositionstart/end)
+    guard.onBeforeInput({ inputType: 'insertFromComposition', data: '你' });
+    guard.onTextareaInput({ inputType: 'insertFromComposition', data: '你' });
+    vi.runAllTimers();
+    expect(commits).toEqual(['你']);
+
+    // macOS Korean / dead-key replacement commit
+    commits.length = 0;
+    guard.onBeforeInput({ inputType: 'insertReplacementText', data: '한' });
+    guard.onTextareaInput({ inputType: 'insertReplacementText', data: '한' });
+    guard.onTerminalData('한');
+    vi.runAllTimers();
+    expect(commits).toEqual([]);
+  });
 });

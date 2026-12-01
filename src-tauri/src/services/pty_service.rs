@@ -38,6 +38,7 @@ pub trait PtyManager: Send + Sync {
         pixel_height: u16,
     ) -> Result<(), AppError>;
     fn kill(&self, pty_id: &str) -> Result<(), AppError>;
+    fn ack(&self, pty_id: &str, bytes: usize) -> Result<(), AppError>;
     fn kill_by_window(&self, window_label: &str);
     fn read_tail(&self, pty_id: &str, lines: usize) -> Result<PtyTailResponse, AppError>;
     fn kill_all(&self);
@@ -67,6 +68,8 @@ struct PtySession {
     child: Mutex<SessionChild>,
     #[cfg(unix)]
     child_pid: Option<u32>,
+    #[cfg(windows)]
+    job: Option<crate::services::windows_job::WindowsJobObject>,
     agy_log_path: Option<PathBuf>,
     stream_state: Arc<PtyStreamState>,
 }
@@ -187,6 +190,7 @@ pub struct PortablePtyManager {
     env_service: EnvService,
     shell_integration_dir: PathBuf,
     sessions: Arc<Mutex<HashMap<String, Arc<PtySession>>>>,
+    spawn_lock: Mutex<()>,
 }
 
 impl PortablePtyManager {
@@ -195,6 +199,7 @@ impl PortablePtyManager {
             env_service,
             shell_integration_dir,
             sessions: Arc::new(Mutex::new(HashMap::new())),
+            spawn_lock: Mutex::new(()),
         }
     }
 
@@ -413,17 +418,15 @@ impl PtyManager for PortablePtyManager {
             ));
         }
 
-        let resolved_env = self.env_service.get_or_probe();
+        let is_plain_interactive_shell = req.command.as_deref().map_or("", str::trim).is_empty()
+            && req.install_recipe_id.is_none()
+            && req.ssh_host_id.is_none();
+        let resolved_env = if is_plain_interactive_shell {
+            self.env_service.get_fast_or_fallback()
+        } else {
+            self.env_service.get_or_probe()
+        };
         let resolved_cwd = Self::resolve_cwd(req.cwd.as_deref());
-        let pair = native_pty_system()
-            .openpty(PtySize {
-                rows: req.rows,
-                cols: req.cols,
-                pixel_width: req.pixel_width.unwrap_or(0),
-                pixel_height: req.pixel_height.unwrap_or(0),
-            })
-            .map_err(|err| AppError::new(ErrorCode::PtySpawnFailed, err.to_string()))?;
-
         let pty_id = Uuid::new_v4().to_string();
         let (effective_args, assigned_session_id, agy_log_path) =
             prepare_cli_session_hooks(req, &pty_id);
@@ -436,22 +439,39 @@ impl PtyManager for PortablePtyManager {
             &effective_args,
         )
         .map_err(|err| AppError::new(ErrorCode::PtySpawnFailed, err.to_string()))?;
-        let child = pair
-            .slave
-            .spawn_command(cmd)
-            .map_err(|err| AppError::new(ErrorCode::PtySpawnFailed, err.to_string()))?;
-        drop(pair.slave);
 
-        let reader = pair
-            .master
+        // Serialize openpty + spawn_command + slave close to avoid FD/ConPTY inheritance races across concurrent panes.
+        let (master, child) = {
+            let _spawn_guard = self
+                .spawn_lock
+                .lock()
+                .map_err(|_| AppError::new(ErrorCode::PtySpawnFailed, "PTY spawn lock poisoned"))?;
+            let pair = native_pty_system()
+                .openpty(PtySize {
+                    rows: req.rows,
+                    cols: req.cols,
+                    pixel_width: req.pixel_width.unwrap_or(0),
+                    pixel_height: req.pixel_height.unwrap_or(0),
+                })
+                .map_err(|err| AppError::new(ErrorCode::PtySpawnFailed, err.to_string()))?;
+            let child = pair
+                .slave
+                .spawn_command(cmd)
+                .map_err(|err| AppError::new(ErrorCode::PtySpawnFailed, err.to_string()))?;
+            drop(pair.slave);
+            (pair.master, child)
+        };
+
+        let reader = master
             .try_clone_reader()
             .map_err(|err| AppError::new(ErrorCode::PtySpawnFailed, err.to_string()))?;
-        let writer = pair
-            .master
+        let writer = master
             .take_writer()
             .map_err(|err| AppError::new(ErrorCode::PtySpawnFailed, err.to_string()))?;
 
         let child_pid = child.process_id();
+        #[cfg(windows)]
+        let job = child_pid.and_then(crate::services::windows_job::create_kill_on_close_for_pid);
         let (session_child, installer) = if req.install_recipe_id.is_some() {
             (SessionChild::Installer(child.clone_killer()), Some(child))
         } else {
@@ -460,11 +480,13 @@ impl PtyManager for PortablePtyManager {
         let stream_state = Arc::new(PtyStreamState::new());
         let session = Arc::new(PtySession {
             window_label: req.window_label.clone(),
-            master: Mutex::new(pair.master),
+            master: Mutex::new(master),
             writer: Mutex::new(writer),
             child: Mutex::new(session_child),
             #[cfg(unix)]
             child_pid,
+            #[cfg(windows)]
+            job,
             agy_log_path,
             stream_state: Arc::clone(&stream_state),
         });
@@ -619,6 +641,19 @@ impl PtyManager for PortablePtyManager {
         Ok(())
     }
 
+    fn ack(&self, pty_id: &str, bytes: usize) -> Result<(), AppError> {
+        let session = self
+            .sessions
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::InternalError, "PTY registry lock poisoned"))?
+            .get(pty_id)
+            .cloned();
+        if let Some(session) = session {
+            session.stream_state.flow_control.ack(bytes);
+        }
+        Ok(())
+    }
+
     fn kill_by_window(&self, window_label: &str) {
         let targets: Vec<(String, Arc<PtySession>)> = {
             let Ok(mut guard) = self.sessions.lock() else {
@@ -677,9 +712,14 @@ fn cleanup_sessions_parallel(sessions: &[Arc<PtySession>]) {
 }
 
 fn cleanup_session(session: &PtySession) {
+    session.stream_state.flow_control.close();
     #[cfg(unix)]
     if let Some(pid) = session.child_pid {
         crate::services::unix_pgid::terminate_process_group(pid);
+    }
+    #[cfg(windows)]
+    if let Some(ref job) = session.job {
+        job.terminate();
     }
     if let Ok(mut child) = session.child.lock() {
         match &mut *child {

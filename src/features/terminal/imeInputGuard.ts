@@ -90,11 +90,16 @@ export class ImeInputGuard {
       if (this.lastCompositionEnd && data === this.lastCompositionEnd.data) {
         this.lastCompositionEnd = null;
         this.lastBeforeInput = { data, time: Date.now() };
+        return;
       }
+      // Linux WebKitGTK / IBus can emit insertFromComposition without compositionend.
+      this.lastCompositionEnd = null;
+      this.lastBeforeInput = { data, time: Date.now() };
+      this.enqueuePending(data);
       return;
     }
 
-    if (inputType !== '' && inputType !== 'insertText') {
+    if (inputType !== '' && inputType !== 'insertText' && inputType !== 'insertReplacementText') {
       return;
     }
 
@@ -121,7 +126,12 @@ export class ImeInputGuard {
     this.lastBeforeInput = null;
 
     const inputType = event?.inputType ?? '';
-    if (inputType !== '' && inputType !== 'insertText' && inputType !== 'insertFromComposition') {
+    if (
+      inputType !== '' &&
+      inputType !== 'insertText' &&
+      inputType !== 'insertFromComposition' &&
+      inputType !== 'insertReplacementText'
+    ) {
       return;
     }
 

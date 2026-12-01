@@ -88,6 +88,7 @@ export type TerminalKeyAction =
   | { type: 'xterm' }
   | { type: 'passthrough' }
   | { type: 'copy-selection' }
+  | { type: 'paste-clipboard' }
   | { type: 'write'; data: string; clearTextarea?: boolean };
 
 function computeKittyModifier(event: TerminalKeyEventLike): number {
@@ -106,6 +107,7 @@ const CODE_TO_KITTY_PUNCT: Readonly<Record<string, number>> = {
   Quote: 39,
   BracketLeft: 91,
   BracketRight: 93,
+  Minus: 45,
 };
 
 function encodeKittyKey(event: TerminalKeyEventLike): string | null {
@@ -136,9 +138,15 @@ function encodeKittyKey(event: TerminalKeyEventLike): string | null {
       const cp = event.code.charCodeAt(3) + 32;
       return `\x1b[${cp};${mod}u`;
     }
+    if (event.shiftKey && !event.altKey && (event.code === 'Digit2' || event.code === 'Digit6')) {
+      return `\x1b[${event.code === 'Digit2' ? 50 : 54};${mod}u`;
+    }
     const punctCp = event.code ? CODE_TO_KITTY_PUNCT[event.code] : undefined;
-    if (punctCp !== undefined && (event.shiftKey || event.altKey || punctCp !== 91)) {
-      return `\x1b[${punctCp};${mod}u`;
+    if (punctCp !== undefined) {
+      if (punctCp === 45 && !event.shiftKey && !event.altKey) return null;
+      if (event.shiftKey || event.altKey || punctCp !== 91) {
+        return `\x1b[${punctCp};${mod}u`;
+      }
     }
   }
   return null;
@@ -227,14 +235,29 @@ export function resolveTerminalKeyEvent(
     if (kittyActive) {
       return { type: 'write', data: '\x1b[13;2u', clearTextarea: true };
     }
-    if (modifyOtherLevel >= 1 && options.newlineSequence === '\\n') {
+    const decodedNewline = decodeEscapeSequence(options.newlineSequence);
+    if (modifyOtherLevel >= 1 && decodedNewline === '\n') {
       return { type: 'write', data: '\x1b[27;2;13~', clearTextarea: true };
     }
     return {
       type: 'write',
-      data: decodeEscapeSequence(options.newlineSequence),
+      data: decodedNewline,
       clearTextarea: true,
     };
+  }
+
+  if (
+    !options.isMac &&
+    !event.metaKey &&
+    !event.altKey &&
+    (event.key === 'Insert' || event.code === 'Insert')
+  ) {
+    if (event.ctrlKey && !event.shiftKey) {
+      return { type: 'copy-selection' };
+    }
+    if (!event.ctrlKey && event.shiftKey) {
+      return { type: 'paste-clipboard' };
+    }
   }
 
   if (event.ctrlKey && !event.metaKey) {
@@ -246,6 +269,13 @@ export function resolveTerminalKeyEvent(
     ) {
       return { type: 'copy-selection' };
     }
+    if (kittyActive) {
+      const kitty = encodeKittyKey(event);
+      if (kitty) return { type: 'write', data: kitty };
+    } else if (modifyOtherLevel >= 1) {
+      const modOther = encodeModifyOtherKey(event);
+      if (modOther) return { type: 'write', data: modOther };
+    }
     if (!event.altKey) {
       if ((event.shiftKey && event.code === 'Digit6') || event.key === '^') {
         return { type: 'write', data: '\x1e' };
@@ -256,13 +286,6 @@ export function resolveTerminalKeyEvent(
       if ((event.shiftKey && event.code === 'Digit2') || event.key === '@') {
         return { type: 'write', data: '\x00' };
       }
-    }
-    if (kittyActive) {
-      const kitty = encodeKittyKey(event);
-      if (kitty) return { type: 'write', data: kitty };
-    } else if (modifyOtherLevel >= 1) {
-      const modOther = encodeModifyOtherKey(event);
-      if (modOther) return { type: 'write', data: modOther };
     }
     return { type: 'xterm' };
   }

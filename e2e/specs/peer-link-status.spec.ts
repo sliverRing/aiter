@@ -116,9 +116,10 @@ for (const workspace of ['欢迎页', '项目页'] as const) {
         window.__AITER_E2E__.emitTauriEvent('peer-link-latency', { nodeId: 'remote', rttMs: 13 }),
       );
       await appPage.getByText('13 ms', { exact: true }).click();
-      await expect(appPage.getByRole('dialog')).toBeVisible();
+      const dialog = appPage.getByRole('dialog');
+      await expect(dialog).toBeVisible();
       expect(await appPage.evaluate(() => sessionStorage.getItem('test-disconnected'))).toBeNull();
-      await expect(appPage.getByRole('button', { name: '断开全部连接' })).toBeVisible();
+      await expect(dialog.getByRole('button', { name: '断开全部连接' })).toBeVisible();
       await expect(appPage.getByRole('button', { name: '授权辅助功能' })).toBeVisible();
       await appPage.getByRole('button', { name: '授权辅助功能' }).click();
       await expect(appPage.getByText('等待辅助功能授权')).toBeVisible();

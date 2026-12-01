@@ -3,6 +3,8 @@ export interface DisposableWebglLike {
 }
 
 export const MAX_ACTIVE_WEBGL_CONTEXTS = 6;
+export const MAX_WEBGL_LOSS_RETRIES = 2;
+export const WEBGL_LOSS_COOLDOWN_MS = 10_000;
 
 interface PoolEntry {
   paneId: string;
@@ -12,8 +14,13 @@ interface PoolEntry {
   lastUsedSeq: number;
 }
 
+interface LossRecord {
+  count: number;
+  retryAfterMs: number;
+}
+
 const activeEntries = new Map<string, PoolEntry>();
-const lostPanes = new Set<string>();
+const lossRecords = new Map<string, LossRecord>();
 const patchedPrototypes = new WeakSet<object>();
 let accessSeq = 0;
 
@@ -81,8 +88,9 @@ export function installWebgl2PrecisionPatch(targetProto?: PatchableWebgl2Proto |
   return true;
 }
 
-export function isWebglBlocked(paneId: string): boolean {
-  return lostPanes.has(paneId);
+export function isWebglBlocked(paneId: string, nowMs = Date.now()): boolean {
+  const record = lossRecords.get(paneId);
+  return record !== undefined && nowMs < record.retryAfterMs;
 }
 
 export function touchWebgl(paneId: string): void {
@@ -97,8 +105,9 @@ export function acquireWebgl<T extends DisposableWebglLike>(
   factory: () => T | null,
   onEvict: () => void,
   isVisible: () => boolean = () => true,
+  nowMs = Date.now(),
 ): T | null {
-  if (lostPanes.has(paneId)) return null;
+  if (isWebglBlocked(paneId, nowMs)) return null;
   const existing = activeEntries.get(paneId);
   if (existing) {
     touchWebgl(paneId);
@@ -152,8 +161,11 @@ export function releaseWebgl(paneId: string): void {
   }
 }
 
-export function markWebglContextLost(paneId: string): void {
-  lostPanes.add(paneId);
+export function markWebglContextLost(paneId: string, nowMs = Date.now()): void {
+  const count = (lossRecords.get(paneId)?.count ?? 0) + 1;
+  const retryAfterMs =
+    count > MAX_WEBGL_LOSS_RETRIES ? Number.POSITIVE_INFINITY : nowMs + WEBGL_LOSS_COOLDOWN_MS;
+  lossRecords.set(paneId, { count, retryAfterMs });
   const entry = activeEntries.get(paneId);
   if (!entry) return;
   activeEntries.delete(paneId);
@@ -171,6 +183,6 @@ export function getActiveWebglPaneIds(): string[] {
 
 export function resetWebglPoolForTests(): void {
   activeEntries.clear();
-  lostPanes.clear();
+  lossRecords.clear();
   accessSeq = 0;
 }

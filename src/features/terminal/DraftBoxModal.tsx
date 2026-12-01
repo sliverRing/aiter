@@ -13,6 +13,7 @@ import {
   historyDraftRecord,
   historyDraftsSearch,
   normalizeIpcError,
+  sftpUploadTempImage,
 } from '@/core/ipc';
 import { isInteractiveWorkspace } from '@/core/sftpVirtualRoot';
 import { isImeComposing } from '@/core/shortcuts/ime';
@@ -35,6 +36,7 @@ import { SnippetPopover } from './SnippetPopover';
 import { useDraftStore } from './draftStore';
 import { collectLeafPaneIds } from './splitTree';
 import { useTerminalStore } from './store';
+import { clipboardEventHasImage } from './xtermHelpers';
 
 interface SlashMatch {
   slashIndex: number;
@@ -213,23 +215,29 @@ export function DraftBoxModal() {
   };
 
   const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    const hasImage = clipboardEventHasImage(e.clipboardData);
     const plain = e.clipboardData?.getData('text/plain') ?? '';
-    if (plain.length > 0) return;
+    if (!hasImage && plain.length > 0) return;
     e.preventDefault();
-    void clipboardSaveImage(clipRoot).then(
-      (saved) => {
-        if (!saved) return;
+    void clipboardSaveImage(clipRoot)
+      .then(async (saved) => {
+        if (!saved) {
+          if (plain.length > 0) insertAtCursor(plain);
+          return;
+        }
         const spec = focusedPane?.launchSpec;
+        const targetPath = spec?.sshHostId
+          ? await sftpUploadTempImage(spec.sshHostId, saved.absPath)
+          : saved.absPath;
         const refText = formatImagePasteRef(
           spec?.imagePasteMode ?? 'template',
           spec?.fileRefTemplate ?? '@{{relPath}} ',
-          saved.absPath,
+          targetPath,
         );
         insertAtCursor(refText);
         showToast(t('toast.imagePasted', { name: saved.fileName }), 'info');
-      },
-      (err: unknown) => showToast(formatAppError(normalizeIpcError(err), t), 'error'),
-    );
+      })
+      .catch((err: unknown) => showToast(formatAppError(normalizeIpcError(err), t), 'error'));
   };
 
   return (

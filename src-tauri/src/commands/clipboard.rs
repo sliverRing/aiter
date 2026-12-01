@@ -12,14 +12,6 @@ pub async fn clipboard_save_image(
     app: AppHandle,
     project_root: String,
 ) -> Result<Option<SavedClipboardImage>, AppError> {
-    if app
-        .clipboard()
-        .read_text()
-        .is_ok_and(|text| !text.trim().is_empty())
-    {
-        return Ok(None);
-    }
-
     let Ok(img) = app.clipboard().read_image() else {
         return Ok(None);
     };

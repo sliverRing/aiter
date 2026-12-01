@@ -107,6 +107,22 @@ impl EnvService {
         self.probe_with_refresh(false)
     }
 
+    pub fn get_fast_or_fallback(&self) -> ResolvedEnv {
+        let (lock, _) = &*self.state;
+        let should_warm = if let Ok(guard) = lock.lock() {
+            if let Some(env) = guard.cached.as_ref() {
+                return env.clone();
+            }
+            !guard.in_flight
+        } else {
+            false
+        };
+        if should_warm {
+            self.warm_up();
+        }
+        build_fast_fallback_env()
+    }
+
     pub fn refresh(&self) -> ResolvedEnv {
         self.probe_with_refresh(true)
     }
@@ -162,6 +178,24 @@ impl EnvService {
             detected_bins,
             hostname: local_hostname(),
         }
+    }
+}
+
+pub fn build_fast_fallback_env() -> ResolvedEnv {
+    let shell = resolve_default_shell(None);
+    let mut env_map = inherited_environment();
+    hydrate_essential_env(&mut env_map);
+    let native_path = env_map.get("PATH").cloned().unwrap_or_default();
+    #[cfg(windows)]
+    let native_path = super::windows_path::refresh_native_path(&native_path);
+    env_map.insert("PATH".to_string(), merge_fallback_paths(&native_path));
+
+    ResolvedEnv {
+        shell,
+        native_path,
+        env_map,
+        source: EnvProbeSource::Fallback,
+        duration_ms: 0,
     }
 }
 

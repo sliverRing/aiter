@@ -88,6 +88,10 @@ export async function sftpDownload(
   });
 }
 
+export async function sftpUploadTempImage(hostId: string, localPath: string): Promise<string> {
+  return invokeCommand<string>('sftp_upload_temp_image', { hostId, localPath });
+}
+
 export async function sftpSetRoot(newRoot: string): Promise<string> {
   return invokeCommand<string>('sftp_set_root', { newRoot });
 }

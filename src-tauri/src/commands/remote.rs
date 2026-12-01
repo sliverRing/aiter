@@ -15,7 +15,7 @@ use crate::error::{AppError, ErrorCode};
 use crate::services::docker_service;
 use crate::services::platform::encode_query_component;
 use crate::services::sftp_provider::{
-    format_sftp_virtual_root, normalize_remote_root, SftpFsProvider,
+    format_sftp_virtual_root, normalize_remote_root, upload_temp_image_standalone, SftpFsProvider,
 };
 use crate::shell::quick_terminal::build_workspace_window;
 use crate::AppState;
@@ -288,6 +288,29 @@ pub async fn sftp_upload(
         })?;
     tauri::async_runtime::spawn_blocking(move || {
         provider.upload_local_file(&local_path, &remote_rel_dir)
+    })
+    .await
+    .map_err(|err| AppError::new(ErrorCode::SftpError, err.to_string()))?
+}
+
+#[tauri::command]
+pub async fn sftp_upload_temp_image(
+    window: tauri::Window,
+    state: State<'_, AppState>,
+    host_id: String,
+    local_path: String,
+) -> Result<String, AppError> {
+    let existing = state
+        .window_registry
+        .get_sftp_provider_for_host(window.label(), Some(&host_id));
+    let ssh_svc = Arc::clone(&state.ssh_service);
+    let env_service = state.env_service.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(provider) = existing {
+            return provider.upload_temp_image(&local_path);
+        }
+        let path_env = env_service.get_or_probe().env_map.get("PATH").cloned();
+        upload_temp_image_standalone(&ssh_svc, &host_id, &local_path, path_env)
     })
     .await
     .map_err(|err| AppError::new(ErrorCode::SftpError, err.to_string()))?

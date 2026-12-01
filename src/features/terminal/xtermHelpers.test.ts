@@ -1,18 +1,36 @@
 import { describe, expect, it, vi } from 'vitest';
 
-vi.mock('@/core/ipc', () => ({
-  clipboardSaveImage: vi.fn(() => Promise.resolve(null)),
+const ipcMocks = vi.hoisted(() => ({
+  clipboardReadText: vi.fn(() => Promise.resolve('')),
+  clipboardSaveImage: vi.fn(() =>
+    Promise.resolve<{ absPath: string; fileName: string; width: number; height: number } | null>(
+      null,
+    ),
+  ),
   ptyWrite: vi.fn(() => Promise.resolve()),
+  ptyAck: vi.fn(() => Promise.resolve()),
+  sftpUploadTempImage: vi.fn((_hostId: string, path: string) =>
+    Promise.resolve(`/tmp/aiter-paste-${path.split('/').pop() ?? 'clip.png'}`),
+  ),
 }));
+
+vi.mock('@/core/ipc', () => ipcMocks);
 
 import {
   type LinkCellLike,
   type LinkLineLike,
+  clipboardEventHasImage,
   createOsc8LinkHandler,
+  createPtyBackpressureWriter,
+  formatShellCdCommand,
+  handleTerminalImagePaste,
   mapStringRangeToCellRange,
+  pasteClipboardIntoTerminal,
   readPaneTailSync,
   registerPaneTailReader,
   shouldInterceptTuiLinkClick,
+  shouldSuppressFailedExitBanner,
+  writePreservingScrollback,
 } from './xtermHelpers';
 
 it('reuses terminal tails until their own buffer changes, including an empty buffer', () => {
@@ -149,5 +167,157 @@ describe('xtermHelpers link routing and cell geometry', () => {
     expect(
       shouldInterceptTuiLinkClick('vt200', { button: 0, metaKey: false, ctrlKey: true }, false),
     ).toBe(true);
+  });
+
+  it('suppresses noisy non-error exit codes while keeping real failures', () => {
+    expect(shouldSuppressFailedExitBanner('rg foo src', 1)).toBe(true);
+    expect(shouldSuppressFailedExitBanner('grep -rn bar .', 1)).toBe(true);
+    expect(shouldSuppressFailedExitBanner('git -C /repo diff --quiet', 1)).toBe(true);
+    expect(shouldSuppressFailedExitBanner('cat a | rg missing', 1)).toBe(true);
+    expect(shouldSuppressFailedExitBanner('npm test', 130)).toBe(true);
+    expect(shouldSuppressFailedExitBanner('yes | head -n 1', 141)).toBe(true);
+    expect(shouldSuppressFailedExitBanner('sleep 10', 143)).toBe(true);
+
+    expect(shouldSuppressFailedExitBanner('npm test', 1)).toBe(false);
+    expect(shouldSuppressFailedExitBanner('git commit -m test', 1)).toBe(false);
+    expect(shouldSuppressFailedExitBanner('cargo build', 101)).toBe(false);
+  });
+
+  it('handles mixed image+text paste, scrollback preservation, and cross-shell cd commands', async () => {
+    const clipboardData = {
+      items: [{ kind: 'file', type: 'image/png' }],
+      files: [{ type: 'image/png' }],
+      getData: () => 'screenshot.png',
+    } as unknown as DataTransfer;
+    expect(clipboardEventHasImage(clipboardData)).toBe(true);
+
+    ipcMocks.clipboardSaveImage.mockResolvedValueOnce({
+      absPath: '/tmp/clip.png',
+      fileName: 'clip.png',
+      width: 100,
+      height: 100,
+    });
+    const preventDefault = vi.fn();
+    const onPasted = vi.fn();
+    const onFallback = vi.fn();
+    handleTerminalImagePaste(
+      { clipboardData, preventDefault } as unknown as ClipboardEvent,
+      '/repo',
+      () => 'pty-1',
+      {
+        presetId: 'aider',
+        title: 'Aider',
+        command: 'aider',
+        args: [],
+        env: null,
+        newlineSequence: '\x1b\r',
+        fileRefTemplate: '/add {{relPath}}\n',
+        lineRefTemplate: '{{relPath}}',
+        imagePasteMode: 'template',
+        triggers: [],
+      },
+      onPasted,
+      vi.fn(),
+      onFallback,
+    );
+    expect(preventDefault).toHaveBeenCalledTimes(1);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(onPasted).toHaveBeenCalledWith('clip.png');
+    expect(onFallback).not.toHaveBeenCalled();
+
+    const scrollToLine = vi.fn();
+    const mockTerm = {
+      buffer: { active: { type: 'normal', viewportY: 12, baseY: 80 } },
+      write: (_chunk: Uint8Array | string, cb?: () => void) => {
+        mockTerm.buffer.active.viewportY = 80;
+        cb?.();
+      },
+      scrollToLine,
+    };
+    writePreservingScrollback(
+      mockTerm as unknown as Parameters<typeof writePreservingScrollback>[0],
+      'ok',
+    );
+    expect(scrollToLine).toHaveBeenCalledWith(12);
+
+    expect(formatShellCdCommand('/repo/app', 'zsh')).toBe("cd '/repo/app'\r");
+    expect(formatShellCdCommand('D:\\work\\demo', 'powershell.exe')).toBe(
+      "Set-Location -LiteralPath 'D:\\work\\demo'\r",
+    );
+    expect(formatShellCdCommand('D:\\work\\demo', 'cmd.exe')).toBe('cd /d "D:\\work\\demo"\r');
+    expect(formatShellCdCommand('/d/work/demo', 'bash.exe')).toBe("cd '/d/work/demo'\r");
+  });
+
+  it('batches ptyAck backpressure credits at 64 KiB and flushes small tails on timer', () => {
+    vi.useFakeTimers();
+    ipcMocks.ptyAck.mockClear();
+    const mockTerm = {
+      buffer: { active: { type: 'normal', viewportY: 0, baseY: 0 } },
+      write: (_chunk: Uint8Array | string, cb?: () => void) => {
+        cb?.();
+      },
+      scrollToLine: vi.fn(),
+    } as unknown as Parameters<typeof createPtyBackpressureWriter>[0];
+
+    const writer = createPtyBackpressureWriter(mockTerm, () => 'pty-bp');
+    writer.write(new Uint8Array(64 * 1024));
+    expect(ipcMocks.ptyAck).toHaveBeenCalledTimes(1);
+    expect(ipcMocks.ptyAck).toHaveBeenCalledWith('pty-bp', 64 * 1024);
+
+    writer.write('hi');
+    expect(ipcMocks.ptyAck).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(40);
+    expect(ipcMocks.ptyAck).toHaveBeenCalledTimes(2);
+    expect(ipcMocks.ptyAck).toHaveBeenLastCalledWith('pty-bp', 2);
+    writer.dispose();
+    vi.useRealTimers();
+  });
+
+  it('uploads pasted images via SFTP before injecting remote paths into SSH panes', async () => {
+    ipcMocks.clipboardReadText.mockResolvedValueOnce('');
+    ipcMocks.clipboardSaveImage.mockResolvedValueOnce({
+      absPath: '/Users/dev/.aiter/clip-99.png',
+      fileName: 'clip-99.png',
+      width: 120,
+      height: 80,
+    });
+    ipcMocks.ptyWrite.mockClear();
+    ipcMocks.sftpUploadTempImage.mockClear();
+
+    const onImagePasted = vi.fn();
+    await pasteClipboardIntoTerminal({
+      projectRoot: '/repo',
+      term: null,
+      getPtyId: () => 'pty-ssh',
+      launchSpec: {
+        presetId: 'ssh',
+        title: 'prod',
+        command: 'ssh',
+        args: [],
+        env: null,
+        newlineSequence: '\r',
+        fileRefTemplate: '{{relPath}} ',
+        lineRefTemplate: '{{relPath}}',
+        imagePasteMode: 'path',
+        triggers: [],
+        remoteKind: 'ssh',
+        sshHostId: 'host-prod',
+      },
+      writeText: vi.fn(),
+      onImagePasted,
+      onError: vi.fn(),
+    });
+
+    expect(ipcMocks.sftpUploadTempImage).toHaveBeenCalledWith(
+      'host-prod',
+      '/Users/dev/.aiter/clip-99.png',
+    );
+    expect(ipcMocks.ptyWrite).toHaveBeenCalledTimes(1);
+    const firstCall = ipcMocks.ptyWrite.mock.calls[0] as unknown[] | undefined;
+    const payload = new TextDecoder().decode(firstCall?.[1] as Uint8Array);
+    expect(payload).toContain('/tmp/aiter-paste-clip-99.png');
+    expect(payload).not.toContain('/Users/dev');
+    expect(onImagePasted).toHaveBeenCalledWith('clip-99.png');
   });
 });

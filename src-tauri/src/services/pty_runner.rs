@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 use std::io::Read;
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -18,8 +18,87 @@ const COALESCE_MAX_BYTES: usize = 64 * 1024;
 const READ_BUF_BYTES: usize = 16 * 1024;
 const SILENCE_WAITING_THRESHOLD: Duration = Duration::from_millis(3000);
 const TRIGGER_COOLDOWN: Duration = Duration::from_secs(3);
+const MAX_DETECTED_PORTS: usize = 8;
+const PORT_RECHECK_INTERVAL: Duration = Duration::from_secs(5);
+const PORT_PROBE_TIMEOUT: Duration = Duration::from_millis(60);
+pub const PTY_HIGH_WATERMARK_BYTES: usize = 512 * 1024;
+pub const PTY_LOW_WATERMARK_BYTES: usize = 128 * 1024;
+const PTY_ACK_STALL_TIMEOUT: Duration = Duration::from_secs(2);
 pub const MAX_RING_LINES: usize = 500;
 pub const MAX_PARTIAL_LINE_BYTES: usize = 4096;
+
+#[derive(Default)]
+struct FlowState {
+    unacked_bytes: usize,
+    paused: bool,
+    closed: bool,
+}
+
+#[derive(Default)]
+pub struct PtyFlowControl {
+    inner: (Mutex<FlowState>, Condvar),
+}
+
+impl PtyFlowControl {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn record_sent(&self, bytes: usize) {
+        let Ok(mut guard) = self.inner.0.lock() else {
+            return;
+        };
+        if guard.closed {
+            return;
+        }
+        guard.unacked_bytes = guard.unacked_bytes.saturating_add(bytes);
+        if guard.unacked_bytes >= PTY_HIGH_WATERMARK_BYTES {
+            guard.paused = true;
+        }
+    }
+
+    pub fn wait_if_paused(&self) {
+        let Ok(mut guard) = self.inner.0.lock() else {
+            return;
+        };
+        while guard.paused && !guard.closed {
+            let Ok((next, timed_out)) = self.inner.1.wait_timeout(guard, PTY_ACK_STALL_TIMEOUT)
+            else {
+                return;
+            };
+            guard = next;
+            if timed_out.timed_out() && guard.paused && !guard.closed {
+                guard.unacked_bytes = 0;
+                guard.paused = false;
+                break;
+            }
+        }
+    }
+
+    pub fn ack(&self, bytes: usize) {
+        let Ok(mut guard) = self.inner.0.lock() else {
+            return;
+        };
+        guard.unacked_bytes = guard.unacked_bytes.saturating_sub(bytes);
+        if guard.paused && guard.unacked_bytes <= PTY_LOW_WATERMARK_BYTES {
+            guard.paused = false;
+            self.inner.1.notify_all();
+        }
+    }
+
+    pub fn close(&self) {
+        if let Ok(mut guard) = self.inner.0.lock() {
+            guard.closed = true;
+            guard.paused = false;
+        }
+        self.inner.1.notify_all();
+    }
+
+    #[cfg(test)]
+    pub fn is_paused(&self) -> bool {
+        self.inner.0.lock().is_ok_and(|g| g.paused)
+    }
+}
 
 const DEC2026_BEGIN: &[u8] = b"\x1b[?2026h";
 const DEC2026_END: &[u8] = b"\x1b[?2026l";
@@ -44,6 +123,7 @@ pub struct PtyStreamState {
     pub ring: Mutex<VecDeque<String>>,
     pub partial: Mutex<PartialLineState>,
     pub detected_ports: Mutex<Vec<u16>>,
+    pub flow_control: PtyFlowControl,
 }
 
 impl Default for PtyStreamState {
@@ -58,6 +138,7 @@ impl PtyStreamState {
             ring: Mutex::new(VecDeque::with_capacity(MAX_RING_LINES)),
             partial: Mutex::new(PartialLineState::default()),
             detected_ports: Mutex::new(Vec::new()),
+            flow_control: PtyFlowControl::new(),
         }
     }
 
@@ -361,6 +442,81 @@ fn process_batch(state: &mut OutputLoopState<'_>, batch: Vec<u8>) -> bool {
 
 pub type PtyEofCallback = Box<dyn FnOnce(bool) -> (Option<i32>, Option<String>) + Send>;
 
+fn maybe_recheck_ports(state: &OutputLoopState<'_>, last_port_check_at: &mut Instant) {
+    if snapshot_ports(&state.stream_state.detected_ports).is_empty()
+        || last_port_check_at.elapsed() < PORT_RECHECK_INTERVAL
+    {
+        return;
+    }
+    let pruned = prune_ports_with(&state.stream_state.detected_ports, probe_local_port_alive);
+    *last_port_check_at = Instant::now();
+    if let Some(ports) = pruned {
+        state.event_sink.on_status(PtyStatusEvent {
+            pty_id: state.pty_id.to_string(),
+            state: state.last_state,
+            bell: false,
+            notice: None,
+            detected_ports: ports,
+            progress: None,
+            attention_kind: None,
+            status_detail: None,
+            structured_protocol: state.seen_structured_protocol,
+        });
+    }
+}
+
+fn next_output_chunk(
+    rx: &mpsc::Receiver<Vec<u8>>,
+    state: &mut OutputLoopState<'_>,
+    has_output: bool,
+    waiting_emitted: &mut bool,
+    last_output_at: Instant,
+    last_port_check_at: Instant,
+) -> Option<Vec<u8>> {
+    loop {
+        let mut wait_timeout: Option<Duration> = None;
+        if has_output
+            && !*waiting_emitted
+            && !state.seen_structured_protocol
+            && state.last_state != PaneStatus::Attention
+        {
+            let elapsed = last_output_at.elapsed();
+            if elapsed >= SILENCE_WAITING_THRESHOLD {
+                *waiting_emitted = true;
+                state.last_state = PaneStatus::Waiting;
+                state.event_sink.on_status(PtyStatusEvent {
+                    pty_id: state.pty_id.to_string(),
+                    state: PaneStatus::Waiting,
+                    bell: false,
+                    notice: None,
+                    detected_ports: snapshot_ports(&state.stream_state.detected_ports),
+                    progress: None,
+                    attention_kind: None,
+                    status_detail: None,
+                    structured_protocol: false,
+                });
+                continue;
+            }
+            wait_timeout = Some(SILENCE_WAITING_THRESHOLD.saturating_sub(elapsed));
+        }
+        if !snapshot_ports(&state.stream_state.detected_ports).is_empty() {
+            let port_wait = PORT_RECHECK_INTERVAL.saturating_sub(last_port_check_at.elapsed());
+            wait_timeout = Some(wait_timeout.map_or(port_wait, |w| w.min(port_wait)));
+        }
+        match wait_timeout {
+            Some(timeout) => match rx.recv_timeout(timeout) {
+                Ok(chunk) => return Some(chunk),
+                Err(mpsc::RecvTimeoutError::Timeout) => return None,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    *waiting_emitted = true;
+                    return Some(Vec::new());
+                }
+            },
+            None => return rx.recv().ok(),
+        }
+    }
+}
+
 pub fn spawn_output_pipeline(
     pty_id: String,
     mut reader: Box<dyn Read + Send>,
@@ -389,6 +545,7 @@ pub fn spawn_output_pipeline(
         let mut has_output = false;
         let mut waiting_emitted = false;
         let mut last_output_at = Instant::now();
+        let mut last_port_check_at = Instant::now();
         let mut sink_alive = true;
         let mut pacer = AdaptivePacer::new();
         let mut state = OutputLoopState {
@@ -405,41 +562,23 @@ pub fn spawn_output_pipeline(
         };
 
         loop {
-            let first = if has_output
-                && !waiting_emitted
-                && !state.seen_structured_protocol
-                && state.last_state != PaneStatus::Attention
-            {
-                let elapsed = last_output_at.elapsed();
-                if elapsed >= SILENCE_WAITING_THRESHOLD {
-                    waiting_emitted = true;
-                    state.last_state = PaneStatus::Waiting;
-                    state.event_sink.on_status(PtyStatusEvent {
-                        pty_id: pty_id.clone(),
-                        state: PaneStatus::Waiting,
-                        bell: false,
-                        notice: None,
-                        detected_ports: snapshot_ports(&stream_state.detected_ports),
-                        progress: None,
-                        attention_kind: None,
-                        status_detail: None,
-                        structured_protocol: false,
-                    });
-                    continue;
-                }
-                match rx.recv_timeout(SILENCE_WAITING_THRESHOLD.saturating_sub(elapsed)) {
-                    Ok(chunk) => chunk,
-                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                }
-            } else {
-                match rx.recv() {
-                    Ok(chunk) => chunk,
-                    Err(_) => break,
-                }
+            state.stream_state.flow_control.wait_if_paused();
+            maybe_recheck_ports(&state, &mut last_port_check_at);
+            let first = match next_output_chunk(
+                &rx,
+                &mut state,
+                has_output,
+                &mut waiting_emitted,
+                last_output_at,
+                last_port_check_at,
+            ) {
+                None => continue,
+                Some(chunk) if chunk.is_empty() => break,
+                Some(chunk) => chunk,
             };
 
             let batch = pacer.coalesce_chunk(&rx, first, Instant::now());
+            let batch_len = batch.len();
             has_output = true;
             waiting_emitted = false;
             last_output_at = Instant::now();
@@ -447,7 +586,9 @@ pub fn spawn_output_pipeline(
                 sink_alive = false;
                 break;
             }
+            state.stream_state.flow_control.record_sent(batch_len);
         }
+        stream_state.flow_control.close();
         drop(rx);
         let (exit_code, signal) = on_eof(sink_alive);
         if sink_alive {
@@ -470,10 +611,36 @@ fn merge_ports(target: &Mutex<Vec<u16>>, incoming: &[u16]) -> Vec<u16> {
     };
     for &port in incoming {
         if !guard.contains(&port) {
+            if guard.len() >= MAX_DETECTED_PORTS {
+                guard.remove(0);
+            }
             guard.push(port);
         }
     }
     guard.clone()
+}
+
+fn probe_local_port_alive(port: u16) -> bool {
+    let v4 = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    if std::net::TcpStream::connect_timeout(&v4, PORT_PROBE_TIMEOUT).is_ok() {
+        return true;
+    }
+    let v6 = std::net::SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 1], port));
+    std::net::TcpStream::connect_timeout(&v6, PORT_PROBE_TIMEOUT).is_ok()
+}
+
+fn prune_ports_with<F: Fn(u16) -> bool>(target: &Mutex<Vec<u16>>, is_alive: F) -> Option<Vec<u16>> {
+    let snapshot = snapshot_ports(target);
+    if snapshot.is_empty() {
+        return None;
+    }
+    let alive: Vec<u16> = snapshot.into_iter().filter(|&p| is_alive(p)).collect();
+    let Ok(mut guard) = target.lock() else {
+        return None;
+    };
+    let before_len = guard.len();
+    guard.retain(|p| alive.contains(p));
+    (guard.len() != before_len).then(|| guard.clone())
 }
 
 #[cfg(test)]
@@ -525,5 +692,57 @@ mod tests {
         let echo = pacer.coalesce_chunk(&rx, b"k".to_vec(), t1);
         assert_eq!(echo, b"k");
         assert!(started_fast.elapsed() < Duration::from_millis(2));
+    }
+
+    #[test]
+    fn detected_ports_cap_and_prune_dead_ports() {
+        let ports = Mutex::new(Vec::new());
+        let incoming: Vec<u16> = (3000..3012).collect();
+        let merged = merge_ports(&ports, &incoming);
+        assert_eq!(merged.len(), MAX_DETECTED_PORTS);
+        assert_eq!(merged, vec![3004, 3005, 3006, 3007, 3008, 3009, 3010, 3011]);
+
+        let pruned = prune_ports_with(&ports, |p| p == 3006 || p == 3010);
+        assert_eq!(pruned, Some(vec![3006, 3010]));
+        assert_eq!(prune_ports_with(&ports, |p| p == 3006 || p == 3010), None);
+    }
+
+    #[test]
+    fn flow_control_pauses_at_high_watermark_and_resumes_at_low_watermark() {
+        let fc = Arc::new(PtyFlowControl::new());
+        fc.record_sent(PTY_HIGH_WATERMARK_BYTES);
+        assert!(fc.is_paused());
+
+        // Acking partial amount that stays above low watermark keeps it paused.
+        fc.ack(PTY_HIGH_WATERMARK_BYTES - PTY_LOW_WATERMARK_BYTES - 1);
+        assert!(fc.is_paused());
+
+        let fc_bg = Arc::clone(&fc);
+        let waiter = thread::spawn(move || {
+            fc_bg.wait_if_paused();
+        });
+        thread::sleep(Duration::from_millis(20));
+        assert!(!waiter.is_finished());
+
+        // Acking down to low watermark unblocks waiter.
+        fc.ack(1);
+        assert!(!fc.is_paused());
+        assert!(waiter.join().is_ok());
+    }
+
+    #[test]
+    fn flow_control_close_unblocks_waiting_thread() {
+        let fc = Arc::new(PtyFlowControl::new());
+        fc.record_sent(PTY_HIGH_WATERMARK_BYTES);
+        assert!(fc.is_paused());
+
+        let fc_bg = Arc::clone(&fc);
+        let waiter = thread::spawn(move || {
+            fc_bg.wait_if_paused();
+        });
+        thread::sleep(Duration::from_millis(20));
+        fc.close();
+        assert!(!fc.is_paused());
+        assert!(waiter.join().is_ok());
     }
 }

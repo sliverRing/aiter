@@ -35,6 +35,28 @@ export interface VisibleCommandMarker {
   exitCode: number | null;
 }
 
+export function areVisibleMarkersEqual(
+  a: readonly VisibleCommandMarker[],
+  b: readonly VisibleCommandMarker[],
+): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const left = a[i];
+    const right = b[i];
+    if (
+      !left ||
+      !right ||
+      left.id !== right.id ||
+      left.rowOffset !== right.rowOffset ||
+      left.exitCode !== right.exitCode
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export interface PromptJumpState {
   viewportY: number;
   baseY: number;

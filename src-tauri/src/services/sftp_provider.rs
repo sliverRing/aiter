@@ -358,6 +358,16 @@ impl SftpFsProvider {
         )
     }
 
+    pub fn upload_temp_image(&self, local_path: &str) -> Result<String, AppError> {
+        sftp_subsystem::subsystem_upload_temp_image(
+            &self.ssh_service,
+            &self.host_id,
+            &self.socket_guard.socket_path,
+            self.env_map.as_ref(),
+            local_path,
+        )
+    }
+
     pub fn sample_host_stats(&self) -> Result<SshHostStats, AppError> {
         let cmd = concat!(
             "printf 'LOAD:'; cat /proc/loadavg 2>/dev/null || sysctl -n vm.loadavg 2>/dev/null || echo '';",
@@ -1168,6 +1178,16 @@ fn parse_remote_grep_output(
         truncated: total_matches >= max_matches,
         skipped_large_files: 0,
     }
+}
+
+pub fn upload_temp_image_standalone(
+    ssh_service: &Arc<SshHostService>,
+    host_id: &str,
+    local_path: &str,
+    path_env: Option<String>,
+) -> Result<String, AppError> {
+    let provider = SftpFsProvider::new(host_id.to_string(), "/", Arc::clone(ssh_service), path_env);
+    provider.upload_temp_image(local_path)
 }
 
 fn compute_content_sig(bytes: &[u8]) -> String {

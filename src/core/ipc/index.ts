@@ -202,6 +202,7 @@ export {
   windowRegisterProject,
 } from './project';
 export {
+  ptyAck,
   ptyExportBytes,
   ptyExportText,
   ptyKill,
@@ -218,6 +219,7 @@ export {
   sftpHostStats,
   sftpSetRoot,
   sftpUpload,
+  sftpUploadTempImage,
   sshDiscoverProjectHosts,
   sshHostDelete,
   sshHostPatchPrefs,

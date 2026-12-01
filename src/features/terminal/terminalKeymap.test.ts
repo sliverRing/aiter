@@ -274,4 +274,47 @@ describe('resolveTerminalKeyEvent', () => {
       resolveTerminalKeyEvent(makeEvent({ key: '∫', code: 'KeyB', altKey: true }), macMetaOff),
     ).toEqual({ type: 'xterm' });
   });
+
+  it('fixes real newlineShift+Enter in modifyOtherKeys, Kitty Ctrl+Shift+punct, and Insert paste', () => {
+    expect(
+      resolveTerminalKeyEvent(makeEvent({ key: 'Enter', code: 'Enter', shiftKey: true }), {
+        isMac: false,
+        newlineSequence: '\n',
+        modifyOtherKeysLevel: 1,
+      }),
+    ).toEqual({ type: 'write', data: '\x1b[27;2;13~', clearTextarea: true });
+
+    const kittyOpts = { ...MAC_OPTS, kittyFlags: 1 };
+    expect(
+      resolveTerminalKeyEvent(
+        makeEvent({ key: '^', code: 'Digit6', ctrlKey: true, shiftKey: true }),
+        kittyOpts,
+      ),
+    ).toEqual({ type: 'write', data: '\x1b[54;6u' });
+    expect(
+      resolveTerminalKeyEvent(
+        makeEvent({ key: '_', code: 'Minus', ctrlKey: true, shiftKey: true }),
+        kittyOpts,
+      ),
+    ).toEqual({ type: 'write', data: '\x1b[45;6u' });
+    expect(
+      resolveTerminalKeyEvent(
+        makeEvent({ key: '@', code: 'Digit2', ctrlKey: true, shiftKey: true }),
+        kittyOpts,
+      ),
+    ).toEqual({ type: 'write', data: '\x1b[50;6u' });
+
+    expect(
+      resolveTerminalKeyEvent(
+        makeEvent({ key: 'Insert', code: 'Insert', shiftKey: true }),
+        LINUX_OPTS,
+      ),
+    ).toEqual({ type: 'paste-clipboard' });
+    expect(
+      resolveTerminalKeyEvent(
+        makeEvent({ key: 'Insert', code: 'Insert', ctrlKey: true }),
+        LINUX_OPTS,
+      ),
+    ).toEqual({ type: 'copy-selection' });
+  });
 });

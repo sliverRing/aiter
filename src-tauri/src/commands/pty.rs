@@ -267,6 +267,11 @@ pub async fn pty_kill(state: State<'_, AppState>, pty_id: String) -> Result<(), 
 }
 
 #[tauri::command]
+pub fn pty_ack(state: State<'_, AppState>, pty_id: String, bytes: usize) -> Result<(), AppError> {
+    state.pty_manager.ack(&pty_id, bytes)
+}
+
+#[tauri::command]
 pub fn pty_read_tail(
     state: State<'_, AppState>,
     pty_id: String,

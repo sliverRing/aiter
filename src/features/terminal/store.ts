@@ -67,7 +67,7 @@ import {
   resolveInheritedCwd,
 } from './storeLayoutActions';
 import { getWorkbenchBridge } from './workbenchBridge';
-import { focusPaneDomSync, readPaneTailSync } from './xtermHelpers';
+import { focusPaneDomSync, formatShellCdCommand, readPaneTailSync } from './xtermHelpers';
 
 const encoder = new TextEncoder();
 const LAST_NOTIFY_MS = new Map<string, number>();
@@ -2061,9 +2061,9 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     const activeTab = get().tabs.find((t) => t.id === get().activeTabId);
     const pane = activeTab ? get().panes[activeTab.focusedPaneId] : undefined;
     if (!pane?.ptyId || pane.mode !== 'terminal') return false;
-    const quoted = `'${clean.replace(/'/g, `'\\''`)}'`;
+    const cmd = formatShellCdCommand(clean, pane.launchSpec?.command || pane.title);
     get().markPaneUserInput(pane.id);
-    void ptyWrite(pane.ptyId, encoder.encode(`cd ${quoted}\r`));
+    void ptyWrite(pane.ptyId, encoder.encode(cmd));
     focusPaneDomSync(pane.id);
     return true;
   },

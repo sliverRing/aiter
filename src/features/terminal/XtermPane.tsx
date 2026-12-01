@@ -9,7 +9,6 @@ import { AITER_APP_VERSION } from '@/core/appMeta';
 import type { PtyExitEvent } from '@/core/contracts/generated';
 import { formatAppError, translate, useI18n } from '@/core/i18n';
 import {
-  clipboardReadText,
   clipboardWriteText,
   historyCommandRecord,
   normalizeIpcError,
@@ -58,6 +57,7 @@ import { type FailedCommandBannerState, XtermPaneOverlays } from './XtermPaneOve
 import {
   CommandBlockTracker,
   type VisibleCommandMarker,
+  areVisibleMarkersEqual,
   extractFullBufferText,
   resolveNextPromptJump,
 } from './commandBlocks';
@@ -76,11 +76,14 @@ import {
   type HoveredLinkState,
   attachTerminalLinkProvider,
   createOsc8LinkHandler,
+  createPtyBackpressureWriter,
   extractXtermBufferTail,
   handleTerminalImagePaste,
+  pasteClipboardIntoTerminal,
   registerPaneFocusTarget,
   registerPaneTailReader,
   shouldInterceptTuiLinkClick,
+  shouldSuppressFailedExitBanner,
 } from './xtermHelpers';
 import { attachPaneWebglAddon } from './xtermRenderer';
 import {
@@ -93,28 +96,6 @@ import { createSessionBinder } from './xtermSessionBinder';
 const encoder = new TextEncoder();
 
 type FailedCommandState = FailedCommandBannerState;
-
-export function areVisibleMarkersEqual(
-  a: readonly VisibleCommandMarker[],
-  b: readonly VisibleCommandMarker[],
-): boolean {
-  if (a === b) return true;
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i += 1) {
-    const left = a[i];
-    const right = b[i];
-    if (
-      !left ||
-      !right ||
-      left.id !== right.id ||
-      left.rowOffset !== right.rowOffset ||
-      left.exitCode !== right.exitCode
-    ) {
-      return false;
-    }
-  }
-  return true;
-}
 
 export interface XtermPaneProps {
   paneId: string;
@@ -604,9 +585,9 @@ export function XtermPane({
             completed.durationMs,
           ).catch(() => {});
         }
-        if (completed.exitCode === 0) {
+        if (shouldSuppressFailedExitBanner(completed.command, completed.exitCode)) {
           setFailedBlock(null);
-        } else if (completed.exitCode !== null && completed.exitCode !== 130) {
+        } else if (completed.exitCode !== null) {
           const blockData = blockTracker.extractBlockOutput(completed.id);
           const cwd = useTerminalStore.getState().panes[paneId]?.liveCwd ?? projectRootRef.current;
           setFailedBlock({
@@ -661,6 +642,23 @@ export function XtermPane({
         writeUserInput(action.data);
         return false;
       }
+      if (action.type === 'paste-clipboard') {
+        event.preventDefault();
+        const pasteRoot =
+          useTerminalStore.getState().panes[paneId]?.worktreeRoot || projectRootRef.current;
+        void pasteClipboardIntoTerminal({
+          projectRoot: pasteRoot,
+          term,
+          getPtyId: () => activePtyId,
+          launchSpec,
+          writeText: writeUserInput,
+          onImagePasted: (name) =>
+            showGlobalToast(translate()('toast.imagePasted', { name }), 'info'),
+          onError: (err) =>
+            showGlobalToast(formatAppError(normalizeIpcError(err), translate()), 'error'),
+        });
+        return false;
+      }
       if (term.hasSelection()) {
         const text = trimSelectionTrailingSpaces(term.getSelection());
         void clipboardWriteText(text).then(
@@ -687,7 +685,9 @@ export function XtermPane({
         lastPromptJumpLineRef.current = null;
       }
       programmaticScrollRef.current = false;
-      const locked = term.buffer.active.viewportY < term.buffer.active.baseY;
+      const locked =
+        term.buffer.active.type !== 'alternate' &&
+        term.buffer.active.viewportY < term.buffer.active.baseY;
       setScrolledUp((prev) => (prev === locked ? prev : locked));
       if (!locked) setHasNewOutput((prev) => (prev ? false : prev));
       syncMarkers();
@@ -695,7 +695,9 @@ export function XtermPane({
     const scrollDisp = term.onScroll(syncScrollLock);
     const writeParsedDisp = term.onWriteParsed(() => {
       tailReader.invalidate();
-      const locked = term.buffer.active.viewportY < term.buffer.active.baseY;
+      const locked =
+        term.buffer.active.type !== 'alternate' &&
+        term.buffer.active.viewportY < term.buffer.active.baseY;
       setScrolledUp((prev) => (prev === locked ? prev : locked));
       setHasNewOutput((prev) => (locked ? (prev ? prev : true) : prev ? false : prev));
       syncMarkers();
@@ -740,15 +742,17 @@ export function XtermPane({
     const linkDisp = attachTerminalLinkProvider(term, linkRoutingOpts);
 
     const onPasteCapture = (evt: ClipboardEvent) => {
-      const pasteRoot =
+      const root =
         useTerminalStore.getState().panes[paneId]?.worktreeRoot || projectRootRef.current;
+      const tFn = translate();
       handleTerminalImagePaste(
         evt,
-        pasteRoot,
+        root,
         () => activePtyId,
         launchSpec,
-        (fileName) => showGlobalToast(translate()('toast.imagePasted', { name: fileName }), 'info'),
-        (err) => showGlobalToast(formatAppError(normalizeIpcError(err), translate()), 'error'),
+        (name) => showGlobalToast(tFn('toast.imagePasted', { name }), 'info'),
+        (err) => showGlobalToast(formatAppError(normalizeIpcError(err), tFn), 'error'),
+        (txt) => writeUserInput(term.modes.bracketedPasteMode ? wrapBracketedPaste(txt) : txt),
       );
     };
     host.addEventListener('paste', onPasteCapture, true);
@@ -770,6 +774,7 @@ export function XtermPane({
     resizeRef.current = resizeController;
 
     let spawnGen = 0;
+    const backpressure = createPtyBackpressureWriter(term, () => activePtyId);
     const spawnSession = (isReconnect = false) => {
       if (disposed) return;
       const myGen = ++spawnGen;
@@ -826,7 +831,7 @@ export function XtermPane({
           pixelHeight,
         },
         (chunk) => {
-          if (isCurrent()) term.write(chunk);
+          if (isCurrent()) backpressure.write(chunk);
         },
         onInstallExit,
       ).then(
@@ -976,6 +981,7 @@ export function XtermPane({
       contrastGuardRef.current = null;
       contrastGuard.dispose();
       termRef.current = null;
+      backpressure.dispose();
       releaseWebgl(paneId);
       term.dispose();
       webglRef.current = null;
@@ -1216,13 +1222,15 @@ export function XtermPane({
         break;
       case 'paste':
         termState.focusPane(paneId);
-        void clipboardReadText()
-          .then((clip) => {
-            if (!clip) return;
-            const payload = term?.modes.bracketedPasteMode ? wrapBracketedPaste(clip) : clip;
-            writeUserInputRef.current?.(payload);
-          })
-          .catch(() => showToast(t('toast.clipboardFailed'), 'error'));
+        void pasteClipboardIntoTerminal({
+          projectRoot: termState.panes[paneId]?.worktreeRoot || projectRootRef.current,
+          term,
+          getPtyId: () => useTerminalStore.getState().panes[paneId]?.ptyId ?? null,
+          launchSpec,
+          writeText: (payload) => writeUserInputRef.current?.(payload),
+          onImagePasted: (name) => showToast(t('toast.imagePasted', { name }), 'info'),
+          onError: () => showToast(t('toast.clipboardFailed'), 'error'),
+        });
         break;
       case 'select-all':
         term?.selectAll();
@@ -1304,10 +1312,11 @@ export function XtermPane({
       committedSkin.meta.mode !== spawnPolarity,
   );
 
+  const hasVisibleExitBanner = Boolean(exitMessage && !isSshPane);
   const scrollBottomClass =
-    exitMessage && failedBlock
+    hasVisibleExitBanner && failedBlock
       ? 'bottom-24'
-      : exitMessage || failedBlock
+      : hasVisibleExitBanner || failedBlock
         ? 'bottom-14'
         : 'bottom-3';
   const menuStoreSnap = contextMenu ? useTerminalStore.getState() : null;

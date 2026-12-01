@@ -194,7 +194,7 @@ export function PaneFrame({
       onDragLeave={() => setDragOver(false)}
       onDrop={handleDrop}
       className={[
-        'panel-island group/pane flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-skin-md bg-terminal transition-colors',
+        '@container panel-island group/pane flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-skin-md bg-terminal transition-colors',
         dragOver ? 'ring-1 ring-inset ring-accent-alt' : '',
       ].join(' ')}
     >
@@ -316,7 +316,7 @@ export function PaneFrame({
           pane.oscTitle !== pane.title ? (
             <span
               data-tooltip={pane.oscTitle}
-              className="hidden max-w-[180px] truncate text-[10px] text-muted md:inline"
+              className="hidden max-w-[180px] truncate text-[10px] text-muted @[420px]:inline"
             >
               · {pane.oscTitle}
             </span>
@@ -360,7 +360,7 @@ export function PaneFrame({
           {relCwd ? (
             <span
               data-tooltip={pane.liveCwd ?? undefined}
-              className="hidden max-w-[160px] truncate rounded-[4px] bg-surface/65 px-1.5 py-0.5 font-mono text-[10px] text-muted sm:inline"
+              className="hidden max-w-[160px] truncate rounded-[4px] bg-surface/65 px-1.5 py-0.5 font-mono text-[10px] text-muted @[340px]:inline"
             >
               {relCwd}
             </span>

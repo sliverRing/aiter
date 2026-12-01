@@ -178,4 +178,24 @@ describe('terminal link parser', () => {
       line: 3,
     });
   });
+
+  it('matches dynamic route brackets/groups and extensionless config files without capturing outer parens', () => {
+    const line =
+      'See app/posts/[slug]/page.tsx:12 app/blog/[...slug]/page.tsx src/routes/(auth)/login.tsx:8:2 (src/App.tsx:10) Makefile:12 infra/Dockerfile:4 .env.local';
+    const links = findTerminalLinksInLine(line);
+    expect(links.map((l) => l.target)).toEqual([
+      'app/posts/[slug]/page.tsx',
+      'app/blog/[...slug]/page.tsx',
+      'src/routes/(auth)/login.tsx',
+      'src/App.tsx',
+      'Makefile',
+      'infra/Dockerfile',
+      '.env.local',
+    ]);
+    expect(links[0]?.line).toBe(12);
+    expect(links[2]).toMatchObject({ line: 8, col: 2 });
+    expect(links[3]).toMatchObject({ raw: 'src/App.tsx:10', line: 10 });
+    expect(links[4]?.line).toBe(12);
+    expect(links[5]?.line).toBe(4);
+  });
 });

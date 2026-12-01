@@ -579,6 +579,7 @@ pub fn run() {
             commands::pty::pty_write_batch,
             commands::pty::pty_resize,
             commands::pty::pty_kill,
+            commands::pty::pty_ack,
             commands::pty::pty_read_tail,
             commands::pty::pty_export_text,
             commands::pty::pty_export_bytes,
@@ -688,6 +689,7 @@ pub fn run() {
             commands::remote::window_open_remote_sftp,
             commands::remote::sftp_bind_window_host,
             commands::remote::sftp_upload,
+            commands::remote::sftp_upload_temp_image,
             commands::remote::sftp_download,
             commands::remote::sftp_set_root,
             commands::remote::sftp_host_stats,
@@ -787,13 +789,8 @@ pub fn run() {
             Ok(())
         });
 
-    let app = match builder.build(context) {
-        Ok(app) => app,
-        Err(err) => {
-            eprintln!("Fatal Tauri build error: {err}");
-            return;
-        }
-    };
-
-    app.run(|app_handle, event| handle_app_run_event(app_handle, &event));
+    match builder.build(context) {
+        Ok(app) => app.run(|app_handle, event| handle_app_run_event(app_handle, &event)),
+        Err(err) => eprintln!("Fatal Tauri build error: {err}"),
+    }
 }

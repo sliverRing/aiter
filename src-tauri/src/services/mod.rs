@@ -43,6 +43,8 @@ pub mod vibrancy;
 pub mod window_chrome;
 pub mod window_registry;
 #[cfg(windows)]
+pub mod windows_job;
+#[cfg(windows)]
 mod windows_path;
 #[cfg(any(windows, test))]
 pub mod windows_shell;

@@ -124,7 +124,7 @@ export function PaneSearchBar({ term, searchAddon, focusNonce = 0, onClose }: Pa
   return (
     <div
       data-pane-search="true"
-      className="glass-surface modal-enter absolute top-2 right-3 z-25 flex items-center gap-1 rounded-skin-md px-2 py-1 text-[11px]"
+      className="glass-surface modal-enter absolute top-2 right-3 z-25 flex max-w-[calc(100%-24px)] flex-wrap items-center gap-1 rounded-skin-md px-2 py-1 text-[11px]"
     >
       <SkinIcon name="search" size={14} packId={packId} className="shrink-0 text-accent-alt" />
       <input
@@ -144,7 +144,7 @@ export function PaneSearchBar({ term, searchAddon, focusNonce = 0, onClose }: Pa
           }
         }}
         placeholder={t('terminal.searchPlaceholder')}
-        className="w-[150px] bg-transparent text-[11px] text-primary placeholder:text-muted outline-none"
+        className="w-[140px] min-w-[88px] max-w-full flex-1 bg-transparent text-[11px] text-primary placeholder:text-muted outline-none"
       />
       <button
         type="button"

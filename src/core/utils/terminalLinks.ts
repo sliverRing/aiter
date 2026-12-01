@@ -35,8 +35,23 @@ export type ResolvedTerminalLinkTarget =
 const URI_RE =
   /(?:https?:\/\/|file:\/\/|(?:vscode|vscode-insiders|cursor|windsurf):\/\/file\/|localhost:|127\.0\.0\.1:|0\.0\.0\.0:|\[::1\]:)[^\s<>"'`)\]\u3000-\u303f\uff01-\uffef]+/gi;
 const BRACKET_PATH_RE = /<([^<>\r\n]+)>/g;
-const FILE_RE =
-  /(?:^|[\s'"`(\[@\u3000-\u303f\uff01-\uffef])((?:[A-Za-z]:[\\/]|\\\\[^\\/\s]+\\[^\\/\s]+[\\/]?|\.{0,2}[\\/]?)?(?:[^\s/\\'"`()\[\]<>{}:;,!?@\u3000-\u303f\uff01-\uffef]+[\\/])*[^\s/\\'"`()\[\]<>{}:;,!?@\u3000-\u303f\uff01-\uffef]+\.[A-Za-z][A-Za-z0-9]{0,9})(?::(\d+)(?::(\d+))?|#L(\d+)(?:C(\d+)|-L?\d+)?)?(?=$|[\s'"`)\],;!?\u3000-\u303f\uff01-\uffef]|\.(?=\s|$))/g;
+const PATH_PREFIX =
+  '(?:[A-Za-z]:[\\\\/]|\\\\\\\\[^\\\\/\\s]+\\\\[^\\\\/\\s]+[\\\\/]?|\\.{0,2}[\\\\/]?)?';
+const SEG_CHAR = '[^\\s/\\\\\'"`()\\[\\]<>{}:;,!?@\\u3000-\\u303f\\uff01-\\uffef]';
+const ROUTE_OR_SEG = `(?:\\[${SEG_CHAR}+\\]|\\(${SEG_CHAR}+\\)|${SEG_CHAR})+`;
+const LOC_SUFFIX = '(?::(\\d+)(?::(\\d+))?|#L(\\d+)(?:C(\\d+)|-L?\\d+)?)?';
+const LEAD_DELIM = '(?:^|[\\s\'"`(\\[@\\u3000-\\u303f\\uff01-\\uffef])';
+const TRAIL_DELIM = '(?=$|[\\s\'"`)\\],;!?\\u3000-\\u303f\\uff01-\\uffef]|\\.(?=\\s|$))';
+const FILE_RE = new RegExp(
+  `${LEAD_DELIM}(${PATH_PREFIX}(?:${ROUTE_OR_SEG}[\\\\/])*${ROUTE_OR_SEG}\\.[A-Za-z][A-Za-z0-9]{0,9})${LOC_SUFFIX}${TRAIL_DELIM}`,
+  'g',
+);
+const WELL_KNOWN_NAMES =
+  '(?:Makefile|Dockerfile|Containerfile|Justfile|Rakefile|Gemfile|Procfile|Brewfile|Vagrantfile|\\.env(?:\\.[A-Za-z0-9_-]+)?|\\.gitignore|\\.gitattributes|\\.npmrc|\\.nvmrc|\\.editorconfig)';
+const WELL_KNOWN_FILE_RE = new RegExp(
+  `${LEAD_DELIM}(${PATH_PREFIX}(?:${ROUTE_OR_SEG}[\\\\/])*${WELL_KNOWN_NAMES})${LOC_SUFFIX}${TRAIL_DELIM}`,
+  'g',
+);
 const TRAILING_PUNCT_RE = /[.,;:!?]+$/;
 const WIN_DRIVE_PREFIX_RE = /^\/?([A-Za-z]):(\/.*|$)/;
 const UNC_PREFIX_RE = /^\/\/([^/]+)\/([^/]+)(\/.*|$)/;
@@ -261,6 +276,71 @@ export function parseTerminalLinkTarget(
   return { kind: 'external-file', absPath, line, col };
 }
 
+function collectMatchedFileLinks(
+  lineText: string,
+  regex: RegExp,
+  links: ParsedTerminalLink[],
+  taken: Array<[number, number]>,
+  filterExternalTld: boolean,
+): void {
+  for (const match of lineText.matchAll(regex)) {
+    const fullIndex = match.index ?? -1;
+    const pathPart = match[1];
+    if (fullIndex < 0 || !pathPart) continue;
+    const pathOffset = match[0].indexOf(pathPart);
+    const startCol = fullIndex + pathOffset;
+    if (
+      startCol > 0 &&
+      /[\w]/.test(lineText[startCol - 1] ?? '') &&
+      lineText[startCol - 1] !== '@'
+    ) {
+      continue;
+    }
+    if (
+      startCol >= 2 &&
+      lineText[startCol - 1] === '@' &&
+      /\w/.test(lineText[startCol - 2] ?? '')
+    ) {
+      continue;
+    }
+
+    const lineStr = match[2] ?? match[4];
+    const colStr = match[3] ?? match[5];
+    const lineNum = lineStr ? Number.parseInt(lineStr, 10) : undefined;
+    const colNum = colStr ? Number.parseInt(colStr, 10) : undefined;
+    const rawFromStart = lineText.slice(startCol);
+    const suffixMatch = rawFromStart
+      .slice(pathPart.length)
+      .match(/^(?::\d+(?::\d+)?|#L\d+(?:C\d+|-L?\d+)?)/);
+    const endCol = startCol + pathPart.length + (suffixMatch?.[0].length ?? 0);
+    if (overlapsRange(startCol, endCol, taken)) continue;
+
+    const cleanTarget = pathPart.replace(/^\.[\\/]/, '');
+    if (filterExternalTld) {
+      const ext = cleanTarget.split('.').pop()?.toLowerCase() ?? '';
+      if (
+        !cleanTarget.includes('/') &&
+        !cleanTarget.includes('\\') &&
+        EXTERNAL_TLDS.has(ext) &&
+        lineNum === undefined
+      ) {
+        continue;
+      }
+    }
+
+    links.push({
+      kind: 'file',
+      raw: lineText.slice(startCol, endCol),
+      target: cleanTarget,
+      startCol,
+      endCol,
+      line: lineNum,
+      col: colNum,
+    });
+    taken.push([startCol, endCol]);
+  }
+}
+
 export function findTerminalLinksInLine(lineText: string): ParsedTerminalLink[] {
   const links: ParsedTerminalLink[] = [];
   const taken: Array<[number, number]> = [];
@@ -311,60 +391,8 @@ export function findTerminalLinksInLine(lineText: string): ParsedTerminalLink[] 
     taken.push([pathStart, pathEnd]);
   }
 
-  for (const match of lineText.matchAll(FILE_RE)) {
-    const fullIndex = match.index ?? -1;
-    const pathPart = match[1];
-    if (fullIndex < 0 || !pathPart) continue;
-    const pathOffset = match[0].indexOf(pathPart);
-    const startCol = fullIndex + pathOffset;
-    if (
-      startCol > 0 &&
-      /[\w]/.test(lineText[startCol - 1] ?? '') &&
-      lineText[startCol - 1] !== '@'
-    ) {
-      continue;
-    }
-    if (
-      startCol >= 2 &&
-      lineText[startCol - 1] === '@' &&
-      /\w/.test(lineText[startCol - 2] ?? '')
-    ) {
-      continue;
-    }
-
-    const lineStr = match[2] ?? match[4];
-    const colStr = match[3] ?? match[5];
-    const lineNum = lineStr ? Number.parseInt(lineStr, 10) : undefined;
-    const colNum = colStr ? Number.parseInt(colStr, 10) : undefined;
-    const rawFromStart = lineText.slice(startCol);
-    const suffixMatch = rawFromStart
-      .slice(pathPart.length)
-      .match(/^(?::\d+(?::\d+)?|#L\d+(?:C\d+|-L?\d+)?)/);
-    const endCol = startCol + pathPart.length + (suffixMatch?.[0].length ?? 0);
-    if (overlapsRange(startCol, endCol, taken)) continue;
-
-    const cleanTarget = pathPart.replace(/^\.[\\/]/, '');
-    const ext = cleanTarget.split('.').pop()?.toLowerCase() ?? '';
-    if (
-      !cleanTarget.includes('/') &&
-      !cleanTarget.includes('\\') &&
-      EXTERNAL_TLDS.has(ext) &&
-      lineNum === undefined
-    ) {
-      continue;
-    }
-
-    links.push({
-      kind: 'file',
-      raw: lineText.slice(startCol, endCol),
-      target: cleanTarget,
-      startCol,
-      endCol,
-      line: lineNum,
-      col: colNum,
-    });
-    taken.push([startCol, endCol]);
-  }
+  collectMatchedFileLinks(lineText, FILE_RE, links, taken, true);
+  collectMatchedFileLinks(lineText, WELL_KNOWN_FILE_RE, links, taken, false);
 
   return links.sort((a, b) => a.startCol - b.startCol);
 }

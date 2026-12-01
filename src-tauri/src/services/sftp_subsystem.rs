@@ -699,39 +699,73 @@ pub fn subsystem_download_file(
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+const MAX_PASTE_UPLOAD_IMAGE_BYTES: u64 = 25 * 1024 * 1024;
 
-    #[test]
-    fn parses_openssh_sftp_ls_output_with_full_and_relative_entries() {
-        let sample = "sftp> ls -1ap \"/srv/app\"\n/srv/app/.\n/srv/app/..\n/srv/app/.env\n/srv/app/conf/\n/srv/app/nginx.conf\n";
-        let hidden_off = parse_sftp_ls_output(sample, "/srv/app", "", false);
-        assert_eq!(hidden_off.len(), 2);
-        assert_eq!(hidden_off[0].name, "conf");
-        assert!(hidden_off[0].is_dir);
-        assert_eq!(hidden_off[1].name, "nginx.conf");
-        assert!(!hidden_off[1].is_dir);
-
-        let hidden_on = parse_sftp_ls_output(sample, "/srv/app", "sub", true);
-        assert_eq!(hidden_on.len(), 3);
-        assert_eq!(hidden_on[1].rel_path, "sub/.env");
-    }
-
-    #[test]
-    fn quotes_sftp_batch_paths_escapes_globs_and_rejects_control_chars() {
-        assert_eq!(
-            sftp_batch_quote_literal("/srv/my \"dir\"/a\\b")
-                .ok()
-                .as_deref(),
-            Some("\"/srv/my \\\"dir\\\"/a\\\\b\"")
-        );
-        assert_eq!(
-            sftp_batch_quote_glob_safe("/srv/app/[id]/page-?.tsx*")
-                .ok()
-                .as_deref(),
-            Some("\"/srv/app/\\[id\\]/page-\\?.tsx\\*\"")
-        );
-        assert!(sftp_batch_quote("/srv/bad\npath").is_err());
-    }
+pub fn build_remote_temp_image_path(local_path: &Path) -> Result<String, AppError> {
+    let raw_name = local_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| AppError::new(ErrorCode::InvalidInput, "Invalid image file name"))?;
+    let sanitized: String = raw_name
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-') {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = sanitized.trim_start_matches('.');
+    let final_name = if trimmed.is_empty() {
+        "paste.png"
+    } else {
+        trimmed
+    };
+    Ok(format!("/tmp/aiter-paste-{final_name}"))
 }
+
+pub fn subsystem_upload_temp_image(
+    ssh_service: &SshHostService,
+    host_id: &str,
+    control_socket: &Path,
+    env_map: Option<&HashMap<String, String>>,
+    local_path: &str,
+) -> Result<String, AppError> {
+    let local = crate::services::fs_service::validate_safe_export_path(local_path)?;
+    let meta = fs::metadata(&local).map_err(|_| {
+        AppError::new(
+            ErrorCode::InvalidInput,
+            "Selected image path does not exist",
+        )
+    })?;
+    if !meta.is_file() {
+        return Err(AppError::new(
+            ErrorCode::InvalidInput,
+            "Selected image path is not a file",
+        ));
+    }
+    if meta.len() > MAX_PASTE_UPLOAD_IMAGE_BYTES {
+        return Err(AppError::new(
+            ErrorCode::InvalidInput,
+            "Pasted image exceeds 25 MiB remote upload limit",
+        ));
+    }
+    let remote_path = build_remote_temp_image_path(&local)?;
+    let clean_local = local.to_string_lossy().to_string();
+    let _ = subsystem_upload_file(
+        ssh_service,
+        host_id,
+        control_socket,
+        env_map,
+        &clean_local,
+        &remote_path,
+        meta.len(),
+    )?;
+    Ok(remote_path)
+}
+
+#[cfg(test)]
+#[path = "sftp_subsystem_tests.rs"]
+mod tests;

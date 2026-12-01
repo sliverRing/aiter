@@ -102,7 +102,7 @@ const DEFS: &[BuiltinDef<'_>] = &[
         file_ref: "/add {{relPath}}\n",
         line_ref: "{{relPath}}:{{startLine}}-{{endLine}} ",
         newline_seq: "\x1b\r",
-        paste_mode: ImagePasteMode::Path,
+        paste_mode: ImagePasteMode::Template,
         triggers: &["Waiting for approval"],
         order: 4,
     },
@@ -177,5 +177,8 @@ mod tests {
             p.args == ["--disable", "tui_workspace"]
                 && p.resume_args == Some(vec!["resume".to_string(), "--last".to_string()])
         }));
+
+        let aider = presets.iter().find(|p| p.id == "aider");
+        assert!(aider.is_some_and(|p| p.image_paste_mode == ImagePasteMode::Template));
     }
 }

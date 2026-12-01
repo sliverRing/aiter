@@ -1,0 +1,104 @@
+#![allow(unsafe_code)]
+
+use std::ffi::c_void;
+use std::ptr;
+
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+use windows_sys::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+    SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+};
+use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE};
+
+pub struct WindowsJobObject {
+    handle: HANDLE,
+}
+
+// SAFETY: Win32 Job Object kernel handles are process-global and safe to assign, terminate, and close across threads.
+unsafe impl Send for WindowsJobObject {}
+// SAFETY: Win32 Job Object kernel handles synchronize internally in the Windows kernel.
+unsafe impl Sync for WindowsJobObject {}
+
+pub fn create_kill_on_close_for_pid(pid: u32) -> Option<WindowsJobObject> {
+    if pid == 0 {
+        return None;
+    }
+
+    // SAFETY: Passing null security attributes and null name creates an anonymous kernel Job Object.
+    let job = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
+    if job.is_null() {
+        return None;
+    }
+
+    // SAFETY: `JOBOBJECT_EXTENDED_LIMIT_INFORMATION` is a plain C struct where zero-initialization is valid.
+    let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    let info_len =
+        u32::try_from(std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>()).ok()?;
+
+    // SAFETY: `job` is a valid handle and `info` points to `info_len` readable bytes of the expected struct.
+    let configured = unsafe {
+        SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            (&raw const info).cast::<c_void>(),
+            info_len,
+        )
+    };
+    if configured == 0 {
+        // SAFETY: `job` is a live handle owned locally before transfer to `WindowsJobObject`.
+        unsafe {
+            CloseHandle(job);
+        }
+        return None;
+    }
+
+    // SAFETY: Standard Win32 call requesting quota/terminate rights on target child PID.
+    let proc_handle = unsafe { OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid) };
+    if proc_handle.is_null() {
+        // SAFETY: `job` is a live handle owned locally before transfer to `WindowsJobObject`.
+        unsafe {
+            CloseHandle(job);
+        }
+        return None;
+    }
+
+    // SAFETY: Both `job` and `proc_handle` are valid Win32 kernel handles.
+    let assigned = unsafe { AssignProcessToJobObject(job, proc_handle) };
+    // SAFETY: Done with the temporary process handle regardless of assignment outcome.
+    unsafe {
+        CloseHandle(proc_handle);
+    }
+    if assigned == 0 {
+        // SAFETY: `job` is a live handle that will not be wrapped into `WindowsJobObject`.
+        unsafe {
+            CloseHandle(job);
+        }
+        return None;
+    }
+
+    Some(WindowsJobObject { handle: job })
+}
+
+impl WindowsJobObject {
+    pub fn terminate(&self) {
+        if !self.handle.is_null() {
+            // SAFETY: `self.handle` remains valid until `Drop` closes it.
+            unsafe {
+                TerminateJobObject(self.handle, 1);
+            }
+        }
+    }
+}
+
+impl Drop for WindowsJobObject {
+    fn drop(&mut self) {
+        if !self.handle.is_null() {
+            // SAFETY: `WindowsJobObject` owns this unique handle until dropped.
+            unsafe {
+                CloseHandle(self.handle);
+            }
+        }
+    }
+}
