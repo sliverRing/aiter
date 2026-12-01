@@ -752,7 +752,8 @@ export const useWorkbenchPanesStore = create<WorkbenchPanesState>((set, get) => 
   buildPaneHotExitState: (paneId) => {
     const pane = get().panes[paneId];
     if (!pane) return null;
-    return buildHotExitSnapshot(pane.tabs, pane.activeTabId, 'expanded', true, 'right');
+    const saved = buildHotExitSnapshot(pane.tabs, pane.activeTabId, 'expanded', true, 'right');
+    return saved.tabs.length > 0 || saved.dbTabs.length > 0 ? saved : null;
   },
 
   hasDirtyTabs: (paneId) => Boolean(get().panes[paneId]?.tabs.some((t) => t.isDirty)),

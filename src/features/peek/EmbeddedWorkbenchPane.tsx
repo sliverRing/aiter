@@ -1,6 +1,5 @@
 import { useEffect, useRef } from 'react';
 
-import type { LayoutDirection } from '@/core/contracts/generated';
 import { useI18n } from '@/core/i18n';
 import {
   PaneSplitButtons,
@@ -77,7 +76,7 @@ export function EmbeddedWorkbenchPane({
     ? (wbPane.tabs.find((tab) => tab.id === wbPane.activeTabId) ?? wbPane.tabs[0] ?? null)
     : null;
   const effectivePaneRoot = activeTab?.projectRoot || wbPane?.projectRoot || projectRoot;
-  const paneReady = wbPane !== undefined;
+  const paneReady = activeTab !== null;
 
   const {
     gitEntries,
@@ -114,7 +113,7 @@ export function EmbeddedWorkbenchPane({
 
   if (!isVisible) return null;
 
-  if (!wbPane) {
+  if (!wbPane || !activeTab) {
     return (
       <div className="panel-island flex h-full w-full items-center justify-center rounded-skin-md text-[12px] text-muted">
         {t('peek.loading')}
@@ -145,18 +144,9 @@ export function EmbeddedWorkbenchPane({
     markPaneFocused(paneId);
     setActiveWorkbenchSurface('workbench');
   };
-  const handleSplit = (direction: LayoutDirection) => {
-    const newPaneId = useTerminalStore
-      .getState()
-      .insertWorkbenchPane(paneId, direction === 'horizontal' ? 'right' : 'bottom');
-    if (newPaneId) {
-      useWorkbenchPanesStore.getState().mountPane(newPaneId, effectivePaneRoot, [], null);
-    }
-  };
 
   const activeTabIsSftp = isRemoteSftp || effectivePaneRoot.startsWith('sftp://');
   const canDetachPane =
-    activeTab !== null &&
     !isRemoteSftp &&
     workspaceKind !== 'ssh-workbench' &&
     !wbPane.projectRoot.startsWith('sftp://') &&
@@ -181,70 +171,60 @@ export function EmbeddedWorkbenchPane({
         onSelectTab={(tabId) => selectTab(paneId, tabId)}
         onCloseTab={(tabId) => closeTab(paneId, tabId)}
         onReorderTab={(fromId, toId) => reorderTab(paneId, fromId, toId)}
-        paneSplitButtons={
-          splitChecks && <PaneSplitButtons checks={splitChecks} onSplit={handleSplit} />
-        }
+        paneSplitButtons={splitChecks && <PaneSplitButtons paneId={paneId} checks={splitChecks} />}
         onToggleZoom={paneCount > 1 ? () => toggleZoomPane(paneId) : undefined}
         isZoomed={isZoomed}
-        onFloatBack={activeTab ? () => floatBackToGlass(paneId) : undefined}
+        onFloatBack={() => floatBackToGlass(paneId)}
         onDetach={canDetachPane ? () => void detachPaneToWindow(paneId) : undefined}
         onClose={handleClosePane}
         closeLabel={t('workbench.closePaneAria')}
       />
-      {activeTab ? (
-        <GlassTabContent
-          key={activeTab.id}
-          tab={activeTab}
-          projectRoot={effectivePaneRoot}
-          isRemoteSftp={activeTabIsSftp}
-          gitEntries={gitEntries}
-          markdownSplit={wbPane.markdownSplit}
-          wordWrap={wbPane.wordWrap}
-          formatting={wbPane.formatting}
-          activeSelection={wbPane.activeSelection}
-          feedPanes={feedPanes}
-          onToggleMarkdownSplit={() => toggleMarkdownSplit(paneId)}
-          onSendToLocalAi={activeTabIsSftp ? () => void handleSendToLocalAi(activeTab) : undefined}
-          onSetViewMode={(mode) => void setViewMode(paneId, activeTab.id, mode)}
-          onSetDiffLayout={(layout) => setDiffLayout(paneId, activeTab.id, layout)}
-          onSetDiffScope={(scope) => void setDiffScope(paneId, activeTab.id, scope)}
-          onSave={() => void saveTabById(paneId, activeTab.id)}
-          onDiscard={() => handleDiscard(activeTab.id, activeTab.relPath)}
-          onDraftChange={(next) => updateTabDraft(paneId, activeTab.id, next)}
-          onToggleWordWrap={() => toggleWordWrap(paneId)}
-          onFormatFile={() => void formatFile(paneId, activeTab.id)}
-          onChunkNavigate={(dir) => void loadFileChunk(paneId, activeTab.id, dir)}
-          onToggleTailFollow={() => void toggleTailFollow(paneId, activeTab.id)}
-          onRefreshTail={() => void refreshTailTab(paneId, activeTab.id)}
-          onApplyHunk={(patch, action) =>
-            handleApplyHunk(activeTab.id, activeTab.relPath, patch, action)
-          }
-          onReloadFromDisk={() => void reloadFromDisk(paneId, activeTab.id)}
-          onDismissConflict={() => dismissDiskConflict(paneId, activeTab.id)}
-          onSelectionChange={(sel) => setActiveSelection(paneId, sel)}
-          onSendLineRef={handleSendLineRef}
-          onSendSnippet={handleSendSnippet}
-          onOpenRelPath={(targetPath, opts) =>
-            void openFileInPane(paneId, targetPath, {
-              ...opts,
-              projectRoot: effectivePaneRoot,
-              sftpEnvTag: activeTab.sftpEnvTag,
-              sftpHostLabel: activeTab.sftpHostLabel,
-            })
-          }
-          onUpdateDbMeta={(patch) => updateDbTabMetaByTabId(activeTab.id, patch)}
-          onToggleProdUnlock={() =>
-            setTabProdUnlocked(paneId, activeTab.id, !activeTab.prodUnlocked)
-          }
-          onOpenDbTab={(req) => {
-            openDbTabInPane(paneId, req);
-          }}
-        />
-      ) : (
-        <div className="flex min-h-0 flex-1 items-center justify-center px-3 text-center text-[12px] text-muted">
-          {t('workbench.emptyFilePane')}
-        </div>
-      )}
+      <GlassTabContent
+        key={activeTab.id}
+        tab={activeTab}
+        projectRoot={effectivePaneRoot}
+        isRemoteSftp={activeTabIsSftp}
+        gitEntries={gitEntries}
+        markdownSplit={wbPane.markdownSplit}
+        wordWrap={wbPane.wordWrap}
+        formatting={wbPane.formatting}
+        activeSelection={wbPane.activeSelection}
+        feedPanes={feedPanes}
+        onToggleMarkdownSplit={() => toggleMarkdownSplit(paneId)}
+        onSendToLocalAi={activeTabIsSftp ? () => void handleSendToLocalAi(activeTab) : undefined}
+        onSetViewMode={(mode) => void setViewMode(paneId, activeTab.id, mode)}
+        onSetDiffLayout={(layout) => setDiffLayout(paneId, activeTab.id, layout)}
+        onSetDiffScope={(scope) => void setDiffScope(paneId, activeTab.id, scope)}
+        onSave={() => void saveTabById(paneId, activeTab.id)}
+        onDiscard={() => handleDiscard(activeTab.id, activeTab.relPath)}
+        onDraftChange={(next) => updateTabDraft(paneId, activeTab.id, next)}
+        onToggleWordWrap={() => toggleWordWrap(paneId)}
+        onFormatFile={() => void formatFile(paneId, activeTab.id)}
+        onChunkNavigate={(dir) => void loadFileChunk(paneId, activeTab.id, dir)}
+        onToggleTailFollow={() => void toggleTailFollow(paneId, activeTab.id)}
+        onRefreshTail={() => void refreshTailTab(paneId, activeTab.id)}
+        onApplyHunk={(patch, action) =>
+          handleApplyHunk(activeTab.id, activeTab.relPath, patch, action)
+        }
+        onReloadFromDisk={() => void reloadFromDisk(paneId, activeTab.id)}
+        onDismissConflict={() => dismissDiskConflict(paneId, activeTab.id)}
+        onSelectionChange={(sel) => setActiveSelection(paneId, sel)}
+        onSendLineRef={handleSendLineRef}
+        onSendSnippet={handleSendSnippet}
+        onOpenRelPath={(targetPath, opts) =>
+          void openFileInPane(paneId, targetPath, {
+            ...opts,
+            projectRoot: effectivePaneRoot,
+            sftpEnvTag: activeTab.sftpEnvTag,
+            sftpHostLabel: activeTab.sftpHostLabel,
+          })
+        }
+        onUpdateDbMeta={(patch) => updateDbTabMetaByTabId(activeTab.id, patch)}
+        onToggleProdUnlock={() => setTabProdUnlocked(paneId, activeTab.id, !activeTab.prodUnlocked)}
+        onOpenDbTab={(req) => {
+          openDbTabInPane(paneId, req);
+        }}
+      />
     </div>
   );
 }

@@ -87,7 +87,7 @@ export function GlassPeekTabBar({
     itemCount: tabs.length,
   });
 
-  if (tabs.length === 0 && !paneSplitButtons) return null;
+  if (tabs.length === 0) return null;
 
   const showPlacementPicker = Boolean(onSetDockSide && onSetFloating);
   const isFloatingMode = presentation === 'overlay' || !presentation;

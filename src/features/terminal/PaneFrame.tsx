@@ -51,7 +51,6 @@ export function PaneFrame({
   const pane = useTerminalStore((s) => s.panes[paneId]);
   const canClose = useTerminalStore((s) => canClosePaneInWorkspace(s.tabs, s.panes, paneId));
   const focusPane = useTerminalStore((s) => s.focusPane);
-  const splitPane = useTerminalStore((s) => s.splitPane);
   const toggleZoomPane = useTerminalStore((s) => s.toggleZoomPane);
   const countBusyInPane = useTerminalStore((s) => s.countBusyInPane);
   const closePaneForce = useTerminalStore((s) => s.closePaneForce);
@@ -406,11 +405,7 @@ export function PaneFrame({
               <SkinIcon name="send-to-terminal" size={14} packId={packId} />
             </button>
           ) : null}
-          <PaneSplitButtons
-            checks={splitChecks}
-            onSplit={(direction) => splitPane(paneId, direction)}
-            showTerminalShortcuts
-          />
+          <PaneSplitButtons paneId={paneId} checks={splitChecks} showTerminalShortcuts />
           {canZoom ? (
             <button
               type="button"

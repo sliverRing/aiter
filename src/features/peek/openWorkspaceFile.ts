@@ -20,9 +20,7 @@ export async function openWorkspaceFile(relPath: string, opts: FileOpenOptions =
     (ws.workspaceKind !== 'welcome' || ws.projectRoot !== null);
   const panes =
     view && canUseLayout
-      ? panesByFocus(view, workbench.panes).filter(
-          (pane) => pane.tabs.length === 0 || pane.tabs.some((tab) => !tab.dbMeta),
-        )
+      ? panesByFocus(view, workbench.panes).filter((pane) => pane.tabs.some((tab) => !tab.dbMeta))
       : [];
   const revision = opts.revision?.hash ?? null;
   const existing = panes.find((pane) =>

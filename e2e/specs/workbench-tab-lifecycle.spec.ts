@@ -21,7 +21,7 @@ async function dockFilePanel(page: Page) {
     .click();
 }
 
-test('文件并入布局后复用当前视图的编辑窗格，并可向右、向下分屏', async ({ appPage }) => {
+test('文件窗格向右和向下分屏都进入新建会话，点文件继续复用原编辑窗格', async ({ appPage }) => {
   await appPage.setViewportSize({ width: 1600, height: 1000 });
   const tree = (name: string) =>
     appPage.locator('button.skin-tree-row').getByText(name, { exact: true });
@@ -40,23 +40,33 @@ test('文件并入布局后复用当前视图的编辑窗格，并可向右、�
   await tree('batch_resolve.go').click();
   await expect(editor).toHaveText('unsaved draft');
 
+  const focusedSession = appPage.locator('[role="region"][data-focused="true"]');
+  const slots = appPage.locator('[data-pane-slot]:visible');
+  const spawned = () => appPage.evaluate(() => window.__AITER_E2E__.getSpawnedPtys().length);
+  const before = await spawned();
   await first.getByRole('button', { name: '向右分屏' }).click();
-  await expect(panes).toHaveCount(2);
-  const right = panes.nth(1);
-  await tree('alarm.go').click();
-  await expect(right.locator('.cm-content')).toContainText('TriggerAlarm');
-  await expect(editor).toHaveText('unsaved draft');
-  await appPage.locator('[data-pane-slot]:visible').filter({ hasNot: panes }).first().click();
-  await tree('current_user.go').click();
-  await expect(right.getByText('current_user.go', { exact: true })).toBeVisible();
+  await expect(focusedSession.getByText('新建会话', { exact: true })).toBeVisible();
+  await expect(slots).toHaveCount(3);
+  await expect(panes).toHaveCount(1);
+  expect(await spawned()).toBe(before);
+  await focusedSession.getByRole('button', { name: /Default Shell/ }).click();
+  await expect.poll(spawned).toBe(before + 1);
 
-  await right.getByRole('button', { name: '向下分屏' }).click();
-  await expect(panes).toHaveCount(3);
+  await tree('alarm.go').click();
+  await expect(editor).toContainText('TriggerAlarm');
+  await expect(first).toHaveAttribute('data-focused', 'true');
+
+  await first.getByRole('button', { name: '向下分屏' }).click();
+  await expect(focusedSession.getByText('新建会话', { exact: true })).toBeVisible();
+  await expect(slots).toHaveCount(4);
+  await expect(panes).toHaveCount(1);
   await tree('export_csv.go').click();
-  await expect(panes.nth(2).locator('.cm-content')).toContainText('ExportCsv');
+  await expect(editor).toContainText('ExportCsv');
   await tree('batch_resolve.go').click();
   await expect(first).toHaveAttribute('data-focused', 'true');
   await expect(editor).toHaveText('unsaved draft');
+  expect(await spawned()).toBe(before + 1);
+  await expect(appPage.locator('.glass-peek-panel')).toHaveCount(0);
   await expect(tab(appPage, 'batch_resolve.go')).toHaveCount(1);
 });
 

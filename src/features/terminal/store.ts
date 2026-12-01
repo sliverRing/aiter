@@ -325,9 +325,10 @@ function hydrateSavedTab(
     let mode: PaneModel['mode'] = 'launcher';
     let resumeFallbackReason: ResumeFallbackReason | null = null;
     let launchSpec: PaneLaunchSpec | null = null;
-    if (leaf.workbenchState) {
+    const workbench = leaf.workbenchState;
+    if (workbench && (workbench.tabs.length > 0 || workbench.dbTabs.length > 0)) {
       mode = 'workbench';
-      getWorkbenchBridge()?.hydratePane(leaf.paneId, projectRoot ?? '', leaf.workbenchState);
+      getWorkbenchBridge()?.hydratePane(leaf.paneId, projectRoot ?? '', workbench);
     } else if (leaf.presetId) {
       const autoSpec = tryBuildAutoResumeLaunchSpec(
         {

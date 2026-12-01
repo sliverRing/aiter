@@ -311,7 +311,6 @@ export const enUS = {
   'peek.snapSuccessToast': 'Snapped into current view split',
   'peek.snapNoSpaceToast': 'Not enough space or pane limit reached',
   'workbench.paneTitle': 'Workbench',
-  'workbench.emptyFilePane': 'Select a file to open here',
   'workbench.floatBackAria': 'Float Back to Overlay',
   'workbench.closePaneAria': 'Close Workbench Split',
   'peek.expandToggleAria': 'Toggle Full-Width Code Workspace',

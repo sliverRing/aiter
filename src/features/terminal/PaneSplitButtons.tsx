@@ -4,12 +4,13 @@ import { getShortcutKeycaps } from '@/core/shortcuts/registry';
 import { SkinIcon } from '@/design-system/icons';
 import { encodeTooltipKeys } from '@/design-system/primitives';
 import { MAX_PANES_PER_TAB, type SplitCheckResult } from './splitTree';
+import { useTerminalStore } from './store';
 
 export type PaneSplitChecks = Record<LayoutDirection, SplitCheckResult>;
 
 interface PaneSplitButtonsProps {
+  paneId: string;
   checks: PaneSplitChecks;
-  onSplit: (direction: LayoutDirection) => void;
   showTerminalShortcuts?: boolean | undefined;
 }
 
@@ -29,11 +30,12 @@ const directions = [
 ] as const;
 
 export function PaneSplitButtons({
+  paneId,
   checks,
-  onSplit,
   showTerminalShortcuts = false,
 }: PaneSplitButtonsProps) {
   const { t } = useI18n();
+  const splitPane = useTerminalStore((s) => s.splitPane);
   return directions.map(({ direction, label, icon, shortcut }) => {
     const check = checks[direction];
     const ariaLabel = t(label);
@@ -58,7 +60,7 @@ export function PaneSplitButtons({
         }
         onClick={(event) => {
           event.stopPropagation();
-          if (check.allowed) onSplit(direction);
+          if (check.allowed) splitPane(paneId, direction);
         }}
         className={[
           'rounded-[4px] p-0.5 text-muted',

@@ -87,7 +87,6 @@ import { buildLastLayout, useTerminalStore } from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
 import { openWorkspaceFile } from './openWorkspaceFile';
 import { usePeekStore } from './store';
-import type { GlassTabState } from './tabHelpers';
 import { useWorkbenchPanesStore } from './workbenchPanesStore';
 
 const projectRoot = '/repo/aiter';
@@ -99,20 +98,14 @@ function activeView() {
   return view;
 }
 
-function mountPane(
-  side: 'right' | 'bottom',
-  contents?: { projectRoot: string; tabs: GlassTabState[]; activeTabId: string | null } | null,
-) {
+function dockPeek(side: 'right' | 'bottom') {
   const id = useTerminalStore.getState().insertWorkbenchPane(activeView().focusedPaneId, side);
   if (!id) throw new Error('测试无法创建分屏');
+  const contents = usePeekStore.getState().takeAllTabsForSplit();
+  if (!contents) throw new Error('测试缺少要移入视图的标签');
   useWorkbenchPanesStore
     .getState()
-    .mountPane(
-      id,
-      contents?.projectRoot ?? projectRoot,
-      contents?.tabs ?? [],
-      contents?.activeTabId ?? null,
-    );
+    .mountPane(id, contents.projectRoot, contents.tabs, contents.activeTabId);
   return id;
 }
 
@@ -189,7 +182,7 @@ describe('useWorkbenchPanesStore', () => {
     const originalId = usePeekStore.getState().activeTabId;
     usePeekStore.getState().updateDraft('未保存');
     await openWorkspaceFile('b.ts');
-    const paneId = mountPane('right', usePeekStore.getState().takeAllTabsForSplit());
+    const paneId = dockPeek('right');
 
     await openWorkspaceFile('c.ts');
     expect(activePaneTab(paneId).relPath).toBe('c.ts');
@@ -225,14 +218,15 @@ describe('useWorkbenchPanesStore', () => {
     });
   });
 
-  it('空分屏接收新文件，切到终端后沿用最近文件窗格，重复打开回到原标签', async () => {
+  it('切到普通分屏后沿用最近文件窗格，重复打开回到原标签', async () => {
     const terminalId = activeView().focusedPaneId;
-    const first = mountPane('right');
     await openWorkspaceFile('notes.md', { mode: 'preview' });
+    const first = dockPeek('right');
     const originalId = activePaneTab(first).id;
-    const second = mountPane('bottom');
-    await openWorkspaceFile('second.ts');
+    await usePeekStore.getState().openFile('second.ts');
+    const second = dockPeek('bottom');
     expect(activePaneTab(second).relPath).toBe('second.ts');
+    useWorkbenchPanesStore.getState().markPaneFocused(second);
 
     useTerminalStore.getState().focusPane(terminalId);
     await openWorkspaceFile('third.ts');
@@ -293,7 +287,7 @@ describe('useWorkbenchPanesStore', () => {
     );
     const opening = openWorkspaceFile('slow.ts');
     expect(usePeekStore.getState().loading).toBe(true);
-    const paneId = mountPane('right', usePeekStore.getState().takeAllTabsForSplit());
+    const paneId = dockPeek('right');
     await openWorkspaceFile('slow.ts', { line: 8 });
     const file = fileContents(projectRoot, 'slow.ts');
     finishRead(file);
@@ -311,8 +305,8 @@ describe('useWorkbenchPanesStore', () => {
 
   it('从另一视图返回后再打开侧栏草稿，草稿随原标签移入编辑窗格', async () => {
     const originalViewId = activeView().id;
-    const paneId = mountPane('right');
     await openWorkspaceFile('first.ts');
+    const paneId = dockPeek('right');
     useTerminalStore.getState().createTab(null);
     await openWorkspaceFile('other.ts');
     const originalTabId = usePeekStore.getState().activeTabId;
@@ -332,8 +326,8 @@ describe('useWorkbenchPanesStore', () => {
 
   it('将文件窗格移回侧栏时，同一路径的两个独立草稿都保留并选中刚移回的草稿', async () => {
     const firstView = activeView().id;
-    const paneId = mountPane('right');
     await openWorkspaceFile('shared.ts');
+    const paneId = dockPeek('right');
     const embeddedId = activePaneTab(paneId).id;
     useWorkbenchPanesStore.getState().updateTabDraft(paneId, embeddedId, '文件窗格的草稿');
     useTerminalStore.getState().createTab(null);
@@ -365,13 +359,13 @@ describe('useWorkbenchPanesStore', () => {
     ipcMocks.gitCommitDiff.mockImplementation(
       async (_root: string, hash: string, relPath: string) => diffContents(relPath, hash, 'head'),
     );
-    const working = mountPane('right');
     await openWorkspaceFile(path);
+    const working = dockPeek('right');
     const workingId = activePaneTab(working).id;
     useWorkbenchPanesStore.getState().updateTabDraft(working, workingId, '未保存');
-    const history = mountPane('bottom');
     const revision = { hash: 'aaaaaaaa', shortHash: 'aaaaaaa' };
-    await openWorkspaceFile(path, { revision });
+    await usePeekStore.getState().openFile(path, { revision });
+    const history = dockPeek('bottom');
     const historicalId = activePaneTab(history).id;
     await openWorkspaceFile(path, { revision: { hash: 'bbbbbbbb', shortHash: 'bbbbbbb' } });
     expect(activePaneTab(history).id).not.toBe(historicalId);
@@ -411,10 +405,10 @@ describe('useWorkbenchPanesStore', () => {
       sftpEnvTag: 'dev',
       sftpHostLabel: '开发',
     } as const;
-    const first = mountPane('right');
     await openWorkspaceFile(path, prod);
-    const second = mountPane('bottom');
-    await openWorkspaceFile(path, dev);
+    const first = dockPeek('right');
+    await usePeekStore.getState().openFile(path, dev);
+    const second = dockPeek('bottom');
     const devTab = activePaneTab(second);
     expect(devTab).toMatchObject({
       ...dev,
@@ -436,16 +430,16 @@ describe('useWorkbenchPanesStore', () => {
   });
 
   it('仅含数据库标签或隐藏的文件窗格不接收文件', async () => {
-    const dbPane = mountPane('right');
-    const dbId = useWorkbenchPanesStore.getState().openDbTabInPane(dbPane, {
+    const dbId = usePeekStore.getState().openDbTab({
       kind: 'db-console',
       title: 'Console',
       connectionId: 'local',
     });
+    const dbPane = dockPeek('right');
     await openWorkspaceFile('first.ts');
     expect(usePeekStore.getState()).toMatchObject({ isOpen: true, relPath: 'first.ts' });
     expect(activePaneTab(dbPane).id).toBe(dbId);
-    const hiddenPane = mountPane('bottom');
+    const hiddenPane = dockPeek('bottom');
     useWorkspaceStore.setState({
       workspaceKind: 'database-workbench',
       projectRoot: null,
@@ -453,25 +447,71 @@ describe('useWorkbenchPanesStore', () => {
     });
     await openWorkspaceFile('second.ts', { projectRoot });
     expect(usePeekStore.getState().relPath).toBe('second.ts');
-    expect(useWorkbenchPanesStore.getState().panes[hiddenPane]?.tabs).toEqual([]);
+    expect(
+      useWorkbenchPanesStore.getState().panes[hiddenPane]?.tabs.map((tab) => tab.relPath),
+    ).toEqual(['first.ts']);
   });
 
-  it('布局热恢复后空文件窗格仍能接收文件', async () => {
-    mountPane('right');
+  it('恢复没有文件和数据库标签的布局时显示新建会话，点文件打开侧栏', async () => {
     const terminal = useTerminalStore.getState();
     const layout = buildLastLayout(terminal.tabs, terminal.activeTabId, terminal.panes);
+    const root = layout.tabs[0]?.root;
+    if (root?.type !== 'leaf') throw new Error('测试需要单窗格视图');
+    root.workbenchState = usePeekStore.getState().buildHotExitState();
     terminal.applyLayoutSnapshot(layout);
     const restored = activeView().focusedPaneId;
-    expect(useTerminalStore.getState().panes[restored]?.mode).toBe('workbench');
-    expect(useWorkbenchPanesStore.getState().panes[restored]?.tabs).toEqual([]);
+    expect(useTerminalStore.getState().panes[restored]?.mode).toBe('launcher');
+    expect(useWorkbenchPanesStore.getState().panes[restored]).toBeUndefined();
     await openWorkspaceFile('restored.ts');
-    expect(activePaneTab(restored).relPath).toBe('restored.ts');
+    expect(usePeekStore.getState()).toMatchObject({ isOpen: true, relPath: 'restored.ts' });
+    expect(activeView().focusedPaneId).toBe(restored);
+  });
+
+  it('只含历史提交差异的窗格保存布局后恢复为新建会话', async () => {
+    const relPath = 'src/change.ts';
+    const revision = { hash: 'aaaaaaaa', shortHash: 'aaaaaaa' };
+    ipcMocks.gitCommitDiff.mockResolvedValue(diffContents(relPath, '历史版本', 'head'));
+    await openWorkspaceFile(relPath, { revision });
+    dockPeek('right');
+    const terminal = useTerminalStore.getState();
+    const layout = buildLastLayout(terminal.tabs, terminal.activeTabId, terminal.panes);
+    const root = layout.tabs[0]?.root;
+    if (root?.type !== 'split' || root.second.type !== 'leaf') throw new Error('测试缺少右侧窗格');
+    expect(root.second.workbenchState).toBeNull();
+    terminal.applyLayoutSnapshot(layout);
+    expect(useTerminalStore.getState().panes[activeView().focusedPaneId]?.mode).toBe('launcher');
+  });
+
+  it('恢复文件及数据库窗格各自的草稿，点文件继续复用文件窗格', async () => {
+    await openWorkspaceFile('draft.ts');
+    usePeekStore.getState().updateDraft('未保存的修改');
+    dockPeek('right');
+    const dbId = usePeekStore.getState().openDbTab({
+      kind: 'db-console',
+      title: 'SQL',
+      connectionId: 'local',
+    });
+    usePeekStore.getState().updateDbTabMeta(dbId, { draftSql: 'SELECT 123' });
+    dockPeek('bottom');
+    const terminal = useTerminalStore.getState();
+    terminal.applyLayoutSnapshot(
+      buildLastLayout(terminal.tabs, terminal.activeTabId, terminal.panes),
+    );
+    const restoredDb = activeView().focusedPaneId;
+    expect(activePaneTab(restoredDb).dbMeta).toMatchObject({ draftSql: 'SELECT 123' });
+    await openWorkspaceFile('draft.ts');
+    const restoredFile = activeView().focusedPaneId;
+    expect(restoredFile).not.toBe(restoredDb);
+    expect(activePaneTab(restoredFile)).toMatchObject({
+      isDirty: true,
+      draftContent: '未保存的修改',
+    });
     expect(usePeekStore.getState().isOpen).toBe(false);
   });
 
   it('关闭最后一个文件标签时收起窗格', async () => {
     await openWorkspaceFile('src/only.ts');
-    const paneId = mountPane('bottom', usePeekStore.getState().takeAllTabsForSplit());
+    const paneId = dockPeek('bottom');
     useWorkbenchPanesStore.getState().closeTab(paneId, activePaneTab(paneId).id);
     expect(useWorkbenchPanesStore.getState().panes[paneId]).toBeUndefined();
     expect(useTerminalStore.getState().panes[paneId]).toBeUndefined();
