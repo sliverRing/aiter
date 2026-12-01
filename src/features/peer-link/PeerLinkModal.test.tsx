@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { PeerLinkStatusSnapshot } from '@/core/contracts/generated';
+import { translate } from '@/core/i18n';
 
 const ipcMocks = vi.hoisted(() => ({
   platformTakeLoginStartupOffer: vi.fn(),
@@ -270,21 +271,21 @@ describe('Peer Link & Seamless KVM store and components', () => {
         },
       ],
     };
-    const macHtml = renderToStaticMarkup(<PeerBeamPanel snapshot={mixedSnap} />);
-    expect(macHtml).toContain('Win11-PC');
-    expect(macHtml).toContain('uninstall.exe');
-    expect(macHtml).toContain('在访达中显示');
-    expect(macHtml).toContain('你好世界');
-
-    const origNav = globalThis.navigator;
-    vi.stubGlobal('navigator', { platform: 'Win32', userAgent: 'Windows NT 10.0' });
+    const t = translate();
     try {
+      vi.stubGlobal('navigator', { platform: 'MacIntel' });
+      const macHtml = renderToStaticMarkup(<PeerBeamPanel snapshot={mixedSnap} />);
+      expect(macHtml).toContain('Win11-PC');
+      expect(macHtml).toContain('uninstall.exe');
+      expect(macHtml).toContain(t('sidebar.menu.revealOs'));
+      expect(macHtml).toContain('你好世界');
+
+      vi.stubGlobal('navigator', { platform: 'Win32' });
       const winHtml = renderToStaticMarkup(<PeerBeamPanel snapshot={mixedSnap} />);
-      expect(winHtml).toContain('在资源管理器中显示');
-      expect(winHtml).not.toContain('Finder');
-      expect(winHtml).not.toContain('访达');
+      expect(winHtml).toContain(t('sidebar.menu.revealExplorer'));
+      expect(winHtml).not.toContain(t('sidebar.menu.revealOs'));
     } finally {
-      vi.stubGlobal('navigator', origNav);
+      vi.unstubAllGlobals();
     }
   });
 

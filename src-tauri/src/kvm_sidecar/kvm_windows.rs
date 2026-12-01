@@ -19,15 +19,16 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use windows_sys::Win32::Foundation::{LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
-    KEYEVENTF_KEYUP, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
-    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
-    MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL,
-    MOUSEINPUT, VK_CONTROL, VK_LBUTTON, VK_LWIN, VK_MBUTTON, VK_MENU, VK_RBUTTON, VK_SHIFT,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL,
+    MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
+    MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK,
+    MOUSEEVENTF_WHEEL, MOUSEINPUT, VK_LBUTTON, VK_LWIN, VK_MBUTTON, VK_RBUTTON, VK_RCONTROL,
+    VK_RMENU, VK_RWIN,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetCursorPos, GetMessageW, SetWindowsHookExW,
-    TranslateMessage, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, WH_KEYBOARD_LL, WH_MOUSE_LL,
-    WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
+    TranslateMessage, KBDLLHOOKSTRUCT, LLKHF_EXTENDED, MSG, MSLLHOOKSTRUCT, WH_KEYBOARD_LL,
+    WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
     WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN,
     WM_SYSKEYUP,
 };
@@ -35,10 +36,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use aiter_lib::services::peer_link::kvm_pointer::{Capture, Motion, Point, Screen};
 use aiter_lib::services::peer_link::kvm_wire::{
     read_sidecar_frame, write_sidecar_frame, KvmControlFrame, KvmEdgeTarget, PointerSample,
-    SidecarIpcFrame, HELD_MODIFIERS, MOD_LEFT_ALT, MOD_LEFT_CTRL, MOD_LEFT_META, MOD_LEFT_SHIFT,
+    SidecarIpcFrame, HELD_MODIFIERS, MOD_LEFT_ALT, MOD_LEFT_CTRL, MOD_LEFT_SHIFT,
 };
 
-use crate::kvm_keymap::{hid_to_win_vk, win_vk_to_hid};
+use crate::kvm_keymap::{hid_to_win_vk, win_hook_key_to_hid, ModifierKeys};
 use crate::kvm_windows_ffi::{
     create_cursor_hider_window, desktop_bounds, engage_hider_on_gui_thread,
     release_hider_on_gui_thread, PostMessageW, WinDesktopBounds, WM_APP_KVM_INPUT,
@@ -52,6 +53,7 @@ struct WinDaemonState {
     targets: Vec<KvmEdgeTarget>,
     cursor_locked: bool,
     active_remote: Option<Capture>,
+    master_modifiers: ModifierKeys,
     screen: Screen,
     bounds: WinDesktopBounds,
     slave_pointer: Option<PointerSample>,
@@ -174,13 +176,17 @@ fn reject_slave_capture(g: &WinGlobals, st: &mut WinDaemonState, capture: u64) {
 }
 
 fn send_vk_input(vk: u16, down: bool) {
+    let mut flags = if down { 0 } else { KEYEVENTF_KEYUP };
+    if matches!(vk, VK_RCONTROL | VK_RMENU | VK_LWIN | VK_RWIN) {
+        flags |= KEYEVENTF_EXTENDEDKEY;
+    }
     let inp = INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
                 wVk: vk,
                 wScan: 0,
-                dwFlags: if down { 0 } else { KEYEVENTF_KEYUP },
+                dwFlags: flags,
                 time: 0,
                 dwExtraInfo: SELF_EXTRA_INFO,
             },
@@ -222,6 +228,7 @@ pub fn run_daemon() {
             targets: Vec::new(),
             cursor_locked: false,
             active_remote: None,
+            master_modifiers: ModifierKeys::default(),
             screen: screen.clone(),
             bounds,
             slave_pointer: None,
@@ -310,7 +317,12 @@ fn handle_stdin_frame(g: &WinGlobals, frame: SidecarIpcFrame) {
                         st.bounds = bounds;
                         if st.active_remote.is_some() {
                             restore_capture(g, &mut st);
-                            emit_frame(g, &SidecarIpcFrame::Control(KvmControlFrame::ScreenLeave));
+                            emit_frame(
+                                g,
+                                &SidecarIpcFrame::Control(KvmControlFrame::ScreenLeave {
+                                    returned_capture: None,
+                                }),
+                            );
                         }
                         emit_frame(
                             g,
@@ -336,7 +348,12 @@ fn handle_stdin_frame(g: &WinGlobals, frame: SidecarIpcFrame) {
                     .is_some_and(|c| cursor_locked || !c.still_configured(&targets, &st.screen))
                 {
                     restore_capture(g, &mut st);
-                    emit_frame(g, &SidecarIpcFrame::Control(KvmControlFrame::ScreenLeave));
+                    emit_frame(
+                        g,
+                        &SidecarIpcFrame::Control(KvmControlFrame::ScreenLeave {
+                            returned_capture: None,
+                        }),
+                    );
                 }
                 st.targets = targets;
                 st.cursor_locked = cursor_locked;
@@ -383,7 +400,7 @@ fn handle_stdin_frame(g: &WinGlobals, frame: SidecarIpcFrame) {
                 st.slave_pointer = Some(pointer);
             }
         }
-        SidecarIpcFrame::Control(KvmControlFrame::ScreenLeave) => {
+        SidecarIpcFrame::Control(KvmControlFrame::ScreenLeave { .. }) => {
             if let Ok(mut st) = g.state.lock() {
                 if st.slave_pointer.take().is_none() {
                     return;
@@ -507,12 +524,11 @@ unsafe extern "system" fn mouse_ll_proc(code: i32, wparam: WPARAM, lparam: LPARA
         return unsafe { CallNextHookEx(ptr::null_mut(), code, wparam, lparam) };
     };
     let msg = wparam as u32;
-    let mods = current_win_mods();
-
     let Ok(mut st) = g.state.lock() else {
         return unsafe { CallNextHookEx(ptr::null_mut(), code, wparam, lparam) };
     };
 
+    let mods = st.master_modifiers.flags();
     let mut cur = POINT { x: 0, y: 0 };
     if unsafe { GetCursorPos(&raw mut cur) } == 0 {
         drop(st);
@@ -538,12 +554,18 @@ unsafe extern "system" fn mouse_ll_proc(code: i32, wparam: WPARAM, lparam: LPARA
                         );
                     }
                     Motion::Local(point) => {
+                        let returned_capture = Some(capture.sample().capture);
                         st.active_remote = None;
                         st.cursor_hidden = false;
                         drop(st);
                         release_hider_on_gui_thread(g.hider_hwnd.load(Ordering::Relaxed));
                         move_pointer(desktop_bounds(), point);
-                        emit_frame(g, &SidecarIpcFrame::Control(KvmControlFrame::ScreenLeave));
+                        emit_frame(
+                            g,
+                            &SidecarIpcFrame::Control(KvmControlFrame::ScreenLeave {
+                                returned_capture,
+                            }),
+                        );
                     }
                 }
             }
@@ -614,11 +636,11 @@ unsafe extern "system" fn mouse_ll_proc(code: i32, wparam: WPARAM, lparam: LPARA
             .iter()
             .find_map(|t| Capture::enter(&st.screen, t, at, delta, Some(previous)))
         {
-            let frame = KvmControlFrame::ScreenEnter {
-                target_node_id: capture.target.clone(),
-                pointer: capture.sample(),
-                modifiers: mods,
-            };
+            let held = ModifierKeys::from_pressed(|hid| {
+                hid_to_win_vk(hid).is_some_and(|vk| unsafe { GetAsyncKeyState(i32::from(vk)) < 0 })
+            });
+            let mut entry = held.entry_frames(capture.target.clone(), capture.sample(), 0);
+            st.master_modifiers = held;
             let anchor = crate::kvm_windows_ffi::capture_anchor(info.pt, b);
             st.cursor_hidden = true;
             st.active_remote = Some(capture);
@@ -633,7 +655,7 @@ unsafe extern "system" fn mouse_ll_proc(code: i32, wparam: WPARAM, lparam: LPARA
                 release_hider_on_gui_thread(hwnd);
                 return unsafe { CallNextHookEx(ptr::null_mut(), code, wparam, lparam) };
             }
-            if emit_frame(g, &SidecarIpcFrame::Control(frame)) {
+            if entry.all(|frame| emit_frame(g, &SidecarIpcFrame::Control(frame))) {
                 return 1;
             }
             if let Ok(mut st) = g.state.lock() {
@@ -662,7 +684,19 @@ unsafe extern "system" fn keyboard_ll_proc(code: i32, wparam: WPARAM, lparam: LP
     let down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
     let up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
     let vk = info.vkCode as u16;
-    let mods = current_win_mods();
+    let Ok(mut st) = g.state.lock() else {
+        return unsafe { CallNextHookEx(ptr::null_mut(), code, wparam, lparam) };
+    };
+    if st.active_remote.is_none() {
+        drop(st);
+        return unsafe { CallNextHookEx(ptr::null_mut(), code, wparam, lparam) };
+    }
+    let hid = win_hook_key_to_hid(vk, info.scanCode, info.flags & LLKHF_EXTENDED != 0);
+    if let Some(hid) = hid.filter(|_| down || up) {
+        // A low-level hook runs before Windows updates its asynchronous key state.
+        st.master_modifiers.set(hid, down);
+    }
+    let mods = st.master_modifiers.flags();
 
     // Line 1 Hardware Escape Chord on Windows: Ctrl + Alt + Shift + Esc (0x1B)
     if down
@@ -671,55 +705,25 @@ unsafe extern "system" fn keyboard_ll_proc(code: i32, wparam: WPARAM, lparam: LP
         && (mods & MOD_LEFT_ALT) != 0
         && (mods & MOD_LEFT_SHIFT) != 0
     {
-        let mut released = false;
-        if let Ok(mut st) = g.state.lock() {
-            if st.active_remote.is_some() {
-                released = restore_capture(g, &mut st);
-            }
-        }
-        if released {
-            emit_frame(
-                g,
-                &SidecarIpcFrame::Control(KvmControlFrame::EscapeTriggered),
-            );
-            return 1;
-        }
-    }
-
-    if g.state.lock().is_ok_and(|st| st.active_remote.is_some()) {
-        if (down || up) && vk != 0 {
-            if let Some(hid) = win_vk_to_hid(vk) {
-                emit_frame(
-                    g,
-                    &SidecarIpcFrame::Control(KvmControlFrame::KeyHid {
-                        hid_usage: hid,
-                        down,
-                        modifiers: mods,
-                    }),
-                );
-            }
-        }
+        restore_capture(g, &mut st);
+        drop(st);
+        emit_frame(
+            g,
+            &SidecarIpcFrame::Control(KvmControlFrame::EscapeTriggered),
+        );
         return 1;
     }
 
-    unsafe { CallNextHookEx(ptr::null_mut(), code, wparam, lparam) }
-}
-
-fn current_win_mods() -> u8 {
-    let mut out = 0_u8;
-    unsafe {
-        if (GetAsyncKeyState(i32::from(VK_CONTROL)) as u16 & 0x8000) != 0 {
-            out |= MOD_LEFT_CTRL;
-        }
-        if (GetAsyncKeyState(i32::from(VK_SHIFT)) as u16 & 0x8000) != 0 {
-            out |= MOD_LEFT_SHIFT;
-        }
-        if (GetAsyncKeyState(i32::from(VK_MENU)) as u16 & 0x8000) != 0 {
-            out |= MOD_LEFT_ALT;
-        }
-        if (GetAsyncKeyState(i32::from(VK_LWIN)) as u16 & 0x8000) != 0 {
-            out |= MOD_LEFT_META;
-        }
+    drop(st);
+    if let Some(hid_usage) = hid.filter(|_| down || up) {
+        emit_frame(
+            g,
+            &SidecarIpcFrame::Control(KvmControlFrame::KeyHid {
+                hid_usage,
+                down,
+                modifiers: mods,
+            }),
+        );
     }
-    out
+    1
 }

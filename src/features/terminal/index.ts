@@ -7,6 +7,7 @@ export {
 } from './crossAgentHandoff';
 export { DraftBoxModal } from './DraftBoxModal';
 export { PaneFrame } from './PaneFrame';
+export { PaneSplitButtons, type PaneSplitChecks } from './PaneSplitButtons';
 export { QuickLauncher } from './QuickLauncher';
 export { QuickTerminalView } from './QuickTerminalView';
 export { SplitTreeView } from './SplitTreeView';

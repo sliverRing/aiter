@@ -1,15 +1,16 @@
 import { describe, expect, it } from 'vitest';
 
-import { type DetachedPeekSnapshot, resolveReattachPlan } from './detachHelpers';
+import { type DetachedPeekSnapshot, type ReattachPlan, resolveReattachPlan } from './detachHelpers';
 
 describe('resolveReattachPlan', () => {
-  const baseSnapshot: DetachedPeekSnapshot = {
+  const originalFile: ReattachPlan = {
     projectRoot: '/repo/aiter',
     relPath: 'src/index.html',
     viewMode: 'code',
     targetLine: 18,
     presentation: 'pinned',
   };
+  const baseSnapshot: DetachedPeekSnapshot = { ...originalFile, sourceViewId: 'view-1' };
 
   it('restores original file, mode, target line, and presentation when closed cleanly', () => {
     const plan = resolveReattachPlan(
@@ -45,7 +46,7 @@ describe('resolveReattachPlan', () => {
       { windowLabel: 'peek-abc', relPath: null, mode: null, state: null },
       '/repo/aiter',
     );
-    expect(plan).toEqual(baseSnapshot);
+    expect(plan).toEqual(originalFile);
   });
 
   it('ignores mismatched or duplicate close events and project changes', () => {

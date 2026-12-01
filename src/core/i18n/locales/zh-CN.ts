@@ -307,6 +307,7 @@ export const zhCN = {
   'peek.snapSuccessToast': '已并入当前视图分屏',
   'peek.snapNoSpaceToast': '当前分屏空间不足或已达上限',
   'workbench.paneTitle': '工作面',
+  'workbench.emptyFilePane': '选择要在此打开的文件',
   'workbench.floatBackAria': '移回悬浮窗口',
   'workbench.closePaneAria': '关闭工作面分屏',
   'peek.expandToggleAria': '展开 / 收起全宽代码工作面',

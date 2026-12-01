@@ -5,6 +5,109 @@ import { expect, test } from '../harness/fixtures';
 const tab = (page: Page, title: string) =>
   page.locator('[data-tab-item="true"]').getByText(title, { exact: true });
 
+async function dockFilePanel(page: Page) {
+  const grip = page.getByRole('button', { name: /拖动移动或拖入视图分屏/ });
+  await expect(grip).toBeVisible();
+  const slot = await page.locator('[data-pane-slot]:visible').first().boundingBox();
+  if (!slot) throw new Error('找不到视图窗格');
+  await grip.hover();
+  await page.mouse.down();
+  await page.mouse.move(slot.x + slot.width / 2, slot.y + 45, { steps: 10 });
+  await page.mouse.up();
+  await page
+    .getByRole('status')
+    .filter({ hasText: '已并入当前视图分屏' })
+    .getByRole('button', { name: '关闭提示' })
+    .click();
+}
+
+test('文件并入布局后复用当前视图的编辑窗格，并可向右、向下分屏', async ({ appPage }) => {
+  await appPage.setViewportSize({ width: 1600, height: 1000 });
+  const tree = (name: string) =>
+    appPage.locator('button.skin-tree-row').getByText(name, { exact: true });
+  await tree('internal').click();
+  await tree('service').click();
+  await tree('batch_resolve.go').click();
+  await dockFilePanel(appPage);
+
+  const panes = appPage.locator('[data-embedded-workbench-pane]:visible');
+  const first = panes.first();
+  const editor = first.locator('.cm-content[contenteditable=true]');
+  await editor.fill('unsaved draft');
+  await tree('delete.go').click();
+  await expect(first.getByText('delete.go', { exact: true })).toBeVisible();
+  await expect(appPage.locator('.glass-peek-panel')).toHaveCount(0);
+  await tree('batch_resolve.go').click();
+  await expect(editor).toHaveText('unsaved draft');
+
+  await first.getByRole('button', { name: '向右分屏' }).click();
+  await expect(panes).toHaveCount(2);
+  const right = panes.nth(1);
+  await tree('alarm.go').click();
+  await expect(right.locator('.cm-content')).toContainText('TriggerAlarm');
+  await expect(editor).toHaveText('unsaved draft');
+  await appPage.locator('[data-pane-slot]:visible').filter({ hasNot: panes }).first().click();
+  await tree('current_user.go').click();
+  await expect(right.getByText('current_user.go', { exact: true })).toBeVisible();
+
+  await right.getByRole('button', { name: '向下分屏' }).click();
+  await expect(panes).toHaveCount(3);
+  await tree('export_csv.go').click();
+  await expect(panes.nth(2).locator('.cm-content')).toContainText('ExportCsv');
+  await tree('batch_resolve.go').click();
+  await expect(first).toHaveAttribute('data-focused', 'true');
+  await expect(editor).toHaveText('unsaved draft');
+  await expect(tab(appPage, 'batch_resolve.go')).toHaveCount(1);
+});
+
+test('两个视图打开同一文件时留在当前视图，并各自保留编辑草稿', async ({ appPage }) => {
+  await appPage.setViewportSize({ width: 1600, height: 1000 });
+  const tree = (name: string) =>
+    appPage.locator('button.skin-tree-row').getByText(name, { exact: true });
+  const views = appPage.locator('header [data-strip-item]');
+  const pane = appPage.locator('[data-embedded-workbench-pane]:visible');
+  const editor = pane.locator('.cm-content[contenteditable=true]');
+  const sidebar = appPage.locator('.glass-peek-panel[data-presentation="overlay"]');
+  const sidebarEditor = sidebar.locator('.cm-content[contenteditable=true]');
+  const firstFile = tree('batch_resolve.go');
+  const otherFile = tree('delete.go');
+
+  await tree('internal').click();
+  await tree('service').click();
+  await firstFile.click();
+  await dockFilePanel(appPage);
+  await editor.fill('视图一的 A 草稿');
+  await otherFile.click();
+  await editor.fill('视图一的 B 草稿');
+  await firstFile.click();
+  await expect(editor).toHaveText('视图一的 A 草稿');
+
+  await appPage.getByRole('button', { name: '新建视图' }).click();
+  await firstFile.click();
+  await expect(views.nth(1)).toHaveAttribute('data-active', 'true');
+  await expect(pane).toHaveCount(0);
+  await expect(sidebarEditor).toContainText('func BatchResolve');
+  await sidebarEditor.fill('视图二的 A 草稿');
+  await dockFilePanel(appPage);
+  await expect(editor).toHaveText('视图二的 A 草稿');
+
+  await otherFile.click();
+  await expect(views.nth(1)).toHaveAttribute('data-active', 'true');
+  await expect(sidebar).toHaveCount(0);
+  await expect(pane).toHaveCount(1);
+  await expect(editor).toContainText('func DeleteRecord');
+  await editor.fill('视图二的 B 草稿');
+
+  await views.nth(0).getByRole('button').first().click();
+  await expect(editor).toHaveText('视图一的 A 草稿');
+  await otherFile.click();
+  await expect(editor).toHaveText('视图一的 B 草稿');
+  await views.nth(1).getByRole('button').first().click();
+  await expect(editor).toHaveText('视图二的 B 草稿');
+  await firstFile.click();
+  await expect(editor).toHaveText('视图二的 A 草稿');
+});
+
 test('文件标签切换后保留未保存文本、选区和撤销历史', async ({ appPage }) => {
   const tree = (name: string) =>
     appPage.locator('button.skin-tree-row').getByText(name, { exact: true });

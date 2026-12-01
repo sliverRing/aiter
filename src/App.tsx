@@ -70,6 +70,7 @@ import { HistoryCenterModal, useHistoryStore } from '@/features/history';
 import {
   DetachedPeekView,
   GlassPeekPanel,
+  openWorkspaceFile,
   useIdeBridgeContextSync,
   usePeekStore,
   useWorkbenchPanesStore,
@@ -431,7 +432,8 @@ function WorkspaceApp() {
             }
             return;
           }
-          void usePeekStore.getState().openFile(rel, {
+          void openWorkspaceFile(rel, {
+            projectRoot: wsRoot,
             mode: evt.action === 'diff' ? 'diff' : 'code',
             line: evt.line ?? null,
           });
@@ -497,15 +499,18 @@ function WorkspaceApp() {
             : ''
           : clean.replace(/^\.\/+/, '');
         if (!rel) return;
-        void usePeekStore.getState().openFile(rel, {
+        void openWorkspaceFile(rel, {
+          projectRoot: wsRoot,
           mode: evt.action === 'openDiff' ? 'diff' : 'code',
           line: evt.line ?? null,
         });
       }),
       onFsChanged((evt) => {
         useTreeStore.getState().applyFsChanged(evt);
-        void usePeekStore.getState().handleFsChanged(evt.modified, evt.removed);
-        void useWorkbenchPanesStore.getState().handleFsChanged(evt.modified, evt.removed);
+        void usePeekStore.getState().handleFsChanged(evt.modified, evt.removed, evt.projectRoot);
+        void useWorkbenchPanesStore
+          .getState()
+          .handleFsChanged(evt.modified, evt.removed, evt.projectRoot);
         const touchedDb = [...evt.modified, ...evt.created, ...evt.removed].some((p) =>
           isLocalDbFilePath(p),
         );

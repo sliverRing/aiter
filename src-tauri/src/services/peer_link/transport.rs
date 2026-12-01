@@ -10,10 +10,11 @@ use rustls::crypto::ring as rustls_ring;
 use rustls::pki_types::CertificateDer;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::error::{AppError, ErrorCode};
 
+use super::beam::{BeamWirePacket, MAX_CLIPBOARD_BYTES};
 use super::identity::{
     extract_node_id_from_cert, NodeIdentity, PeerAdmissionGate, PeerClientCertVerifier,
     PeerServerCertVerifier, ALPN_AITER_LINK,
@@ -28,6 +29,8 @@ pub const STREAM_TAG_KVM_CTRL: u8 = 0x04;
 pub const STREAM_TAG_PING: u8 = 0x05;
 
 const MAX_WIRE_FRAME_BYTES: usize = 60 * 1024 * 1024;
+// The existing Beam wire format encodes a byte as up to three digits and a comma.
+const MAX_BEAM_FRAME_BYTES: usize = 4 * MAX_CLIPBOARD_BYTES + 4096;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -187,32 +190,91 @@ pub async fn write_json_frame<T: Serialize>(
 ) -> Result<(), AppError> {
     let bytes = serde_json::to_vec(msg)
         .map_err(|e| AppError::new(ErrorCode::PeerLinkError, e.to_string()))?;
+    write_frame_bytes(send, &bytes).await
+}
+
+async fn write_frame_bytes(send: &mut SendStream, bytes: &[u8]) -> Result<(), AppError> {
     let len = u32::try_from(bytes.len())
         .map_err(|_| AppError::new(ErrorCode::InvalidInput, "Wire frame too large"))?;
     send.write_all(&len.to_le_bytes())
         .await
         .map_err(|e| AppError::new(ErrorCode::PeerLinkError, e.to_string()))?;
-    send.write_all(&bytes)
+    send.write_all(bytes)
         .await
         .map_err(|e| AppError::new(ErrorCode::PeerLinkError, e.to_string()))?;
     Ok(())
 }
 
 pub async fn read_json_frame<T: DeserializeOwned>(recv: &mut RecvStream) -> Result<T, AppError> {
+    let bytes = read_frame_bytes(recv, MAX_WIRE_FRAME_BYTES).await?;
+    serde_json::from_slice(&bytes)
+        .map_err(|e| AppError::new(ErrorCode::PeerLinkError, e.to_string()))
+}
+
+async fn read_frame_bytes(recv: &mut RecvStream, limit: usize) -> Result<Vec<u8>, AppError> {
     let mut len_buf = [0_u8; 4];
     recv.read_exact(&mut len_buf)
         .await
         .map_err(|e| AppError::new(ErrorCode::PeerLinkError, e.to_string()))?;
-    let len = usize::try_from(u32::from_le_bytes(len_buf)).unwrap_or(0);
-    if len == 0 || len > MAX_WIRE_FRAME_BYTES {
+    let wire_len = u32::from_le_bytes(len_buf);
+    let len = usize::try_from(wire_len).unwrap_or(0);
+    if len == 0 || len > limit {
         return Err(AppError::new(
             ErrorCode::PeerLinkError,
             "Invalid wire frame size",
         ));
     }
-    let mut buf = vec![0_u8; len];
-    recv.read_exact(&mut buf)
+    // A declared length alone must not reserve an entire clipboard image.
+    let mut buf = Vec::with_capacity(len.min(64 * 1024));
+    let received = recv
+        .take(u64::from(wire_len))
+        .read_to_end(&mut buf)
         .await
         .map_err(|e| AppError::new(ErrorCode::PeerLinkError, e.to_string()))?;
-    serde_json::from_slice(&buf).map_err(|e| AppError::new(ErrorCode::PeerLinkError, e.to_string()))
+    if received != len {
+        return Err(AppError::new(
+            ErrorCode::PeerLinkError,
+            "Incomplete wire frame",
+        ));
+    }
+    Ok(buf)
+}
+
+pub(super) async fn read_beam(recv: &mut RecvStream) -> Result<BeamWirePacket, AppError> {
+    let bytes = read_frame_bytes(recv, MAX_BEAM_FRAME_BYTES).await?;
+    tokio::task::spawn_blocking(move || serde_json::from_slice(&bytes))
+        .await
+        .map_err(|e| AppError::new(ErrorCode::InternalError, e.to_string()))?
+        .map_err(|e| AppError::new(ErrorCode::PeerLinkError, e.to_string()))
+}
+
+pub(super) async fn deliver_beam(
+    conn: &Connection,
+    packet: BeamWirePacket,
+) -> Result<(), AppError> {
+    let (mut send, mut recv) = open_tagged_bi(conn, STREAM_TAG_BEAM).await?;
+    let bytes = tokio::task::spawn_blocking(move || serde_json::to_vec(&packet))
+        .await
+        .map_err(|e| AppError::new(ErrorCode::InternalError, e.to_string()))?
+        .map_err(|e| AppError::new(ErrorCode::PeerLinkError, e.to_string()))?;
+    write_frame_bytes(&mut send, &bytes).await?;
+    drop(bytes);
+    send.finish()
+        .map_err(|e| AppError::new(ErrorCode::PeerLinkError, e.to_string()))?;
+    match tokio::time::timeout(Duration::from_secs(5), recv.read_u8()).await {
+        Ok(Ok(1)) => Ok(()),
+        Ok(_) => Err(AppError::new(
+            ErrorCode::PeerLinkError,
+            "Beam delivery was not acknowledged",
+        )),
+        Err(_) => Err(AppError::new(
+            ErrorCode::Timeout,
+            "Beam acknowledgement timed out",
+        )),
+    }
+}
+
+pub(super) async fn acknowledge_beam(send: &mut SendStream, delivered: bool) {
+    let _ = send.write_u8(u8::from(delivered)).await;
+    let _ = send.finish();
 }

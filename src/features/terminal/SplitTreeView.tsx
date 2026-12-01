@@ -89,18 +89,10 @@ export function SplitTreeView({ hidden = false }: { hidden?: boolean | undefined
               {leafOrder.map((paneId, idx) => {
                 const layout = overlay.panes[paneId];
                 if (!layout) return null;
-                const splitRightCheck = canSplitPaneInTree(
-                  tab.root,
-                  paneId,
-                  'horizontal',
-                  viewportSize,
-                );
-                const splitDownCheck = canSplitPaneInTree(
-                  tab.root,
-                  paneId,
-                  'vertical',
-                  viewportSize,
-                );
+                const splitChecks = {
+                  horizontal: canSplitPaneInTree(tab.root, paneId, 'horizontal', viewportSize),
+                  vertical: canSplitPaneInTree(tab.root, paneId, 'vertical', viewportSize),
+                };
                 const isWorkbench = workbenchPaneIds.includes(paneId);
                 return (
                   <div
@@ -126,6 +118,7 @@ export function SplitTreeView({ hidden = false }: { hidden?: boolean | undefined
                           isZoomed={tab.zoomedPaneId === paneId}
                           isVisible={isVisible && !layout.hidden}
                           isFocused={isVisible && !layout.hidden && tab.focusedPaneId === paneId}
+                          splitChecks={splitChecks}
                         />
                       </Suspense>
                     ) : (
@@ -136,8 +129,7 @@ export function SplitTreeView({ hidden = false }: { hidden?: boolean | undefined
                         isZoomed={tab.zoomedPaneId === paneId}
                         isFocused={isVisible && tab.focusedPaneId === paneId}
                         isTabVisible={isVisible && !layout.hidden}
-                        splitRightCheck={splitRightCheck}
-                        splitDownCheck={splitDownCheck}
+                        splitChecks={splitChecks}
                       />
                     )}
                   </div>

@@ -7,8 +7,13 @@ use tokio::sync::{mpsc, watch};
 /// One ordered stream per connection for transitions and keys. Desktop motion uses datagrams.
 /// A reliable final sample also delivers a stationary cursor when its last datagram was lost.
 pub(crate) struct KvmChannel {
-    controls: mpsc::Sender<KvmControlFrame>,
+    controls: mpsc::Sender<QueuedControl>,
     latest: watch::Sender<Option<PointerSample>>,
+}
+
+struct QueuedControl {
+    frame: KvmControlFrame,
+    last_motion: Option<PointerSample>,
 }
 impl KvmChannel {
     pub fn new(conn: Connection) -> Self {
@@ -22,7 +27,19 @@ impl KvmChannel {
         Self { controls, latest }
     }
     pub fn control(&self, conn: &Connection, frame: KvmControlFrame) {
-        if self.controls.try_send(frame).is_err() {
+        let mut last_motion = None;
+        if let KvmControlFrame::ScreenLeave { returned_capture } = &frame {
+            // Take this capture's tail before the next entry can replace the watch value.
+            self.latest.send_if_modified(|latest| {
+                last_motion = latest.take_if(|p| returned_capture.is_none_or(|id| id == p.capture));
+                last_motion.is_some()
+            });
+        }
+        if self
+            .controls
+            .try_send(QueuedControl { frame, last_motion })
+            .is_err()
+        {
             conn.close(0u32.into(), b"input-queue-full");
         }
     }
@@ -38,19 +55,38 @@ impl KvmChannel {
 }
 async fn run(
     conn: &Connection,
-    mut controls: mpsc::Receiver<KvmControlFrame>,
+    mut controls: mpsc::Receiver<QueuedControl>,
     mut points: watch::Receiver<Option<PointerSample>>,
 ) -> Result<(), crate::error::AppError> {
     let mut stream = open_tagged_uni(conn, STREAM_TAG_KVM_CTRL).await?;
     let timer = tokio::time::sleep(Duration::ZERO);
     tokio::pin!(timer);
     let mut pending = None;
+    let mut last_reliable = None;
     loop {
         tokio::select! {
             biased;
             _ = conn.closed() => break,
             next = controls.recv() => {
-                let Some(frame) = next else { break };
+                let Some(QueuedControl { frame, last_motion }) = next else { break };
+                match &frame {
+                    KvmControlFrame::ScreenEnter { pointer, .. } => {
+                        pending = None;
+                        last_reliable = Some(*pointer);
+                    }
+                    KvmControlFrame::Pointer { pointer } => {
+                        write_motion(&mut stream, &mut last_reliable, Some(*pointer)).await?;
+                        continue;
+                    }
+                    KvmControlFrame::ScreenLeave { returned_capture } => {
+                        write_motion(&mut stream, &mut last_reliable, last_motion).await?;
+                        if returned_capture.is_none_or(|id| last_reliable.is_some_and(|p| p.capture == id)) {
+                            pending = None;
+                            last_reliable = None;
+                        }
+                    }
+                    _ => {}
+                }
                 write_json_frame(&mut stream, &frame).await?;
             }
             change = points.changed() => {
@@ -59,12 +95,23 @@ async fn run(
                 timer.as_mut().reset(tokio::time::Instant::now() + Duration::from_millis(24));
             }
             () = &mut timer, if pending.is_some() => {
-                if let Some(pointer) = pending.take() {
-                    write_json_frame(&mut stream, &KvmControlFrame::Pointer { pointer }).await?;
-                }
+                write_motion(&mut stream, &mut last_reliable, pending.take()).await?;
             }
         }
     }
     let _ = stream.finish();
+    Ok(())
+}
+
+async fn write_motion(
+    stream: &mut quinn::SendStream,
+    last: &mut Option<PointerSample>,
+    sample: Option<PointerSample>,
+) -> Result<(), crate::error::AppError> {
+    if let Some(pointer) = sample.filter(|p| last.is_some_and(|previous| p.is_newer_than(previous)))
+    {
+        write_json_frame(stream, &KvmControlFrame::Pointer { pointer }).await?;
+        *last = Some(pointer);
+    }
     Ok(())
 }

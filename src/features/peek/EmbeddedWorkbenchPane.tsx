@@ -1,7 +1,13 @@
 import { useEffect, useRef } from 'react';
 
+import type { LayoutDirection } from '@/core/contracts/generated';
 import { useI18n } from '@/core/i18n';
-import { registerPaneFocusTarget, useTerminalStore } from '@/features/terminal';
+import {
+  PaneSplitButtons,
+  type PaneSplitChecks,
+  registerPaneFocusTarget,
+  useTerminalStore,
+} from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
 import { GlassPeekTabBar } from './GlassPeekTabBar';
 import { GlassTabContent } from './GlassTabContent';
@@ -16,6 +22,7 @@ export interface EmbeddedWorkbenchPaneProps {
   isFocused: boolean;
   isVisible?: boolean | undefined;
   isZoomed: boolean;
+  splitChecks?: PaneSplitChecks | undefined;
 }
 
 export function EmbeddedWorkbenchPane({
@@ -25,6 +32,7 @@ export function EmbeddedWorkbenchPane({
   isFocused,
   isVisible = true,
   isZoomed,
+  splitChecks,
 }: EmbeddedWorkbenchPaneProps) {
   const { t } = useI18n();
   const workspaceKind = useWorkspaceStore((s) => s.workspaceKind);
@@ -37,6 +45,7 @@ export function EmbeddedWorkbenchPane({
   const closePaneForce = useTerminalStore((s) => s.closePaneForce);
 
   const wbPane = useWorkbenchPanesStore((s) => s.panes[paneId]);
+  const markPaneFocused = useWorkbenchPanesStore((s) => s.markPaneFocused);
   const openFileInPane = useWorkbenchPanesStore((s) => s.openFileInPane);
   const openDbTabInPane = useWorkbenchPanesStore((s) => s.openDbTabInPane);
   const selectTab = useWorkbenchPanesStore((s) => s.selectTab);
@@ -67,12 +76,8 @@ export function EmbeddedWorkbenchPane({
   const activeTab = wbPane
     ? (wbPane.tabs.find((tab) => tab.id === wbPane.activeTabId) ?? wbPane.tabs[0] ?? null)
     : null;
-
-  useEffect(() => {
-    if (isFocused && wbPane?.activeTabId) {
-      setActiveWorkbenchSurface('workbench');
-    }
-  }, [isFocused, wbPane?.activeTabId]);
+  const effectivePaneRoot = activeTab?.projectRoot || wbPane?.projectRoot || projectRoot;
+  const paneReady = wbPane !== undefined;
 
   const {
     gitEntries,
@@ -83,7 +88,7 @@ export function EmbeddedWorkbenchPane({
     handleSendSnippet,
     handleSendToLocalAi,
   } = useWorkbenchTabActions({
-    projectRoot: wbPane?.projectRoot || projectRoot,
+    projectRoot: effectivePaneRoot,
     activeSelection: wbPane?.activeSelection ?? null,
     primaryTab: activeTab,
     onApplyDiffHunk: async (tabId, patch, action) => applyDiffHunk(paneId, tabId, patch, action),
@@ -93,31 +98,21 @@ export function EmbeddedWorkbenchPane({
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    return registerPaneFocusTarget(paneId, () => {
-      const el = containerRef.current;
-      if (!el || !isVisible) return;
-      if (typeof document !== 'undefined' && el.contains(document.activeElement)) return;
-      const cmContent = el.querySelector<HTMLElement>('.cm-content');
-      if (cmContent) {
-        cmContent.focus({ preventScroll: true });
-      } else {
-        el.focus({ preventScroll: true });
-      }
-    });
-  }, [paneId, isVisible]);
-
-  useEffect(() => {
-    if (!isFocused) return;
-    setActiveWorkbenchSurface('workbench');
     const el = containerRef.current;
-    if (!el || (typeof document !== 'undefined' && el.contains(document.activeElement))) return;
-    const cmContent = el.querySelector<HTMLElement>('.cm-content');
-    if (cmContent) {
-      cmContent.focus({ preventScroll: true });
-    } else {
-      el.focus({ preventScroll: true });
+    if (!el || !isVisible || !paneReady) return;
+    const focusEditor = () => {
+      if (el.contains(el.ownerDocument.activeElement)) return;
+      (el.querySelector<HTMLElement>('.cm-content') ?? el).focus({ preventScroll: true });
+    };
+    if (isFocused) {
+      markPaneFocused(paneId);
+      setActiveWorkbenchSurface('workbench');
+      focusEditor();
     }
-  }, [isFocused]);
+    return registerPaneFocusTarget(paneId, focusEditor);
+  }, [isVisible, isFocused, paneReady, paneId, markPaneFocused]);
+
+  if (!isVisible) return null;
 
   if (!wbPane) {
     return (
@@ -145,11 +140,23 @@ export function EmbeddedWorkbenchPane({
     closePaneForce(paneId);
   };
 
-  if (!isVisible) return null;
+  const handleFocusPane = () => {
+    focusPane(paneId);
+    markPaneFocused(paneId);
+    setActiveWorkbenchSurface('workbench');
+  };
+  const handleSplit = (direction: LayoutDirection) => {
+    const newPaneId = useTerminalStore
+      .getState()
+      .insertWorkbenchPane(paneId, direction === 'horizontal' ? 'right' : 'bottom');
+    if (newPaneId) {
+      useWorkbenchPanesStore.getState().mountPane(newPaneId, effectivePaneRoot, [], null);
+    }
+  };
 
-  const effectivePaneRoot = activeTab?.projectRoot || wbPane.projectRoot || projectRoot;
-  const activeTabIsSftp = isRemoteSftp || Boolean(effectivePaneRoot.startsWith('sftp://'));
+  const activeTabIsSftp = isRemoteSftp || effectivePaneRoot.startsWith('sftp://');
   const canDetachPane =
+    activeTab !== null &&
     !isRemoteSftp &&
     workspaceKind !== 'ssh-workbench' &&
     !wbPane.projectRoot.startsWith('sftp://') &&
@@ -162,10 +169,8 @@ export function EmbeddedWorkbenchPane({
       data-embedded-workbench-pane={paneId}
       data-focus-scope="editor"
       data-focused={isFocused ? 'true' : 'false'}
-      onMouseDownCapture={() => {
-        setActiveWorkbenchSurface('workbench');
-        focusPane(paneId);
-      }}
+      onMouseDownCapture={handleFocusPane}
+      onFocusCapture={handleFocusPane}
       className="panel-island flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-skin-md bg-drawer outline-none transition-colors"
     >
       <GlassPeekTabBar
@@ -176,9 +181,12 @@ export function EmbeddedWorkbenchPane({
         onSelectTab={(tabId) => selectTab(paneId, tabId)}
         onCloseTab={(tabId) => closeTab(paneId, tabId)}
         onReorderTab={(fromId, toId) => reorderTab(paneId, fromId, toId)}
+        paneSplitButtons={
+          splitChecks && <PaneSplitButtons checks={splitChecks} onSplit={handleSplit} />
+        }
         onToggleZoom={paneCount > 1 ? () => toggleZoomPane(paneId) : undefined}
         isZoomed={isZoomed}
-        onFloatBack={() => floatBackToGlass(paneId)}
+        onFloatBack={activeTab ? () => floatBackToGlass(paneId) : undefined}
         onDetach={canDetachPane ? () => void detachPaneToWindow(paneId) : undefined}
         onClose={handleClosePane}
         closeLabel={t('workbench.closePaneAria')}
@@ -216,7 +224,14 @@ export function EmbeddedWorkbenchPane({
           onSelectionChange={(sel) => setActiveSelection(paneId, sel)}
           onSendLineRef={handleSendLineRef}
           onSendSnippet={handleSendSnippet}
-          onOpenRelPath={(targetPath, opts) => void openFileInPane(paneId, targetPath, opts)}
+          onOpenRelPath={(targetPath, opts) =>
+            void openFileInPane(paneId, targetPath, {
+              ...opts,
+              projectRoot: effectivePaneRoot,
+              sftpEnvTag: activeTab.sftpEnvTag,
+              sftpHostLabel: activeTab.sftpHostLabel,
+            })
+          }
           onUpdateDbMeta={(patch) => updateDbTabMetaByTabId(activeTab.id, patch)}
           onToggleProdUnlock={() =>
             setTabProdUnlocked(paneId, activeTab.id, !activeTab.prodUnlocked)
@@ -225,7 +240,11 @@ export function EmbeddedWorkbenchPane({
             openDbTabInPane(paneId, req);
           }}
         />
-      ) : null}
+      ) : (
+        <div className="flex min-h-0 flex-1 items-center justify-center px-3 text-center text-[12px] text-muted">
+          {t('workbench.emptyFilePane')}
+        </div>
+      )}
     </div>
   );
 }

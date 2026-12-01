@@ -42,6 +42,8 @@ pub trait KvmOutboundSink: Send + Sync {
     fn input_peer(&self, node_id: &str) -> Option<Arc<InputPeer>>;
     fn on_master_datagram(&self, peer: &InputPeer, pointer: PointerSample);
     fn on_master_control(&self, peer: &InputPeer, frame: KvmControlFrame);
+    /// The pointer just left this device for the peer.
+    fn on_clipboard_departure(&self, peer: &InputPeer);
     fn on_screen_changed(&self);
     fn on_state_changed(&self);
 }
@@ -237,7 +239,9 @@ impl KvmCoordinator {
                     ));
                 }
                 InputRole::Receiving { peer, .. } if Arc::ptr_eq(peer, previous) => {
-                    self.send_to_sidecar(&SidecarIpcFrame::Control(KvmControlFrame::ScreenLeave));
+                    self.send_to_sidecar(&SidecarIpcFrame::Control(KvmControlFrame::ScreenLeave {
+                        returned_capture: None,
+                    }));
                     self.send_to_sidecar(&SidecarIpcFrame::Control(
                         KvmControlFrame::ForceReleaseMaster,
                     ));
@@ -255,7 +259,12 @@ impl KvmCoordinator {
         if let Some(sink) = sink.upgrade() {
             match prev {
                 InputRole::Sending { peer, .. } => {
-                    sink.on_master_control(&peer, KvmControlFrame::ScreenLeave);
+                    sink.on_master_control(
+                        &peer,
+                        KvmControlFrame::ScreenLeave {
+                            returned_capture: None,
+                        },
+                    );
                 }
                 InputRole::Receiving { peer, capture } => {
                     sink.on_master_control(&peer, KvmControlFrame::CaptureRejected { capture });
@@ -369,19 +378,38 @@ impl KvmCoordinator {
                     s.on_state_changed();
                 }
             }
-            KvmControlFrame::ScreenLeave
-            | KvmControlFrame::ReleaseAllKeys
+            KvmControlFrame::ScreenLeave { returned_capture } => {
+                let Ok(mut role) = self.role.lock() else {
+                    return;
+                };
+                let InputRole::Receiving { peer, capture } = &*role else {
+                    return;
+                };
+                if !from.allowed()
+                    || !Arc::ptr_eq(peer, from)
+                    || returned_capture.is_some_and(|id| id != *capture)
+                {
+                    return;
+                }
+                let delivered = self.send_to_sidecar(&SidecarIpcFrame::Control(frame));
+                *role = InputRole::Local;
+                drop(role);
+                // On a natural return the pointer has left this receiving device.
+                if delivered && returned_capture.is_some() {
+                    if let Some(s) = sink.upgrade() {
+                        s.on_clipboard_departure(from);
+                    }
+                }
+            }
+            KvmControlFrame::ReleaseAllKeys
             | KvmControlFrame::MouseButton { .. }
             | KvmControlFrame::KeyHid { .. }
             | KvmControlFrame::Pointer { .. }
             | KvmControlFrame::Wheel { .. } => {
-                if let Ok(mut role) = self.role.lock() {
+                if let Ok(role) = self.role.lock() {
                     if from.allowed()
                         && matches!(&*role,InputRole::Receiving{peer,..} if Arc::ptr_eq(peer,from))
                     {
-                        if matches!(frame, KvmControlFrame::ScreenLeave) {
-                            *role = InputRole::Local;
-                        }
                         self.send_to_sidecar(&SidecarIpcFrame::Control(frame));
                     }
                 }
@@ -617,6 +645,7 @@ impl KvmCoordinator {
                         };
                         drop(role);
                         s.on_master_control(&peer, ctrl);
+                        s.on_clipboard_departure(&peer);
                         s.on_state_changed();
                         return;
                     }
@@ -642,21 +671,10 @@ impl KvmCoordinator {
                     s.on_master_control(&peer, ctrl);
                 }
             }
-            KvmControlFrame::ScreenLeave | KvmControlFrame::EscapeTriggered => {
-                let peer = self.role.lock().ok().and_then(|mut role| {
-                    if let InputRole::Sending { peer, .. } = &*role {
-                        let id = peer.clone();
-                        *role = InputRole::Local;
-                        Some(id)
-                    } else {
-                        None
-                    }
-                });
-                if let (Some(peer), Some(s)) = (peer, sink.upgrade()) {
-                    s.on_master_control(&peer, KvmControlFrame::ScreenLeave);
-                    s.on_state_changed();
-                }
+            KvmControlFrame::ScreenLeave { returned_capture } => {
+                self.finish_sending(returned_capture, sink);
             }
+            KvmControlFrame::EscapeTriggered => self.finish_sending(None, sink),
             KvmControlFrame::MouseButton { .. }
             | KvmControlFrame::KeyHid { .. }
             | KvmControlFrame::Wheel { .. }
@@ -670,6 +688,25 @@ impl KvmCoordinator {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn finish_sending(&self, returned_capture: Option<u64>, sink: &Weak<dyn KvmOutboundSink>) {
+        let Ok(mut role) = self.role.lock() else {
+            return;
+        };
+        let InputRole::Sending { peer, capture, .. } = &*role else {
+            return;
+        };
+        if returned_capture.is_some_and(|id| id != *capture) {
+            return;
+        }
+        let peer = peer.clone();
+        *role = InputRole::Local;
+        drop(role);
+        if let Some(s) = sink.upgrade() {
+            s.on_master_control(&peer, KvmControlFrame::ScreenLeave { returned_capture });
+            s.on_state_changed();
         }
     }
 }

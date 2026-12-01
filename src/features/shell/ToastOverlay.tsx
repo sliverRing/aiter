@@ -35,9 +35,8 @@ export function ToastOverlay() {
         data-tone={activeToast.tone}
         onMouseEnter={() => setHovered(true)}
         onMouseLeave={() => setHovered(false)}
-        className="toast-slide skin-toast pointer-events-auto relative flex min-w-[220px] max-w-[400px] items-start gap-2.5 overflow-hidden rounded-skin-md py-2.5 pr-2 pl-3.5 text-[12px] leading-[1.45] text-primary"
+        className="toast-slide skin-toast pointer-events-auto relative flex min-w-[220px] max-w-[400px] items-start gap-2.5 overflow-hidden rounded-skin-md py-2.5 pr-2 pl-2.5 text-[12px] leading-[1.45] text-primary"
       >
-        <span className="skin-toast-rail" aria-hidden="true" />
         <span className="skin-toast-badge flex h-5 w-5 shrink-0 items-center justify-center rounded-full">
           <SkinIcon
             name={activeToast.tone === 'error' ? 'bell-notice' : 'status-running'}

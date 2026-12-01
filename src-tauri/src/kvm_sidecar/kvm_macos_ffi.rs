@@ -12,6 +12,8 @@ use aiter_lib::services::peer_link::kvm_wire::{
     MOD_CAPS_LOCK, MOD_LEFT_ALT, MOD_LEFT_CTRL, MOD_LEFT_META, MOD_LEFT_SHIFT,
 };
 
+use crate::kvm_keymap::{hid_to_macos_keycode, macos_keycode_to_hid, ModifierKeys};
+
 pub type CGDirectDisplayID = u32;
 pub type CGEventRef = *mut c_void;
 pub type CGEventSourceRef = *mut c_void;
@@ -155,6 +157,7 @@ extern "C" {
     fn CGEventCreate(source: CGEventSourceRef) -> CGEventRef;
     pub fn CGEventGetLocation(event: CGEventRef) -> CGPoint;
     pub fn CGEventGetFlags(event: CGEventRef) -> u64;
+    fn CGEventSourceKeyState(state: i32, key: u16) -> bool;
     pub fn CGEventSetFlags(event: CGEventRef, flags: u64);
     pub fn CGEventGetIntegerValueField(event: CGEventRef, field: u32) -> i64;
     pub fn CGEventSetIntegerValueField(event: CGEventRef, field: u32, value: i64);
@@ -197,6 +200,43 @@ pub const fn cg_flags_to_mod_bitmap(flags: u64) -> u8 {
         out |= MOD_CAPS_LOCK;
     }
     out
+}
+
+pub fn event_keycode(event: CGEventRef) -> u16 {
+    unsafe { CGEventGetIntegerValueField(event, FIELD_KEYBOARD_KEYCODE) as u16 }
+}
+
+pub fn key_transition(event_type: u32, keycode: u16, flags: u64) -> Option<(u16, bool)> {
+    let hid = macos_keycode_to_hid(keycode)?;
+    let down = match event_type {
+        K_CG_EVENT_KEY_DOWN => true,
+        K_CG_EVENT_KEY_UP => false,
+        K_CG_EVENT_FLAGS_CHANGED if keycode == 57 => flags & FLAG_CAPS != 0,
+        K_CG_EVENT_FLAGS_CHANGED => modifier_key_down(hid, flags),
+        _ => return None,
+    };
+    Some((hid, down))
+}
+
+pub fn held_modifiers(flags: u64) -> ModifierKeys {
+    ModifierKeys::from_pressed(|hid| modifier_key_down(hid, flags))
+}
+
+fn modifier_key_down(hid: u16, flags: u64) -> bool {
+    // The Quartz event's NX_DEVICE*KEYMASK bits describe each physical side at event time.
+    const DEVICE_MASKS: [u64; 8] = [0x01, 0x02, 0x20, 0x08, 0x2000, 0x04, 0x40, 0x10];
+    let Some(index) = hid.checked_sub(0xe0).map(usize::from).filter(|i| *i < 8) else {
+        return false;
+    };
+    let group = index % 4;
+    if flags & (DEVICE_MASKS[group] | DEVICE_MASKS[group + 4]) != 0 {
+        return flags & DEVICE_MASKS[index] != 0;
+    }
+    let aggregate = [FLAG_CTRL, FLAG_SHIFT, FLAG_ALT, FLAG_CMD][group];
+    flags & aggregate != 0
+        && hid_to_macos_keycode(hid).is_some_and(|kc| unsafe {
+            CGEventSourceKeyState(K_CG_EVENT_SOURCE_STATE_HID_SYSTEM_STATE, kc)
+        })
 }
 
 pub const fn mod_bitmap_to_cg_flags(mods: u8) -> u64 {
@@ -409,6 +449,25 @@ pub fn post_tagged_wheel(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn releasing_one_shift_keeps_only_the_physical_partner_pressed() {
+        for (flags, left, right) in [
+            (FLAG_SHIFT | 0x02, true, false),
+            (FLAG_SHIFT | 0x02 | 0x04, true, true),
+            (FLAG_SHIFT | 0x04, false, true),
+            (0, false, false),
+        ] {
+            assert_eq!(
+                key_transition(K_CG_EVENT_FLAGS_CHANGED, 56, flags),
+                Some((0xe1, left))
+            );
+            assert_eq!(
+                key_transition(K_CG_EVENT_FLAGS_CHANGED, 60, flags),
+                Some((0xe5, right))
+            );
+        }
+    }
 
     #[test]
     #[ignore = "requires an active macOS desktop"]

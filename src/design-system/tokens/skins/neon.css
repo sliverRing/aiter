@@ -58,19 +58,6 @@
     background: #0e1324;
   }
 
-  :root[data-chrome-style="neon"] .dialog-sheet::before,
-  :root[data-chrome-style="neon"] .skin-modal::before,
-  [data-skin-preview="neon"] .skin-preview-trim {
-    content: "";
-    position: absolute;
-    inset-inline: 0;
-    top: 0;
-    height: 1px;
-    pointer-events: none;
-    z-index: 2;
-    background: linear-gradient(90deg, #00e5ff 0%, #38bdf8 55%, #ff2a85 100%);
-  }
-
   :root[data-chrome-style="neon"] .panel-island {
     border: 1px solid rgba(0, 229, 255, 0.15);
     box-shadow: inset 0 1px 0 rgba(0, 229, 255, 0.08);
@@ -78,13 +65,13 @@
 
   :root[data-chrome-style="neon"] .panel-island[data-focused="true"] {
     border-color: rgba(0, 229, 255, 0.42);
-    box-shadow: inset 0 2px 0 #00e5ff;
+    box-shadow: inset 0 1px 0 rgba(0, 229, 255, 0.2);
   }
 
   :root[data-chrome-style="neon"] .skin-segmented-thumb {
     border-radius: 6px;
     background: rgba(0, 229, 255, 0.18);
-    box-shadow: inset 0 -2px 0 #00e5ff;
+    border: 1px solid rgba(0, 229, 255, 0.42);
   }
 
   :root[data-chrome-style="neon"] .skin-tab,
@@ -104,7 +91,7 @@
     border-radius: 6px;
     background: rgba(0, 229, 255, 0.15);
     border-color: rgba(0, 229, 255, 0.52);
-    box-shadow: inset 0 -2px 0 #00e5ff;
+    box-shadow: inset 0 1px 0 rgba(0, 229, 255, 0.22);
   }
 
   :root[data-chrome-style="neon"] .skin-pane-header[data-focused="true"] {
@@ -119,8 +106,7 @@
 
   :root[data-chrome-style="neon"] .skin-tree-row[data-selected="true"],
   :root[data-chrome-style="neon"] .skin-list-item[data-active="true"] {
-    background: rgba(0, 229, 255, 0.14);
-    box-shadow: inset 2px 0 0 #ff2a85;
+    background: rgba(0, 229, 255, 0.15);
   }
 
   :root[data-chrome-style="neon"] .skin-status-dot {
@@ -182,7 +168,7 @@
   :root[data-chrome-style="neon"] .glass-peek-panel {
     border-radius: 8px;
     border-color: rgba(0, 229, 255, 0.34);
-    box-shadow: var(--shadow-floating), inset 0 2px 0 rgba(0, 229, 255, 0.7);
+    box-shadow: var(--shadow-floating), inset 0 1px 0 rgba(0, 229, 255, 0.22);
   }
 
   :root[data-chrome-style="neon"] .skin-tooltip {

@@ -143,7 +143,8 @@ export function GlassPeekBody({
     index: number;
     focusLine: number | null;
     focusNonce: number;
-  }>({ relPath, scope: diffScope, index: 0, focusLine: null, focusNonce: 0 });
+    jumpNonce: number;
+  }>({ relPath, scope: diffScope, index: 0, focusLine: null, focusNonce: 0, jumpNonce });
   const cursorInfo =
     cursorState.relPath === relPath
       ? cursorState.info
@@ -158,10 +159,11 @@ export function GlassPeekBody({
       ? Math.min(hunkState.index, Math.max(0, hunks.length - 1))
       : 0;
   const activeHunk = hunks[selectedHunkIdx] ?? null;
-  const diffFocusLine =
-    hunkState.relPath === relPath && hunkState.scope === diffScope ? hunkState.focusLine : null;
-  const diffFocusNonce =
-    hunkState.relPath === relPath && hunkState.scope === diffScope ? hunkState.focusNonce : 0;
+  const useHunkLine =
+    hunkState.relPath === relPath &&
+    hunkState.scope === diffScope &&
+    hunkState.jumpNonce === jumpNonce &&
+    hunkState.focusLine !== null;
 
   const previewKind = resolvePreviewKind(relPath);
   const isRichPreview = viewMode === 'preview' && previewKind !== null;
@@ -286,6 +288,7 @@ export function GlassPeekBody({
                     index: hunk.index,
                     focusLine: hunk.newStart,
                     focusNonce: prev.focusNonce + 1,
+                    jumpNonce,
                   }))
                 }
                 className={[
@@ -387,8 +390,8 @@ export function GlassPeekBody({
                   originalContent={diffData.originalContent}
                   modifiedContent={diffData.modifiedContent}
                   diffLayout={diffLayout}
-                  focusLine={diffFocusLine}
-                  focusNonce={diffFocusNonce}
+                  focusLine={useHunkLine ? hunkState.focusLine : targetLine}
+                  focusNonce={hunkState.focusNonce + jumpNonce}
                   onSelectionChange={onSelectionChange}
                 />
               ) : isRichPreview && previewKind === 'markdown' ? (

@@ -96,7 +96,6 @@ export function SkinPreviewCard({
         style={scopedStyle}
         className="skin-preview-window relative flex h-[80px] w-full cursor-pointer flex-col overflow-hidden bg-app text-left text-primary"
       >
-        <div className="skin-preview-trim" aria-hidden="true" />
         <div className="flex h-[24px] shrink-0 items-center justify-between gap-2 bg-app px-2">
           <div className="flex min-w-0 items-center gap-1.5">
             <span className={`${specimen.dotClass} shrink-0 bg-accent`} />
@@ -116,7 +115,7 @@ export function SkinPreviewCard({
         <div className="flex min-h-0 flex-1 gap-1.5 bg-app px-1.5 pb-1.5">
           <div className="flex w-[28%] flex-col justify-center gap-1.5 rounded-skin-sm border border-subtle bg-sidebar px-1.5 py-1">
             <span className="h-[3px] w-3/4 rounded-full bg-muted/40" />
-            <span className="h-[4px] w-full border-l-2 border-accent bg-accent/20" />
+            <span className="h-[4px] w-full rounded-full bg-accent/35" />
             <span className="h-[3px] w-2/3 rounded-full bg-muted/40" />
           </div>
 

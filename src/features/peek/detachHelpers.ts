@@ -22,6 +22,7 @@ export type GlassTabKind =
   | 'db-er';
 
 export interface DetachedPeekSnapshot {
+  sourceViewId: string | null;
   projectRoot: string;
   relPath: string;
   viewMode: PeekViewMode;

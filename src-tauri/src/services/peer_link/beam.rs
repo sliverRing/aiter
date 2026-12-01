@@ -11,7 +11,7 @@ use crate::contracts::{PeerBeamItem, PeerBeamKind, PeerBeamSendRequest, PeerCapa
 use crate::error::{AppError, ErrorCode};
 
 const MAX_BEAM_BYTES: usize = 50 * 1024 * 1024;
-const MAX_CLIPBOARD_PNG_BYTES: usize = 20 * 1024 * 1024;
+pub(super) const MAX_CLIPBOARD_BYTES: usize = 20 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -100,7 +100,7 @@ fn read_system_clipboard_beam(
     if let Ok(img) = cb.get_image() {
         if img.width > 0 && img.height > 0 {
             let png_bytes = encode_rgba_to_png(img.width, img.height, &img.bytes)?;
-            if png_bytes.len() <= MAX_CLIPBOARD_PNG_BYTES {
+            if png_bytes.len() <= MAX_CLIPBOARD_BYTES {
                 return Ok(BeamWirePacket {
                     id,
                     kind: PeerBeamKind::ImagePng,
@@ -113,7 +113,7 @@ fn read_system_clipboard_beam(
     }
 
     if let Ok(text) = cb.get_text() {
-        if !text.is_empty() && text.len() <= MAX_CLIPBOARD_PNG_BYTES {
+        if !text.is_empty() && text.len() <= MAX_CLIPBOARD_BYTES {
             let preview: String = text
                 .lines()
                 .next()
@@ -143,39 +143,41 @@ pub fn materialize_inbound_beam(
     scope: PeerCapabilityScope,
     pkt: BeamWirePacket,
 ) -> Result<(PeerBeamItem, Option<Vec<u8>>), AppError> {
+    materialize_with_clipboard(from_node_id, from_name, scope, pkt, write_system_clipboard)
+}
+
+fn materialize_with_clipboard(
+    from_node_id: &str,
+    from_name: &str,
+    scope: PeerCapabilityScope,
+    pkt: BeamWirePacket,
+    write: impl FnOnce(ClipboardContent<'_>) -> Result<(), arboard::Error>,
+) -> Result<(PeerBeamItem, Option<Vec<u8>>), AppError> {
     if pkt.payload.len() > MAX_BEAM_BYTES {
         return Err(AppError::new(
             ErrorCode::InvalidInput,
             "Inbound Beam exceeds 50 MiB limit",
         ));
     }
-    let now_ms = Utc::now().timestamp_millis();
     let byte_len = u64::try_from(pkt.payload.len()).unwrap_or(0);
-
     let title = display_beam_title(pkt.kind, &pkt.title);
-    if scope != PeerCapabilityScope::OwnDevice {
-        let text_preview = (pkt.kind == PeerBeamKind::Text).then(|| {
+
+    let (saved_path, text_content, held) = if pkt.auto_clipboard {
+        let text = apply_auto_clipboard(scope, &pkt, write)?;
+        (None, text, None)
+    } else if scope == PeerCapabilityScope::OwnDevice {
+        let (path, text) = apply_manual_beam(&pkt, write)?;
+        (path, text, None)
+    } else {
+        let preview = (pkt.kind == PeerBeamKind::Text).then(|| {
             String::from_utf8_lossy(&pkt.payload)
                 .chars()
                 .take(4000)
                 .collect()
         });
-        let item = PeerBeamItem {
-            id: pkt.id,
-            from_node_id: from_node_id.to_string(),
-            from_name: from_name.to_string(),
-            kind: pkt.kind,
-            title,
-            text_content: text_preview,
-            byte_len,
-            saved_path: None,
-            pending_accept: true,
-            created_at_ms: now_ms,
-        };
-        return Ok((item, Some(pkt.payload)));
-    }
+        (None, preview, Some(pkt.payload))
+    };
 
-    let (saved_path, text_content) = apply_trusted_beam(&pkt)?;
     let item = PeerBeamItem {
         id: pkt.id,
         from_node_id: from_node_id.to_string(),
@@ -185,10 +187,10 @@ pub fn materialize_inbound_beam(
         text_content,
         byte_len,
         saved_path,
-        pending_accept: false,
-        created_at_ms: now_ms,
+        pending_accept: held.is_some(),
+        created_at_ms: Utc::now().timestamp_millis(),
     };
-    Ok((item, None))
+    Ok((item, held))
 }
 
 pub fn accept_held_beam(item: &mut PeerBeamItem, raw: &[u8]) -> Result<(), AppError> {
@@ -199,7 +201,7 @@ pub fn accept_held_beam(item: &mut PeerBeamItem, raw: &[u8]) -> Result<(), AppEr
         auto_clipboard: false,
         payload: raw.to_vec(),
     };
-    let (saved_path, text_content) = apply_trusted_beam(&pkt)?;
+    let (saved_path, text_content) = apply_manual_beam(&pkt, write_system_clipboard)?;
     item.saved_path = saved_path;
     if text_content.is_some() {
         item.text_content = text_content;
@@ -208,29 +210,71 @@ pub fn accept_held_beam(item: &mut PeerBeamItem, raw: &[u8]) -> Result<(), AppEr
     Ok(())
 }
 
-fn apply_trusted_beam(pkt: &BeamWirePacket) -> Result<(Option<String>, Option<String>), AppError> {
+enum ClipboardContent<'a> {
+    Text(&'a str),
+    Image(ImageData<'static>),
+}
+
+fn write_system_clipboard(content: ClipboardContent<'_>) -> Result<(), arboard::Error> {
+    let mut clipboard = Clipboard::new()?;
+    match content {
+        ClipboardContent::Text(text) => clipboard.set_text(text),
+        ClipboardContent::Image(image) => clipboard.set_image(image),
+    }
+}
+
+fn apply_auto_clipboard(
+    scope: PeerCapabilityScope,
+    pkt: &BeamWirePacket,
+    write: impl FnOnce(ClipboardContent<'_>) -> Result<(), arboard::Error>,
+) -> Result<Option<String>, AppError> {
+    if scope != PeerCapabilityScope::OwnDevice {
+        return Err(AppError::new(
+            ErrorCode::PeerAuthFailed,
+            "Automatic clipboard sync requires an own-device grant",
+        ));
+    }
+    if pkt.payload.len() > MAX_CLIPBOARD_BYTES {
+        return Err(AppError::new(
+            ErrorCode::InvalidInput,
+            "Automatic clipboard payload exceeds 20 MiB",
+        ));
+    }
+    let clipboard_error =
+        |err: arboard::Error| AppError::new(ErrorCode::ClipboardError, err.to_string());
+    match pkt.kind {
+        PeerBeamKind::Text => {
+            let text = std::str::from_utf8(&pkt.payload)
+                .map_err(|e| AppError::new(ErrorCode::InvalidInput, e.to_string()))?;
+            write(ClipboardContent::Text(text)).map_err(clipboard_error)?;
+            Ok(Some(text.to_owned()))
+        }
+        PeerBeamKind::ImagePng => {
+            write(ClipboardContent::Image(decode_clipboard_png(&pkt.payload)?))
+                .map_err(clipboard_error)?;
+            Ok(None)
+        }
+        PeerBeamKind::File => Err(AppError::new(
+            ErrorCode::InvalidInput,
+            "Automatic clipboard sync accepts only text or PNG",
+        )),
+    }
+}
+
+fn apply_manual_beam(
+    pkt: &BeamWirePacket,
+    write: impl FnOnce(ClipboardContent<'_>) -> Result<(), arboard::Error>,
+) -> Result<(Option<String>, Option<String>), AppError> {
     match pkt.kind {
         PeerBeamKind::Text => {
             let text = String::from_utf8_lossy(&pkt.payload).to_string();
-            if let Ok(mut cb) = Clipboard::new() {
-                let _ = cb.set_text(text.clone());
-            }
+            let _ = write(ClipboardContent::Text(&text));
             Ok((None, Some(text)))
         }
         PeerBeamKind::ImagePng => {
-            let path = if pkt.auto_clipboard {
-                write_temp_clip_file("aiter-clips", &pkt.title, "png", &pkt.payload)?
-            } else {
-                write_user_beam_file(&pkt.title, "png", &pkt.payload)?
-            };
-            if let Ok((w, h, rgba)) = decode_png_to_rgba(&pkt.payload) {
-                if let Ok(mut cb) = Clipboard::new() {
-                    let _ = cb.set_image(ImageData {
-                        width: w,
-                        height: h,
-                        bytes: Cow::Owned(rgba),
-                    });
-                }
+            let path = write_user_beam_file(&pkt.title, "png", &pkt.payload)?;
+            if let Ok(image) = decode_clipboard_png(&pkt.payload) {
+                let _ = write(ClipboardContent::Image(image));
             }
             Ok((Some(path.to_string_lossy().to_string()), None))
         }
@@ -382,8 +426,9 @@ fn encode_rgba_to_png(width: usize, height: usize, rgba: &[u8]) -> Result<Vec<u8
     Ok(out)
 }
 
-fn decode_png_to_rgba(png_bytes: &[u8]) -> Result<(usize, usize, Vec<u8>), AppError> {
-    let decoder = png::Decoder::new(Cursor::new(png_bytes));
+fn decode_clipboard_png(png_bytes: &[u8]) -> Result<ImageData<'static>, AppError> {
+    let mut decoder = png::Decoder::new(Cursor::new(png_bytes));
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = decoder
         .read_info()
         .map_err(|e| AppError::new(ErrorCode::ClipboardError, e.to_string()))?;
@@ -406,12 +451,26 @@ fn decode_png_to_rgba(png_bytes: &[u8]) -> Result<(usize, usize, Vec<u8>), AppEr
             }
             out
         }
-        _ => {
+        png::ColorType::Grayscale => buf.into_iter().flat_map(|v| [v, v, v, 255]).collect(),
+        png::ColorType::GrayscaleAlpha => buf
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .flat_map(|&[v, a]| [v, v, v, a])
+            .collect(),
+        png::ColorType::Indexed => {
             return Err(AppError::new(
                 ErrorCode::ClipboardError,
                 "Unsupported PNG color type",
             ))
         }
     };
-    Ok((w, h, rgba))
+    Ok(ImageData {
+        width: w,
+        height: h,
+        bytes: Cow::Owned(rgba),
+    })
 }
+
+#[cfg(test)]
+mod tests;

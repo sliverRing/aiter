@@ -412,19 +412,6 @@
     border-color: rgb(var(--rgb-accent-alt) / 0.36);
   }
 
-  .skin-toast-rail {
-    position: absolute;
-    left: 0;
-    top: 0;
-    bottom: 0;
-    width: 3px;
-    background: var(--accent-alt);
-  }
-
-  .skin-toast[data-tone="error"] .skin-toast-rail {
-    background: var(--status-deleted);
-  }
-
   .skin-toast-badge {
     background: rgb(var(--rgb-accent-alt) / 0.16);
     color: var(--accent-alt);

@@ -8,16 +8,26 @@ import type {
   HotExitState,
   PeekViewMode,
 } from '@/core/contracts/generated';
-import { formatAppError, translate } from '@/core/i18n';
-import { normalizeIpcError, windowDetachPeek } from '@/core/ipc';
-import { parseSftpVirtualRoot } from '@/core/sftpVirtualRoot';
+import { translate } from '@/core/i18n';
+import { windowDetachPeek } from '@/core/ipc';
 import { pushClosedHistory } from '@/core/shortcuts/closedItemsHistory';
-import { useRemoteStore } from '@/features/remote';
-import { registerWorkbenchBridge, useTerminalStore } from '@/features/terminal';
+import {
+  type TerminalTab,
+  collectLeafPaneIds,
+  registerWorkbenchBridge,
+  useTerminalStore,
+} from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
 import { lspClient } from './lspClient';
+import {
+  type FileOpenOptions,
+  findFileTab,
+  loadOpenFileTab,
+  openFileTab,
+  restoreFileTab,
+  resumeFileTabLoads,
+} from './openFileTab';
 import { loadPeekPayload } from './peekLoader';
-import { isBinaryImagePath } from './previewHelpers';
 import type { OpenDbTabRequest, PeekSelection } from './store';
 import { usePeekStore } from './store';
 import {
@@ -38,7 +48,6 @@ import {
   type DbGlassTabMeta,
   type GlassTabState,
   type PeekDiffLayout,
-  basenameOfPath,
   buildHotExitSnapshot,
   registerWorkbenchDbMetaForwarder,
   updateTabById,
@@ -49,10 +58,25 @@ export interface EmbeddedWorkbenchState {
   projectRoot: string;
   tabs: GlassTabState[];
   activeTabId: string | null;
+  lastFocused: number;
   wordWrap: boolean;
   markdownSplit: boolean;
   formatting: boolean;
   activeSelection: PeekSelection | null;
+}
+
+export function panesByFocus(
+  view: TerminalTab,
+  panes: Record<string, EmbeddedWorkbenchState>,
+): EmbeddedWorkbenchState[] {
+  return collectLeafPaneIds(view.root)
+    .map((id) => panes[id])
+    .filter((pane): pane is EmbeddedWorkbenchState => Boolean(pane))
+    .sort(
+      (a, b) =>
+        Number(b.paneId === view.focusedPaneId) - Number(a.paneId === view.focusedPaneId) ||
+        b.lastFocused - a.lastFocused,
+    );
 }
 
 interface WorkbenchPanesState {
@@ -63,16 +87,14 @@ interface WorkbenchPanesState {
     tabs: GlassTabState[],
     activeTabId: string | null,
   ) => void;
+  adoptFileTab: (paneId: string, tab: GlassTabState) => void;
+  markPaneFocused: (paneId: string) => void;
   hydratePaneFromHotExit: (paneId: string, projectRoot: string, saved: HotExitState) => void;
   removePane: (paneId: string) => void;
   removePanes: (paneIds: readonly string[]) => void;
   reset: () => void;
   selectTab: (paneId: string, tabId: string) => void;
-  openFileInPane: (
-    paneId: string,
-    relPath: string,
-    opts?: { mode?: PeekViewMode; line?: number | null },
-  ) => Promise<void>;
+  openFileInPane: (paneId: string, relPath: string, opts?: FileOpenOptions) => Promise<void>;
   openDbTabInPane: (paneId: string, req: OpenDbTabRequest) => string;
   closeTab: (paneId: string, tabId: string, force?: boolean) => void;
   reorderTab: (paneId: string, fromTabId: string, toTabId: string) => void;
@@ -103,7 +125,11 @@ interface WorkbenchPanesState {
   formatFile: (paneId: string, tabId: string) => Promise<void>;
   updateDbTabMetaByTabId: (tabId: string, patch: Partial<DbGlassTabMeta>) => void;
   setActiveSelection: (paneId: string, selection: PeekSelection | null) => void;
-  handleFsChanged: (modified: readonly string[], removed: readonly string[]) => Promise<void>;
+  handleFsChanged: (
+    modified: readonly string[],
+    removed: readonly string[],
+    projectRoot?: string,
+  ) => Promise<void>;
   buildPaneHotExitState: (paneId: string) => HotExitState | null;
   hasDirtyTabs: (paneId: string) => boolean;
   floatBackToGlass: (paneId: string) => void;
@@ -111,6 +137,7 @@ interface WorkbenchPanesState {
 }
 
 let wbTabSeq = 0;
+let focusSequence = 0;
 let wbResetGeneration = 0;
 const wbLoadSeqs = new Map<string, number>();
 
@@ -181,6 +208,7 @@ export const useWorkbenchPanesStore = create<WorkbenchPanesState>((set, get) => 
           projectRoot,
           tabs,
           activeTabId: resolvedActive,
+          lastFocused: 0,
           wordWrap: false,
           markdownSplit: false,
           formatting: false,
@@ -188,37 +216,33 @@ export const useWorkbenchPanesStore = create<WorkbenchPanesState>((set, get) => 
         },
       },
     }));
+    void resumeFileTabLoads(makeWorkbenchAdapter(paneId, set, get), tabs);
   },
 
-  hydratePaneFromHotExit: (paneId, projectRoot, saved) => {
-    const gen = wbResetGeneration;
-    const savedDbTabs = saved.dbTabs ?? [];
-    if (saved.tabs.length === 0 && savedDbTabs.length === 0) return;
-
-    const hydratedFiles: GlassTabState[] = saved.tabs.map((entry) => ({
-      lifetime: {},
-      id: `wb-tab-${++wbTabSeq}`,
-      kind: entry.viewMode === 'diff' ? 'diff' : entry.viewMode === 'preview' ? 'preview' : 'code',
-      title: basenameOfPath(entry.relPath),
-      relPath: entry.relPath,
-      viewMode: entry.viewMode,
-      diffLayout: 'unified',
-      diffScope: 'head',
-      commitHash: null,
-      commitShortHash: null,
-      targetLine: entry.targetLine,
-      jumpNonce: entry.targetLine !== null ? 1 : 0,
-      loading: true,
-      saving: false,
-      error: null,
-      fileData: null,
-      diffData: null,
-      draftContent: entry.draftContent,
-      savedContent: entry.savedContent,
-      isDirty: entry.isDirty,
-      diskChangedWhileDirty: false,
-      chunkState: null,
+  adoptFileTab: (paneId, tab) => {
+    set((s) => ({
+      panes: updateWorkbenchPane(s.panes, paneId, (pane) => ({
+        ...pane,
+        tabs: [...pane.tabs, tab],
+        activeTabId: tab.id,
+        activeSelection: null,
+      })),
     }));
+    if (tab.loading) void loadOpenFileTab(makeWorkbenchAdapter(paneId, set, get), tab);
+  },
+
+  markPaneFocused: (paneId) =>
+    set((s) => {
+      const pane = s.panes[paneId];
+      if (!pane || (focusSequence > 0 && pane.lastFocused === focusSequence)) return s;
+      return { panes: { ...s.panes, [paneId]: { ...pane, lastFocused: ++focusSequence } } };
+    }),
+
+  hydratePaneFromHotExit: (paneId, projectRoot, saved) => {
+    const savedDbTabs = saved.dbTabs ?? [];
+    const hydratedFiles = saved.tabs.map((entry) =>
+      restoreFileTab(`wb-tab-${++wbTabSeq}`, projectRoot, entry),
+    );
 
     const hydratedDb: GlassTabState[] = savedDbTabs.map((entry) => {
       const kind = (
@@ -279,50 +303,6 @@ export const useWorkbenchPanesStore = create<WorkbenchPanesState>((set, get) => 
       null;
 
     get().mountPane(paneId, projectRoot, hydrated, activeTab?.id ?? null);
-
-    void Promise.all(
-      hydratedFiles.map(async (tab, idx) => {
-        const entry = saved.tabs[idx];
-        if (!entry || !projectRoot) return;
-        const seq = nextWbLoadSeq(tab.id);
-        try {
-          const loaded = await loadPeekPayload(projectRoot, tab.relPath, tab.viewMode);
-          if (wbResetGeneration !== gen || wbLoadSeqs.get(tab.id) !== seq) return;
-          set((s) => ({
-            panes: updateWorkbenchPane(s.panes, paneId, (curr) => ({
-              ...curr,
-              tabs: updateTabById(curr.tabs, tab.id, (item) =>
-                item.isDirty
-                  ? {
-                      ...item,
-                      loading: false,
-                      fileData: loaded.fileData,
-                      diffData: loaded.diffData,
-                      diskChangedWhileDirty: loaded.content !== entry.savedContent,
-                    }
-                  : {
-                      ...item,
-                      loading: false,
-                      fileData: loaded.fileData,
-                      diffData: loaded.diffData,
-                      draftContent: loaded.content,
-                      savedContent: loaded.content,
-                      chunkState: loaded.chunkState,
-                    },
-              ),
-            })),
-          }));
-        } catch {
-          if (wbResetGeneration !== gen || wbLoadSeqs.get(tab.id) !== seq) return;
-          set((s) => ({
-            panes: updateWorkbenchPane(s.panes, paneId, (curr) => ({
-              ...curr,
-              tabs: updateTabById(curr.tabs, tab.id, { loading: false }),
-            })),
-          }));
-        }
-      }),
-    );
   },
 
   removePane: (paneId) => get().removePanes([paneId]),
@@ -339,7 +319,7 @@ export const useWorkbenchPanesStore = create<WorkbenchPanesState>((set, get) => 
         if (entry.projectRoot) {
           for (const tab of entry.tabs) {
             if (!tab.kind.startsWith('db-') && tab.commitHash === null) {
-              lspClient.closeDocument(entry.projectRoot, tab.relPath);
+              lspClient.closeDocument(tab.projectRoot ?? entry.projectRoot, tab.relPath);
             }
           }
         }
@@ -357,7 +337,7 @@ export const useWorkbenchPanesStore = create<WorkbenchPanesState>((set, get) => 
       if (entry.projectRoot) {
         for (const tab of entry.tabs) {
           if (!tab.kind.startsWith('db-') && tab.commitHash === null) {
-            lspClient.closeDocument(entry.projectRoot, tab.relPath);
+            lspClient.closeDocument(tab.projectRoot ?? entry.projectRoot, tab.relPath);
           }
         }
       }
@@ -467,122 +447,33 @@ export const useWorkbenchPanesStore = create<WorkbenchPanesState>((set, get) => 
       }),
     })),
 
-  openFileInPane: async (paneId, relPath, opts) => {
+  openFileInPane: async (paneId, relPath, opts = {}) => {
     const pane = get().panes[paneId];
     if (!pane) return;
-    const root = pane.projectRoot || useWorkspaceStore.getState().projectRoot;
+    const root = opts.projectRoot ?? (pane.projectRoot || useWorkspaceStore.getState().projectRoot);
     if (!root) return;
-    const existing = pane.tabs.find((t) => t.relPath === relPath && t.commitHash === null);
-    const requestedMode =
-      opts?.mode ??
-      (existing ? existing.viewMode : isBinaryImagePath(relPath) ? 'preview' : 'code');
-    const requestedLine = opts?.line ?? null;
-    if (existing) {
-      set((s) => ({
-        panes: updateWorkbenchPane(s.panes, paneId, (curr) => ({
-          ...curr,
-          activeTabId: existing.id,
-          activeSelection: null,
-          tabs:
-            requestedLine !== null || requestedMode !== existing.viewMode
-              ? updateTabById(curr.tabs, existing.id, (t) => ({
-                  ...t,
-                  viewMode: requestedMode,
-                  kind:
-                    requestedMode === 'diff'
-                      ? 'diff'
-                      : requestedMode === 'preview'
-                        ? 'preview'
-                        : 'code',
-                  targetLine: requestedLine ?? t.targetLine,
-                  jumpNonce: requestedLine !== null ? t.jumpNonce + 1 : t.jumpNonce,
-                }))
-              : curr.tabs,
-        })),
-      }));
-      if (requestedMode !== existing.viewMode) {
-        await get().setViewMode(paneId, existing.id, requestedMode);
-      }
-      return;
-    }
-    const ws = useWorkspaceStore.getState();
-    const parsedSftp = parseSftpVirtualRoot(root);
-    const remoteState = parsedSftp ? useRemoteStore.getState() : null;
-    const matchedHost =
-      parsedSftp && remoteState
-        ? (remoteState.globalHosts.find((h) => h.id === parsedSftp.hostId) ??
-          remoteState.hosts.find((h) => h.id === parsedSftp.hostId) ??
-          null)
-        : null;
-    const sftpEnvTag =
-      ws.workspaceKind === 'remote-sftp' ? ws.remoteEnvTag : (matchedHost?.envTag ?? null);
-    const sftpHostLabel =
-      ws.workspaceKind === 'remote-sftp' ? ws.remoteHostName : (matchedHost?.name ?? null);
-    const newId = `wb-tab-${++wbTabSeq}`;
-    const newTab: GlassTabState = {
-      lifetime: {},
-      id: newId,
-      kind: requestedMode === 'diff' ? 'diff' : requestedMode === 'preview' ? 'preview' : 'code',
-      title: basenameOfPath(relPath),
+    const existing = findFileTab(
+      pane.tabs,
+      pane.projectRoot,
+      root,
       relPath,
-      viewMode: requestedMode,
-      diffLayout: 'unified',
-      diffScope: 'head',
-      commitHash: null,
-      commitShortHash: null,
-      targetLine: requestedLine,
-      jumpNonce: requestedLine !== null ? 1 : 0,
-      loading: true,
-      saving: false,
-      error: null,
-      fileData: null,
-      diffData: null,
-      draftContent: '',
-      savedContent: '',
-      isDirty: false,
-      diskChangedWhileDirty: false,
-      chunkState: null,
-      projectRoot: root,
-      sftpEnvTag,
-      sftpHostLabel,
-      prodUnlocked: false,
-    };
-    const seq = nextWbLoadSeq(newId);
-    const gen = wbResetGeneration;
-    set((s) => ({
-      panes: updateWorkbenchPane(s.panes, paneId, (curr) => ({
-        ...curr,
-        tabs: [...curr.tabs, newTab],
-        activeTabId: newId,
-        activeSelection: null,
-      })),
-    }));
-    try {
-      const loaded = await loadPeekPayload(root, relPath, requestedMode, 'head');
-      if (wbResetGeneration !== gen || wbLoadSeqs.get(newId) !== seq) return;
-      set((s) => ({
-        panes: updateWorkbenchPane(s.panes, paneId, (curr) => ({
-          ...curr,
-          tabs: updateTabById(curr.tabs, newId, {
-            loading: false,
-            fileData: loaded.fileData,
-            diffData: loaded.diffData,
-            draftContent: loaded.content,
-            savedContent: loaded.content,
-            chunkState: loaded.chunkState,
-          }),
+      opts.revision?.hash ?? null,
+      pane.activeTabId,
+    );
+    await openFileTab(root, relPath, opts, existing, {
+      adapter: makeWorkbenchAdapter(paneId, set, get),
+      nextId: () => `wb-tab-${++wbTabSeq}`,
+      select: (id) => get().selectTab(paneId, id),
+      append: (tab) =>
+        set((s) => ({
+          panes: updateWorkbenchPane(s.panes, paneId, (curr) => ({
+            ...curr,
+            tabs: [...curr.tabs, tab],
+            activeTabId: tab.id,
+            activeSelection: null,
+          })),
         })),
-      }));
-    } catch (err: unknown) {
-      if (wbResetGeneration !== gen || wbLoadSeqs.get(newId) !== seq) return;
-      const errMsg = formatAppError(normalizeIpcError(err), translate());
-      set((s) => ({
-        panes: updateWorkbenchPane(s.panes, paneId, (curr) => ({
-          ...curr,
-          tabs: updateTabById(curr.tabs, newId, { loading: false, error: errMsg }),
-        })),
-      }));
-    }
+    });
   },
 
   closeTab: (paneId, tabId, force = false) => {
@@ -602,10 +493,21 @@ export const useWorkbenchPanesStore = create<WorkbenchPanesState>((set, get) => 
       return;
     }
     if (pane.projectRoot && !target.kind.startsWith('db-') && target.commitHash === null) {
-      lspClient.closeDocument(pane.projectRoot, target.relPath);
+      lspClient.closeDocument(target.projectRoot ?? pane.projectRoot, target.relPath);
     }
     const { relPath, viewMode, targetLine, sftpEnvTag, sftpHostLabel } = target;
     const closedProjectRoot = target.projectRoot ?? pane.projectRoot;
+    const reopenOptions: FileOpenOptions = {
+      mode: viewMode,
+      line: targetLine,
+      projectRoot: closedProjectRoot,
+      sftpEnvTag,
+      sftpHostLabel,
+      diffScope: target.diffScope,
+      revision: target.commitHash
+        ? { hash: target.commitHash, shortHash: target.commitShortHash ?? target.commitHash }
+        : undefined,
+    };
     const closedDbTab = target.dbMeta ? { ...target, lifetime: {} } : null;
     pushClosedHistory({
       source: 'workbench',
@@ -622,10 +524,7 @@ export const useWorkbenchPanesStore = create<WorkbenchPanesState>((set, get) => 
               })),
             }));
           } else {
-            await get().openFileInPane(paneId, relPath, {
-              mode: viewMode,
-              line: targetLine,
-            });
+            await get().openFileInPane(paneId, relPath, reopenOptions);
           }
           return true;
         }
@@ -643,13 +542,7 @@ export const useWorkbenchPanesStore = create<WorkbenchPanesState>((set, get) => 
           });
           return true;
         }
-        await usePeekStore.getState().openFile(relPath, {
-          projectRoot: closedProjectRoot,
-          mode: viewMode,
-          line: targetLine,
-          ...(sftpEnvTag !== undefined ? { sftpEnvTag } : {}),
-          ...(sftpHostLabel !== undefined ? { sftpHostLabel } : {}),
-        });
+        await usePeekStore.getState().openFile(relPath, reopenOptions);
         return true;
       },
     });
@@ -797,7 +690,7 @@ export const useWorkbenchPanesStore = create<WorkbenchPanesState>((set, get) => 
       panes: updateWorkbenchPane(s.panes, paneId, (curr) => ({ ...curr, activeSelection })),
     })),
 
-  handleFsChanged: async (modified, removed) => {
+  handleFsChanged: async (modified, removed, projectRoot) => {
     const entries = Object.values(get().panes);
     if (entries.length === 0) return;
     const removedSet = new Set(removed);
@@ -805,9 +698,9 @@ export const useWorkbenchPanesStore = create<WorkbenchPanesState>((set, get) => 
     const tasks: Array<Promise<void>> = [];
 
     for (const pane of entries) {
-      const root = pane.projectRoot;
-      if (!root) continue;
       for (const tab of pane.tabs) {
+        const root = tab.projectRoot ?? pane.projectRoot;
+        if (!root || (projectRoot && root !== projectRoot)) continue;
         if (tab.kind.startsWith('db-') || tab.commitHash !== null) continue;
         if (removedSet.has(tab.relPath) && !tab.isDirty) {
           get().closeTab(pane.paneId, tab.id, true);
@@ -834,13 +727,18 @@ export const useWorkbenchPanesStore = create<WorkbenchPanesState>((set, get) => 
               set((s) => ({
                 panes: updateWorkbenchPane(s.panes, pane.paneId, (curr) => ({
                   ...curr,
-                  tabs: updateTabById(curr.tabs, tab.id, {
-                    fileData: loaded.fileData,
-                    diffData: loaded.diffData,
-                    draftContent: loaded.content,
-                    savedContent: loaded.content,
-                    chunkState: loaded.chunkState,
-                  }),
+                  tabs: updateTabById(curr.tabs, tab.id, (current) =>
+                    current.isDirty
+                      ? { ...current, diskChangedWhileDirty: true }
+                      : {
+                          ...current,
+                          fileData: loaded.fileData,
+                          diffData: loaded.diffData,
+                          draftContent: loaded.content,
+                          savedContent: loaded.content,
+                          chunkState: loaded.chunkState,
+                        },
+                  ),
                 })),
               }));
             })
@@ -878,8 +776,9 @@ export const useWorkbenchPanesStore = create<WorkbenchPanesState>((set, get) => 
     if (!activeTab) return;
     const fullState = buildHotExitSnapshot(pane.tabs, pane.activeTabId, 'expanded', true, 'right');
     const sourceWindowLabel = useWorkspaceStore.getState().windowLabel;
+    const sourceViewId = useTerminalStore.getState().activeTabId;
     const label = await windowDetachPeek(
-      pane.projectRoot,
+      activeTab.projectRoot ?? pane.projectRoot,
       activeTab.relPath,
       activeTab.viewMode,
       activeTab.targetLine,
@@ -887,7 +786,8 @@ export const useWorkbenchPanesStore = create<WorkbenchPanesState>((set, get) => 
       fullState,
     );
     usePeekStore.getState().registerDetachedSession(label, {
-      projectRoot: pane.projectRoot,
+      sourceViewId,
+      projectRoot: activeTab.projectRoot ?? pane.projectRoot,
       relPath: activeTab.relPath,
       viewMode: activeTab.viewMode,
       targetLine: activeTab.targetLine,

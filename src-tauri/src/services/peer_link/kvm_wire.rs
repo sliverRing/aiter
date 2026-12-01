@@ -106,7 +106,11 @@ pub enum KvmControlFrame {
         pointer: PointerSample,
         modifiers: u8,
     },
-    ScreenLeave,
+    ScreenLeave {
+        /// Present only when the pointer crosses back from this capture.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        returned_capture: Option<u64>,
+    },
     Pointer {
         pointer: PointerSample,
     },
@@ -214,8 +218,10 @@ pub fn map_hid_for_profile(hid_usage: u16, profile: KvmModifierProfile) -> u16 {
     match profile {
         KvmModifierProfile::Native => hid_usage,
         KvmModifierProfile::MacIntuition => match hid_usage {
-            0xE3 | 0xE7 => 0xE0, // Left/Right Meta (Cmd) -> Left Ctrl
-            0xE0 => 0xE3,        // Left Ctrl -> Left Meta (Win)
+            0xE3 => 0xE0, // Left Cmd / Ctrl
+            0xE0 => 0xE3,
+            0xE7 => 0xE4, // Right Cmd / Ctrl
+            0xE4 => 0xE7,
             other => other,
         },
     }

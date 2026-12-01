@@ -53,20 +53,6 @@
     background: #0a170f;
   }
 
-  :root[data-chrome-style="crt"][data-fx="on"] .dialog-sheet::before,
-  :root[data-chrome-style="crt"][data-fx="on"] .skin-modal::before,
-  [data-skin-preview="crt"] .skin-preview-trim {
-    content: "";
-    position: absolute;
-    inset-inline: 0;
-    top: 0;
-    height: 1px;
-    pointer-events: none;
-    z-index: 2;
-    background: linear-gradient(90deg, transparent 0%, #7cffb2 50%, transparent 100%);
-    opacity: 0.72;
-  }
-
   :root[data-chrome-style="crt"] .panel-island {
     border: 1px solid rgba(124, 255, 178, 0.14);
     box-shadow: none;
@@ -79,7 +65,7 @@
 
   :root[data-chrome-style="crt"] .skin-segmented-thumb {
     background: rgba(52, 232, 120, 0.18);
-    box-shadow: inset 0 -2px 0 #34e878;
+    border: 1px solid rgba(124, 255, 178, 0.38);
   }
 
   :root[data-chrome-style="crt"] .skin-segmented-btn[data-active="true"] {
@@ -105,7 +91,7 @@
     border-color: rgba(124, 255, 178, 0.46);
     color: #d7fce2;
     font-weight: 600;
-    box-shadow: inset 0 -2px 0 #34e878;
+    box-shadow: inset 0 1px 0 rgba(124, 255, 178, 0.18);
   }
 
   :root[data-chrome-style="crt"] .skin-pane-header {
@@ -129,7 +115,6 @@
   :root[data-chrome-style="crt"] .skin-list-item[data-active="true"] {
     background: rgba(52, 232, 120, 0.16);
     color: #d7fce2;
-    box-shadow: inset 2px 0 0 #34e878;
   }
 
   :root[data-chrome-style="crt"] .switch-track {
@@ -157,7 +142,7 @@
   :root[data-chrome-style="crt"] .launcher-card:hover {
     border-color: rgba(124, 255, 178, 0.56);
     background: var(--surface-card-hover);
-    box-shadow: inset 2px 0 0 #34e878;
+    box-shadow: var(--shadow-card-hover);
   }
 
   :root[data-chrome-style="crt"] .welcome-cta-secondary {

@@ -1,5 +1,58 @@
 #![allow(dead_code)]
 
+use aiter_lib::services::peer_link::kvm_wire::{KvmControlFrame, PointerSample};
+
+/// USB HID modifier usages E0–E7 distinguish the two sides of each modifier.
+#[derive(Clone, Copy, Default)]
+pub struct ModifierKeys(u8);
+
+impl ModifierKeys {
+    pub fn from_pressed(mut is_down: impl FnMut(u16) -> bool) -> Self {
+        let mut keys = Self::default();
+        for hid in 0xe0..=0xe7 {
+            keys.set(hid, is_down(hid));
+        }
+        keys
+    }
+
+    pub fn set(&mut self, hid: u16, down: bool) {
+        if (0xe0..=0xe7).contains(&hid) {
+            let bit = 1 << (hid - 0xe0);
+            if down {
+                self.0 |= bit;
+            } else {
+                self.0 &= !bit;
+            }
+        }
+    }
+
+    pub const fn flags(self) -> u8 {
+        (self.0 & 0x0f) | (self.0 >> 4)
+    }
+
+    pub fn entry_frames(
+        self,
+        target_node_id: String,
+        pointer: PointerSample,
+        toggles: u8,
+    ) -> impl Iterator<Item = KvmControlFrame> {
+        // ScreenEnter only carries aggregate flags. Send real key identities on the same
+        // ordered stream, so a later right-key release matches the original press.
+        let enter = KvmControlFrame::ScreenEnter {
+            target_node_id,
+            pointer,
+            modifiers: toggles,
+        };
+        std::iter::once(enter).chain((0xe0..=0xe7).filter_map(move |hid_usage| {
+            (self.0 & (1 << (hid_usage - 0xe0)) != 0).then_some(KvmControlFrame::KeyHid {
+                hid_usage,
+                down: true,
+                modifiers: self.flags() | toggles,
+            })
+        }))
+    }
+}
+
 /// Maps macOS `CGKeyCode` (`u16`) <-> USB HID Keyboard/Keypad Page (0x07) Usage ID (`u16`).
 pub const fn macos_keycode_to_hid(kc: u16) -> Option<u16> {
     let hid = match kc {
@@ -225,6 +278,15 @@ pub const fn win_vk_to_hid(vk: u16) -> Option<u16> {
     Some(hid)
 }
 
+pub const fn win_hook_key_to_hid(vk: u16, scan: u32, extended: bool) -> Option<u16> {
+    match vk {
+        0x10 if scan == 0x36 => Some(0xe5), // generic Shift with the right Shift scan code
+        0x11 if extended => Some(0xe4),     // generic Control with the E0 prefix
+        0x12 if extended => Some(0xe6),     // generic Alt with the E0 prefix
+        _ => win_vk_to_hid(vk),
+    }
+}
+
 pub const fn hid_to_win_vk(hid: u16) -> Option<u16> {
     let vk = match hid {
         0x04..=0x1D => 0x41 + (hid - 0x04),
@@ -268,4 +330,94 @@ pub const fn hid_to_win_vk(hid: u16) -> Option<u16> {
         _ => return None,
     };
     Some(vk)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aiter_lib::contracts::KvmModifierProfile;
+    use aiter_lib::services::peer_link::kvm_pointer::Point;
+    use aiter_lib::services::peer_link::kvm_wire::{
+        map_hid_for_profile, map_modifiers_for_profile, HELD_MODIFIERS,
+    };
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn held_macos_modifiers_enter_windows_and_release_on_their_own_side() -> Result<(), &'static str>
+    {
+        let pointer = PointerSample {
+            capture: 1,
+            seq: 0,
+            point: Point::default(),
+        };
+        for profile in [KvmModifierProfile::Native, KvmModifierProfile::MacIntuition] {
+            for mac_keys in [&[60][..], &[56, 60], &[61], &[62], &[55, 54], &[59, 62]] {
+                let held = ModifierKeys::from_pressed(|hid| {
+                    hid_to_macos_keycode(hid).is_some_and(|kc| mac_keys.contains(&kc))
+                });
+                let mut windows_keys = BTreeSet::new();
+                for frame in held.entry_frames(String::from("peer"), pointer, 0) {
+                    match frame {
+                        KvmControlFrame::ScreenEnter { modifiers, .. } => {
+                            let mapped = map_modifiers_for_profile(modifiers, profile);
+                            for (flag, hid) in HELD_MODIFIERS {
+                                if mapped & flag != 0 {
+                                    windows_keys.insert(hid_to_win_vk(hid).ok_or("entry VK")?);
+                                }
+                            }
+                        }
+                        KvmControlFrame::KeyHid {
+                            hid_usage,
+                            down: true,
+                            ..
+                        } => {
+                            windows_keys.insert(
+                                hid_to_win_vk(map_hid_for_profile(hid_usage, profile))
+                                    .ok_or("modifier VK")?,
+                            );
+                        }
+                        _ => return Err("unexpected input during entry"),
+                    }
+                }
+                assert_eq!(
+                    windows_keys.len(),
+                    mac_keys.len(),
+                    "entry lost a side for {mac_keys:?} in {profile:?}"
+                );
+                for kc in mac_keys {
+                    let hid = macos_keycode_to_hid(*kc).ok_or("physical key")?;
+                    let vk =
+                        hid_to_win_vk(map_hid_for_profile(hid, profile)).ok_or("release VK")?;
+                    assert!(
+                        windows_keys.remove(&vk),
+                        "release of Mac {kc} did not match Windows {windows_keys:?} in {profile:?}"
+                    );
+                }
+                assert!(windows_keys.is_empty());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn windows_hook_releases_one_modifier_while_its_partner_remains_down(
+    ) -> Result<(), &'static str> {
+        let mut held = ModifierKeys::default();
+        for (vk, left_scan, right_scan, flag) in [
+            (0x10, 0x2a, 0x36, 2),
+            (0x11, 0x1d, 0x1d, 1),
+            (0x12, 0x38, 0x38, 4),
+        ] {
+            let left = win_hook_key_to_hid(vk, left_scan, false).ok_or("left HID")?;
+            let right = win_hook_key_to_hid(vk, right_scan, vk != 0x10).ok_or("right HID")?;
+            assert_eq!(right, left + 4);
+            held.set(left, true);
+            held.set(right, true);
+            held.set(left, false);
+            assert_eq!(held.flags(), flag);
+            held.set(right, false);
+            assert_eq!(held.flags(), 0);
+        }
+        Ok(())
+    }
 }

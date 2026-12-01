@@ -10,6 +10,7 @@ export { clampFloatingRect, detectDropZone } from './floatingLayout';
 export type { DropZone, SplitSnapSide } from './floatingLayout';
 export type { DbGlassTabKind, DbGlassTabMeta, GlassTabState } from './tabHelpers';
 export { usePeekStore } from './store';
+export { openWorkspaceFile } from './openWorkspaceFile';
 export type { OpenDbTabRequest, PeekSelection } from './store';
 export {
   setActiveWorkbenchSurface,

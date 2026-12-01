@@ -26,7 +26,7 @@ import {
   useVirtualRows,
 } from '@/design-system/primitives';
 import { DatabaseSidebarPane, useDatabaseStore } from '@/features/database';
-import { useActiveWorkbenchTab, usePeekStore } from '@/features/peek';
+import { openWorkspaceFile, useActiveWorkbenchTab, usePeekStore } from '@/features/peek';
 import { SearchSidebarPane } from '@/features/search';
 import { useTerminalStore } from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
@@ -170,7 +170,11 @@ export function FileSidebar({
   // biome-ignore lint/correctness/useExhaustiveDependencies: sync tree selection & sidebar view only when active workbench tab changes
   useEffect(() => {
     if (embeddedSftpOnly || !activeWorkbenchTab || !projectRoot) return;
-    if (activeWorkbenchTab.kind.startsWith('db-')) return;
+    if (
+      activeWorkbenchTab.kind.startsWith('db-') ||
+      (activeWorkbenchTab.projectRoot && activeWorkbenchTab.projectRoot !== projectRoot)
+    )
+      return;
     const curView = useActiveTree.getState().activeView;
     const targetRelPath = activeWorkbenchTab.relPath;
     if (!targetRelPath) return;
@@ -220,6 +224,13 @@ export function FileSidebar({
       : '';
     return expandedDirs[selectedPath] !== undefined ? selectedPath : parent;
   })();
+
+  const openTreeFile = (relPath: string) =>
+    openWorkspaceFile(relPath, {
+      projectRoot,
+      sftpEnvTag: isRemoteSftp ? resolvedSftpEnvTag : undefined,
+      sftpHostLabel: isRemoteSftp ? resolvedSftpHostLabel : undefined,
+    });
 
   const handleSelectRow = (node: DirEntryNode) => {
     setSelectedPath(node.relPath);
@@ -291,12 +302,7 @@ export function FileSidebar({
       })();
       return;
     }
-    void usePeekStore.getState().openFile(node.relPath, {
-      mode: 'code',
-      projectRoot: projectRoot || undefined,
-      sftpEnvTag: isRemoteSftp ? resolvedSftpEnvTag : undefined,
-      sftpHostLabel: isRemoteSftp ? resolvedSftpHostLabel : undefined,
-    });
+    void openTreeFile(node.relPath);
   };
 
   const handleUploadFiles = async () => {
@@ -328,7 +334,7 @@ export function FileSidebar({
             showToast(t('peek.discardSuccess', { path: relPath }), 'info');
             void refreshGitStatus();
             void refreshAllExpanded();
-            void usePeekStore.getState().handleFileDiscarded(relPath);
+            void usePeekStore.getState().handleFileDiscarded(relPath, projectRoot);
           },
           (err: unknown) => showToast(formatAppError(normalizeIpcError(err), t), 'error'),
         );
@@ -346,14 +352,9 @@ export function FileSidebar({
     const displayRel = isRemoteSftp ? absPath : node.relPath;
 
     if (action === 'open-peek') {
-      void usePeekStore.getState().openFile(node.relPath, {
-        mode: 'code',
-        projectRoot: projectRoot || undefined,
-        sftpEnvTag: isRemoteSftp ? resolvedSftpEnvTag : undefined,
-        sftpHostLabel: isRemoteSftp ? resolvedSftpHostLabel : undefined,
-      });
+      void openTreeFile(node.relPath);
     } else if (action === 'view-diff') {
-      void usePeekStore.getState().openFile(node.relPath, { mode: 'diff' });
+      void openWorkspaceFile(node.relPath, { projectRoot, mode: 'diff' });
     } else if (action === 'discard') {
       confirmDiscardFile(node.relPath);
     } else if (action === 'new-file') {
@@ -839,13 +840,15 @@ export function FileSidebar({
                     selectedPath={selectedPath}
                     onSelectChange={(relPath, scope) => {
                       setSelectedPath(relPath);
-                      void usePeekStore
-                        .getState()
-                        .openFile(relPath, { mode: 'diff', diffScope: scope });
+                      void openWorkspaceFile(relPath, {
+                        projectRoot,
+                        mode: 'diff',
+                        diffScope: scope,
+                      });
                     }}
                     onOpenCode={(relPath) => {
                       setSelectedPath(relPath);
-                      void usePeekStore.getState().openFile(relPath, { mode: 'code' });
+                      void openWorkspaceFile(relPath, { projectRoot, mode: 'code' });
                     }}
                     onSendToTerminal={(relPath) => {
                       const absPath = `${projectRoot}/${relPath}`;

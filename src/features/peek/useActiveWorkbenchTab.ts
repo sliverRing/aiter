@@ -1,9 +1,10 @@
 import { create } from 'zustand';
 
-import { collectLeafPaneIds, useTerminalStore } from '@/features/terminal';
+import { useTerminalStore } from '@/features/terminal';
+import { useWorkspaceStore } from '@/features/workspace';
 import { usePeekStore } from './store';
 import type { GlassTabState } from './tabHelpers';
-import { useWorkbenchPanesStore } from './workbenchPanesStore';
+import { panesByFocus, useWorkbenchPanesStore } from './workbenchPanesStore';
 
 export type WorkbenchSurfaceKind = 'peek' | 'workbench';
 
@@ -37,28 +38,19 @@ export function useActiveWorkbenchTab(): GlassTabState | null {
   const wbPanes = useWorkbenchPanesStore((s) => s.panes);
   const lastSurface = useActiveSurfaceStore((s) => s.surface);
 
-  let focusedWbTab: GlassTabState | null = null;
-  let visibleWbTab: GlassTabState | null = null;
-
-  if (activeTermTab) {
-    const directPane = wbPanes[activeTermTab.focusedPaneId];
-    if (directPane) {
-      focusedWbTab =
-        directPane.tabs.find((t) => t.id === directPane.activeTabId) ?? directPane.tabs[0] ?? null;
-    }
-    const leafIds = collectLeafPaneIds(activeTermTab.root);
-    for (const id of leafIds) {
-      const pane = wbPanes[id];
-      if (pane) {
-        visibleWbTab = pane.tabs.find((t) => t.id === pane.activeTabId) ?? pane.tabs[0] ?? null;
-        break;
-      }
-    }
-  }
-
-  const candidateWbTab = focusedWbTab ?? visibleWbTab;
-  if (peekTab && candidateWbTab) {
-    return lastSurface === 'workbench' && focusedWbTab ? focusedWbTab : peekTab;
-  }
-  return peekTab ?? candidateWbTab ?? null;
+  const layoutVisible = useWorkspaceStore(
+    (s) =>
+      (s.workspaceKind !== 'database-workbench' || s.dbTerminalOpen) &&
+      (s.workspaceKind !== 'welcome' || s.projectRoot !== null),
+  );
+  const pane =
+    layoutVisible && activeTermTab
+      ? panesByFocus(activeTermTab, wbPanes).find(
+          (candidate) =>
+            !activeTermTab.zoomedPaneId || candidate.paneId === activeTermTab.zoomedPaneId,
+        )
+      : undefined;
+  const embeddedTab = pane?.tabs.find((tab) => tab.id === pane.activeTabId) ?? null;
+  if (lastSurface === 'workbench' && pane) return embeddedTab;
+  return peekTab ?? embeddedTab;
 }

@@ -113,7 +113,7 @@ pub async fn window_register_project(
         Arc::new(crate::TauriFsWatchSink { app: app.clone() }),
     );
     if let Some(win) = app.get_webview_window(&window_label) {
-        let _ = win.set_title(&format!("Aiter — {}", cfg.name));
+        let _ = win.set_title(&cfg.name);
     }
     crate::sync_live_window_session(&app);
     Ok(Some(cfg))
@@ -202,7 +202,7 @@ pub fn open_or_focus_project_window(
                 &cfg.path,
                 Arc::new(crate::TauriFsWatchSink { app: app.clone() }),
             );
-            let _ = win.set_title(&format!("Aiter — {}", cfg.name));
+            let _ = win.set_title(&cfg.name);
             crate::sync_live_window_session(app);
             return Ok(WindowOpenProjectResult {
                 window_label: target_label,
@@ -215,7 +215,7 @@ pub fn open_or_focus_project_window(
     let new_label = format!("project-{}", Uuid::new_v4().simple());
     let encoded_path = encode_query_component(&cfg.path);
     let url = format!("index.html?project={encoded_path}");
-    let _win = build_workspace_window(app, &new_label, &format!("Aiter — {}", cfg.name), &url)?;
+    let _win = build_workspace_window(app, &new_label, &cfg.name, &url)?;
 
     state
         .window_registry

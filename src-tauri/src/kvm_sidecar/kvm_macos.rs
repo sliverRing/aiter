@@ -18,20 +18,20 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use aiter_lib::services::peer_link::kvm_pointer::{Capture, Motion, Point, Screen};
 use aiter_lib::services::peer_link::kvm_wire::{
     read_sidecar_frame, write_sidecar_frame, KvmControlFrame, KvmEdgeTarget, PointerSample,
-    SidecarIpcFrame, HELD_MODIFIERS,
+    SidecarIpcFrame, HELD_MODIFIERS, MOD_CAPS_LOCK,
 };
 
-use crate::kvm_keymap::{hid_to_macos_keycode, macos_keycode_to_hid};
+use crate::kvm_keymap::hid_to_macos_keycode;
 use crate::kvm_macos_ffi::{
-    cg_flags_to_mod_bitmap, enable_background_cursor_control, kCFRunLoopCommonModes,
-    mod_bitmap_to_cg_flags, post_tagged_key, post_tagged_mouse, post_tagged_wheel,
-    AXIsProcessTrusted, CFMachPortCreateRunLoopSource, CFRunLoopAddSource, CFRunLoopGetCurrent,
-    CFRunLoopRun, CGAssociateMouseAndMouseCursorPosition, CGDisplayHideCursor, CGDisplayShowCursor,
-    CGEventGetFlags, CGEventGetIntegerValueField, CGEventGetLocation, CGEventRef, CGEventTapCreate,
-    CGEventTapEnable, CGEventTapProxy, CGPoint, CGWarpMouseCursorPosition, DesktopBounds,
-    FIELD_EVENT_SOURCE_USER_DATA, FIELD_KEYBOARD_KEYCODE, FIELD_MOUSE_DELTA_X, FIELD_MOUSE_DELTA_Y,
-    FIELD_SCROLL_DELTA_AXIS_1, FIELD_SCROLL_DELTA_AXIS_2, FLAG_ALT, FLAG_CAPS, FLAG_CMD, FLAG_CTRL,
-    FLAG_SHIFT, K_CG_EVENT_FLAGS_CHANGED, K_CG_EVENT_KEY_DOWN, K_CG_EVENT_KEY_UP,
+    cg_flags_to_mod_bitmap, enable_background_cursor_control, event_keycode, held_modifiers,
+    kCFRunLoopCommonModes, key_transition, mod_bitmap_to_cg_flags, post_tagged_key,
+    post_tagged_mouse, post_tagged_wheel, AXIsProcessTrusted, CFMachPortCreateRunLoopSource,
+    CFRunLoopAddSource, CFRunLoopGetCurrent, CFRunLoopRun, CGAssociateMouseAndMouseCursorPosition,
+    CGDisplayHideCursor, CGDisplayShowCursor, CGEventGetFlags, CGEventGetIntegerValueField,
+    CGEventGetLocation, CGEventRef, CGEventTapCreate, CGEventTapEnable, CGEventTapProxy, CGPoint,
+    CGWarpMouseCursorPosition, DesktopBounds, FIELD_EVENT_SOURCE_USER_DATA, FIELD_MOUSE_DELTA_X,
+    FIELD_MOUSE_DELTA_Y, FIELD_SCROLL_DELTA_AXIS_1, FIELD_SCROLL_DELTA_AXIS_2, FLAG_ALT, FLAG_CMD,
+    FLAG_CTRL, K_CG_EVENT_FLAGS_CHANGED, K_CG_EVENT_KEY_DOWN, K_CG_EVENT_KEY_UP,
     K_CG_EVENT_LEFT_MOUSE_DOWN, K_CG_EVENT_LEFT_MOUSE_DRAGGED, K_CG_EVENT_LEFT_MOUSE_UP,
     K_CG_EVENT_MOUSE_MOVED, K_CG_EVENT_OTHER_MOUSE_DOWN, K_CG_EVENT_OTHER_MOUSE_DRAGGED,
     K_CG_EVENT_OTHER_MOUSE_UP, K_CG_EVENT_RIGHT_MOUSE_DOWN, K_CG_EVENT_RIGHT_MOUSE_DRAGGED,
@@ -294,7 +294,12 @@ fn handle_stdin_frame(g: &Globals, frame: SidecarIpcFrame) {
                         st.screen = actual.clone();
                         if st.active_remote.is_some() {
                             restore_capture(&mut st);
-                            emit_frame(g, &SidecarIpcFrame::Control(KvmControlFrame::ScreenLeave));
+                            emit_frame(
+                                g,
+                                &SidecarIpcFrame::Control(KvmControlFrame::ScreenLeave {
+                                    returned_capture: None,
+                                }),
+                            );
                         }
                         emit_frame(
                             g,
@@ -320,7 +325,12 @@ fn handle_stdin_frame(g: &Globals, frame: SidecarIpcFrame) {
                     .is_some_and(|c| cursor_locked || !c.still_configured(&targets, &st.screen))
                 {
                     restore_capture(&mut st);
-                    emit_frame(g, &SidecarIpcFrame::Control(KvmControlFrame::ScreenLeave));
+                    emit_frame(
+                        g,
+                        &SidecarIpcFrame::Control(KvmControlFrame::ScreenLeave {
+                            returned_capture: None,
+                        }),
+                    );
                 }
                 st.targets = targets;
                 st.cursor_locked = cursor_locked;
@@ -372,7 +382,7 @@ fn handle_stdin_frame(g: &Globals, frame: SidecarIpcFrame) {
                 show_cursor_if_needed(&mut st);
             }
         }
-        SidecarIpcFrame::Control(KvmControlFrame::ScreenLeave) => {
+        SidecarIpcFrame::Control(KvmControlFrame::ScreenLeave { .. }) => {
             let src = g.event_source.load(Ordering::Relaxed).cast_const();
             if let Ok(mut st) = g.state.lock() {
                 if st.slave_pointer.take().is_some() {
@@ -571,7 +581,7 @@ extern "C" fn event_tap_callback(
     let flags = unsafe { CGEventGetFlags(event) };
     // Line 1 Hardware Escape Chord: Ctrl + Opt + Cmd + Esc (keycode 53)
     if event_type == K_CG_EVENT_KEY_DOWN {
-        let kc = unsafe { CGEventGetIntegerValueField(event, FIELD_KEYBOARD_KEYCODE) } as u16;
+        let kc = event_keycode(event);
         let chord = (flags & FLAG_CTRL) != 0 && (flags & FLAG_ALT) != 0 && (flags & FLAG_CMD) != 0;
         if kc == 53 && chord {
             let mut released = false;
@@ -617,6 +627,7 @@ extern "C" fn event_tap_callback(
                         );
                     }
                     Motion::Local(point) => {
+                        let returned_capture = Some(capture.sample().capture);
                         st.active_remote = None;
                         st.last_local_point =
                             (unsafe { CGWarpMouseCursorPosition(st.bounds.global_point(point)) }
@@ -624,7 +635,12 @@ extern "C" fn event_tap_callback(
                                 .then_some(point);
                         release_master_capture_visuals(&mut st);
                         drop(st);
-                        emit_frame(g, &SidecarIpcFrame::Control(KvmControlFrame::ScreenLeave));
+                        emit_frame(
+                            g,
+                            &SidecarIpcFrame::Control(KvmControlFrame::ScreenLeave {
+                                returned_capture,
+                            }),
+                        );
                     }
                 }
             }
@@ -699,14 +715,15 @@ extern "C" fn event_tap_callback(
             }
             st.cursor_detached = true;
             hide_cursor_if_needed(&mut st);
-            let frame = KvmControlFrame::ScreenEnter {
-                target_node_id: capture.target.clone(),
-                pointer: capture.sample(),
-                modifiers: mods,
-            };
+            let held = held_modifiers(flags);
+            let mut entry = held.entry_frames(
+                capture.target.clone(),
+                capture.sample(),
+                mods & MOD_CAPS_LOCK,
+            );
             st.active_remote = Some(capture);
             drop(st);
-            if emit_frame(g, &SidecarIpcFrame::Control(frame)) {
+            if entry.all(|frame| emit_frame(g, &SidecarIpcFrame::Control(frame))) {
                 return ptr::null_mut();
             }
             if let Ok(mut st) = g.state.lock() {
@@ -744,31 +761,8 @@ fn swallow_and_forward_remote(
                 );
             }
         }
-        K_CG_EVENT_KEY_DOWN | K_CG_EVENT_KEY_UP => {
-            let kc = unsafe { CGEventGetIntegerValueField(event, FIELD_KEYBOARD_KEYCODE) } as u16;
-            if let Some(hid) = macos_keycode_to_hid(kc) {
-                emit_frame(
-                    g,
-                    &SidecarIpcFrame::Control(KvmControlFrame::KeyHid {
-                        hid_usage: hid,
-                        down: event_type == K_CG_EVENT_KEY_DOWN,
-                        modifiers: mods,
-                    }),
-                );
-            }
-        }
-        K_CG_EVENT_FLAGS_CHANGED => {
-            let kc = unsafe { CGEventGetIntegerValueField(event, FIELD_KEYBOARD_KEYCODE) } as u16;
-            if let Some(hid) = macos_keycode_to_hid(kc) {
-                let mask = match kc {
-                    59 | 62 => FLAG_CTRL,
-                    56 | 60 => FLAG_SHIFT,
-                    58 | 61 => FLAG_ALT,
-                    55 | 54 => FLAG_CMD,
-                    57 => FLAG_CAPS,
-                    _ => 0,
-                };
-                let down = (flags & mask) != 0;
+        K_CG_EVENT_KEY_DOWN | K_CG_EVENT_KEY_UP | K_CG_EVENT_FLAGS_CHANGED => {
+            if let Some((hid, down)) = key_transition(event_type, event_keycode(event), flags) {
                 emit_frame(
                     g,
                     &SidecarIpcFrame::Control(KvmControlFrame::KeyHid {

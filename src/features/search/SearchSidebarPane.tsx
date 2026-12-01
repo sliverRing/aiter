@@ -4,7 +4,7 @@ import type { ContentSearchMatch } from '@/core/contracts/generated';
 import { useI18n } from '@/core/i18n';
 import { useToastStore } from '@/core/toast';
 import { FileTypeIcon, SkinIcon } from '@/design-system/icons';
-import { usePeekStore } from '@/features/peek';
+import { openWorkspaceFile, usePeekStore, useWorkbenchPanesStore } from '@/features/peek';
 import { useTerminalStore } from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
@@ -121,7 +121,8 @@ export function SearchSidebarPane({ onMutated }: SearchSidebarPaneProps = {}) {
         void applyReplace(projectRoot, relPaths).then((applied) => {
           if (!applied) return;
           const modifiedPaths = applied.files.map((f) => f.relPath);
-          void usePeekStore.getState().handleFsChanged(modifiedPaths, []);
+          void usePeekStore.getState().handleFsChanged(modifiedPaths, [], projectRoot);
+          void useWorkbenchPanesStore.getState().handleFsChanged(modifiedPaths, [], projectRoot);
           onMutated?.();
           void runSearch(projectRoot);
           showToast(
@@ -379,9 +380,11 @@ export function SearchSidebarPane({ onMutated }: SearchSidebarPaneProps = {}) {
                         <button
                           type="button"
                           onClick={() =>
-                            void usePeekStore
-                              .getState()
-                              .openFile(group.relPath, { mode: 'code', line: match.lineNumber })
+                            void openWorkspaceFile(group.relPath, {
+                              projectRoot,
+                              mode: 'code',
+                              line: match.lineNumber,
+                            })
                           }
                           className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left"
                         >

@@ -38,7 +38,7 @@ import {
   trimSelectionTrailingSpaces,
   wrapBracketedPaste,
 } from '@/core/utils';
-import { usePeekStore } from '@/features/peek';
+import { openWorkspaceFile } from '@/features/peek';
 import { usePresetStore } from '@/features/presets';
 import { useWorkspaceStore } from '@/features/workspace';
 import {
@@ -304,8 +304,8 @@ export function XtermPane({
         if (!fileName) return;
         void sftpBindWindowHost(sshHostId, parentDir)
           .then((bound) =>
-            usePeekStore.getState().openFile(fileName, {
-              mode: 'code',
+            openWorkspaceFile(fileName, {
+              mode: target.line ? 'code' : undefined,
               line: target.line ?? null,
               projectRoot: bound.virtualRoot,
               sftpEnvTag: bound.envTag,
@@ -325,12 +325,10 @@ export function XtermPane({
         return;
       }
       if (target.kind === 'file') {
-        const ws = useWorkspaceStore.getState();
-        const peekRoot =
-          ws.projectRoot || (ws.workspaceKind === 'scratch-home' ? ws.homeDir : null);
+        const peekRoot = getLinkContext().projectRoot;
         if (!peekRoot) return;
-        void usePeekStore.getState().openFile(target.relPath, {
-          mode: 'code',
+        void openWorkspaceFile(target.relPath, {
+          mode: target.line ? 'code' : undefined,
           line: target.line ?? null,
           projectRoot: peekRoot,
         });

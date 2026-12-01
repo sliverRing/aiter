@@ -14,7 +14,12 @@ import { DbTableIcon, FileTypeIcon, SkinIcon } from '@/design-system/icons';
 import { Keycap, ModalShell, usePresence } from '@/design-system/primitives';
 import { useDatabaseStore } from '@/features/database';
 import { useHistoryStore } from '@/features/history';
-import { extractDocumentSymbols, usePeekStore } from '@/features/peek';
+import {
+  extractDocumentSymbols,
+  openWorkspaceFile,
+  useActiveWorkbenchTab,
+  usePeekStore,
+} from '@/features/peek';
 import { usePeerLinkStore } from '@/features/peer-link';
 import { resolveHostDisplayTarget, useRemoteStore } from '@/features/remote';
 import { useSearchStore } from '@/features/search';
@@ -30,9 +35,8 @@ export function QuickOpenModal() {
   const projectRoot = useWorkspaceStore((s) => s.projectRoot);
   const visible = useWorkspaceStore((s) => s.quickOpenVisible);
   const setQuickOpenVisible = useWorkspaceStore((s) => s.setQuickOpenVisible);
-  const peekIsOpen = usePeekStore((s) => s.isOpen);
-  const peekRelPath = usePeekStore((s) => s.relPath);
-  const peekDraftContent = usePeekStore((s) => s.draftContent);
+  const activeTab = useActiveWorkbenchTab();
+  const activeFile = activeTab && !activeTab.kind.startsWith('db-') ? activeTab : null;
 
   const hosts = useRemoteStore((s) => s.hosts);
   const dockerContainers = useRemoteStore((s) => s.dockerContainers);
@@ -80,7 +84,13 @@ export function QuickOpenModal() {
     !isSymbolMode;
   const isDbMode = trimmedQuery.startsWith('#') || isDbDefault;
   const isSshMode =
-    explicitSshPrefix || (!projectRoot && !isDbMode && !isHistoryMode && !isCommandHandoff);
+    explicitSshPrefix ||
+    (!projectRoot &&
+      !isDbMode &&
+      !isHistoryMode &&
+      !isCommandHandoff &&
+      !isLineMode &&
+      !isSymbolMode);
   const dbQuery = trimmedQuery.startsWith('#')
     ? trimmedQuery.slice(1).trim().toLowerCase()
     : isDbDefault
@@ -96,11 +106,13 @@ export function QuickOpenModal() {
   const symbolQuery = isSymbolMode ? trimmedQuery.slice(1).trim().toLowerCase() : '';
   const rawLineNum = isLineMode ? Number.parseInt(trimmedQuery.slice(1).trim(), 10) : Number.NaN;
   const targetLineNum = Number.isFinite(rawLineNum) && rawLineNum > 0 ? rawLineNum : null;
-  const activePeekPath = peekIsOpen && peekRelPath ? peekRelPath : null;
+  const activeFilePath = activeFile?.relPath;
+  const symbolSource = visible && isSymbolMode ? activeFile?.draftContent : undefined;
 
   const allSymbols = useMemo(
-    () => (activePeekPath ? extractDocumentSymbols(peekDraftContent, activePeekPath) : []),
-    [activePeekPath, peekDraftContent],
+    () =>
+      activeFilePath && symbolSource ? extractDocumentSymbols(symbolSource, activeFilePath) : [],
+    [activeFilePath, symbolSource],
   );
   const filteredSymbols = useMemo(() => {
     if (!isSymbolMode) return [];
@@ -314,9 +326,9 @@ export function QuickOpenModal() {
     setQuickOpenVisible(false);
   };
 
-  const openInPeek = (match: FuzzyFileMatch | undefined) => {
-    if (!match) return;
-    void usePeekStore.getState().openFile(match.relPath, { mode: 'code' });
+  const openMatch = (match: FuzzyFileMatch | undefined) => {
+    if (!match || !projectRoot) return;
+    void openWorkspaceFile(match.relPath, { projectRoot });
     setQuickOpenVisible(false);
   };
 
@@ -344,8 +356,20 @@ export function QuickOpenModal() {
   };
 
   const jumpToLine = (line: number | null) => {
-    if (!activePeekPath || !line) return;
-    void usePeekStore.getState().openFile(activePeekPath, { mode: 'code', line });
+    if (!activeFile || !line) return;
+    void openWorkspaceFile(activeFile.relPath, {
+      projectRoot: activeFile.projectRoot ?? projectRoot ?? undefined,
+      mode: 'code',
+      line,
+      revision: activeFile.commitHash
+        ? {
+            hash: activeFile.commitHash,
+            shortHash: activeFile.commitShortHash ?? activeFile.commitHash,
+          }
+        : undefined,
+      sftpEnvTag: activeFile.sftpEnvTag,
+      sftpHostLabel: activeFile.sftpHostLabel,
+    });
     setQuickOpenVisible(false);
   };
 
@@ -391,7 +415,7 @@ export function QuickOpenModal() {
         : isSshMode
           ? sshItems.length
           : isLineMode
-            ? activePeekPath
+            ? activeFilePath
               ? 1
               : 0
             : isSymbolMode
@@ -460,7 +484,7 @@ export function QuickOpenModal() {
         const chosenSym = filteredSymbols[activeIdx];
         if (chosenSym) jumpToLine(chosenSym.line);
       } else {
-        openInPeek(matches[activeIdx]);
+        openMatch(matches[activeIdx]);
       }
     }
   };
@@ -635,7 +659,7 @@ export function QuickOpenModal() {
             <Keycap keys={['Enter']} />
           </button>
         ) : isLineMode ? (
-          !activePeekPath ? (
+          !activeFilePath ? (
             <div className="px-4 py-6 text-center text-[12px] text-muted">
               {t('quickOpen.noOpenFileForPrefix')}
             </div>
@@ -649,14 +673,14 @@ export function QuickOpenModal() {
             >
               <span className="truncate font-medium">
                 {targetLineNum
-                  ? t('quickOpen.gotoLineRow', { line: targetLineNum, path: activePeekPath })
-                  : t('quickOpen.gotoLineHint', { path: activePeekPath })}
+                  ? t('quickOpen.gotoLineRow', { line: targetLineNum, path: activeFilePath })
+                  : t('quickOpen.gotoLineHint', { path: activeFilePath })}
               </span>
               {targetLineNum ? <Keycap keys={['Enter']} /> : null}
             </button>
           )
         ) : isSymbolMode ? (
-          !activePeekPath ? (
+          !activeFilePath ? (
             <div className="px-4 py-6 text-center text-[12px] text-muted">
               {t('quickOpen.noOpenFileForPrefix')}
             </div>
@@ -695,7 +719,7 @@ export function QuickOpenModal() {
               type="button"
               data-active={idx === activeIdx ? 'true' : 'false'}
               onMouseEnter={() => setActiveIdx(idx)}
-              onClick={(e) => (e.metaKey || e.ctrlKey ? blindInject(match) : openInPeek(match))}
+              onClick={(e) => (e.metaKey || e.ctrlKey ? blindInject(match) : openMatch(match))}
               className="skin-list-item flex h-[32px] w-full cursor-pointer items-center justify-between gap-2 rounded-skin-sm px-2.5 text-left text-[12px] text-secondary"
             >
               <div className="flex min-w-0 items-center gap-2">

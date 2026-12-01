@@ -1,4 +1,5 @@
 pub mod beam;
+mod clipboard_sync;
 pub mod discovery;
 pub mod identity;
 pub mod kvm_bridge;
@@ -14,14 +15,13 @@ pub mod trust_store;
 use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::Duration;
 
 use chrono::Utc;
 use quinn::{Connection, Endpoint};
 use serde::{Deserialize, Serialize};
-use tokio::io::AsyncReadExt;
 use tokio::sync::{oneshot, watch};
 
 use crate::contracts::{
@@ -47,8 +47,8 @@ use self::pairing::{
 };
 use self::session_loops::{activate_trusted_session, spawn_inbound_connection_router};
 use self::transport::{
-    bind_quic_endpoint, build_quic_client_config, build_quic_server_config, dial_first_reachable,
-    extract_peer_node_id, open_tagged_bi, read_json_frame, write_json_frame, STREAM_TAG_BEAM,
+    bind_quic_endpoint, build_quic_client_config, build_quic_server_config, deliver_beam,
+    dial_first_reachable, extract_peer_node_id, open_tagged_bi, read_json_frame, write_json_frame,
     STREAM_TAG_PAIRING,
 };
 use self::trust_store::TrustedPeerStore;
@@ -132,6 +132,7 @@ pub(crate) struct LivePeerEntry {
     pub(crate) pointer_screen: Option<kvm_pointer::Screen>,
     pub(crate) input: kvm_channel::KvmChannel,
     pub(crate) input_peer: Arc<kvm_coordinator::InputPeer>,
+    clipboard: Arc<clipboard_sync::ClipboardSync>,
 }
 
 pub struct PeerLinkService {
@@ -158,7 +159,6 @@ pub struct PeerLinkService {
     pub(crate) inbound_decision_tx: Mutex<Option<PendingConfirmation>>,
     pub(crate) recent_beams: Mutex<VecDeque<PeerBeamItem>>,
     pub(crate) held_beams: Mutex<HashMap<String, Vec<u8>>>,
-    pub(crate) last_edge_clip_hash: AtomicU64,
 }
 
 impl PeerLinkService {
@@ -202,7 +202,6 @@ impl PeerLinkService {
             inbound_decision_tx: Mutex::new(None),
             recent_beams: Mutex::new(VecDeque::new()),
             held_beams: Mutex::new(HashMap::new()),
-            last_edge_clip_hash: AtomicU64::new(0),
         });
         if let Ok(mut w) = svc.self_weak.write() {
             *w = Arc::downgrade(&svc);
@@ -682,10 +681,7 @@ impl PeerLinkService {
         }
         let pkt = build_outbound_beam(&req)?;
         let conn = self.ensure_peer_connected(&target_id).await?;
-        let (mut send, mut recv) = open_tagged_bi(&conn, STREAM_TAG_BEAM).await?;
-        write_json_frame(&mut send, &pkt).await?;
-        let _ = send.finish();
-        let _ = tokio::time::timeout(Duration::from_secs(5), recv.read_u8()).await;
+        deliver_beam(&conn, pkt).await?;
         Ok(self.snapshot())
     }
 

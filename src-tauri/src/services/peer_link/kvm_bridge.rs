@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::hash::{Hash, Hasher};
 use std::net::SocketAddr;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -7,7 +6,6 @@ use std::time::Duration;
 
 use chrono::Utc;
 use quinn::Connection;
-use tokio::io::AsyncReadExt;
 use tokio::sync::oneshot;
 
 use crate::contracts::{
@@ -17,6 +15,7 @@ use crate::contracts::{
 use crate::error::{AppError, ErrorCode};
 
 use super::beam::capture_edge_clipboard_beam;
+use super::clipboard_sync::ClipboardSync;
 use super::discovery::decode_quick_connect_target;
 use super::identity::format_short_node_id;
 use super::kvm_coordinator::{InputPeer, KvmOutboundSink};
@@ -24,10 +23,7 @@ use super::kvm_wire::{
     map_hid_for_profile, map_modifiers_for_profile, KvmControlFrame, KvmEdgeTarget, PointerSample,
 };
 use super::session_loops::activate_trusted_session;
-use super::transport::{
-    build_quic_client_config, dial_first_reachable, open_tagged_bi, write_json_frame,
-    STREAM_TAG_BEAM,
-};
+use super::transport::{build_quic_client_config, dial_first_reachable};
 use super::{
     peer_rt, read_json_or_default, write_json_atomic, LivePeerEntry, PeerLinkPrefs,
     PeerLinkService, ResolvedPairTarget, MAX_RECENT_BEAMS,
@@ -69,6 +65,7 @@ impl PeerLinkService {
             &mut p.input_peer,
             Arc::new(InputPeer::new(id, p.conn.stable_id(), allowed)),
         );
+        p.clipboard = Arc::default();
         p.pointer_screen = None;
         if !allowed {
             p.input.control(&p.conn, KvmControlFrame::ScreenUnavailable);
@@ -167,6 +164,7 @@ impl PeerLinkService {
         let next = LivePeerEntry {
             input_peer: Arc::new(InputPeer::new(peer_id, conn.stable_id(), granted)),
             input: super::kvm_channel::KvmChannel::new(conn.clone()),
+            clipboard: Arc::default(),
             pointer_screen: None,
             conn,
             rtt_ms: None,
@@ -276,27 +274,18 @@ impl PeerLinkService {
         }
     }
 
-    pub(crate) fn record_inbound_beam(
-        &self,
-        item: PeerBeamItem,
-        held: Option<Vec<u8>>,
-        is_auto_clipboard: bool,
-    ) {
+    pub(crate) fn record_inbound_beam(&self, item: &PeerBeamItem, held: Option<Vec<u8>>) {
         if let Some(raw) = held {
             if let Ok(mut m) = self.held_beams.lock() {
                 m.insert(item.id.clone(), raw);
             }
         }
-        if !is_auto_clipboard {
-            if let Ok(mut q) = self.recent_beams.lock() {
-                q.push_front(item.clone());
-                while q.len() > MAX_RECENT_BEAMS {
-                    q.pop_back();
-                }
+        if let Ok(mut q) = self.recent_beams.lock() {
+            q.push_front(item.clone());
+            while q.len() > MAX_RECENT_BEAMS {
+                q.pop_back();
             }
-            self.sink.on_beam_received(item);
         }
-        self.notify_state_changed();
     }
 
     pub(crate) fn refresh_kvm_targets(&self) {
@@ -438,26 +427,15 @@ impl PeerLinkService {
         self.refresh_kvm_targets();
         self.notify_state_changed();
     }
-    pub(crate) fn spawn_edge_clipboard_sync(self: &Arc<Self>, conn: Connection) {
-        let svc = Arc::clone(self);
-        if let Ok(rt) = peer_rt() {
-            rt.spawn(async move {
-                let Ok(Some(clip_pkt)) =
-                    tokio::task::spawn_blocking(capture_edge_clipboard_beam).await
-                else {
-                    return;
-                };
-                let hash = hash_bytes(&clip_pkt.payload);
-                if svc.last_edge_clip_hash.swap(hash, Ordering::Relaxed) == hash {
-                    return;
-                }
-                if let Ok((mut send, mut recv)) = open_tagged_bi(&conn, STREAM_TAG_BEAM).await {
-                    let _ = write_json_frame(&mut send, &clip_pkt).await;
-                    let _ = send.finish();
-                    let _ = tokio::time::timeout(Duration::from_secs(3), recv.read_u8()).await;
-                }
-            });
-        }
+    pub(super) fn clipboard_session(
+        &self,
+        id: &str,
+        connection: usize,
+    ) -> Option<(Arc<InputPeer>, Arc<ClipboardSync>)> {
+        let live = self.live_peers.read().ok()?;
+        let p = live.get(id)?;
+        (p.input_peer.connection == connection && p.input_peer.allowed())
+            .then(|| (p.input_peer.clone(), p.clipboard.clone()))
     }
 
     pub(crate) async fn try_autoconnect_trusted_peers(self: &Arc<Self>) {
@@ -595,27 +573,35 @@ impl KvmOutboundSink for PeerLinkService {
             other => other,
         };
 
-        let edge = matches!(
-            mapped_frame,
-            KvmControlFrame::ScreenEnter { .. } | KvmControlFrame::ScreenLeave
-        );
-        let conn = {
-            let Ok(live) = self.live_peers.read() else {
-                return;
-            };
-            let Some(p) = live
-                .get(&peer.node_id)
-                .filter(|p| std::ptr::eq(p.input_peer.as_ref(), peer) && peer.allowed())
-            else {
-                return;
-            };
-            p.input.control(&p.conn, mapped_frame);
-            p.conn.clone()
-        };
-        if edge {
-            if let Some(s) = self.self_weak.read().ok().and_then(|w| w.upgrade()) {
-                s.spawn_edge_clipboard_sync(conn);
+        if let Ok(live) = self.live_peers.read() {
+            if let Some(p) = live.get(&peer.node_id) {
+                if std::ptr::eq(p.input_peer.as_ref(), peer) && peer.allowed() {
+                    p.input.control(&p.conn, mapped_frame);
+                }
             }
+        }
+    }
+    fn on_clipboard_departure(&self, peer: &InputPeer) {
+        let Ok(live) = self.live_peers.read() else {
+            return;
+        };
+        let Some(p) = live
+            .get(&peer.node_id)
+            .filter(|p| std::ptr::eq(p.input_peer.as_ref(), peer) && peer.allowed())
+        else {
+            return;
+        };
+        let clipboard = p.clipboard.clone();
+        let grant = p.input_peer.clone();
+        let conn = p.conn.clone();
+        drop(live);
+        let revision = clipboard.departure();
+        if let Ok(rt) = peer_rt() {
+            rt.spawn(async move {
+                let _ = clipboard
+                    .send(&conn, &grant, revision, capture_edge_clipboard_beam)
+                    .await;
+            });
         }
     }
     fn on_screen_changed(&self) {
@@ -642,12 +628,6 @@ impl KvmOutboundSink for PeerLinkService {
         });
         let _ = sender.try_send(());
     }
-}
-
-pub(crate) fn hash_bytes(bytes: &[u8]) -> u64 {
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    bytes.hash(&mut h);
-    h.finish()
 }
 
 pub(crate) fn resolve_machine_name() -> String {

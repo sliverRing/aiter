@@ -1,4 +1,4 @@
-import { type MouseEvent as ReactMouseEvent, useRef, useState } from 'react';
+import { type MouseEvent as ReactMouseEvent, type ReactNode, useRef, useState } from 'react';
 
 import { useI18n } from '@/core/i18n';
 import { parseSftpVirtualRoot } from '@/core/sftpVirtualRoot';
@@ -19,6 +19,7 @@ export interface GlassPeekTabBarProps {
   onSelectTab: (tabId: string) => void;
   onCloseTab: (tabId: string) => void;
   onReorderTab: (fromTabId: string, toTabId: string) => void;
+  paneSplitButtons?: ReactNode | undefined;
   canSplitCompare?: boolean | undefined;
   splitCompareActive?: boolean | undefined;
   onToggleSplitCompare?: (() => void) | undefined;
@@ -58,6 +59,7 @@ export function GlassPeekTabBar({
   onSelectTab,
   onCloseTab,
   onReorderTab,
+  paneSplitButtons,
   canSplitCompare = false,
   splitCompareActive = false,
   onToggleSplitCompare,
@@ -85,7 +87,7 @@ export function GlassPeekTabBar({
     itemCount: tabs.length,
   });
 
-  if (tabs.length === 0) return null;
+  if (tabs.length === 0 && !paneSplitButtons) return null;
 
   const showPlacementPicker = Boolean(onSetDockSide && onSetFloating);
   const isFloatingMode = presentation === 'overlay' || !presentation;
@@ -269,7 +271,8 @@ export function GlassPeekTabBar({
         })}
       </div>
 
-      {onToggleSplitCompare ||
+      {paneSplitButtons ||
+      onToggleSplitCompare ||
       onToggleExpand ||
       onTogglePin ||
       showPlacementPicker ||
@@ -278,6 +281,7 @@ export function GlassPeekTabBar({
       onDetach ||
       onClose ? (
         <div className="flex shrink-0 items-center gap-1">
+          {paneSplitButtons}
           {onToggleSplitCompare && canSplitCompare ? (
             <button
               type="button"

@@ -1,4 +1,3 @@
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -7,8 +6,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::contracts::PeerCapabilityScope;
 
-use super::beam::{materialize_inbound_beam, BeamWirePacket};
-use super::kvm_bridge::hash_bytes;
+use super::beam::materialize_inbound_beam;
 use super::kvm_coordinator::KvmOutboundSink;
 use super::kvm_wire::{opposite_edge, KvmControlFrame};
 use super::pairing::{
@@ -17,9 +15,9 @@ use super::pairing::{
     DIRECT_KNOCK_PIN,
 };
 use super::transport::{
-    extract_peer_node_id, open_tagged_bi, open_tagged_uni, read_json_frame, write_json_frame,
-    PresenceHelloWire, STREAM_TAG_BEAM, STREAM_TAG_KVM_CTRL, STREAM_TAG_PAIRING, STREAM_TAG_PING,
-    STREAM_TAG_PRESENCE,
+    acknowledge_beam, extract_peer_node_id, open_tagged_bi, open_tagged_uni, read_beam,
+    read_json_frame, write_json_frame, PresenceHelloWire, STREAM_TAG_BEAM, STREAM_TAG_KVM_CTRL,
+    STREAM_TAG_PAIRING, STREAM_TAG_PING, STREAM_TAG_PRESENCE,
 };
 use super::PeerLinkService;
 
@@ -296,7 +294,7 @@ pub async fn activate_trusted_session(
             let s = Arc::clone(&bi_svc);
             let p = bi_peer.clone();
             tokio::spawn(async move {
-                handle_inbound_bi_stream(s, p, tag, send, recv).await;
+                handle_inbound_bi_stream(s, p, conn_id, tag, send, recv).await;
             });
         }
     });
@@ -423,6 +421,7 @@ async fn handle_inbound_uni_stream(
 async fn handle_inbound_bi_stream(
     svc: Arc<PeerLinkService>,
     peer_id: String,
+    connection: usize,
     tag: u8,
     mut send: SendStream,
     mut recv: RecvStream,
@@ -435,25 +434,50 @@ async fn handle_inbound_bi_stream(
             }
         }
         STREAM_TAG_BEAM => {
-            let Some(rec) = svc.trust_store.verified_record(&peer_id) else {
-                return;
-            };
-            let Ok(pkt) = read_json_frame::<BeamWirePacket>(&mut recv).await else {
-                return;
-            };
-            let is_auto = pkt.auto_clipboard;
-            if is_auto {
-                svc.last_edge_clip_hash
-                    .store(hash_bytes(&pkt.payload), Ordering::Relaxed);
-            }
-            if let Ok((item, held)) =
-                materialize_inbound_beam(&peer_id, &rec.display_name, rec.scope, pkt)
-            {
-                let _ = send.write_u8(1).await;
-                let _ = send.finish();
-                svc.record_inbound_beam(item, held, is_auto);
+            let receipt = receive_beam(&svc, peer_id, connection, &mut recv).await;
+            acknowledge_beam(&mut send, receipt.is_ok()).await;
+            if let Ok(Some(item)) = receipt {
+                svc.sink.on_beam_received(item);
+                let _ = tokio::task::spawn_blocking(move || svc.notify_state_changed()).await;
             }
         }
         _ => {}
     }
+}
+
+async fn receive_beam(
+    svc: &PeerLinkService,
+    peer_id: String,
+    connection: usize,
+    recv: &mut RecvStream,
+) -> Result<Option<crate::contracts::PeerBeamItem>, crate::error::AppError> {
+    use crate::error::{AppError, ErrorCode};
+    let clipboard = svc
+        .clipboard_session(&peer_id, connection)
+        .map(|(grant, sync)| {
+            let departure = sync.last_departure();
+            (grant, sync, departure)
+        });
+    let packet = read_beam(recv).await?;
+    let rec = svc
+        .trust_store
+        .verified_record(&peer_id)
+        .ok_or_else(|| AppError::new(ErrorCode::PeerAuthFailed, "Untrusted Beam sender"))?;
+    if packet.auto_clipboard {
+        let (grant, sync, departure) = clipboard
+            .ok_or_else(|| AppError::new(ErrorCode::PeerAuthFailed, "No active clipboard grant"))?;
+        return sync
+            .receive(grant, recv.id().index(), departure, packet, move |pkt| {
+                materialize_inbound_beam(&peer_id, &rec.display_name, rec.scope, pkt).map(|_| ())
+            })
+            .await
+            .map(|()| None);
+    }
+    let (item, held) = tokio::task::spawn_blocking(move || {
+        materialize_inbound_beam(&peer_id, &rec.display_name, rec.scope, packet)
+    })
+    .await
+    .map_err(|e| AppError::new(ErrorCode::InternalError, e.to_string()))??;
+    svc.record_inbound_beam(&item, held);
+    Ok(Some(item))
 }

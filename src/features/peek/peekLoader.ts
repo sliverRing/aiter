@@ -5,7 +5,7 @@ import type {
   GitDiffScope,
   PeekViewMode,
 } from '@/core/contracts/generated';
-import { fsReadFile, fsReadFileChunk, gitDiffFile } from '@/core/ipc';
+import { fsReadFile, fsReadFileChunk, gitCommitDiff, gitDiffFile } from '@/core/ipc';
 import { isBinaryImagePath } from './previewHelpers';
 import type { LargeFileChunkState } from './tabHelpers';
 
@@ -37,9 +37,12 @@ export async function loadPeekPayload(
   relPath: string,
   mode: PeekViewMode,
   diffScope: GitDiffScope = 'head',
+  commitHash: string | null = null,
 ): Promise<LoadedPeekPayload> {
   if (mode === 'diff') {
-    const diffData = await gitDiffFile(projectRoot, relPath, diffScope);
+    const diffData = commitHash
+      ? await gitCommitDiff(projectRoot, commitHash, relPath)
+      : await gitDiffFile(projectRoot, relPath, diffScope);
     return {
       fileData: null,
       diffData,

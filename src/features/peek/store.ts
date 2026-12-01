@@ -11,21 +11,12 @@ import type {
   HotExitState,
   PeekDetachedClosedEvent,
   PeekViewMode,
-  SshEnvTag,
 } from '@/core/contracts/generated';
-import { formatAppError, translate } from '@/core/i18n';
-import {
-  fsReadFileChunk,
-  gitCommitDiff,
-  historyHotExitLoad,
-  normalizeIpcError,
-  sftpBindWindowHost,
-  windowDetachPeek,
-} from '@/core/ipc';
-import { parseSftpVirtualRoot } from '@/core/sftpVirtualRoot';
+import { translate } from '@/core/i18n';
+import { fsReadFileChunk, historyHotExitLoad, windowDetachPeek } from '@/core/ipc';
 import { pushClosedHistory } from '@/core/shortcuts/closedItemsHistory';
 import { showToast } from '@/core/toast';
-import { useRemoteStore } from '@/features/remote';
+import { useTerminalStore } from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
 import {
   type DetachedPeekSnapshot,
@@ -35,6 +26,14 @@ import {
   resolveReattachPlan,
 } from './detachHelpers';
 import { lspClient } from './lspClient';
+import {
+  type FileOpenOptions,
+  findFileTab,
+  loadOpenFileTab,
+  openFileTab,
+  restoreFileTab,
+  resumeFileTabLoads,
+} from './openFileTab';
 import { LARGE_FILE_CHUNK_BYTES, loadPeekPayload, toLargeFileChunkState } from './peekLoader';
 import { isBinaryImagePath } from './previewHelpers';
 import {
@@ -58,9 +57,9 @@ import {
   type GlassTabState,
   type LargeFileChunkState,
   type PeekDiffLayout,
-  basenameOfPath,
   buildHotExitSnapshot,
   forwardDbMetaToWorkbench,
+  mergeGlassTabs,
   syncActiveTabMirror,
   updateTabById,
 } from './tabHelpers';
@@ -92,14 +91,8 @@ export interface PeekSelection {
   left: number;
 }
 
-export interface OpenPeekOptions {
-  mode?: PeekViewMode | undefined;
-  diffScope?: GitDiffScope | undefined;
-  line?: number | null | undefined;
+export interface OpenPeekOptions extends FileOpenOptions {
   force?: boolean | undefined;
-  projectRoot?: string | undefined;
-  sftpEnvTag?: SshEnvTag | null | undefined;
-  sftpHostLabel?: string | null | undefined;
 }
 
 let tabSeq = 0;
@@ -201,8 +194,12 @@ interface PeekState {
   discardCurrentFile: (tabId?: string) => Promise<void>;
   reloadFromDisk: (tabId?: string) => Promise<void>;
   dismissDiskConflict: (tabId?: string) => void;
-  handleFsChanged: (modified: readonly string[], removed: readonly string[]) => Promise<void>;
-  handleFileDiscarded: (relPath: string) => Promise<void>;
+  handleFsChanged: (
+    modified: readonly string[],
+    removed: readonly string[],
+    projectRoot?: string,
+  ) => Promise<void>;
+  handleFileDiscarded: (relPath: string, root: string, tabId?: string) => Promise<void>;
   setActiveSelection: (selection: PeekSelection | null) => void;
   registerDetachedSession: (windowLabel: string, snapshot: DetachedPeekSnapshot) => void;
   detachToWindow: (force?: boolean) => Promise<void>;
@@ -211,7 +208,7 @@ interface PeekState {
   hydrateFromHotExitState: (
     projectRoot: string,
     saved: HotExitState,
-    opts?: { open?: boolean; forcePresentation?: PeekPresentation },
+    opts?: { open?: boolean; forcePresentation?: PeekPresentation; mergeWithOpenTabs?: boolean },
   ) => Promise<void>;
   restoreHotExit: (projectRoot: string) => Promise<void>;
   close: (force?: boolean) => void;
@@ -245,7 +242,7 @@ function makePeekAdapter(
     isCurrentLoadSeq: (tabId, seq) =>
       trackedGen.get(tabId) === resetGeneration && tabLoadSeqs.get(tabId) === seq,
     onDraftUpdated: (tabId, content) => getState().updateTabDraft(tabId, content),
-    onFileDiscarded: (relPath) => getState().handleFileDiscarded(relPath),
+    onFileDiscarded: (relPath, root, tabId) => getState().handleFileDiscarded(relPath, root, tabId),
   };
 }
 
@@ -270,177 +267,71 @@ export const usePeekStore = create<PeekState>((set, get) => ({
   ...EMPTY_ACTIVE_MIRROR,
   activeSelection: null,
 
-  openFile: async (relPath, opts) => {
+  openFile: async (relPath, opts = {}) => {
     const state = get();
     const ws = useWorkspaceStore.getState();
-    const root = opts?.projectRoot ?? state.projectRoot ?? ws.projectRoot;
+    const root = opts.projectRoot ?? state.projectRoot ?? ws.projectRoot;
     if (!root) return;
-
-    const parsedSftp = parseSftpVirtualRoot(root);
-    const remoteState = parsedSftp ? useRemoteStore.getState() : null;
-    const matchedHost =
-      parsedSftp && remoteState
-        ? (remoteState.globalHosts.find((h) => h.id === parsedSftp.hostId) ??
-          remoteState.hosts.find((h) => h.id === parsedSftp.hostId) ??
-          null)
-        : null;
-    const effectiveEnvTag =
-      opts?.sftpEnvTag !== undefined
-        ? opts.sftpEnvTag
-        : ws.workspaceKind === 'remote-sftp'
-          ? ws.remoteEnvTag
-          : (matchedHost?.envTag ?? null);
-    const effectiveHostLabel =
-      opts?.sftpHostLabel !== undefined
-        ? opts.sftpHostLabel
-        : ws.workspaceKind === 'remote-sftp'
-          ? ws.remoteHostName
-          : (matchedHost?.name ?? null);
-
-    const existingSameProject = state.tabs.find(
-      (t) =>
-        (t.projectRoot ?? state.projectRoot) === root &&
-        t.relPath === relPath &&
-        t.commitHash === null,
+    const existing = findFileTab(
+      state.tabs,
+      state.projectRoot,
+      root,
+      relPath,
+      opts.revision?.hash ?? null,
+      state.activeTabId,
     );
-    const requestedMode =
-      opts?.mode ??
-      (existingSameProject
-        ? existingSameProject.viewMode
-        : state.detachedWindowLabel && state.detachedSnapshot?.relPath === relPath
-          ? state.detachedSnapshot.viewMode
+    if (
+      state.detachedWindowLabel &&
+      state.detachedSnapshot?.sourceViewId === useTerminalStore.getState().activeTabId &&
+      !opts.force &&
+      !opts.revision
+    ) {
+      const snapshot = state.detachedSnapshot;
+      const mode =
+        opts.mode ??
+        existing?.viewMode ??
+        (snapshot?.projectRoot === root && snapshot.relPath === relPath
+          ? snapshot.viewMode
           : isBinaryImagePath(relPath)
             ? 'preview'
             : 'code');
-    const requestedScope: GitDiffScope =
-      opts?.diffScope ?? existingSameProject?.diffScope ?? 'head';
-    const requestedLine = opts?.line ?? null;
-
-    if (state.detachedWindowLabel && !opts?.force) {
-      const sourceWindowLabel = useWorkspaceStore.getState().windowLabel;
-      const nextLabel = await windowDetachPeek(
-        root,
-        relPath,
-        requestedMode,
-        requestedLine,
-        sourceWindowLabel,
-        null,
-      );
+      const line = opts.line ?? null;
+      const nextLabel = await windowDetachPeek(root, relPath, mode, line, ws.windowLabel, null);
       set((s) => ({
         isOpen: false,
         detachedWindowLabel: nextLabel,
         detachedSnapshot: {
+          sourceViewId: snapshot?.sourceViewId ?? null,
           projectRoot: root,
           relPath,
-          viewMode: requestedMode,
-          targetLine: requestedLine,
+          viewMode: mode,
+          targetLine: line,
           presentation: s.detachedSnapshot?.presentation ?? s.lastCompactPresentation,
         },
       }));
       return;
     }
 
-    if (existingSameProject) {
-      const scopeChanged =
-        requestedMode === 'diff' && requestedScope !== existingSameProject.diffScope;
-      const nextTabs =
-        requestedLine !== null || scopeChanged
-          ? updateTabById(state.tabs, existingSameProject.id, (t) => ({
-              ...t,
-              diffScope: scopeChanged ? requestedScope : t.diffScope,
-              targetLine: requestedLine ?? t.targetLine,
-              jumpNonce: requestedLine !== null ? t.jumpNonce + 1 : t.jumpNonce,
-            }))
-          : state.tabs;
-      set({
-        projectRoot: root,
-        isOpen: true,
-        tabs: nextTabs,
-        activeTabId: existingSameProject.id,
-        activeSelection: null,
-        ...syncActiveTabMirror(nextTabs, existingSameProject.id),
-      });
-      if (requestedMode !== existingSameProject.viewMode) {
-        await get().setViewMode(requestedMode);
-      } else if (scopeChanged) {
-        await get().setDiffScope(requestedScope);
-      }
-      return;
-    }
-
-    const keepMultiHostSftp = Boolean(
-      root.startsWith('sftp://') &&
-        state.tabs.every((t) => Boolean(t.projectRoot?.startsWith('sftp://'))),
-    );
-    const baseTabs = state.projectRoot === root || keepMultiHostSftp ? state.tabs : [];
-    const newId = `glass-tab-${++tabSeq}`;
-    const newTab: GlassTabState = {
-      lifetime: {},
-      id: newId,
-      kind: requestedMode === 'diff' ? 'diff' : requestedMode === 'preview' ? 'preview' : 'code',
-      title: basenameOfPath(relPath),
-      relPath,
-      viewMode: requestedMode,
-      diffLayout: 'unified',
-      diffScope: requestedScope,
-      commitHash: null,
-      commitShortHash: null,
-      targetLine: requestedLine,
-      jumpNonce: requestedLine !== null ? 1 : 0,
-      loading: true,
-      saving: false,
-      error: null,
-      fileData: null,
-      diffData: null,
-      draftContent: '',
-      savedContent: '',
-      isDirty: false,
-      diskChangedWhileDirty: false,
-      chunkState: null,
-      projectRoot: root,
-      sftpEnvTag: effectiveEnvTag,
-      sftpHostLabel: effectiveHostLabel,
-      prodUnlocked: false,
-    };
-    const nextTabs = [...baseTabs, newTab];
-    const seq = nextLoadSeq(newId);
-    const gen = resetGeneration;
-    set({
-      projectRoot: root,
-      isOpen: true,
-      tabs: nextTabs,
-      activeTabId: newId,
-      activeSelection: null,
-      ...syncActiveTabMirror(nextTabs, newId),
+    await openFileTab(root, relPath, opts, existing, {
+      adapter: makePeekAdapter(set, get),
+      nextId: () => `glass-tab-${++tabSeq}`,
+      select: (id) => {
+        get().selectTab(id);
+        set({ isOpen: true, projectRoot: root, activeSelection: null });
+      },
+      append: (tab) =>
+        set((s) => {
+          const tabs = [...s.tabs, tab];
+          return {
+            projectRoot: root,
+            isOpen: true,
+            tabs,
+            activeTabId: tab.id,
+            activeSelection: null,
+            ...syncActiveTabMirror(tabs, tab.id),
+          };
+        }),
     });
-
-    try {
-      const loaded = await loadPeekPayload(root, relPath, requestedMode, requestedScope);
-      if (resetGeneration !== gen || tabLoadSeqs.get(newId) !== seq) return;
-      set((s) => {
-        if (!s.tabs.some((t) => t.id === newId)) return s;
-        const updated = updateTabById(s.tabs, newId, {
-          loading: false,
-          error: null,
-          fileData: loaded.fileData,
-          diffData: loaded.diffData,
-          draftContent: loaded.content,
-          savedContent: loaded.content,
-          isDirty: false,
-          diskChangedWhileDirty: false,
-          chunkState: loaded.chunkState,
-        });
-        return { tabs: updated, ...syncActiveTabMirror(updated, s.activeTabId) };
-      });
-    } catch (err: unknown) {
-      if (resetGeneration !== gen || tabLoadSeqs.get(newId) !== seq) return;
-      const errMsg = formatAppError(normalizeIpcError(err), translate());
-      set((s) => {
-        if (!s.tabs.some((t) => t.id === newId)) return s;
-        const updated = updateTabById(s.tabs, newId, { loading: false, error: errMsg });
-        return { tabs: updated, ...syncActiveTabMirror(updated, s.activeTabId) };
-      });
-    }
   },
 
   setTabProdUnlocked: (tabId, unlocked) =>
@@ -448,88 +339,8 @@ export const usePeekStore = create<PeekState>((set, get) => ({
       tabs: updateTabById(s.tabs, tabId, { prodUnlocked: unlocked }),
     })),
 
-  openCommitDiff: async (commitHash, shortHash, relPath) => {
-    const state = get();
-    const root = state.projectRoot ?? useWorkspaceStore.getState().projectRoot;
-    if (!root) return;
-
-    const existing =
-      state.projectRoot === root
-        ? state.tabs.find((t) => t.relPath === relPath && t.commitHash === commitHash)
-        : undefined;
-    if (existing) {
-      set({
-        projectRoot: root,
-        isOpen: true,
-        activeTabId: existing.id,
-        activeSelection: null,
-        ...syncActiveTabMirror(state.tabs, existing.id),
-      });
-      return;
-    }
-
-    const baseTabs = state.projectRoot === root ? state.tabs : [];
-    const newId = `glass-tab-${++tabSeq}`;
-    const newTab: GlassTabState = {
-      lifetime: {},
-      id: newId,
-      kind: 'diff',
-      title: `${basenameOfPath(relPath)} (${shortHash})`,
-      relPath,
-      viewMode: 'diff',
-      diffLayout: 'unified',
-      diffScope: 'head',
-      commitHash,
-      commitShortHash: shortHash,
-      targetLine: null,
-      jumpNonce: 0,
-      loading: true,
-      saving: false,
-      error: null,
-      fileData: null,
-      diffData: null,
-      draftContent: '',
-      savedContent: '',
-      isDirty: false,
-      diskChangedWhileDirty: false,
-      chunkState: null,
-    };
-    const nextTabs = [...baseTabs, newTab];
-    const seq = nextLoadSeq(newId);
-    const gen = resetGeneration;
-    set({
-      projectRoot: root,
-      isOpen: true,
-      tabs: nextTabs,
-      activeTabId: newId,
-      activeSelection: null,
-      ...syncActiveTabMirror(nextTabs, newId),
-    });
-
-    try {
-      const diffData = await gitCommitDiff(root, commitHash, relPath);
-      if (resetGeneration !== gen || tabLoadSeqs.get(newId) !== seq) return;
-      set((s) => {
-        if (!s.tabs.some((t) => t.id === newId)) return s;
-        const updated = updateTabById(s.tabs, newId, {
-          loading: false,
-          error: null,
-          diffData,
-          draftContent: diffData.modifiedContent,
-          savedContent: diffData.modifiedContent,
-        });
-        return { tabs: updated, ...syncActiveTabMirror(updated, s.activeTabId) };
-      });
-    } catch (err: unknown) {
-      if (resetGeneration !== gen || tabLoadSeqs.get(newId) !== seq) return;
-      const errMsg = formatAppError(normalizeIpcError(err), translate());
-      set((s) => {
-        if (!s.tabs.some((t) => t.id === newId)) return s;
-        const updated = updateTabById(s.tabs, newId, { loading: false, error: errMsg });
-        return { tabs: updated, ...syncActiveTabMirror(updated, s.activeTabId) };
-      });
-    }
-  },
+  openCommitDiff: (hash, shortHash, relPath) =>
+    get().openFile(relPath, { revision: { hash, shortHash } }),
 
   openDbTab: (req) => {
     const state = get();
@@ -759,7 +570,7 @@ export const usePeekStore = create<PeekState>((set, get) => ({
     });
     const remaining = state.tabs.filter((t) => t.id !== tabId);
     if (state.projectRoot && target.commitHash === null && !target.kind.startsWith('db-')) {
-      lspClient.closeDocument(state.projectRoot, target.relPath);
+      lspClient.closeDocument(target.projectRoot ?? state.projectRoot, target.relPath);
     }
     if (remaining.length === 0) {
       set({
@@ -1007,39 +818,13 @@ export const usePeekStore = create<PeekState>((set, get) => ({
   adoptTabsFromSplit: (projectRoot, incomingTabs, incomingActiveTabId) => {
     if (incomingTabs.length === 0) return;
     set((s) => {
-      const incomingAllSftp = incomingTabs.every((t) =>
-        Boolean((t.projectRoot ?? projectRoot)?.startsWith('sftp://')),
+      const { tabs: merged, activeTabId: nextActive } = mergeGlassTabs(
+        s.tabs,
+        s.projectRoot,
+        incomingTabs,
+        projectRoot,
+        incomingActiveTabId,
       );
-      const existingAllSftp =
-        s.tabs.length > 0 &&
-        s.tabs.every((t) => Boolean((t.projectRoot ?? s.projectRoot)?.startsWith('sftp://')));
-      const baseTabs =
-        s.projectRoot === projectRoot || !s.projectRoot || (incomingAllSftp && existingAllSftp)
-          ? s.tabs
-          : [];
-      const merged = [...baseTabs];
-      for (const rawTab of incomingTabs) {
-        const tab = rawTab.projectRoot ? rawTab : { ...rawTab, projectRoot };
-        const tabRoot = tab.projectRoot ?? projectRoot;
-        if (
-          !merged.some(
-            (existing) =>
-              existing.id === tab.id ||
-              ((existing.projectRoot ?? s.projectRoot) === tabRoot &&
-                existing.relPath === tab.relPath &&
-                existing.commitHash === tab.commitHash),
-          )
-        ) {
-          merged.push(tab);
-        }
-      }
-      const nextActive =
-        (incomingActiveTabId && merged.some((t) => t.id === incomingActiveTabId)
-          ? incomingActiveTabId
-          : null) ??
-        incomingTabs[0]?.id ??
-        merged[0]?.id ??
-        null;
       return {
         projectRoot: projectRoot || s.projectRoot,
         isOpen: true,
@@ -1052,6 +837,10 @@ export const usePeekStore = create<PeekState>((set, get) => ({
         ...syncActiveTabMirror(merged, nextActive),
       };
     });
+    const adapter = makePeekAdapter(set, get);
+    for (const tab of incomingTabs) {
+      if (tab.loading && !tab.dbMeta && adapter.getTab(tab.id)) void loadOpenFileTab(adapter, tab);
+    }
   },
 
   toggleWordWrap: () => set((s) => ({ wordWrap: !s.wordWrap })),
@@ -1113,13 +902,12 @@ export const usePeekStore = create<PeekState>((set, get) => ({
       return { tabs: updated, ...syncActiveTabMirror(updated, s.activeTabId) };
     }),
 
-  handleFsChanged: async (modified, removed) => {
+  handleFsChanged: async (modified, removed, projectRoot) => {
     const state = get();
-    const root = state.projectRoot ?? useWorkspaceStore.getState().projectRoot;
-    if (!root || state.tabs.length === 0) return;
-
-    for (const tab of [...state.tabs]) {
-      if (tab.commitHash !== null) continue;
+    for (const tab of state.tabs) {
+      const root = tab.projectRoot ?? state.projectRoot ?? useWorkspaceStore.getState().projectRoot;
+      if (!root || (projectRoot && root !== projectRoot) || tab.dbMeta || tab.commitHash !== null)
+        continue;
       const isRemoved = removed.includes(tab.relPath);
       const isModified = modified.includes(tab.relPath);
       if (!isRemoved && !isModified) continue;
@@ -1188,11 +976,16 @@ export const usePeekStore = create<PeekState>((set, get) => ({
     }
   },
 
-  handleFileDiscarded: async (relPath) => {
+  handleFileDiscarded: async (relPath, root, tabId) => {
     const state = get();
-    const tab = state.tabs.find((t) => t.relPath === relPath);
-    const root = state.projectRoot ?? useWorkspaceStore.getState().projectRoot;
-    if (!tab || !root) return;
+    const tab = findFileTab(
+      tabId ? state.tabs.filter((t) => t.id === tabId) : state.tabs,
+      state.projectRoot,
+      root,
+      relPath,
+      null,
+    );
+    if (!tab) return;
     try {
       const loaded = await loadPeekPayload(root, relPath, tab.viewMode, tab.diffScope);
       set((s) => {
@@ -1227,6 +1020,7 @@ export const usePeekStore = create<PeekState>((set, get) => ({
     const compactPres =
       state.presentation === 'expanded' ? state.lastCompactPresentation : state.presentation;
     const snapshot: DetachedPeekSnapshot = {
+      sourceViewId: useTerminalStore.getState().activeTabId,
       projectRoot: root,
       relPath: activeTab.relPath,
       viewMode: activeTab.viewMode,
@@ -1278,8 +1072,9 @@ export const usePeekStore = create<PeekState>((set, get) => ({
       const currentRoot = useWorkspaceStore.getState().projectRoot ?? '';
       if (!snapshot || (snapshot.projectRoot && snapshot.projectRoot !== currentRoot)) return;
       await get().hydrateFromHotExitState(snapshot.projectRoot, event.state, {
-        open: true,
+        open: snapshot.sourceViewId === useTerminalStore.getState().activeTabId,
         forcePresentation: snapshot.presentation,
+        mergeWithOpenTabs: true,
       });
       return;
     }
@@ -1312,58 +1107,13 @@ export const usePeekStore = create<PeekState>((set, get) => ({
   },
 
   hydrateFromHotExitState: async (projectRoot, saved, opts) => {
-    const gen = resetGeneration;
     const savedDbTabs = saved.dbTabs ?? [];
     if (saved.tabs.length === 0 && savedDbTabs.length === 0) return;
 
     const isSentinelRoot = projectRoot.startsWith('__aiter_') && projectRoot.endsWith('__');
-    const ws = useWorkspaceStore.getState();
-    const remoteState = useRemoteStore.getState();
-
-    const hydratedFiles: GlassTabState[] = saved.tabs.map((entry) => {
-      const tabRoot = entry.projectRoot ?? (isSentinelRoot ? undefined : projectRoot);
-      const parsedSftp = parseSftpVirtualRoot(tabRoot);
-      const matchedHost = parsedSftp
-        ? (remoteState.globalHosts.find((h) => h.id === parsedSftp.hostId) ??
-          remoteState.hosts.find((h) => h.id === parsedSftp.hostId) ??
-          null)
-        : null;
-      const sftpEnvTag =
-        entry.sftpEnvTag ??
-        (ws.workspaceKind === 'remote-sftp' ? ws.remoteEnvTag : (matchedHost?.envTag ?? null));
-      const sftpHostLabel =
-        entry.sftpHostLabel ??
-        (ws.workspaceKind === 'remote-sftp' ? ws.remoteHostName : (matchedHost?.name ?? null));
-      return {
-        lifetime: {},
-        id: `glass-tab-${++tabSeq}`,
-        kind:
-          entry.viewMode === 'diff' ? 'diff' : entry.viewMode === 'preview' ? 'preview' : 'code',
-        title: basenameOfPath(entry.relPath),
-        relPath: entry.relPath,
-        viewMode: entry.viewMode,
-        diffLayout: 'unified',
-        diffScope: 'head',
-        commitHash: null,
-        commitShortHash: null,
-        targetLine: entry.targetLine,
-        jumpNonce: entry.targetLine !== null ? 1 : 0,
-        loading: Boolean(tabRoot),
-        saving: false,
-        error: null,
-        fileData: null,
-        diffData: null,
-        draftContent: entry.draftContent,
-        savedContent: entry.savedContent,
-        isDirty: entry.isDirty,
-        diskChangedWhileDirty: false,
-        chunkState: null,
-        ...(tabRoot !== undefined ? { projectRoot: tabRoot } : {}),
-        sftpEnvTag,
-        sftpHostLabel,
-        prodUnlocked: false,
-      };
-    });
+    const hydratedFiles = saved.tabs.map((entry) =>
+      restoreFileTab(`glass-tab-${++tabSeq}`, projectRoot, entry),
+    );
 
     const hydratedDb: GlassTabState[] = savedDbTabs.map((entry) => {
       const kind = (
@@ -1437,77 +1187,47 @@ export const usePeekStore = create<PeekState>((set, get) => ({
       ? (hydratedFiles.find((t) => t.projectRoot)?.projectRoot ?? null)
       : projectRoot;
 
-    set({
-      projectRoot: effectiveStoreRoot,
-      isOpen:
-        opts?.open ??
-        (saved.isOpen || hydratedFiles.some((t) => t.isDirty) || hydratedDb.length > 0),
-      presentation: pres,
-      lastCompactPresentation: compact,
-      dockSide: nextDockSide,
-      tabs: hydrated,
-      activeTabId: activeTab?.id ?? null,
-      secondaryTabId: null,
-      ...syncActiveTabMirror(hydrated, activeTab?.id ?? null),
-    });
-
-    const uniqueSftpRoots = Array.from(
-      new Set(
-        hydratedFiles
-          .map((t) => t.projectRoot)
-          .filter((r): r is string => Boolean(r?.startsWith('sftp://'))),
-      ),
-    );
-    if (uniqueSftpRoots.length > 0) {
-      await Promise.all(
-        uniqueSftpRoots.map(async (vRoot) => {
-          const parsed = parseSftpVirtualRoot(vRoot);
-          if (!parsed) return;
-          await sftpBindWindowHost(parsed.hostId, parsed.remoteRoot).catch(() => null);
-        }),
+    const current = get();
+    if (opts?.mergeWithOpenTabs && current.tabs.length > 0) {
+      const { tabs } = mergeGlassTabs(
+        current.tabs,
+        current.projectRoot,
+        hydrated,
+        projectRoot,
+        activeTab?.id ?? null,
       );
+      const previous = current.tabs.find((tab) => tab.id === current.activeTabId);
+      const selected =
+        tabs.find((tab) => tab.id === current.activeTabId) ??
+        (previous &&
+          findFileTab(
+            tabs,
+            current.projectRoot,
+            previous.projectRoot ?? projectRoot,
+            previous.relPath,
+            previous.commitHash,
+          )) ??
+        tabs[0];
+      const selectedId = selected?.id ?? null;
+      set({ tabs, activeTabId: selectedId, ...syncActiveTabMirror(tabs, selectedId) });
+    } else {
+      set({
+        projectRoot: effectiveStoreRoot,
+        isOpen:
+          opts?.open ??
+          (saved.isOpen || hydratedFiles.some((t) => t.isDirty) || hydratedDb.length > 0),
+        presentation: pres,
+        lastCompactPresentation: compact,
+        dockSide: nextDockSide,
+        tabs: hydrated,
+        activeTabId: activeTab?.id ?? null,
+        secondaryTabId: null,
+        ...syncActiveTabMirror(hydrated, activeTab?.id ?? null),
+      });
     }
-
-    await Promise.all(
-      hydratedFiles.map(async (tab, index) => {
-        const entry = saved.tabs[index];
-        const tabRoot = tab.projectRoot ?? effectiveStoreRoot;
-        if (!entry || !tabRoot) return;
-        const seq = nextLoadSeq(tab.id);
-        try {
-          const loaded = await loadPeekPayload(tabRoot, tab.relPath, tab.viewMode);
-          if (resetGeneration !== gen || tabLoadSeqs.get(tab.id) !== seq) return;
-          set((s) => {
-            const updated = updateTabById(s.tabs, tab.id, (curr) => {
-              if (!curr.isDirty) {
-                return {
-                  ...curr,
-                  loading: false,
-                  fileData: loaded.fileData,
-                  diffData: loaded.diffData,
-                  draftContent: loaded.content,
-                  savedContent: loaded.content,
-                  chunkState: loaded.chunkState,
-                };
-              }
-              return {
-                ...curr,
-                loading: false,
-                fileData: loaded.fileData,
-                diffData: loaded.diffData,
-                diskChangedWhileDirty: loaded.content !== entry.savedContent,
-              };
-            });
-            return { tabs: updated, ...syncActiveTabMirror(updated, s.activeTabId) };
-          });
-        } catch {
-          if (resetGeneration !== gen || tabLoadSeqs.get(tab.id) !== seq) return;
-          set((s) => {
-            const updated = updateTabById(s.tabs, tab.id, { loading: false });
-            return { tabs: updated, ...syncActiveTabMirror(updated, s.activeTabId) };
-          });
-        }
-      }),
+    await resumeFileTabLoads(
+      makePeekAdapter(set, get),
+      hydratedFiles.filter((tab) => get().tabs.some((item) => item.id === tab.id)),
     );
   },
 
@@ -1534,7 +1254,7 @@ export const usePeekStore = create<PeekState>((set, get) => ({
     if (state.projectRoot) {
       for (const t of state.tabs) {
         if (t.commitHash === null && !t.kind?.startsWith('db-')) {
-          lspClient.closeDocument(state.projectRoot, t.relPath);
+          lspClient.closeDocument(t.projectRoot ?? state.projectRoot, t.relPath);
         }
       }
     }
@@ -1553,7 +1273,7 @@ export const usePeekStore = create<PeekState>((set, get) => ({
     if (state.projectRoot) {
       for (const t of state.tabs) {
         if (t.commitHash === null && !t.kind?.startsWith('db-')) {
-          lspClient.closeDocument(state.projectRoot, t.relPath);
+          lspClient.closeDocument(t.projectRoot ?? state.projectRoot, t.relPath);
         }
       }
     }

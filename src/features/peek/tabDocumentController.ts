@@ -27,7 +27,7 @@ export interface TabControllerAdapter {
   nextLoadSeq: (tabId: string) => number;
   isCurrentLoadSeq: (tabId: string, seq: number) => boolean;
   onDraftUpdated: (tabId: string, content: string) => void;
-  onFileDiscarded?: (relPath: string) => Promise<void>;
+  onFileDiscarded?: (relPath: string, root: string, tabId: string) => Promise<void>;
 }
 
 export async function setTabViewMode(
@@ -84,8 +84,8 @@ export async function setTabDiffScope(
   tabId: string,
   scope: GitDiffScope,
 ): Promise<void> {
-  const root = adapter.getRoot();
   const tab = adapter.getTab(tabId);
+  const root = tab?.projectRoot ?? adapter.getRoot();
   if (!root || !tab || tab.commitHash !== null) return;
 
   const seq = adapter.nextLoadSeq(tab.id);
@@ -103,12 +103,13 @@ export async function setTabDiffScope(
   try {
     const loaded = await loadPeekPayload(root, tab.relPath, 'diff', scope);
     if (!adapter.isCurrentLoadSeq(tab.id, seq)) return;
-    adapter.patchTab(tab.id, {
+    adapter.patchTab(tab.id, (current) => ({
+      ...current,
       loading: false,
       diffData: loaded.diffData,
-      draftContent: loaded.content,
-      savedContent: loaded.content,
-    });
+      draftContent: current.isDirty ? current.draftContent : loaded.content,
+      savedContent: current.isDirty ? current.savedContent : loaded.content,
+    }));
   } catch (err: unknown) {
     if (!adapter.isCurrentLoadSeq(tab.id, seq)) return;
     const errMsg = formatAppError(normalizeIpcError(err), translate());
@@ -344,8 +345,8 @@ export async function applyTabDiffHunk(
   patch: string,
   action: GitHunkAction,
 ): Promise<void> {
-  const root = adapter.getRoot();
   const tab = adapter.getTab(tabId);
+  const root = tab?.projectRoot ?? adapter.getRoot();
   if (!root || !tab || tab.commitHash !== null) return;
   await gitApplyHunk(root, tab.relPath, patch, action);
   const t = translate();
@@ -367,15 +368,15 @@ export async function discardTabChanges(
   adapter: TabControllerAdapter,
   tabId: string,
 ): Promise<void> {
-  const root = adapter.getRoot();
   const tab = adapter.getTab(tabId);
-  if (!root || !tab) return;
+  const root = tab?.projectRoot ?? adapter.getRoot();
+  if (!root || !tab || tab.commitHash !== null) return;
   await gitDiscardFile(root, tab.relPath);
   showToast(translate()('peek.discardSuccess', { path: tab.relPath }), 'info');
   void useTreeStore.getState().refreshGitStatus();
   void useTreeStore.getState().refreshAllExpanded();
   if (adapter.onFileDiscarded) {
-    await adapter.onFileDiscarded(tab.relPath);
+    await adapter.onFileDiscarded(tab.relPath, root, tab.id);
   } else {
     await reloadTabFromDisk(adapter, tab.id);
   }

@@ -181,6 +181,41 @@ export function updateTabById(
   });
 }
 
+export function mergeGlassTabs(
+  existingTabs: GlassTabState[],
+  existingRoot: string | null,
+  incomingTabs: GlassTabState[],
+  projectRoot: string,
+  incomingActiveTabId: string | null,
+) {
+  const merged = [...existingTabs];
+  let nextActive: string | null = null;
+  for (const rawTab of incomingTabs) {
+    const tab = rawTab.projectRoot ? rawTab : { ...rawTab, projectRoot };
+    const match = merged.findIndex(
+      (other) =>
+        other.id === tab.id ||
+        ((other.projectRoot ?? existingRoot) === tab.projectRoot &&
+          other.relPath === tab.relPath &&
+          other.commitHash === tab.commitHash),
+    );
+    const existing = merged[match];
+    let selected = tab;
+    if (
+      !existing ||
+      (existing.isDirty && tab.isDirty && existing.draftContent !== tab.draftContent)
+    ) {
+      merged.push(tab);
+    } else if (tab.isDirty) {
+      merged[match] = tab;
+    } else {
+      selected = existing;
+    }
+    if (tab.id === (incomingActiveTabId ?? incomingTabs[0]?.id)) nextActive = selected.id;
+  }
+  return { tabs: merged, activeTabId: nextActive ?? merged[0]?.id ?? null };
+}
+
 export function buildHotExitSnapshot(
   tabs: readonly GlassTabState[],
   activeTabId: string | null,

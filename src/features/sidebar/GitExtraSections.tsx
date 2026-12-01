@@ -5,7 +5,7 @@ import { formatAppError, useI18n } from '@/core/i18n';
 import { gitLog, gitStashAction, gitStashList, normalizeIpcError } from '@/core/ipc';
 import { useToastStore } from '@/core/toast';
 import { SkinIcon } from '@/design-system/icons';
-import { usePeekStore } from '@/features/peek';
+import { openWorkspaceFile } from '@/features/peek';
 import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
 import { GIT_STATUS_BADGE, gitStatusToneClass } from './gitTreeHelpers';
@@ -297,9 +297,10 @@ export function GitExtraSections({
                                   type="button"
                                   data-tooltip={file.relPath}
                                   onClick={() =>
-                                    void usePeekStore
-                                      .getState()
-                                      .openCommitDiff(entry.hash, entry.shortHash, file.relPath)
+                                    void openWorkspaceFile(file.relPath, {
+                                      projectRoot,
+                                      revision: { hash: entry.hash, shortHash: entry.shortHash },
+                                    })
                                   }
                                   className="flex w-full cursor-pointer items-center justify-between gap-1.5 rounded-[4px] px-1.5 py-0.5 text-left text-[10.5px] text-secondary hover:bg-hover hover:text-primary"
                                 >

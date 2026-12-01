@@ -478,7 +478,7 @@ fn corner_preferences_survive_offline_restart_without_reading_secrets(
 }
 
 #[derive(Debug)]
-struct OnlyPeer(String);
+pub(super) struct OnlyPeer(pub(super) String);
 impl super::identity::PeerAdmissionGate for OnlyPeer {
     fn is_peer_admitted(&self, id: &str) -> bool {
         self.0 == id
@@ -555,36 +555,90 @@ async fn ordered_handoffs_and_final_position_cross_real_quic(
             datagrams.push(PointerSample::decode(&incoming.read_datagram().await?));
         }
         assert!(datagrams.contains(&Some(first_move)) && datagrams.contains(&Some(last)));
-        let next = PointerSample {
-            capture: 24,
-            ..first
-        };
-        channel.control(&out, KvmControlFrame::ScreenLeave);
-        channel.control(&out, enter(next));
-        assert!(matches!(
-            read_json_frame(&mut wire).await?,
-            KvmControlFrame::ScreenLeave
-        ));
-        assert!(
-            matches!(read_json_frame(&mut wire).await?, KvmControlFrame::ScreenEnter { pointer, .. } if pointer == next)
-        );
-        // Ignore the motion datagram, as if it arrived before the receiver accepted entry.
-        // Even a quick move and return must deliver its first step before leaving.
-        let step = PointerSample {
-            seq: 1,
-            point: Point::new(12, 540),
-            ..next
-        };
-        channel.motion(&out, step);
-        channel.control(&out, KvmControlFrame::ScreenLeave);
-        assert!(
-            matches!(read_json_frame(&mut wire).await?, KvmControlFrame::Pointer { pointer } if pointer == step)
-        );
-        assert!(matches!(
-            read_json_frame(&mut wire).await?,
-            KvmControlFrame::ScreenLeave
-        ));
-        Ok::<_, Box<dyn std::error::Error>>(())
+        assert_immediate_returns(&channel, &out, &mut wire, first, enter).await
     };
     tokio::time::timeout(std::time::Duration::from_secs(5), exchange).await?
+}
+
+async fn assert_immediate_returns(
+    channel: &super::kvm_channel::KvmChannel,
+    sender: &quinn::Connection,
+    receiver: &mut quinn::RecvStream,
+    first: PointerSample,
+    enter: impl Fn(PointerSample) -> KvmControlFrame,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use super::kvm_pointer::Point;
+    use super::transport::read_json_frame;
+
+    let next = PointerSample {
+        capture: 24,
+        ..first
+    };
+    channel.control(
+        sender,
+        KvmControlFrame::ScreenLeave {
+            returned_capture: Some(first.capture),
+        },
+    );
+    channel.control(sender, enter(next));
+    assert!(matches!(
+        read_json_frame(receiver).await?,
+        KvmControlFrame::ScreenLeave { returned_capture: Some(id) } if id == first.capture
+    ));
+    assert!(
+        matches!(read_json_frame(receiver).await?, KvmControlFrame::ScreenEnter { pointer, .. } if pointer == next)
+    );
+    // Ignore the motion datagram, as if it arrived before the receiver accepted entry.
+    // Even a quick move and return must deliver its first step before leaving.
+    let step = PointerSample {
+        seq: 1,
+        point: Point::new(12, 540),
+        ..next
+    };
+    channel.motion(sender, step);
+    channel.control(
+        sender,
+        KvmControlFrame::ScreenLeave {
+            returned_capture: Some(next.capture),
+        },
+    );
+    assert!(
+        matches!(read_json_frame(receiver).await?, KvmControlFrame::Pointer { pointer } if pointer == step)
+    );
+    assert!(matches!(
+        read_json_frame(receiver).await?,
+        KvmControlFrame::ScreenLeave { returned_capture: Some(id) } if id == next.capture
+    ));
+    // Both captures finish before the 24 ms tail timer. Neither tail may cross its leave.
+    for capture in [25, 26] {
+        let entry = PointerSample { capture, ..first };
+        channel.control(sender, enter(entry));
+        for seq in 1..=3 {
+            channel.motion(sender, PointerSample { seq, ..entry });
+        }
+        channel.control(
+            sender,
+            KvmControlFrame::ScreenLeave {
+                returned_capture: Some(capture),
+            },
+        );
+    }
+    for capture in [25, 26] {
+        assert!(matches!(
+            read_json_frame(receiver).await?,
+            KvmControlFrame::ScreenEnter { pointer, .. } if pointer.capture == capture
+        ));
+        for seq in [1, 3] {
+            let frame = read_json_frame(receiver).await?;
+            assert!(
+                matches!(frame, KvmControlFrame::Pointer { pointer } if pointer.capture == capture && pointer.seq == seq),
+                "expected capture {capture} position {seq} before leave, received {frame:?}"
+            );
+        }
+        assert!(matches!(
+            read_json_frame(receiver).await?,
+            KvmControlFrame::ScreenLeave { returned_capture: Some(id) } if id == capture
+        ));
+    }
+    Ok(())
 }
