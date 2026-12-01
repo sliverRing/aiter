@@ -282,6 +282,15 @@ impl WindowRegistry {
             .unwrap_or((WorkspaceKind::Welcome, None, None))
     }
 
+    pub fn is_open_workspace(&self, label: &str) -> bool {
+        self.inner.lock().is_ok_and(|registry| {
+            registry
+                .windows
+                .get(label)
+                .is_some_and(|entry| entry.kind != WorkspaceKind::Welcome)
+        })
+    }
+
     pub fn find_live_remote_window<F>(&self, host_id: &str, is_live: F) -> Option<String>
     where
         F: Fn(&str) -> bool,
@@ -712,6 +721,19 @@ fn is_linked_git_worktree_of(req_dir: &std::path::Path, bound_dir: &std::path::P
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_open_workspaces_track_window_geometry() {
+        let registry = WindowRegistry::new_with_main();
+        assert!(!registry.is_open_workspace("main"));
+        assert!(!registry.is_open_workspace("unknown"));
+        registry.register_local_project("main", "/repo/project");
+        assert!(registry.is_open_workspace("main"));
+        registry.set_kind("db", WorkspaceKind::DatabaseWorkbench);
+        assert!(registry.is_open_workspace("db"));
+        registry.set_kind("main", WorkspaceKind::Welcome);
+        assert!(!registry.is_open_workspace("main"));
+    }
 
     #[test]
     fn registers_projects_prunes_dead_windows_and_resolves_fs_provider() {

@@ -13,13 +13,17 @@ vi.mock('@/core/ipc', () => ({
   ptyWrite: ipcMocks.ptyWrite,
   ptyWriteBatch: ipcMocks.ptyWriteBatch,
   windowNotify: ipcMocks.windowNotify,
-  historySnapshotSave: vi.fn(() => Promise.resolve(null)),
   ptyReadTail: vi.fn(() => Promise.resolve({ ptyId: 'pty-1', lines: [] })),
   settingsSave: vi.fn(() => Promise.resolve()),
   openExternalUrl: vi.fn(() => Promise.resolve()),
 }));
 
 import type { CliPreset, ProjectConfig } from '@/core/contracts/generated';
+import {
+  peekClosedHistoryLength,
+  popAndRestoreClosedHistory,
+  pushClosedHistory,
+} from '@/core/shortcuts/closedItemsHistory';
 import { useToastStore } from '@/core/toast';
 import { useSkinStore } from '@/skins';
 import { useDraftStore } from './draftStore';
@@ -422,11 +426,10 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
     expect(useToastStore.getState().toast?.tone).toBe('info');
   });
 
-  it('tracks ReopenClosedStack up to 20 items, skips empty launchers, and restores snapshots', () => {
+  it('keeps the last 20 closed items and restores the selected project layout', async () => {
     const store = useTerminalStore.getState();
     store.initForProject(makeConfig([], null), [CODEX_PRESET]);
 
-    // Empty launcher close should not push onto closedStack
     const initialTab = useTerminalStore.getState().tabs[0];
     if (!initialTab) return;
     store.launchPanePreset(initialTab.focusedPaneId, CODEX_PRESET, false);
@@ -441,9 +444,8 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
       useTerminalStore.getState().closeTabForce(tab.id);
     }
 
-    const stack = useTerminalStore.getState().closedStack;
-    expect(stack).toHaveLength(20);
-    expect(useTerminalStore.getState().reopenLastClosed()).toBe(true);
+    expect(peekClosedHistoryLength()).toBe(20);
+    expect(await popAndRestoreClosedHistory()).toBe(true);
     const reopenedTab = useTerminalStore.getState().tabs[1];
     expect(reopenedTab).toBeDefined();
     if (!reopenedTab) return;
@@ -454,37 +456,117 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
       '/repo/aiter/pkg-21',
     );
 
-    // Apply layout snapshot restores customTitle, liveCwd, and ghostTailLines cleanly
-    useTerminalStore.getState().applyLayoutSnapshot({
-      activeTabId: 'snap-1',
-      tabs: [
-        {
-          id: 'snap-1',
-          title: 'TimeMachine Tab',
-          customTitle: true,
-          focusedLeafIndex: 0,
-          zoomedLeafIndex: null,
-          root: {
-            type: 'leaf',
-            presetId: 'codex',
-            title: 'Codex',
-            customTitle: false,
-            liveCwd: '/repo/aiter/packages/core',
-            worktreeRoot: null,
-            worktreeBranch: null,
-            aiSessionId: 'sess-xyz',
-            ghostTailLines: ['prev line 1', 'prev line 2'],
-            workbenchState: null,
+    store.initForProject(
+      makeConfig(
+        [
+          {
+            id: 'snap-1',
+            title: 'TimeMachine Tab',
+            customTitle: true,
+            focusedLeafIndex: 0,
+            zoomedLeafIndex: null,
+            root: {
+              type: 'leaf',
+              presetId: 'codex',
+              title: 'Codex',
+              customTitle: false,
+              liveCwd: '/repo/aiter/packages/core',
+              worktreeRoot: null,
+              worktreeBranch: null,
+              aiSessionId: 'sess-xyz',
+              ghostTailLines: ['prev line 1', 'prev line 2'],
+              workbenchState: null,
+            },
           },
-        },
-      ],
-    });
+        ],
+        'snap-1',
+      ),
+      [CODEX_PRESET],
+    );
     const snapped = useTerminalStore.getState();
     expect(snapped.tabs).toHaveLength(1);
     expect(snapped.tabs[0]?.customTitle).toBe(true);
     const snappedPane = snapped.panes[snapped.tabs[0]?.focusedPaneId ?? ''];
     expect(snappedPane?.liveCwd).toBe('/repo/aiter/packages/core');
     expect(snappedPane?.ghostTailLines).toEqual(['prev line 1', 'prev line 2']);
+  });
+
+  it('撤回按钮只消费本次关闭，其他对象仍按关闭顺序由快捷键找回', async () => {
+    const store = useTerminalStore.getState();
+    store.initForProject(makeConfig([], null), []);
+    store.createTab();
+    const id = useTerminalStore.getState().activeTabId ?? '';
+    store.renameTab(id, '联调');
+    store.closeTabForce(id);
+    const undo = useToastStore.getState().toast?.action;
+    expect(undo?.shortcut).toBe('terminal.reopenClosed');
+    const reopenFile = vi.fn(() => true);
+    pushClosedHistory({ source: 'peek', restore: reopenFile });
+    expect(useToastStore.getState().toast).toBeNull();
+
+    undo?.onClick();
+    expect(useTerminalStore.getState().tabs.map((tab) => tab.title)).toContain('联调');
+    expect(reopenFile).not.toHaveBeenCalled();
+    undo?.onClick();
+    expect(useTerminalStore.getState().tabs).toHaveLength(2);
+    expect(await popAndRestoreClosedHistory()).toBe(true);
+    expect(reopenFile).toHaveBeenCalledTimes(1);
+    expect(await popAndRestoreClosedHistory()).toBe(false);
+  });
+
+  it('批量关闭可一次恢复原标题、顺序和焦点', async () => {
+    const store = useTerminalStore.getState();
+    store.initForProject(makeConfig([], null), []);
+    for (const name of ['A', 'B', 'C', 'D']) {
+      if (name !== 'A') store.createTab();
+      store.renameTab(useTerminalStore.getState().activeTabId ?? '', name);
+    }
+    const keep = useTerminalStore.getState().tabs[1];
+    if (!keep) throw new Error('缺少第二个视图');
+    store.closeOtherTabsForce(keep.id);
+    expect(useTerminalStore.getState().tabs).toEqual([keep]);
+    expect(await popAndRestoreClosedHistory()).toBe(true);
+    const restored = useTerminalStore.getState();
+    expect(restored.tabs.map((tab) => tab.title)).toEqual(['A', 'B', 'C', 'D']);
+    expect(restored.activeTabId).toBe(restored.tabs[3]?.id);
+    expect(peekClosedHistoryLength()).toBe(0);
+  });
+
+  it('关闭最后窗格后撤回原视图，保住已经使用的新视图，跨项目的旧撤回失效', () => {
+    const store = useTerminalStore.getState();
+    const config = makeConfig([], null);
+    store.initForProject(config, [CODEX_PRESET]);
+    const first = useTerminalStore.getState().tabs[0];
+    if (!first) throw new Error('缺少活动视图');
+    store.renameTab(first.id, '原来的视图');
+    store.launchPanePreset(first.focusedPaneId, CODEX_PRESET);
+    store.closePaneForce(first.focusedPaneId);
+    useToastStore.getState().toast?.action?.onClick();
+    expect(useTerminalStore.getState().tabs.map((tab) => tab.title)).toEqual(['原来的视图']);
+    store.closeTabForce(useTerminalStore.getState().activeTabId ?? '');
+    const undo = useToastStore.getState().toast?.action;
+    store.renameTab(useTerminalStore.getState().activeTabId ?? '', '新工作');
+    undo?.onClick();
+    expect(useTerminalStore.getState().tabs.map((tab) => tab.title)).toEqual([
+      '原来的视图',
+      '新工作',
+    ]);
+    store.closeTabForce(useTerminalStore.getState().activeTabId ?? '');
+    const oldUndo = useToastStore.getState().toast?.action;
+    store.initForProject({ ...config, path: '/repo/other' }, []);
+    expect(useToastStore.getState().toast).toBeNull();
+    oldUndo?.onClick();
+    expect(useTerminalStore.getState().tabs).toHaveLength(1);
+    expect(useTerminalStore.getState().tabs.map((tab) => tab.title)).not.toContain('原来的视图');
+
+    store.createTab();
+    store.closeTabForce(useTerminalStore.getState().activeTabId ?? '');
+    const projectUndo = useToastStore.getState().toast?.action;
+    store.initForScratch([], '/tmp');
+    expect(useToastStore.getState().toast).toBeNull();
+    projectUndo?.onClick();
+    expect(useTerminalStore.getState().tabs).toHaveLength(1);
+    expect(peekClosedHistoryLength()).toBe(0);
   });
 
   it('builds exact aiSessionId resume/fork args, launches exact AI sessions, and writes raw commands', () => {

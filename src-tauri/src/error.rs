@@ -31,6 +31,7 @@ pub enum ErrorCode {
     TunnelError,
     DbError,
     DbReadOnlyBlocked,
+    DbReplaceUnsupported,
     DbUnsafeQueryBlocked,
     DbDriverError,
     Timeout,

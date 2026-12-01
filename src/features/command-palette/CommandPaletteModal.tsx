@@ -222,14 +222,6 @@ export function CommandPaletteModal() {
       run: wrap(() => useHistoryStore.getState().setOpen(true, 'drafts')),
     },
     {
-      id: 'snapshots-templates',
-      category: t('palette.catWorkspace'),
-      label: t('palette.cmdSnapshotsTemplates'),
-      search: 'snapshot template layout workspace save restore',
-      icon: 'resume-session',
-      run: wrap(() => useHistoryStore.getState().setOpen(true, 'snapshots')),
-    },
-    {
       id: 'close-workspace',
       category: t('palette.catWorkspace'),
       label: t('palette.cmdCloseWorkspace'),

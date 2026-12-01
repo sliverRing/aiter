@@ -90,6 +90,20 @@ export async function peerLinkRevealBeam(beamId: string): Promise<void> {
   return invokeCommand<void>('peer_link_reveal_beam', { beamId });
 }
 
+/** Dial a trusted peer right away (no pairing) and reset its reconnect backoff. */
+export async function peerLinkConnectPeer(nodeId: string): Promise<PeerLinkStatusSnapshot> {
+  return invokeCommand<PeerLinkStatusSnapshot>('peer_link_connect_peer', { nodeId });
+}
+
+export async function peerLinkCancelBeam(beamId: string): Promise<void> {
+  return invokeCommand<void>('peer_link_cancel_beam', { beamId });
+}
+
+/** Full text of a text beam whose snapshot preview was truncated. */
+export async function peerLinkGetBeamText(beamId: string): Promise<string> {
+  return invokeCommand<string>('peer_link_get_beam_text', { beamId });
+}
+
 export function peerLinkSetProtectedCorner(
   corner: KvmCorner,
   enabled: boolean,

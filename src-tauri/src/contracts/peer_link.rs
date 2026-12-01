@@ -73,6 +73,69 @@ pub enum PeerBeamKind {
     File,
 }
 
+/// Link health of a trusted peer as seen by this node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "kebab-case")]
+#[ts(export)]
+pub enum PeerConnectionState {
+    /// Not connected and no dial in flight.
+    Offline,
+    /// First dial in flight.
+    Connecting,
+    /// Connected with a smoothed RTT good enough for KVM.
+    Live,
+    /// Connected, but smoothed RTT is above the KVM threshold.
+    Degraded,
+    /// Lost a previous live connection and is dialing again.
+    Reconnecting,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "kebab-case")]
+#[ts(export)]
+pub enum PeerBeamDirection {
+    Outgoing,
+    Incoming,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "kebab-case")]
+#[ts(export)]
+pub enum PeerBeamTransferPhase {
+    Transferring,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+/// Throttled (100–200ms) progress event for one beam transfer.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct PeerBeamProgress {
+    pub beam_id: String,
+    pub node_id: String,
+    pub direction: PeerBeamDirection,
+    pub title: String,
+    #[ts(type = "number")]
+    pub transferred_bytes: u64,
+    #[ts(type = "number")]
+    pub total_bytes: u64,
+    pub phase: PeerBeamTransferPhase,
+    /// Stable i18n reason key on failure (e.g. `beamTooLarge`, `peerOffline`).
+    pub error_reason: Option<String>,
+}
+
+/// Why the native KVM helper cannot capture or inject input right now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "kebab-case")]
+#[ts(export)]
+pub enum KvmCaptureIssue {
+    EventTapUnavailable,
+    InputHookUnavailable,
+    SecureInputActive,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
@@ -99,6 +162,7 @@ pub struct TrustedPeerInfo {
     pub scope: PeerCapabilityScope,
     pub last_addr: Option<String>,
     pub connected: bool,
+    pub connection_state: PeerConnectionState,
     pub rtt_ms: Option<u32>,
     pub kvm_edge: Option<KvmEdgeSide>,
     pub kvm_offset: i16,
@@ -139,7 +203,9 @@ pub struct PeerBeamItem {
     pub from_name: String,
     pub kind: PeerBeamKind,
     pub title: String,
+    /// Preview only (≤ 4 KiB). Fetch the full text with `peer_link_get_beam_text`.
     pub text_content: Option<String>,
+    pub text_truncated: bool,
     #[ts(type = "number")]
     pub byte_len: u64,
     pub saved_path: Option<String>,
@@ -163,6 +229,7 @@ pub struct PeerKvmStatus {
     pub protected_corners: Vec<KvmCorner>,
     pub local_screen_width: u32,
     pub local_screen_height: u32,
+    pub capture_issue: Option<KvmCaptureIssue>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -204,6 +271,9 @@ pub struct PeerBeamSendRequest {
     pub text: Option<String>,
     pub file_path: Option<String>,
     pub from_clipboard: bool,
+    /// Frontend-generated id so progress events can be matched before the call returns.
+    #[serde(default)]
+    pub client_beam_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

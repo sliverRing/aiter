@@ -4,8 +4,7 @@ use tauri::State;
 
 use crate::contracts::{
     AiSessionBindRequest, AiSessionDetail, AiSessionSummary, CommandHistoryEntry,
-    DraftHistoryEntry, HistoryScope, HotExitState, NamedLayoutTemplate, ProjectLastLayout,
-    SessionCliKind, WindowRestorePlan, WorkspaceSnapshotRecord,
+    DraftHistoryEntry, HistoryScope, HotExitState, SessionCliKind, WindowRestorePlan,
 };
 use crate::error::{AppError, ErrorCode};
 use crate::services::history::AiSessionQuery;
@@ -57,100 +56,6 @@ pub async fn history_windows_restore_plan(
 pub async fn history_heartbeat_ack(state: State<'_, AppState>) -> Result<(), AppError> {
     let svc = state.history_service.clone();
     tauri::async_runtime::spawn_blocking(move || svc.ack_boot_heartbeat())
-        .await
-        .map_err(|err| AppError::new(ErrorCode::ConfigIoError, err.to_string()))?
-}
-
-#[tauri::command]
-pub async fn history_snapshots_list(
-    window: tauri::Window,
-    state: State<'_, AppState>,
-    project_root: String,
-) -> Result<Vec<WorkspaceSnapshotRecord>, AppError> {
-    state
-        .window_registry
-        .authorize_project_root(window.label(), &project_root)?;
-    let svc = state.history_service.clone();
-    tauri::async_runtime::spawn_blocking(move || svc.list_snapshots(&project_root))
-        .await
-        .map_err(|err| AppError::new(ErrorCode::ConfigIoError, err.to_string()))?
-}
-
-#[tauri::command]
-pub async fn history_snapshot_save(
-    window: tauri::Window,
-    state: State<'_, AppState>,
-    project_root: String,
-    label: Option<String>,
-    pinned: bool,
-    layout: ProjectLastLayout,
-) -> Result<WorkspaceSnapshotRecord, AppError> {
-    state
-        .window_registry
-        .authorize_project_root(window.label(), &project_root)?;
-    let svc = state.history_service.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        svc.save_snapshot(&project_root, label.as_deref(), pinned, &layout)
-    })
-    .await
-    .map_err(|err| AppError::new(ErrorCode::ConfigIoError, err.to_string()))?
-}
-
-#[tauri::command]
-pub async fn history_snapshot_toggle_pin(
-    state: State<'_, AppState>,
-    snapshot_id: String,
-) -> Result<WorkspaceSnapshotRecord, AppError> {
-    let svc = state.history_service.clone();
-    tauri::async_runtime::spawn_blocking(move || svc.toggle_pin_snapshot(&snapshot_id))
-        .await
-        .map_err(|err| AppError::new(ErrorCode::ConfigIoError, err.to_string()))?
-}
-
-#[tauri::command]
-pub async fn history_snapshot_delete(
-    state: State<'_, AppState>,
-    snapshot_id: String,
-) -> Result<(), AppError> {
-    let svc = state.history_service.clone();
-    tauri::async_runtime::spawn_blocking(move || svc.delete_snapshot(&snapshot_id))
-        .await
-        .map_err(|err| AppError::new(ErrorCode::ConfigIoError, err.to_string()))?
-}
-
-#[tauri::command]
-pub async fn history_layouts_list(
-    state: State<'_, AppState>,
-    project_root: Option<String>,
-) -> Result<Vec<NamedLayoutTemplate>, AppError> {
-    let svc = state.history_service.clone();
-    tauri::async_runtime::spawn_blocking(move || svc.list_layout_templates(project_root.as_deref()))
-        .await
-        .map_err(|err| AppError::new(ErrorCode::ConfigIoError, err.to_string()))?
-}
-
-#[tauri::command]
-pub async fn history_layout_save(
-    state: State<'_, AppState>,
-    name: String,
-    project_root: Option<String>,
-    layout: ProjectLastLayout,
-) -> Result<NamedLayoutTemplate, AppError> {
-    let svc = state.history_service.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        svc.save_layout_template(&name, project_root.as_deref(), &layout)
-    })
-    .await
-    .map_err(|err| AppError::new(ErrorCode::ConfigIoError, err.to_string()))?
-}
-
-#[tauri::command]
-pub async fn history_layout_delete(
-    state: State<'_, AppState>,
-    template_id: String,
-) -> Result<(), AppError> {
-    let svc = state.history_service.clone();
-    tauri::async_runtime::spawn_blocking(move || svc.delete_layout_template(&template_id))
         .await
         .map_err(|err| AppError::new(ErrorCode::ConfigIoError, err.to_string()))?
 }

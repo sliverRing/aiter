@@ -50,7 +50,6 @@ export function EmbeddedWorkbenchPane({
   const selectTab = useWorkbenchPanesStore((s) => s.selectTab);
   const closeTab = useWorkbenchPanesStore((s) => s.closeTab);
   const reorderTab = useWorkbenchPanesStore((s) => s.reorderTab);
-  const removePane = useWorkbenchPanesStore((s) => s.removePane);
   const floatBackToGlass = useWorkbenchPanesStore((s) => s.floatBackToGlass);
   const detachPaneToWindow = useWorkbenchPanesStore((s) => s.detachPaneToWindow);
   const updateTabDraft = useWorkbenchPanesStore((s) => s.updateTabDraft);
@@ -129,13 +128,11 @@ export function EmbeddedWorkbenchPane({
         body: t('peek.unsavedCloseBody', { path: dirtyTab.relPath }),
         confirmLabel: t('confirm.dontSaveAction'),
         onConfirm: () => {
-          removePane(paneId);
           closePaneForce(paneId);
         },
       });
       return;
     }
-    removePane(paneId);
     closePaneForce(paneId);
   };
 

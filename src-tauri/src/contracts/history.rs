@@ -1,33 +1,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::{PeekViewMode, ProjectLastLayout, SshEnvTag, WorkspaceKind};
-
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(export)]
-pub struct WorkspaceSnapshotRecord {
-    pub id: String,
-    pub project_root: String,
-    pub created_at: String,
-    pub label: Option<String>,
-    pub pinned: bool,
-    pub tab_count: u32,
-    pub pane_count: u32,
-    pub layout: ProjectLastLayout,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(export)]
-pub struct NamedLayoutTemplate {
-    pub id: String,
-    pub name: String,
-    pub project_root: Option<String>,
-    pub created_at: String,
-    pub updated_at: String,
-    pub layout: ProjectLastLayout,
-}
+use super::{PeekViewMode, SshEnvTag, WorkspaceKind};
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]

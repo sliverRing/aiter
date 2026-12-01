@@ -549,7 +549,7 @@ export const useWorkbenchPanesStore = create<WorkbenchPanesState>((set, get) => 
     const remaining = pane.tabs.filter((t) => t.id !== tabId);
     if (remaining.length === 0) {
       get().removePane(paneId);
-      useTerminalStore.getState().closePaneForce(paneId);
+      useTerminalStore.getState().closePaneForce(paneId, { recordHistory: false });
       return;
     }
     const nextActiveId =
@@ -767,7 +767,7 @@ export const useWorkbenchPanesStore = create<WorkbenchPanesState>((set, get) => 
       delete next[paneId];
       return { panes: next };
     });
-    useTerminalStore.getState().closePaneForce(paneId);
+    useTerminalStore.getState().closePaneForce(paneId, { recordHistory: false });
   },
 
   detachPaneToWindow: async (paneId) => {
@@ -795,7 +795,7 @@ export const useWorkbenchPanesStore = create<WorkbenchPanesState>((set, get) => 
       presentation: 'overlay',
     });
     get().removePane(paneId);
-    useTerminalStore.getState().closePaneForce(paneId);
+    useTerminalStore.getState().closePaneForce(paneId, { recordHistory: false });
   },
 }));
 

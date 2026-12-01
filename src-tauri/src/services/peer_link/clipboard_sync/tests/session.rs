@@ -42,13 +42,18 @@ fn service(directory: &Path) -> TestResult<(Arc<PeerLinkService>, UnboundedRecei
     Ok((service, received))
 }
 
-fn session(service: &Arc<PeerLinkService>, connection: &Connection) -> TestResult<JoinHandle<()>> {
+fn session(
+    service: &Arc<PeerLinkService>,
+    connection: &Connection,
+    outbound: bool,
+) -> TestResult<JoinHandle<()>> {
     let peer_id = extract_peer_node_id(connection).ok_or("Missing mTLS peer identity")?;
     Ok(tokio::spawn(activate_trusted_session(
         Arc::clone(service),
         peer_id,
         connection.clone(),
         None,
+        outbound,
     )))
 }
 
@@ -66,6 +71,7 @@ async fn send_manual_drops(
             text: Some(text.into()),
             file_path: None,
             from_clipboard: false,
+            client_beam_id: None,
         })
         .await?;
     let items = receiver.snapshot().recent_beams;
@@ -88,6 +94,7 @@ async fn send_manual_drops(
             text: None,
             file_path: Some(path.to_str().ok_or("Non-UTF8 temporary path")?.into()),
             from_clipboard: false,
+            client_beam_id: None,
         })
         .await?;
     let items = receiver.snapshot().recent_beams;
@@ -105,12 +112,14 @@ async fn send_manual_drops(
         .map_err(|_| "Pending deliveries unavailable")?;
     assert_eq!(held.len(), 2);
     assert_eq!(
-        held.get(&file.id).map(Vec::as_slice),
-        Some(bytes.as_slice())
+        held.get(&file.id)
+            .and_then(crate::services::peer_link::beam::StoredBeam::test_bytes),
+        Some(bytes.to_vec())
     );
     assert_eq!(
-        held.get(&snippet.id).map(Vec::as_slice),
-        Some(text.as_bytes())
+        held.get(&snippet.id)
+            .and_then(crate::services::peer_link::beam::StoredBeam::test_bytes),
+        Some(text.as_bytes().to_vec())
     );
     Ok(())
 }
@@ -143,8 +152,8 @@ async fn trusted_sessions_reject_auto_beams_and_queue_only_manual_drops() -> Tes
         let (mac_link, win_link) = connect(mac_id, win_id, Arc::default()).await?;
         assert!(mac.snapshot().recent_beams.is_empty());
         assert!(win.snapshot().recent_beams.is_empty());
-        let mac_session = session(&mac, &mac_link.connection)?;
-        let win_session = session(&win, &win_link.connection)?;
+        let mac_session = session(&mac, &mac_link.connection, true)?;
+        let win_session = session(&win, &win_link.connection, false)?;
 
         // Invalid UTF-8 fails before this own-device receive path opens the OS clipboard.
         let mut invalid = text_packet("");

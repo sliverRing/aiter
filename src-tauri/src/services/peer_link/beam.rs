@@ -1,20 +1,38 @@
+mod capture;
+pub(crate) mod clip;
+pub(crate) mod inbound;
+mod service;
+pub(crate) mod store;
+pub(crate) mod store_io;
+pub(crate) mod stream;
+pub(crate) mod transfers;
+pub(crate) mod wire;
+
 use std::borrow::Cow;
-use std::fs::{self, OpenOptions};
-use std::io::{Cursor, Write};
-use std::path::{Path, PathBuf};
+use std::io::Cursor;
 
-use arboard::{Clipboard, ImageData};
-use chrono::Utc;
-use serde::{Deserialize, Serialize};
+use arboard::ImageData;
+use sha2::{Digest, Sha256};
 
-use crate::contracts::{PeerBeamItem, PeerBeamKind, PeerBeamSendRequest, PeerCapabilityScope};
+use crate::contracts::PeerBeamKind;
 use crate::error::{AppError, ErrorCode};
 
-const MAX_BEAM_BYTES: usize = 50 * 1024 * 1024;
-pub(super) const MAX_CLIPBOARD_BYTES: usize = 20 * 1024 * 1024;
+pub(crate) use self::capture::{capture_edge_clipboard, CaptureOptions, CaptureResult};
+#[cfg(test)]
+pub(crate) use self::store::materialize_inbound_beam;
+pub(crate) use self::store::StoredBeam;
+#[cfg(test)]
+use self::store::{apply_auto_clipboard, materialize_with_clipboard, sniff_mime, ClipboardContent};
+pub(crate) use self::transfers::BeamRuntime;
+#[cfg(test)]
+use self::wire::MAX_CLIPBOARD_BYTES;
+pub(crate) use self::wire::{BeamHeader, BeamSource, PartFormat, WirePart};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// Snapshot previews never carry more than this many bytes of text (BEAM-06).
+pub(crate) const PREVIEW_BYTES: usize = 4096;
+
+/// One in-memory Beam with a single representation (manual text, tests).
+#[derive(Debug, Clone)]
 pub struct BeamWirePacket {
     pub id: String,
     pub kind: PeerBeamKind,
@@ -23,269 +41,177 @@ pub struct BeamWirePacket {
     pub payload: Vec<u8>,
 }
 
-pub fn build_outbound_beam(req: &PeerBeamSendRequest) -> Result<BeamWirePacket, AppError> {
-    let id = uuid::Uuid::new_v4().to_string();
-    if req.from_clipboard {
-        return read_system_clipboard_beam(id, false);
-    }
-    if let Some(file_path) = req.file_path.as_deref().filter(|s| !s.trim().is_empty()) {
-        let p = Path::new(file_path.trim());
-        let meta = fs::metadata(p)
-            .map_err(|e| AppError::new(ErrorCode::FsError, format!("Cannot read file: {e}")))?;
-        let len = usize::try_from(meta.len()).unwrap_or(usize::MAX);
-        if len > MAX_BEAM_BYTES {
-            return Err(AppError::new(
-                ErrorCode::InvalidInput,
-                "Beam file exceeds 50 MiB safety limit",
-            ));
-        }
-        let payload = fs::read(p)
-            .map_err(|e| AppError::new(ErrorCode::FsError, format!("Read failed: {e}")))?;
-        let file_name = p
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("beam.bin")
-            .to_string();
-        let is_png = Path::new(&file_name)
-            .extension()
-            .and_then(|s| s.to_str())
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("png"));
-        return Ok(BeamWirePacket {
-            id,
-            kind: if is_png {
-                PeerBeamKind::ImagePng
-            } else {
-                PeerBeamKind::File
-            },
-            title: file_name,
-            auto_clipboard: false,
-            payload,
-        });
-    }
-    if let Some(text) = req.text.as_deref().filter(|s| !s.is_empty()) {
-        if text.len() > MAX_BEAM_BYTES {
-            return Err(AppError::new(
-                ErrorCode::InvalidInput,
-                "Beam text exceeds 50 MiB limit",
-            ));
-        }
-        let first_line = text.lines().next().unwrap_or("Text snippet");
-        let title: String = first_line.chars().take(48).collect();
-        return Ok(BeamWirePacket {
-            id,
-            kind: PeerBeamKind::Text,
-            title: if title.trim().is_empty() {
-                "Text snippet".to_string()
-            } else {
-                title
-            },
-            auto_clipboard: false,
-            payload: text.as_bytes().to_vec(),
-        });
-    }
-    Err(AppError::new(ErrorCode::InvalidInput, "Empty Beam request"))
+/// Clipboard representations captured and written together (CLIP-02).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ClipBundle {
+    pub id: String,
+    pub title: String,
+    pub text: Option<String>,
+    pub html: Option<String>,
+    pub png: Option<Vec<u8>>,
+    /// Echo-suppression key; independent of PNG encoder output.
+    pub digest: [u8; 32],
 }
 
-pub fn capture_edge_clipboard_beam() -> Option<BeamWirePacket> {
-    read_system_clipboard_beam(uuid::Uuid::new_v4().to_string(), true).ok()
-}
-
-fn read_system_clipboard_beam(
-    id: String,
-    auto_clipboard: bool,
-) -> Result<BeamWirePacket, AppError> {
-    let mut cb = Clipboard::new()
-        .map_err(|e| AppError::new(ErrorCode::ClipboardError, format!("Clipboard init: {e}")))?;
-
-    if let Ok(img) = cb.get_image() {
-        if img.width > 0 && img.height > 0 {
-            let png_bytes = encode_rgba_to_png(img.width, img.height, &img.bytes)?;
-            if png_bytes.len() <= MAX_CLIPBOARD_BYTES {
-                return Ok(BeamWirePacket {
-                    id,
-                    kind: PeerBeamKind::ImagePng,
-                    title: format!("clipboard-{}.png", Utc::now().format("%H%M%S")),
-                    auto_clipboard,
-                    payload: png_bytes,
-                });
-            }
+impl ClipBundle {
+    #[cfg(test)]
+    pub(crate) fn text(id: &str, text: &str) -> Self {
+        Self {
+            id: id.to_owned(),
+            title: "clipboard".to_owned(),
+            text: Some(text.to_owned()),
+            html: None,
+            png: None,
+            digest: content_digest(Some(text), None, None),
         }
     }
 
-    if let Ok(text) = cb.get_text() {
-        if !text.is_empty() && text.len() <= MAX_CLIPBOARD_BYTES {
-            let preview: String = text
-                .lines()
-                .next()
-                .unwrap_or("Clipboard")
-                .chars()
-                .take(40)
-                .collect();
-            return Ok(BeamWirePacket {
-                id,
-                kind: PeerBeamKind::Text,
-                title: preview,
-                auto_clipboard,
-                payload: text.into_bytes(),
+    pub(crate) fn kind(&self) -> PeerBeamKind {
+        if self.text.is_some() || self.png.is_none() {
+            PeerBeamKind::Text
+        } else {
+            PeerBeamKind::ImagePng
+        }
+    }
+
+    pub(crate) fn into_wire(self) -> (BeamHeader, Vec<Vec<u8>>) {
+        let mut parts = Vec::new();
+        let mut body = Vec::new();
+        let mut push = |format, bytes: Vec<u8>| {
+            parts.push(WirePart {
+                format,
+                len: bytes.len() as u64,
             });
+            body.push(bytes);
+        };
+        let kind = self.kind();
+        if let Some(text) = self.text {
+            push(PartFormat::Text, text.into_bytes());
         }
-    }
-
-    Err(AppError::new(
-        ErrorCode::ClipboardError,
-        "Clipboard has no transferable text or image",
-    ))
-}
-
-pub fn materialize_inbound_beam(
-    from_node_id: &str,
-    from_name: &str,
-    scope: PeerCapabilityScope,
-    pkt: BeamWirePacket,
-) -> Result<(PeerBeamItem, Option<Vec<u8>>), AppError> {
-    materialize_with_clipboard(from_node_id, from_name, scope, pkt, write_system_clipboard)
-}
-
-fn materialize_with_clipboard(
-    from_node_id: &str,
-    from_name: &str,
-    scope: PeerCapabilityScope,
-    pkt: BeamWirePacket,
-    write: impl FnOnce(ClipboardContent<'_>) -> Result<(), arboard::Error>,
-) -> Result<(PeerBeamItem, Option<Vec<u8>>), AppError> {
-    if pkt.payload.len() > MAX_BEAM_BYTES {
-        return Err(AppError::new(
-            ErrorCode::InvalidInput,
-            "Inbound Beam exceeds 50 MiB limit",
-        ));
-    }
-    let byte_len = u64::try_from(pkt.payload.len()).unwrap_or(0);
-    let title = display_beam_title(pkt.kind, &pkt.title);
-
-    let (saved_path, text_content, held) = if pkt.auto_clipboard {
-        let text = apply_auto_clipboard(scope, &pkt, write)?;
-        (None, text, None)
-    } else if scope == PeerCapabilityScope::OwnDevice {
-        let (path, text) = apply_manual_beam(&pkt, write)?;
-        (path, text, None)
-    } else {
-        let preview = (pkt.kind == PeerBeamKind::Text).then(|| {
-            String::from_utf8_lossy(&pkt.payload)
-                .chars()
-                .take(4000)
-                .collect()
-        });
-        (None, preview, Some(pkt.payload))
-    };
-
-    let item = PeerBeamItem {
-        id: pkt.id,
-        from_node_id: from_node_id.to_string(),
-        from_name: from_name.to_string(),
-        kind: pkt.kind,
-        title,
-        text_content,
-        byte_len,
-        saved_path,
-        pending_accept: held.is_some(),
-        created_at_ms: Utc::now().timestamp_millis(),
-    };
-    Ok((item, held))
-}
-
-pub fn accept_held_beam(item: &mut PeerBeamItem, raw: &[u8]) -> Result<(), AppError> {
-    let pkt = BeamWirePacket {
-        id: item.id.clone(),
-        kind: item.kind,
-        title: item.title.clone(),
-        auto_clipboard: false,
-        payload: raw.to_vec(),
-    };
-    let (saved_path, text_content) = apply_manual_beam(&pkt, write_system_clipboard)?;
-    item.saved_path = saved_path;
-    if text_content.is_some() {
-        item.text_content = text_content;
-    }
-    item.pending_accept = false;
-    Ok(())
-}
-
-enum ClipboardContent<'a> {
-    Text(&'a str),
-    Image(ImageData<'static>),
-}
-
-fn write_system_clipboard(content: ClipboardContent<'_>) -> Result<(), arboard::Error> {
-    let mut clipboard = Clipboard::new()?;
-    match content {
-        ClipboardContent::Text(text) => clipboard.set_text(text),
-        ClipboardContent::Image(image) => clipboard.set_image(image),
-    }
-}
-
-fn apply_auto_clipboard(
-    scope: PeerCapabilityScope,
-    pkt: &BeamWirePacket,
-    write: impl FnOnce(ClipboardContent<'_>) -> Result<(), arboard::Error>,
-) -> Result<Option<String>, AppError> {
-    if scope != PeerCapabilityScope::OwnDevice {
-        return Err(AppError::new(
-            ErrorCode::PeerAuthFailed,
-            "Automatic clipboard sync requires an own-device grant",
-        ));
-    }
-    if pkt.payload.len() > MAX_CLIPBOARD_BYTES {
-        return Err(AppError::new(
-            ErrorCode::InvalidInput,
-            "Automatic clipboard payload exceeds 20 MiB",
-        ));
-    }
-    let clipboard_error =
-        |err: arboard::Error| AppError::new(ErrorCode::ClipboardError, err.to_string());
-    match pkt.kind {
-        PeerBeamKind::Text => {
-            let text = std::str::from_utf8(&pkt.payload)
-                .map_err(|e| AppError::new(ErrorCode::InvalidInput, e.to_string()))?;
-            write(ClipboardContent::Text(text)).map_err(clipboard_error)?;
-            Ok(Some(text.to_owned()))
+        if let Some(html) = self.html {
+            push(PartFormat::Html, html.into_bytes());
         }
-        PeerBeamKind::ImagePng => {
-            write(ClipboardContent::Image(decode_clipboard_png(&pkt.payload)?))
-                .map_err(clipboard_error)?;
-            Ok(None)
+        if let Some(png) = self.png {
+            push(PartFormat::Png, png);
         }
-        PeerBeamKind::File => Err(AppError::new(
-            ErrorCode::InvalidInput,
-            "Automatic clipboard sync accepts only text or PNG",
-        )),
+        let header = BeamHeader {
+            id: self.id,
+            kind,
+            title: self.title,
+            auto_clipboard: true,
+            source: BeamSource::Clipboard,
+            parts,
+            resumable: false,
+            digest: Some(hex(&self.digest)),
+            mime: None,
+        };
+        (header, body)
     }
-}
 
-fn apply_manual_beam(
-    pkt: &BeamWirePacket,
-    write: impl FnOnce(ClipboardContent<'_>) -> Result<(), arboard::Error>,
-) -> Result<(Option<String>, Option<String>), AppError> {
-    match pkt.kind {
-        PeerBeamKind::Text => {
-            let text = String::from_utf8_lossy(&pkt.payload).to_string();
-            let _ = write(ClipboardContent::Text(&text));
-            Ok((None, Some(text)))
-        }
-        PeerBeamKind::ImagePng => {
-            let path = write_user_beam_file(&pkt.title, "png", &pkt.payload)?;
-            if let Ok(image) = decode_clipboard_png(&pkt.payload) {
-                let _ = write(ClipboardContent::Image(image));
+    /// Rebuilds a bundle; invalid UTF-8 fails before anything touches the clipboard.
+    pub(crate) fn from_wire(header: &BeamHeader, parts: Vec<Vec<u8>>) -> Result<Self, AppError> {
+        let utf8 = |bytes: Vec<u8>| {
+            String::from_utf8(bytes)
+                .map_err(|_| AppError::new(ErrorCode::InvalidInput, "Clipboard text is not UTF-8"))
+        };
+        let mut bundle = Self {
+            id: header.id.clone(),
+            title: header.title.clone(),
+            ..Self::default()
+        };
+        for (meta, bytes) in header.parts.iter().zip(parts) {
+            match meta.format {
+                PartFormat::Text => bundle.text = Some(utf8(bytes)?),
+                PartFormat::Html => bundle.html = Some(utf8(bytes)?),
+                PartFormat::Png => bundle.png = Some(bytes),
+                PartFormat::Bytes => {}
             }
-            Ok((Some(path.to_string_lossy().to_string()), None))
         }
-        PeerBeamKind::File => {
-            let path = write_user_beam_file(&pkt.title, "bin", &pkt.payload)?;
-            Ok((Some(path.to_string_lossy().to_string()), None))
+        if bundle.text.is_none() && bundle.png.is_none() {
+            return Err(AppError::new(
+                ErrorCode::InvalidInput,
+                "Empty clipboard bundle",
+            ));
         }
+        let png_key = bundle.png.as_deref().map(|p| Sha256::digest(p).into());
+        bundle.digest = header.digest.as_deref().and_then(unhex).unwrap_or_else(|| {
+            content_digest(bundle.text.as_deref(), bundle.html.as_deref(), png_key)
+        });
+        Ok(bundle)
     }
 }
 
-fn display_beam_title(kind: PeerBeamKind, raw: &str) -> String {
+pub(crate) fn content_digest(
+    text: Option<&str>,
+    html: Option<&str>,
+    image_key: Option<[u8; 32]>,
+) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    for (tag, bytes) in [
+        (b't', text.map(str::as_bytes)),
+        (b'h', html.map(str::as_bytes)),
+    ] {
+        if let Some(bytes) = bytes {
+            hasher.update([tag]);
+            hasher.update((bytes.len() as u64).to_le_bytes());
+            hasher.update(bytes);
+        }
+    }
+    if let Some(key) = image_key {
+        hasher.update(b"i");
+        hasher.update(key);
+    }
+    hasher.finalize().into()
+}
+
+/// Cheap image identity: dimensions plus ~64K sampled pixels, so an unchanged
+/// screenshot is recognised without encoding it.
+pub(crate) fn image_key(image: &ImageData<'_>) -> [u8; 32] {
+    let bytes = image.bytes.as_ref();
+    let pixels = bytes.len() / 4;
+    let step = (pixels / 65_536).max(1) | 1;
+    let mut hasher = Sha256::new();
+    hasher.update((image.width as u64).to_le_bytes());
+    hasher.update((image.height as u64).to_le_bytes());
+    for px in bytes.as_chunks::<4>().0.iter().step_by(step) {
+        hasher.update(px);
+    }
+    hasher.finalize().into()
+}
+
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+fn unhex(s: &str) -> Option<[u8; 32]> {
+    let mut out = [0_u8; 32];
+    if s.len() != 64 {
+        return None;
+    }
+    for (i, slot) in out.iter_mut().enumerate() {
+        *slot = u8::from_str_radix(s.get(i * 2..i * 2 + 2)?, 16).ok()?;
+    }
+    Some(out)
+}
+
+/// First `PREVIEW_BYTES` of text on a char boundary, plus whether it was cut.
+pub(crate) fn text_preview(text: &str) -> (String, bool) {
+    if text.len() <= PREVIEW_BYTES {
+        return (text.to_owned(), false);
+    }
+    let mut end = PREVIEW_BYTES;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    (text[..end].to_owned(), true)
+}
+
+pub(crate) fn display_beam_title(kind: PeerBeamKind, raw: &str) -> String {
     if kind == PeerBeamKind::Text {
         let preview: String = raw
             .lines()
@@ -297,117 +223,19 @@ fn display_beam_title(kind: PeerBeamKind, raw: &str) -> String {
             .collect();
         let trimmed = preview.trim();
         return if trimmed.is_empty() {
-            "Text snippet".to_string()
+            "Text snippet".to_owned()
         } else {
-            trimmed.to_string()
+            trimmed.to_owned()
         };
     }
-    sanitize_filename(raw)
+    self::store::sanitize_filename(raw)
 }
 
-fn sanitize_filename(raw: &str) -> String {
-    let base = Path::new(raw)
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("beam-item");
-    let cleaned: String = base
-        .chars()
-        .filter(|c| !c.is_control())
-        .map(|c| {
-            if c.is_alphanumeric()
-                || matches!(c, ' ' | '.' | '-' | '_' | '(' | ')' | '[' | ']' | '+')
-            {
-                c
-            } else {
-                '_'
-            }
-        })
-        .take(96)
-        .collect();
-    let trimmed = cleaned.trim().trim_matches('.');
-    if trimmed.is_empty() {
-        "beam-item".to_string()
-    } else {
-        trimmed.to_string()
-    }
-}
-
-fn resolve_user_downloads_dir() -> PathBuf {
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from);
-    if let Some(h) = home {
-        let dl = h.join("Downloads");
-        if dl.is_dir() {
-            return dl;
-        }
-    }
-    let fallback = std::env::temp_dir().join("aiter-drops");
-    let _ = fs::create_dir_all(&fallback);
-    fallback
-}
-
-fn write_user_beam_file(title: &str, default_ext: &str, bytes: &[u8]) -> Result<PathBuf, AppError> {
-    let dir = resolve_user_downloads_dir();
-    fs::create_dir_all(&dir).map_err(|e| AppError::new(ErrorCode::FsError, e.to_string()))?;
-    let clean = sanitize_filename(title);
-    let (stem, ext) = match clean.rsplit_once('.') {
-        Some((s, e)) if !s.is_empty() && !e.is_empty() => (s.to_string(), e.to_string()),
-        _ => (clean, default_ext.to_string()),
-    };
-    for idx in 0..100_u32 {
-        let candidate_name = if idx == 0 {
-            format!("{stem}.{ext}")
-        } else {
-            format!("{stem} ({idx}).{ext}")
-        };
-        let dest = dir.join(candidate_name);
-        match OpenOptions::new().write(true).create_new(true).open(&dest) {
-            Ok(mut f) => {
-                f.write_all(bytes)
-                    .map_err(|e| AppError::new(ErrorCode::FsError, e.to_string()))?;
-                return Ok(dest);
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(AppError::new(ErrorCode::FsError, e.to_string())),
-        }
-    }
-    write_temp_clip_file("aiter-drops", title, default_ext, bytes)
-}
-
-fn write_temp_clip_file(
-    subdir: &str,
-    title: &str,
-    default_ext: &str,
-    bytes: &[u8],
-) -> Result<PathBuf, AppError> {
-    let dir = std::env::temp_dir().join(subdir);
-    fs::create_dir_all(&dir).map_err(|e| AppError::new(ErrorCode::FsError, e.to_string()))?;
-    let clean = sanitize_filename(title);
-    let final_name = if clean.contains('.') {
-        format!(
-            "{}-{}",
-            &uuid::Uuid::new_v4().simple().to_string()[..8],
-            clean
-        )
-    } else {
-        format!(
-            "{}-{}.{default_ext}",
-            &uuid::Uuid::new_v4().simple().to_string()[..8],
-            clean
-        )
-    };
-    let dest = dir.join(final_name);
-    fs::write(&dest, bytes).map_err(|e| AppError::new(ErrorCode::FsError, e.to_string()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&dest, fs::Permissions::from_mode(0o600));
-    }
-    Ok(dest)
-}
-
-fn encode_rgba_to_png(width: usize, height: usize, rgba: &[u8]) -> Result<Vec<u8>, AppError> {
+pub(crate) fn encode_rgba_to_png(
+    width: usize,
+    height: usize,
+    rgba: &[u8],
+) -> Result<Vec<u8>, AppError> {
     let w = u32::try_from(width).map_err(|_| AppError::new(ErrorCode::ClipboardError, "Width"))?;
     let h =
         u32::try_from(height).map_err(|_| AppError::new(ErrorCode::ClipboardError, "Height"))?;
@@ -416,6 +244,7 @@ fn encode_rgba_to_png(width: usize, height: usize, rgba: &[u8]) -> Result<Vec<u8
         let mut enc = png::Encoder::new(&mut out, w, h);
         enc.set_color(png::ColorType::Rgba);
         enc.set_depth(png::BitDepth::Eight);
+        enc.set_compression(png::Compression::Fast);
         let mut writer = enc
             .write_header()
             .map_err(|e| AppError::new(ErrorCode::ClipboardError, e.to_string()))?;
@@ -426,7 +255,7 @@ fn encode_rgba_to_png(width: usize, height: usize, rgba: &[u8]) -> Result<Vec<u8
     Ok(out)
 }
 
-fn decode_clipboard_png(png_bytes: &[u8]) -> Result<ImageData<'static>, AppError> {
+pub(crate) fn decode_clipboard_png(png_bytes: &[u8]) -> Result<ImageData<'static>, AppError> {
     let mut decoder = png::Decoder::new(Cursor::new(png_bytes));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = decoder

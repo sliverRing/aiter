@@ -2,7 +2,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { PeerLinkStatusSnapshot } from '@/core/contracts/generated';
-import { translate } from '@/core/i18n';
+import { formatAppError, formatPeerError, translate } from '@/core/i18n';
+import { normalizeIpcError } from '@/core/ipc/client';
 
 const ipcMocks = vi.hoisted(() => ({
   platformTakeLoginStartupOffer: vi.fn(),
@@ -10,6 +11,10 @@ const ipcMocks = vi.hoisted(() => ({
   peerLinkSendBeam: vi.fn(),
   peerLinkGetStatus: vi.fn(),
   peerLinkCheckAccessibility: vi.fn(),
+  peerLinkConnectPeer: vi.fn(),
+  peerLinkCancelBeam: vi.fn(),
+  peerLinkGetBeamText: vi.fn(),
+  peerLinkUpdateGrant: vi.fn(),
 }));
 
 vi.mock('@/core/ipc', () => ({
@@ -20,28 +25,64 @@ vi.mock('@/core/ipc', () => ({
   peerLinkSetEnabled: vi.fn(),
   peerLinkOpenPin: vi.fn(),
   peerLinkConnectAndPair: vi.fn(),
+  peerLinkConnectPeer: ipcMocks.peerLinkConnectPeer,
   peerLinkRespondPairing: vi.fn(),
-  peerLinkUpdateGrant: vi.fn(),
+  peerLinkUpdateGrant: ipcMocks.peerLinkUpdateGrant,
   peerLinkRevokePeer: vi.fn(),
   peerLinkRespondBeam: vi.fn(),
+  peerLinkCancelBeam: ipcMocks.peerLinkCancelBeam,
+  peerLinkGetBeamText: ipcMocks.peerLinkGetBeamText,
   peerLinkCheckAccessibility: ipcMocks.peerLinkCheckAccessibility,
   peerLinkToggleKvmLock: vi.fn(),
   peerLinkPanicDisconnect: vi.fn(),
   peerLinkRevealBeam: vi.fn(),
+  onPeerFileDrag: vi.fn(() => Promise.resolve(() => {})),
+  onPeerBeamProgress: vi.fn(() => Promise.resolve(() => {})),
+  onPeerBeamReceived: vi.fn(() => Promise.resolve(() => {})),
+  onPeerLatency: vi.fn(() => Promise.resolve(() => {})),
+  onPeerLinkUpdated: vi.fn(() => Promise.resolve(() => {})),
+  onPeerPaired: vi.fn(() => Promise.resolve(() => {})),
+  onLoginStartupChanged: vi.fn(() => Promise.resolve(() => {})),
+  subscribeTauriEvent: vi.fn(() => () => {}),
   clipboardWriteText: vi.fn(),
   fsRevealInOs: vi.fn(),
   pickLocalUploadFiles: vi.fn(() => Promise.resolve([])),
-  normalizeIpcError: (err: unknown) => ({
-    code: 'PEER_LINK_ERROR',
-    message: String(err),
-    params: null,
-  }),
+  normalizeIpcError: (err: unknown) => normalizeIpcError(err),
 }));
+
+vi.mock('zustand', async () => {
+  const React = await import('react');
+  const actual = await vi.importActual<typeof import('zustand')>('zustand');
+  const { createStore } =
+    await vi.importActual<typeof import('zustand/vanilla')>('zustand/vanilla');
+  const buildStore = <T,>(initializer: import('zustand/vanilla').StateCreator<T>) => {
+    const api = createStore<T>(initializer);
+    const useBound = <U = T>(selector: (state: T) => U = (s) => s as unknown as U) => {
+      const readSnapshot = () => {
+        const state = api.getState();
+        const first = selector(state);
+        const second = selector(state);
+        if (!Object.is(first, second)) {
+          throw new Error('Unstable Zustand selector returned a new reference on identical state');
+        }
+        return first;
+      };
+      return React.useSyncExternalStore(api.subscribe, readSnapshot, readSnapshot);
+    };
+    return Object.assign(useBound, api);
+  };
+  return {
+    ...actual,
+    create: <T,>(initializer?: import('zustand/vanilla').StateCreator<T>) =>
+      initializer ? buildStore(initializer) : buildStore,
+  };
+});
 
 import { KvmTopologyCard } from './KvmTopologyCard';
 import { PeerBeamPanel } from './PeerBeamPanel';
 import { peerConnectionSummary } from './PeerConnectionButton';
 import { PeerDevicesTab } from './PeerDevicesTab';
+import { shouldAnnounceInThisWindow } from './events';
 import { usePeerLinkStore } from './store';
 
 function sampleSnapshot(): PeerLinkStatusSnapshot {
@@ -64,6 +105,7 @@ function sampleSnapshot(): PeerLinkStatusSnapshot {
         scope: 'own-device',
         lastAddr: '192.168.1.20:47501',
         connected: true,
+        connectionState: 'live',
         rttMs: 2,
         kvmEdge: 'right',
         kvmOffset: 150,
@@ -84,6 +126,7 @@ function sampleSnapshot(): PeerLinkStatusSnapshot {
         kind: 'image-png',
         title: 'clipboard-120000.png',
         textContent: null,
+        textTruncated: false,
         byteLen: 12800,
         savedPath: '/tmp/aiter-clips/clipboard-120000.png',
         pendingAccept: false,
@@ -101,6 +144,7 @@ function sampleSnapshot(): PeerLinkStatusSnapshot {
       protectedCorners: [],
       localScreenWidth: 2560,
       localScreenHeight: 1440,
+      captureIssue: null,
     },
   };
 }
@@ -113,6 +157,9 @@ describe('Peer Link & Seamless KVM store and components', () => {
       activeTab: 'devices',
       snapshot: null,
       busy: false,
+      pending: {},
+      transfers: {},
+      dropTargetNodeId: null,
     });
   });
 
@@ -153,7 +200,13 @@ describe('Peer Link & Seamless KVM store and components', () => {
     peer.rttMs = null;
     expect(peerConnectionSummary(snapshot).latency).toBe('—');
     peer.rttMs = 0;
-    expect(peerConnectionSummary(snapshot).latency).toBe('0 ms');
+    expect(peerConnectionSummary(snapshot).latency).toBe('<1 ms');
+    peer.rttMs = 180;
+    expect(peerConnectionSummary(snapshot).tone).toBe('poor');
+    peer.connected = false;
+    peer.connectionState = 'reconnecting';
+    snapshot.trustedPeers = [peer];
+    expect(peerConnectionSummary(snapshot)).toMatchObject({ count: 0, recovering: true });
   });
 
   it('waits for an asynchronous macOS permission and retries only on user request', async () => {
@@ -252,6 +305,7 @@ describe('Peer Link & Seamless KVM store and components', () => {
           kind: 'file',
           title: 'uninstall.exe',
           textContent: null,
+          textTruncated: false,
           byteLen: 2_411_724,
           savedPath: '/Users/dev/Downloads/uninstall.exe',
           pendingAccept: false,
@@ -264,6 +318,7 @@ describe('Peer Link & Seamless KVM store and components', () => {
           kind: 'text',
           title: '你好世界',
           textContent: '你好世界\necho ok',
+          textTruncated: false,
           byteLen: 19,
           savedPath: null,
           pendingAccept: false,
@@ -320,6 +375,156 @@ describe('Peer Link & Seamless KVM store and components', () => {
       text: null,
       filePath: null,
       fromClipboard: true,
+      clientBeamId: expect.any(String),
     });
+  });
+
+  it('optimistically updates KVM edge/offset and rolls back on IPC failure (UX-01)', async () => {
+    const snap = sampleSnapshot();
+    usePeerLinkStore.setState({ snapshot: snap });
+
+    let rejectGrant!: (err: unknown) => void;
+    ipcMocks.peerLinkUpdateGrant.mockReturnValueOnce(
+      new Promise((_, reject) => {
+        rejectGrant = reject;
+      }),
+    );
+
+    const pendingPromise = usePeerLinkStore.getState().updateGrant({
+      nodeId: 'b'.repeat(64),
+      scope: 'own-device',
+      kvmEdge: 'left',
+      kvmOffset: -120,
+      kvmModifierProfile: 'mac-intuition',
+    });
+
+    const optimisticPeer = usePeerLinkStore.getState().snapshot?.trustedPeers[0];
+    expect(optimisticPeer?.kvmEdge).toBe('left');
+    expect(optimisticPeer?.kvmOffset).toBe(-120);
+    expect(usePeerLinkStore.getState().pending['b'.repeat(64)]).toBe('grant');
+
+    rejectGrant({ code: 'PEER_LINK_ERROR', message: 'raw', params: [['reason', 'peerOffline']] });
+    await pendingPromise;
+
+    const rolledBack = usePeerLinkStore.getState().snapshot?.trustedPeers[0];
+    expect(rolledBack?.kvmEdge).toBe('right');
+    expect(rolledBack?.kvmOffset).toBe(150);
+    expect(usePeerLinkStore.getState().pending['b'.repeat(64)]).toBeUndefined();
+  });
+
+  it('renders connectionState badges, offline connect button, captureIssue, and waiting reasons', () => {
+    const t = translate();
+    const snap = sampleSnapshot();
+    const peer = snap.trustedPeers[0];
+    if (!peer) throw new Error('missing peer');
+
+    const offlineHtml = renderToStaticMarkup(
+      <KvmTopologyCard
+        snapshot={{
+          ...snap,
+          trustedPeers: [{ ...peer, connected: false, connectionState: 'offline', rttMs: null }],
+          kvm: { ...snap.kvm, captureIssue: 'secure-input-active' },
+        }}
+      />,
+    );
+    expect(offlineHtml).toContain(t('peerLink.state.offline'));
+    expect(offlineHtml).toContain(t('peerLink.connectPeerBtn'));
+    expect(offlineHtml).toContain(t('peerLink.captureIssue.secureInput'));
+    expect(offlineHtml).toContain(t('peerLink.kvmWaitOffline'));
+
+    const degradedHtml = renderToStaticMarkup(
+      <KvmTopologyCard
+        snapshot={{
+          ...snap,
+          trustedPeers: [{ ...peer, connectionState: 'degraded', rttMs: 145 }],
+        }}
+      />,
+    );
+    expect(degradedHtml).toContain('145ms');
+    expect(degradedHtml).toContain(t('peerLink.kvmWaitLatency'));
+  });
+
+  it('renders per-transfer progress with cancel, truncated text toggle, and registry keycaps', async () => {
+    const t = translate();
+    const snap = sampleSnapshot();
+    usePeerLinkStore.setState({
+      snapshot: snap,
+      transfers: {
+        'beam-up-1': {
+          beamId: 'beam-up-1',
+          nodeId: 'b'.repeat(64),
+          direction: 'outgoing',
+          title: 'archive.tar.gz',
+          transferredBytes: 512 * 1024,
+          totalBytes: 1024 * 1024,
+          phase: 'transferring',
+          errorReason: null,
+        },
+      },
+    });
+
+    const html = renderToStaticMarkup(
+      <PeerBeamPanel
+        snapshot={{
+          ...snap,
+          recentBeams: [
+            {
+              id: 'beam-trunc-1',
+              fromNodeId: 'b'.repeat(64),
+              fromName: 'Win11-PC',
+              kind: 'text',
+              title: 'long snippet',
+              textContent: 'preview...',
+              textTruncated: true,
+              byteLen: 16384,
+              savedPath: null,
+              pendingAccept: false,
+              createdAtMs: 1700000010000,
+            },
+          ],
+        }}
+      />,
+    );
+    expect(html).toContain('archive.tar.gz');
+    expect(html).toContain('50%');
+    expect(html).toContain(t('peerLink.beamCancelBtn'));
+    expect(html).toContain(t('peerLink.beamViewFullBtn'));
+
+    ipcMocks.peerLinkSendBeam.mockResolvedValue(snap);
+    await usePeerLinkStore.getState().sendFiles('b'.repeat(64), ['/tmp/a.txt', '/tmp/b.txt']);
+    expect(ipcMocks.peerLinkSendBeam).toHaveBeenCalledTimes(2);
+    const ids = ipcMocks.peerLinkSendBeam.mock.calls.map(
+      (c) => (c[0] as { clientBeamId: string }).clientBeamId,
+    );
+    expect(new Set(ids).size).toBe(2);
+  });
+
+  it('localizes peer error reasons without leaking raw detail and announces only in focused window', () => {
+    const t = translate();
+    const raw = {
+      code: 'TIMEOUT' as const,
+      message: 'internal english timeout text',
+      params: [['reason', 'beamAckTimeout']] as Array<[string, string]>,
+    };
+    const normalized = normalizeIpcError({
+      code: 'PEER_LINK_ERROR',
+      message: 'raw english peer error',
+      params: [['reason', 'peerOffline']],
+    });
+    expect(normalized.code).toBe('PEER_LINK_ERROR');
+    expect(formatAppError(normalized, t)).toBe(t('peerLink.reason.peerOffline'));
+    expect(formatAppError(raw, t)).toBe(t('peerLink.reason.beamAckTimeout'));
+    expect(formatPeerError({ code: 'CLIPBOARD_ERROR', message: 'secret', params: null }, t)).toBe(
+      t('peerLink.errorGeneric'),
+    );
+
+    try {
+      vi.stubGlobal('document', { hasFocus: () => false });
+      expect(shouldAnnounceInThisWindow()).toBe(false);
+      vi.stubGlobal('document', { hasFocus: () => true });
+      expect(shouldAnnounceInThisWindow()).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

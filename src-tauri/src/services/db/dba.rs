@@ -1,23 +1,24 @@
+mod import;
+pub use import::import_data;
+
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Write};
-use std::path::{Path, PathBuf};
+use std::io::Write;
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use crate::contracts::{
-    DbCellType, DbCellValue, DbConnectionConfig, DbDdlPreviewResult, DbDesignerColumn,
-    DbDiffChangeKind, DbEngine, DbExportFormat, DbExportRequest, DbExportResult, DbImportFormat,
-    DbImportRequest, DbImportResult, DbSchemaDiffItem, DbSchemaDiffResult, DbSchemaTree,
-    DbTableDesignSpec, DbTableMeta, DbTransferEngineMode, DbTransferProgressEvent, ExecOptions,
-    TablePageRequest,
+    DbConnectionConfig, DbDdlPreviewResult, DbDesignerColumn, DbDiffChangeKind, DbEngine,
+    DbExportFormat, DbExportRequest, DbExportResult, DbSchemaDiffItem, DbSchemaDiffResult,
+    DbSchemaTree, DbTableDesignSpec, DbTableMeta, DbTransferEngineMode, DbTransferProgressEvent,
+    ExecOptions, TablePageRequest,
 };
 use crate::error::{AppError, ErrorCode};
 use crate::services::db::sql_utils::{
-    format_sql_literal_for_dialect, format_string_literal_for_dialect, qualify_table, quote_ident,
-    validate_identifier, SqlDialect,
+    format_sql_literal_for_dialect, qualify_table, quote_ident, validate_identifier, SqlDialect,
 };
 use crate::services::db::DbDriver;
 use crate::services::env_probe::{command_with_env, find_executable_in_path, ResolvedEnv};
@@ -511,13 +512,15 @@ where
     F: FnMut(DbTransferProgressEvent),
 {
     let out_target = crate::services::fs_service::validate_safe_export_path(&req.output_path)?;
-    if let Some(parent) = out_target.parent() {
-        fs::create_dir_all(parent).map_err(|e| AppError::new(ErrorCode::FsError, e.to_string()))?;
-    }
-
-    // Native CLI fast path for full-table SQL dump when available
-    if req.format == DbExportFormat::Sql && req.sql.is_none() {
-        if let Some((cli_name, ok_result)) = try_native_cli_export(
+    let parent = out_target
+        .parent()
+        .ok_or_else(|| AppError::new(ErrorCode::FsError, "Missing export directory"))?;
+    fs::create_dir_all(parent).map_err(export_io_error)?;
+    let mut temporary = tempfile::NamedTempFile::new_in(parent).map_err(export_io_error)?;
+    let file = temporary.as_file_mut();
+    check_export_cancel(cancel_flag)?;
+    let cli = if req.format == DbExportFormat::Sql && req.sql.is_none() {
+        try_native_cli_export(
             conn,
             password,
             effective_host,
@@ -525,24 +528,71 @@ where
             resolved_env,
             path_env,
             req,
-        )? {
-            on_progress(DbTransferProgressEvent {
-                transfer_id: req.transfer_id.clone(),
-                direction: "export".to_string(),
-                processed_rows: ok_result.rows_exported,
-                total_rows: None,
-                done: true,
-                message: Some(format!("Exported via {cli_name}")),
-            });
-            return Ok(ok_result);
-        }
+            file,
+        )?
+    } else {
+        None
+    };
+    let rows = if cli.is_some() {
+        0 // Native dump tools report no row count.
+    } else {
+        export_stream(driver, conn, req, file, cancel_flag, &mut on_progress)?
+    };
+    file.sync_all().map_err(export_io_error)?;
+    let bytes_written = file.metadata().map_err(export_io_error)?.len();
+    if cli.is_some() && bytes_written == 0 {
+        return Err(AppError::new(
+            ErrorCode::DbError,
+            "Dump tool produced no output",
+        ));
     }
+    check_export_cancel(cancel_flag)?;
+    temporary
+        .persist(out_target)
+        .map_err(|e| export_io_error(e.error))?;
+    on_progress(DbTransferProgressEvent {
+        transfer_id: req.transfer_id.clone(),
+        direction: "export".to_owned(),
+        processed_rows: rows,
+        total_rows: cli.is_none().then_some(rows),
+        done: true,
+        message: cli.map(|name| format!("Exported via {name}")),
+    });
+    Ok(DbExportResult {
+        transfer_id: req.transfer_id.clone(),
+        output_path: req.output_path.clone(),
+        rows_exported: rows,
+        bytes_written,
+        engine_mode: if cli.is_some() {
+            DbTransferEngineMode::NativeCli
+        } else {
+            DbTransferEngineMode::RustStream
+        },
+        cli_used: cli.map(str::to_owned),
+    })
+}
 
+fn export_io_error(error: impl std::fmt::Display) -> AppError {
+    AppError::new(ErrorCode::FsError, error.to_string())
+}
+
+fn check_export_cancel(flag: &AtomicBool) -> Result<(), AppError> {
+    if flag.load(Ordering::Acquire) {
+        return Err(AppError::new(ErrorCode::DbError, "Export cancelled"));
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_lines)]
+fn export_stream(
+    driver: &dyn DbDriver,
+    conn: &DbConnectionConfig,
+    req: &DbExportRequest,
+    file: &mut File,
+    cancel_flag: &AtomicBool,
+    on_progress: &mut impl FnMut(DbTransferProgressEvent),
+) -> Result<u64, AppError> {
     let dialect = SqlDialect::from_engine(conn.engine);
-    let out_target = Path::new(&req.output_path);
-    let tmp_out = out_target.with_extension(format!("tmp.{}", uuid::Uuid::new_v4().simple()));
-    let mut file =
-        File::create(&tmp_out).map_err(|e| AppError::new(ErrorCode::FsError, e.to_string()))?;
     let mut total_rows = 0u64;
 
     if let Some(custom_sql) = req.sql.as_deref().filter(|s| !s.trim().is_empty()) {
@@ -559,13 +609,13 @@ where
         )?;
         if let Some(rs) = exec.result_sets.first() {
             total_rows +=
-                write_result_set_to_file(&mut file, req.format, "query_result", rs, dialect, true)?;
+                write_result_set_to_file(file, req.format, "query_result", rs, dialect, true)?;
         }
     } else {
         let need_schema =
             req.tables.is_empty() || (req.include_ddl && req.format == DbExportFormat::Sql);
         let schema_tree = if need_schema {
-            driver.inspect_schema(req.schema.as_deref()).ok()
+            Some(driver.inspect_schema(req.schema.as_deref())?)
         } else {
             None
         };
@@ -625,7 +675,7 @@ where
                     break;
                 }
                 total_rows += write_result_set_to_file(
-                    &mut file,
+                    file,
                     req.format,
                     tbl_name,
                     &rs,
@@ -649,31 +699,7 @@ where
         }
     }
 
-    file.flush()
-        .map_err(|e| AppError::new(ErrorCode::FsError, e.to_string()))?;
-    drop(file);
-    fs::rename(&tmp_out, out_target).map_err(|e| {
-        let _ = fs::remove_file(&tmp_out);
-        AppError::new(ErrorCode::FsError, e.to_string())
-    })?;
-    let bytes_written = fs::metadata(&req.output_path).map_or(0, |m| m.len());
-    on_progress(DbTransferProgressEvent {
-        transfer_id: req.transfer_id.clone(),
-        direction: "export".to_string(),
-        processed_rows: total_rows,
-        total_rows: Some(total_rows),
-        done: true,
-        message: None,
-    });
-
-    Ok(DbExportResult {
-        transfer_id: req.transfer_id.clone(),
-        output_path: req.output_path.clone(),
-        rows_exported: total_rows,
-        bytes_written,
-        engine_mode: DbTransferEngineMode::RustStream,
-        cli_used: None,
-    })
+    Ok(total_rows)
 }
 
 fn write_result_set_to_file(
@@ -814,6 +840,7 @@ fn validate_cli_operand(raw: &str, field: &str) -> Result<(), AppError> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn try_native_cli_export(
     conn: &DbConnectionConfig,
     password: Option<&str>,
@@ -822,7 +849,8 @@ fn try_native_cli_export(
     resolved_env: Option<&ResolvedEnv>,
     path_env: Option<&str>,
     req: &DbExportRequest,
-) -> Result<Option<(String, DbExportResult)>, AppError> {
+    file: &File,
+) -> Result<Option<&'static str>, AppError> {
     let fallback_pe = path_env
         .or_else(|| resolved_env.map(|e| e.native_path.as_str()))
         .unwrap_or("/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin");
@@ -830,8 +858,6 @@ fn try_native_cli_export(
         .and_then(|e| e.env_map.get("PATH").map(String::as_str))
         .filter(|s| !s.is_empty())
         .unwrap_or(fallback_pe);
-    let out_target = Path::new(&req.output_path);
-    let tmp_out = out_target.with_extension(format!("tmp.{}", uuid::Uuid::new_v4().simple()));
 
     match conn.engine {
         DbEngine::Postgres => try_pg_dump_export(
@@ -841,8 +867,7 @@ fn try_native_cli_export(
             effective_port,
             resolved_env,
             map_pe,
-            out_target,
-            &tmp_out,
+            file,
             req,
         ),
         DbEngine::Mysql => try_mysqldump_export(
@@ -852,8 +877,7 @@ fn try_native_cli_export(
             effective_port,
             resolved_env,
             map_pe,
-            out_target,
-            &tmp_out,
+            file,
             req,
         ),
         _ => Ok(None),
@@ -868,10 +892,9 @@ fn try_pg_dump_export(
     effective_port: Option<u16>,
     resolved_env: Option<&ResolvedEnv>,
     map_pe: &str,
-    out_target: &Path,
-    tmp_out: &Path,
+    file: &File,
     req: &DbExportRequest,
-) -> Result<Option<(String, DbExportResult)>, AppError> {
+) -> Result<Option<&'static str>, AppError> {
     let Some(bin) = find_executable_in_path("pg_dump", map_pe) else {
         return Ok(None);
     };
@@ -885,14 +908,22 @@ fn try_pg_dump_export(
     if let Some(u) = conn.username.as_deref() {
         cmd.args(["-U", u]);
     }
+    if let Some(schema) = req.schema.as_deref() {
+        validate_cli_operand(schema, "schema")?;
+        cmd.arg("--schema")
+            .arg(quote_ident(schema, SqlDialect::Postgres));
+    }
     for tbl in &req.tables {
         validate_cli_operand(tbl, "table")?;
-        cmd.args(["-t", tbl]);
+        cmd.arg("-t").arg(qualify_table(
+            req.schema.as_deref(),
+            tbl,
+            SqlDialect::Postgres,
+        ));
     }
     if !req.include_ddl {
         cmd.arg("--data-only");
     }
-    cmd.arg("--file").arg(tmp_out);
     let _cred_guard = if let Some(pw) = password {
         let h = effective_host.or(conn.host.as_deref()).unwrap_or("*");
         let p = effective_port
@@ -917,7 +948,7 @@ fn try_pg_dump_export(
         validate_cli_operand(db, "database")?;
         cmd.arg("--").arg(db);
     }
-    finalize_cli_export(cmd, "pg_dump", tmp_out, out_target, req)
+    run_dump(cmd, "pg_dump", file)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -928,10 +959,9 @@ fn try_mysqldump_export(
     effective_port: Option<u16>,
     resolved_env: Option<&ResolvedEnv>,
     map_pe: &str,
-    out_target: &Path,
-    tmp_out: &Path,
+    file: &File,
     req: &DbExportRequest,
-) -> Result<Option<(String, DbExportResult)>, AppError> {
+) -> Result<Option<&'static str>, AppError> {
     let Some(bin) = find_executable_in_path("mysqldump", map_pe) else {
         return Ok(None);
     };
@@ -958,7 +988,7 @@ fn try_mysqldump_export(
         cmd.arg("--no-create-info");
     }
     cmd.arg("--");
-    if let Some(db) = conn.database.as_deref() {
+    if let Some(db) = req.schema.as_deref().or(conn.database.as_deref()) {
         validate_cli_operand(db, "database")?;
         cmd.arg(db);
     }
@@ -966,25 +996,20 @@ fn try_mysqldump_export(
         validate_cli_operand(tbl, "table")?;
         cmd.arg(tbl);
     }
-    let tmp_file =
-        File::create(tmp_out).map_err(|e| AppError::new(ErrorCode::FsError, e.to_string()))?;
-    cmd.stdout(Stdio::from(tmp_file));
-    finalize_cli_export(cmd, "mysqldump", tmp_out, out_target, req)
+    run_dump(cmd, "mysqldump", file)
 }
 
-fn finalize_cli_export(
+fn run_dump(
     mut cmd: std::process::Command,
-    cli_name: &str,
-    tmp_out: &Path,
-    out_target: &Path,
-    req: &DbExportRequest,
-) -> Result<Option<(String, DbExportResult)>, AppError> {
-    let out = cmd.stdin(Stdio::null()).output().map_err(|e| {
-        let _ = fs::remove_file(tmp_out);
-        AppError::new(ErrorCode::DbError, e.to_string())
-    })?;
+    cli_name: &'static str,
+    file: &File,
+) -> Result<Option<&'static str>, AppError> {
+    let out = cmd
+        .stdin(Stdio::null())
+        .stdout(file.try_clone().map_err(export_io_error)?)
+        .output()
+        .map_err(|e| AppError::new(ErrorCode::DbError, e.to_string()))?;
     if !out.status.success() {
-        let _ = fs::remove_file(tmp_out);
         let msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
         return Err(AppError::new(
             ErrorCode::DbError,
@@ -995,484 +1020,7 @@ fn finalize_cli_export(
             },
         ));
     }
-    fs::rename(tmp_out, out_target)
-        .map_err(|e| AppError::new(ErrorCode::FsError, e.to_string()))?;
-    let bytes = fs::metadata(out_target).map_or(0, |m| m.len());
-    Ok(Some((
-        cli_name.to_string(),
-        DbExportResult {
-            transfer_id: req.transfer_id.clone(),
-            output_path: req.output_path.clone(),
-            rows_exported: 0,
-            bytes_written: bytes,
-            engine_mode: DbTransferEngineMode::NativeCli,
-            cli_used: Some(cli_name.to_string()),
-        },
-    )))
-}
-
-#[allow(clippy::too_many_arguments)]
-#[allow(clippy::too_many_lines)]
-pub fn import_data<F>(
-    driver: &dyn DbDriver,
-    conn: &DbConnectionConfig,
-    read_only: bool,
-    req: &DbImportRequest,
-    cancel_flag: &Arc<AtomicBool>,
-    mut on_progress: F,
-) -> Result<DbImportResult, AppError>
-where
-    F: FnMut(DbTransferProgressEvent),
-{
-    if read_only {
-        return Err(AppError::new(
-            ErrorCode::DbReadOnlyBlocked,
-            "Import blocked by read-only protection",
-        ));
-    }
-    let path = Path::new(&req.input_path);
-    if !path.is_file() {
-        return Err(AppError::new(
-            ErrorCode::InvalidInput,
-            format!("Import file not found: {}", req.input_path),
-        ));
-    }
-
-    let dialect = SqlDialect::from_engine(conn.engine);
-    if let Some(sc) = req
-        .schema
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        validate_identifier(sc, "schema")?;
-    }
-    if req.truncate_before {
-        if let Some(tbl) = req.table.as_deref().filter(|s| !s.is_empty()) {
-            validate_identifier(tbl, "table")?;
-            let q = qualify_table(req.schema.as_deref(), tbl, dialect);
-            driver.execute_query(
-                &format!("imp-trunc-{}", req.transfer_id),
-                &format!("DELETE FROM {q};"),
-                &ExecOptions {
-                    confirm_unsafe: true,
-                    ..ExecOptions::default()
-                },
-                false,
-            )?;
-        }
-    }
-
-    let mut rows_imported = 0u64;
-    match req.format {
-        DbImportFormat::Sql => {
-            let file =
-                File::open(path).map_err(|e| AppError::new(ErrorCode::FsError, e.to_string()))?;
-            let mut reader = BufReader::new(file);
-            let mut line = String::new();
-            let mut chunk = String::new();
-            let exec_opts = ExecOptions {
-                confirm_unsafe: true,
-                max_rows: Some(10_000),
-                timeout_secs: Some(300),
-                explain: false,
-            };
-            let flush_chunk = |sql_chunk: &mut String, rows: &mut u64| -> Result<(), AppError> {
-                let trimmed = sql_chunk.trim();
-                if trimmed.is_empty() {
-                    sql_chunk.clear();
-                    return Ok(());
-                }
-                let res = driver.execute_query(
-                    &format!("imp-sql-{}", req.transfer_id),
-                    trimmed,
-                    &exec_opts,
-                    false,
-                )?;
-                *rows += res
-                    .result_sets
-                    .iter()
-                    .map(|rs| rs.affected_rows)
-                    .sum::<u64>();
-                sql_chunk.clear();
-                Ok(())
-            };
-            while reader
-                .read_line(&mut line)
-                .map_err(|e| AppError::new(ErrorCode::FsError, e.to_string()))?
-                > 0
-            {
-                if cancel_flag.load(Ordering::Acquire) {
-                    return Err(AppError::new(ErrorCode::DbError, "Import cancelled"));
-                }
-                chunk.push_str(&line);
-                if chunk.len() >= 32 * 1024 && has_clean_top_level_semicolon(&chunk) {
-                    flush_chunk(&mut chunk, &mut rows_imported)?;
-                }
-                line.clear();
-            }
-            flush_chunk(&mut chunk, &mut rows_imported)?;
-        }
-        DbImportFormat::Csv => {
-            let tbl = req
-                .table
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| {
-                    AppError::new(
-                        ErrorCode::InvalidInput,
-                        "Target table required for CSV import",
-                    )
-                })?;
-            validate_identifier(tbl, "table")?;
-            let file =
-                File::open(path).map_err(|e| AppError::new(ErrorCode::FsError, e.to_string()))?;
-            let mut lines = BufReader::new(file).lines();
-            let header_line = lines
-                .next()
-                .transpose()
-                .map_err(|e| AppError::new(ErrorCode::FsError, e.to_string()))?
-                .ok_or_else(|| AppError::new(ErrorCode::InvalidInput, "CSV file is empty"))?;
-            let src_cols = parse_csv_line(&header_line);
-            let mapped_cols: Vec<String> = src_cols
-                .iter()
-                .map(|c| {
-                    req.column_mapping
-                        .get(c)
-                        .cloned()
-                        .unwrap_or_else(|| c.clone())
-                })
-                .collect();
-            for col in &mapped_cols {
-                validate_identifier(col, "column")?;
-            }
-
-            let mut batch_sql = Vec::new();
-            let q_tbl = qualify_table(req.schema.as_deref(), tbl, dialect);
-            let col_list = mapped_cols
-                .iter()
-                .map(|c| quote_ident(c, dialect))
-                .collect::<Vec<_>>()
-                .join(", ");
-
-            for raw_line in lines {
-                if cancel_flag.load(Ordering::Acquire) {
-                    return Err(AppError::new(ErrorCode::DbError, "Import cancelled"));
-                }
-                let line =
-                    raw_line.map_err(|e| AppError::new(ErrorCode::FsError, e.to_string()))?;
-                if line.trim().is_empty() {
-                    continue;
-                }
-                let fields = parse_csv_line(&line);
-                let vals = (0..mapped_cols.len())
-                    .map(|i| {
-                        let raw = fields.get(i).map_or("", String::as_str);
-                        infer_import_literal(raw, dialect)
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                batch_sql.push(format!("INSERT INTO {q_tbl} ({col_list}) VALUES ({vals});"));
-                rows_imported += 1;
-                if batch_sql.len() >= 100 {
-                    flush_import_batch(driver, &req.transfer_id, &mut batch_sql)?;
-                    on_progress(DbTransferProgressEvent {
-                        transfer_id: req.transfer_id.clone(),
-                        direction: "import".to_string(),
-                        processed_rows: rows_imported,
-                        total_rows: None,
-                        done: false,
-                        message: Some(tbl.to_string()),
-                    });
-                }
-            }
-            if !batch_sql.is_empty() {
-                flush_import_batch(driver, &req.transfer_id, &mut batch_sql)?;
-            }
-        }
-        DbImportFormat::Jsonl => {
-            let tbl = req
-                .table
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| {
-                    AppError::new(
-                        ErrorCode::InvalidInput,
-                        "Target table required for JSONL import",
-                    )
-                })?;
-            validate_identifier(tbl, "table")?;
-            let file =
-                File::open(path).map_err(|e| AppError::new(ErrorCode::FsError, e.to_string()))?;
-            let q_tbl = qualify_table(req.schema.as_deref(), tbl, dialect);
-            let mut batch_sql = Vec::new();
-            for raw_line in BufReader::new(file).lines() {
-                if cancel_flag.load(Ordering::Acquire) {
-                    return Err(AppError::new(ErrorCode::DbError, "Import cancelled"));
-                }
-                let line =
-                    raw_line.map_err(|e| AppError::new(ErrorCode::FsError, e.to_string()))?;
-                if line.trim().is_empty() {
-                    continue;
-                }
-                let obj: serde_json::Map<String, serde_json::Value> =
-                    serde_json::from_str(&line)
-                        .map_err(|e| AppError::new(ErrorCode::DbError, e.to_string()))?;
-                let mut cols = Vec::new();
-                let mut vals = Vec::new();
-                for (k, v) in obj {
-                    let target_col = req.column_mapping.get(&k).cloned().unwrap_or(k);
-                    validate_identifier(&target_col, "column")?;
-                    cols.push(quote_ident(&target_col, dialect));
-                    vals.push(json_value_to_sql_literal(&v, dialect));
-                }
-                if cols.is_empty() {
-                    continue;
-                }
-                batch_sql.push(format!(
-                    "INSERT INTO {q_tbl} ({}) VALUES ({});",
-                    cols.join(", "),
-                    vals.join(", ")
-                ));
-                rows_imported += 1;
-                if batch_sql.len() >= 100 {
-                    flush_import_batch(driver, &req.transfer_id, &mut batch_sql)?;
-                }
-            }
-            if !batch_sql.is_empty() {
-                flush_import_batch(driver, &req.transfer_id, &mut batch_sql)?;
-            }
-        }
-    }
-
-    on_progress(DbTransferProgressEvent {
-        transfer_id: req.transfer_id.clone(),
-        direction: "import".to_string(),
-        processed_rows: rows_imported,
-        total_rows: Some(rows_imported),
-        done: true,
-        message: None,
-    });
-
-    Ok(DbImportResult {
-        transfer_id: req.transfer_id.clone(),
-        rows_imported,
-        engine_mode: DbTransferEngineMode::RustStream,
-        cli_used: None,
-    })
-}
-
-fn flush_import_batch(
-    driver: &dyn DbDriver,
-    transfer_id: &str,
-    batch_sql: &mut Vec<String>,
-) -> Result<(), AppError> {
-    let sql = batch_sql.join("\n");
-    batch_sql.clear();
-    driver.execute_query(
-        &format!("imp-{transfer_id}"),
-        &sql,
-        &ExecOptions {
-            confirm_unsafe: true,
-            ..ExecOptions::default()
-        },
-        false,
-    )?;
-    Ok(())
-}
-
-fn infer_import_literal(raw: &str, dialect: SqlDialect) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("null") {
-        return format_sql_literal_for_dialect(
-            &DbCellValue {
-                cell_type: DbCellType::Null,
-                text: None,
-                is_null: true,
-            },
-            dialect,
-        );
-    }
-    if trimmed.eq_ignore_ascii_case("true") || trimmed.eq_ignore_ascii_case("false") {
-        return format_sql_literal_for_dialect(
-            &DbCellValue {
-                cell_type: DbCellType::Bool,
-                text: Some(trimmed.to_string()),
-                is_null: false,
-            },
-            dialect,
-        );
-    }
-    if trimmed.parse::<i64>().is_ok() {
-        return format_sql_literal_for_dialect(
-            &DbCellValue {
-                cell_type: DbCellType::Int,
-                text: Some(trimmed.to_string()),
-                is_null: false,
-            },
-            dialect,
-        );
-    }
-    if trimmed.parse::<f64>().is_ok_and(f64::is_finite) {
-        return format_sql_literal_for_dialect(
-            &DbCellValue {
-                cell_type: DbCellType::Float,
-                text: Some(trimmed.to_string()),
-                is_null: false,
-            },
-            dialect,
-        );
-    }
-    format_sql_literal_for_dialect(
-        &DbCellValue {
-            cell_type: DbCellType::Text,
-            text: Some(raw.to_string()),
-            is_null: false,
-        },
-        dialect,
-    )
-}
-
-fn json_value_to_sql_literal(v: &serde_json::Value, dialect: SqlDialect) -> String {
-    match v {
-        serde_json::Value::Null => "NULL".to_string(),
-        serde_json::Value::Bool(b) => if *b { "TRUE" } else { "FALSE" }.to_string(),
-        serde_json::Value::Number(n) => n.to_string(),
-        serde_json::Value::String(s) => format_string_literal_for_dialect(s, dialect),
-        other => format_string_literal_for_dialect(&other.to_string(), dialect),
-    }
-}
-
-fn parse_csv_line(line: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut chars = line.chars().peekable();
-    let mut in_quotes = false;
-    while let Some(ch) = chars.next() {
-        if in_quotes {
-            if ch == '"' {
-                if chars.peek() == Some(&'"') {
-                    chars.next();
-                    cur.push('"');
-                } else {
-                    in_quotes = false;
-                }
-            } else {
-                cur.push(ch);
-            }
-        } else if ch == '"' {
-            in_quotes = true;
-        } else if ch == ',' {
-            out.push(std::mem::take(&mut cur));
-        } else {
-            cur.push(ch);
-        }
-    }
-    out.push(cur);
-    out
-}
-
-fn has_clean_top_level_semicolon(sql: &str) -> bool {
-    let bytes = sql.as_bytes();
-    let mut i = 0usize;
-    let mut quote: Option<u8> = None;
-    let mut dollar_tag: Option<&[u8]> = None;
-    let mut in_line_comment = false;
-    let mut in_block_comment = false;
-    let mut last_non_ws_is_top_semi = false;
-
-    while i < bytes.len() {
-        let b = bytes[i];
-        if in_line_comment {
-            if b == b'\n' {
-                in_line_comment = false;
-            }
-            i += 1;
-            continue;
-        }
-        if in_block_comment {
-            if b == b'*' && bytes.get(i + 1) == Some(&b'/') {
-                in_block_comment = false;
-                i += 2;
-            } else {
-                i += 1;
-            }
-            continue;
-        }
-        if let Some(tag) = dollar_tag {
-            if bytes[i..].starts_with(tag) {
-                i += tag.len();
-                dollar_tag = None;
-            } else {
-                i += 1;
-            }
-            continue;
-        }
-        if let Some(q) = quote {
-            if b == q {
-                if bytes.get(i + 1) == Some(&q) {
-                    i += 2;
-                    continue;
-                }
-                quote = None;
-            }
-            i += 1;
-            continue;
-        }
-        if (b == b'-' && bytes.get(i + 1) == Some(&b'-')) || b == b'#' {
-            in_line_comment = true;
-            i += if b == b'#' { 1 } else { 2 };
-            continue;
-        }
-        if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
-            in_block_comment = true;
-            i += 2;
-            continue;
-        }
-        if b == b'$' {
-            let mut end = i + 1;
-            if bytes.get(end) == Some(&b'$') {
-                dollar_tag = Some(&bytes[i..=end]);
-                last_non_ws_is_top_semi = false;
-                i = end + 1;
-                continue;
-            }
-            if bytes
-                .get(end)
-                .is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_')
-            {
-                end += 1;
-                while bytes
-                    .get(end)
-                    .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_')
-                {
-                    end += 1;
-                }
-                if bytes.get(end) == Some(&b'$') {
-                    dollar_tag = Some(&bytes[i..=end]);
-                    last_non_ws_is_top_semi = false;
-                    i = end + 1;
-                    continue;
-                }
-            }
-        }
-        if b == b'\'' || b == b'"' || b == b'`' {
-            quote = Some(b);
-            last_non_ws_is_top_semi = false;
-            i += 1;
-            continue;
-        }
-        if !b.is_ascii_whitespace() {
-            last_non_ws_is_top_semi = b == b';';
-        }
-        i += 1;
-    }
-
-    quote.is_none()
-        && dollar_tag.is_none()
-        && !in_line_comment
-        && !in_block_comment
-        && last_non_ws_is_top_semi
+    Ok(Some(cli_name))
 }
 
 #[cfg(test)]
@@ -1481,8 +1029,35 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
-    use crate::contracts::{DbDesignerColumn, DbEnvTag, DbSslMode};
+    use crate::contracts::{
+        DbDesignerColumn, DbEnvTag, DbImportFormat, DbImportRequest, DbSslMode,
+    };
     use crate::services::db::driver_sqlite::SqliteDriver;
+
+    fn sqlite_config(id: &str, p: &std::path::Path) -> DbConnectionConfig {
+        DbConnectionConfig {
+            id: id.to_string(),
+            name: id.to_string(),
+            engine: DbEngine::Sqlite,
+            env_tag: DbEnvTag::Dev,
+            host: None,
+            port: None,
+            database: None,
+            username: None,
+            file_path: Some(p.to_string_lossy().to_string()),
+            ssl_mode: DbSslMode::Disable,
+            ca_cert_path: None,
+            ssh_host_id: None,
+            secret_ref_id: None,
+            tls_secret_ref_id: None,
+            read_only: false,
+            mcp_readonly_allowed: false,
+            pinned_project_roots: vec![],
+            workbench_visible: false,
+            redis_db: None,
+            extra_params: HashMap::new(),
+        }
+    }
 
     #[test]
     #[allow(clippy::too_many_lines)]
@@ -1538,30 +1113,8 @@ mod tests {
             .execute_batch("CREATE TABLE items (id INTEGER PRIMARY KEY, title TEXT NOT NULL);")
             .map_err(|e| AppError::new(ErrorCode::DbError, e.to_string()))?;
 
-        let mk_cfg = |id: &str, p: &Path| DbConnectionConfig {
-            id: id.to_string(),
-            name: id.to_string(),
-            engine: DbEngine::Sqlite,
-            env_tag: DbEnvTag::Dev,
-            host: None,
-            port: None,
-            database: None,
-            username: None,
-            file_path: Some(p.to_string_lossy().to_string()),
-            ssl_mode: DbSslMode::Disable,
-            ca_cert_path: None,
-            ssh_host_id: None,
-            secret_ref_id: None,
-            tls_secret_ref_id: None,
-            read_only: false,
-            mcp_readonly_allowed: false,
-            pinned_project_roots: vec![],
-            workbench_visible: false,
-            redis_db: None,
-            extra_params: HashMap::new(),
-        };
-        let c1 = mk_cfg("src", &db1);
-        let c2 = mk_cfg("tgt", &db2);
+        let c1 = sqlite_config("src", &db1);
+        let c2 = sqlite_config("tgt", &db2);
         let (d1, _) = SqliteDriver::connect(&c1, false)?;
         let (d2, _) = SqliteDriver::connect(&c2, false)?;
         let diff = compute_schema_diff(
@@ -1624,6 +1177,121 @@ mod tests {
         assert_eq!(imp.rows_imported, 2);
 
         let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+    #[test]
+    fn replacement_rolls_back_failures_cancellation_and_hidden_sql_intent(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("test.db");
+        let conn = Connection::open(&path)?;
+        conn.execute_batch(
+            "CREATE TABLE items(v INTEGER PRIMARY KEY); INSERT INTO items VALUES(-1);",
+        )?;
+        let cfg = sqlite_config("test", &path);
+        let (driver, _) = SqliteDriver::connect(&cfg, false)?;
+        let input = root.path().join("input");
+        let mut req = DbImportRequest {
+            transfer_id: "t".into(),
+            connection_id: "test".into(),
+            schema: None,
+            table: Some("items".into()),
+            format: DbImportFormat::Csv,
+            input_path: input.display().to_string(),
+            column_mapping: HashMap::new(),
+            truncate_before: true,
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let check_old = || -> Result<(), rusqlite::Error> {
+            let reopened = Connection::open(&path)?;
+            let summary: (u64, i64) =
+                reopened.query_row("SELECT COUNT(*), MIN(v) FROM items", [], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })?;
+            assert_eq!(summary, (1, -1));
+            Ok(())
+        };
+        for (source, format) in [
+            ("", DbImportFormat::Csv),
+            ("  \n", DbImportFormat::Jsonl),
+            ("INSERT INTO items VALUES(999);", DbImportFormat::Sql),
+        ] {
+            fs::write(&input, source)?;
+            req.format = format;
+            assert!(import_data(&driver, &cfg, false, &req, &cancel, |_| {}).is_err());
+            check_old()?;
+        }
+        req.format = DbImportFormat::Csv;
+        let mut rows = String::from("v\n");
+        for n in 0..100 {
+            writeln!(rows, "{n}")?;
+        }
+        fs::write(&input, format!("{rows}50\n"))?;
+        assert!(import_data(&driver, &cfg, false, &req, &cancel, |_| {}).is_err());
+        check_old()?;
+        fs::write(&input, &rows)?;
+        assert!(import_data(&driver, &cfg, false, &req, &cancel, |event| {
+            if !event.done && event.processed_rows == 100 {
+                cancel.store(true, Ordering::Release);
+            }
+        })
+        .is_err());
+        check_old()?;
+        cancel.store(false, Ordering::Release);
+        let result = import_data(&driver, &cfg, false, &req, &cancel, |_| {})?;
+        assert_eq!(result.rows_imported, 100);
+        let summary: (u64, i64) =
+            conn.query_row("SELECT COUNT(*), MIN(v) FROM items", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?;
+        assert_eq!(summary, (100, 0));
+        Ok(())
+    }
+
+    #[test]
+    fn failed_schema_read_preserves_previous_dump_and_cleans_temp_file(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("db");
+        let cfg = sqlite_config("test", &path);
+        let (driver, _) = SqliteDriver::connect(&cfg, false)?;
+        let out = root.path().join("backup.sql");
+        let req = DbExportRequest {
+            transfer_id: "t".into(),
+            connection_id: "test".into(),
+            schema: None,
+            tables: vec![],
+            sql: None,
+            format: DbExportFormat::Sql,
+            output_path: out.display().to_string(),
+            include_ddl: true,
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let dump = || {
+            export_data(
+                &driver,
+                &cfg,
+                None,
+                None,
+                None,
+                None,
+                None,
+                &req,
+                &cancel,
+                |_| {},
+            )
+        };
+        assert_eq!(dump()?.rows_exported, 0);
+        Connection::open(&path)?
+            .execute_batch("CREATE TABLE sample(id INTEGER); INSERT INTO sample VALUES (42);")?;
+        assert_eq!(dump()?.rows_exported, 1);
+        let previous = fs::read(&out)?;
+        assert!(String::from_utf8_lossy(&previous).contains("42"));
+        fs::remove_file(path)?;
+        assert!(driver.inspect_schema(None).is_err());
+        assert!(dump().is_err());
+        assert_eq!(fs::read(out)?, previous);
+        assert_eq!(fs::read_dir(root.path())?.count(), 1);
         Ok(())
     }
 }

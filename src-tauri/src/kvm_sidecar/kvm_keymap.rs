@@ -54,6 +54,7 @@ impl ModifierKeys {
 }
 
 /// Maps macOS `CGKeyCode` (`u16`) <-> USB HID Keyboard/Keypad Page (0x07) Usage ID (`u16`).
+#[allow(clippy::too_many_lines)]
 pub const fn macos_keycode_to_hid(kc: u16) -> Option<u16> {
     let hid = match kc {
         0 => 0x04,   // A
@@ -121,6 +122,7 @@ pub const fn macos_keycode_to_hid(kc: u16) -> Option<u16> {
         109 => 0x43, // F10
         103 => 0x44, // F11
         111 => 0x45, // F12
+        114 => 0x49, // Help / Insert
         115 => 0x4A, // Home
         116 => 0x4B, // PageUp
         117 => 0x4C, // Forward Delete
@@ -130,6 +132,41 @@ pub const fn macos_keycode_to_hid(kc: u16) -> Option<u16> {
         123 => 0x50, // Left Arrow
         125 => 0x51, // Down Arrow
         126 => 0x52, // Up Arrow
+        71 => 0x53,  // Keypad Clear / NumLock
+        75 => 0x54,  // Keypad /
+        67 => 0x55,  // Keypad *
+        78 => 0x56,  // Keypad -
+        69 => 0x57,  // Keypad +
+        76 => 0x58,  // Keypad Enter
+        83 => 0x59,  // Keypad 1
+        84 => 0x5A,  // Keypad 2
+        85 => 0x5B,  // Keypad 3
+        86 => 0x5C,  // Keypad 4
+        87 => 0x5D,  // Keypad 5
+        88 => 0x5E,  // Keypad 6
+        89 => 0x5F,  // Keypad 7
+        91 => 0x60,  // Keypad 8
+        92 => 0x61,  // Keypad 9
+        82 => 0x62,  // Keypad 0
+        65 => 0x63,  // Keypad .
+        10 => 0x64,  // ISO Section
+        110 => 0x65, // Application / Contextual Menu
+        81 => 0x67,  // Keypad =
+        105 => 0x68, // F13
+        107 => 0x69, // F14
+        113 => 0x6A, // F15
+        106 => 0x6B, // F16
+        64 => 0x6C,  // F17
+        79 => 0x6D,  // F18
+        80 => 0x6E,  // F19
+        90 => 0x6F,  // F20
+        74 => 0x7F,  // Mute
+        72 => 0x80,  // Volume Up
+        73 => 0x81,  // Volume Down
+        94 => 0x87,  // JIS _
+        93 => 0x89,  // JIS Yen
+        104 => 0x90, // JIS Kana
+        102 => 0x91, // JIS Eisu
         59 => 0xE0,  // Left Control
         56 => 0xE1,  // Left Shift
         58 => 0xE2,  // Left Option/Alt
@@ -143,6 +180,7 @@ pub const fn macos_keycode_to_hid(kc: u16) -> Option<u16> {
     Some(hid)
 }
 
+#[allow(clippy::too_many_lines)]
 pub const fn hid_to_macos_keycode(hid: u16) -> Option<u16> {
     let kc = match hid {
         0x04 => 0,
@@ -210,6 +248,7 @@ pub const fn hid_to_macos_keycode(hid: u16) -> Option<u16> {
         0x43 => 109,
         0x44 => 103,
         0x45 => 111,
+        0x49 => 114,
         0x4A => 115,
         0x4B => 116,
         0x4C => 117,
@@ -219,6 +258,41 @@ pub const fn hid_to_macos_keycode(hid: u16) -> Option<u16> {
         0x50 => 123,
         0x51 => 125,
         0x52 => 126,
+        0x53 => 71,
+        0x54 => 75,
+        0x55 => 67,
+        0x56 => 78,
+        0x57 => 69,
+        0x58 => 76,
+        0x59 => 83,
+        0x5A => 84,
+        0x5B => 85,
+        0x5C => 86,
+        0x5D => 87,
+        0x5E => 88,
+        0x5F => 89,
+        0x60 => 91,
+        0x61 => 92,
+        0x62 => 82,
+        0x63 => 65,
+        0x64 => 10,
+        0x65 => 110,
+        0x67 => 81,
+        0x68 => 105,
+        0x69 => 107,
+        0x6A => 113,
+        0x6B => 106,
+        0x6C => 64,
+        0x6D => 79,
+        0x6E => 80,
+        0x6F => 90,
+        0x7F => 74,
+        0x80 => 72,
+        0x81 => 73,
+        0x87 => 94,
+        0x89 => 93,
+        0x90 => 104,
+        0x91 => 102,
         0xE0 => 59,
         0xE1 => 56,
         0xE2 => 58,
@@ -230,6 +304,14 @@ pub const fn hid_to_macos_keycode(hid: u16) -> Option<u16> {
         _ => return None,
     };
     Some(kc)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WinKeySpec {
+    pub vk: u16,
+    pub scan: u16,
+    pub extended: bool,
+    pub use_scancode: bool,
 }
 
 /// Maps Windows Virtual-Key (`u16`) <-> USB HID Usage (`u16`).
@@ -256,6 +338,10 @@ pub const fn win_vk_to_hid(vk: u16) -> Option<u16> {
         0xBF => 0x38,                      // /
         0x14 => 0x39,                      // CapsLock
         0x70..=0x7B => 0x3A + (vk - 0x70), // F1..F12
+        0x2C => 0x46,                      // PrintScreen
+        0x91 => 0x47,                      // ScrollLock
+        0x13 => 0x48,                      // Pause
+        0x2D => 0x49,                      // Insert
         0x24 => 0x4A,                      // Home
         0x21 => 0x4B,                      // PageUp
         0x2E => 0x4C,                      // Delete
@@ -265,6 +351,28 @@ pub const fn win_vk_to_hid(vk: u16) -> Option<u16> {
         0x25 => 0x50,                      // Left
         0x28 => 0x51,                      // Down
         0x26 => 0x52,                      // Up
+        0x90 => 0x53,                      // NumLock
+        0x6F => 0x54,                      // Keypad /
+        0x6A => 0x55,                      // Keypad *
+        0x6D => 0x56,                      // Keypad -
+        0x6B => 0x57,                      // Keypad +
+        0x61..=0x69 => 0x59 + (vk - 0x61), // Keypad 1..9
+        0x60 => 0x62,                      // Keypad 0
+        0x6E => 0x63,                      // Keypad .
+        0xE2 => 0x64,                      // ISO \ / |
+        0x5D => 0x65,                      // Menu / Apps
+        0x92 => 0x67,                      // Keypad =
+        0x7C..=0x87 => 0x68 + (vk - 0x7C), // F13..F24
+        0xAD => 0x7F,                      // Volume Mute
+        0xAF => 0x80,                      // Volume Up
+        0xAE => 0x81,                      // Volume Down
+        0xC1 => 0x87,                      // JIS _ / ABNT C1
+        0x15 => 0x90,                      // Kana / Hangul
+        0x19 => 0x91,                      // Hanja / Eisu
+        0xB0 => 0x0CB5,                    // Next Track
+        0xB1 => 0x0CB6,                    // Previous Track
+        0xB2 => 0x0CB7,                    // Stop
+        0xB3 => 0x0CCD,                    // Play / Pause
         0xA2 | 0x11 => 0xE0,               // Left Ctrl / Ctrl
         0xA0 | 0x10 => 0xE1,               // Left Shift / Shift
         0xA4 | 0x12 => 0xE2,               // Left Alt / Menu
@@ -283,53 +391,154 @@ pub const fn win_hook_key_to_hid(vk: u16, scan: u32, extended: bool) -> Option<u
         0x10 if scan == 0x36 => Some(0xe5), // generic Shift with the right Shift scan code
         0x11 if extended => Some(0xe4),     // generic Control with the E0 prefix
         0x12 if extended => Some(0xe6),     // generic Alt with the E0 prefix
+        0x0D if extended => Some(0x58),     // Keypad Enter carries E0
+        0xDC if scan == 0x7D => Some(0x89), // JIS Yen
+        0x0C => Some(0x5D),                 // Keypad 5 with NumLock off
+        0x2D if !extended => Some(0x62),    // Keypad 0 with NumLock off
+        0x2E if !extended => Some(0x63),    // Keypad . with NumLock off
+        0x23 if !extended => Some(0x59),    // Keypad 1 with NumLock off
+        0x28 if !extended => Some(0x5A),    // Keypad 2 with NumLock off
+        0x22 if !extended => Some(0x5B),    // Keypad 3 with NumLock off
+        0x25 if !extended => Some(0x5C),    // Keypad 4 with NumLock off
+        0x27 if !extended => Some(0x5E),    // Keypad 6 with NumLock off
+        0x24 if !extended => Some(0x5F),    // Keypad 7 with NumLock off
+        0x26 if !extended => Some(0x60),    // Keypad 8 with NumLock off
+        0x21 if !extended => Some(0x61),    // Keypad 9 with NumLock off
         _ => win_vk_to_hid(vk),
     }
 }
 
 pub const fn hid_to_win_vk(hid: u16) -> Option<u16> {
-    let vk = match hid {
-        0x04..=0x1D => 0x41 + (hid - 0x04),
-        0x1E..=0x26 => 0x31 + (hid - 0x1E),
-        0x27 => 0x30,
-        0x28 => 0x0D,
-        0x29 => 0x1B,
-        0x2A => 0x08,
-        0x2B => 0x09,
-        0x2C => 0x20,
-        0x2D => 0xBD,
-        0x2E => 0xBB,
-        0x2F => 0xDB,
-        0x30 => 0xDD,
-        0x31 => 0xDC,
-        0x33 => 0xBA,
-        0x34 => 0xDE,
-        0x35 => 0xC0,
-        0x36 => 0xBC,
-        0x37 => 0xBE,
-        0x38 => 0xBF,
-        0x39 => 0x14,
-        0x3A..=0x45 => 0x70 + (hid - 0x3A),
-        0x4A => 0x24,
-        0x4B => 0x21,
-        0x4C => 0x2E,
-        0x4D => 0x23,
-        0x4E => 0x22,
-        0x4F => 0x27,
-        0x50 => 0x25,
-        0x51 => 0x28,
-        0x52 => 0x26,
-        0xE0 => 0xA2,
-        0xE1 => 0xA0,
-        0xE2 => 0xA4,
-        0xE3 => 0x5B,
-        0xE4 => 0xA3,
-        0xE5 => 0xA1,
-        0xE6 => 0xA5,
-        0xE7 => 0x5C,
+    match hid_to_win_key_spec(hid) {
+        Some(spec) => Some(spec.vk),
+        None => None,
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+pub const fn hid_to_win_key_spec(hid: u16) -> Option<WinKeySpec> {
+    const fn sc(vk: u16, scan: u16, extended: bool) -> WinKeySpec {
+        WinKeySpec {
+            vk,
+            scan,
+            extended,
+            use_scancode: true,
+        }
+    }
+    const fn vk_only(vk: u16, scan: u16, extended: bool) -> WinKeySpec {
+        WinKeySpec {
+            vk,
+            scan,
+            extended,
+            use_scancode: false,
+        }
+    }
+    let spec = match hid {
+        0x04 => sc(0x41, 0x1E, false), // A
+        0x05 => sc(0x42, 0x30, false), // B
+        0x06 => sc(0x43, 0x2E, false), // C
+        0x07 => sc(0x44, 0x20, false), // D
+        0x08 => sc(0x45, 0x12, false), // E
+        0x09 => sc(0x46, 0x21, false), // F
+        0x0A => sc(0x47, 0x22, false), // G
+        0x0B => sc(0x48, 0x23, false), // H
+        0x0C => sc(0x49, 0x17, false), // I
+        0x0D => sc(0x4A, 0x24, false), // J
+        0x0E => sc(0x4B, 0x25, false), // K
+        0x0F => sc(0x4C, 0x26, false), // L
+        0x10 => sc(0x4D, 0x32, false), // M
+        0x11 => sc(0x4E, 0x31, false), // N
+        0x12 => sc(0x4F, 0x18, false), // O
+        0x13 => sc(0x50, 0x19, false), // P
+        0x14 => sc(0x51, 0x10, false), // Q
+        0x15 => sc(0x52, 0x13, false), // R
+        0x16 => sc(0x53, 0x1F, false), // S
+        0x17 => sc(0x54, 0x14, false), // T
+        0x18 => sc(0x55, 0x16, false), // U
+        0x19 => sc(0x56, 0x2F, false), // V
+        0x1A => sc(0x57, 0x11, false), // W
+        0x1B => sc(0x58, 0x2D, false), // X
+        0x1C => sc(0x59, 0x15, false), // Y
+        0x1D => sc(0x5A, 0x2C, false), // Z
+        0x1E..=0x26 => sc(0x31 + (hid - 0x1E), 0x02 + (hid - 0x1E), false),
+        0x27 => sc(0x30, 0x0B, false),
+        0x28 => sc(0x0D, 0x1C, false),
+        0x29 => sc(0x1B, 0x01, false),
+        0x2A => sc(0x08, 0x0E, false),
+        0x2B => sc(0x09, 0x0F, false),
+        0x2C => sc(0x20, 0x39, false),
+        0x2D => sc(0xBD, 0x0C, false),
+        0x2E => sc(0xBB, 0x0D, false),
+        0x2F => sc(0xDB, 0x1A, false),
+        0x30 => sc(0xDD, 0x1B, false),
+        0x31 => sc(0xDC, 0x2B, false),
+        0x33 => sc(0xBA, 0x27, false),
+        0x34 => sc(0xDE, 0x28, false),
+        0x35 => sc(0xC0, 0x29, false),
+        0x36 => sc(0xBC, 0x33, false),
+        0x37 => sc(0xBE, 0x34, false),
+        0x38 => sc(0xBF, 0x35, false),
+        0x39 => sc(0x14, 0x3A, false),
+        0x3A..=0x43 => sc(0x70 + (hid - 0x3A), 0x3B + (hid - 0x3A), false),
+        0x44 => sc(0x7A, 0x57, false),
+        0x45 => sc(0x7B, 0x58, false),
+        0x46 => sc(0x2C, 0x37, true),
+        0x47 => sc(0x91, 0x46, false),
+        0x48 => vk_only(0x13, 0x45, false),
+        0x49 => sc(0x2D, 0x52, true),
+        0x4A => sc(0x24, 0x47, true),
+        0x4B => sc(0x21, 0x49, true),
+        0x4C => sc(0x2E, 0x53, true),
+        0x4D => sc(0x23, 0x4F, true),
+        0x4E => sc(0x22, 0x51, true),
+        0x4F => sc(0x27, 0x4D, true),
+        0x50 => sc(0x25, 0x4B, true),
+        0x51 => sc(0x28, 0x50, true),
+        0x52 => sc(0x26, 0x48, true),
+        0x53 => sc(0x90, 0x45, false),
+        0x54 => sc(0x6F, 0x35, true),
+        0x55 => sc(0x6A, 0x37, false),
+        0x56 => sc(0x6D, 0x4A, false),
+        0x57 => sc(0x6B, 0x4E, false),
+        0x58 => sc(0x0D, 0x1C, true),
+        0x59 => sc(0x61, 0x4F, false),
+        0x5A => sc(0x62, 0x50, false),
+        0x5B => sc(0x63, 0x51, false),
+        0x5C => sc(0x64, 0x4B, false),
+        0x5D => sc(0x65, 0x4C, false),
+        0x5E => sc(0x66, 0x4D, false),
+        0x5F => sc(0x67, 0x47, false),
+        0x60 => sc(0x68, 0x48, false),
+        0x61 => sc(0x69, 0x49, false),
+        0x62 => sc(0x60, 0x52, false),
+        0x63 => sc(0x6E, 0x53, false),
+        0x64 => sc(0xE2, 0x56, false),
+        0x65 => sc(0x5D, 0x5D, true),
+        0x67 => vk_only(0x92, 0x59, false),
+        0x68..=0x72 => sc(0x7C + (hid - 0x68), 0x64 + (hid - 0x68), false),
+        0x73 => sc(0x87, 0x76, false),
+        0x7F => vk_only(0xAD, 0x20, true),
+        0x80 => vk_only(0xAF, 0x30, true),
+        0x81 => vk_only(0xAE, 0x2E, true),
+        0x87 => sc(0xC1, 0x73, false),
+        0x89 => sc(0xDC, 0x7D, false),
+        0x90 => vk_only(0x15, 0x70, false),
+        0x91 => vk_only(0x19, 0x79, false),
+        0x0CB5 => vk_only(0xB0, 0x19, true),
+        0x0CB6 => vk_only(0xB1, 0x10, true),
+        0x0CB7 => vk_only(0xB2, 0x24, true),
+        0x0CCD => vk_only(0xB3, 0x22, true),
+        0xE0 => sc(0xA2, 0x1D, false),
+        0xE1 => sc(0xA0, 0x2A, false),
+        0xE2 => sc(0xA4, 0x38, false),
+        0xE3 => sc(0x5B, 0x5B, true),
+        0xE4 => sc(0xA3, 0x1D, true),
+        0xE5 => sc(0xA1, 0x36, false),
+        0xE6 => sc(0xA5, 0x38, true),
+        0xE7 => sc(0x5C, 0x5C, true),
         _ => return None,
     };
-    Some(vk)
+    Some(spec)
 }
 
 #[cfg(test)]
@@ -417,6 +626,54 @@ mod tests {
             assert_eq!(held.flags(), flag);
             held.set(right, false);
             assert_eq!(held.flags(), 0);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn extended_keypad_nav_iso_jis_and_media_keys_round_trip() -> Result<(), &'static str> {
+        // Navigation keys require E0 extended scancodes on Windows; keypad keys do not (except / and Enter).
+        for hid in [0x49, 0x4A, 0x4B, 0x4C, 0x4D, 0x4E, 0x4F, 0x50, 0x51, 0x52] {
+            let spec = hid_to_win_key_spec(hid).ok_or("nav spec")?;
+            assert!(
+                spec.use_scancode && spec.extended,
+                "hid {hid:#x} must set E0"
+            );
+            assert_eq!(
+                win_hook_key_to_hid(spec.vk, u32::from(spec.scan), true),
+                Some(hid)
+            );
+        }
+
+        // Main Return vs Keypad Enter
+        let ret = hid_to_win_key_spec(0x28).ok_or("return")?;
+        let kp_ret = hid_to_win_key_spec(0x58).ok_or("kp enter")?;
+        assert!(!ret.extended && kp_ret.extended && ret.scan == kp_ret.scan);
+        assert_eq!(win_hook_key_to_hid(0x0D, 0x1C, false), Some(0x28));
+        assert_eq!(win_hook_key_to_hid(0x0D, 0x1C, true), Some(0x58));
+        assert_eq!(macos_keycode_to_hid(76), Some(0x58));
+        assert_eq!(hid_to_macos_keycode(0x58), Some(76));
+
+        // NumLock-off keypad keys are distinguished from extended navigation keys.
+        assert_eq!(win_hook_key_to_hid(0x24, 0x47, false), Some(0x5F)); // KP 7
+        assert_eq!(win_hook_key_to_hid(0x24, 0x47, true), Some(0x4A)); // Home
+
+        // PrintScreen, ScrollLock, Pause, Menu, F13..F24, ISO/JIS, Media
+        for hid in [
+            0x46, 0x47, 0x48, 0x64, 0x65, 0x68, 0x6F, 0x73, 0x7F, 0x80, 0x81, 0x87, 0x89, 0x90,
+            0x91, 0x0CB5, 0x0CB6, 0x0CB7, 0x0CCD,
+        ] {
+            assert!(
+                hid_to_win_key_spec(hid).is_some(),
+                "missing win spec for {hid:#x}"
+            );
+        }
+        for kc in [
+            10, 64, 65, 67, 69, 71, 72, 73, 74, 75, 76, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88,
+            89, 90, 91, 92, 93, 94, 102, 104, 105, 106, 107, 110, 113, 114,
+        ] {
+            let hid = macos_keycode_to_hid(kc).ok_or("mac keycode")?;
+            assert_eq!(hid_to_macos_keycode(hid), Some(kc));
         }
         Ok(())
     }

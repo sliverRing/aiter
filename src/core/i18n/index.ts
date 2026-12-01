@@ -47,6 +47,8 @@ export function formatAppError(err: AppErrorPayload, t: TranslateFn = translate(
   const reason = findParam(err, 'reason');
   if (reason === 'peerIdentityAccess') return t('peerLink.identityAccessFailed');
   if (reason === 'peerIdentityOffline') return t('peerLink.identityNeedsActivation');
+  const peerReasonKey = reason ? PEER_REASON_KEYS[reason] : undefined;
+  if (peerReasonKey) return t(peerReasonKey);
   const map: Record<ErrorCode, () => string> = {
     INVALID_INPUT: () => t('error.INVALID_INPUT', { detail: err.message }),
     ENV_PROBE_TIMEOUT: () => t('error.ENV_PROBE_TIMEOUT'),
@@ -73,6 +75,7 @@ export function formatAppError(err: AppErrorPayload, t: TranslateFn = translate(
     SECRET_STORE_ERROR: () => t('error.SECRET_STORE_ERROR', { detail: err.message }),
     TUNNEL_ERROR: () => t('error.TUNNEL_ERROR', { detail: err.message }),
     DB_ERROR: () => t('error.DB_ERROR', { detail: err.message }),
+    DB_REPLACE_UNSUPPORTED: () => t('error.DB_REPLACE_UNSUPPORTED'),
     DB_READ_ONLY_BLOCKED: () => t('error.DB_READ_ONLY_BLOCKED', { detail: err.message }),
     DB_UNSAFE_QUERY_BLOCKED: () => t('error.DB_UNSAFE_QUERY_BLOCKED', { detail: err.message }),
     DB_DRIVER_ERROR: () => t('error.DB_DRIVER_ERROR', { detail: err.message }),
@@ -81,9 +84,9 @@ export function formatAppError(err: AppErrorPayload, t: TranslateFn = translate(
     BACKGROUND_MEDIA_TOO_LARGE: () =>
       t('error.BACKGROUND_MEDIA_TOO_LARGE', { maxMb: findParam(err, 'maxMb') || '40' }),
     BACKGROUND_MEDIA_UNSUPPORTED: () => t('error.BACKGROUND_MEDIA_UNSUPPORTED'),
-    PEER_LINK_ERROR: () => t('error.PEER_LINK_ERROR', { detail: err.message }),
-    PEER_AUTH_FAILED: () => t('error.PEER_AUTH_FAILED', { detail: err.message }),
-    PEER_RATE_LIMITED: () => t('error.PEER_RATE_LIMITED', { detail: err.message }),
+    PEER_LINK_ERROR: () => t('error.PEER_LINK_ERROR'),
+    PEER_AUTH_FAILED: () => t('error.PEER_AUTH_FAILED'),
+    PEER_RATE_LIMITED: () => t('error.PEER_RATE_LIMITED'),
     PEER_PAIRING_INCOMPLETE: () => t('error.PEER_PAIRING_INCOMPLETE'),
     KVM_ACCESS_CHECK_FAILED: () => t('error.KVM_ACCESS_CHECK_FAILED'),
     LOGIN_STARTUP_FAILED: () => t('error.LOGIN_STARTUP_FAILED'),
@@ -112,6 +115,40 @@ const LOCAL_NETWORK_ERROR_CODES = new Set<ErrorCode>([
 function findParam(err: AppErrorPayload, key: string): string | undefined {
   return err.params?.find(([k]) => k === key)?.[1];
 }
+
+const PEER_REASON_KEYS: Partial<Record<string, NoParamMessageKey>> = {
+  peerOffline: 'peerLink.reason.peerOffline',
+  beamTooLarge: 'peerLink.reason.beamTooLarge',
+  beamAckTimeout: 'peerLink.reason.beamAckTimeout',
+  beamCancelled: 'peerLink.reason.beamCancelled',
+  beamReadFailed: 'peerLink.reason.beamReadFailed',
+  clipboardEmpty: 'peerLink.reason.clipboardEmpty',
+  peerQueueBusy: 'peerLink.reason.peerQueueBusy',
+  peerProtocol: 'peerLink.reason.peerProtocol',
+};
+
+/** Localized text for a stable peer-link reason key, or `null` when unknown. */
+export function peerReasonMessage(reason: string | null | undefined, t: TranslateFn = translate()) {
+  const key = reason ? PEER_REASON_KEYS[reason] : undefined;
+  return key ? t(key) : null;
+}
+
+/** Peer-link flavoured error text: never echoes the raw backend message. */
+export function formatPeerError(err: AppErrorPayload, t: TranslateFn = translate()): string {
+  const reason = findParam(err, 'reason');
+  if (reason && (PEER_REASON_KEYS[reason] || reason.startsWith('peerIdentity'))) {
+    return formatAppError(err, t);
+  }
+  if (PEER_DETAIL_CODES.has(err.code)) return t('peerLink.errorGeneric');
+  return formatAppError(err, t);
+}
+
+const PEER_DETAIL_CODES = new Set<ErrorCode>([
+  'CLIPBOARD_ERROR',
+  'TIMEOUT',
+  'FS_ERROR',
+  'INTERNAL_ERROR',
+]);
 
 export { resolveSystemLocale, useI18nStore };
 export type { MessageKey, NoParamMessageKey, SupportedLocale, TranslateFn };

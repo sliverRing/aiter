@@ -642,3 +642,311 @@ async fn assert_immediate_returns(
     }
     Ok(())
 }
+
+#[derive(Default)]
+struct CountingSink {
+    snapshots: AtomicUsize,
+}
+
+impl PeerLinkEventSink for CountingSink {
+    fn on_latency(&self, _: &str, _: u32) {}
+    fn on_paired(&self, _: &str, _: PeerCapabilityScope) {}
+    fn on_snapshot(&self, _: PeerLinkStatusSnapshot) {
+        self.snapshots.fetch_add(1, Ordering::SeqCst);
+    }
+    fn on_beam_received(&self, _: PeerBeamItem) {}
+}
+
+#[tokio::test]
+async fn duplicate_arbitration_and_rtt_hysteresis_work_with_real_quic(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use super::link_health::CLOSE_DUPLICATE;
+    use super::session_loops::is_duplicate_close;
+    use super::transport::{build_quic_client_config, build_quic_server_config};
+    use crate::contracts::PeerConnectionState;
+
+    let dir = tempfile::tempdir()?;
+    let store = Arc::new(MemSecretStore::default());
+    let svc = PeerLinkService::new(
+        dir.path(),
+        store.clone(),
+        HistoryService::new(dir.path().to_owned())?,
+        Arc::new(SilentSink),
+    );
+    let my_id = svc
+        .identity
+        .load_for_listener(store.as_ref())?
+        .node_id
+        .clone();
+    let peer = NodeIdentity::from_seed([2; 32])?;
+    svc.trust_store.upsert_signed_grant(
+        &peer.node_id,
+        "Peer",
+        "macos",
+        PeerCapabilityScope::OwnDevice,
+        None,
+        None,
+    )?;
+
+    let server_cfg = build_quic_server_config(&peer, Arc::new(OnlyPeer(my_id.clone())))?;
+    let server = quinn::Endpoint::server(server_cfg, "127.0.0.1:0".parse()?)?;
+    let client = quinn::Endpoint::client("127.0.0.1:0".parse()?)?;
+    let my_signer = svc.identity.signer()?;
+
+    let mut conns = Vec::new();
+    let mut server_conns = Vec::new();
+    for _ in 0..3 {
+        let dial = client.connect_with(
+            build_quic_client_config(my_signer, Some(peer.node_id.clone()))?,
+            server.local_addr()?,
+            "peer.aiter.local",
+        )?;
+        let (c, inc) = tokio::join!(dial, async {
+            server
+                .accept()
+                .await
+                .ok_or("closed")?
+                .await
+                .map_err(Box::<dyn std::error::Error>::from)
+        });
+        server_conns.push(inc?);
+        conns.push(c?);
+    }
+    let [c1, c2, c3]: [quinn::Connection; 3] = conns.try_into().map_err(|_| "expected 3 conns")?;
+    let [srv1, _srv2, srv3]: [quinn::Connection; 3] = server_conns
+        .try_into()
+        .map_err(|_| "expected 3 server conns")?;
+
+    let prefer_outbound = my_id < peer.node_id;
+    // Insert the non-preferred direction first, then preferred -> preferred wins & closes old with CLOSE_DUPLICATE.
+    assert!(svc.insert_live_connection(&peer.node_id, c1.clone(), !prefer_outbound));
+    assert!(svc.insert_live_connection(&peer.node_id, c2.clone(), prefer_outbound));
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), srv1.closed()).await;
+    assert!(is_duplicate_close(srv1.close_reason()));
+    assert_eq!(
+        srv1.close_reason().and_then(|r| match r {
+            quinn::ConnectionError::ApplicationClosed(a) => Some(a.error_code),
+            _ => None,
+        }),
+        Some(quinn::VarInt::from(CLOSE_DUPLICATE))
+    );
+    // Subsequent non-preferred connection loses immediately.
+    assert!(!svc.insert_live_connection(&peer.node_id, c3.clone(), !prefer_outbound));
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), srv3.closed()).await;
+    assert!(is_duplicate_close(srv3.close_reason()));
+
+    // Hysteresis on live connection c2: Connecting -> Live -> survives 2 spikes -> Degraded after 3 > 120ms.
+    let conn_id = c2.stable_id();
+    let state_of = || {
+        svc.snapshot()
+            .trusted_peers
+            .into_iter()
+            .find(|p| p.node_id == peer.node_id)
+            .map(|p| p.connection_state)
+    };
+    assert_eq!(state_of(), Some(PeerConnectionState::Connecting));
+    svc.update_live_rtt(&peer.node_id, conn_id, 0);
+    assert_eq!(state_of(), Some(PeerConnectionState::Live));
+    assert!(svc.kvm_eligible(&peer.node_id));
+
+    svc.update_live_rtt(&peer.node_id, conn_id, 180);
+    svc.update_live_rtt(&peer.node_id, conn_id, 210);
+    assert!(svc.kvm_eligible(&peer.node_id));
+    svc.update_live_rtt(&peer.node_id, conn_id, 150);
+    assert!(!svc.kvm_eligible(&peer.node_id));
+    assert_eq!(state_of(), Some(PeerConnectionState::Degraded));
+
+    c2.close(0_u32.into(), b"done");
+    Ok(())
+}
+
+#[tokio::test]
+async fn connect_trusted_peer_validates_trust_offline_and_dials_real_peer(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use super::transport::build_quic_server_config;
+    use crate::contracts::PeerConnectionState;
+
+    let dir = tempfile::tempdir()?;
+    let secrets = Arc::new(MemSecretStore::default());
+    let svc = PeerLinkService::new(
+        dir.path(),
+        secrets.clone(),
+        HistoryService::new(dir.path().to_owned())?,
+        Arc::new(SilentSink),
+    );
+    let err = svc
+        .connect_trusted_peer("nonexistent")
+        .await
+        .err()
+        .ok_or("expected error for untrusted peer")?;
+    assert_eq!(err.code, ErrorCode::PeerLinkError);
+    assert_eq!(
+        err.params
+            .as_deref()
+            .and_then(|list| list.iter().find(|(k, _)| k == "reason"))
+            .map(|(_, v)| v.as_str()),
+        Some("peerOffline")
+    );
+
+    let my_id = svc
+        .identity
+        .load_for_listener(secrets.as_ref())?
+        .node_id
+        .clone();
+    let peer = NodeIdentity::from_seed([61; 32])?;
+    let server_cfg = build_quic_server_config(&peer, Arc::new(OnlyPeer(my_id)))?;
+    let server = quinn::Endpoint::server(server_cfg, "127.0.0.1:0".parse()?)?;
+    let server_addr = server.local_addr()?;
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let accept_task = tokio::spawn(async move {
+        let mut held = Vec::new();
+        tokio::pin!(stop_rx);
+        loop {
+            tokio::select! {
+                _ = &mut stop_rx => break,
+                inc = server.accept() => {
+                    let Some(inc) = inc else { break };
+                    if let Ok(conn) = inc.await {
+                        held.push(conn);
+                    }
+                }
+            }
+        }
+    });
+
+    svc.trust_store.upsert_signed_grant(
+        &peer.node_id,
+        "RemoteMac",
+        "macos",
+        PeerCapabilityScope::DropOnly,
+        Some(server_addr.to_string()),
+        None,
+    )?;
+
+    // Offline listener returns peerOffline reason without pairing.
+    let offline_err = svc
+        .connect_trusted_peer(&peer.node_id)
+        .await
+        .err()
+        .ok_or("expected offline error")?;
+    assert_eq!(
+        offline_err
+            .params
+            .as_deref()
+            .and_then(|list| list.iter().find(|(k, _)| k == "reason"))
+            .map(|(_, v)| v.as_str()),
+        Some("peerOffline")
+    );
+
+    svc.set_enabled(true).await?;
+    let snap = svc.connect_trusted_peer(&peer.node_id).await?;
+    let entry = snap
+        .trusted_peers
+        .iter()
+        .find(|p| p.node_id == peer.node_id)
+        .ok_or("trusted peer missing")?;
+    assert!(entry.connected);
+    assert!(matches!(
+        entry.connection_state,
+        PeerConnectionState::Connecting | PeerConnectionState::Live
+    ));
+
+    svc.shutdown_runtime();
+    let _ = stop_tx.send(());
+    let _ = accept_task.await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn net_event_resets_dial_backoff_and_coalesces_refresh_and_snapshot(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use super::net_watch::NetEvent;
+    use std::time::Instant;
+
+    let dir = tempfile::tempdir()?;
+    let sink = Arc::new(CountingSink::default());
+    let svc = PeerLinkService::new(
+        dir.path(),
+        Arc::new(MemSecretStore::default()),
+        HistoryService::new(dir.path().to_owned())?,
+        sink.clone(),
+    );
+
+    {
+        let mut dials = svc
+            .dial_states
+            .lock()
+            .map_err(|_| "dial_states lock poisoned")?;
+        let d = dials.entry("peer-x".to_string()).or_default();
+        d.on_failure(Instant::now(), false);
+        assert!(!d.ready(Instant::now()));
+    }
+
+    svc.handle_net_event(NetEvent::Wake);
+    {
+        let dials = svc
+            .dial_states
+            .lock()
+            .map_err(|_| "dial_states lock poisoned")?;
+        let d = dials.get("peer-x").ok_or("missing peer-x")?;
+        assert!(d.ready(Instant::now()));
+    }
+
+    for _ in 0..8 {
+        svc.request_kvm_refresh();
+        svc.schedule_snapshot();
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while sink.snapshots.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn ping_once_succeeds_over_real_quic_and_handles_close(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use super::link_health::CLOSE_PING_TIMEOUT;
+    use super::session_loops::probe_ping_once;
+    use super::transport::{build_quic_client_config, build_quic_server_config, STREAM_TAG_PING};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let a = NodeIdentity::from_seed([71; 32])?;
+    let b = NodeIdentity::from_seed([72; 32])?;
+    let server_cfg = build_quic_server_config(&b, Arc::new(OnlyPeer(a.node_id.clone())))?;
+    let server = quinn::Endpoint::server(server_cfg, "127.0.0.1:0".parse()?)?;
+    let client = quinn::Endpoint::client("127.0.0.1:0".parse()?)?;
+    let dial = client.connect_with(
+        build_quic_client_config(&a, Some(b.node_id.clone()))?,
+        server.local_addr()?,
+        "peer.aiter.local",
+    )?;
+    let (out, incoming) = tokio::join!(dial, async {
+        server
+            .accept()
+            .await
+            .ok_or("closed")?
+            .await
+            .map_err(Box::<dyn std::error::Error>::from)
+    });
+    let (out, incoming) = (out?, incoming?);
+
+    let echo_task = tokio::spawn(async move {
+        if let Ok((mut send, mut recv)) = incoming.accept_bi().await {
+            if recv.read_u8().await.ok() == Some(STREAM_TAG_PING) && recv.read_u8().await.is_ok() {
+                let _ = send.write_u8(0x5A).await;
+                let _ = send.finish();
+                let _ = send.stopped().await;
+            }
+        }
+        drop(incoming);
+    });
+
+    assert!(probe_ping_once(&out, std::time::Duration::from_secs(2)).await);
+    let _ = echo_task.await;
+    out.close(CLOSE_PING_TIMEOUT.into(), b"ping-timeout");
+    assert!(!probe_ping_once(&out, std::time::Duration::from_millis(200)).await);
+    Ok(())
+}

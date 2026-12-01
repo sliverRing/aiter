@@ -25,6 +25,7 @@ struct ProbeJson {
     width: u32,
     height: u32,
     displays: Vec<aiter_lib::services::peer_link::kvm_pointer::DisplayRect>,
+    scale_milli: u32,
 }
 
 fn main() {
@@ -66,6 +67,7 @@ fn print_probe(prompt: bool) {
         width: screen.width.unsigned_abs(),
         height: screen.height.unsigned_abs(),
         displays: screen.displays,
+        scale_milli: screen.scale_milli,
     }) {
         println!("{json}");
     }

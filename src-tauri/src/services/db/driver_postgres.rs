@@ -531,16 +531,25 @@ fn fetch_pg_table_meta(client: &mut Client, schema: &str, table: &str, kind: &st
 }
 
 impl DbDriver for PostgresDriver {
+    fn replace_table_rows(
+        &self,
+        schema: Option<&str>,
+        table: &str,
+        write_rows: &mut super::ImportRows<'_>,
+    ) -> Result<u64, AppError> {
+        let db_error = |e: postgres::Error| AppError::new(ErrorCode::DbError, format_pg_error(&e));
+        let mut client = self.open_client(false)?;
+        let mut tx = client.transaction().map_err(db_error)?;
+        let target = qualify_table(schema, table, SqlDialect::Postgres);
+        // Serialize replacements even when the table was empty at the start of the transaction.
+        tx.batch_execute(&format!("SET LOCAL standard_conforming_strings = on; LOCK TABLE {target} IN SHARE ROW EXCLUSIVE MODE; DELETE FROM {target}")).map_err(db_error)?;
+        let rows = write_rows(&mut |batch| tx.batch_execute(&batch.join("\n")).map_err(db_error))?;
+        tx.commit().map_err(db_error)?;
+        Ok(rows)
+    }
+
     fn capabilities(&self) -> DriverCapabilities {
-        DriverCapabilities {
-            supports_sql: true,
-            supports_schemas: true,
-            supports_explain: true,
-            supports_mutations: true,
-            supports_ddl: true,
-            supports_redis: false,
-            supports_cancel: true,
-        }
+        super::sidecar::capabilities_for_engine(DbEngine::Postgres)
     }
 
     #[allow(clippy::too_many_lines)]

@@ -42,7 +42,7 @@ fn plans_applies_idempotently_and_undoes_zsh_path_registration() {
     let applied_again = apply_path_register(&bin_str, "/bin/zsh", &home);
     assert!(applied_again.as_ref().is_ok_and(|r| !r.applied));
 
-    let undone = undo_path_register("/bin/zsh", &home);
+    let undone = undo_path_register(&bin_str, "/bin/zsh", &home);
     assert!(undone.as_ref().is_ok_and(|r| r.applied && !r.can_undo));
     assert_eq!(
         fs::read_to_string(&zshrc).unwrap_or_default(),
@@ -68,4 +68,78 @@ fn supports_fish_config_and_rejects_nonexistent_dir() {
     assert!(fish_cfg.contains("set -gx PATH "));
 
     let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn undo_preserves_subsequent_edits_and_other_registrations(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    let home = root.path();
+    let first = home.join("first");
+    let second = home.join("second");
+    fs::create_dir(&first)?;
+    fs::create_dir(&second)?;
+    let rc = home.join(".zshrc");
+    let original = "export BEFORE=1  \n\n";
+    let later = "export AFTER=2  \n";
+    fs::write(&rc, original)?;
+    apply_path_register(&first.to_string_lossy(), "zsh", home)?;
+    let mut content = fs::read_to_string(&rc)?;
+    content.push_str(later);
+    fs::write(&rc, content)?;
+    apply_path_register(&second.to_string_lossy(), "zsh", home)?;
+    // Remove the first directory after its executable has already been uninstalled.
+    fs::remove_dir(&first)?;
+    assert!(plan_path_register(&first.to_string_lossy(), "zsh", home)?.can_undo);
+    undo_path_register(&first.to_string_lossy(), "zsh", home)?;
+    let after = fs::read_to_string(&rc)?;
+    assert!(after.contains(later) && after.contains(second.to_string_lossy().as_ref()));
+    assert_eq!(
+        super::registered_dirs("zsh", home)?,
+        vec![second.display().to_string()]
+    );
+    undo_path_register(&second.to_string_lossy(), "zsh", home)?;
+    assert_eq!(fs::read_to_string(rc)?, format!("{original}{later}"));
+    Ok(())
+}
+
+#[test]
+fn unreadable_shell_text_is_never_used_as_an_empty_file() -> Result<(), Box<dyn std::error::Error>>
+{
+    let root = tempfile::tempdir()?;
+    let home = root.path();
+    let rc = home.join(".zshrc");
+    let bytes = b"# caf\xe9\nexport IMPORTANT=1\n";
+    fs::write(&rc, bytes)?;
+    assert!(plan_path_register(&home.to_string_lossy(), "zsh", home).is_err());
+    assert!(apply_path_register(&home.to_string_lossy(), "zsh", home).is_err());
+    assert_eq!(fs::read(rc)?, bytes);
+    assert!(!home.join(".zshrc.aiter.bak").exists());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn preserves_symlink_permissions_and_existing_recovery_file(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let root = tempfile::tempdir()?;
+    let home = root.path();
+    let real = home.join("shell");
+    let rc = home.join(".zshrc");
+    let backup = home.join(".zshrc.aiter.bak");
+    let original = b"# first\r\nexport VALUE=1  ";
+    fs::write(&real, original)?;
+    fs::set_permissions(&real, fs::Permissions::from_mode(0o640))?;
+    symlink(&real, &rc)?;
+    fs::write(&backup, b"existing recovery file")?;
+    apply_path_register(&home.to_string_lossy(), "zsh", home)?;
+    assert_eq!(fs::read(&backup)?, b"existing recovery file");
+    fs::write(&backup, b"edited recovery file")?;
+    undo_path_register(&home.to_string_lossy(), "zsh", home)?;
+    assert_eq!(fs::read(&backup)?, b"edited recovery file");
+    assert_eq!(fs::read(&real)?, original);
+    assert_eq!(fs::metadata(&real)?.permissions().mode() & 0o777, 0o640);
+    assert_eq!(fs::read_link(rc)?, real);
+    Ok(())
 }

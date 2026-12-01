@@ -10,21 +10,15 @@ import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
 import { AiSessionsPane } from './AiSessionsPane';
 import { CommandHistoryPane, DraftHistoryPane } from './OmniHistoryPanes';
-import { SnapshotsTemplatesPane } from './SnapshotsTemplatesPane';
 import { type HistoryCenterTab, useHistoryStore } from './store';
 
 const TAB_DEFS: Array<{
   id: HistoryCenterTab;
-  labelKey:
-    | 'history.tabSessions'
-    | 'history.tabCommands'
-    | 'history.tabDrafts'
-    | 'history.tabSnapshots';
+  labelKey: 'history.tabSessions' | 'history.tabCommands' | 'history.tabDrafts';
 }> = [
   { id: 'sessions', labelKey: 'history.tabSessions' },
   { id: 'commands', labelKey: 'history.tabCommands' },
   { id: 'drafts', labelKey: 'history.tabDrafts' },
-  { id: 'snapshots', labelKey: 'history.tabSnapshots' },
 ];
 
 export function HistoryCenterModal() {
@@ -47,8 +41,6 @@ export function HistoryCenterModal() {
   const detailError = useHistoryStore((s) => s.detailError);
   const commands = useHistoryStore((s) => s.commands);
   const drafts = useHistoryStore((s) => s.drafts);
-  const snapshots = useHistoryStore((s) => s.snapshots);
-  const templates = useHistoryStore((s) => s.templates);
   const loading = useHistoryStore((s) => s.loading);
   const error = useHistoryStore((s) => s.error);
   const setOpen = useHistoryStore((s) => s.setOpen);
@@ -63,12 +55,6 @@ export function HistoryCenterModal() {
   const deleteCommand = useHistoryStore((s) => s.deleteCommand);
   const loadDrafts = useHistoryStore((s) => s.loadDrafts);
   const deleteDraft = useHistoryStore((s) => s.deleteDraft);
-  const loadSnapshotsAndTemplates = useHistoryStore((s) => s.loadSnapshotsAndTemplates);
-  const saveSnapshot = useHistoryStore((s) => s.saveSnapshot);
-  const togglePinSnapshot = useHistoryStore((s) => s.togglePinSnapshot);
-  const deleteSnapshot = useHistoryStore((s) => s.deleteSnapshot);
-  const saveTemplate = useHistoryStore((s) => s.saveTemplate);
-  const deleteTemplate = useHistoryStore((s) => s.deleteTemplate);
 
   const writeRawToActivePane = useTerminalStore((s) => s.writeRawToActivePane);
   const showToast = useToastStore((s) => s.showToast);
@@ -91,10 +77,8 @@ export function HistoryCenterModal() {
       void loadSessions(projectRoot, searchQuery, effectiveScope, cliFilter);
     } else if (activeTab === 'commands') {
       void loadCommands(projectRoot, searchQuery, failedOnly);
-    } else if (activeTab === 'drafts') {
-      void loadDrafts(projectRoot, searchQuery);
     } else {
-      void loadSnapshotsAndTemplates(projectRoot);
+      void loadDrafts(projectRoot, searchQuery);
     }
   }, [
     activeTab,
@@ -104,7 +88,6 @@ export function HistoryCenterModal() {
     loadCommands,
     loadDrafts,
     loadSessions,
-    loadSnapshotsAndTemplates,
     projectRoot,
     searchQuery,
   ]);
@@ -215,7 +198,7 @@ export function HistoryCenterModal() {
               onDelete={(id) => void deleteCommand(id)}
               onCloseModal={() => setOpen(false)}
             />
-          ) : activeTab === 'drafts' ? (
+          ) : (
             <DraftHistoryPane
               packId={packId}
               drafts={drafts}
@@ -223,25 +206,6 @@ export function HistoryCenterModal() {
               error={error}
               onRetry={triggerReload}
               onDelete={(id) => void deleteDraft(id)}
-              onCloseModal={() => setOpen(false)}
-            />
-          ) : (
-            <SnapshotsTemplatesPane
-              packId={packId}
-              projectRoot={projectRoot}
-              snapshots={snapshots}
-              templates={templates}
-              query={searchQuery}
-              loading={loading}
-              error={error}
-              onRetry={triggerReload}
-              onSaveSnapshot={(layout, label) =>
-                projectRoot ? saveSnapshot(projectRoot, layout, label) : Promise.resolve()
-              }
-              onTogglePinSnapshot={togglePinSnapshot}
-              onDeleteSnapshot={deleteSnapshot}
-              onSaveTemplate={(name, layout) => saveTemplate(name, layout, projectRoot)}
-              onDeleteTemplate={deleteTemplate}
               onCloseModal={() => setOpen(false)}
             />
           )}

@@ -68,11 +68,6 @@ vi.mock('@/core/ipc', () => ({
   }),
 }));
 
-vi.mock('@/core/toast', () => ({
-  showToast: vi.fn(),
-  useToastStore: { getState: () => ({ showToast: vi.fn() }) },
-}));
-
 vi.mock('@/features/sidebar', () => ({
   useTreeStore: {
     getState: () => ({
@@ -82,7 +77,17 @@ vi.mock('@/features/sidebar', () => ({
   },
 }));
 
-import type { FileReadResult, GitDiffResult, GitDiffScope } from '@/core/contracts/generated';
+import type {
+  FileReadResult,
+  GitDiffResult,
+  GitDiffScope,
+  ProjectLastLayout,
+} from '@/core/contracts/generated';
+import {
+  peekClosedHistoryLength,
+  popAndRestoreClosedHistory,
+} from '@/core/shortcuts/closedItemsHistory';
+import { useToastStore } from '@/core/toast';
 import { buildLastLayout, useTerminalStore } from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
 import { openWorkspaceFile } from './openWorkspaceFile';
@@ -90,6 +95,24 @@ import { usePeekStore } from './store';
 import { useWorkbenchPanesStore } from './workbenchPanesStore';
 
 const projectRoot = '/repo/aiter';
+
+function openProject(lastLayout: ProjectLastLayout | null = null) {
+  useTerminalStore.getState().initForProject(
+    {
+      path: projectRoot,
+      name: 'aiter',
+      lastOpenedAt: '',
+      gitBranch: null,
+      sidebarWidth: 240,
+      sidebarCollapsed: false,
+      autoLaunchPresetId: null,
+      customPresets: [],
+      lastLayout,
+      trustLocalBinaries: false,
+    },
+    [],
+  );
+}
 
 function activeView() {
   const terminal = useTerminalStore.getState();
@@ -159,21 +182,7 @@ describe('useWorkbenchPanesStore', () => {
       dbTerminalOpen: false,
       confirmRequest: null,
     });
-    useTerminalStore.getState().initForProject(
-      {
-        path: projectRoot,
-        name: 'aiter',
-        lastOpenedAt: '',
-        gitBranch: null,
-        sidebarWidth: 240,
-        sidebarCollapsed: false,
-        autoLaunchPresetId: null,
-        customPresets: [],
-        lastLayout: null,
-        trustLocalBinaries: false,
-      },
-      [],
-    );
+    openProject();
   });
 
   it('并入视图后复用原窗格和草稿，在没有编辑窗格的新视图打开侧栏', async () => {
@@ -458,7 +467,7 @@ describe('useWorkbenchPanesStore', () => {
     const root = layout.tabs[0]?.root;
     if (root?.type !== 'leaf') throw new Error('测试需要单窗格视图');
     root.workbenchState = usePeekStore.getState().buildHotExitState();
-    terminal.applyLayoutSnapshot(layout);
+    openProject(layout);
     const restored = activeView().focusedPaneId;
     expect(useTerminalStore.getState().panes[restored]?.mode).toBe('launcher');
     expect(useWorkbenchPanesStore.getState().panes[restored]).toBeUndefined();
@@ -478,7 +487,7 @@ describe('useWorkbenchPanesStore', () => {
     const root = layout.tabs[0]?.root;
     if (root?.type !== 'split' || root.second.type !== 'leaf') throw new Error('测试缺少右侧窗格');
     expect(root.second.workbenchState).toBeNull();
-    terminal.applyLayoutSnapshot(layout);
+    openProject(layout);
     expect(useTerminalStore.getState().panes[activeView().focusedPaneId]?.mode).toBe('launcher');
   });
 
@@ -494,9 +503,7 @@ describe('useWorkbenchPanesStore', () => {
     usePeekStore.getState().updateDbTabMeta(dbId, { draftSql: 'SELECT 123' });
     dockPeek('bottom');
     const terminal = useTerminalStore.getState();
-    terminal.applyLayoutSnapshot(
-      buildLastLayout(terminal.tabs, terminal.activeTabId, terminal.panes),
-    );
+    openProject(buildLastLayout(terminal.tabs, terminal.activeTabId, terminal.panes));
     const restoredDb = activeView().focusedPaneId;
     expect(activePaneTab(restoredDb).dbMeta).toMatchObject({ draftSql: 'SELECT 123' });
     await openWorkspaceFile('draft.ts');
@@ -509,11 +516,34 @@ describe('useWorkbenchPanesStore', () => {
     expect(usePeekStore.getState().isOpen).toBe(false);
   });
 
-  it('关闭最后一个文件标签时收起窗格', async () => {
+  it('关闭带文件的视图后，撤回可找回原分屏和未保存草稿', async () => {
+    const store = useTerminalStore.getState();
+    store.renameTab(activeView().id, '联调');
+    await openWorkspaceFile('draft.ts');
+    usePeekStore.getState().updateDraft('未保存的改动');
+    dockPeek('right');
+    store.closeTabForce(activeView().id);
+    const undo = useToastStore.getState().toast?.action;
+    expect(undo).toBeDefined();
+    undo?.onClick();
+    expect(useTerminalStore.getState().tabs.map((tab) => tab.title)).toEqual(['联调']);
+    expect(activeView().root.type).toBe('split');
+    expect(activePaneTab(activeView().focusedPaneId)).toMatchObject({
+      relPath: 'draft.ts',
+      isDirty: true,
+      draftContent: '未保存的改动',
+    });
+    expect(peekClosedHistoryLength()).toBe(0);
+  });
+
+  it('只关闭最后一个文件标签时，撤回针对文件而非收起的窗格', async () => {
     await openWorkspaceFile('src/only.ts');
     const paneId = dockPeek('bottom');
     useWorkbenchPanesStore.getState().closeTab(paneId, activePaneTab(paneId).id);
     expect(useWorkbenchPanesStore.getState().panes[paneId]).toBeUndefined();
     expect(useTerminalStore.getState().panes[paneId]).toBeUndefined();
+    expect(peekClosedHistoryLength()).toBe(1);
+    expect(await popAndRestoreClosedHistory()).toBe(true);
+    expect(usePeekStore.getState().relPath).toBe('src/only.ts');
   });
 });

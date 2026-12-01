@@ -61,7 +61,8 @@ pub fn quote_ident(ident: &str, dialect: SqlDialect) -> String {
 pub fn qualify_table(schema: Option<&str>, table: &str, dialect: SqlDialect) -> String {
     match schema
         .map(str::trim)
-        .filter(|s| !s.is_empty() && *s != "main")
+        .filter(|s| !s.is_empty())
+        .filter(|s| dialect != SqlDialect::Sqlite || *s != "main")
     {
         Some(sc) => format!(
             "{}.{}",

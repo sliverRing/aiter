@@ -142,8 +142,12 @@ pub fn screen_layout() -> (
 ) {
     use aiter_lib::services::peer_link::kvm_pointer::{DisplayRect, Screen};
     use windows_sys::Win32::Foundation::RECT;
-    use windows_sys::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
+    use windows_sys::Win32::Graphics::Gdi::{
+        EnumDisplayMonitors, MonitorFromPoint, HDC, HMONITOR, MONITOR_DEFAULTTOPRIMARY,
+    };
+    use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForSystem, MDT_EFFECTIVE_DPI};
     unsafe extern "system" fn collect(_: HMONITOR, _: HDC, rect: *mut RECT, data: isize) -> i32 {
+        // SAFETY: EnumDisplayMonitors invokes `collect` synchronously with valid RECT and Vec pointer.
         let rect = unsafe { *rect };
         let list = unsafe { &mut *(data as *mut Vec<DisplayRect>) };
         list.push(DisplayRect {
@@ -156,6 +160,7 @@ pub fn screen_layout() -> (
     }
     let b = desktop_bounds();
     let mut screen = Screen::new(b.width(), b.height(), vec![]);
+    // SAFETY: EnumDisplayMonitors receives valid stack pointer to `screen.displays`.
     unsafe {
         let _ = EnumDisplayMonitors(
             ptr::null_mut(),
@@ -163,6 +168,22 @@ pub fn screen_layout() -> (
             Some(collect),
             &raw mut screen.displays as isize,
         );
+    }
+    let dpi = unsafe {
+        // SAFETY: Queries effective DPI of primary monitor, falling back to system DPI.
+        let mon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        let (mut dx, mut dy) = (0_u32, 0_u32);
+        if !mon.is_null()
+            && GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &raw mut dx, &raw mut dy) == 0
+            && dx > 0
+        {
+            dx
+        } else {
+            GetDpiForSystem()
+        }
+    };
+    if dpi > 0 {
+        screen.scale_milli = (dpi.saturating_mul(1000) / 96).clamp(100, 16_000);
     }
     if screen.displays.len() <= 1 {
         screen.displays.clear();
@@ -204,14 +225,53 @@ pub fn desktop_bounds() -> WinDesktopBounds {
     }
 }
 
+pub fn disable_eco_qos_and_boost_hook_thread() {
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, GetCurrentThread, ProcessPowerThrottling, SetPriorityClass,
+        SetProcessInformation, SetThreadPriority, HIGH_PRIORITY_CLASS,
+        PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+        PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE,
+        THREAD_PRIORITY_HIGHEST,
+    };
+    // SAFETY: Configures priority and power throttling on the current process and hook thread.
+    unsafe {
+        let proc_handle = GetCurrentProcess();
+        let _ = SetPriorityClass(proc_handle, HIGH_PRIORITY_CLASS);
+        let state = PROCESS_POWER_THROTTLING_STATE {
+            Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED
+                | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+            StateMask: 0,
+        };
+        let _ = SetProcessInformation(
+            proc_handle,
+            ProcessPowerThrottling,
+            (&raw const state).cast::<c_void>(),
+            size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+        );
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+    }
+}
+
+pub fn hide_hider_window_any_thread(hwnd: *mut c_void) {
+    if !hwnd.is_null() {
+        // SAFETY: ShowWindow(SW_HIDE) is safe to post to a valid window handle on exit cleanup.
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_HIDE_CMD);
+        }
+    }
+}
+
 unsafe extern "system" fn hider_wnd_proc(
     hwnd: *mut c_void,
     msg: u32,
     wparam: usize,
     lparam: isize,
 ) -> isize {
+    use windows_sys::Win32::UI::WindowsAndMessaging::WM_TIMER;
     match msg {
         WM_SETCURSOR_MSG if CURSOR_BEFORE_HIDE.get().is_some() => {
+            // SAFETY: Clears cursor while hidden over the hider window.
             unsafe {
                 let _ = SetCursor(ptr::null_mut());
             }
@@ -220,6 +280,10 @@ unsafe extern "system" fn hider_wnd_proc(
         WM_MOUSEACTIVATE_MSG => MA_NOACTIVATE_RET,
         WM_APP_KVM_INPUT => {
             crate::kvm_windows::dispatch_next_frame();
+            0
+        }
+        WM_TIMER => {
+            crate::kvm_windows::check_hooks_timer();
             0
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },

@@ -1,4 +1,5 @@
 use super::*;
+use crate::contracts::PeerCapabilityScope;
 
 fn packet(kind: PeerBeamKind, payload: Vec<u8>) -> BeamWirePacket {
     BeamWirePacket {
@@ -89,7 +90,7 @@ fn invalid_auto_clipboard_never_reaches_the_writer() {
         (PeerBeamKind::ImagePng, vec![0], ErrorCode::ClipboardError),
         (
             PeerBeamKind::Text,
-            vec![b'x'; MAX_CLIPBOARD_BYTES + 1],
+            vec![b'x'; usize::try_from(MAX_CLIPBOARD_BYTES + 1).unwrap_or(usize::MAX)],
             ErrorCode::InvalidInput,
         ),
     ] {
@@ -129,7 +130,10 @@ fn restricted_peers_can_offer_manual_beams_but_cannot_auto_sync() -> Result<(), 
         assert!(!attempted);
         assert!(item.pending_accept);
         assert_eq!(item.text_content.as_deref(), Some("manual offer"));
-        assert_eq!(held.as_deref(), Some(text.as_slice()));
+        assert_eq!(
+            held.as_ref().and_then(StoredBeam::as_memory_bytes),
+            Some(text.as_slice())
+        );
     }
     Ok(())
 }
@@ -145,5 +149,186 @@ fn manual_text_stays_in_received_items_when_the_clipboard_is_busy() -> Result<()
     assert_eq!(item.text_content.as_deref(), Some("manual text"));
     assert!(!item.pending_accept);
     assert!(held.is_none());
+    Ok(())
+}
+
+#[test]
+fn text_preview_truncates_at_4096_bytes_on_char_boundary() {
+    let long_text = "中".repeat(2000); // 6000 bytes
+    let (preview, truncated) = text_preview(&long_text);
+    assert!(truncated);
+    assert!(preview.len() <= PREVIEW_BYTES);
+    assert_eq!(preview.len() % 3, 0);
+}
+
+#[test]
+fn sniff_mime_detects_magic_bytes_and_non_clipboard_png_skips_clipboard() -> Result<(), AppError> {
+    assert_eq!(
+        sniff_mime(b"\x89PNG\r\n\x1a\nrest", "file.bin"),
+        Some("image/png")
+    );
+    assert_eq!(
+        sniff_mime(b"\xFF\xD8\xFF\xE0", "unknown"),
+        Some("image/jpeg")
+    );
+    assert_eq!(sniff_mime(b"%PDF-1.7", "doc"), Some("application/pdf"));
+    assert_eq!(sniff_mime(b"plain", "photo.webp"), Some("image/webp"));
+
+    // Non-clipboard PNG file under DropOnly stays pending and never touches clipboard.
+    let rgba = [10_u8, 20, 30, 255];
+    let png = encode_rgba_to_png(1, 1, &rgba)?;
+    let mut pkt = packet(PeerBeamKind::File, png);
+    pkt.auto_clipboard = false;
+    pkt.title = "renamed.dat".to_owned();
+    let mut clipboard_written = false;
+    let (item, held) =
+        materialize_with_clipboard("peer", "Test", PeerCapabilityScope::DropOnly, pkt, |_| {
+            clipboard_written = true;
+            Ok(())
+        })?;
+    assert_eq!(item.kind, PeerBeamKind::ImagePng);
+    assert!(item.pending_accept);
+    assert!(held.is_some());
+    assert!(!clipboard_written);
+    Ok(())
+}
+
+#[test]
+fn accept_failure_rolls_back_stored_beam() -> Result<(), Box<dyn std::error::Error>> {
+    let missing = std::env::temp_dir().join(format!("missing-{}.staged", uuid::Uuid::new_v4()));
+    let mut item = crate::contracts::PeerBeamItem {
+        id: "b-1".to_owned(),
+        from_node_id: "peer".to_owned(),
+        from_name: "Peer".to_owned(),
+        kind: PeerBeamKind::File,
+        title: "file.bin".to_owned(),
+        text_content: None,
+        text_truncated: false,
+        byte_len: 10,
+        saved_path: None,
+        pending_accept: true,
+        created_at_ms: 0,
+    };
+    let stored = StoredBeam::TempFile {
+        path: missing.clone(),
+        mime: None,
+    };
+    let res = super::store::accept_stored_beam(
+        &mut item,
+        stored,
+        super::store::InboundStoreOptions::default(),
+    );
+    let Err(boxed) = res else {
+        return Err("expected missing staged file to fail".into());
+    };
+    let (_err, returned) = *boxed;
+    assert!(item.pending_accept);
+    assert!(matches!(returned, StoredBeam::TempFile { path, .. } if path == missing));
+    Ok(())
+}
+
+#[test]
+fn plan_outbound_rejects_oversized_and_preserves_client_id(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let small = dir.path().join("hello.txt");
+    std::fs::write(&small, b"hello")?;
+    let out = super::capture::plan_outbound(&crate::contracts::PeerBeamSendRequest {
+        target_node_id: "peer".to_owned(),
+        text: None,
+        file_path: Some(small.to_string_lossy().into_owned()),
+        from_clipboard: false,
+        client_beam_id: Some("client-123".to_owned()),
+    })?;
+    assert_eq!(out.header.id, "client-123");
+    assert_eq!(out.header.total(), 5);
+    assert_eq!(out.header.mime.as_deref(), Some("text/plain"));
+
+    let big_text =
+        "a".repeat(usize::try_from(super::wire::MAX_BEAM_BYTES + 1).unwrap_or(usize::MAX));
+    let err = super::capture::plan_outbound(&crate::contracts::PeerBeamSendRequest {
+        target_node_id: "peer".to_owned(),
+        text: Some(big_text),
+        file_path: None,
+        from_clipboard: false,
+        client_beam_id: None,
+    })
+    .err()
+    .ok_or("expected beamTooLarge")?;
+    assert_eq!(super::wire::reason_of(&err), Some("beamTooLarge"));
+    Ok(())
+}
+
+#[test]
+fn capture_edge_clipboard_respects_disabled_option() {
+    let res = capture_edge_clipboard(
+        None,
+        CaptureOptions {
+            auto_clipboard_sync: false,
+            include_image: true,
+        },
+    );
+    assert!(matches!(res, CaptureResult::Unchanged));
+}
+
+#[test]
+fn record_inbound_beam_eviction_cleans_held_and_full_texts(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::services::history::HistoryService;
+    use crate::services::peer_link::{PeerLinkEventSink, PeerLinkService, MAX_RECENT_BEAMS};
+    use crate::services::platform::secret_store::InMemorySecretStore;
+    use std::sync::Arc;
+
+    struct DummySink;
+    impl PeerLinkEventSink for DummySink {
+        fn on_snapshot(&self, _: crate::contracts::PeerLinkStatusSnapshot) {}
+        fn on_beam_received(&self, _: crate::contracts::PeerBeamItem) {}
+        fn on_latency(&self, _: &str, _: u32) {}
+        fn on_paired(&self, _: &str, _: PeerCapabilityScope) {}
+    }
+
+    let dir = tempfile::tempdir()?;
+    let svc = PeerLinkService::new(
+        dir.path(),
+        Arc::new(InMemorySecretStore::default()),
+        HistoryService::new(dir.path().to_owned())?,
+        Arc::new(DummySink),
+    );
+    let temp_file = dir.path().join("evicted.staged");
+    std::fs::write(&temp_file, b"temp payload")?;
+    let first_item = crate::contracts::PeerBeamItem {
+        id: "evict-0".to_owned(),
+        from_node_id: "peer".to_owned(),
+        from_name: "Peer".to_owned(),
+        kind: PeerBeamKind::File,
+        title: "evict-0".to_owned(),
+        text_content: None,
+        text_truncated: false,
+        byte_len: 12,
+        saved_path: None,
+        pending_accept: true,
+        created_at_ms: 0,
+    };
+    svc.record_inbound_beam(
+        &first_item,
+        Some(StoredBeam::TempFile {
+            path: temp_file.clone(),
+            mime: None,
+        }),
+        None,
+    );
+    for idx in 1..=MAX_RECENT_BEAMS {
+        let mut item = first_item.clone();
+        item.id = format!("item-{idx}");
+        item.pending_accept = false;
+        svc.record_inbound_beam(&item, None, None);
+    }
+    assert!(!temp_file.exists());
+    assert!(svc
+        .held_beams
+        .lock()
+        .map_err(|_| "lock")?
+        .get("evict-0")
+        .is_none());
     Ok(())
 }

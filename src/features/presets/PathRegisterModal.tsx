@@ -109,7 +109,7 @@ export function PathRegisterModal({ onToast }: PathRegisterModalProps) {
                   onClick={() => void handleUndo()}
                   className="glass-pill h-[30px] cursor-pointer rounded-skin-sm px-3 text-[11.5px] text-secondary hover:text-primary disabled:opacity-50"
                 >
-                  {t(plan.shell === 'Windows' ? 'pathRegister.undoDir' : 'pathRegister.undoBtn')}
+                  {t('pathRegister.undoDir')}
                 </button>
               ) : null}
             </div>
@@ -149,7 +149,13 @@ export function PathRegisterModal({ onToast }: PathRegisterModalProps) {
                 <span className="truncate font-mono text-secondary">{plan.configPath}</span>
               </div>
               <div className="flex items-baseline justify-between gap-3">
-                <span className="shrink-0 text-muted">{t('pathRegister.backupFile')}</span>
+                <span className="shrink-0 text-muted">
+                  {t(
+                    plan.shell === 'Windows'
+                      ? 'pathRegister.backupFile'
+                      : 'pathRegister.configBackup',
+                  )}
+                </span>
                 <span className="truncate font-mono text-secondary">{plan.backupPath}</span>
               </div>
             </div>

@@ -6,9 +6,8 @@ use rusqlite::Connection;
 
 use crate::contracts::{
     AiSessionBindRequest, AiSessionDetail, AiSessionSummary, CommandHistoryEntry, DbEngine,
-    DbQueryHistoryEntry, DraftHistoryEntry, HistoryScope, HotExitState, NamedLayoutTemplate,
-    ProjectLastLayout, SavedWindowEntry, SessionCliKind, WindowRestorePlan,
-    WorkspaceSnapshotRecord,
+    DbQueryHistoryEntry, DraftHistoryEntry, HistoryScope, HotExitState, SavedWindowEntry,
+    SessionCliKind, WindowRestorePlan,
 };
 use crate::error::{AppError, ErrorCode};
 
@@ -20,7 +19,6 @@ pub mod db_history;
 pub mod hot_exit;
 pub mod omni_history;
 pub mod redact;
-pub mod snapshots;
 pub mod window_session;
 
 #[cfg(test)]
@@ -93,61 +91,6 @@ impl HistoryService {
     pub fn remove_window_from_session(&self, window_label: &str) -> Result<(), AppError> {
         let _guard = self.lock_window_session()?;
         window_session::remove_window_from_session(&self.data_dir, window_label)
-    }
-
-    pub fn save_snapshot(
-        &self,
-        project_root: &str,
-        label: Option<&str>,
-        pinned: bool,
-        layout: &ProjectLastLayout,
-    ) -> Result<WorkspaceSnapshotRecord, AppError> {
-        let conn = self.lock_conn()?;
-        snapshots::save_snapshot(&conn, project_root, label, pinned, layout)
-    }
-
-    pub fn list_snapshots(
-        &self,
-        project_root: &str,
-    ) -> Result<Vec<WorkspaceSnapshotRecord>, AppError> {
-        let conn = self.lock_conn()?;
-        snapshots::list_snapshots(&conn, project_root)
-    }
-
-    pub fn toggle_pin_snapshot(
-        &self,
-        snapshot_id: &str,
-    ) -> Result<WorkspaceSnapshotRecord, AppError> {
-        let conn = self.lock_conn()?;
-        snapshots::toggle_pin_snapshot(&conn, snapshot_id)
-    }
-
-    pub fn delete_snapshot(&self, snapshot_id: &str) -> Result<(), AppError> {
-        let conn = self.lock_conn()?;
-        snapshots::delete_snapshot(&conn, snapshot_id)
-    }
-
-    pub fn save_layout_template(
-        &self,
-        name: &str,
-        project_root: Option<&str>,
-        layout: &ProjectLastLayout,
-    ) -> Result<NamedLayoutTemplate, AppError> {
-        let conn = self.lock_conn()?;
-        snapshots::save_layout_template(&conn, name, project_root, layout)
-    }
-
-    pub fn list_layout_templates(
-        &self,
-        project_root: Option<&str>,
-    ) -> Result<Vec<NamedLayoutTemplate>, AppError> {
-        let conn = self.lock_conn()?;
-        snapshots::list_layout_templates(&conn, project_root)
-    }
-
-    pub fn delete_layout_template(&self, template_id: &str) -> Result<(), AppError> {
-        let conn = self.lock_conn()?;
-        snapshots::delete_layout_template(&conn, template_id)
     }
 
     pub fn scan_and_list_ai_sessions(

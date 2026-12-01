@@ -3,17 +3,21 @@ import { create } from 'zustand';
 import type {
   KvmCorner,
   PairingSessionView,
+  PeerBeamProgress,
   PeerBeamSendRequest,
   PeerCapabilityScope,
   PeerGrantUpdateRequest,
   PeerLatencyUpdate,
   PeerLinkStatusSnapshot,
+  TrustedPeerInfo,
 } from '@/core/contracts/generated';
-import { formatAppError, translate } from '@/core/i18n';
+import { formatPeerError, translate } from '@/core/i18n';
 import {
   normalizeIpcError,
+  peerLinkCancelBeam,
   peerLinkCheckAccessibility,
   peerLinkConnectAndPair,
+  peerLinkConnectPeer,
   peerLinkGetStatus,
   peerLinkOpenPin,
   peerLinkPanicDisconnect,
@@ -32,11 +36,24 @@ import { showToast } from '@/core/toast';
 
 export type PeerLinkTabId = 'devices' | 'kvm' | 'beam';
 
+/** Per-device in-flight operation; replaces the old global `busy` for device actions. */
+export type PeerPendingOp = 'connect' | 'revoke' | 'grant';
+
+/** UI-side view of one beam transfer (outgoing ones appear before the first progress event). */
+export type PeerBeamTransfer = PeerBeamProgress;
+
+const TRANSFER_DONE_LINGER_MS = 1500;
+const TRANSFER_FAILED_LINGER_MS = 5000;
+
 interface PeerLinkState {
   modalOpen: boolean;
   activeTab: PeerLinkTabId;
   snapshot: PeerLinkStatusSnapshot | null;
+  /** Global operations only (listener toggle, PIN). Device actions use `pending`. */
   busy: boolean;
+  pending: Record<string, PeerPendingOp>;
+  transfers: Record<string, PeerBeamTransfer>;
+  dropTargetNodeId: string | null;
   setModalOpen: (open: boolean, tab?: PeerLinkTabId) => void;
   setActiveTab: (tab: PeerLinkTabId) => void;
   startupOffer: boolean;
@@ -45,10 +62,12 @@ interface PeerLinkState {
   acceptStartupOffer: () => Promise<void>;
   applyLatency: (update: PeerLatencyUpdate) => void;
   applySnapshot: (snapshot: PeerLinkStatusSnapshot) => void;
+  applyBeamProgress: (progress: PeerBeamProgress) => void;
   refresh: () => Promise<PeerLinkStatusSnapshot | null>;
   setEnabled: (enabled: boolean) => Promise<void>;
   openPin: () => Promise<PairingSessionView | null>;
   connectAndPair: (target: string, pin: string, scope: PeerCapabilityScope) => Promise<boolean>;
+  connectPeer: (nodeId: string) => Promise<void>;
   respondPairing: (
     sessionId: string,
     approve: boolean,
@@ -56,7 +75,15 @@ interface PeerLinkState {
   ) => Promise<void>;
   updateGrant: (request: PeerGrantUpdateRequest) => Promise<void>;
   revokePeer: (nodeId: string) => Promise<void>;
-  sendBeam: (request: PeerBeamSendRequest, targetName?: string) => Promise<boolean>;
+  sendBeam: (
+    request: Omit<PeerBeamSendRequest, 'clientBeamId'>,
+    targetName?: string,
+    options?: { silent?: boolean | undefined },
+  ) => Promise<boolean>;
+  sendFiles: (nodeId: string, filePaths: string[], targetName?: string) => Promise<void>;
+  cancelBeam: (beamId: string) => Promise<void>;
+  dismissTransfer: (beamId: string) => void;
+  setDropTarget: (nodeId: string | null) => void;
   respondBeam: (beamId: string, accept: boolean) => Promise<void>;
   waitingForAccessibility: boolean;
   requestedAccessibility: boolean;
@@ -69,7 +96,104 @@ interface PeerLinkState {
 }
 
 function toastIpcErr(err: unknown): void {
-  showToast(formatAppError(normalizeIpcError(err), translate()), 'error');
+  showToast(formatPeerError(normalizeIpcError(err), translate()), 'error');
+}
+
+function ipcReason(err: unknown): string | undefined {
+  return normalizeIpcError(err).params?.find(([k]) => k === 'reason')?.[1];
+}
+
+function newClientBeamId(): string {
+  const c = globalThis.crypto;
+  if (c && typeof c.randomUUID === 'function') return c.randomUUID();
+  return `beam-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function fileBaseName(path: string): string {
+  const parts = path.split(/[\\/]/);
+  return parts[parts.length - 1] || path;
+}
+
+function beamTitle(request: Omit<PeerBeamSendRequest, 'clientBeamId'>): string {
+  if (request.filePath) return fileBaseName(request.filePath);
+  const t = translate();
+  return request.fromClipboard ? t('peerLink.beamClipboardTitle') : t('peerLink.beamTextTitle');
+}
+
+function withoutKey<T>(record: Record<string, T>, key: string): Record<string, T> {
+  if (!(key in record)) return record;
+  const next = { ...record };
+  delete next[key];
+  return next;
+}
+
+/** Optimistically applies a grant change, swapping an occupant off the target edge like the backend. */
+export function applyGrantToPeers(
+  peers: TrustedPeerInfo[],
+  request: PeerGrantUpdateRequest,
+): TrustedPeerInfo[] {
+  const subject = peers.find((p) => p.nodeId === request.nodeId);
+  if (!subject) return peers;
+  const vacated = subject.kvmEdge;
+  return peers.map((p) => {
+    if (p.nodeId === request.nodeId) {
+      return {
+        ...p,
+        scope: request.scope,
+        kvmEdge: request.kvmEdge,
+        kvmOffset: request.kvmOffset,
+        kvmModifierProfile: request.kvmModifierProfile,
+      };
+    }
+    if (
+      request.scope === 'own-device' &&
+      request.kvmEdge !== null &&
+      p.scope === 'own-device' &&
+      p.kvmEdge === request.kvmEdge
+    ) {
+      return { ...p, kvmEdge: vacated };
+    }
+    return p;
+  });
+}
+
+type PeerLinkSet = (updater: (state: PeerLinkState) => Partial<PeerLinkState>) => void;
+
+function markPending(set: PeerLinkSet, key: string, op: PeerPendingOp): void {
+  set((s) => ({ pending: { ...s.pending, [key]: op } }));
+}
+
+function clearPending(set: PeerLinkSet, key: string): void {
+  set((s) => ({ pending: withoutKey(s.pending, key) }));
+}
+
+/** In-flight grant edits, re-applied on top of snapshots that race the IPC round-trip. */
+const pendingGrants = new Map<string, PeerGrantUpdateRequest>();
+const transferTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+function overlayPendingGrants(snapshot: PeerLinkStatusSnapshot): PeerLinkStatusSnapshot {
+  if (pendingGrants.size === 0) return snapshot;
+  let trustedPeers = snapshot.trustedPeers;
+  for (const request of pendingGrants.values()) {
+    trustedPeers = applyGrantToPeers(trustedPeers, request);
+  }
+  return { ...snapshot, trustedPeers };
+}
+
+function scheduleTransferCleanup(
+  beamId: string,
+  delayMs: number,
+  dismiss: (beamId: string) => void,
+): void {
+  const existing = transferTimers.get(beamId);
+  if (existing !== undefined) clearTimeout(existing);
+  transferTimers.set(
+    beamId,
+    setTimeout(() => {
+      transferTimers.delete(beamId);
+      dismiss(beamId);
+    }, delayMs),
+  );
 }
 
 export const usePeerLinkStore = create<PeerLinkState>((set, get) => ({
@@ -77,6 +201,9 @@ export const usePeerLinkStore = create<PeerLinkState>((set, get) => ({
   activeTab: 'devices',
   snapshot: null,
   busy: false,
+  pending: {},
+  transfers: {},
+  dropTargetNodeId: null,
 
   setModalOpen: (open, tab) => {
     const nextTab = tab === 'kvm' ? 'devices' : tab;
@@ -119,18 +246,27 @@ export const usePeerLinkStore = create<PeerLinkState>((set, get) => ({
 
   applyLatency: ({ nodeId, rttMs }) =>
     set(({ snapshot }) => {
-      if (!snapshot) return {};
+      if (!snapshot || !snapshot.trustedPeers.some((p) => p.nodeId === nodeId)) return {};
       return {
         snapshot: {
           ...snapshot,
-          trustedPeers: snapshot.trustedPeers.map((p) =>
-            p.nodeId === nodeId && p.connected ? { ...p, rttMs } : p,
-          ),
+          trustedPeers: snapshot.trustedPeers.map((p) => {
+            if (p.nodeId !== nodeId) return p;
+            // A latency sample proves the session is live even if our snapshot is stale.
+            const reachable = p.connectionState === 'live' || p.connectionState === 'degraded';
+            return {
+              ...p,
+              rttMs,
+              connected: true,
+              connectionState: reachable ? p.connectionState : 'live',
+            };
+          }),
         },
       };
     }),
 
-  applySnapshot: (snapshot) => {
+  applySnapshot: (incoming) => {
+    const snapshot = overlayPendingGrants(incoming);
     const prev = get().snapshot;
     const hadConfirm = prev?.activePairing?.phase === 'awaiting-confirm';
     const nowConfirm =
@@ -143,10 +279,21 @@ export const usePeerLinkStore = create<PeerLinkState>((set, get) => ({
     }));
   },
 
+  applyBeamProgress: (progress) => {
+    set((s) => ({ transfers: { ...s.transfers, [progress.beamId]: progress } }));
+    if (progress.phase !== 'transferring') {
+      scheduleTransferCleanup(
+        progress.beamId,
+        progress.phase === 'completed' ? TRANSFER_DONE_LINGER_MS : TRANSFER_FAILED_LINGER_MS,
+        get().dismissTransfer,
+      );
+    }
+  },
+
   refresh: async () => {
     const previous = get().snapshot;
     try {
-      const snap = await peerLinkGetStatus();
+      const snap = overlayPendingGrants(await peerLinkGetStatus());
       if (get().snapshot === previous) set({ snapshot: snap });
       return snap;
     } catch {
@@ -181,71 +328,221 @@ export const usePeerLinkStore = create<PeerLinkState>((set, get) => ({
   },
 
   connectAndPair: async (target, pin, scope) => {
-    set({ busy: true });
+    markPending(set, target, 'connect');
     try {
       const snap = await peerLinkConnectAndPair(target, pin, scope);
-      set({ snapshot: snap });
+      set({ snapshot: overlayPendingGrants(snap) });
       return true;
     } catch (err: unknown) {
       toastIpcErr(err);
       return false;
     } finally {
-      set({ busy: false });
+      clearPending(set, target);
+    }
+  },
+
+  connectPeer: async (nodeId) => {
+    if (get().pending[nodeId]) return;
+    markPending(set, nodeId, 'connect');
+    try {
+      const snap = await peerLinkConnectPeer(nodeId);
+      set({ snapshot: overlayPendingGrants(snap) });
+    } catch (err: unknown) {
+      toastIpcErr(err);
+    } finally {
+      clearPending(set, nodeId);
     }
   },
 
   respondPairing: async (sessionId, approve, scope) => {
     try {
       const snap = await peerLinkRespondPairing(sessionId, approve, scope);
-      set({ snapshot: snap });
+      set({ snapshot: overlayPendingGrants(snap) });
     } catch (err: unknown) {
       toastIpcErr(err);
     }
   },
 
   updateGrant: async (request) => {
+    const before = get().snapshot?.trustedPeers ?? null;
+    pendingGrants.set(request.nodeId, request);
+    set((s) =>
+      s.snapshot
+        ? {
+            snapshot: {
+              ...s.snapshot,
+              trustedPeers: applyGrantToPeers(s.snapshot.trustedPeers, request),
+            },
+          }
+        : {},
+    );
+    markPending(set, request.nodeId, 'grant');
+    const settle = () => {
+      if (pendingGrants.get(request.nodeId) !== request) return false;
+      pendingGrants.delete(request.nodeId);
+      clearPending(set, request.nodeId);
+      return true;
+    };
     try {
       const snap = await peerLinkUpdateGrant(request);
-      set({ snapshot: snap });
+      if (settle()) set({ snapshot: overlayPendingGrants(snap) });
     } catch (err: unknown) {
+      if (settle() && before) {
+        // Roll back only the peers this request touched; keep any newer fields from events.
+        const touched = new Set(
+          applyGrantToPeers(before, request)
+            .filter((p, i) => p !== before[i])
+            .map((p) => p.nodeId),
+        );
+        set((s) =>
+          s.snapshot
+            ? {
+                snapshot: {
+                  ...s.snapshot,
+                  trustedPeers: s.snapshot.trustedPeers.map((p) => {
+                    const prior = touched.has(p.nodeId)
+                      ? before.find((b) => b.nodeId === p.nodeId)
+                      : undefined;
+                    return prior
+                      ? {
+                          ...p,
+                          scope: prior.scope,
+                          kvmEdge: prior.kvmEdge,
+                          kvmOffset: prior.kvmOffset,
+                          kvmModifierProfile: prior.kvmModifierProfile,
+                        }
+                      : p;
+                  }),
+                },
+              }
+            : {},
+        );
+      }
       toastIpcErr(err);
     }
   },
 
   revokePeer: async (nodeId) => {
+    markPending(set, nodeId, 'revoke');
     try {
       const snap = await peerLinkRevokePeer(nodeId);
-      set({ snapshot: snap });
+      set({ snapshot: overlayPendingGrants(snap) });
       showToast(translate()('peerLink.revokedToast'), 'info');
     } catch (err: unknown) {
       toastIpcErr(err);
+    } finally {
+      clearPending(set, nodeId);
     }
   },
 
-  sendBeam: async (request, targetName) => {
-    set({ busy: true });
+  sendBeam: async (request, targetName, options) => {
+    const clientBeamId = newClientBeamId();
+    const transfer: PeerBeamTransfer = {
+      beamId: clientBeamId,
+      nodeId: request.targetNodeId,
+      direction: 'outgoing',
+      title: beamTitle(request),
+      transferredBytes: 0,
+      totalBytes: 0,
+      phase: 'transferring',
+      errorReason: null,
+    };
+    set((s) => ({ transfers: { ...s.transfers, [clientBeamId]: transfer } }));
+    const finish = (phase: PeerBeamTransfer['phase'], errorReason: string | null) => {
+      set((s) => {
+        const current = s.transfers[clientBeamId];
+        if (!current) return {};
+        const transferredBytes =
+          phase === 'completed' ? current.totalBytes : current.transferredBytes;
+        return {
+          transfers: {
+            ...s.transfers,
+            [clientBeamId]: { ...current, phase, errorReason, transferredBytes },
+          },
+        };
+      });
+      const linger = phase === 'completed' ? TRANSFER_DONE_LINGER_MS : TRANSFER_FAILED_LINGER_MS;
+      scheduleTransferCleanup(clientBeamId, linger, get().dismissTransfer);
+    };
     try {
-      const snap = await peerLinkSendBeam(request);
-      set({ snapshot: snap });
-      showToast(
-        translate()('peerLink.beamSentToast', {
-          name: targetName || request.targetNodeId.slice(0, 8),
-        }),
-        'info',
-      );
+      const snap = await peerLinkSendBeam({ ...request, clientBeamId });
+      set({ snapshot: overlayPendingGrants(snap) });
+      finish('completed', null);
+      if (!options?.silent) {
+        showToast(
+          translate()('peerLink.beamSentToast', {
+            name: targetName || request.targetNodeId.slice(0, 8),
+          }),
+          'info',
+        );
+      }
       return true;
     } catch (err: unknown) {
+      const reason = ipcReason(err) ?? null;
+      if (reason === 'beamCancelled') {
+        finish('cancelled', reason);
+        return false;
+      }
+      finish('failed', reason);
       toastIpcErr(err);
       return false;
-    } finally {
-      set({ busy: false });
     }
+  },
+
+  sendFiles: async (nodeId, filePaths, targetName) => {
+    if (filePaths.length === 0) return;
+    const results = await Promise.all(
+      filePaths.map((filePath) =>
+        get().sendBeam(
+          { targetNodeId: nodeId, text: null, filePath, fromClipboard: false },
+          targetName,
+          { silent: true },
+        ),
+      ),
+    );
+    const sent = results.filter(Boolean).length;
+    if (sent === 0) return;
+    const name = targetName || nodeId.slice(0, 8);
+    const t = translate();
+    showToast(
+      sent === 1
+        ? t('peerLink.beamSentToast', { name })
+        : t('peerLink.beamFilesSentToast', { name, count: sent }),
+      'info',
+    );
+  },
+
+  cancelBeam: async (beamId) => {
+    set((s) => {
+      const current = s.transfers[beamId];
+      if (!current || current.phase !== 'transferring') return {};
+      return { transfers: { ...s.transfers, [beamId]: { ...current, phase: 'cancelled' } } };
+    });
+    scheduleTransferCleanup(beamId, TRANSFER_FAILED_LINGER_MS, get().dismissTransfer);
+    try {
+      await peerLinkCancelBeam(beamId);
+    } catch (err: unknown) {
+      if (ipcReason(err) !== 'beamCancelled') toastIpcErr(err);
+    }
+  },
+
+  dismissTransfer: (beamId) => {
+    const timer = transferTimers.get(beamId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      transferTimers.delete(beamId);
+    }
+    set((s) => ({ transfers: withoutKey(s.transfers, beamId) }));
+  },
+
+  setDropTarget: (nodeId) => {
+    if (get().dropTargetNodeId !== nodeId) set({ dropTargetNodeId: nodeId });
   },
 
   respondBeam: async (beamId, accept) => {
     try {
       const snap = await peerLinkRespondBeam(beamId, accept);
-      set({ snapshot: snap });
+      set({ snapshot: overlayPendingGrants(snap) });
     } catch (err: unknown) {
       toastIpcErr(err);
     }

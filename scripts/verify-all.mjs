@@ -208,6 +208,10 @@ const tmpContracts = path.join(ROOT_DIR, '.tmp-contracts');
 
 checkBrandHygiene();
 checkStaticReleaseGates();
+runStep('[1b/10] macOS release proof checks', process.execPath, [
+  '--test',
+  'scripts/verify-macos-release.test.mjs',
+]);
 
 fs.rmSync(tmpContracts, { recursive: true, force: true });
 runStep(

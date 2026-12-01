@@ -26,7 +26,7 @@ export {
   nextDefaultViewTitle,
   resolveSessionCliKind,
 } from './storeHelpers';
-export type { ClosedItem, PaneLaunchSpec, PaneModel, TerminalTab } from './storeHelpers';
+export type { PaneLaunchSpec, PaneModel, TerminalTab } from './storeHelpers';
 export { collectLeafPaneIds, containsPane } from './splitTree';
 export type { SplitNode } from './splitTree';
 export { useTerminalStore } from './store';

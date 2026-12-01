@@ -2,10 +2,6 @@ use std::sync::OnceLock;
 
 use regex::Regex;
 
-use crate::contracts::{ProjectLastLayout, SavedTabLayout, SplitLayoutNode};
-
-pub const MAX_GHOST_TAIL_LINES: usize = 200;
-
 static PEM_RE: OnceLock<Option<Regex>> = OnceLock::new();
 static BEARER_RE: OnceLock<Option<Regex>> = OnceLock::new();
 static SK_KEY_RE: OnceLock<Option<Regex>> = OnceLock::new();
@@ -66,94 +62,6 @@ pub fn redact_secrets(input: &str) -> String {
     out
 }
 
-pub fn redact_lines(lines: &[String], max_lines: usize) -> Vec<String> {
-    if max_lines == 0 {
-        return Vec::new();
-    }
-    let start = lines.len().saturating_sub(max_lines);
-    lines[start..]
-        .iter()
-        .map(|line| redact_secrets(line))
-        .collect()
-}
-
-fn transform_split_node(node: &SplitLayoutNode, keep_tail: bool) -> SplitLayoutNode {
-    match node {
-        SplitLayoutNode::Leaf {
-            preset_id,
-            title,
-            custom_title,
-            live_cwd,
-            worktree_root,
-            worktree_branch,
-            ai_session_id,
-            ghost_tail_lines,
-            workbench_state: _,
-        } => SplitLayoutNode::Leaf {
-            preset_id: preset_id.clone(),
-            title: title.clone(),
-            custom_title: *custom_title,
-            live_cwd: live_cwd.clone(),
-            worktree_root: worktree_root.clone(),
-            worktree_branch: worktree_branch.clone(),
-            ai_session_id: ai_session_id.clone(),
-            ghost_tail_lines: if keep_tail {
-                redact_lines(ghost_tail_lines, MAX_GHOST_TAIL_LINES)
-            } else {
-                Vec::new()
-            },
-            workbench_state: None,
-        },
-        SplitLayoutNode::Split {
-            direction,
-            ratio,
-            first,
-            second,
-        } => SplitLayoutNode::Split {
-            direction: *direction,
-            ratio: *ratio,
-            first: Box::new(transform_split_node(first, keep_tail)),
-            second: Box::new(transform_split_node(second, keep_tail)),
-        },
-    }
-}
-
-pub fn redact_layout(layout: &ProjectLastLayout) -> ProjectLastLayout {
-    ProjectLastLayout {
-        active_tab_id: layout.active_tab_id.clone(),
-        tabs: layout
-            .tabs
-            .iter()
-            .map(|tab| SavedTabLayout {
-                id: tab.id.clone(),
-                title: tab.title.clone(),
-                root: transform_split_node(&tab.root, true),
-                custom_title: tab.custom_title,
-                focused_leaf_index: tab.focused_leaf_index,
-                zoomed_leaf_index: tab.zoomed_leaf_index,
-            })
-            .collect(),
-    }
-}
-
-pub fn strip_ghost_tail(layout: &ProjectLastLayout) -> ProjectLastLayout {
-    ProjectLastLayout {
-        active_tab_id: layout.active_tab_id.clone(),
-        tabs: layout
-            .tabs
-            .iter()
-            .map(|tab| SavedTabLayout {
-                id: tab.id.clone(),
-                title: tab.title.clone(),
-                root: transform_split_node(&tab.root, false),
-                custom_title: tab.custom_title,
-                focused_leaf_index: tab.focused_leaf_index,
-                zoomed_leaf_index: tab.zoomed_leaf_index,
-            })
-            .collect(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -175,15 +83,6 @@ mod tests {
         assert!(cleaned.contains("API_KEY=[REDACTED]"));
         assert!(cleaned.contains("Bearer [REDACTED]"));
         assert!(cleaned.contains("[REDACTED_KEY]"));
-    }
-
-    #[test]
-    fn redact_lines_keeps_tail_up_to_limit() {
-        let lines: Vec<String> = (1..=250).map(|i| format!("line-{i}")).collect();
-        let redacted = redact_lines(&lines, MAX_GHOST_TAIL_LINES);
-        assert_eq!(redacted.len(), MAX_GHOST_TAIL_LINES);
-        assert_eq!(redacted.first().map(String::as_str), Some("line-51"));
-        assert_eq!(redacted.last().map(String::as_str), Some("line-250"));
     }
 
     #[test]

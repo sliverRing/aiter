@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-use std::net::SocketAddr;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,7 +12,7 @@ use crate::contracts::{
 };
 use crate::error::{AppError, ErrorCode};
 
-use super::beam::capture_edge_clipboard_beam;
+use super::beam::{capture_edge_clipboard, CaptureOptions, StoredBeam};
 use super::clipboard_sync::ClipboardSync;
 use super::discovery::decode_quick_connect_target;
 use super::identity::format_short_node_id;
@@ -22,8 +20,8 @@ use super::kvm_coordinator::{InputPeer, KvmOutboundSink};
 use super::kvm_wire::{
     map_hid_for_profile, map_modifiers_for_profile, KvmControlFrame, KvmEdgeTarget, PointerSample,
 };
+use super::link_health::{new_connection_wins, KvmHysteresis, CLOSE_DUPLICATE};
 use super::session_loops::activate_trusted_session;
-use super::transport::{build_quic_client_config, dial_first_reachable};
 use super::{
     peer_rt, read_json_or_default, write_json_atomic, LivePeerEntry, PeerLinkPrefs,
     PeerLinkService, ResolvedPairTarget, MAX_RECENT_BEAMS,
@@ -47,7 +45,7 @@ impl PeerLinkService {
         write_json_atomic(&self.prefs_path, &prefs)?;
         self.kvm.set_corners(prefs.protected_corners);
         drop(guard);
-        self.refresh_kvm_targets();
+        self.request_kvm_refresh();
         self.broadcast_kvm_screen();
         self.notify_state_changed();
         Ok(self.kvm.status())
@@ -101,7 +99,7 @@ impl PeerLinkService {
         }
         if granted != previous {
             if granted {
-                self.refresh_kvm_targets();
+                self.request_kvm_refresh();
             } else {
                 self.kvm.stop_all(&self.as_kvm_weak_sink());
             }
@@ -155,10 +153,39 @@ impl PeerLinkService {
         Some((id, rx))
     }
 
-    pub(crate) fn insert_live_connection(&self, peer_id: &str, conn: Connection) {
+    /// Registers a session connection. Returns `false` (and closes `conn` with the duplicate
+    /// code) when an existing live connection wins the deterministic arbitration (LINK-03).
+    pub(crate) fn insert_live_connection(
+        &self,
+        peer_id: &str,
+        conn: Connection,
+        outbound: bool,
+    ) -> bool {
+        let local_id = self
+            .identity
+            .display_node_id()
+            .unwrap_or_default()
+            .to_owned();
         let Ok(mut map) = self.live_peers.write() else {
-            return;
+            return false;
         };
+        if let Some(existing) = map.get(peer_id) {
+            if existing.conn.stable_id() == conn.stable_id() {
+                return true;
+            }
+            let keep_new = new_connection_wins(
+                &local_id,
+                peer_id,
+                existing.outbound,
+                existing.conn.close_reason().is_none(),
+                outbound,
+            );
+            if !keep_new {
+                drop(map);
+                conn.close(CLOSE_DUPLICATE.into(), b"duplicate");
+                return false;
+            }
+        }
         let granted =
             self.trust_store.verified_scope(peer_id) == Some(PeerCapabilityScope::OwnDevice);
         let next = LivePeerEntry {
@@ -168,14 +195,17 @@ impl PeerLinkService {
             pointer_screen: None,
             conn,
             rtt_ms: None,
+            outbound,
+            kvm_gate: KvmHysteresis::default(),
             screen_size: None,
         };
         if let Some(old) = map.insert(peer_id.into(), next) {
             old.input_peer.revoke();
             drop(map);
             self.kvm.peer_disconnected(&old.input_peer);
-            old.conn.close(0u32.into(), b"replaced");
+            old.conn.close(CLOSE_DUPLICATE.into(), b"duplicate");
         }
+        true
     }
 
     pub(crate) fn update_peer_screen_size(
@@ -206,7 +236,11 @@ impl PeerLinkService {
         }
     }
 
-    pub(crate) fn remove_live_connection_if_matches(&self, peer_id: &str, stable_id: usize) {
+    pub(crate) fn remove_live_connection_if_matches(
+        &self,
+        peer_id: &str,
+        stable_id: usize,
+    ) -> bool {
         if let Ok(mut map) = self.live_peers.write() {
             if map
                 .get(peer_id)
@@ -216,9 +250,11 @@ impl PeerLinkService {
                     old.input_peer.revoke();
                     drop(map);
                     self.kvm.peer_disconnected(&old.input_peer);
+                    return true;
                 }
             }
         }
+        false
     }
 
     pub(crate) fn remember_paired_window(&self, peer_id: &str, pairing: super::PairAcceptance) {
@@ -238,8 +274,11 @@ impl PeerLinkService {
         }
     }
 
+    /// Feeds one smoothed RTT sample (`0` = <1ms). KVM eligibility uses hysteresis and is never
+    /// withdrawn while a KVM session with this peer is active (LINK-01 / KVM-01).
     pub(crate) fn update_live_rtt(&self, peer_id: &str, connection_id: usize, rtt_ms: u32) {
-        let previous = {
+        let kvm_active = self.kvm.is_active_with(peer_id);
+        let (previous, flipped) = {
             let Ok(mut map) = self.live_peers.write() else {
                 return;
             };
@@ -249,7 +288,8 @@ impl PeerLinkService {
             if peer.conn.stable_id() != connection_id {
                 return;
             }
-            peer.rtt_ms.replace(rtt_ms)
+            let flipped = peer.kvm_gate.observe(rtt_ms, kvm_active);
+            (peer.rtt_ms.replace(rtt_ms), flipped)
         };
         if let Some(intent) = self
             .paired_windows
@@ -263,49 +303,98 @@ impl PeerLinkService {
                 self.sink.on_paired(&intent.window, intent.scope);
             }
         }
-        if previous == Some(rtt_ms) {
-            return;
-        }
-        if previous.is_none_or(|last| (last < 50) != (rtt_ms < 50)) {
-            self.refresh_kvm_targets();
-            self.notify_state_changed();
-        } else {
+        if flipped || previous.is_none() {
+            self.request_kvm_refresh();
+            self.schedule_snapshot();
+        } else if previous != Some(rtt_ms) {
             self.sink.on_latency(peer_id, rtt_ms);
         }
     }
 
-    pub(crate) fn record_inbound_beam(&self, item: &PeerBeamItem, held: Option<Vec<u8>>) {
+    pub(crate) fn record_inbound_beam(
+        &self,
+        item: &PeerBeamItem,
+        held: Option<StoredBeam>,
+        full_text: Option<StoredBeam>,
+    ) {
         if let Some(raw) = held {
             if let Ok(mut m) = self.held_beams.lock() {
                 m.insert(item.id.clone(), raw);
             }
         }
+        if let Some(full) = full_text {
+            if let Ok(mut m) = self.full_texts.lock() {
+                m.insert(item.id.clone(), full);
+            }
+        }
+        let mut evicted_ids = Vec::new();
         if let Ok(mut q) = self.recent_beams.lock() {
             q.push_front(item.clone());
             while q.len() > MAX_RECENT_BEAMS {
-                q.pop_back();
+                if let Some(evicted) = q.pop_back() {
+                    evicted_ids.push(evicted.id);
+                }
+            }
+        }
+        if !evicted_ids.is_empty() {
+            let mut to_clean = Vec::new();
+            if let Ok(mut m) = self.held_beams.lock() {
+                for id in &evicted_ids {
+                    if let Some(s) = m.remove(id) {
+                        to_clean.push(s);
+                    }
+                }
+            }
+            if let Ok(mut m) = self.full_texts.lock() {
+                for id in &evicted_ids {
+                    if let Some(s) = m.remove(id) {
+                        to_clean.push(s);
+                    }
+                }
+            }
+            for s in to_clean {
+                s.cleanup();
             }
         }
     }
 
+    /// Blocking reconcile (probe/spawn/stop). Only the dedicated refresh thread calls this;
+    /// everything else uses `request_kvm_refresh`.
     pub(crate) fn refresh_kvm_targets(&self) {
         let targets = self.compute_eligible_kvm_targets();
+        // Keep the daemon alive while any own device is connected; RTT degradation only
+        // empties the target list (LINK-01: never kill the sidecar on a latency spike).
         let should_run = self.enabled.load(Ordering::Relaxed) && self.has_live_own_device();
         let weak_sink = self.as_kvm_weak_sink();
         self.kvm.reconcile_auto(should_run, targets, &weak_sink);
     }
 
+    /// Whether any trusted own device currently has a live session (regardless of RTT).
     pub(crate) fn has_live_own_device(&self) -> bool {
-        let live_low_rtt: HashMap<String, bool> =
-            self.live_peers.read().ok().map_or_else(HashMap::new, |m| {
-                m.iter()
-                    .map(|(k, v)| (k.clone(), v.rtt_ms.is_some_and(|ms| ms < 50)))
-                    .collect()
-            });
-        self.trust_store.all_valid_records().into_iter().any(|rec| {
-            rec.scope == PeerCapabilityScope::OwnDevice
-                && live_low_rtt.get(&rec.node_id).copied().unwrap_or(false)
-        })
+        let live: Vec<String> = self
+            .live_peers
+            .read()
+            .ok()
+            .map_or_else(Vec::new, |m| m.keys().cloned().collect());
+        !live.is_empty()
+            && self.trust_store.all_valid_records().into_iter().any(|rec| {
+                rec.scope == PeerCapabilityScope::OwnDevice && live.contains(&rec.node_id)
+            })
+    }
+
+    /// RTT gate after hysteresis; an active KVM session always stays eligible.
+    #[cfg(test)]
+    pub(crate) fn kvm_eligible(&self, peer_id: &str) -> bool {
+        let gate = self
+            .live_peers
+            .read()
+            .ok()
+            .and_then(|m| m.get(peer_id).map(|p| p.kvm_gate.eligible()));
+        match gate {
+            Some(true) => true,
+            Some(false) => self.kvm.is_active_with(peer_id),
+            None => false,
+        }
     }
 
     pub(crate) fn compute_eligible_kvm_targets(&self) -> Vec<KvmEdgeTarget> {
@@ -317,9 +406,7 @@ impl PeerLinkService {
             .into_iter()
             .filter_map(|rec| {
                 let peer = live.get(&rec.node_id)?;
-                if rec.scope != PeerCapabilityScope::OwnDevice
-                    || peer.rtt_ms.is_none_or(|r| r >= 50)
-                {
+                if rec.scope != PeerCapabilityScope::OwnDevice || !peer.kvm_gate.eligible() {
                     return None;
                 }
                 Some(KvmEdgeTarget {
@@ -401,15 +488,16 @@ impl PeerLinkService {
         if initial {
             self.send_kvm_screen(id);
         }
-        self.refresh_kvm_targets();
+        self.request_kvm_refresh();
         self.notify_state_changed();
     }
     pub(crate) fn accepts_input_from(&self, input: &InputPeer) -> bool {
+        let kvm_active = self.kvm.is_active_with(&input.node_id);
         self.live_peers.read().is_ok_and(|live| {
             live.get(&input.node_id).is_some_and(|p| {
                 std::ptr::eq(p.input_peer.as_ref(), input)
                     && input.allowed()
-                    && p.rtt_ms.is_some_and(|ms| ms < 50)
+                    && (p.kvm_gate.eligible() || kvm_active)
                     && p.pointer_screen.is_some()
             })
         })
@@ -424,7 +512,7 @@ impl PeerLinkService {
             }
         }
         self.kvm.peer_disconnected(input);
-        self.refresh_kvm_targets();
+        self.request_kvm_refresh();
         self.notify_state_changed();
     }
     pub(super) fn clipboard_session(
@@ -436,19 +524,6 @@ impl PeerLinkService {
         let p = live.get(id)?;
         (p.input_peer.connection == connection && p.input_peer.allowed())
             .then(|| (p.input_peer.clone(), p.clipboard.clone()))
-    }
-
-    pub(crate) async fn try_autoconnect_trusted_peers(self: &Arc<Self>) {
-        for rec in self.trust_store.all_valid_records() {
-            let already = self
-                .live_peers
-                .read()
-                .is_ok_and(|m| m.contains_key(&rec.node_id));
-            if already {
-                continue;
-            }
-            let _ = self.ensure_peer_connected(&rec.node_id).await;
-        }
     }
 
     pub(crate) async fn ensure_peer_connected(
@@ -465,27 +540,14 @@ impl PeerLinkService {
                 return Ok(conn);
             }
         }
-        let mut addrs = self.discovery.lookup_addrs(node_id);
-        if let Some(rec) = self.trust_store.verified_record(node_id) {
-            if let Some(last) = rec.last_addr.and_then(|s| s.parse::<SocketAddr>().ok()) {
-                if !addrs.contains(&last) {
-                    addrs.push(last);
-                }
-            }
-        }
-        let ep = self
-            .endpoint
-            .lock()
-            .ok()
-            .and_then(|g| g.clone())
-            .ok_or_else(|| AppError::new(ErrorCode::PeerLinkError, "Peer Link offline"))?;
-        let cfg = build_quic_client_config(self.identity.signer()?, Some(node_id.to_string()))?;
-        let conn = dial_first_reachable(&ep, cfg, &addrs).await?;
+        let addrs = self.collect_dial_addrs(node_id);
+        let conn = self.dial_peer_addrs(node_id, &addrs).await?;
+        self.mark_peer_connected(node_id);
         let s = Arc::clone(self);
         let id_owned = node_id.to_string();
         let conn_clone = conn.clone();
         peer_rt()?.spawn(async move {
-            activate_trusted_session(s, id_owned, conn_clone, None).await;
+            activate_trusted_session(s, id_owned, conn_clone, None, true).await;
         });
         Ok(conn)
     }
@@ -599,7 +661,9 @@ impl KvmOutboundSink for PeerLinkService {
         if let Ok(rt) = peer_rt() {
             rt.spawn(async move {
                 let _ = clipboard
-                    .send(&conn, &grant, revision, capture_edge_clipboard_beam)
+                    .send(&conn, &grant, revision, move |last_token| {
+                        capture_edge_clipboard(last_token, CaptureOptions::default())
+                    })
                     .await;
             });
         }
@@ -609,24 +673,7 @@ impl KvmOutboundSink for PeerLinkService {
     }
     fn on_state_changed(&self) {
         // The input reader must drain the next movement even while a UI snapshot is being built.
-        let Ok(rt) = peer_rt() else { return };
-        let sender = self.kvm_status_updates.get_or_init(|| {
-            let (tx, mut rx) = tokio::sync::mpsc::channel(1);
-            let service = self
-                .self_weak
-                .read()
-                .as_deref()
-                .cloned()
-                .unwrap_or_default();
-            rt.spawn(async move {
-                while rx.recv().await.is_some() {
-                    let Some(svc) = service.upgrade() else { break };
-                    let _ = tokio::task::spawn_blocking(move || svc.notify_state_changed()).await;
-                }
-            });
-            tx
-        });
-        let _ = sender.try_send(());
+        self.schedule_snapshot();
     }
 }
 

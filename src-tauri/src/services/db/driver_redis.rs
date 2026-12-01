@@ -565,15 +565,7 @@ fn format_redis_value(val: &RedisValue, indent: usize) -> String {
 
 impl DbDriver for RedisDriver {
     fn capabilities(&self) -> DriverCapabilities {
-        DriverCapabilities {
-            supports_sql: false,
-            supports_schemas: false,
-            supports_explain: false,
-            supports_mutations: false,
-            supports_ddl: false,
-            supports_redis: true,
-            supports_cancel: false,
-        }
+        super::sidecar::capabilities_for_engine(DbEngine::Redis)
     }
 
     fn inspect_schema(&self, _target: Option<&str>) -> Result<DbSchemaTree, AppError> {

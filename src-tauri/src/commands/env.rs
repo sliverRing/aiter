@@ -91,8 +91,7 @@ pub async fn env_undo_path_register(
         let res = {
             let resolved = env_service.get_or_probe();
             let home = resolve_home_dir(&resolved.env_map)?;
-            let _ = target_dir;
-            undo_path_register(&resolved.shell, &home)?
+            undo_path_register(&target_dir, &resolved.shell, &home)?
         };
         let _ = env_service.refresh();
         cfg.clear_detect_cache();
@@ -103,11 +102,27 @@ pub async fn env_undo_path_register(
 }
 
 #[tauri::command]
-pub async fn env_list_path_registrations() -> Result<Vec<String>, AppError> {
+pub async fn env_list_path_registrations(
+    state: State<'_, AppState>,
+) -> Result<Vec<String>, AppError> {
     #[cfg(windows)]
-    return tauri::async_runtime::spawn_blocking(crate::services::path_register::registered_dirs)
-        .await
-        .map_err(|err| AppError::new(ErrorCode::ConfigIoError, err.to_string()))?;
+    let _ = state;
     #[cfg(not(windows))]
-    Ok(Vec::new())
+    let env_service = state.env_service.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(windows)]
+        {
+            crate::services::path_register::registered_dirs()
+        }
+        #[cfg(not(windows))]
+        {
+            let resolved = env_service.get_or_probe();
+            crate::services::path_register::registered_dirs(
+                &resolved.shell,
+                &resolve_home_dir(&resolved.env_map)?,
+            )
+        }
+    })
+    .await
+    .map_err(|err| AppError::new(ErrorCode::ConfigIoError, err.to_string()))?
 }

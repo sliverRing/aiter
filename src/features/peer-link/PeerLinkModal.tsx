@@ -1,6 +1,8 @@
 import { useEffect } from 'react';
 
 import { useI18n } from '@/core/i18n';
+import { onPeerFileDrag, subscribeTauriEvent } from '@/core/ipc';
+import { getPeerInlineKeycaps } from '@/core/shortcuts/registry';
 import { type SemanticIconId, SkinIcon } from '@/design-system/icons';
 import {
   Badge,
@@ -14,6 +16,7 @@ import {
 import { useSkinStore } from '@/skins';
 import { PeerBeamPanel } from './PeerBeamPanel';
 import { PeerDevicesTab } from './PeerDevicesTab';
+import { isPeerReachable } from './peerHealth';
 import { type PeerLinkTabId, usePeerLinkStore } from './store';
 
 export function PeerLinkModal() {
@@ -60,9 +63,40 @@ export function PeerLinkModal() {
     };
   }, [macDevicesOpen, waiting, checkAccessibility]);
 
+  useEffect(() => {
+    if (!modalOpen) {
+      usePeerLinkStore.getState().setDropTarget(null);
+      return;
+    }
+    return subscribeTauriEvent(onPeerFileDrag, (evt) => {
+      const store = usePeerLinkStore.getState();
+      if (evt.type === 'leave') {
+        store.setDropTarget(null);
+        return;
+      }
+      const el = document
+        .elementFromPoint(evt.x, evt.y)
+        ?.closest<HTMLElement>('[data-peer-drop-node]');
+      const nodeId = el?.dataset.peerDropNode ?? null;
+      if (evt.type === 'over') {
+        store.setDropTarget(nodeId);
+        return;
+      }
+      const targetId = nodeId ?? store.dropTargetNodeId;
+      store.setDropTarget(null);
+      if (!targetId || evt.paths.length === 0) return;
+      const peer = store.snapshot?.trustedPeers.find(
+        (p) => p.nodeId === targetId && p.signatureValid,
+      );
+      void store.sendFiles(targetId, evt.paths, peer?.displayName);
+    });
+  }, [modalOpen]);
+
   if (!mounted || !snapshot) return null;
 
-  const onlinePeers = snapshot.trustedPeers.filter((p) => p.connected && p.signatureValid).length;
+  const onlinePeers = snapshot.trustedPeers.filter(
+    (p) => isPeerReachable(p) && p.signatureValid,
+  ).length;
   const hasLiveSession = onlinePeers > 0 || snapshot.kvm.activeTargetNodeId !== null;
   const primaryIp = snapshot.localIps[0] ?? null;
 
@@ -207,7 +241,7 @@ export function PeerLinkModal() {
             ) : null}
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
-            <Keycap keys={['Esc']} />
+            <Keycap keys={getPeerInlineKeycaps('dismissModal')} />
             <IconButton
               variant="ghost"
               label={t('common.close')}

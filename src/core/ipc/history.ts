@@ -6,11 +6,8 @@ import type {
   DraftHistoryEntry,
   HistoryScope,
   HotExitState,
-  NamedLayoutTemplate,
-  ProjectLastLayout,
   SessionCliKind,
   WindowRestorePlan,
-  WorkspaceSnapshotRecord,
 } from '@/core/contracts/generated';
 import { invokeCommand } from './client';
 
@@ -20,58 +17,6 @@ export async function historyWindowsRestorePlan(): Promise<WindowRestorePlan> {
 
 export async function historyHeartbeatAck(): Promise<void> {
   await invokeCommand<void>('history_heartbeat_ack');
-}
-
-export async function historySnapshotsList(
-  projectRoot: string,
-): Promise<WorkspaceSnapshotRecord[]> {
-  return invokeCommand<WorkspaceSnapshotRecord[]>('history_snapshots_list', { projectRoot });
-}
-
-export async function historySnapshotSave(
-  projectRoot: string,
-  layout: ProjectLastLayout,
-  label: string | null = null,
-  pinned = false,
-): Promise<WorkspaceSnapshotRecord> {
-  return invokeCommand<WorkspaceSnapshotRecord>('history_snapshot_save', {
-    projectRoot,
-    label,
-    pinned,
-    layout,
-  });
-}
-
-export async function historySnapshotTogglePin(
-  snapshotId: string,
-): Promise<WorkspaceSnapshotRecord> {
-  return invokeCommand<WorkspaceSnapshotRecord>('history_snapshot_toggle_pin', { snapshotId });
-}
-
-export async function historySnapshotDelete(snapshotId: string): Promise<void> {
-  await invokeCommand<void>('history_snapshot_delete', { snapshotId });
-}
-
-export async function historyLayoutsList(
-  projectRoot: string | null = null,
-): Promise<NamedLayoutTemplate[]> {
-  return invokeCommand<NamedLayoutTemplate[]>('history_layouts_list', { projectRoot });
-}
-
-export async function historyLayoutSave(
-  name: string,
-  layout: ProjectLastLayout,
-  projectRoot: string | null = null,
-): Promise<NamedLayoutTemplate> {
-  return invokeCommand<NamedLayoutTemplate>('history_layout_save', {
-    name,
-    projectRoot,
-    layout,
-  });
-}
-
-export async function historyLayoutDelete(templateId: string): Promise<void> {
-  await invokeCommand<void>('history_layout_delete', { templateId });
 }
 
 export async function historyAiSessionsScan(

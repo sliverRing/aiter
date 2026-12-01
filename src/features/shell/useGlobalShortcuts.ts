@@ -244,6 +244,7 @@ export function useGlobalShortcuts() {
         void executeAction('terminal.find');
       } else if ((key === 't' || e.code === 'KeyT') && e.shiftKey && !e.altKey) {
         e.preventDefault();
+        e.stopPropagation();
         void executeAction('terminal.reopenClosed');
       } else if ((key === 't' || e.code === 'KeyT') && !e.shiftKey && !e.altKey) {
         e.preventDefault();

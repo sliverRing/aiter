@@ -10,33 +10,6 @@ PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
 PRAGMA busy_timeout = 3000;
 
-CREATE TABLE IF NOT EXISTS workspace_snapshots (
-  id TEXT PRIMARY KEY,
-  project_root TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  label TEXT,
-  pinned INTEGER NOT NULL DEFAULT 0,
-  structure_hash TEXT NOT NULL,
-  tab_count INTEGER NOT NULL,
-  pane_count INTEGER NOT NULL,
-  layout_json TEXT NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_workspace_snapshots_project
-  ON workspace_snapshots (project_root, created_at DESC);
-
-CREATE TABLE IF NOT EXISTS named_layouts (
-  id TEXT PRIMARY KEY,
-  name TEXT NOT NULL,
-  project_root TEXT,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL,
-  layout_json TEXT NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_named_layouts_project
-  ON named_layouts (project_root, updated_at DESC);
-
 CREATE TABLE IF NOT EXISTS command_history (
   id TEXT PRIMARY KEY,
   project_root TEXT,

@@ -197,6 +197,10 @@ impl PeerLinkEventSink for TauriPeerLinkSink {
     fn on_beam_received(&self, item: PeerBeamItem) {
         let _ = self.app.emit("peer-beam-received", item);
     }
+
+    fn on_beam_progress(&self, progress: &contracts::PeerBeamProgress) {
+        let _ = self.app.emit("peer-beam-progress", progress);
+    }
 }
 
 pub struct AppState {
@@ -640,13 +644,6 @@ pub fn run() {
             commands::project::window_close_check_return_welcome,
             commands::history::history_windows_restore_plan,
             commands::history::history_heartbeat_ack,
-            commands::history::history_snapshots_list,
-            commands::history::history_snapshot_save,
-            commands::history::history_snapshot_toggle_pin,
-            commands::history::history_snapshot_delete,
-            commands::history::history_layouts_list,
-            commands::history::history_layout_save,
-            commands::history::history_layout_delete,
             commands::history::history_ai_sessions_scan,
             commands::history::history_ai_session_read,
             commands::history::history_ai_session_toggle_pin,
@@ -747,18 +744,27 @@ pub fn run() {
             commands::peer_link::peer_link_set_protected_corner,
             commands::peer_link::peer_link_panic_disconnect,
             commands::peer_link::peer_link_reveal_beam,
+            commands::peer_link::peer_link_connect_peer,
+            commands::peer_link::peer_link_cancel_beam,
+            commands::peer_link::peer_link_get_beam_text,
         ])
         .on_menu_event(|app, event| handle_menu_event(app, &event))
         .on_window_event(|window, event| {
             let lbl = window.label();
-            let is_workspace =
-                lbl != shell::quick_terminal::QUICK_TERMINAL_LABEL && !lbl.starts_with("peek-");
+            // 主窗口可能在读取上次的窗口清单前就收到焦点或尺寸事件。
+            let is_open_workspace = || {
+                lbl != shell::quick_terminal::QUICK_TERMINAL_LABEL
+                    && !lbl.starts_with("peek-")
+                    && window
+                        .try_state::<AppState>()
+                        .is_some_and(|state| state.window_registry.is_open_workspace(lbl))
+            };
             match event {
                 WindowEvent::Destroyed => cleanup_window_resources(window),
-                WindowEvent::Focused(true) if is_workspace => {
+                WindowEvent::Focused(true) if is_open_workspace() => {
                     sync_live_window_session(window.app_handle());
                 }
-                WindowEvent::Moved(_) | WindowEvent::Resized(_) if is_workspace => {
+                WindowEvent::Moved(_) | WindowEvent::Resized(_) if is_open_workspace() => {
                     let now_ms = chrono::Utc::now().timestamp_millis();
                     let state = window.state::<AppState>();
                     let prev = state.last_window_sync_ms.load(Ordering::Relaxed);

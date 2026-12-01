@@ -1,25 +1,37 @@
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use quinn::{Connection, RecvStream, SendStream};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::time::MissedTickBehavior;
 
 use crate::contracts::PeerCapabilityScope;
 
-use super::beam::materialize_inbound_beam;
 use super::kvm_coordinator::KvmOutboundSink;
 use super::kvm_wire::{opposite_edge, KvmControlFrame};
+use super::link_health::{duration_to_rtt_ms, PingBudget, CLOSE_DUPLICATE, CLOSE_PING_TIMEOUT};
 use super::pairing::{
     finish_spake2_and_sas, is_lan_or_mesh_ip, sign_pairing_proof, start_spake2_symmetric,
     verify_pairing_proof, PairDecisionWire, PairFinishWire, PairHelloWire, PairReplyWire,
     DIRECT_KNOCK_PIN,
 };
 use super::transport::{
-    acknowledge_beam, extract_peer_node_id, open_tagged_bi, open_tagged_uni, read_beam,
-    read_json_frame, write_json_frame, PresenceHelloWire, STREAM_TAG_BEAM, STREAM_TAG_KVM_CTRL,
-    STREAM_TAG_PAIRING, STREAM_TAG_PING, STREAM_TAG_PRESENCE,
+    canonical_remote, extract_peer_node_id, open_tagged_bi, open_tagged_uni, read_json_frame,
+    write_json_frame, PresenceHelloWire, STREAM_TAG_BEAM, STREAM_TAG_KVM_CTRL, STREAM_TAG_PAIRING,
+    STREAM_TAG_PING, STREAM_TAG_PRESENCE,
 };
 use super::PeerLinkService;
+
+const PING_TIMEOUT: Duration = Duration::from_millis(1800);
+const AX_CHECK_EVERY_TICKS: u32 = 10;
+
+pub(crate) fn is_duplicate_close(reason: Option<quinn::ConnectionError>) -> bool {
+    matches!(
+        reason,
+        Some(quinn::ConnectionError::ApplicationClosed(app))
+            if app.error_code == quinn::VarInt::from(CLOSE_DUPLICATE)
+    )
+}
 
 pub fn spawn_inbound_connection_router(svc: Arc<PeerLinkService>, conn: Connection) {
     tokio::spawn(async move {
@@ -29,9 +41,14 @@ pub fn spawn_inbound_connection_router(svc: Arc<PeerLinkService>, conn: Connecti
         };
         let norm_id = peer_id.to_ascii_lowercase();
         if svc.trust_store.verified_scope(&norm_id).is_some() {
-            svc.trust_store
-                .update_last_addr(&norm_id, &conn.remote_address().to_string());
-            activate_trusted_session(svc, norm_id, conn, None).await;
+            let store = Arc::clone(&svc.trust_store);
+            let id_copy = norm_id.clone();
+            let remote = canonical_remote(&conn).to_string();
+            let _ = tokio::task::spawn_blocking(move || {
+                store.update_last_addr(&id_copy, &remote);
+            })
+            .await;
+            activate_trusted_session(svc, norm_id, conn, None, false).await;
             return;
         }
         // Untrusted peer admitted only during active PIN window: allow ONLY pairing stream.
@@ -120,7 +137,7 @@ async fn handle_inbound_pairing_stream(
 
     let Ok(finish) = read_json_frame::<PairFinishWire>(&mut recv).await else {
         svc.pairing.record_pin_failure(remote_addr.ip());
-        svc.notify_state_changed();
+        svc.schedule_snapshot();
         return;
     };
     if !verify_pairing_proof(&peer_id, &transcript, "initiator", &finish.proof_sig_b64) {
@@ -132,7 +149,7 @@ async fn handle_inbound_pairing_stream(
             "Invalid SPAKE2 PIN proof",
             Some(&remote_addr.to_string()),
         );
-        svc.notify_state_changed();
+        svc.schedule_snapshot();
         conn.close(8_u32.into(), b"bad-pin");
         return;
     }
@@ -198,7 +215,7 @@ async fn handle_inbound_pairing_stream(
     .is_ok_and(|res| res.is_ok())
         && send.finish().is_ok();
     svc.pairing.finish_session(&session_id);
-    svc.notify_state_changed();
+    svc.schedule_snapshot();
     let Some((approval, record)) = pairing else {
         return;
     };
@@ -219,7 +236,7 @@ async fn handle_inbound_pairing_stream(
         &format!("SAS {sas}"),
         Some(&remote_addr.to_string()),
     );
-    activate_trusted_session(svc, peer_id, conn, Some(pairing)).await;
+    activate_trusted_session(svc, peer_id, conn, Some(pairing), false).await;
 }
 
 pub async fn activate_trusted_session(
@@ -227,13 +244,17 @@ pub async fn activate_trusted_session(
     peer_id: String,
     conn: Connection,
     pairing: Option<(String, PeerCapabilityScope)>,
+    outbound: bool,
 ) {
     let Ok(identity) = svc.identity.signer() else {
         return;
     };
     svc.remember_paired_window(&peer_id, pairing);
     let conn_id = conn.stable_id();
-    svc.insert_live_connection(&peer_id, conn.clone());
+    if !svc.insert_live_connection(&peer_id, conn.clone(), outbound) {
+        return;
+    }
+    svc.mark_peer_connected(&peer_id);
     svc.send_kvm_screen(&peer_id);
 
     let (screen_width, screen_height) = svc.kvm.local_screen_size();
@@ -252,10 +273,65 @@ pub async fn activate_trusted_session(
         let _ = uni.finish();
     }
 
-    svc.notify_state_changed();
+    svc.schedule_snapshot();
+    spawn_session_readers(&svc, &peer_id, conn_id, &conn);
 
-    let dgram_svc = Arc::clone(&svc);
-    let dgram_peer = peer_id.clone();
+    let mut ping_tick = tokio::time::interval(Duration::from_secs(1));
+    ping_tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut budget = PingBudget::default();
+    let mut ax_check_ticks: u32 = 0;
+    let mut ping_close_code: Option<u32> = None;
+    loop {
+        tokio::select! {
+            _ = conn.closed() => break,
+            _ = ping_tick.tick() => {}
+        }
+        if conn.close_reason().is_some() {
+            break;
+        }
+        let ping_ok = probe_ping_once(&conn, PING_TIMEOUT).await;
+        if budget.record(ping_ok) {
+            ping_close_code = Some(CLOSE_PING_TIMEOUT);
+            break;
+        }
+        if ping_ok {
+            svc.update_live_rtt(&peer_id, conn_id, duration_to_rtt_ms(conn.rtt()));
+        }
+        ax_check_ticks = ax_check_ticks.wrapping_add(1);
+        if cfg!(target_os = "macos")
+            && ax_check_ticks.is_multiple_of(AX_CHECK_EVERY_TICKS)
+            && !svc.kvm.status().accessibility_granted
+            && svc.has_live_own_device()
+        {
+            svc.request_kvm_refresh();
+        }
+    }
+
+    let duplicate_closed = is_duplicate_close(conn.close_reason());
+    if let Some(code) = ping_close_code {
+        conn.close(code.into(), b"ping-timeout");
+    } else if conn.close_reason().is_none() {
+        conn.close(0_u32.into(), b"session-ended");
+    }
+    if svc.remove_live_connection_if_matches(&peer_id, conn_id) {
+        if duplicate_closed {
+            svc.mark_peer_duplicate_closed(&peer_id);
+        } else {
+            svc.mark_peer_lost(&peer_id);
+        }
+    }
+    svc.request_kvm_refresh();
+    svc.schedule_snapshot();
+}
+
+fn spawn_session_readers(
+    svc: &Arc<PeerLinkService>,
+    peer_id: &str,
+    conn_id: usize,
+    conn: &Connection,
+) {
+    let dgram_svc = Arc::clone(svc);
+    let dgram_peer = peer_id.to_owned();
     let dgram_conn = conn.clone();
     tokio::spawn(async move {
         while let Ok(bytes) = dgram_conn.read_datagram().await {
@@ -267,85 +343,50 @@ pub async fn activate_trusted_session(
         }
     });
 
-    let uni_svc = Arc::clone(&svc);
-    let uni_peer = peer_id.clone();
+    let uni_svc = Arc::clone(svc);
+    let uni_peer = peer_id.to_owned();
     let uni_conn = conn.clone();
     tokio::spawn(async move {
         while let Ok(mut recv) = uni_conn.accept_uni().await {
-            let Ok(tag) = recv.read_u8().await else {
-                continue;
-            };
             let s = Arc::clone(&uni_svc);
             let p = uni_peer.clone();
             tokio::spawn(async move {
-                handle_inbound_uni_stream(s, p, conn_id, tag, recv).await;
+                if let Ok(tag) = recv.read_u8().await {
+                    handle_inbound_uni_stream(s, p, conn_id, tag, recv).await;
+                }
             });
         }
     });
 
-    let bi_svc = Arc::clone(&svc);
-    let bi_peer = peer_id.clone();
+    let bi_svc = Arc::clone(svc);
+    let bi_peer = peer_id.to_owned();
     let bi_conn = conn.clone();
     tokio::spawn(async move {
         while let Ok((send, mut recv)) = bi_conn.accept_bi().await {
-            let Ok(tag) = recv.read_u8().await else {
-                continue;
-            };
             let s = Arc::clone(&bi_svc);
             let p = bi_peer.clone();
             tokio::spawn(async move {
-                handle_inbound_bi_stream(s, p, conn_id, tag, send, recv).await;
+                if let Ok(tag) = recv.read_u8().await {
+                    handle_inbound_bi_stream(s, p, conn_id, tag, send, recv).await;
+                }
             });
         }
     });
-
-    let mut ping_tick = tokio::time::interval(Duration::from_millis(2500));
-    loop {
-        tokio::select! {
-            _ = conn.closed() => break,
-            _ = ping_tick.tick() => {}
-        }
-        if conn.close_reason().is_some() {
-            break;
-        }
-        if measure_peer_rtt(&svc, &peer_id, &conn).await.is_err() {
-            break;
-        }
-        if cfg!(target_os = "macos")
-            && !svc.kvm.status().accessibility_granted
-            && svc.has_live_own_device()
-        {
-            svc.refresh_kvm_targets();
-        }
-    }
-
-    conn.close(0_u32.into(), b"session-ended");
-    svc.remove_live_connection_if_matches(&peer_id, conn_id);
-    svc.refresh_kvm_targets();
-    svc.notify_state_changed();
 }
 
-async fn measure_peer_rtt(
-    svc: &PeerLinkService,
-    peer_id: &str,
-    conn: &Connection,
-) -> Result<u32, ()> {
-    let start = Instant::now();
-    let (mut send, mut recv) = open_tagged_bi(conn, STREAM_TAG_PING)
-        .await
-        .map_err(|_| ())?;
-    send.write_u8(0xA5).await.map_err(|_| ())?;
-    let _ = send.finish();
-    let echo = tokio::time::timeout(Duration::from_millis(1800), recv.read_u8())
-        .await
-        .map_err(|_| ())?
-        .map_err(|_| ())?;
-    if echo != 0x5A {
-        return Err(());
+pub(super) async fn probe_ping_once(conn: &Connection, timeout: Duration) -> bool {
+    let Ok((mut send, mut recv)) = open_tagged_bi(conn, STREAM_TAG_PING).await else {
+        return false;
+    };
+    let _ = send.set_priority(50);
+    if send.write_u8(0xA5).await.is_err() {
+        return false;
     }
-    let ms = u32::try_from(start.elapsed().as_millis()).unwrap_or(999);
-    svc.update_live_rtt(peer_id, conn.stable_id(), ms);
-    Ok(ms)
+    let _ = send.finish();
+    matches!(
+        tokio::time::timeout(timeout, recv.read_u8()).await,
+        Ok(Ok(0x5A))
+    )
 }
 
 async fn handle_inbound_uni_stream(
@@ -406,8 +447,8 @@ async fn handle_inbound_uni_stream(
                         .apply_remote_topology(&peer_id, mirrored, sender_offset.saturating_neg())
                         .unwrap_or(false)
                     {
-                        svc.refresh_kvm_targets();
-                        svc.notify_state_changed();
+                        svc.request_kvm_refresh();
+                        svc.schedule_snapshot();
                     }
                     continue;
                 }
@@ -434,50 +475,8 @@ async fn handle_inbound_bi_stream(
             }
         }
         STREAM_TAG_BEAM => {
-            let receipt = receive_beam(&svc, peer_id, connection, &mut recv).await;
-            acknowledge_beam(&mut send, receipt.is_ok()).await;
-            if let Ok(Some(item)) = receipt {
-                svc.sink.on_beam_received(item);
-                let _ = tokio::task::spawn_blocking(move || svc.notify_state_changed()).await;
-            }
+            super::beam::inbound::handle_stream(&svc, peer_id, connection, send, recv).await;
         }
         _ => {}
     }
-}
-
-async fn receive_beam(
-    svc: &PeerLinkService,
-    peer_id: String,
-    connection: usize,
-    recv: &mut RecvStream,
-) -> Result<Option<crate::contracts::PeerBeamItem>, crate::error::AppError> {
-    use crate::error::{AppError, ErrorCode};
-    let clipboard = svc
-        .clipboard_session(&peer_id, connection)
-        .map(|(grant, sync)| {
-            let departure = sync.last_departure();
-            (grant, sync, departure)
-        });
-    let packet = read_beam(recv).await?;
-    let rec = svc
-        .trust_store
-        .verified_record(&peer_id)
-        .ok_or_else(|| AppError::new(ErrorCode::PeerAuthFailed, "Untrusted Beam sender"))?;
-    if packet.auto_clipboard {
-        let (grant, sync, departure) = clipboard
-            .ok_or_else(|| AppError::new(ErrorCode::PeerAuthFailed, "No active clipboard grant"))?;
-        return sync
-            .receive(grant, recv.id().index(), departure, packet, move |pkt| {
-                materialize_inbound_beam(&peer_id, &rec.display_name, rec.scope, pkt).map(|_| ())
-            })
-            .await
-            .map(|()| None);
-    }
-    let (item, held) = tokio::task::spawn_blocking(move || {
-        materialize_inbound_beam(&peer_id, &rec.display_name, rec.scope, packet)
-    })
-    .await
-    .map_err(|e| AppError::new(ErrorCode::InternalError, e.to_string()))??;
-    svc.record_inbound_beam(&item, held);
-    Ok(Some(item))
 }

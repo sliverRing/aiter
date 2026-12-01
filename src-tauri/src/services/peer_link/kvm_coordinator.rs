@@ -1,20 +1,30 @@
 use std::io::BufReader;
-use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+mod process;
+pub use process::resolve_kvm_sidecar_binary;
+use process::{apply_no_window_flags, reap_child_in_background};
 
 use serde::Deserialize;
 
-use crate::contracts::{KvmCorner, PeerKvmStatus};
+use crate::contracts::{KvmCaptureIssue, KvmCorner, PeerKvmStatus};
 use crate::error::{AppError, ErrorCode};
 
 use super::kvm_pointer::{DisplayRect, Screen};
 use super::kvm_wire::{
-    read_sidecar_frame, write_sidecar_frame, KvmControlFrame, KvmEdgeTarget, PointerSample,
-    SidecarIpcFrame,
+    queue_sidecar_frame, read_sidecar_frame, write_sidecar_frame_buf, KvmControlFrame,
+    KvmEdgeTarget, PointerSample, SidecarIpcFrame, SidecarOutbox, CONTROL_QUEUE_CAPACITY,
 };
+
+/// Period of helper heartbeats and of receiver acknowledgements.
+const HEARTBEAT_INTERVAL: Duration = Duration::from_millis(150);
+/// A sending capture with no acknowledgement for this long returns the pointer home.
+const ACK_TIMEOUT: Duration = Duration::from_millis(500);
+/// The first acknowledgement may wait for the receiver to start its helper.
+const FIRST_ACK_TIMEOUT: Duration = Duration::from_millis(1500);
 
 /// A verified grant for one transport connection. Revoking it invalidates in-flight handlers too.
 #[derive(Debug)]
@@ -55,6 +65,8 @@ struct ProbeOutput {
     width: u32,
     height: u32,
     displays: Vec<DisplayRect>,
+    #[serde(default)]
+    scale_milli: u32,
 }
 
 #[derive(Debug, Default)]
@@ -65,6 +77,8 @@ enum InputRole {
         peer: Arc<InputPeer>,
         name: String,
         capture: u64,
+        entered: Instant,
+        last_ack: Option<Instant>,
     },
     Receiving {
         peer: Arc<InputPeer>,
@@ -72,17 +86,35 @@ enum InputRole {
     },
 }
 
+impl InputRole {
+    /// Whether a sending capture has heard nothing from its receiver for too long.
+    fn link_silent(&self, now: Instant) -> bool {
+        match self {
+            Self::Sending {
+                entered, last_ack, ..
+            } => last_ack.map_or_else(
+                || now.saturating_duration_since(*entered) > FIRST_ACK_TIMEOUT,
+                |at| now.saturating_duration_since(at) > ACK_TIMEOUT,
+            ),
+            _ => false,
+        }
+    }
+}
+
 pub struct KvmCoordinator {
     enabled: AtomicBool,
+    auto_requested: AtomicBool,
     daemon_running: AtomicBool,
     daemon_generation: AtomicU64,
     cursor_locked: AtomicBool,
     accessibility_granted: AtomicBool,
+    probe_inflight: AtomicBool,
     probe_lock: Mutex<()>,
     geometry: Mutex<Screen>,
     role: Mutex<InputRole>,
     cached_targets: Mutex<Vec<KvmEdgeTarget>>,
-    child_stdin: Mutex<Option<std::sync::mpsc::SyncSender<SidecarIpcFrame>>>,
+    capture_issue: Mutex<Option<KvmCaptureIssue>>,
+    child_stdin: Mutex<Option<Arc<SidecarOutbox>>>,
     child_proc: Mutex<Option<Child>>,
 }
 
@@ -97,14 +129,17 @@ impl KvmCoordinator {
         let default_granted = cfg!(target_os = "windows");
         Self {
             enabled: AtomicBool::new(false),
+            auto_requested: AtomicBool::new(false),
             daemon_running: AtomicBool::new(false),
             daemon_generation: AtomicU64::new(0),
             cursor_locked: AtomicBool::new(false),
             accessibility_granted: AtomicBool::new(default_granted),
+            probe_inflight: AtomicBool::new(false),
             probe_lock: Mutex::default(),
             geometry: Mutex::new(Screen::new(0, 0, vec![])),
             role: Mutex::new(InputRole::Local),
             cached_targets: Mutex::new(Vec::new()),
+            capture_issue: Mutex::new(None),
             child_stdin: Mutex::new(None),
             child_proc: Mutex::new(None),
         }
@@ -156,8 +191,41 @@ impl KvmCoordinator {
             vec![],
         );
         screen.displays = parsed.displays;
+        screen.scale_milli = parsed.scale_milli;
         self.update_geometry(screen);
         Ok(parsed.accessibility_granted)
+    }
+
+    /// Refreshes the permission probe on its own thread so no caller waits for a process.
+    /// A new grant re-runs the last automatic reconcile.
+    pub fn refresh_probe_in_background(self: &Arc<Self>, sink: &Weak<dyn KvmOutboundSink>) {
+        if !Self::is_supported_platform() || self.probe_inflight.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let coord = Arc::clone(self);
+        let sink = sink.clone();
+        let spawned = std::thread::Builder::new()
+            .name("aiter-kvm-probe".into())
+            .spawn(move || {
+                let before = coord.accessibility_granted.load(Ordering::Relaxed);
+                let granted = coord.refresh_probe(false).unwrap_or(false);
+                coord.probe_inflight.store(false, Ordering::Release);
+                if granted && !before {
+                    if coord.auto_requested.load(Ordering::Relaxed) {
+                        let targets = coord
+                            .cached_targets
+                            .lock()
+                            .map_or_else(|_| Vec::new(), |t| t.clone());
+                        coord.reconcile_auto(true, targets, &sink);
+                    }
+                    if let Some(s) = sink.upgrade() {
+                        s.on_state_changed();
+                    }
+                }
+            });
+        if spawned.is_err() {
+            self.probe_inflight.store(false, Ordering::Release);
+        }
     }
 
     pub fn status(&self) -> PeerKvmStatus {
@@ -185,7 +253,18 @@ impl KvmCoordinator {
             protected_corners: self.corners(),
             local_screen_width,
             local_screen_height,
+            capture_issue: self.capture_issue.lock().ok().and_then(|issue| *issue),
         }
+    }
+
+    /// Whether this node is currently sending input to, or receiving input from, `node_id`.
+    pub fn is_active_with(&self, node_id: &str) -> bool {
+        self.role.lock().is_ok_and(|role| match &*role {
+            InputRole::Sending { peer, .. } | InputRole::Receiving { peer, .. } => {
+                peer.node_id == node_id
+            }
+            InputRole::Local => false,
+        })
     }
 
     pub fn toggle_cursor_lock(&self) -> PeerKvmStatus {
@@ -288,22 +367,20 @@ impl KvmCoordinator {
         if let Ok(mut guard) = self.cached_targets.lock() {
             guard.clone_from(&targets);
         }
+        self.auto_requested.store(should_run, Ordering::Relaxed);
         if !Self::is_supported_platform() || !should_run {
             if self.daemon_running.load(Ordering::Relaxed) || self.enabled.load(Ordering::Relaxed) {
                 self.stop_all(sink);
             }
             return;
         }
-        let granted = if self.accessibility_granted.load(Ordering::Relaxed) {
-            true
-        } else {
-            self.refresh_probe(false).unwrap_or(false)
-        };
-        if !granted {
+        if !self.accessibility_granted.load(Ordering::Relaxed) {
             self.enabled.store(false, Ordering::SeqCst);
+            self.refresh_probe_in_background(sink);
             return;
         }
         self.enabled.store(true, Ordering::SeqCst);
+        // The same helper also serves incoming control, so it stays warm while KVM is enabled.
         if self.ensure_daemon_spawned(sink).is_ok() {
             self.push_master_config(targets);
         }
@@ -316,7 +393,8 @@ impl KvmCoordinator {
         if self.daemon_running.load(Ordering::Relaxed) {
             return true;
         }
-        if !self.refresh_probe(false).unwrap_or(false) {
+        if !self.accessibility_granted.load(Ordering::Relaxed) {
+            self.refresh_probe_in_background(sink);
             return false;
         }
         self.ensure_daemon_spawned(sink).is_ok()
@@ -330,74 +408,26 @@ impl KvmCoordinator {
     ) {
         match frame {
             KvmControlFrame::ScreenEnter { pointer, .. } => {
-                if from.allowed() && self.ensure_slave_ready(sink) {
-                    if let Ok(mut role) = self.role.lock() {
-                        if from.allowed()
-                            && (matches!(*role, InputRole::Local)
-                                || matches!(&*role, InputRole::Receiving{peer,..} if Arc::ptr_eq(peer,from)))
-                        {
-                            if self.send_to_sidecar(&SidecarIpcFrame::Control(frame)) {
-                                *role = InputRole::Receiving {
-                                    peer: from.clone(),
-                                    capture: pointer.capture,
-                                };
-                                return;
-                            }
-                            *role = InputRole::Local;
-                        }
-                    }
-                }
-                if let Some(s) = sink.upgrade() {
-                    s.on_master_control(
-                        from,
-                        KvmControlFrame::CaptureRejected {
-                            capture: pointer.capture,
-                        },
-                    );
-                }
+                self.handle_remote_enter(from, frame, pointer, sink);
             }
             KvmControlFrame::CaptureRejected { capture } => {
-                let Ok(mut role) = self.role.lock() else {
-                    return;
-                };
-                let InputRole::Sending {
-                    peer,
-                    capture: active,
-                    ..
-                } = &*role
-                else {
-                    return;
-                };
-                if !Arc::ptr_eq(peer, from) || *active != capture {
-                    return;
-                }
-                self.send_to_sidecar(&SidecarIpcFrame::Control(frame));
-                *role = InputRole::Local;
-                drop(role);
-                if let Some(s) = sink.upgrade() {
-                    s.on_state_changed();
-                }
+                self.handle_remote_rejected(from, frame, capture, sink);
             }
             KvmControlFrame::ScreenLeave { returned_capture } => {
-                let Ok(mut role) = self.role.lock() else {
-                    return;
-                };
-                let InputRole::Receiving { peer, capture } = &*role else {
-                    return;
-                };
-                if !from.allowed()
-                    || !Arc::ptr_eq(peer, from)
-                    || returned_capture.is_some_and(|id| id != *capture)
-                {
-                    return;
-                }
-                let delivered = self.send_to_sidecar(&SidecarIpcFrame::Control(frame));
-                *role = InputRole::Local;
-                drop(role);
-                // On a natural return the pointer has left this receiving device.
-                if delivered && returned_capture.is_some() {
-                    if let Some(s) = sink.upgrade() {
-                        s.on_clipboard_departure(from);
+                self.handle_remote_leave(from, frame, returned_capture, sink);
+            }
+            KvmControlFrame::Ack { capture } => {
+                if let Ok(mut role) = self.role.lock() {
+                    if let InputRole::Sending {
+                        peer,
+                        capture: active,
+                        last_ack,
+                        ..
+                    } = &mut *role
+                    {
+                        if Arc::ptr_eq(peer, from) && *active == capture {
+                            *last_ack = Some(Instant::now());
+                        }
                     }
                 }
             }
@@ -417,14 +447,113 @@ impl KvmCoordinator {
             _ => {}
         }
     }
+
+    fn handle_remote_enter(
+        self: &Arc<Self>,
+        from: &Arc<InputPeer>,
+        frame: KvmControlFrame,
+        pointer: PointerSample,
+        sink: &Weak<dyn KvmOutboundSink>,
+    ) {
+        if from.allowed() && self.ensure_slave_ready(sink) {
+            if let Ok(mut role) = self.role.lock() {
+                if from.allowed()
+                    && (matches!(*role, InputRole::Local)
+                        || matches!(&*role, InputRole::Receiving { peer, .. } if Arc::ptr_eq(peer, from)))
+                {
+                    if self.send_to_sidecar(&SidecarIpcFrame::Control(frame)) {
+                        *role = InputRole::Receiving {
+                            peer: from.clone(),
+                            capture: pointer.capture,
+                        };
+                        drop(role);
+                        if let Some(s) = sink.upgrade() {
+                            s.on_master_control(
+                                from,
+                                KvmControlFrame::Ack {
+                                    capture: pointer.capture,
+                                },
+                            );
+                        }
+                        return;
+                    }
+                    *role = InputRole::Local;
+                }
+            }
+        }
+        if let Some(s) = sink.upgrade() {
+            s.on_master_control(
+                from,
+                KvmControlFrame::CaptureRejected {
+                    capture: pointer.capture,
+                },
+            );
+        }
+    }
+
+    fn handle_remote_rejected(
+        &self,
+        from: &Arc<InputPeer>,
+        frame: KvmControlFrame,
+        capture: u64,
+        sink: &Weak<dyn KvmOutboundSink>,
+    ) {
+        let Ok(mut role) = self.role.lock() else {
+            return;
+        };
+        let InputRole::Sending {
+            peer,
+            capture: active,
+            ..
+        } = &*role
+        else {
+            return;
+        };
+        if !Arc::ptr_eq(peer, from) || *active != capture {
+            return;
+        }
+        self.send_to_sidecar(&SidecarIpcFrame::Control(frame));
+        *role = InputRole::Local;
+        drop(role);
+        if let Some(s) = sink.upgrade() {
+            s.on_state_changed();
+        }
+    }
+
+    fn handle_remote_leave(
+        &self,
+        from: &Arc<InputPeer>,
+        frame: KvmControlFrame,
+        returned_capture: Option<u64>,
+        sink: &Weak<dyn KvmOutboundSink>,
+    ) {
+        let Ok(mut role) = self.role.lock() else {
+            return;
+        };
+        let InputRole::Receiving { peer, capture } = &*role else {
+            return;
+        };
+        if !from.allowed()
+            || !Arc::ptr_eq(peer, from)
+            || returned_capture.is_some_and(|id| id != *capture)
+        {
+            return;
+        }
+        let delivered = self.send_to_sidecar(&SidecarIpcFrame::Control(frame));
+        *role = InputRole::Local;
+        drop(role);
+        // On a natural return the pointer has left this receiving device.
+        if delivered && returned_capture.is_some() {
+            if let Some(s) = sink.upgrade() {
+                s.on_clipboard_departure(from);
+            }
+        }
+    }
     pub fn handle_remote_datagram(&self, id: &str, connection: usize, pointer: PointerSample) {
         if let Ok(role) = self.role.lock() {
             if matches!(&*role,InputRole::Receiving{peer,capture} if peer.connection==connection && peer.node_id==id && peer.allowed() && *capture==pointer.capture)
             {
-                self.send_to_sidecar(&SidecarIpcFrame::Datagram {
-                    target_node_id: id.into(),
-                    pointer,
-                });
+                self.send_to_sidecar(&SidecarIpcFrame::Datagram { pointer });
             }
         }
     }
@@ -436,25 +565,27 @@ impl KvmCoordinator {
         self.daemon_generation.fetch_add(1, Ordering::SeqCst);
         self.enabled.store(false, Ordering::SeqCst);
         self.daemon_running.store(false, Ordering::SeqCst);
+        if let Ok(mut issue) = self.capture_issue.lock() {
+            *issue = None;
+        }
         self.end_session(sink);
         if let Ok(mut guard) = self.child_stdin.lock() {
-            if let Some(tx) = guard.take() {
-                let _ = tx.try_send(SidecarIpcFrame::Control(
-                    KvmControlFrame::ForceReleaseMaster,
-                ));
-                let _ = tx.try_send(SidecarIpcFrame::Control(KvmControlFrame::ReleaseAllKeys));
+            if let Some(outbox) = guard.take() {
+                let _ = queue_sidecar_frame(
+                    &outbox,
+                    SidecarIpcFrame::Control(KvmControlFrame::ForceReleaseMaster),
+                );
+                let _ = queue_sidecar_frame(
+                    &outbox,
+                    SidecarIpcFrame::Control(KvmControlFrame::ReleaseAllKeys),
+                );
+                outbox.close();
             }
         }
-        if let Some(mut child) = child_slot.take() {
-            // Closing stdin lets the native helper restore the pointer and release held inputs.
-            for _ in 0..20 {
-                if matches!(child.try_wait(), Ok(Some(_))) {
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            let _ = child.kill();
-            let _ = child.wait();
+        if let Some(child) = child_slot.take() {
+            // Closing stdin lets the native helper restore the pointer and release held inputs
+            // while a detached thread reaps it without blocking async workers.
+            reap_child_in_background(child, true);
         }
     }
 
@@ -470,15 +601,21 @@ impl KvmCoordinator {
     }
 
     fn send_to_sidecar(&self, frame: &SidecarIpcFrame) -> bool {
-        use std::sync::mpsc::TrySendError;
-        if let Ok(mut guard) = self.child_stdin.lock() {
-            if let Some(tx) = guard.as_ref() {
-                match tx.try_send(frame.clone()) {
-                    Ok(()) => return true,
-                    Err(TrySendError::Full(SidecarIpcFrame::Datagram { .. })) => return false,
-                    Err(_) => {
-                        guard.take();
-                    }
+        let outbox = self
+            .child_stdin
+            .lock()
+            .ok()
+            .and_then(|guard| guard.as_ref().cloned());
+        let Some(outbox) = outbox else {
+            return false;
+        };
+        if queue_sidecar_frame(&outbox, frame.clone()) {
+            return true;
+        }
+        if outbox.is_closed() {
+            if let Ok(mut guard) = self.child_stdin.lock() {
+                if guard.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, &outbox)) {
+                    guard.take();
                 }
             }
         }
@@ -498,7 +635,7 @@ impl KvmCoordinator {
         }
         if let Some(mut previous) = child_slot.take() {
             let _ = previous.kill();
-            let _ = previous.wait();
+            reap_child_in_background(previous, false);
         }
         let bin_path = resolve_kvm_sidecar_binary().ok_or_else(|| {
             AppError::new(
@@ -527,16 +664,22 @@ impl KvmCoordinator {
         })?;
 
         // Never wait for a slow native input pipe while holding the role or connection lock.
-        let (tx, rx) = std::sync::mpsc::sync_channel(256);
-        std::thread::spawn(move || {
-            while let Ok(frame) = rx.recv() {
-                if write_sidecar_frame(&mut stdin, &frame).is_err() {
-                    break;
+        let outbox = Arc::new(SidecarOutbox::new(CONTROL_QUEUE_CAPACITY, Duration::ZERO));
+        let writer_outbox = Arc::clone(&outbox);
+        let _ = std::thread::Builder::new()
+            .name("aiter-kvm-stdin".into())
+            .spawn(move || {
+                let mut buf = Vec::with_capacity(64);
+                while let Some(item) = writer_outbox.pop() {
+                    let frame = SidecarIpcFrame::from(item);
+                    if write_sidecar_frame_buf(&mut stdin, &frame, &mut buf).is_err() {
+                        break;
+                    }
                 }
-            }
-        });
+                writer_outbox.close();
+            });
         if let Ok(mut g) = self.child_stdin.lock() {
-            *g = Some(tx);
+            *g = Some(outbox);
         }
 
         *child_slot = Some(child);
@@ -545,214 +688,63 @@ impl KvmCoordinator {
             .fetch_add(1, Ordering::SeqCst)
             .wrapping_add(1);
         self.daemon_running.store(true, Ordering::SeqCst);
-
-        let hb_coord = Arc::clone(self);
-        std::thread::spawn(move || {
-            while hb_coord.daemon_running.load(Ordering::Relaxed)
-                && hb_coord.daemon_generation.load(Ordering::Acquire) == generation
-            {
-                hb_coord.send_to_sidecar(&SidecarIpcFrame::Control(KvmControlFrame::Heartbeat));
-                std::thread::sleep(Duration::from_millis(150));
-            }
-        });
-
-        let rd_coord = Arc::clone(self);
-        let rd_sink = sink.clone();
-        std::thread::spawn(move || {
-            let mut reader = BufReader::new(stdout);
-            while let Ok(frame) = read_sidecar_frame(&mut reader) {
-                if rd_coord.daemon_generation.load(Ordering::Acquire) != generation {
-                    return;
-                }
-                rd_coord.dispatch_sidecar_stdout(frame, &rd_sink);
-            }
-            let Ok(_slot) = rd_coord.child_proc.lock() else {
-                return;
-            };
-            if rd_coord.daemon_generation.load(Ordering::Acquire) != generation {
-                return;
-            }
-            rd_coord.daemon_running.store(false, Ordering::SeqCst);
-            rd_coord.end_session(&rd_sink);
-            if let Some(s) = rd_sink.upgrade() {
-                s.on_state_changed();
-            }
-        });
-
+        self.spawn_sidecar_io_threads(generation, stdout, sink);
         Ok(())
     }
 
-    fn dispatch_sidecar_stdout(&self, frame: SidecarIpcFrame, sink: &Weak<dyn KvmOutboundSink>) {
-        match frame {
-            SidecarIpcFrame::Datagram {
-                target_node_id,
-                pointer,
-            } => {
-                let peer = self.role.lock().ok().and_then(|role| match &*role {
-                    InputRole::Sending { peer, capture, .. }
-                        if peer.allowed()
-                            && peer.node_id == target_node_id
-                            && *capture == pointer.capture =>
-                    {
-                        Some(peer.clone())
-                    }
-                    _ => None,
-                });
-                if let (Some(s), Some(peer)) = (sink.upgrade(), peer) {
-                    s.on_master_datagram(&peer, pointer);
+    fn spawn_sidecar_io_threads(
+        self: &Arc<Self>,
+        generation: u64,
+        stdout: std::process::ChildStdout,
+        sink: &Weak<dyn KvmOutboundSink>,
+    ) {
+        let hb_coord = Arc::clone(self);
+        let hb_sink = sink.clone();
+        let _ = std::thread::Builder::new()
+            .name("aiter-kvm-hb".into())
+            .spawn(move || {
+                while hb_coord.daemon_running.load(Ordering::Relaxed)
+                    && hb_coord.daemon_generation.load(Ordering::Acquire) == generation
+                {
+                    hb_coord.send_to_sidecar(&SidecarIpcFrame::Control(KvmControlFrame::Heartbeat));
+                    hb_coord.tick_active_session(Instant::now(), &hb_sink);
+                    std::thread::sleep(HEARTBEAT_INTERVAL);
                 }
-            }
-            SidecarIpcFrame::Control(ctrl) => self.dispatch_sidecar_control(ctrl, sink),
-        }
-    }
+            });
 
-    fn dispatch_sidecar_control(&self, ctrl: KvmControlFrame, sink: &Weak<dyn KvmOutboundSink>) {
-        match ctrl {
-            KvmControlFrame::LocalScreenInfo {
-                screen,
-                accessibility_granted,
-            } => {
-                self.accessibility_granted
-                    .store(accessibility_granted, Ordering::Relaxed);
-                let changed = self.update_geometry(screen);
-                if let Some(s) = sink.upgrade() {
-                    if changed {
-                        s.on_screen_changed();
-                    }
-                    s.on_state_changed();
-                }
-            }
-            KvmControlFrame::ScreenEnter {
-                ref target_node_id,
-                pointer,
-                ..
-            } => {
-                let Some(s) = sink.upgrade() else {
-                    return;
-                };
-                let name = self.cached_targets.lock().ok().and_then(|t| {
-                    t.iter()
-                        .find(|t| &t.node_id == target_node_id)
-                        .map(|t| t.display_name.clone())
-                });
-                let peer = s.input_peer(target_node_id);
-                if let (Some(name), Some(peer), Ok(mut role)) = (name, peer, self.role.lock()) {
-                    if matches!(*role, InputRole::Local) && peer.allowed() {
-                        *role = InputRole::Sending {
-                            peer: peer.clone(),
-                            name,
-                            capture: pointer.capture,
-                        };
-                        drop(role);
-                        s.on_master_control(&peer, ctrl);
-                        s.on_clipboard_departure(&peer);
-                        s.on_state_changed();
+        let rd_coord = Arc::clone(self);
+        let rd_sink = sink.clone();
+        let _ = std::thread::Builder::new()
+            .name("aiter-kvm-stdout".into())
+            .spawn(move || {
+                let mut reader = BufReader::new(stdout);
+                while let Ok(frame) = read_sidecar_frame(&mut reader) {
+                    if rd_coord.daemon_generation.load(Ordering::Acquire) != generation {
                         return;
                     }
+                    rd_coord.dispatch_sidecar_stdout(frame, &rd_sink);
                 }
-                self.send_to_sidecar(&SidecarIpcFrame::Control(
-                    KvmControlFrame::CaptureRejected {
-                        capture: pointer.capture,
-                    },
-                ));
-            }
-            KvmControlFrame::CaptureRejected { capture } => {
-                let peer = self.role.lock().ok().and_then(|mut role| {
-                    if let InputRole::Receiving { peer, capture: c } = &*role {
-                        if *c == capture {
-                            let id = peer.clone();
-                            *role = InputRole::Local;
-                            return Some(id);
-                        }
+                let Ok(_slot) = rd_coord.child_proc.lock() else {
+                    return;
+                };
+                if rd_coord.daemon_generation.load(Ordering::Acquire) != generation {
+                    return;
+                }
+                rd_coord.daemon_running.store(false, Ordering::SeqCst);
+                if let Ok(mut g) = rd_coord.child_stdin.lock() {
+                    if let Some(o) = g.take() {
+                        o.close();
                     }
-                    None
-                });
-                if let (Some(peer), Some(s)) = (peer, sink.upgrade()) {
-                    s.on_master_control(&peer, ctrl);
                 }
-            }
-            KvmControlFrame::ScreenLeave { returned_capture } => {
-                self.finish_sending(returned_capture, sink);
-            }
-            KvmControlFrame::EscapeTriggered => self.finish_sending(None, sink),
-            KvmControlFrame::MouseButton { .. }
-            | KvmControlFrame::KeyHid { .. }
-            | KvmControlFrame::Wheel { .. }
-            | KvmControlFrame::ReleaseAllKeys => {
-                let peer = self.role.lock().ok().and_then(|role| match &*role {
-                    InputRole::Sending { peer, .. } => Some(peer.clone()),
-                    _ => None,
-                });
-                if let (Some(peer), Some(s)) = (peer, sink.upgrade()) {
-                    s.on_master_control(&peer, ctrl);
+                if let Ok(mut issue) = rd_coord.capture_issue.lock() {
+                    *issue = None;
                 }
-            }
-            _ => {}
-        }
-    }
-
-    fn finish_sending(&self, returned_capture: Option<u64>, sink: &Weak<dyn KvmOutboundSink>) {
-        let Ok(mut role) = self.role.lock() else {
-            return;
-        };
-        let InputRole::Sending { peer, capture, .. } = &*role else {
-            return;
-        };
-        if returned_capture.is_some_and(|id| id != *capture) {
-            return;
-        }
-        let peer = peer.clone();
-        *role = InputRole::Local;
-        drop(role);
-        if let Some(s) = sink.upgrade() {
-            s.on_master_control(&peer, KvmControlFrame::ScreenLeave { returned_capture });
-            s.on_state_changed();
-        }
-    }
-}
-
-fn apply_no_window_flags(cmd: &mut Command) {
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    #[cfg(not(target_os = "windows"))]
-    let _ = cmd;
-}
-
-pub fn resolve_kvm_sidecar_binary() -> Option<PathBuf> {
-    let bin_name = if cfg!(target_os = "windows") {
-        "aiter-kvm.exe"
-    } else {
-        "aiter-kvm"
-    };
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let sibling = dir.join(bin_name);
-            if sibling.is_file() {
-                return Some(sibling);
-            }
-            if let Some(parent_dir) = dir.parent() {
-                let debug_sibling = parent_dir.join(bin_name);
-                if debug_sibling.is_file() {
-                    return Some(debug_sibling);
+                rd_coord.end_session(&rd_sink);
+                if let Some(s) = rd_sink.upgrade() {
+                    s.on_state_changed();
                 }
-            }
-        }
+            });
     }
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    for rel in [
-        format!("target/debug/{bin_name}"),
-        format!("target/release/{bin_name}"),
-    ] {
-        let candidate = manifest_dir.join(rel);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-    None
 }
 
 #[cfg(test)]

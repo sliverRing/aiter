@@ -6,10 +6,7 @@ import type {
   CommandHistoryEntry,
   DraftHistoryEntry,
   HistoryScope,
-  NamedLayoutTemplate,
-  ProjectLastLayout,
   SessionCliKind,
-  WorkspaceSnapshotRecord,
 } from '@/core/contracts/generated';
 import { formatAppError, translate } from '@/core/i18n';
 import {
@@ -20,17 +17,10 @@ import {
   historyCommandsSearch,
   historyDraftDelete,
   historyDraftsSearch,
-  historyLayoutDelete,
-  historyLayoutSave,
-  historyLayoutsList,
-  historySnapshotDelete,
-  historySnapshotSave,
-  historySnapshotTogglePin,
-  historySnapshotsList,
   normalizeIpcError,
 } from '@/core/ipc';
 
-export type HistoryCenterTab = 'sessions' | 'commands' | 'drafts' | 'snapshots';
+export type HistoryCenterTab = 'sessions' | 'commands' | 'drafts';
 
 interface HistoryState {
   open: boolean;
@@ -46,8 +36,6 @@ interface HistoryState {
   detailError: string | null;
   commands: CommandHistoryEntry[];
   drafts: DraftHistoryEntry[];
-  snapshots: WorkspaceSnapshotRecord[];
-  templates: NamedLayoutTemplate[];
   loading: boolean;
   error: string | null;
   setOpen: (open: boolean, tab?: HistoryCenterTab, query?: string) => void;
@@ -71,20 +59,6 @@ interface HistoryState {
   deleteCommand: (id: string) => Promise<void>;
   loadDrafts: (projectRoot: string | null, query?: string) => Promise<void>;
   deleteDraft: (id: string) => Promise<void>;
-  loadSnapshotsAndTemplates: (projectRoot: string | null) => Promise<void>;
-  saveSnapshot: (
-    projectRoot: string,
-    layout: ProjectLastLayout,
-    label: string | null,
-  ) => Promise<void>;
-  togglePinSnapshot: (snapshotId: string) => Promise<void>;
-  deleteSnapshot: (snapshotId: string) => Promise<void>;
-  saveTemplate: (
-    name: string,
-    layout: ProjectLastLayout,
-    projectRoot: string | null,
-  ) => Promise<void>;
-  deleteTemplate: (templateId: string) => Promise<void>;
 }
 
 let listRequestSeq = 0;
@@ -103,8 +77,6 @@ export const useHistoryStore = create<HistoryState>((set, get) => ({
   detailError: null,
   commands: [],
   drafts: [],
-  snapshots: [],
-  templates: [],
   loading: false,
   error: null,
   setOpen: (open, tab, query) =>
@@ -225,45 +197,5 @@ export const useHistoryStore = create<HistoryState>((set, get) => ({
   deleteDraft: async (id) => {
     await historyDraftDelete(id);
     set((state) => ({ drafts: state.drafts.filter((d) => d.id !== id) }));
-  },
-  loadSnapshotsAndTemplates: async (projectRoot) => {
-    const seq = ++listRequestSeq;
-    set({ loading: true, error: null });
-    try {
-      const [snapshots, templates] = await Promise.all([
-        projectRoot ? historySnapshotsList(projectRoot) : Promise.resolve([]),
-        historyLayoutsList(projectRoot),
-      ]);
-      if (seq !== listRequestSeq) return;
-      set({ snapshots, templates, loading: false, error: null });
-    } catch (err: unknown) {
-      if (seq !== listRequestSeq) return;
-      set({
-        loading: false,
-        error: formatAppError(normalizeIpcError(err), translate()),
-      });
-    }
-  },
-  saveSnapshot: async (projectRoot, layout, label) => {
-    const rec = await historySnapshotSave(projectRoot, layout, label, false);
-    set((state) => ({ snapshots: [rec, ...state.snapshots.filter((s) => s.id !== rec.id)] }));
-  },
-  togglePinSnapshot: async (snapshotId) => {
-    const updated = await historySnapshotTogglePin(snapshotId);
-    set((state) => ({
-      snapshots: state.snapshots.map((s) => (s.id === snapshotId ? updated : s)),
-    }));
-  },
-  deleteSnapshot: async (snapshotId) => {
-    await historySnapshotDelete(snapshotId);
-    set((state) => ({ snapshots: state.snapshots.filter((s) => s.id !== snapshotId) }));
-  },
-  saveTemplate: async (name, layout, projectRoot) => {
-    const tpl = await historyLayoutSave(name, layout, projectRoot);
-    set((state) => ({ templates: [tpl, ...state.templates.filter((t) => t.id !== tpl.id)] }));
-  },
-  deleteTemplate: async (templateId) => {
-    await historyLayoutDelete(templateId);
-    set((state) => ({ templates: state.templates.filter((t) => t.id !== templateId) }));
   },
 }));

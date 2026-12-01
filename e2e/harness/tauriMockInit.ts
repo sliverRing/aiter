@@ -792,8 +792,6 @@ export function installTauriHarness(seed: MockHarnessSeed): void {
       case 'docker_list_containers':
       case 'ssh_tunnel_status':
       case 'db_discover_project_sources':
-      case 'history_snapshots_list':
-      case 'history_layouts_list':
       case 'history_commands_search':
       case 'history_drafts_search':
         return [];

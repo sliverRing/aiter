@@ -15,6 +15,7 @@ import type {
   PeekInjectEvent,
   PeekOpenFileEvent,
   PeerBeamItem,
+  PeerBeamProgress,
   PeerCapabilityScope,
   PeerLatencyUpdate,
   PeerLinkStatusSnapshot,
@@ -196,6 +197,48 @@ export async function onPeerBeamReceived(
   handler: (item: PeerBeamItem) => void,
 ): Promise<UnlistenFn> {
   return getCurrentWindow().listen<PeerBeamItem>('peer-beam-received', (e) => handler(e.payload));
+}
+
+export async function onPeerBeamProgress(
+  handler: (progress: PeerBeamProgress) => void,
+): Promise<UnlistenFn> {
+  return getCurrentWindow().listen<PeerBeamProgress>('peer-beam-progress', (e) =>
+    handler(e.payload),
+  );
+}
+
+export type PeerFileDragEvent =
+  | { type: 'over'; x: number; y: number }
+  | { type: 'drop'; x: number; y: number; paths: string[] }
+  | { type: 'leave' };
+
+/** OS file drag-and-drop over this window, with positions in CSS (logical) pixels. */
+export async function onPeerFileDrag(
+  handler: (event: PeerFileDragEvent) => void,
+): Promise<UnlistenFn> {
+  const win = getCurrentWindow();
+  let scale = typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1;
+  return win.onDragDropEvent((event) => {
+    const payload = event.payload;
+    if (payload.type === 'leave') {
+      handler({ type: 'leave' });
+      return;
+    }
+    if (payload.type === 'enter') {
+      void win.scaleFactor().then(
+        (next) => {
+          scale = next || scale;
+        },
+        () => {},
+      );
+    }
+    const { x, y } = payload.position.toLogical(scale);
+    if (payload.type === 'drop') {
+      handler({ type: 'drop', x, y, paths: payload.paths });
+    } else {
+      handler({ type: 'over', x, y });
+    }
+  });
 }
 
 export function subscribeTauriEvent<T>(

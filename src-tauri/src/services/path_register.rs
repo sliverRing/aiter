@@ -1,17 +1,18 @@
-use std::fs::{self, File};
-use std::io::Write;
+use std::fmt::Write as _;
+use std::fs;
+use std::io::{self, Write};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::contracts::{PathRegisterPlan, PathRegisterResult};
 use crate::error::{AppError, ErrorCode};
 use crate::services::shell_integration::shell_quote;
 
 const BLOCK_START: &str = "# >>> Aiter managed PATH >>>";
+const BLOCK_AFTER_UNTERMINATED_LINE: &str = "# >>> Aiter managed PATH (added line break) >>>";
 const BLOCK_END: &str = "# <<< Aiter managed PATH <<<";
-static RC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-fn validate_target_dir(raw: &str) -> Result<String, AppError> {
+fn target_directory(raw: &str) -> Result<String, AppError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.contains(['\0', '\r', '\n']) {
         return Err(AppError::new(
@@ -25,10 +26,10 @@ fn validate_target_dir(raw: &str) -> Result<String, AppError> {
         trimmed.to_string()
     };
     let path = Path::new(&norm);
-    if !path.is_absolute() || !path.is_dir() {
+    if !path.is_absolute() {
         return Err(AppError::new(
             ErrorCode::InvalidInput,
-            format!("PATH directory does not exist: {norm}"),
+            "PATH directory must be absolute",
         ));
     }
     Ok(norm)
@@ -65,16 +66,6 @@ fn format_path_line(dir: &str, is_fish: bool) -> String {
     }
 }
 
-fn build_managed_block(dirs: &[String], is_fish: bool) -> String {
-    let mut lines = Vec::with_capacity(dirs.len() + 2);
-    lines.push(BLOCK_START.to_string());
-    for dir in dirs {
-        lines.push(format_path_line(dir, is_fish));
-    }
-    lines.push(BLOCK_END.to_string());
-    lines.join("\n")
-}
-
 fn unquote_managed_entry(raw: &str) -> String {
     let t = raw.trim();
     if let Some(inner) = t.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
@@ -83,68 +74,148 @@ fn unquote_managed_entry(raw: &str) -> String {
     t.to_string()
 }
 
-fn extract_existing_block(content: &str, is_fish: bool) -> (Option<String>, Vec<String>, String) {
-    let Some(start) = content.find(BLOCK_START) else {
-        return (None, Vec::new(), content.to_string());
-    };
-    let after_start = &content[start + BLOCK_START.len()..];
-    let Some(end_rel) = after_start.find(BLOCK_END) else {
-        return (None, Vec::new(), content.to_string());
-    };
-    let end = start + BLOCK_START.len() + end_rel + BLOCK_END.len();
-    let block_inner = &after_start[..end_rel];
-    let mut dirs = Vec::new();
-    for line in block_inner.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        let extracted = if is_fish {
-            line.strip_prefix("set -gx PATH ")
-                .and_then(|rest| rest.strip_suffix(" $PATH"))
-                .map(unquote_managed_entry)
-        } else {
-            line.strip_prefix("export PATH=")
-                .and_then(|rest| rest.strip_suffix(":\"$PATH\""))
-                .map(unquote_managed_entry)
-        };
-        if let Some(dir) = extracted {
-            if !dir.is_empty() && !dirs.contains(&dir) {
-                dirs.push(dir);
-            }
-        }
-    }
-    let prefix = content[..start].trim_end_matches('\n');
-    let suffix = content[end..].trim_start_matches('\n');
-    let without = match (prefix.is_empty(), suffix.is_empty()) {
-        (true, true) => String::new(),
-        (false, true) => format!("{prefix}\n"),
-        (true, false) => format!("{suffix}\n"),
-        (false, false) => format!("{prefix}\n\n{suffix}"),
-    };
-    (Some(content[start..end].to_string()), dirs, without)
+fn config_error(err: impl std::fmt::Display) -> AppError {
+    AppError::new(ErrorCode::ConfigIoError, err.to_string())
 }
 
-fn write_text_atomic(path: &Path, content: &str) -> Result<(), AppError> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|err| AppError::new(ErrorCode::ConfigIoError, err.to_string()))?;
+fn read_rc(path: &Path) -> Result<String, AppError> {
+    match fs::metadata(path) {
+        Ok(metadata) if metadata.is_file() => fs::read_to_string(path).map_err(config_error),
+        Ok(_) => Err(config_error("Shell configuration is not a regular file")),
+        Err(err)
+            if err.kind() == io::ErrorKind::NotFound
+                && fs::symlink_metadata(path)
+                    .is_err_and(|e| e.kind() == io::ErrorKind::NotFound) =>
+        {
+            Ok(String::new())
+        }
+        Err(err) => Err(config_error(err)),
     }
-    let seq = RC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("rc");
-    let tmp = path.with_file_name(format!(".{name}.tmp.{}.{seq}", std::process::id()));
-    let mut file = File::create(&tmp)
-        .map_err(|err| AppError::new(ErrorCode::ConfigIoError, err.to_string()))?;
-    if let Err(err) = file
-        .write_all(content.as_bytes())
-        .and_then(|()| file.sync_all())
-    {
-        drop(file);
-        let _ = fs::remove_file(&tmp);
-        return Err(AppError::new(ErrorCode::ConfigIoError, err.to_string()));
+}
+
+struct ManagedBlock {
+    whole: Range<usize>,
+    body: Range<usize>,
+    added_line_break: bool,
+}
+
+fn block_start(text: &str) -> &'static str {
+    if text.is_empty() || text.ends_with('\n') {
+        BLOCK_START
+    } else {
+        BLOCK_AFTER_UNTERMINATED_LINE
     }
-    drop(file);
-    if let Err(err) = fs::rename(&tmp, path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(AppError::new(ErrorCode::ConfigIoError, err.to_string()));
+}
+
+fn managed_block(text: &str) -> Result<Option<ManagedBlock>, AppError> {
+    let mut start = None;
+    let mut block = None;
+    let mut offset = 0;
+    let malformed = || {
+        AppError::new(
+            ErrorCode::ConfigIoError,
+            "Incomplete or duplicate managed PATH block",
+        )
+    };
+    for line in text.split_inclusive('\n') {
+        let end = offset + line.len();
+        match line.trim_end_matches(['\n', '\r']) {
+            marker @ (BLOCK_START | BLOCK_AFTER_UNTERMINATED_LINE) => {
+                if start.is_some() || block.is_some() {
+                    return Err(malformed());
+                }
+                start = Some((offset, end, marker == BLOCK_AFTER_UNTERMINATED_LINE));
+            }
+            BLOCK_END => {
+                let (first, body, added_line_break) = start.take().ok_or_else(malformed)?;
+                block = Some(ManagedBlock {
+                    whole: first..end,
+                    body: body..offset,
+                    added_line_break,
+                });
+            }
+            _ => {}
+        }
+        offset = end;
     }
+    if start.is_some() {
+        return Err(malformed());
+    }
+    Ok(block)
+}
+
+fn owned_directory(line: &str, is_fish: bool) -> Option<String> {
+    let quoted = if is_fish {
+        line.strip_prefix("set -gx PATH ")?.strip_suffix(" $PATH")?
+    } else {
+        line.strip_prefix("export PATH=")?
+            .strip_suffix(":\"$PATH\"")?
+    };
+    let directory = unquote_managed_entry(quoted);
+    (line == format_path_line(&directory, is_fish)).then_some(directory)
+}
+
+fn write_rc(path: &Path, original: &str, text: &str) -> Result<(), AppError> {
+    let target = match fs::canonicalize(path) {
+        Ok(target) => target,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => path.to_owned(),
+        Err(err) => return Err(config_error(err)),
+    };
+    let parent = target
+        .parent()
+        .ok_or_else(|| config_error(io::Error::other("Missing shell config directory")))?;
+    fs::create_dir_all(parent).map_err(config_error)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(config_error)?;
+    match fs::metadata(&target) {
+        Ok(metadata) => tmp
+            .as_file()
+            .set_permissions(metadata.permissions())
+            .map_err(config_error)?,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(config_error(err)),
+    }
+    tmp.write_all(text.as_bytes()).map_err(config_error)?;
+    tmp.as_file().sync_all().map_err(config_error)?;
+    if read_rc(path)? != original {
+        return Err(config_error(io::Error::other(
+            "Shell configuration changed during PATH registration",
+        )));
+    }
+    tmp.persist(target).map_err(|e| config_error(e.error))?;
     Ok(())
+}
+
+fn save_first_backup(path: &Path, original: &str) -> Result<(), AppError> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| config_error(io::Error::other("Missing backup directory")))?;
+    fs::create_dir_all(parent).map_err(config_error)?;
+    if path.is_file() {
+        return Ok(());
+    }
+    let mut file = tempfile::NamedTempFile::new_in(parent).map_err(config_error)?;
+    file.write_all(original.as_bytes()).map_err(config_error)?;
+    file.as_file().sync_all().map_err(config_error)?;
+    file.persist_noclobber(path)
+        .map_err(|e| config_error(e.error))?;
+    Ok(())
+}
+
+fn backup_for(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".aiter.bak");
+    PathBuf::from(name)
+}
+
+pub fn registered_dirs(shell: &str, home: &Path) -> Result<Vec<String>, AppError> {
+    let (_, path, fish) = resolve_rc_target(shell, home);
+    let text = read_rc(&path)?;
+    Ok(managed_block(&text)?.map_or_else(Vec::new, |block| {
+        text[block.body]
+            .lines()
+            .filter_map(|line| owned_directory(line, fish))
+            .collect()
+    }))
 }
 
 pub fn plan_path_register(
@@ -152,26 +223,39 @@ pub fn plan_path_register(
     shell: &str,
     home: &Path,
 ) -> Result<PathRegisterPlan, AppError> {
-    let dir = validate_target_dir(target_dir)?;
-    let (shell_name, config_path, is_fish) = resolve_rc_target(shell, home);
-    let backup_path = PathBuf::from(format!("{}.aiter.bak", config_path.display()));
-    let existing = fs::read_to_string(&config_path).unwrap_or_default();
-    let (_, existing_dirs, _) = extract_existing_block(&existing, is_fish);
-    let line = format_path_line(&dir, is_fish);
-    let already_registered = existing_dirs.contains(&dir) || existing.contains(&line);
-    let mut next_dirs = existing_dirs;
-    if !next_dirs.contains(&dir) {
-        next_dirs.push(dir.clone());
+    let dir = target_directory(target_dir)?;
+    let (shell_name, path, fish) = resolve_rc_target(shell, home);
+    let text = read_rc(&path)?;
+    let block = managed_block(&text)?;
+    let entry = format_path_line(&dir, fish);
+    let owned = block
+        .as_ref()
+        .is_some_and(|b| text[b.body.clone()].lines().any(|line| line == entry));
+    if !owned && !Path::new(&dir).is_dir() {
+        return Err(AppError::new(
+            ErrorCode::InvalidInput,
+            "PATH directory does not exist",
+        ));
     }
-    let snippet = build_managed_block(&next_dirs, is_fish);
+    let already_registered = text.lines().any(|line| line == entry);
+    let snippet = match block {
+        Some(b) if already_registered => text[b.whole].to_string(),
+        Some(b) => format!(
+            "{}{}\n{}",
+            &text[b.whole.start..b.body.end],
+            entry,
+            BLOCK_END
+        ),
+        None => format!("{}\n{entry}\n{BLOCK_END}", block_start(&text)),
+    };
     Ok(PathRegisterPlan {
         target_dir: dir,
         shell: shell_name,
-        config_path: config_path.to_string_lossy().to_string(),
-        backup_path: backup_path.to_string_lossy().to_string(),
+        config_path: path.display().to_string(),
+        backup_path: backup_for(&path).display().to_string(),
         snippet,
         already_registered,
-        can_undo: backup_path.is_file(),
+        can_undo: owned,
     })
 }
 
@@ -180,66 +264,84 @@ pub fn apply_path_register(
     shell: &str,
     home: &Path,
 ) -> Result<PathRegisterResult, AppError> {
-    let dir = validate_target_dir(target_dir)?;
-    let (_, config_path, is_fish) = resolve_rc_target(shell, home);
-    let backup_path = PathBuf::from(format!("{}.aiter.bak", config_path.display()));
-    let existing = fs::read_to_string(&config_path).unwrap_or_default();
-    let (old_block, mut dirs, without_block) = extract_existing_block(&existing, is_fish);
-    let line = format_path_line(&dir, is_fish);
-    if dirs.contains(&dir) || existing.contains(&line) {
-        return Ok(PathRegisterResult {
-            config_path: config_path.to_string_lossy().to_string(),
-            backup_path: backup_path.to_string_lossy().to_string(),
-            applied: false,
-            can_undo: backup_path.is_file(),
-        });
+    let dir = target_directory(target_dir)?;
+    if !Path::new(&dir).is_dir() {
+        return Err(AppError::new(
+            ErrorCode::InvalidInput,
+            "PATH directory does not exist",
+        ));
     }
-    if old_block.is_none() || !backup_path.is_file() {
-        write_text_atomic(&backup_path, &existing)?;
-    }
-    dirs.push(dir);
-    let block = build_managed_block(&dirs, is_fish);
-    let trimmed_base = without_block.trim_end();
-    let next_content = if trimmed_base.is_empty() {
-        format!("{block}\n")
-    } else {
-        format!("{trimmed_base}\n\n{block}\n")
-    };
-    write_text_atomic(&config_path, &next_content)?;
-    Ok(PathRegisterResult {
-        config_path: config_path.to_string_lossy().to_string(),
-        backup_path: backup_path.to_string_lossy().to_string(),
-        applied: true,
-        can_undo: true,
-    })
+    change_registration(&dir, shell, home, true)
 }
 
-pub fn undo_path_register(shell: &str, home: &Path) -> Result<PathRegisterResult, AppError> {
-    let (_, config_path, is_fish) = resolve_rc_target(shell, home);
-    let backup_path = PathBuf::from(format!("{}.aiter.bak", config_path.display()));
-    if backup_path.is_file() {
-        let backup_content = fs::read_to_string(&backup_path)
-            .map_err(|err| AppError::new(ErrorCode::ConfigIoError, err.to_string()))?;
-        write_text_atomic(&config_path, &backup_content)?;
-        let _ = fs::remove_file(&backup_path);
-        return Ok(PathRegisterResult {
-            config_path: config_path.to_string_lossy().to_string(),
-            backup_path: backup_path.to_string_lossy().to_string(),
-            applied: true,
-            can_undo: false,
-        });
+pub fn undo_path_register(
+    target_dir: &str,
+    shell: &str,
+    home: &Path,
+) -> Result<PathRegisterResult, AppError> {
+    change_registration(&target_directory(target_dir)?, shell, home, false)
+}
+
+fn change_registration(
+    dir: &str,
+    shell: &str,
+    home: &Path,
+    add: bool,
+) -> Result<PathRegisterResult, AppError> {
+    // The directory stays stable when a writer atomically replaces the config file.
+    let home_lock = fs::File::open(home).map_err(config_error)?;
+    home_lock.lock().map_err(config_error)?;
+    let (_, path, fish) = resolve_rc_target(shell, home);
+    let backup = backup_for(&path);
+    let text = read_rc(&path)?;
+    let block = managed_block(&text)?;
+    let entry = format_path_line(dir, fish);
+    let owned = block
+        .as_ref()
+        .is_some_and(|b| text[b.body.clone()].lines().any(|line| line == entry));
+    let mut result = PathRegisterResult {
+        config_path: path.display().to_string(),
+        backup_path: backup.display().to_string(),
+        applied: false,
+        can_undo: owned,
+    };
+    if (add && text.lines().any(|line| line == entry)) || (!add && !owned) {
+        return Ok(result);
     }
-    let existing = fs::read_to_string(&config_path).unwrap_or_default();
-    let (old_block, _, without_block) = extract_existing_block(&existing, is_fish);
-    if old_block.is_some() {
-        write_text_atomic(&config_path, &without_block)?;
+    let mut next = text.clone();
+    if add {
+        if let Some(b) = block {
+            next.insert_str(b.body.end, &format!("{entry}\n"));
+        } else {
+            let marker = block_start(&text);
+            if marker == BLOCK_AFTER_UNTERMINATED_LINE {
+                next.push('\n');
+            }
+            let _ = writeln!(next, "{marker}\n{entry}\n{BLOCK_END}");
+        }
+        save_first_backup(&backup, &text)?;
+    } else if let Some(b) = block {
+        let rest: String = text[b.body.clone()]
+            .split_inclusive('\n')
+            .filter(|line| line.trim_end_matches(['\r', '\n']) != entry)
+            .collect();
+        if rest.is_empty() {
+            let prefix = &text[..b.whole.start];
+            let suffix = &text[b.whole.end..];
+            let start = if b.added_line_break && (suffix.is_empty() || suffix.starts_with('\n')) {
+                prefix.strip_suffix('\n').unwrap_or(prefix).len()
+            } else {
+                prefix.len()
+            };
+            next.replace_range(start..b.whole.end, "");
+        } else {
+            next.replace_range(b.body, &rest);
+        }
     }
-    Ok(PathRegisterResult {
-        config_path: config_path.to_string_lossy().to_string(),
-        backup_path: backup_path.to_string_lossy().to_string(),
-        applied: old_block.is_some(),
-        can_undo: false,
-    })
+    write_rc(&path, &text, &next)?;
+    result.applied = true;
+    result.can_undo = add;
+    Ok(result)
 }
 
 #[cfg(test)]

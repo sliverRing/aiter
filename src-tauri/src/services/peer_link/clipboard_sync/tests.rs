@@ -4,13 +4,16 @@ use std::time::Duration;
 use quinn::{Connection, Endpoint};
 use tokio::io::AsyncReadExt;
 
-use super::super::beam::BeamWirePacket;
+use super::super::beam::wire::{
+    acknowledge, read_header, read_memory_parts, write_header, BeamHeader, BeamSource, PartFormat,
+    WirePart,
+};
+use super::super::beam::{BeamWirePacket, CaptureResult, ClipBundle};
 use super::super::identity::NodeIdentity;
 use super::super::kvm_coordinator::InputPeer;
 use super::super::tests::OnlyPeer;
 use super::super::transport::{
-    acknowledge_beam, build_quic_client_config, build_quic_server_config, open_tagged_bi,
-    read_beam, write_json_frame, STREAM_TAG_BEAM,
+    build_quic_client_config, build_quic_server_config, open_tagged_bi, STREAM_TAG_BEAM,
 };
 use super::ClipboardSync;
 use crate::contracts::PeerBeamKind;
@@ -40,18 +43,16 @@ impl MemoryClipboard {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn apply(&self, packet: BeamWirePacket, writable: bool) -> Result<(), AppError> {
-        assert!(packet.auto_clipboard);
-        assert_eq!(packet.kind, PeerBeamKind::Text);
+    fn apply(&self, bundle: &ClipBundle, writable: bool) -> Result<Option<u64>, AppError> {
+        assert_eq!(bundle.kind(), PeerBeamKind::Text);
         if !writable {
             return Err(AppError::new(
                 ErrorCode::ClipboardError,
                 "Fixture clipboard busy",
             ));
         }
-        *self.contents() = String::from_utf8(packet.payload)
-            .map_err(|e| AppError::new(ErrorCode::ClipboardError, e.to_string()))?;
-        Ok(())
+        *self.contents() = bundle.text.clone().unwrap_or_default();
+        Ok(None)
     }
 }
 
@@ -87,7 +88,10 @@ impl Peer {
                 &self.connection,
                 &self.grant,
                 self.sync.departure(),
-                move || Some(text_packet(&clipboard.contents())),
+                move |_last_token| CaptureResult::Ready {
+                    bundle: ClipBundle::text("clipboard-fixture", &clipboard.contents()),
+                    token: None,
+                },
             )
             .await
     }
@@ -96,7 +100,9 @@ impl Peer {
         let (mut ack, mut data) = self.connection.accept_bi().await?;
         assert_eq!(data.read_u8().await?, STREAM_TAG_BEAM);
         let departure = self.sync.last_departure();
-        let packet = read_beam(&mut data).await?;
+        let header = read_header(&mut data).await?;
+        let parts = read_memory_parts(&mut data, &header).await?;
+        let bundle = ClipBundle::from_wire(&header, parts)?;
         let clipboard = Arc::clone(&self.clipboard);
         let applied = self
             .sync
@@ -104,11 +110,11 @@ impl Peer {
                 Arc::clone(&self.grant),
                 data.id().index(),
                 departure,
-                packet,
-                move |packet| clipboard.apply(packet, writable),
+                bundle,
+                move |bundle| clipboard.apply(bundle, writable),
             )
             .await;
-        acknowledge_beam(&mut ack, applied.is_ok()).await;
+        acknowledge(&mut ack, &mut data, applied.is_ok()).await;
         Ok(applied)
     }
 }
@@ -155,7 +161,22 @@ async fn transfer(from: &Peer, to: &Peer, writable: bool) -> TestResult {
 
 async fn wire_receipt(connection: &Connection, packet: &BeamWirePacket) -> TestResult<u8> {
     let (mut frame, mut ack) = open_tagged_bi(connection, STREAM_TAG_BEAM).await?;
-    write_json_frame(&mut frame, packet).await?;
+    let header = BeamHeader {
+        id: packet.id.clone(),
+        kind: packet.kind,
+        title: packet.title.clone(),
+        auto_clipboard: packet.auto_clipboard,
+        source: BeamSource::Clipboard,
+        parts: vec![WirePart {
+            format: PartFormat::Text,
+            len: packet.payload.len() as u64,
+        }],
+        resumable: false,
+        digest: None,
+        mime: None,
+    };
+    write_header(&mut frame, &header).await?;
+    frame.write_all(&packet.payload).await?;
     frame.finish()?;
     Ok(ack.read_u8().await?)
 }
@@ -221,14 +242,14 @@ async fn superseded_stream_and_revoked_grant_do_not_change_the_clipboard() -> Re
     let sync = Arc::new(ClipboardSync::default());
     let grant = Arc::new(InputPeer::new("test-peer", 1, true));
     let clipboard = Arc::new(MemoryClipboard::default());
-    let receive = |stream, departure, text| {
+    let receive = |stream, departure, text: &str| {
         let clipboard = Arc::clone(&clipboard);
         sync.receive(
             Arc::clone(&grant),
             stream,
             departure,
-            text_packet(text),
-            move |pkt| clipboard.apply(pkt, true),
+            ClipBundle::text("clipboard-fixture", text),
+            move |bundle| clipboard.apply(bundle, true),
         )
     };
     let opened = sync.last_departure();

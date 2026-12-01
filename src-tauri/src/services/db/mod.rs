@@ -42,7 +42,23 @@ use crate::services::ssh_tunnel::SshTunnelManager;
 type TunnelEndpoint = (Option<String>, Option<String>, Option<u16>);
 type InstantiatedDriver = (Arc<dyn DbDriver>, Option<Arc<RedisDriver>>, String);
 
+/// Streams validated INSERT statements in bounded batches on one native transaction.
+pub type ImportBatch<'a> = dyn FnMut(&[String]) -> Result<(), AppError> + 'a;
+pub type ImportRows<'a> = dyn FnMut(&mut ImportBatch<'_>) -> Result<u64, AppError> + 'a;
+
 pub trait DbDriver: Send + Sync {
+    fn replace_table_rows(
+        &self,
+        _schema: Option<&str>,
+        _table: &str,
+        _write_rows: &mut ImportRows<'_>,
+    ) -> Result<u64, AppError> {
+        Err(AppError::new(
+            ErrorCode::DbReplaceUnsupported,
+            "Atomic table replacement is unavailable",
+        ))
+    }
+
     fn capabilities(&self) -> DriverCapabilities;
     fn inspect_schema(&self, target: Option<&str>) -> Result<DbSchemaTree, AppError>;
     fn inspect_table(
@@ -693,7 +709,7 @@ impl DbManager {
         } else {
             req.transfer_id.clone()
         };
-        let cancel_flag = self.register_transfer(&transfer_id);
+        let cancel_flag = self.register_transfer(&transfer_id)?;
         let res = dba::export_data(
             drv.as_ref(),
             &cfg,
@@ -726,7 +742,7 @@ impl DbManager {
         } else {
             req.transfer_id.clone()
         };
-        let cancel_flag = self.register_transfer(&transfer_id);
+        let cancel_flag = self.register_transfer(&transfer_id)?;
         let res = dba::import_data(drv.as_ref(), &cfg, ro, req, &cancel_flag, on_progress);
         self.unregister_transfer(&transfer_id);
         res
@@ -776,12 +792,19 @@ impl DbManager {
         })
     }
 
-    fn register_transfer(&self, transfer_id: &str) -> Arc<AtomicBool> {
-        let flag = Arc::new(AtomicBool::new(false));
-        if let Ok(mut g) = self.transfers.lock() {
-            g.insert(transfer_id.to_string(), Arc::clone(&flag));
+    fn register_transfer(&self, transfer_id: &str) -> Result<Arc<AtomicBool>, AppError> {
+        let mut active = self.transfers.lock().map_err(|_| {
+            AppError::new(ErrorCode::InternalError, "Transfer registry unavailable")
+        })?;
+        if active.contains_key(transfer_id) {
+            return Err(AppError::new(
+                ErrorCode::InvalidInput,
+                "Transfer is already in progress",
+            ));
         }
-        flag
+        let flag = Arc::new(AtomicBool::new(false));
+        active.insert(transfer_id.to_string(), Arc::clone(&flag));
+        Ok(flag)
     }
 
     fn unregister_transfer(&self, transfer_id: &str) {

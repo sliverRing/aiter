@@ -7,33 +7,46 @@ import type {
 } from '@/core/contracts/generated';
 import { useI18n } from '@/core/i18n';
 import { StatusDot } from '@/design-system/primitives';
+import {
+  captureIssueLabel,
+  healthTextClass,
+  peerDotStatus,
+  peerHealthTone,
+  peerState,
+  peerStatusText,
+} from './peerHealth';
 
 export interface KvmDisplayStageProps {
   snapshot: PeerLinkStatusSnapshot;
   busy?: boolean | undefined;
+  dropTargetNodeId?: string | null | undefined;
   onToggleLock: () => void;
   onEnableLink: () => void;
   onQuickConnect: (nodeId: string) => void;
   onAssignEdge: (peer: TrustedPeerInfo, edge: KvmEdgeSide, offset: number) => void;
 }
 
-const HOLD_TO_DRAG_MS = 175;
-const PRE_HOLD_CANCEL_PX = 14;
+/** Mouse/pen: moving this far after pressing starts the drag immediately. */
+const DRAG_START_PX = 4;
+/** Touch fallback: hold this long before the card becomes draggable. */
+const TOUCH_HOLD_MS = 175;
+/** Touch: moving farther than this before the hold completes is treated as a scroll. */
+const TOUCH_CANCEL_PX = 14;
 
 interface PendingHoldState {
   peer: TrustedPeerInfo;
   pointerId: number;
+  touch: boolean;
+  armed: boolean;
   startX: number;
   startY: number;
-  latestX: number;
-  latestY: number;
   origCenterX: number;
   origCenterY: number;
   peerW: number;
   peerH: number;
   restX: number;
   restY: number;
-  timer: ReturnType<typeof setTimeout>;
+  timer: ReturnType<typeof setTimeout> | null;
 }
 
 interface DragState {
@@ -132,6 +145,7 @@ function StandBase({ muted = false }: { muted?: boolean | undefined }) {
 export function KvmDisplayStage({
   snapshot,
   busy = false,
+  dropTargetNodeId = null,
   onToggleLock,
   onEnableLink,
   onQuickConnect,
@@ -164,17 +178,52 @@ export function KvmDisplayStage({
   const firstDiscovered = discoveredPeers[0];
 
   useEffect(() => {
+    let frame: number | null = null;
+    let latest: { x: number; y: number } | null = null;
+
     const cancelHold = () => {
       const hold = pendingHoldRef.current;
       if (hold) {
-        clearTimeout(hold.timer);
+        if (hold.timer !== null) clearTimeout(hold.timer);
         pendingHoldRef.current = null;
       }
       setPressingNodeId(null);
     };
 
+    const cancelFrame = () => {
+      if (frame !== null) {
+        window.cancelAnimationFrame(frame);
+        frame = null;
+      }
+    };
+
+    const beginDrag = (hold: PendingHoldState) => {
+      cancelHold();
+      const initial: DragState = {
+        peer: hold.peer,
+        pointerId: hold.pointerId,
+        anchorX: hold.startX,
+        anchorY: hold.startY,
+        origCenterX: hold.origCenterX,
+        origCenterY: hold.origCenterY,
+        peerW: hold.peerW,
+        peerH: hold.peerH,
+        restX: hold.restX,
+        restY: hold.restY,
+        tx: hold.restX,
+        ty: hold.restY,
+        hoverEdge: hold.peer.kvmEdge ?? 'right',
+        hoverOffset: hold.peer.kvmOffset,
+      };
+      dragStateRef.current = initial;
+      setDragState(initial);
+    };
+
     const finishDrag = (commit: boolean) => {
       cancelHold();
+      if (commit && frame !== null && latest) applyPointer(latest.x, latest.y);
+      cancelFrame();
+      latest = null;
       const current = dragStateRef.current;
       if (!current) return;
       dragStateRef.current = null;
@@ -195,13 +244,14 @@ export function KvmDisplayStage({
           cancelHold();
           return;
         }
-        hold.latestX = ev.clientX;
-        hold.latestY = ev.clientY;
         const dist = Math.hypot(ev.clientX - hold.startX, ev.clientY - hold.startY);
-        if (dist > PRE_HOLD_CANCEL_PX) {
-          cancelHold();
+        if (hold.touch) {
+          if (hold.armed) beginDrag(hold);
+          else if (dist > TOUCH_CANCEL_PX) cancelHold();
+        } else if (dist > DRAG_START_PX) {
+          beginDrag(hold);
         }
-        return;
+        if (!dragStateRef.current) return;
       }
 
       const drag = dragStateRef.current;
@@ -210,9 +260,20 @@ export function KvmDisplayStage({
         finishDrag(true);
         return;
       }
+      latest = { x: ev.clientX, y: ev.clientY };
+      if (frame === null) {
+        frame = window.requestAnimationFrame(() => {
+          frame = null;
+          if (latest) applyPointer(latest.x, latest.y);
+        });
+      }
+    };
 
-      const pullX = dampedPull(ev.clientX - drag.anchorX);
-      const pullY = dampedPull(ev.clientY - drag.anchorY);
+    function applyPointer(clientX: number, clientY: number) {
+      const drag = dragStateRef.current;
+      if (!drag) return;
+      const pullX = dampedPull(clientX - drag.anchorX);
+      const pullY = dampedPull(clientY - drag.anchorY);
       let hoverEdge = drag.hoverEdge;
       let hoverOffset = drag.hoverOffset;
       let tx = drag.restX + pullX;
@@ -255,7 +316,7 @@ export function KvmDisplayStage({
       const next: DragState = { ...drag, tx, ty, hoverEdge, hoverOffset };
       dragStateRef.current = next;
       setDragState(next);
-    };
+    }
 
     const onWindowPointerUp = () => finishDrag(true);
     const onWindowCancel = () => finishDrag(false);
@@ -266,6 +327,7 @@ export function KvmDisplayStage({
     window.addEventListener('blur', onWindowCancel);
     return () => {
       cancelHold();
+      cancelFrame();
       window.removeEventListener('pointermove', onWindowPointerMove);
       window.removeEventListener('pointerup', onWindowPointerUp);
       window.removeEventListener('pointercancel', onWindowCancel);
@@ -283,57 +345,33 @@ export function KvmDisplayStage({
   ) => {
     if (e.button !== 0) return;
     e.preventDefault();
-    if (pendingHoldRef.current) {
-      clearTimeout(pendingHoldRef.current.timer);
-      pendingHoldRef.current = null;
-    }
+    const previous = pendingHoldRef.current;
+    if (previous?.timer) clearTimeout(previous.timer);
+    pendingHoldRef.current = null;
     const rect = e.currentTarget.getBoundingClientRect();
-    const origCenterX = rect.left + rect.width / 2;
-    const origCenterY = rect.top + rect.height / 2;
-    const pointerId = e.pointerId;
-    const startX = e.clientX;
-    const startY = e.clientY;
-
-    const timer = setTimeout(() => {
-      const hold = pendingHoldRef.current;
-      if (!hold || hold.pointerId !== pointerId) return;
-      pendingHoldRef.current = null;
-      setPressingNodeId(null);
-      const initial: DragState = {
-        peer,
-        pointerId,
-        anchorX: hold.latestX,
-        anchorY: hold.latestY,
-        origCenterX,
-        origCenterY,
-        peerW,
-        peerH,
-        restX,
-        restY,
-        tx: restX,
-        ty: restY,
-        hoverEdge: peer.kvmEdge ?? 'right',
-        hoverOffset: peer.kvmOffset,
-      };
-      dragStateRef.current = initial;
-      setDragState(initial);
-    }, HOLD_TO_DRAG_MS);
-
-    pendingHoldRef.current = {
+    const touch = e.pointerType === 'touch';
+    const hold: PendingHoldState = {
       peer,
-      pointerId,
-      startX,
-      startY,
-      latestX: startX,
-      latestY: startY,
-      origCenterX,
-      origCenterY,
+      pointerId: e.pointerId,
+      touch,
+      armed: false,
+      startX: e.clientX,
+      startY: e.clientY,
+      origCenterX: rect.left + rect.width / 2,
+      origCenterY: rect.top + rect.height / 2,
       peerW,
       peerH,
       restX,
       restY,
-      timer,
+      timer: null,
     };
+    if (touch) {
+      // Touch keeps a short long-press so swipes still scroll the modal.
+      hold.timer = setTimeout(() => {
+        if (pendingHoldRef.current === hold) hold.armed = true;
+      }, TOUCH_HOLD_MS);
+    }
+    pendingHoldRef.current = hold;
     setPressingNodeId(peer.nodeId);
   };
 
@@ -442,8 +480,23 @@ export function KvmDisplayStage({
     const restX = horizontal ? 0 : offsetPx;
     const restY = horizontal ? offsetPx : 0;
 
-    const ready = peer.connected && peer.rttMs !== null && peer.rttMs < 50;
+    const state = peerState(peer);
+    const needsAccess = snapshot.platform === 'macos' && !kvm.accessibilityGranted;
+    const waitReason =
+      state === 'offline'
+        ? t('peerLink.kvmWaitOffline')
+        : state === 'connecting' || state === 'reconnecting'
+          ? t('peerLink.kvmWaitConnecting')
+          : state === 'degraded'
+            ? t('peerLink.kvmWaitLatency')
+            : kvm.captureIssue
+              ? captureIssueLabel(kvm.captureIssue, t)
+              : needsAccess
+                ? t('peerLink.kvmWaitAccess')
+                : null;
+    const ready = waitReason === null;
     const active = kvm.activeTargetNodeId === peer.nodeId;
+    const isFileDropOver = dropTargetNodeId === peer.nodeId;
     const resText =
       peer.peerScreenWidth && peer.peerScreenHeight
         ? `${peer.peerScreenWidth}×${peer.peerScreenHeight}`
@@ -461,7 +514,9 @@ export function KvmDisplayStage({
     return (
       <div
         data-kvm-drop-edge={edge}
+        data-peer-drop-node={peer.nodeId}
         data-dragging={isDraggingThis ? 'true' : 'false'}
+        data-tooltip={waitReason ?? undefined}
         onPointerDown={(e) => handlePointerDown(peer, restX, restY, peerDims.w, peerDims.h, e)}
         style={{
           transform: transformVal,
@@ -474,7 +529,7 @@ export function KvmDisplayStage({
         ].join(' ')}
       >
         <div
-          data-active={active || isDropOver ? 'true' : 'false'}
+          data-active={active || isDropOver || isFileDropOver ? 'true' : 'false'}
           style={{ width: `${peerDims.w}px` }}
           className="kvm-monitor-bezel p-[4px]"
         >
@@ -485,19 +540,17 @@ export function KvmDisplayStage({
             <div className="flex h-[19px] shrink-0 items-center justify-between gap-2 border-b border-subtle/60 bg-sidebar/85 px-2.5 whitespace-nowrap">
               <span className="flex items-center gap-1.5 whitespace-nowrap">
                 <StatusDot
-                  status={ready ? 'running' : peer.connected ? 'waiting' : 'idle'}
+                  status={ready ? 'running' : peerDotStatus(peer)}
                   label={peer.displayName}
                 />
                 <span className="text-[9.5px] font-medium text-secondary">
                   {formatPeerPlatform(peer.platform)}
                 </span>
               </span>
-              <span className="shrink-0 font-mono text-[9px] whitespace-nowrap text-muted">
-                {peer.connected && peer.rttMs !== null
-                  ? `${peer.rttMs}ms`
-                  : peer.connected
-                    ? t('peerLink.statusConnecting')
-                    : t('peerLink.statusOffline')}
+              <span
+                className={`shrink-0 font-mono text-[9px] whitespace-nowrap ${healthTextClass(peerHealthTone(peer))}`}
+              >
+                {peerStatusText(peer, t)}
               </span>
             </div>
             <div className="flex min-w-0 flex-1 flex-col items-center justify-center gap-1 px-2.5">
@@ -512,8 +565,12 @@ export function KvmDisplayStage({
                 {peer.displayName}
               </span>
             </div>
-            <div className="mb-1.5 flex shrink-0 items-center justify-center px-2">
-              {resText ? (
+            <div className="mb-1.5 flex min-w-0 shrink-0 items-center justify-center px-2">
+              {waitReason && state !== 'offline' ? (
+                <span className="max-w-full truncate text-[9px] leading-none whitespace-nowrap text-status-modified">
+                  {waitReason}
+                </span>
+              ) : resText ? (
                 <span className="font-mono text-[9px] leading-none whitespace-nowrap text-muted">
                   {resText}
                 </span>
@@ -574,7 +631,7 @@ export function KvmDisplayStage({
           </div>
           <div className="flex flex-col items-center">
             <div className="kvm-monitor-ghost w-[186px] p-[4px]">
-              <div className="flex h-[98px] flex-col items-center justify-center gap-1.5 rounded-[6px] px-3 text-center">
+              <div className="flex h-[98px] flex-col items-center justify-center gap-1.5 rounded-skin-sm px-3 text-center">
                 <span className="max-w-full truncate text-[11.5px] font-semibold text-primary">
                   {firstDiscovered
                     ? t('peerLink.kvmFoundNearbyTitle', { name: firstDiscovered.displayName })

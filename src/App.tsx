@@ -643,6 +643,8 @@ function WorkspaceApp() {
       onWindowFileDrop((paths) => {
         const firstPath = paths[0];
         if (!firstPath) return;
+        // Peer Link modal routes dropped files to the device under the cursor instead.
+        if (usePeerLinkStore.getState().modalOpen) return;
         const ws = useWorkspaceStore.getState();
         if (ws.workspaceKind === 'remote-sftp') {
           void Promise.all(
@@ -918,7 +920,8 @@ function WorkspaceApp() {
       ) {
         return;
       }
-      const tabsOrActiveChanged = state.tabs !== prevTabs || state.activeTabId !== prevActiveId;
+      const activeViewChanged = state.activeTabId !== prevActiveId;
+      const tabsOrActiveChanged = state.tabs !== prevTabs || activeViewChanged;
       prevTabs = state.tabs;
       prevActiveId = state.activeTabId;
       prevPanes = state.panes;
@@ -931,7 +934,7 @@ function WorkspaceApp() {
       const nextSessionSig = buildSessionSignature(state.panes, state.tabs);
       const sessionOrStructureChanged = nextSessionSig !== lastSessionSig;
       lastSessionSig = nextSessionSig;
-      if (sessionOrStructureChanged) {
+      if (sessionOrStructureChanged || activeViewChanged) {
         if (timer !== null) clearTimeout(timer);
         timer = null;
         const nextJson = JSON.stringify(

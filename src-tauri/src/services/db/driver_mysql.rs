@@ -87,9 +87,7 @@ impl MysqlDriver {
     ) -> Result<(Self, String), AppError> {
         let drv = Self::from_config(config, password, override_host, override_port)?;
         let mut conn = drv.open_conn_with_timeout(true, None)?;
-        let ver: Option<String> = conn
-            .query_first("SELECT VERSION()")
-            .map_err(|e| AppError::new(ErrorCode::DbError, format_std_error_chain(&e)))?;
+        let ver: Option<String> = conn.query_first("SELECT VERSION()").map_err(db_error)?;
         if let Ok(mut guard) = drv.ro_conn.lock() {
             *guard = Some(conn);
         }
@@ -180,10 +178,10 @@ impl MysqlDriver {
             )
         })?;
         conn.query_drop("SET SESSION sql_mode = CONCAT(@@sql_mode, ',NO_BACKSLASH_ESCAPES')")
-            .map_err(|e| AppError::new(ErrorCode::DbError, format_std_error_chain(&e)))?;
+            .map_err(db_error)?;
         if read_only {
             conn.query_drop("SET SESSION TRANSACTION READ ONLY")
-                .map_err(|e| AppError::new(ErrorCode::DbError, format_std_error_chain(&e)))?;
+                .map_err(db_error)?;
         }
         if let Some(secs) = timeout_secs {
             let ms = u64::from(secs.clamp(1, 300)) * 1000;
@@ -318,9 +316,7 @@ fn exec_mysql_stmt(
     max_rows: usize,
 ) -> Result<QueryResultSet, AppError> {
     let start = Instant::now();
-    let res = conn
-        .query_iter(sql)
-        .map_err(|e| AppError::new(ErrorCode::DbError, format_std_error_chain(&e)))?;
+    let res = conn.query_iter(sql).map_err(db_error)?;
     collect_mysql_query_result(res, start, max_rows)
 }
 
@@ -331,9 +327,7 @@ fn exec_mysql_stmt_params(
     max_rows: usize,
 ) -> Result<QueryResultSet, AppError> {
     let start = Instant::now();
-    let res = conn
-        .exec_iter(sql, params)
-        .map_err(|e| AppError::new(ErrorCode::DbError, format_std_error_chain(&e)))?;
+    let res = conn.exec_iter(sql, params).map_err(db_error)?;
     collect_mysql_query_result(res, start, max_rows)
 }
 
@@ -356,8 +350,7 @@ fn collect_mysql_query_result<P: mysql::prelude::Protocol>(
         drop(res);
     } else {
         for raw_row in res.by_ref() {
-            let row = raw_row
-                .map_err(|e| AppError::new(ErrorCode::DbError, format_std_error_chain(&e)))?;
+            let row = raw_row.map_err(db_error)?;
             if rows_out.len() >= max_rows {
                 truncated = true;
                 break;
@@ -520,17 +513,50 @@ type MysqlFkRow = (
 type MysqlIndexRow = (String, String, String, i64, String, String);
 type MysqlTriggerRow = (String, String, String, String, String, Option<String>);
 
+fn db_error(error: impl std::error::Error + 'static) -> AppError {
+    AppError::new(ErrorCode::DbError, format_std_error_chain(&error))
+}
+
 impl DbDriver for MysqlDriver {
-    fn capabilities(&self) -> DriverCapabilities {
-        DriverCapabilities {
-            supports_sql: true,
-            supports_schemas: true,
-            supports_explain: true,
-            supports_mutations: true,
-            supports_ddl: true,
-            supports_redis: false,
-            supports_cancel: true,
+    fn replace_table_rows(
+        &self,
+        schema: Option<&str>,
+        table: &str,
+        write_rows: &mut super::ImportRows<'_>,
+    ) -> Result<u64, AppError> {
+        let mut conn = self.open_conn(false)?;
+        let opts =
+            mysql::TxOpts::default().set_isolation_level(Some(mysql::IsolationLevel::Serializable));
+        let mut tx = conn.start_transaction(opts).map_err(db_error)?;
+        let target = qualify_table(schema, table, SqlDialect::Mysql);
+        // Pin this table's metadata while checking its engine and replacing its rows.
+        tx.query_drop(format!("SELECT 1 FROM {target} LIMIT 0"))
+            .map_err(db_error)?;
+        let transactional: Option<u8> = tx.exec_first(
+            "SELECT 1 FROM information_schema.TABLES t JOIN information_schema.ENGINES e ON e.ENGINE=t.ENGINE
+             WHERE t.TABLE_SCHEMA=COALESCE(?, DATABASE()) AND t.TABLE_NAME=? AND t.TABLE_TYPE='BASE TABLE' AND e.TRANSACTIONS='YES'",
+            (schema, table),
+        ).map_err(db_error)?;
+        if transactional != Some(1) {
+            return Err(AppError::new(
+                ErrorCode::DbReplaceUnsupported,
+                "Target table cannot roll back a replacement",
+            ));
         }
+        tx.query_drop(format!("DELETE FROM {target}"))
+            .map_err(db_error)?;
+        let rows = write_rows(&mut |batch| {
+            for insert in batch {
+                tx.query_drop(insert).map_err(db_error)?;
+            }
+            Ok(())
+        })?;
+        tx.commit().map_err(db_error)?;
+        Ok(rows)
+    }
+
+    fn capabilities(&self) -> DriverCapabilities {
+        super::sidecar::capabilities_for_engine(DbEngine::Mysql)
     }
 
     #[allow(clippy::too_many_lines)]
@@ -555,7 +581,7 @@ impl DbDriver for MysqlDriver {
                      ORDER BY TABLE_SCHEMA, TABLE_NAME",
                 )
             }
-            .map_err(|e| AppError::new(ErrorCode::DbError, format_std_error_chain(&e)))?;
+            .map_err(db_error)?;
 
             let mut cols_by_tbl: HashMap<(String, String), Vec<DbColumnMeta>> = HashMap::new();
             let col_rows_res: Result<Vec<MysqlColumnRow>, _> = if let Some(sc) = scoped_schema {
@@ -934,7 +960,7 @@ impl DbDriver for MysqlDriver {
         let mut conn = self.open_conn(false)?;
         let mut tx = conn
             .start_transaction(mysql::TxOpts::default())
-            .map_err(|e| AppError::new(ErrorCode::DbError, format_std_error_chain(&e)))?;
+            .map_err(db_error)?;
         let mut applied_rows = 0u64;
         let mut executed_sql = Vec::with_capacity(mutations.len());
 
@@ -946,12 +972,11 @@ impl DbDriver for MysqlDriver {
                 mysql_params.push(cell_to_mysql_value(cell)?);
             }
             tx.exec_drop(&stmt_sql, Params::Positional(mysql_params))
-                .map_err(|e| AppError::new(ErrorCode::DbError, format_std_error_chain(&e)))?;
+                .map_err(db_error)?;
             applied_rows += tx.affected_rows();
             executed_sql.push(preview_sql);
         }
-        tx.commit()
-            .map_err(|e| AppError::new(ErrorCode::DbError, format_std_error_chain(&e)))?;
+        tx.commit().map_err(db_error)?;
         Ok(MutationReceipt {
             applied_rows,
             executed_sql,

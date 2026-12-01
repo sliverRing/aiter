@@ -9,10 +9,17 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   verify:
     name: Pre-release Gate
     runs-on: macos-latest
+    outputs:
+      release-id: ${{ steps.draft.outputs.id }}
+      commit: ${{ steps.draft.outputs.commit }}
     steps:
       - uses: actions/checkout@v4
 
@@ -36,6 +43,36 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec playwright install webkit
       - run: pnpm verify
+
+      - name: Resolve a private draft for this tag
+        id: draft
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_BODY: |
+            > **0.x 预览版破坏性演进声明 / Breaking Changes Notice**
+            > 当前处于 `0.x` 公开预览阶段，后续每次版本更新均可能包含本地配置与元数据的破坏性变更（`1.0` 正式版前不承诺跨版本向后兼容）。
+            > `0.x` preview builds evolve rapidly — subsequent updates will introduce breaking config or local metadata changes prior to `1.0`.
+            >
+            > 完整更新说明 / Full Changelog: https://aiter.3c3it.com/changelog.html
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('./package.json').version")
+          [[ "$GITHUB_REF_NAME" == "v$version" ]] || { echo "::error::Tag and package version differ"; exit 1; }
+          commit=$(git rev-parse HEAD)
+          releases="repos/$GITHUB_REPOSITORY/releases"
+          existing=$(gh api --paginate "$releases" | jq -sc --arg tag "$GITHUB_REF_NAME" '[.[][] | select(.tag_name == $tag)]')
+          if [[ "$existing" == '[]' ]]; then
+            prerelease=false
+            if [[ "$version" == 0.* || "$version" == *-* ]]; then prerelease=true; fi
+            id=$(gh api "$releases" -f tag_name="$GITHUB_REF_NAME" -f target_commitish="$commit" \
+              -f name="Aiter $GITHUB_REF_NAME (Preview)" -f body="$RELEASE_BODY" \
+              -F draft=true -F prerelease="$prerelease" --jq .id)
+          else
+            id=$(jq -er 'select(length == 1 and .[0].draft == true) | .[0].id' <<< "$existing")
+          fi
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
 
   build-release:
     name: Build (${{ matrix.label }})
@@ -95,119 +132,46 @@ jobs:
       - name: Stage aiter-mcp & aiter-ctl sidecar binaries
         run: node scripts/stage-sidecar-bins.mjs --target ${{ matrix.rust_target }}
 
-      - name: Verify tag matches manifest & detect prerelease
-        id: meta
-        shell: bash
-        run: |
-          VER=$(node -p "require('./package.json').version")
-          if [[ "${GITHUB_REF_NAME:-}" == v* ]] && [[ "${GITHUB_REF_NAME}" != "v${VER}" ]]; then
-            echo "::error::Git tag (${GITHUB_REF_NAME}) does not match package.json version (v${VER})"
-            exit 1
-          fi
-          if [[ "$VER" == 0.* ]] || [[ "$VER" == *-* ]] || [[ "${GITHUB_REF_NAME:-}" == *-* ]]; then
-            echo "prerelease=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "prerelease=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Export Apple signing & notarization env when configured
-        if: runner.os == 'macOS'
-        shell: bash
+      - name: Prepare Developer ID and notarization credentials
+        if: runner.os == 'macOS' && startsWith(github.ref, 'refs/tags/v')
         env:
-          IN_APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          IN_APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          IN_APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          IN_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          IN_APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-          IN_APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
-          IN_APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
-        run: |
-          if [ -n "$IN_APPLE_CERTIFICATE" ] && [ -n "$IN_APPLE_SIGNING_IDENTITY" ]; then
-            echo "APPLE_CERTIFICATE=$IN_APPLE_CERTIFICATE" >> "$GITHUB_ENV"
-            echo "APPLE_CERTIFICATE_PASSWORD=$IN_APPLE_CERTIFICATE_PASSWORD" >> "$GITHUB_ENV"
-            echo "APPLE_SIGNING_IDENTITY=$IN_APPLE_SIGNING_IDENTITY" >> "$GITHUB_ENV"
-            if [ -n "$IN_APPLE_TEAM_ID" ]; then
-              echo "APPLE_TEAM_ID=$IN_APPLE_TEAM_ID" >> "$GITHUB_ENV"
-            fi
-            if [ -n "$IN_APPLE_API_KEY_P8" ] && [ -n "$IN_APPLE_API_KEY" ] && [ -n "$IN_APPLE_API_ISSUER" ]; then
-              KEY_FILE="$RUNNER_TEMP/AuthKey_${IN_APPLE_API_KEY}.p8"
-              printf '%s\n' "$IN_APPLE_API_KEY_P8" > "$KEY_FILE"
-              chmod 600 "$KEY_FILE"
-              echo "APPLE_API_KEY_PATH=$KEY_FILE" >> "$GITHUB_ENV"
-              echo "APPLE_API_KEY=$IN_APPLE_API_KEY" >> "$GITHUB_ENV"
-              echo "APPLE_API_ISSUER=$IN_APPLE_API_ISSUER" >> "$GITHUB_ENV"
-            fi
-          fi
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: bash scripts/ci-macos-signing.sh
 
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tagName: v__VERSION__
-          releaseName: 'Aiter v__VERSION__ (Preview)'
-          releaseBody: |
-            > **0.x 预览版破坏性演进声明 / Breaking Changes Notice**
-            > 当前处于 `0.x` 公开预览阶段，后续每次版本更新均可能包含本地配置与元数据的破坏性变更（`1.0` 正式版前不承诺跨版本向后兼容）。
-            > `0.x` preview builds evolve rapidly — subsequent updates will introduce breaking config or local metadata changes prior to `1.0`.
-            >
-            > 完整更新说明 / Full Changelog: https://aiter.3c3it.com/changelog.html
-          releaseDraft: true
-          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
+          releaseId: ${{ runner.os != 'macOS' && needs.verify.outputs.release-id || '' }}
           args: ${{ matrix.args }}
 
-      - name: Package & upload macOS UDZO DMG
-        if: runner.os == 'macOS'
-        shell: bash
+      - name: Verify app, notarize disk image and record its final digest
+        if: runner.os == 'macOS' && startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          VER=$(node -p "require('./package.json').version")
-          ARCH_LABEL="${{ matrix.rust_target == 'x86_64-apple-darwin' && 'x64' || 'aarch64' }}"
-          BUNDLE_ROOT="src-tauri/target/${{ matrix.rust_target }}/release/bundle"
-          APP_PATH="${BUNDLE_ROOT}/macos/Aiter.app"
-          DMG_DIR="${BUNDLE_ROOT}/dmg"
-          STAGE_DIR="${DMG_DIR}/.dmg-stage"
-          DMG_NAME="Aiter_${VER}_${ARCH_LABEL}.dmg"
-          DMG_PATH="${DMG_DIR}/${DMG_NAME}"
+          RELEASE_ID: ${{ needs.verify.outputs.release-id }}
+        run: bash scripts/ci-notarize-dmg.sh ${{ matrix.rust_target }}
 
-          rm -rf "$STAGE_DIR"
-          mkdir -p "$STAGE_DIR"
-          cp -R "$APP_PATH" "$STAGE_DIR/Aiter.app"
-          ln -s /Applications "$STAGE_DIR/Applications"
-          hdiutil create -volname Aiter -srcfolder "$STAGE_DIR" -ov -format UDZO "$DMG_PATH"
-          rm -rf "$STAGE_DIR"
-
-          if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
-            codesign --force --timestamp --sign "$APPLE_SIGNING_IDENTITY" --identifier com.sliver.aiter.dmg "$DMG_PATH"
-            if [ -n "${APPLE_API_KEY_PATH:-}" ] && [ -n "${APPLE_API_KEY:-}" ] && [ -n "${APPLE_API_ISSUER:-}" ]; then
-              xcrun notarytool submit "$DMG_PATH" --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER" --wait
-              xcrun stapler staple "$DMG_PATH"
-              codesign --verify --strict --verbose=2 "$DMG_PATH"
-              xcrun stapler validate "$DMG_PATH"
-              spctl -a -vvv -t install "$DMG_PATH"
-            fi
-          fi
-
-          if [[ "${GITHUB_REF_NAME:-}" == v* ]]; then
-            REL_ID=$(gh api "repos/${GITHUB_REPOSITORY}/releases" --jq ".[] | select(.tag_name == \"${GITHUB_REF_NAME}\") | .id" | head -n1)
-            if [ -n "$REL_ID" ]; then
-              OLD_ASSET_ID=$(gh api "repos/${GITHUB_REPOSITORY}/releases/${REL_ID}/assets" --jq ".[] | select(.name == \"${DMG_NAME}\") | .id" | head -n1)
-              if [ -n "$OLD_ASSET_ID" ]; then
-                gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/assets/${OLD_ASSET_ID}"
-              fi
-              curl --fail --silent --show-error -X POST \
-                -H "Authorization: Bearer ${GH_TOKEN}" \
-                -H "Accept: application/vnd.github+json" \
-                -H "Content-Type: application/x-apple-diskimage" \
-                --data-binary @"$DMG_PATH" \
-                "https://uploads.github.com/repos/${GITHUB_REPOSITORY}/releases/${REL_ID}/assets?name=${DMG_NAME}" > /dev/null
-            fi
-          fi
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'macOS' && startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: notarized-${{ matrix.label }}
+          path: macos-proof/*.json
+          if-no-files-found: error
 
       - name: Generate SHA256SUMS fragment
         shell: bash
         run: |
           mkdir -p dist-checksums
+          if [[ -d macos-proof ]]; then
+            jq -r '(.sha256 + "  " + .name), (.archiveSha256 + "  " + .archive)' macos-proof/*.json > "dist-checksums/SHA256SUMS-${{ matrix.label }}.txt"
+            exit 0
+          fi
           find src-tauri/target -path '*/bundle/*' -type f \( -name '*.dmg' -o -name '*.exe' -o -name '*.msi' -o -name '*.deb' -o -name '*.AppImage' \) -print0 | while IFS= read -r -d '' f; do
             if command -v sha256sum >/dev/null 2>&1; then
               sha256sum "$f" | awk -v base="$(basename "$f")" '{print $1 "  " base}' >> "dist-checksums/SHA256SUMS-${{ matrix.label }}.txt"
@@ -224,33 +188,33 @@ jobs:
 
   publish-checksums:
     name: Publish SHA256SUMS
-    needs: build-release
+    needs: [verify, build-release]
     runs-on: ubuntu-22.04
     if: startsWith(github.ref, 'refs/tags/v')
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           pattern: sha256sums-*
           merge-multiple: true
           path: checksums
-      - name: Upload merged SHA256SUMS.txt to Draft Release
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: notarized-macos-*
+          merge-multiple: true
+          path: macos-proof
+      - name: Verify both macOS artifacts before publishing the draft
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.verify.outputs.release-id }}
+          BUILD_COMMIT: ${{ needs.verify.outputs.commit }}
         run: |
+          set -euo pipefail
+          release="repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID"
           cat checksums/SHA256SUMS-*.txt | sort -k2 > SHA256SUMS.txt
-          REL_ID=$(gh api "repos/${GITHUB_REPOSITORY}/releases" --jq ".[] | select(.tag_name == \"${GITHUB_REF_NAME}\") | .id" | head -n1)
-          if [ -z "$REL_ID" ]; then
-            echo "::error::Release for ${GITHUB_REF_NAME} not found"
-            exit 1
-          fi
-          OLD_ASSET_ID=$(gh api "repos/${GITHUB_REPOSITORY}/releases/${REL_ID}/assets" --jq '.[] | select(.name == "SHA256SUMS.txt") | .id' | head -n1)
-          if [ -n "$OLD_ASSET_ID" ]; then
-            gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/assets/${OLD_ASSET_ID}"
-          fi
-          curl --fail --silent --show-error -X POST \
-            -H "Authorization: Bearer ${GH_TOKEN}" \
-            -H "Accept: application/vnd.github+json" \
-            -H "Content-Type: text/plain; charset=utf-8" \
-            --data-binary @SHA256SUMS.txt \
-            "https://uploads.github.com/repos/${GITHUB_REPOSITORY}/releases/${REL_ID}/assets?name=SHA256SUMS.txt" > /dev/null
-          gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${REL_ID}" -F draft=false -f target_commitish="${GITHUB_SHA}" > /dev/null
+          gh api "$release" | jq -e --arg tag "$GITHUB_REF_NAME" '.draft == true and .tag_name == $tag' > /dev/null
+          gh release upload "$GITHUB_REF_NAME" SHA256SUMS.txt --clobber
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" == "$BUILD_COMMIT" ]] || { echo "::error::Tag commit changed"; exit 1; }
+          gh api "$release" > "$RUNNER_TEMP/release.json"
+          node scripts/verify-macos-release.mjs "$RUNNER_TEMP/release.json" macos-proof SHA256SUMS.txt
+          gh api -X PATCH "$release" -F draft=false -f target_commitish="$BUILD_COMMIT" > /dev/null

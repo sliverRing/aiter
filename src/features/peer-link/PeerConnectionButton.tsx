@@ -3,21 +3,46 @@ import { useI18n } from '@/core/i18n';
 import { getShortcutKeycaps } from '@/core/shortcuts/registry';
 import { SkinIcon } from '@/design-system/icons';
 import { IconButton } from '@/design-system/primitives';
+import {
+  type PeerHealthTone,
+  healthDotClass,
+  isPeerReachable,
+  peerState,
+  rttTone,
+} from './peerHealth';
 import { usePeerLinkStore } from './store';
 
+function formatSummaryMs(ms: number): string {
+  return ms < 1 ? '<1' : String(Math.round(ms));
+}
+
 export function peerConnectionSummary(snapshot: PeerLinkStatusSnapshot | null) {
-  const peers =
-    snapshot?.trustedPeers.filter((peer) => peer.connected && peer.signatureValid) ?? [];
+  const valid = snapshot?.trustedPeers.filter((peer) => peer.signatureValid) ?? [];
+  const peers = valid.filter((peer) => peer.connected && isPeerReachable(peer));
+  const recovering = valid.some((peer) => {
+    const state = peerState(peer);
+    return state === 'reconnecting' || state === 'connecting';
+  });
   const active = snapshot?.kvm.activeTargetNodeId;
   const measured = (active ? peers.filter((peer) => peer.nodeId === active) : peers).flatMap(
     (peer) => (peer.rttMs === null ? [] : [peer.rttMs]),
   );
   const min = Math.min(...measured);
   const max = Math.max(...measured);
+  const degraded = peers.some((peer) => peerState(peer) === 'degraded');
+  const tone: PeerHealthTone =
+    measured.length > 0 ? rttTone(max) : peers.length > 0 ? 'good' : 'idle';
   return {
     count: peers.length,
+    recovering: peers.length === 0 && recovering,
     target: snapshot?.kvm.activeTargetName ?? null,
-    latency: measured.length === 0 ? '—' : min === max ? `${min} ms` : `${min}–${max} ms`,
+    tone: degraded && tone === 'good' ? 'warn' : tone,
+    latency:
+      measured.length === 0
+        ? '—'
+        : min === max
+          ? `${formatSummaryMs(min)} ms`
+          : `${formatSummaryMs(min)}–${formatSummaryMs(max)} ms`,
   };
 }
 
@@ -32,8 +57,8 @@ export function PeerConnectionButton({
 }) {
   const { t } = useI18n();
   const snapshot = usePeerLinkStore((s) => s.snapshot);
-  const { count, target, latency } = peerConnectionSummary(snapshot);
-  if (count === 0 && !target) {
+  const { count, recovering, target, tone, latency } = peerConnectionSummary(snapshot);
+  if (count === 0 && !target && !recovering) {
     return (
       <IconButton
         label={t('titlebar.peerLinkAria')}
@@ -47,19 +72,26 @@ export function PeerConnectionButton({
   }
   const status = target
     ? t('titlebar.peerKvmActive', { name: target })
-    : t('titlebar.peerConnectedCount', { count });
+    : recovering
+      ? t('peerLink.state.reconnecting')
+      : t('titlebar.peerConnectedCount', { count });
+  const dotTone: PeerHealthTone = recovering ? 'warn' : tone;
   return (
     <button
       type="button"
       data-no-drag
       data-active={open}
+      data-health={dotTone}
       aria-haspopup="dialog"
       aria-expanded={open}
       aria-label={`${t('titlebar.peerLinkAria')} · ${status} · ${t('titlebar.peerLatency')} ${latency}`}
       onClick={onClick}
       className={`glass-pill inline-flex h-[24px] min-w-0 cursor-pointer items-center gap-1.5 rounded-skin-sm px-2 text-[10.5px] font-medium text-primary hover:bg-hover ${open ? 'border-strong bg-active' : ''}`}
     >
-      <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-status-added" />
+      <span
+        aria-hidden="true"
+        className={`h-1.5 w-1.5 shrink-0 rounded-full ${healthDotClass(dotTone)} ${recovering ? 'animate-pulse' : ''}`}
+      />
       <span className="truncate">{status}</span>
       <span className="shrink-0 border-l border-subtle pl-1.5 font-mono text-muted tabular-nums">
         {latency}

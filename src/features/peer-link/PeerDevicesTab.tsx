@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 
 import type { PeerCapabilityScope, PeerLinkStatusSnapshot } from '@/core/contracts/generated';
-import { useI18n } from '@/core/i18n';
-import { clipboardWriteText } from '@/core/ipc';
+import { formatPeerError, useI18n } from '@/core/i18n';
+import { clipboardWriteText, normalizeIpcError } from '@/core/ipc';
 import { useLoginStartupStore } from '@/core/platform/loginStartup';
 import { showToast } from '@/core/toast';
 import { SkinIcon } from '@/design-system/icons';
@@ -24,6 +24,7 @@ export function PeerDevicesTab({ snapshot }: PeerDevicesTabProps) {
   const savingStartup = useLoginStartupStore((s) => s.saving);
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
   const busy = usePeerLinkStore((s) => s.busy);
+  const pending = usePeerLinkStore((s) => s.pending);
   const setEnabled = usePeerLinkStore((s) => s.setEnabled);
   const openPin = usePeerLinkStore((s) => s.openPin);
   const connectAndPair = usePeerLinkStore((s) => s.connectAndPair);
@@ -75,8 +76,12 @@ export function PeerDevicesTab({ snapshot }: PeerDevicesTabProps) {
 
   const handleCopyQuickCode = async () => {
     if (!snapshot.quickConnectCode) return;
-    await clipboardWriteText(snapshot.quickConnectCode);
-    showToast(t('peerLink.quickCodeCopiedToast'), 'info');
+    try {
+      await clipboardWriteText(snapshot.quickConnectCode);
+      showToast(t('peerLink.quickCodeCopiedToast'), 'info');
+    } catch (err: unknown) {
+      showToast(formatPeerError(normalizeIpcError(err), t), 'error');
+    }
   };
 
   const handlePairSubmit = async () => {
@@ -229,7 +234,7 @@ export function PeerDevicesTab({ snapshot }: PeerDevicesTabProps) {
                   </div>
                   <button
                     type="button"
-                    disabled={busy}
+                    disabled={Boolean(pending[peer.nodeId])}
                     onClick={() => void connectAndPair(peer.nodeId, '', 'own-device')}
                     className="skin-btn-primary h-[26px] shrink-0 cursor-pointer px-3.5 text-[11px] font-medium disabled:opacity-45"
                   >
@@ -381,7 +386,7 @@ export function PeerDevicesTab({ snapshot }: PeerDevicesTabProps) {
                 />
                 <button
                   type="button"
-                  disabled={busy || !targetInput.trim()}
+                  disabled={!targetInput.trim() || Boolean(pending[targetInput.trim()])}
                   onClick={() => void handlePairSubmit()}
                   className="skin-btn-primary h-[28px] shrink-0 cursor-pointer px-3 text-[11px] font-medium disabled:opacity-45"
                 >

@@ -1,32 +1,45 @@
+import { useToastStore } from '@/core/toast';
+
 export interface ClosedHistoryEntry {
   source: 'terminal' | 'peek' | 'workbench';
   restore: () => boolean | Promise<boolean>;
 }
 
-const MAX_CLOSED_HISTORY = 25;
+const MAX_CLOSED_HISTORY = 20;
 let closedHistory: ClosedHistoryEntry[] = [];
 
-export function pushClosedHistory(entry: ClosedHistoryEntry): void {
+function dismissUndoNotice(): void {
+  const { toast, clearToast } = useToastStore.getState();
+  if (toast?.action?.shortcut === 'terminal.reopenClosed') clearToast();
+}
+
+export function pushClosedHistory(entry: ClosedHistoryEntry): () => Promise<boolean> {
   closedHistory = [...closedHistory, entry].slice(-MAX_CLOSED_HISTORY);
+  dismissUndoNotice();
+  return () => restoreEntry(entry);
+}
+
+async function restoreEntry(entry: ClosedHistoryEntry): Promise<boolean> {
+  const index = closedHistory.indexOf(entry);
+  if (index < 0) return false;
+  closedHistory.splice(index, 1);
+  try {
+    return await entry.restore();
+  } catch {
+    return false;
+  }
 }
 
 export async function popAndRestoreClosedHistory(): Promise<boolean> {
-  while (closedHistory.length > 0) {
-    const entry = closedHistory[closedHistory.length - 1];
-    closedHistory = closedHistory.slice(0, -1);
-    if (!entry) continue;
-    try {
-      const ok = await entry.restore();
-      if (ok) return true;
-    } catch {
-      // Skip stale entries whose target pane/root was already removed
-    }
+  for (const entry of [...closedHistory].reverse()) {
+    if (await restoreEntry(entry)) return true;
   }
   return false;
 }
 
 export function clearClosedHistory(): void {
   closedHistory = [];
+  dismissUndoNotice();
 }
 
 export function peekClosedHistoryLength(): number {

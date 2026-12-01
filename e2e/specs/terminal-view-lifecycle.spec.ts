@@ -5,6 +5,59 @@ import { createDefaultMockSeed } from '../harness/mockWorkspaceData';
 const livePtyIds = (page: Page) =>
   page.evaluate(() => window.__AITER_E2E__.getSpawnedPtys().map((pty) => pty.ptyId));
 
+for (const platform of ['MacIntel', 'Win32']) {
+  test.describe(platform, () => {
+    test.beforeEach(async ({ page }) => {
+      await page.addInitScript((value) => {
+        Object.defineProperty(navigator, 'platform', { configurable: true, value });
+      }, platform);
+    });
+    test('关闭视图后可点撤回或按显示的快捷键恢复', async ({ appPage }) => {
+      const views = appPage.locator('header [data-strip-item]');
+      await appPage.getByRole('button', { name: '新建视图' }).click();
+      const close = () =>
+        views.filter({ hasText: '视图 2' }).getByRole('button', { name: '关闭视图' }).click();
+      await close();
+      await expect(views).toHaveCount(1);
+      const notice = appPage.getByRole('status').filter({ hasText: '已关闭「视图 2」' });
+      const mac = platform === 'MacIntel';
+      await expect(notice.locator('kbd')).toHaveText(
+        mac ? ['⌘', '⇧', 'T'] : ['Ctrl', 'Shift', 'T'],
+      );
+      await notice.getByRole('button', { name: '撤回', exact: true }).click();
+      await expect(views).toHaveCount(2);
+      await expect(views.last()).toContainText('视图 2');
+      await close();
+      await appPage.keyboard.press(mac ? 'Meta+Shift+t' : 'Control+Shift+t');
+      await expect(views).toHaveCount(2);
+      await expect(views.last()).toContainText('视图 2');
+    });
+  });
+}
+
+test('历史中心保留会话、命令和草稿三个入口', async ({ appPage }) => {
+  await appPage.keyboard.press('Meta+Shift+h');
+  const dialog = appPage.getByRole('tablist', { name: '历史记录' });
+  await expect(dialog).toBeVisible();
+  for (const label of ['AI 会话', '终端命令', '草稿历史']) {
+    await expect(dialog.getByText(label, { exact: true })).toBeVisible();
+  }
+  await expect(dialog.getByText('快照与模板', { exact: true })).toHaveCount(0);
+});
+
+test('切换活动视图后立即退出也会保存刚选中的视图', async ({ appPage }) => {
+  await appPage.getByRole('button', { name: '新建视图' }).click();
+  const firstView = appPage.locator('header [data-strip-item]').first().getByRole('button').first();
+  const saved = await firstView.evaluate(async (button) => {
+    if (!(button instanceof HTMLButtonElement)) throw new Error('缺少视图按钮');
+    button.click();
+    await Promise.resolve();
+    const layout = window.__AITER_E2E__.getSavedProjectConfig().lastLayout;
+    return layout?.tabs.find((tab) => tab.id === layout.activeTabId)?.title;
+  });
+  expect(saved).toBe('视图 1');
+});
+
 test('切换已运行的视图沿用终端、绘制资源与字符网格', async ({ appPage }) => {
   const launch = () =>
     appPage

@@ -7,6 +7,9 @@ mod kvm_channel;
 pub mod kvm_coordinator;
 pub mod kvm_pointer;
 pub mod kvm_wire;
+mod link_health;
+mod link_runtime;
+mod net_watch;
 pub mod pairing;
 pub mod session_loops;
 pub mod transport;
@@ -25,15 +28,15 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{oneshot, watch};
 
 use crate::contracts::{
-    PairingSessionView, PeerBeamItem, PeerBeamSendRequest, PeerCapabilityScope,
-    PeerGrantUpdateRequest, PeerLinkStatusSnapshot, PeerPairingDirection, PeerPairingPhase,
+    PairingSessionView, PeerBeamItem, PeerCapabilityScope, PeerGrantUpdateRequest,
+    PeerLinkStatusSnapshot, PeerPairingDirection, PeerPairingPhase,
 };
 use crate::error::{AppError, ErrorCode};
 use crate::services::config_io::{read_json_or_default, write_json_atomic};
 use crate::services::history::HistoryService;
 use crate::services::platform::secret_store::SecretStore;
 
-use self::beam::{accept_held_beam, build_outbound_beam};
+use self::beam::{BeamRuntime, StoredBeam};
 use self::discovery::{
     encode_quick_connect_uri, enumerate_local_ipv4s, run_discovery_loop, DiscoveryTable,
 };
@@ -47,7 +50,7 @@ use self::pairing::{
 };
 use self::session_loops::{activate_trusted_session, spawn_inbound_connection_router};
 use self::transport::{
-    bind_quic_endpoint, build_quic_client_config, build_quic_server_config, deliver_beam,
+    bind_quic_endpoint, build_quic_client_config, build_quic_server_config, canonical_remote,
     dial_first_reachable, extract_peer_node_id, open_tagged_bi, read_json_frame, write_json_frame,
     STREAM_TAG_PAIRING,
 };
@@ -61,7 +64,7 @@ pub(crate) fn peer_rt() -> Result<&'static tokio::runtime::Runtime, AppError> {
     static RT: OnceLock<Option<tokio::runtime::Runtime>> = OnceLock::new();
     RT.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
+            .worker_threads(4)
             .thread_name("aiter-peer-rt")
             .enable_all()
             .build()
@@ -87,6 +90,8 @@ pub trait PeerLinkEventSink: Send + Sync {
     fn on_beam_received(&self, item: PeerBeamItem);
     fn on_latency(&self, node_id: &str, rtt_ms: u32);
     fn on_paired(&self, window: &str, scope: PeerCapabilityScope);
+    /// Throttled Beam transfer progress (`peer-beam-progress`).
+    fn on_beam_progress(&self, _progress: &crate::contracts::PeerBeamProgress) {}
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -127,7 +132,12 @@ struct PairedWindow {
 
 pub(crate) struct LivePeerEntry {
     pub(crate) conn: Connection,
+    /// Smoothed RTT (`Connection::rtt()`, sampled every second) in whole ms; `0` means <1ms.
     pub(crate) rtt_ms: Option<u32>,
+    /// Whether this node dialed the connection (used for duplicate arbitration).
+    pub(crate) outbound: bool,
+    /// RTT hysteresis gate for KVM eligibility.
+    pub(crate) kvm_gate: link_health::KvmHysteresis,
     pub(crate) screen_size: Option<(u32, u32)>,
     pub(crate) pointer_screen: Option<kvm_pointer::Screen>,
     pub(crate) input: kvm_channel::KvmChannel,
@@ -150,6 +160,13 @@ pub struct PeerLinkService {
     pub(crate) sink: Arc<dyn PeerLinkEventSink>,
     self_weak: RwLock<Weak<Self>>,
     kvm_status_updates: OnceLock<tokio::sync::mpsc::Sender<()>>,
+    /// Coalescing queue for the dedicated KVM reconcile thread (keeps spawn/probe/stop off tokio).
+    kvm_refresh_tx: OnceLock<std::sync::mpsc::SyncSender<()>>,
+    /// Per trusted peer dial backoff / in-flight bookkeeping.
+    pub(crate) dial_states: Mutex<HashMap<String, link_health::DialState>>,
+    /// Wakes the auto-reconnect loop immediately (wake, network change, manual connect).
+    pub(crate) reconnect_now: tokio::sync::Notify,
+    net_watch_stop: Mutex<Option<Arc<AtomicBool>>>,
     enabled: AtomicBool,
     quic_port: AtomicU16,
     pub(crate) endpoint: Mutex<Option<Endpoint>>,
@@ -158,7 +175,9 @@ pub struct PeerLinkService {
     paired_windows: Mutex<HashMap<String, PairedWindow>>,
     pub(crate) inbound_decision_tx: Mutex<Option<PendingConfirmation>>,
     pub(crate) recent_beams: Mutex<VecDeque<PeerBeamItem>>,
-    pub(crate) held_beams: Mutex<HashMap<String, Vec<u8>>>,
+    pub(crate) held_beams: Mutex<HashMap<String, StoredBeam>>,
+    pub(crate) full_texts: Mutex<HashMap<String, StoredBeam>>,
+    pub(crate) beam_runtime: Arc<BeamRuntime>,
 }
 
 impl PeerLinkService {
@@ -193,6 +212,10 @@ impl PeerLinkService {
             sink,
             self_weak: RwLock::new(Weak::new()),
             kvm_status_updates: OnceLock::new(),
+            kvm_refresh_tx: OnceLock::new(),
+            dial_states: Mutex::new(HashMap::new()),
+            reconnect_now: tokio::sync::Notify::new(),
+            net_watch_stop: Mutex::new(None),
             enabled: AtomicBool::new(false),
             quic_port: AtomicU16::new(0),
             endpoint: Mutex::new(None),
@@ -202,6 +225,8 @@ impl PeerLinkService {
             inbound_decision_tx: Mutex::new(None),
             recent_beams: Mutex::new(VecDeque::new()),
             held_beams: Mutex::new(HashMap::new()),
+            full_texts: Mutex::new(HashMap::new()),
+            beam_runtime: Arc::new(BeamRuntime::default()),
         });
         if let Ok(mut w) = svc.self_weak.write() {
             *w = Arc::downgrade(&svc);
@@ -240,15 +265,24 @@ impl PeerLinkService {
             .then(|| encode_quick_connect_uri(&local_ips, port, pin.as_deref()));
 
         let mut live_rtt = HashMap::new();
+        let mut live_facts = HashMap::new();
         let mut peer_screens = HashMap::new();
         if let Ok(map) = self.live_peers.read() {
             for (k, v) in map.iter() {
                 live_rtt.insert(k.clone(), v.rtt_ms);
+                live_facts.insert(
+                    k.clone(),
+                    link_health::LiveLinkFacts {
+                        has_rtt: v.rtt_ms.is_some(),
+                        kvm_eligible: v.kvm_gate.eligible(),
+                    },
+                );
                 if let Some(sz) = v.screen_size {
                     peer_screens.insert(k.clone(), sz);
                 }
             }
         }
+        let connection_states = self.connection_states(&live_facts);
         let recent_beams = self
             .recent_beams
             .lock()
@@ -270,7 +304,11 @@ impl PeerLinkService {
             } else {
                 Vec::new()
             },
-            trusted_peers: self.trust_store.list_views(&live_rtt, &peer_screens),
+            trusted_peers: self.trust_store.list_views(
+                &live_rtt,
+                &connection_states,
+                &peer_screens,
+            ),
             active_pairing: self.pairing.active_view(),
             recent_beams,
             kvm: self.kvm.status(),
@@ -340,7 +378,7 @@ impl PeerLinkService {
             pairing: Arc::clone(&self.pairing),
         });
         let server_cfg = build_quic_server_config(identity, gate)?;
-        let (endpoint, port) = bind_quic_endpoint(server_cfg)?;
+        let (endpoint, port) = bind_quic_endpoint(&server_cfg)?;
         let (tx, rx) = watch::channel(false);
         self.save_prefs(true)?;
 
@@ -384,21 +422,8 @@ impl PeerLinkService {
             }
         });
 
-        let reconn_svc = Arc::clone(self);
-        let mut reconn_rx = rx;
-        rt.spawn(async move {
-            let mut tick = tokio::time::interval(Duration::from_secs(3));
-            loop {
-                tokio::select! {
-                    changed = reconn_rx.changed() => {
-                        if changed.is_err() || *reconn_rx.borrow() { break; }
-                    }
-                    _ = tick.tick() => {
-                        reconn_svc.try_autoconnect_trusted_peers().await;
-                    }
-                }
-            }
-        });
+        self.spawn_reconnect_loop(rt, rx);
+        self.start_net_watch();
 
         Ok(())
     }
@@ -497,7 +522,7 @@ impl PeerLinkService {
             peer_short_id: format_short_node_id(&peer_id),
             peer_name: reply.display_name.clone(),
             peer_platform: reply.platform.clone(),
-            peer_addr: conn.remote_address().to_string(),
+            peer_addr: canonical_remote(&conn).to_string(),
             direction: PeerPairingDirection::Outgoing,
             phase: PeerPairingPhase::AwaitingConfirm,
             pin_code: (!is_direct_knock).then(|| format_pin_display(&six_pin)),
@@ -549,7 +574,7 @@ impl PeerLinkService {
             &reply.display_name,
             &reply.platform,
             final_scope,
-            Some(conn.remote_address().to_string()),
+            Some(canonical_remote(&conn).to_string()),
             initial_edge,
         )?;
         let _ = self.history.record_peer_audit(
@@ -557,11 +582,12 @@ impl PeerLinkService {
             &reply.display_name,
             "peer_paired_outbound",
             &format!("SAS {sas}"),
-            Some(&conn.remote_address().to_string()),
+            Some(&canonical_remote(&conn).to_string()),
         );
         let sess_svc = Arc::clone(self);
         peer_rt()?.spawn(async move {
-            activate_trusted_session(sess_svc, peer_id, conn, Some((window, final_scope))).await;
+            activate_trusted_session(sess_svc, peer_id, conn, Some((window, final_scope)), true)
+                .await;
         });
         Ok(self.snapshot())
     }
@@ -641,7 +667,7 @@ impl PeerLinkService {
                 self.push_topology_to_peer(&rec.node_id, rec.kvm_edge, rec.kvm_offset);
             }
         }
-        self.refresh_kvm_targets();
+        self.request_kvm_refresh();
         self.notify_state_changed();
         Ok(self.snapshot())
     }
@@ -663,47 +689,7 @@ impl PeerLinkService {
         if let Ok(mut pending) = self.paired_windows.lock() {
             pending.remove(node_id);
         }
-        self.refresh_kvm_targets();
-        self.notify_state_changed();
-        Ok(self.snapshot())
-    }
-
-    pub async fn send_beam(
-        self: &Arc<Self>,
-        req: PeerBeamSendRequest,
-    ) -> Result<PeerLinkStatusSnapshot, AppError> {
-        let target_id = req.target_node_id.trim().to_ascii_lowercase();
-        if self.trust_store.verified_scope(&target_id).is_none() {
-            return Err(AppError::new(
-                ErrorCode::PeerAuthFailed,
-                "Target peer is not trusted",
-            ));
-        }
-        let pkt = build_outbound_beam(&req)?;
-        let conn = self.ensure_peer_connected(&target_id).await?;
-        deliver_beam(&conn, pkt).await?;
-        Ok(self.snapshot())
-    }
-
-    pub fn respond_beam(
-        &self,
-        beam_id: &str,
-        accept: bool,
-    ) -> Result<PeerLinkStatusSnapshot, AppError> {
-        let raw_opt = self
-            .held_beams
-            .lock()
-            .ok()
-            .and_then(|mut m| m.remove(beam_id));
-        if let Ok(mut q) = self.recent_beams.lock() {
-            if accept {
-                if let (Some(item), Some(raw)) = (q.iter_mut().find(|i| i.id == beam_id), raw_opt) {
-                    accept_held_beam(item, &raw)?;
-                }
-            } else {
-                q.retain(|i| i.id != beam_id);
-            }
-        }
+        self.request_kvm_refresh();
         self.notify_state_changed();
         Ok(self.snapshot())
     }
@@ -746,6 +732,20 @@ impl PeerLinkService {
     }
 
     fn stop_runtime(&self) {
+        if self.enabled.load(Ordering::SeqCst) {
+            if let Ok(identity) = self.identity.signer() {
+                discovery::send_bye_beacon(
+                    identity,
+                    &self.display_name,
+                    &self.platform,
+                    self.quic_port.load(Ordering::SeqCst),
+                );
+            }
+        }
+        self.stop_net_watch();
+        if let Ok(mut dials) = self.dial_states.lock() {
+            dials.clear();
+        }
         self.enabled.store(false, Ordering::SeqCst);
         self.quic_port.store(0, Ordering::SeqCst);
         self.kvm.stop_all(&self.as_kvm_weak_sink());

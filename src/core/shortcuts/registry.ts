@@ -422,6 +422,27 @@ export function getShortcutKeycaps(id: ActionId): string[] {
   return isMacPlatform() ? entry.macKeycap : entry.winKeycap;
 }
 
+/** Inline (non-global) key hints shown inside the Peer Link modal. */
+export type PeerInlineKeyId = 'beamSendText' | 'dismissModal';
+
+const PEER_INLINE_KEYCAPS: Record<PeerInlineKeyId, { mac: string[]; win: string[] }> = {
+  beamSendText: { mac: ['Cmd', 'Enter'], win: ['Ctrl', 'Enter'] },
+  dismissModal: { mac: ['Esc'], win: ['Esc'] },
+};
+
+export function getPeerInlineKeycaps(id: PeerInlineKeyId): string[] {
+  const entry = PEER_INLINE_KEYCAPS[id];
+  return isMacPlatform() ? entry.mac : entry.win;
+}
+
+/** `Cmd+Enter` on macOS, `Ctrl+Enter` elsewhere — matches {@link getPeerInlineKeycaps}. */
+export function isPeerBeamSendTextKey(
+  e: Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey'>,
+): boolean {
+  if (e.key !== 'Enter' || e.altKey || e.shiftKey) return false;
+  return isMacPlatform() ? e.metaKey : e.ctrlKey;
+}
+
 export function matchDetachedPeekAction(
   e: Pick<KeyboardEvent, 'key' | 'code' | 'metaKey' | 'ctrlKey' | 'shiftKey' | 'altKey'>,
 ): ActionId | null {

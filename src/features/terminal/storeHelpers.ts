@@ -7,7 +7,6 @@ import type {
   PaneStatus,
   ProjectLastLayout,
   PtyProgress,
-  SavedTabLayout,
   SessionCliKind,
   SshEnvTag,
   SshHostConfig,
@@ -18,25 +17,16 @@ import { type SplitNode, collectLeafPaneIds, serializeLayout } from './splitTree
 import { getWorkbenchBridge } from './workbenchBridge';
 import { readPaneTailSync } from './xtermHelpers';
 
-export const MAX_CLOSED_STACK = 20;
-
-export type ClosedItem =
-  | {
-      kind: 'pane';
-      tabId: string;
-      title: string;
-      presetId: string | null;
-      liveCwd: string | null;
-      worktreeRoot: string | null;
-      worktreeBranch: string | null;
-      aiSessionId: string | null;
-      ghostTailLines: string[];
-    }
-  | {
-      kind: 'tab';
-      tabIndex: number;
-      savedTab: SavedTabLayout;
-    };
+export interface ClosedPane {
+  tabId: string;
+  title: string;
+  presetId: string | null;
+  liveCwd: string | null;
+  worktreeRoot: string | null;
+  worktreeBranch: string | null;
+  aiSessionId: string | null;
+  ghostTailLines: string[];
+}
 
 export type PaneMode = 'resume-skeleton' | 'launcher' | 'terminal' | 'workbench';
 

@@ -1,3 +1,5 @@
+import { useState } from 'react';
+
 import type {
   KvmEdgeSide,
   KvmModifierProfile,
@@ -17,6 +19,14 @@ import {
 } from '@/design-system/primitives';
 import { useSkinStore } from '@/skins';
 import { KvmDisplayStage, formatPeerPlatform } from './KvmDisplayStage';
+import {
+  captureIssueLabel,
+  isPeerReachable,
+  peerBadgeTone,
+  peerDotStatus,
+  peerState,
+  peerStatusText,
+} from './peerHealth';
 import { usePeerLinkStore } from './store';
 
 export interface KvmTopologyCardProps {
@@ -29,8 +39,11 @@ export function KvmTopologyCard({ snapshot }: KvmTopologyCardProps) {
   const { t } = useI18n();
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
   const busy = usePeerLinkStore((s) => s.busy);
+  const pending = usePeerLinkStore((s) => s.pending);
+  const dropTargetNodeId = usePeerLinkStore((s) => s.dropTargetNodeId);
   const setEnabled = usePeerLinkStore((s) => s.setEnabled);
   const connectAndPair = usePeerLinkStore((s) => s.connectAndPair);
+  const connectPeer = usePeerLinkStore((s) => s.connectPeer);
   const checkAccessibility = usePeerLinkStore((s) => s.checkAccessibility);
   const waitingForAccessibility = usePeerLinkStore((s) => s.waitingForAccessibility);
   const requestedAccessibility = usePeerLinkStore((s) => s.requestedAccessibility);
@@ -38,6 +51,7 @@ export function KvmTopologyCard({ snapshot }: KvmTopologyCardProps) {
   const toggleKvmLock = usePeerLinkStore((s) => s.toggleKvmLock);
   const updateGrant = usePeerLinkStore((s) => s.updateGrant);
   const revokePeer = usePeerLinkStore((s) => s.revokePeer);
+  const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
 
   const isMac = isMacPlatform();
   const { kvm, trustedPeers } = snapshot;
@@ -58,9 +72,39 @@ export function KvmTopologyCard({ snapshot }: KvmTopologyCardProps) {
     });
   };
 
+  const showAccessBanner = isMac && !kvm.accessibilityGranted;
+
   return (
     <div className="space-y-4 text-[12px]">
-      {isMac && !kvm.accessibilityGranted ? (
+      {kvm.captureIssue ? (
+        <div className="skin-card-section flex flex-wrap items-center justify-between gap-3 border-strong px-4 py-2.5">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <SkinIcon
+              name="peer-kvm"
+              size={16}
+              packId={packId}
+              className="shrink-0 text-status-modified"
+            />
+            <span className="text-[11.5px] text-secondary">
+              {captureIssueLabel(kvm.captureIssue, t)}
+            </span>
+          </div>
+          {isMac && kvm.captureIssue === 'event-tap-unavailable' ? (
+            <button
+              type="button"
+              disabled={checkingAccessibility}
+              onClick={() => void checkAccessibility(true)}
+              className="skin-btn-primary h-[26px] shrink-0 cursor-pointer px-3 text-[11px] font-medium disabled:opacity-45"
+            >
+              {t(
+                requestedAccessibility ? 'peerLink.kvmOpenSettings' : 'peerLink.kvmGrantAccessBtn',
+              )}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
+      {showAccessBanner && kvm.captureIssue !== 'event-tap-unavailable' ? (
         <div className="skin-card-section flex flex-wrap items-center justify-between gap-3 border-strong px-4 py-2.5">
           <div className="flex min-w-0 items-center gap-2.5">
             <SkinIcon
@@ -89,6 +133,7 @@ export function KvmTopologyCard({ snapshot }: KvmTopologyCardProps) {
       <KvmDisplayStage
         snapshot={snapshot}
         busy={busy}
+        dropTargetNodeId={dropTargetNodeId}
         onToggleLock={() => void toggleKvmLock()}
         onEnableLink={() => void setEnabled(true)}
         onQuickConnect={(nodeId) => void connectAndPair(nodeId, '', 'own-device')}
@@ -106,6 +151,23 @@ export function KvmTopologyCard({ snapshot }: KvmTopologyCardProps) {
           <div className="skin-card-section divide-y divide-subtle/60">
             {trustedPeers.map((peer) => {
               const isOwn = peer.scope === 'own-device';
+              const state = peerState(peer);
+              const pendingOp = pending[peer.nodeId];
+              const isConfirmingRevoke = confirmRevokeId === peer.nodeId;
+              const waitReason =
+                isOwn && peer.signatureValid
+                  ? state === 'offline'
+                    ? t('peerLink.kvmWaitOffline')
+                    : state === 'connecting' || state === 'reconnecting'
+                      ? t('peerLink.kvmWaitConnecting')
+                      : state === 'degraded'
+                        ? t('peerLink.kvmWaitLatency')
+                        : kvm.captureIssue
+                          ? captureIssueLabel(kvm.captureIssue, t)
+                          : showAccessBanner
+                            ? t('peerLink.kvmWaitAccess')
+                            : null
+                  : null;
               return (
                 <div
                   key={peer.nodeId}
@@ -113,23 +175,19 @@ export function KvmTopologyCard({ snapshot }: KvmTopologyCardProps) {
                 >
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
-                      <StatusDot
-                        status={peer.connected ? 'running' : 'idle'}
-                        label={peer.displayName}
-                      />
+                      <StatusDot status={peerDotStatus(peer)} label={peer.displayName} />
                       <span className="truncate text-[12.5px] font-medium text-primary">
                         {peer.displayName}
                       </span>
                       {snapshot.nodeId && !peer.signatureValid ? (
                         <Badge tone="deleted">{t('peerLink.tamperedBadge')}</Badge>
-                      ) : peer.connected && peer.rttMs !== null ? (
-                        <Badge mono tone={peer.rttMs < 50 ? 'added' : 'modified'}>
-                          {peer.rttMs}ms
-                        </Badge>
-                      ) : peer.connected ? (
-                        <Badge tone="added">{t('peerLink.statusConnecting')}</Badge>
                       ) : (
-                        <Badge tone="neutral">{t('peerLink.statusOffline')}</Badge>
+                        <Badge
+                          mono={isPeerReachable(peer) && peer.rttMs !== null}
+                          tone={peerBadgeTone(peer)}
+                        >
+                          {peerStatusText(peer, t)}
+                        </Badge>
                       )}
                     </div>
                     <div className="mt-0.5 pl-4 font-mono text-[10.5px] text-muted">
@@ -138,10 +196,27 @@ export function KvmTopologyCard({ snapshot }: KvmTopologyCardProps) {
                         ? ` · ${peer.peerScreenWidth}×${peer.peerScreenHeight}`
                         : ''}
                       {peer.lastAddr ? ` · ${peer.lastAddr}` : ''}
+                      {waitReason ? (
+                        <span
+                          className={state === 'offline' ? 'text-muted' : 'text-status-modified'}
+                        >
+                          {` · ${waitReason}`}
+                        </span>
+                      ) : null}
                     </div>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
+                    {peer.signatureValid && state === 'offline' ? (
+                      <button
+                        type="button"
+                        disabled={Boolean(pendingOp)}
+                        onClick={() => void connectPeer(peer.nodeId)}
+                        className="skin-btn-primary h-[24px] cursor-pointer px-2.5 text-[11px] font-medium disabled:opacity-45"
+                      >
+                        {t('peerLink.connectPeerBtn')}
+                      </button>
+                    ) : null}
                     {isOwn ? (
                       <>
                         {peer.kvmOffset !== 0 ? (
@@ -219,13 +294,37 @@ export function KvmTopologyCard({ snapshot }: KvmTopologyCardProps) {
                         className="w-[156px]"
                       />
                     )}
-                    <button
-                      type="button"
-                      onClick={() => void revokePeer(peer.nodeId)}
-                      className="glass-pill h-[24px] cursor-pointer rounded-skin-sm px-2 text-[11px] text-muted transition-colors hover:border-strong hover:text-status-deleted"
-                    >
-                      {t('peerLink.revokeBtn')}
-                    </button>
+                    {isConfirmingRevoke ? (
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={Boolean(pendingOp)}
+                          onClick={() => {
+                            setConfirmRevokeId(null);
+                            void revokePeer(peer.nodeId);
+                          }}
+                          className="glass-pill h-[24px] cursor-pointer rounded-skin-sm border-strong px-2 text-[11px] font-medium text-status-deleted disabled:opacity-45"
+                        >
+                          {t('peerLink.revokeConfirmBtn')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmRevokeId(null)}
+                          className="glass-pill h-[24px] cursor-pointer rounded-skin-sm px-2 text-[11px] text-muted hover:text-primary"
+                        >
+                          {t('peerLink.beamCancelBtn')}
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={Boolean(pendingOp)}
+                        onClick={() => setConfirmRevokeId(peer.nodeId)}
+                        className="glass-pill h-[24px] cursor-pointer rounded-skin-sm px-2 text-[11px] text-muted transition-colors hover:border-strong hover:text-status-deleted disabled:opacity-45"
+                      >
+                        {t('peerLink.revokeBtn')}
+                      </button>
+                    )}
                   </div>
                 </div>
               );

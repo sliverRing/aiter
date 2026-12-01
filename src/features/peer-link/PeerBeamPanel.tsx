@@ -1,20 +1,27 @@
 import { useEffect, useState } from 'react';
 
 import type { PeerBeamItem, PeerLinkStatusSnapshot } from '@/core/contracts/generated';
-import { formatAppError, useI18n } from '@/core/i18n';
+import { formatPeerError, peerReasonMessage, useI18n } from '@/core/i18n';
 import {
   clipboardWriteText,
   normalizeIpcError,
+  peerLinkGetBeamText,
   peerLinkRevealBeam,
   pickLocalUploadFiles,
 } from '@/core/ipc';
-import { getRevealInOsKey, getShortcutKeycaps, isMacPlatform } from '@/core/shortcuts/registry';
+import {
+  getPeerInlineKeycaps,
+  getRevealInOsKey,
+  getShortcutKeycaps,
+  isPeerBeamSendTextKey,
+} from '@/core/shortcuts/registry';
 import { showToast } from '@/core/toast';
 import { abbreviatePath } from '@/core/utils';
 import { FileTypeIcon, SkinIcon } from '@/design-system/icons';
 import { Badge, IconButton, Keycap, StatusDot } from '@/design-system/primitives';
 import { useSkinStore } from '@/skins';
 import { formatPeerPlatform } from './KvmDisplayStage';
+import { formatRtt, isPeerReachable, peerDotStatus } from './peerHealth';
 import { usePeerLinkStore } from './store';
 
 export interface PeerBeamPanelProps {
@@ -38,25 +45,33 @@ function formatBeamTime(ms: number): string {
 export function PeerBeamPanel({ snapshot }: PeerBeamPanelProps) {
   const { t } = useI18n();
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
-  const busy = usePeerLinkStore((s) => s.busy);
+  const transfers = usePeerLinkStore((s) => s.transfers);
+  const dropTargetNodeId = usePeerLinkStore((s) => s.dropTargetNodeId);
   const setActiveTab = usePeerLinkStore((s) => s.setActiveTab);
   const sendBeam = usePeerLinkStore((s) => s.sendBeam);
+  const sendFiles = usePeerLinkStore((s) => s.sendFiles);
+  const cancelBeam = usePeerLinkStore((s) => s.cancelBeam);
   const respondBeam = usePeerLinkStore((s) => s.respondBeam);
 
   const validPeers = snapshot.trustedPeers.filter((p) => p.signatureValid);
   const [targetId, setTargetId] = useState<string>(validPeers[0]?.nodeId ?? '');
   const [textDraft, setTextDraft] = useState('');
+  const [fullTexts, setFullTexts] = useState<Record<string, string>>({});
+  const [expandedTexts, setExpandedTexts] = useState<Record<string, boolean>>({});
+  const [loadingTexts, setLoadingTexts] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     if (!targetId || !validPeers.some((p) => p.nodeId === targetId)) {
-      const preferred = validPeers.find((p) => p.connected) ?? validPeers[0];
+      const preferred = validPeers.find((p) => isPeerReachable(p)) ?? validPeers[0];
       setTargetId(preferred?.nodeId ?? '');
     }
   }, [targetId, validPeers]);
 
   const selectedPeer = validPeers.find((p) => p.nodeId === targetId);
   const revealLabel = t(getRevealInOsKey());
-  const sendModKeys = [isMacPlatform() ? 'Cmd' : 'Ctrl', 'Enter'];
+  const sendModKeys = getPeerInlineKeycaps('beamSendText');
+  const transferList = Object.values(transfers);
+  const isDropOver = Boolean(selectedPeer && dropTargetNodeId === selectedPeer.nodeId);
 
   const handleSendClipboard = async () => {
     if (!selectedPeer) return;
@@ -74,17 +89,7 @@ export function PeerBeamPanel({ snapshot }: PeerBeamPanelProps) {
   const handlePickFiles = async () => {
     if (!selectedPeer) return;
     const files = await pickLocalUploadFiles(t('peerLink.beamPickFileBtn'));
-    for (const filePath of files) {
-      await sendBeam(
-        {
-          targetNodeId: selectedPeer.nodeId,
-          text: null,
-          filePath,
-          fromClipboard: false,
-        },
-        selectedPeer.displayName,
-      );
-    }
+    await sendFiles(selectedPeer.nodeId, files, selectedPeer.displayName);
   };
 
   const handleSendText = async () => {
@@ -101,26 +106,65 @@ export function PeerBeamPanel({ snapshot }: PeerBeamPanelProps) {
     if (ok) setTextDraft('');
   };
 
-  const handleCopyText = async (text: string) => {
-    await clipboardWriteText(text);
-    showToast(t('peerLink.beamCopiedTextToast'), 'info');
+  const handleToggleFullText = async (item: PeerBeamItem) => {
+    if (expandedTexts[item.id]) {
+      setExpandedTexts((prev) => ({ ...prev, [item.id]: false }));
+      return;
+    }
+    if (item.id in fullTexts) {
+      setExpandedTexts((prev) => ({ ...prev, [item.id]: true }));
+      return;
+    }
+    setLoadingTexts((prev) => ({ ...prev, [item.id]: true }));
+    try {
+      const full = await peerLinkGetBeamText(item.id);
+      setFullTexts((prev) => ({ ...prev, [item.id]: full }));
+      setExpandedTexts((prev) => ({ ...prev, [item.id]: true }));
+    } catch (err: unknown) {
+      showToast(formatPeerError(normalizeIpcError(err), t), 'error');
+    } finally {
+      setLoadingTexts((prev) => ({ ...prev, [item.id]: false }));
+    }
+  };
+
+  const handleCopyText = async (item: PeerBeamItem, fallbackText: string) => {
+    try {
+      let text = fullTexts[item.id] ?? fallbackText;
+      if (item.textTruncated && !(item.id in fullTexts)) {
+        text = await peerLinkGetBeamText(item.id);
+        setFullTexts((prev) => ({ ...prev, [item.id]: text }));
+      }
+      await clipboardWriteText(text);
+      showToast(t('peerLink.beamCopiedTextToast'), 'info');
+    } catch (err: unknown) {
+      showToast(formatPeerError(normalizeIpcError(err), t), 'error');
+    }
   };
 
   const handleCopyPath = async (path: string) => {
-    await clipboardWriteText(path);
-    showToast(t('peerLink.beamCopiedPathToast'), 'info');
+    try {
+      await clipboardWriteText(path);
+      showToast(t('peerLink.beamCopiedPathToast'), 'info');
+    } catch (err: unknown) {
+      showToast(formatPeerError(normalizeIpcError(err), t), 'error');
+    }
   };
 
   const handleRevealFile = async (item: PeerBeamItem) => {
     try {
       await peerLinkRevealBeam(item.id);
     } catch (err: unknown) {
-      showToast(formatAppError(normalizeIpcError(err), t), 'error');
+      showToast(formatPeerError(normalizeIpcError(err), t), 'error');
     }
   };
 
   return (
-    <div className="space-y-4 text-[12px]">
+    <div data-peer-drop-node={selectedPeer?.nodeId} className="space-y-4 text-[12px]">
+      {isDropOver && selectedPeer ? (
+        <div className="skin-card-section flex items-center justify-center border-strong bg-active/35 px-4 py-2.5 text-[12px] font-medium text-accent-alt">
+          {t('peerLink.beamDropHint', { name: selectedPeer.displayName })}
+        </div>
+      ) : null}
       {validPeers.length === 0 ? (
         <div className="skin-card-section flex flex-wrap items-center justify-between gap-3 px-4 py-3">
           <div className="flex min-w-0 items-center gap-2.5">
@@ -160,11 +204,13 @@ export function PeerBeamPanel({ snapshot }: PeerBeamPanelProps) {
                     : 'text-secondary hover:text-primary',
                 ].join(' ')}
               >
-                <StatusDot status={peer.connected ? 'running' : 'idle'} label={peer.displayName} />
+                <StatusDot status={peerDotStatus(peer)} label={peer.displayName} />
                 <span className="max-w-[160px] truncate">{peer.displayName}</span>
                 <span className="font-mono text-[10px] text-muted">
                   {formatPeerPlatform(peer.platform)}
-                  {peer.connected && peer.rttMs !== null ? ` · ${peer.rttMs}ms` : ''}
+                  {isPeerReachable(peer) && peer.rttMs !== null
+                    ? ` · ${formatRtt(peer.rttMs)}`
+                    : ''}
                 </span>
               </button>
             );
@@ -175,7 +221,7 @@ export function PeerBeamPanel({ snapshot }: PeerBeamPanelProps) {
       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
         <button
           type="button"
-          disabled={!selectedPeer || busy}
+          disabled={!selectedPeer}
           onClick={() => void handlePickFiles()}
           className="skin-card-section group flex cursor-pointer items-center gap-3 px-3.5 py-3 text-left transition-colors hover:border-strong hover:bg-hover/45 disabled:cursor-not-allowed disabled:opacity-45"
         >
@@ -194,7 +240,7 @@ export function PeerBeamPanel({ snapshot }: PeerBeamPanelProps) {
 
         <button
           type="button"
-          disabled={!selectedPeer || busy}
+          disabled={!selectedPeer}
           onClick={() => void handleSendClipboard()}
           className="skin-card-section group flex cursor-pointer items-center gap-3 px-3.5 py-3 text-left transition-colors hover:border-strong hover:bg-hover/45 disabled:cursor-not-allowed disabled:opacity-45"
         >
@@ -221,7 +267,7 @@ export function PeerBeamPanel({ snapshot }: PeerBeamPanelProps) {
           value={textDraft}
           onChange={(e) => setTextDraft(e.target.value)}
           onKeyDown={(e) => {
-            if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+            if (isPeerBeamSendTextKey(e)) {
               e.preventDefault();
               void handleSendText();
             }
@@ -233,7 +279,7 @@ export function PeerBeamPanel({ snapshot }: PeerBeamPanelProps) {
           <Keycap keys={sendModKeys} />
           <button
             type="button"
-            disabled={!selectedPeer || !textDraft.trim() || busy}
+            disabled={!selectedPeer || !textDraft.trim()}
             onClick={() => void handleSendText()}
             className="skin-btn-primary inline-flex h-[26px] cursor-pointer items-center gap-1.5 px-3 text-[11px] font-medium disabled:opacity-45"
           >
@@ -241,6 +287,87 @@ export function PeerBeamPanel({ snapshot }: PeerBeamPanelProps) {
           </button>
         </div>
       </div>
+
+      {transferList.length > 0 ? (
+        <section className="space-y-1.5">
+          <div className="flex items-center justify-between px-0.5">
+            <h3 className="text-[11px] font-semibold text-muted">
+              {t('peerLink.beamTransfersTitle')}
+            </h3>
+            <Badge mono>{transferList.length}</Badge>
+          </div>
+          <div className="skin-card-section divide-y divide-subtle/60">
+            {transferList.map((tr) => {
+              const peerName =
+                snapshot.trustedPeers.find((p) => p.nodeId === tr.nodeId)?.displayName ??
+                tr.nodeId.slice(0, 8);
+              const pct =
+                tr.totalBytes > 0
+                  ? Math.min(100, Math.round((tr.transferredBytes / tr.totalBytes) * 100))
+                  : tr.phase === 'completed'
+                    ? 100
+                    : 0;
+              const fillClass =
+                tr.phase === 'failed'
+                  ? 'bg-status-deleted'
+                  : tr.phase === 'cancelled'
+                    ? 'bg-muted'
+                    : tr.phase === 'completed'
+                      ? 'bg-status-added'
+                      : 'bg-accent';
+              return (
+                <div key={tr.beamId} className="space-y-1.5 px-4 py-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="max-w-[240px] truncate text-[12px] font-medium text-primary">
+                        {tr.title}
+                      </span>
+                      <span className="truncate text-[10.5px] text-muted">
+                        {t(
+                          tr.direction === 'outgoing'
+                            ? 'peerLink.beamToPeer'
+                            : 'peerLink.beamFromPeer',
+                          { name: peerName },
+                        )}
+                      </span>
+                      {tr.totalBytes > 0 ? (
+                        <Badge mono>
+                          {formatBytes(tr.transferredBytes)} / {formatBytes(tr.totalBytes)} · {pct}%
+                        </Badge>
+                      ) : null}
+                    </div>
+                    <div className="shrink-0">
+                      {tr.phase === 'transferring' ? (
+                        <button
+                          type="button"
+                          onClick={() => void cancelBeam(tr.beamId)}
+                          className="glass-pill h-[22px] cursor-pointer rounded-skin-sm px-2 text-[10.5px] text-muted hover:border-strong hover:text-status-deleted"
+                        >
+                          {t('peerLink.beamCancelBtn')}
+                        </button>
+                      ) : tr.phase === 'completed' ? (
+                        <Badge tone="added">{t('peerLink.beamCompletedLabel')}</Badge>
+                      ) : tr.phase === 'cancelled' ? (
+                        <Badge tone="neutral">{t('peerLink.beamCancelledLabel')}</Badge>
+                      ) : (
+                        <Badge tone="deleted">
+                          {peerReasonMessage(tr.errorReason, t) ?? t('peerLink.errorGeneric')}
+                        </Badge>
+                      )}
+                    </div>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface">
+                    <div
+                      className={`h-full rounded-full transition-[width] duration-150 ${fillClass}`}
+                      style={{ width: `${pct}%` }}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      ) : null}
 
       <section className="space-y-1.5">
         <div className="flex items-center justify-between px-0.5">
@@ -259,6 +386,9 @@ export function PeerBeamPanel({ snapshot }: PeerBeamPanelProps) {
               const isTextItem = item.kind === 'text';
               const clock = formatBeamTime(item.createdAtMs);
               const textBody = item.textContent ?? item.title;
+              const isExpanded = Boolean(expandedTexts[item.id]);
+              const isLoadingText = Boolean(loadingTexts[item.id]);
+              const displayText = isExpanded ? (fullTexts[item.id] ?? textBody) : textBody;
               return (
                 <div key={item.id} className="px-4 py-3">
                   {isTextItem ? (
@@ -278,6 +408,20 @@ export function PeerBeamPanel({ snapshot }: PeerBeamPanelProps) {
                           <Badge mono>{formatBytes(item.byteLen)}</Badge>
                         </div>
                         <div className="flex shrink-0 items-center gap-1.5">
+                          {item.textTruncated ? (
+                            <button
+                              type="button"
+                              disabled={isLoadingText}
+                              onClick={() => void handleToggleFullText(item)}
+                              className="glass-pill inline-flex h-[24px] cursor-pointer items-center rounded-skin-sm px-2.5 text-[11px] font-medium text-secondary transition-colors hover:border-strong hover:text-primary disabled:opacity-45"
+                            >
+                              {t(
+                                isExpanded
+                                  ? 'peerLink.beamCollapseBtn'
+                                  : 'peerLink.beamViewFullBtn',
+                              )}
+                            </button>
+                          ) : null}
                           {item.pendingAccept ? (
                             <>
                               <button
@@ -298,7 +442,7 @@ export function PeerBeamPanel({ snapshot }: PeerBeamPanelProps) {
                           ) : (
                             <button
                               type="button"
-                              onClick={() => void handleCopyText(textBody)}
+                              onClick={() => void handleCopyText(item, textBody)}
                               className="glass-pill inline-flex h-[24px] cursor-pointer items-center gap-1 rounded-skin-sm px-2.5 text-[11px] font-medium text-secondary transition-colors hover:border-strong hover:text-primary"
                             >
                               <SkinIcon name="copy-path" size={14} packId={packId} />
@@ -307,8 +451,15 @@ export function PeerBeamPanel({ snapshot }: PeerBeamPanelProps) {
                           )}
                         </div>
                       </div>
-                      <pre className="line-clamp-3 overflow-hidden rounded-skin-sm bg-terminal/65 px-3 py-2 font-mono text-[11.5px] whitespace-pre-wrap break-all text-primary">
-                        {textBody}
+                      <pre
+                        className={[
+                          'rounded-skin-sm bg-terminal/65 px-3 py-2 font-mono text-[11.5px] whitespace-pre-wrap break-all text-primary',
+                          isExpanded
+                            ? 'max-h-[240px] overflow-y-auto'
+                            : 'line-clamp-3 overflow-hidden',
+                        ].join(' ')}
+                      >
+                        {displayText}
                       </pre>
                     </div>
                   ) : (

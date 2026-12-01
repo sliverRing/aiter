@@ -68,7 +68,7 @@ export const usePresetStore = create<PresetState>((set, get) => ({
         const [presets, detectMap, registeredPathDirs] = await Promise.all([
           presetsList(),
           presetsDetect(forceRefresh),
-          detectHostPlatform() === 'windows' ? envListPathRegistrations().catch(() => []) : [],
+          envListPathRegistrations().catch(() => []),
         ]);
         const recipeList = await presetsInstallRecipes().catch(() => []);
         const installRecipes: Record<string, PresetInstallRecipes> = {};

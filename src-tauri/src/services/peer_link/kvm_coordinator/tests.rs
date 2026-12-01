@@ -1,6 +1,14 @@
 use super::*;
 use crate::services::peer_link::kvm_pointer::Point;
-use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
+
+fn test_outbox() -> Arc<SidecarOutbox> {
+    Arc::new(SidecarOutbox::new(8, Duration::ZERO))
+}
+
+fn pop_frame(outbox: &SidecarOutbox) -> Option<SidecarIpcFrame> {
+    outbox.try_pop().map(SidecarIpcFrame::from)
+}
 
 enum Outbound {
     Control(KvmControlFrame),
@@ -83,8 +91,8 @@ fn clipboard_leaves_each_device_once_in_a_single_mouse_round_trip(
     let (mac_recorder, mac_events) = recording_sink(&win_peer);
     let (win_recorder, win_events) = recording_sink(&mac_peer);
     let (mac_sink, win_sink) = (Arc::downgrade(&mac_recorder), Arc::downgrade(&win_recorder));
-    let (writer, native) = sync_channel(8);
-    *win.child_stdin.lock().map_err(|_| "stdin")? = Some(writer);
+    let native = test_outbox();
+    *win.child_stdin.lock().map_err(|_| "stdin")? = Some(Arc::clone(&native));
     win.daemon_running.store(true, Ordering::SeqCst);
     mac.cached_targets
         .lock()
@@ -118,10 +126,14 @@ fn clipboard_leaves_each_device_once_in_a_single_mouse_round_trip(
     assert!(matches!(mac_events.try_recv(), Ok(Outbound::Clipboard)));
     win.handle_remote_control(&mac_peer, enter, &win_sink);
     assert!(matches!(
-        native.try_recv(),
-        Ok(SidecarIpcFrame::Control(
+        pop_frame(&native),
+        Some(SidecarIpcFrame::Control(
             KvmControlFrame::ScreenEnter { .. }
         ))
+    ));
+    assert!(matches!(
+        win_events.try_recv(),
+        Ok(Outbound::Control(KvmControlFrame::Ack { capture: 17 }))
     ));
     assert!(matches!(win_events.try_recv(), Err(TryRecvError::Empty)));
 
@@ -139,8 +151,8 @@ fn clipboard_leaves_each_device_once_in_a_single_mouse_round_trip(
     assert!(matches!(mac_events.try_recv(), Err(TryRecvError::Empty)));
     win.handle_remote_control(&mac_peer, back, &win_sink);
     assert!(matches!(
-        native.try_recv(),
-        Ok(SidecarIpcFrame::Control(
+        pop_frame(&native),
+        Some(SidecarIpcFrame::Control(
             KvmControlFrame::ScreenLeave { .. }
         ))
     ));
@@ -158,8 +170,8 @@ fn cancellation_stale_and_rejected_returns_never_send_the_clipboard(
     let previous = Arc::new(InputPeer::new("mac", 1, true));
     let (link, events) = recording_sink(&current);
     let sink = Arc::downgrade(&link);
-    let (writer, native) = sync_channel(8);
-    *coord.child_stdin.lock().map_err(|_| "stdin")? = Some(writer);
+    let native = test_outbox();
+    *coord.child_stdin.lock().map_err(|_| "stdin")? = Some(Arc::clone(&native));
     let receiving = || InputRole::Receiving {
         peer: current.clone(),
         capture: 12,
@@ -167,11 +179,11 @@ fn cancellation_stale_and_rejected_returns_never_send_the_clipboard(
     *coord.role.lock().map_err(|_| "role")? = receiving();
     coord.handle_remote_control(&previous, leave(Some(12)), &sink);
     coord.handle_remote_control(&current, leave(Some(11)), &sink);
-    assert!(matches!(native.try_recv(), Err(TryRecvError::Empty)));
+    assert!(pop_frame(&native).is_none());
     coord.handle_remote_control(&current, leave(None), &sink);
     assert!(matches!(
-        native.try_recv(),
-        Ok(SidecarIpcFrame::Control(KvmControlFrame::ScreenLeave {
+        pop_frame(&native),
+        Some(SidecarIpcFrame::Control(KvmControlFrame::ScreenLeave {
             returned_capture: None
         }))
     ));
@@ -187,12 +199,14 @@ fn cancellation_stale_and_rejected_returns_never_send_the_clipboard(
     ));
     coord.handle_remote_control(&current, leave(Some(12)), &sink);
     assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
-    assert!(matches!(native.try_recv(), Err(TryRecvError::Empty)));
+    assert!(pop_frame(&native).is_none());
 
     *coord.role.lock().map_err(|_| "role")? = InputRole::Sending {
         peer: current.clone(),
         capture: 12,
         name: "Mac".into(),
+        entered: Instant::now(),
+        last_ack: None,
     };
     coord.dispatch_sidecar_control(KvmControlFrame::EscapeTriggered, &sink);
     assert!(matches!(
@@ -206,7 +220,7 @@ fn cancellation_stale_and_rejected_returns_never_send_the_clipboard(
     *coord.role.lock().map_err(|_| "role")? = receiving();
     current.revoke();
     coord.handle_remote_control(&current, leave(Some(12)), &sink);
-    assert!(matches!(native.try_recv(), Err(TryRecvError::Empty)));
+    assert!(pop_frame(&native).is_none());
     coord.peer_disconnected(&current);
     coord.handle_remote_control(&current, leave(Some(12)), &sink);
     assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
@@ -254,8 +268,8 @@ fn stale_connection_cannot_move_or_release_a_new_capture() -> Result<(), Box<dyn
     let coord = Arc::new(KvmCoordinator::new());
     let sink: Weak<dyn KvmOutboundSink> =
         Weak::<crate::services::peer_link::PeerLinkService>::new();
-    let (writer, frames) = sync_channel(8);
-    *coord.child_stdin.lock().map_err(|_| "stdin")? = Some(writer);
+    let frames = test_outbox();
+    *coord.child_stdin.lock().map_err(|_| "stdin")? = Some(Arc::clone(&frames));
     let old = Arc::new(InputPeer::new("peer", 5, true));
     let current = Arc::new(InputPeer::new("peer", 6, true));
     let point = PointerSample {
@@ -288,35 +302,35 @@ fn stale_connection_cannot_move_or_release_a_new_capture() -> Result<(), Box<dyn
             ..point
         },
     );
-    assert!(matches!(frames.try_recv(), Err(TryRecvError::Empty)));
+    assert!(pop_frame(&frames).is_none());
     coord.handle_remote_datagram("peer", 6, point);
     assert!(
-        matches!(frames.try_recv(),Ok(SidecarIpcFrame::Datagram{pointer,..}) if pointer==point)
+        matches!(pop_frame(&frames), Some(SidecarIpcFrame::Datagram{pointer}) if pointer==point)
     );
     current.revoke();
     coord.handle_remote_datagram("peer", 6, point);
     coord.peer_disconnected(&current);
     assert!(matches!(
-        frames.try_recv(),
-        Ok(SidecarIpcFrame::Control(KvmControlFrame::ScreenLeave {
+        pop_frame(&frames),
+        Some(SidecarIpcFrame::Control(KvmControlFrame::ScreenLeave {
             returned_capture: None
         }))
     ));
     assert!(matches!(
-        frames.try_recv(),
-        Ok(SidecarIpcFrame::Control(
+        pop_frame(&frames),
+        Some(SidecarIpcFrame::Control(
             KvmControlFrame::ForceReleaseMaster
         ))
     ));
-    assert!(matches!(frames.try_recv(), Err(TryRecvError::Empty)));
+    assert!(pop_frame(&frames).is_none());
     Ok(())
 }
 
 #[test]
 fn rejected_capture_restores_only_its_source() -> Result<(), Box<dyn std::error::Error>> {
     let coord = Arc::new(KvmCoordinator::new());
-    let (writer, frames) = sync_channel(8);
-    *coord.child_stdin.lock().map_err(|_| "stdin")? = Some(writer);
+    let frames = test_outbox();
+    *coord.child_stdin.lock().map_err(|_| "stdin")? = Some(Arc::clone(&frames));
     let sink: Weak<dyn KvmOutboundSink> =
         Weak::<crate::services::peer_link::PeerLinkService>::new();
     let peer = Arc::new(InputPeer::new("peer", 1, true));
@@ -324,13 +338,15 @@ fn rejected_capture_restores_only_its_source() -> Result<(), Box<dyn std::error:
         peer: peer.clone(),
         capture: 12,
         name: "Laptop".into(),
+        entered: Instant::now(),
+        last_ack: None,
     };
     coord.handle_remote_control(
         &peer,
         KvmControlFrame::CaptureRejected { capture: 11 },
         &sink,
     );
-    assert!(matches!(frames.try_recv(), Err(TryRecvError::Empty)));
+    assert!(pop_frame(&frames).is_none());
     assert!(coord.status().active_target_node_id.is_some());
     coord.handle_remote_control(
         &peer,
@@ -338,11 +354,93 @@ fn rejected_capture_restores_only_its_source() -> Result<(), Box<dyn std::error:
         &sink,
     );
     assert!(matches!(
-        frames.try_recv(),
-        Ok(SidecarIpcFrame::Control(KvmControlFrame::CaptureRejected {
+        pop_frame(&frames),
+        Some(SidecarIpcFrame::Control(KvmControlFrame::CaptureRejected {
             capture: 12
         }))
     ));
     assert!(coord.status().active_target_node_id.is_none());
     Ok(())
+}
+
+#[test]
+fn silent_receiver_restores_capture_after_ack_timeout() -> Result<(), Box<dyn std::error::Error>> {
+    let coord = Arc::new(KvmCoordinator::new());
+    let frames = test_outbox();
+    *coord.child_stdin.lock().map_err(|_| "stdin")? = Some(Arc::clone(&frames));
+    let peer = Arc::new(InputPeer::new("peer", 7, true));
+    let (link, events) = recording_sink(&peer);
+    let sink = Arc::downgrade(&link);
+
+    let entered = Instant::now();
+    *coord.role.lock().map_err(|_| "role")? = InputRole::Sending {
+        peer: peer.clone(),
+        capture: 91,
+        name: "Win".into(),
+        entered,
+        last_ack: None,
+    };
+    assert!(coord.is_active_with("peer"));
+    assert!(!coord.is_active_with("other"));
+
+    // Receiving an ack refreshes the 500ms deadline.
+    coord.tick_active_session(entered + Duration::from_millis(600), &sink);
+    assert!(coord.is_active_with("peer"));
+    coord.handle_remote_control(&peer, KvmControlFrame::Ack { capture: 91 }, &sink);
+    let acked_at = Instant::now();
+    coord.tick_active_session(acked_at + Duration::from_millis(400), &sink);
+    assert!(coord.is_active_with("peer"));
+
+    // Silence >500ms after an ack restores the local pointer.
+    coord.tick_active_session(acked_at + Duration::from_millis(550), &sink);
+    assert!(!coord.is_active_with("peer"));
+    assert!(matches!(
+        pop_frame(&frames),
+        Some(SidecarIpcFrame::Control(
+            KvmControlFrame::ForceReleaseMaster
+        ))
+    ));
+    assert!(matches!(
+        events.try_recv(),
+        Ok(Outbound::Control(KvmControlFrame::ScreenLeave {
+            returned_capture: None
+        }))
+    ));
+    Ok(())
+}
+
+#[test]
+fn full_outbox_drops_new_frame_without_killing_sidecar_handle(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let coord = Arc::new(KvmCoordinator::new());
+    let tiny = Arc::new(SidecarOutbox::new(1, Duration::ZERO));
+    *coord.child_stdin.lock().map_err(|_| "stdin")? = Some(Arc::clone(&tiny));
+
+    assert!(coord.send_to_sidecar(&SidecarIpcFrame::Control(KvmControlFrame::Heartbeat)));
+    assert!(!coord.send_to_sidecar(&SidecarIpcFrame::Control(KvmControlFrame::ReleaseAllKeys)));
+    assert!(coord.child_stdin.lock().map_err(|_| "stdin")?.is_some());
+    assert!(!tiny.is_closed());
+    Ok(())
+}
+
+#[test]
+fn capture_issue_propagates_to_status_and_clears_on_stop() {
+    let coord = Arc::new(KvmCoordinator::new());
+    let peer = Arc::new(InputPeer::new("peer", 1, true));
+    let (link, _) = recording_sink(&peer);
+    let sink = Arc::downgrade(&link);
+
+    coord.dispatch_sidecar_control(
+        KvmControlFrame::CaptureIssue {
+            issue: Some(KvmCaptureIssue::SecureInputActive),
+        },
+        &sink,
+    );
+    assert_eq!(
+        coord.status().capture_issue,
+        Some(KvmCaptureIssue::SecureInputActive)
+    );
+
+    coord.stop_all(&sink);
+    assert_eq!(coord.status().capture_issue, None);
 }

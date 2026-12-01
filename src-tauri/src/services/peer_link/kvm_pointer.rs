@@ -1,4 +1,4 @@
-use super::kvm_wire::{opposite_edge, KvmEdgeTarget, PointerSample};
+use super::kvm_wire::{accumulate_steps, opposite_edge, KvmEdgeTarget, PointerSample};
 use crate::contracts::{KvmCorner, KvmEdgeSide};
 use serde::{Deserialize, Serialize};
 
@@ -32,6 +32,11 @@ pub struct Screen {
     pub height: i32,
     pub corners: Vec<KvmCorner>,
     pub displays: Vec<DisplayRect>,
+    /// Cursor units per logical point (one 96-DPI pixel / one macOS point) × 1000.
+    /// macOS reports 1000; Windows (physical pixels) reports its DPI scale, e.g. 1500 at 150%.
+    /// 0 means unknown and is treated as 1000.
+    #[serde(default)]
+    pub scale_milli: u32,
 }
 impl Screen {
     pub const fn new(width: i32, height: i32, corners: Vec<KvmCorner>) -> Self {
@@ -40,7 +45,23 @@ impl Screen {
             height,
             corners,
             displays: Vec::new(),
+            scale_milli: 0,
         }
+    }
+    /// Cursor units per logical point.
+    pub fn units_per_point(&self) -> f64 {
+        if (100..=16_000).contains(&self.scale_milli) {
+            f64::from(self.scale_milli) / 1000.0
+        } else {
+            1.0
+        }
+    }
+    /// Same desktop geometry, ignoring corner protection preferences.
+    pub fn same_geometry(&self, other: &Self) -> bool {
+        self.width == other.width
+            && self.height == other.height
+            && self.displays == other.displays
+            && self.scale_milli == other.scale_milli
     }
     pub fn valid(&self) -> bool {
         (2..=131_072).contains(&self.width)
@@ -106,6 +127,35 @@ pub struct Capture {
     sample: PointerSample,
     pub entry: Point,
     held_buttons: u8,
+    carry: (f64, f64),
+}
+
+/// Optional dwell at the edge before the pointer may cross. 0 disables the resistance.
+pub const KVM_EDGE_DWELL_MS: i64 = 0;
+
+/// Tracks how long the pointer has been pushing against a crossable edge.
+#[derive(Debug, Default)]
+pub struct EdgeDwell {
+    since: Option<i64>,
+}
+impl EdgeDwell {
+    /// `pressing` is whether this event would cross. Returns whether the crossing may happen.
+    pub fn admit(&mut self, now_ms: i64, pressing: bool, dwell_ms: i64) -> bool {
+        if !pressing {
+            self.since = None;
+            return false;
+        }
+        if dwell_ms <= 0 {
+            return true;
+        }
+        let since = *self.since.get_or_insert(now_ms);
+        if now_ms.saturating_sub(since) >= dwell_ms {
+            self.since = None;
+            true
+        } else {
+            false
+        }
+    }
 }
 
 fn axes(edge: KvmEdgeSide, p: Point) -> (i32, i32) {
@@ -239,6 +289,7 @@ impl Capture {
         Some(Self {
             entry,
             held_buttons: 0,
+            carry: (0.0, 0.0),
             target: target.node_id.clone(),
             edge,
             local: local.clone(),
@@ -263,13 +314,24 @@ impl Capture {
         self.sample
     }
     pub fn still_configured(&self, targets: &[KvmEdgeTarget], local: &Screen) -> bool {
-        self.local == *local
+        // Corner preferences may change on either side without moving any edge.
+        self.local.same_geometry(local)
             && targets.iter().any(|t| {
                 t.node_id == self.target
                     && t.edge == self.edge
                     && t.offset == self.offset
-                    && t.screen == self.remote
+                    && t.screen.same_geometry(&self.remote)
             })
+    }
+    /// Moves by a native delta in local cursor units, converted to the remote's units through
+    /// both screens' logical scale. Sub-unit remainders carry over to the next event.
+    pub fn advance_precise(&mut self, dx: f64, dy: f64) -> Option<Motion> {
+        let ratio = self.remote.units_per_point() / self.local.units_per_point();
+        let step = Point::new(
+            accumulate_steps(&mut self.carry.0, dx * ratio),
+            accumulate_steps(&mut self.carry.1, dy * ratio),
+        );
+        (step != Point::default()).then(|| self.advance(step))
     }
     pub fn advance(&mut self, delta: Point) -> Motion {
         let old = self.sample.point;

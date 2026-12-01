@@ -1,10 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
-import type {
-  DbExportFormat,
-  DbImportFormat,
-  DbTransferProgressEvent,
-} from '@/core/contracts/generated';
+import type { DbExportFormat, DbTransferProgressEvent } from '@/core/contracts/generated';
 import { formatAppError, useI18n } from '@/core/i18n';
 import {
   dbExportData,
@@ -29,6 +25,15 @@ import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
 import { useDatabaseStore } from './store';
 
+interface TransferTable {
+  schema: string | null;
+  name: string;
+}
+
+function tableKey(table: TransferTable) {
+  return table.name ? JSON.stringify([table.schema, table.name]) : '';
+}
+
 export function DbTransferModal() {
   const { t } = useI18n();
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
@@ -41,25 +46,33 @@ export function DbTransferModal() {
   const connections = useDatabaseStore((s) => s.connections);
   const schemas = useDatabaseStore((s) => s.schemas);
   const connectAndInspect = useDatabaseStore((s) => s.connectAndInspect);
+  const drivers = useDatabaseStore((s) => s.drivers);
+  const loadDrivers = useDatabaseStore((s) => s.loadDrivers);
 
   const sqlConns = useMemo(() => connections.filter((c) => c.engine !== 'redis'), [connections]);
   const prevOpenRef = useRef(false);
+  const revision = useRef(0);
   const [direction, setDirection] = useState<'export' | 'import'>('export');
   const [connectionId, setConnectionId] = useState('');
-  const [tableName, setTableName] = useState('');
+  const [selectedTable, setSelectedTable] = useState<(TransferTable & { manual?: boolean }) | null>(
+    null,
+  );
   const [format, setFormat] = useState<DbExportFormat>('csv');
   const [filePath, setFilePath] = useState('');
   const [includeDdl, setIncludeDdl] = useState(true);
-  const [truncateBefore, setTruncateBefore] = useState(false);
+  const [replaceTarget, setReplaceTarget] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
   const [transferId, setTransferId] = useState('');
   const [progress, setProgress] = useState<DbTransferProgressEvent | null>(null);
 
   useEffect(() => {
     const justOpened = open && !prevOpenRef.current;
+    if (open !== prevOpenRef.current) revision.current++;
     prevOpenRef.current = open;
     if (!justOpened) return;
     setProgress(null);
+    setReplaceTarget(null);
+    void loadDrivers();
     setRunning(false);
     const cid = initialCtx?.connectionId ?? sqlConns[0]?.id ?? '';
     setConnectionId(cid);
@@ -67,27 +80,22 @@ export function DbTransferModal() {
     if (cid && !tree) {
       void connectAndInspect(cid, true);
     }
-    const firstTbl = initialCtx?.table ?? tree?.schemas[0]?.tables[0]?.name ?? '';
-    setTableName(firstTbl);
+    setSelectedTable(
+      initialCtx?.table ? { schema: initialCtx.schema, name: initialCtx.table } : null,
+    );
     setFilePath('');
-  }, [open, initialCtx, sqlConns, schemas, connectAndInspect]);
+  }, [open, initialCtx, sqlConns, schemas, connectAndInspect, loadDrivers]);
+
+  const clearReplace = () => {
+    revision.current++;
+    setReplaceTarget(null);
+  };
 
   const handleChangeConnection = (nextId: string) => {
+    clearReplace();
     setConnectionId(nextId);
-    const tree = schemas[nextId];
-    if (nextId && !tree) {
-      void connectAndInspect(nextId, true).then((loaded) => {
-        setTableName((cur) => {
-          if (direction === 'export' && format === 'sql') return '';
-          return cur || loaded?.schemas[0]?.tables[0]?.name || '';
-        });
-      });
-      setTableName('');
-      return;
-    }
-    setTableName(
-      direction === 'export' && format === 'sql' ? '' : (tree?.schemas[0]?.tables[0]?.name ?? ''),
-    );
+    setSelectedTable(null);
+    if (nextId && !schemas[nextId]) void connectAndInspect(nextId, true);
   };
 
   useEffect(() => {
@@ -100,28 +108,76 @@ export function DbTransferModal() {
   }, [open, transferId]);
 
   const { mounted, phase } = usePresence(open, 150);
+  const tables = schemas[connectionId]?.schemas.flatMap((s) => s.tables) ?? [];
+  const allowAll = direction === 'export' && format === 'sql';
+  const emptyTable = {
+    schema: initialCtx?.connectionId === connectionId ? initialCtx.schema : null,
+    name: '',
+  };
+  const selected = selectedTable ?? (!allowAll && tables[0] ? tables[0] : emptyTable);
+  const match = tables.find(
+    (tbl) =>
+      tbl.name === selected.name && (selected.schema === null || tbl.schema === selected.schema),
+  );
+  const missingTable = Boolean(
+    selectedTable?.name && !selectedTable.manual && schemas[connectionId] && !match,
+  );
+  const target = missingTable ? emptyTable : (match ?? selected);
+  const tableName = target.name;
+  const targetConn = sqlConns.find((c) => c.id === connectionId);
+  const canReplace =
+    direction === 'import' &&
+    format !== 'sql' &&
+    !!tableName &&
+    drivers.some((d) => d.engine === targetConn?.engine && d.capabilities.supportsAtomicReplace);
+  const selectedKey = tableKey(target);
+  const replace = canReplace && replaceTarget === selectedKey;
+  const canStart =
+    !!connectionId &&
+    !!filePath.trim() &&
+    ((format === 'sql' && direction === 'import') ||
+      (!missingTable && (format === 'sql' || !!tableName)));
+  const scope = JSON.stringify([
+    open,
+    connectionId,
+    selectedKey,
+    canReplace,
+    targetConn?.envTag,
+    format,
+    direction,
+  ]);
+  const currentScope = useRef<string | null>(null);
+
+  useLayoutEffect(() => {
+    currentScope.current = scope;
+    setReplaceTarget(null);
+    return () => {
+      currentScope.current = null;
+      revision.current++;
+    };
+  }, [scope]);
+
   if (!mounted) return null;
 
-  const tables =
-    schemas[connectionId]?.schemas.flatMap((s) => s.tables.map((tbl) => tbl.name)) ?? [];
-
   const handleBrowse = async () => {
-    const ext = format === 'jsonl' ? 'jsonl' : format;
-    if (direction === 'export') {
-      const picked = await pickLocalDownloadPath(
-        `${tableName || 'export'}.${ext}`,
-        t('db.transferDirectionExport'),
-      );
-      if (picked) setFilePath(picked);
-    } else {
-      const picked = await pickExecutableFile(t('db.transferDirectionImport'));
-      if (picked) setFilePath(picked);
+    const version = revision.current;
+    const picked =
+      direction === 'export'
+        ? await pickLocalDownloadPath(
+            `${tableName || 'export'}.${format}`,
+            t('db.transferDirectionExport'),
+          )
+        : await pickExecutableFile(t('db.transferDirectionImport'));
+    if (picked && revision.current === version && useDatabaseStore.getState().transferModalOpen) {
+      revision.current++;
+      setFilePath(picked);
     }
   };
 
-  const executeTransfer = async () => {
-    if (!connectionId || !filePath.trim()) return;
-    const tid = `xfer-${Date.now()}`;
+  const executeTransfer = async (confirmedReplace = false) => {
+    if (!canStart) return;
+    revision.current++;
+    const tid = crypto.randomUUID();
     setTransferId(tid);
     setRunning(true);
     setProgress(null);
@@ -130,7 +186,7 @@ export function DbTransferModal() {
         const res = await dbExportData({
           transferId: tid,
           connectionId,
-          schema: initialCtx?.schema ?? null,
+          schema: target.schema,
           tables: tableName ? [tableName] : [],
           sql: null,
           format,
@@ -148,12 +204,12 @@ export function DbTransferModal() {
         const res = await dbImportData({
           transferId: tid,
           connectionId,
-          schema: initialCtx?.schema ?? null,
+          schema: format === 'sql' ? null : target.schema,
           table: tableName || null,
-          format: format as DbImportFormat,
+          format,
           inputPath: filePath.trim(),
           columnMapping: {},
-          truncateBefore,
+          truncateBefore: confirmedReplace && replace,
         });
         showToast(
           t('db.transferDoneToast', {
@@ -172,17 +228,23 @@ export function DbTransferModal() {
   };
 
   const handleStart = () => {
-    if (!connectionId || !filePath.trim()) return;
-    if (direction === 'import' && format !== 'sql' && truncateBefore) {
-      const targetConn = sqlConns.find((c) => c.id === connectionId);
-      const targetLabel = tableName || 'target';
+    if (!canStart) return;
+    if (replace) {
+      const version = revision.current;
+      const targetLabel = [targetConn?.name, target.schema, tableName].filter(Boolean).join(' / ');
       requestConfirm({
         title: t('db.transferTruncateConfirmTitle'),
         body: t('db.transferTruncateConfirmBody', { table: targetLabel }),
         confirmLabel: t('db.transferTruncateConfirmAction'),
         requireConfirmText: targetConn?.envTag === 'prod' && tableName ? tableName : undefined,
         onConfirm: () => {
-          void executeTransfer();
+          if (
+            revision.current === version &&
+            currentScope.current === scope &&
+            useDatabaseStore.getState().transferModalOpen
+          ) {
+            void executeTransfer(true);
+          }
         },
       });
       return;
@@ -225,7 +287,7 @@ export function DbTransferModal() {
                 </button>
                 <button
                   type="button"
-                  disabled={!connectionId || !filePath.trim()}
+                  disabled={!canStart}
                   onClick={() => void handleStart()}
                   className="skin-btn-primary h-[30px] cursor-pointer px-4 text-[11.5px] font-medium disabled:opacity-50"
                 >
@@ -242,7 +304,10 @@ export function DbTransferModal() {
           fullWidth
           value={direction}
           onChange={(dir) => {
-            if (!running) setDirection(dir);
+            if (!running && dir !== direction) {
+              clearReplace();
+              setDirection(dir);
+            }
           }}
           ariaLabel={t('db.transferTitle')}
           options={[
@@ -256,6 +321,7 @@ export function DbTransferModal() {
             <div className="space-y-1">
               <span className="block text-[11px] text-secondary">{t('db.title')}</span>
               <Select
+                disabled={running}
                 value={connectionId}
                 onChange={handleChangeConnection}
                 options={sqlConns.map((c) => ({ value: c.id, label: c.name }))}
@@ -269,13 +335,12 @@ export function DbTransferModal() {
                 {t('db.transferFormatLabel')}
               </span>
               <Select
+                disabled={running}
                 value={format}
                 onChange={(val) => {
-                  const nextFmt = val as DbExportFormat;
-                  setFormat(nextFmt);
-                  if (direction === 'export' && nextFmt !== 'sql' && !tableName && tables[0]) {
-                    setTableName(tables[0]);
-                  }
+                  clearReplace();
+                  setFormat(val as DbExportFormat);
+                  if (!tableName) setSelectedTable(null);
                 }}
                 options={[
                   { value: 'csv', label: 'CSV' },
@@ -290,15 +355,23 @@ export function DbTransferModal() {
 
           <div className="block space-y-1">
             <span className="block text-[11px] text-secondary">{t('db.openTable')}</span>
-            {tables.length > 0 || (direction === 'export' && format === 'sql') ? (
+            {tables.length > 0 || allowAll ? (
               <Select
-                value={tableName}
-                onChange={setTableName}
+                disabled={running}
+                value={selectedKey}
+                onChange={(key) => {
+                  clearReplace();
+                  setSelectedTable(tables.find((tbl) => tableKey(tbl) === key) ?? emptyTable);
+                }}
                 options={[
-                  ...(direction === 'export' && format === 'sql'
-                    ? [{ value: '', label: t('db.transferAllTables') }]
-                    : []),
-                  ...tables.map((tbl) => ({ value: tbl, label: tbl })),
+                  ...(allowAll ? [{ value: '', label: t('db.transferAllTables') }] : []),
+                  ...tables.map((tbl) => ({
+                    value: tableKey(tbl),
+                    label:
+                      (schemas[connectionId]?.schemas.length ?? 0) > 1
+                        ? `${tbl.schema}.${tbl.name}`
+                        : tbl.name,
+                  })),
                 ]}
                 ariaLabel={t('db.openTable')}
                 className="w-full"
@@ -306,8 +379,12 @@ export function DbTransferModal() {
             ) : (
               <input
                 type="text"
+                disabled={running}
                 value={tableName}
-                onChange={(e) => setTableName(e.target.value)}
+                onChange={(e) => {
+                  clearReplace();
+                  setSelectedTable({ schema: target.schema, name: e.target.value, manual: true });
+                }}
                 className="skin-input h-[28px] w-full px-2.5 text-primary outline-none"
               />
             )}
@@ -318,12 +395,17 @@ export function DbTransferModal() {
             <div className="flex gap-2">
               <input
                 type="text"
+                disabled={running}
                 value={filePath}
-                onChange={(e) => setFilePath(e.target.value)}
+                onChange={(e) => {
+                  revision.current++;
+                  setFilePath(e.target.value);
+                }}
                 className="skin-input h-[32px] flex-1 px-2.5 font-mono text-[11px] text-primary outline-none"
               />
               <button
                 type="button"
+                disabled={running}
                 onClick={() => void handleBrowse()}
                 className="skin-btn-secondary h-[32px] shrink-0 cursor-pointer px-3 text-[11px]"
               >
@@ -344,12 +426,16 @@ export function DbTransferModal() {
           </div>
         ) : null}
 
-        {direction === 'import' && format !== 'sql' ? (
+        {canReplace ? (
           <div className="panel-content-enter skin-card-section flex items-center justify-between gap-3 px-3.5 py-2.5">
             <span className="text-[12px] text-primary">{t('db.transferTruncateBefore')}</span>
             <Switch
-              checked={truncateBefore}
-              onCheckedChange={setTruncateBefore}
+              disabled={running}
+              checked={replace}
+              onCheckedChange={(checked) => {
+                revision.current++;
+                setReplaceTarget(checked ? selectedKey : null);
+              }}
               label={t('db.transferTruncateBefore')}
             />
           </div>

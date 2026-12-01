@@ -1,9 +1,21 @@
-use std::io::{Read, Write};
-
 use serde::{Deserialize, Serialize};
 
 use super::kvm_pointer::{Point, Screen};
-use crate::contracts::{KvmCorner, KvmEdgeSide, KvmModifierProfile};
+use crate::contracts::{KvmCaptureIssue, KvmCorner, KvmEdgeSide, KvmModifierProfile};
+
+mod codec;
+mod outbox;
+#[cfg(test)]
+mod tests;
+
+pub use codec::{
+    decode_sidecar_payload, encode_sidecar_frame, read_sidecar_frame, write_sidecar_frame,
+    write_sidecar_frame_buf,
+};
+pub use outbox::{FrameOutbox, Outgoing, CONTROL_QUEUE_CAPACITY};
+
+/// macOS `kCGScrollPhaseChanged`.
+pub const SCROLL_PHASE_CHANGED: u8 = 2;
 
 pub const MOD_LEFT_CTRL: u8 = 1 << 0;
 pub const MOD_LEFT_SHIFT: u8 = 1 << 1;
@@ -114,11 +126,24 @@ pub enum KvmControlFrame {
     Pointer {
         pointer: PointerSample,
     },
+    /// Wire semantics are OS-neutral: `dy > 0` scrolls up (wheel away from the user) and
+    /// `dx > 0` scrolls right.
     Wheel {
         pointer: PointerSample,
-        dx: i16,
-        dy: i16,
-        pixel: bool,
+        /// Wheel distance in `WHEEL_DELTA` units: 120 is one notch.
+        dx: i32,
+        dy: i32,
+        /// Precise pixel distance from a continuous device such as a trackpad, else 0.
+        #[serde(default)]
+        px: f32,
+        #[serde(default)]
+        py: f32,
+        /// macOS `kCGScrollWheelEventScrollPhase` (0 when the device has no phases).
+        #[serde(default)]
+        phase: u8,
+        /// macOS `kCGScrollWheelEventMomentumPhase` (0 when there is no inertia).
+        #[serde(default)]
+        momentum: u8,
     },
     MouseButton {
         button: u8,
@@ -146,45 +171,104 @@ pub enum KvmControlFrame {
         #[serde(default)]
         sender_offset: i16,
     },
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "envelope", content = "data", rename_all = "kebab-case")]
-pub enum SidecarIpcFrame {
-    Control(KvmControlFrame),
-    Datagram {
-        target_node_id: String,
-        pointer: PointerSample,
+    /// Periodic proof of life from the receiving side of an active capture.
+    Ack {
+        capture: u64,
+    },
+    /// Helper to main process: capture or injection is degraded (`None` clears it).
+    CaptureIssue {
+        issue: Option<KvmCaptureIssue>,
     },
 }
 
-pub fn write_sidecar_frame<W: Write>(
-    writer: &mut W,
-    frame: &SidecarIpcFrame,
-) -> std::io::Result<()> {
-    let payload = serde_json::to_vec(frame)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    let len = u32::try_from(payload.len())
-        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "Frame too large"))?;
-    writer.write_all(&len.to_le_bytes())?;
-    writer.write_all(&payload)?;
-    writer.flush()
+/// One frame on the pipe between the main process and the native helper. The helper has at most
+/// one active capture, so motion carries no target id.
+#[derive(Debug, Clone)]
+pub enum SidecarIpcFrame {
+    Control(KvmControlFrame),
+    Datagram { pointer: PointerSample },
 }
 
-pub fn read_sidecar_frame<R: Read>(reader: &mut R) -> std::io::Result<SidecarIpcFrame> {
-    let mut len_buf = [0_u8; 4];
-    reader.read_exact(&mut len_buf)?;
-    let len = usize::try_from(u32::from_le_bytes(len_buf)).unwrap_or(0);
-    if len == 0 || len > 256 * 1024 {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "Invalid sidecar frame length",
-        ));
+impl From<Outgoing<KvmControlFrame, PointerSample>> for SidecarIpcFrame {
+    fn from(item: Outgoing<KvmControlFrame, PointerSample>) -> Self {
+        match item {
+            Outgoing::Control(frame) => Self::Control(frame),
+            Outgoing::Pointer(pointer) => Self::Datagram { pointer },
+        }
     }
-    let mut buf = vec![0_u8; len];
-    reader.read_exact(&mut buf)?;
-    serde_json::from_slice(&buf)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+
+pub type SidecarOutbox = FrameOutbox<KvmControlFrame, PointerSample>;
+
+/// Queues a frame for the pipe writer without blocking. Motion only keeps its latest value and
+/// consecutive wheel frames are summed. Returns `false` when the frame was dropped.
+pub fn queue_sidecar_frame(outbox: &SidecarOutbox, frame: SidecarIpcFrame) -> bool {
+    match frame {
+        SidecarIpcFrame::Datagram { pointer } => outbox.set_pointer(pointer),
+        SidecarIpcFrame::Control(frame @ KvmControlFrame::Wheel { .. }) => {
+            outbox.push_control_merging(frame, merge_wheel)
+        }
+        SidecarIpcFrame::Control(frame) => outbox.push_control(frame),
+    }
+}
+
+/// Folds `next` into `queued` when both are plain wheel steps of the same capture and phase.
+pub fn merge_wheel(queued: &mut KvmControlFrame, next: &KvmControlFrame) -> bool {
+    let (
+        KvmControlFrame::Wheel {
+            pointer,
+            dx,
+            dy,
+            px,
+            py,
+            phase,
+            momentum,
+        },
+        KvmControlFrame::Wheel {
+            pointer: incoming,
+            dx: delta_x,
+            dy: delta_y,
+            px: pixel_x,
+            py: pixel_y,
+            phase: next_phase,
+            momentum: next_momentum,
+        },
+    ) = (queued, next)
+    else {
+        return false;
+    };
+    // Began / ended / momentum edges must stay separate events for the receiver.
+    let steady = |p: u8, m: u8| matches!(p, 0 | SCROLL_PHASE_CHANGED) && matches!(m, 0 | 2);
+    if pointer.capture != incoming.capture
+        || *phase != *next_phase
+        || *momentum != *next_momentum
+        || !steady(*phase, *momentum)
+    {
+        return false;
+    }
+    if incoming.is_newer_than(*pointer) {
+        *pointer = *incoming;
+    }
+    *dx = dx.saturating_add(*delta_x);
+    *dy = dy.saturating_add(*delta_y);
+    *px += *pixel_x;
+    *py += *pixel_y;
+    true
+}
+
+/// Adds `amount` to a fractional carry and returns the whole steps that are now due.
+pub fn accumulate_steps(carry: &mut f64, amount: f64) -> i32 {
+    if !amount.is_finite() {
+        return 0;
+    }
+    *carry += amount;
+    let whole = carry
+        .trunc()
+        .clamp(f64::from(i32::MIN), f64::from(i32::MAX));
+    *carry -= whole;
+    #[allow(clippy::cast_possible_truncation)]
+    let steps = whole as i32;
+    steps
 }
 
 pub const fn opposite_edge(edge: KvmEdgeSide) -> KvmEdgeSide {

@@ -69,6 +69,8 @@ export {
   onPeekInject,
   onPeekOpenFile,
   onPeerBeamReceived,
+  onPeerBeamProgress,
+  onPeerFileDrag,
   onPeerLinkUpdated,
   onPeerLatency,
   onPeerPaired,
@@ -83,7 +85,12 @@ export {
   onSftpRootChanged,
   subscribeTauriEvent,
 } from './events';
-export type { MenuCloseActionMode, MenuOpenProjectMode, UnlistenFn } from './events';
+export type {
+  MenuCloseActionMode,
+  MenuOpenProjectMode,
+  PeerFileDragEvent,
+  UnlistenFn,
+} from './events';
 export {
   fsCreateEntry,
   fsFormatFile,
@@ -132,18 +139,14 @@ export {
   historyHotExitClear,
   historyHotExitLoad,
   historyHotExitSave,
-  historyLayoutDelete,
-  historyLayoutSave,
-  historyLayoutsList,
-  historySnapshotDelete,
-  historySnapshotSave,
-  historySnapshotTogglePin,
-  historySnapshotsList,
   historyWindowsRestorePlan,
 } from './history';
 export { lspDetect, lspRpcSend, lspStart, lspStop } from './lsp';
 export {
+  peerLinkCancelBeam,
   peerLinkConnectAndPair,
+  peerLinkConnectPeer,
+  peerLinkGetBeamText,
   peerLinkGetStatus,
   peerLinkOpenPin,
   peerLinkPanicDisconnect,

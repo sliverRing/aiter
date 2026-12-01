@@ -305,3 +305,80 @@ fn clipped_diagonals_and_cursor_warps_respect_the_actual_protected_corner(
     assert_eq!(capture.entry, Point::new(100, 80));
     Ok(())
 }
+
+#[test]
+fn deltas_convert_through_logical_scale_with_carried_remainders() -> Result<(), &'static str> {
+    // A Retina Mac (points) controls a Windows desktop at 150% (physical pixels).
+    let mut mac = Screen::new(1728, 1117, vec![]);
+    mac.scale_milli = 1000;
+    let mut peer = target(KvmEdgeSide::Right);
+    peer.screen.scale_milli = 1500;
+    let mut capture = Capture::enter(&mac, &peer, Point::new(1727, 500), Point::new(1, 0), None)
+        .ok_or("open seam expected")?;
+    let start = capture.sample().point;
+    let mut last = start;
+    for _ in 0..10 {
+        // 0.4 point steps become 0.6 pixel steps: nothing is lost to rounding.
+        if let Some(Motion::Remote(p)) = capture.advance_precise(0.4, 0.0) {
+            last = p.point;
+        }
+    }
+    assert_eq!(last.x - start.x, 6);
+
+    // The reverse direction slows down by the same factor.
+    let mut win = Screen::new(2880, 1800, vec![]);
+    win.scale_milli = 1500;
+    let mut mac_target = target(KvmEdgeSide::Right);
+    mac_target.screen = mac;
+    let mut capture = Capture::enter(
+        &win,
+        &mac_target,
+        Point::new(2879, 900),
+        Point::new(1, 0),
+        None,
+    )
+    .ok_or("open seam expected")?;
+    let start = capture.sample().point;
+    let Some(Motion::Remote(p)) = capture.advance_precise(30.0, -15.0) else {
+        return Err("remote motion expected");
+    };
+    assert_eq!((p.point.x - start.x, p.point.y - start.y), (20, -10));
+    assert!(capture.advance_precise(0.1, 0.0).is_none());
+    Ok(())
+}
+
+#[test]
+fn unknown_scale_keeps_raw_deltas() {
+    assert!((Screen::new(10, 10, vec![]).units_per_point() - 1.0).abs() < f64::EPSILON);
+    let mut huge = Screen::new(10, 10, vec![]);
+    huge.scale_milli = 99_000;
+    assert!((huge.units_per_point() - 1.0).abs() < f64::EPSILON);
+}
+
+#[test]
+fn changing_corner_protection_keeps_an_active_capture() -> Result<(), &'static str> {
+    let local = Screen::new(1920, 1080, vec![]);
+    let peer = target(KvmEdgeSide::Right);
+    let capture = Capture::enter(&local, &peer, Point::new(1919, 500), Point::new(2, 0), None)
+        .ok_or("open seam expected")?;
+    let mut cornered_local = local.clone();
+    cornered_local.corners = vec![KvmCorner::TopLeft];
+    let mut cornered_peer = peer.clone();
+    cornered_peer.screen.corners = vec![KvmCorner::BottomRight];
+    assert!(capture.still_configured(&[cornered_peer.clone()], &cornered_local));
+    cornered_peer.screen.width = 2560;
+    assert!(!capture.still_configured(&[cornered_peer], &cornered_local));
+    Ok(())
+}
+
+#[test]
+fn edge_dwell_is_off_by_default_and_resets_when_the_pointer_backs_off() {
+    use super::kvm_pointer::{EdgeDwell, KVM_EDGE_DWELL_MS};
+    let mut dwell = EdgeDwell::default();
+    assert!(dwell.admit(0, true, KVM_EDGE_DWELL_MS));
+    assert!(!dwell.admit(0, true, 120));
+    assert!(!dwell.admit(100, true, 120));
+    assert!(!dwell.admit(110, false, 120));
+    assert!(!dwell.admit(200, true, 120));
+    assert!(dwell.admit(320, true, 120));
+}

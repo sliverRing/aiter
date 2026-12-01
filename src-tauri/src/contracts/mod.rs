@@ -74,15 +74,15 @@ mod bindings {
         IdeContextSyncRequest, IdeDiagnosticItem, IdeSelectionRange, ImagePreviewResult,
         InstallRecipe, KvmCorner, KvmEdgeSide, KvmModifierProfile, LayoutCommandEvent,
         LocalePreference, LoginStartupStatus, LspDetectItem, LspRpcRecvEvent, LspServerId,
-        LspStartResult, MutationReceipt, NamedLayoutTemplate, PairingSessionView, PaneStatus,
-        PathRegisterPlan, PathRegisterResult, PeekDetachedClosedEvent, PeekInjectEvent,
-        PeekInjectKind, PeekOpenFileEvent, PeekViewMode, PeerBeamItem, PeerBeamKind,
-        PeerBeamSendRequest, PeerCapabilityScope, PeerGrantUpdateRequest, PeerKvmStatus,
-        PeerLatencyUpdate, PeerLinkStatusSnapshot, PeerPairingDirection, PeerPairingPhase,
-        PeerRouteKind, PlatformStatus, PresetInstallRecipes, ProgressState, ProjectConfig,
-        ProjectConfigPatch, ProjectLastLayout, ProjectSummary, PromptSnippet, PtyExitEvent,
-        PtyOscCwdEvent, PtyProgress, PtySpawnRequest, PtySpawnResponse, PtyStatusEvent,
-        PtyTailResponse, QueryColumnMeta, QueryResultSet, RemoteSendToAiEvent, SavedClipboardImage,
+        LspStartResult, MutationReceipt, PairingSessionView, PaneStatus, PathRegisterPlan,
+        PathRegisterResult, PeekDetachedClosedEvent, PeekInjectEvent, PeekInjectKind,
+        PeekOpenFileEvent, PeekViewMode, PeerBeamItem, PeerBeamKind, PeerBeamSendRequest,
+        PeerCapabilityScope, PeerGrantUpdateRequest, PeerKvmStatus, PeerLatencyUpdate,
+        PeerLinkStatusSnapshot, PeerPairingDirection, PeerPairingPhase, PeerRouteKind,
+        PlatformStatus, PresetInstallRecipes, ProgressState, ProjectConfig, ProjectConfigPatch,
+        ProjectLastLayout, ProjectSummary, PromptSnippet, PtyExitEvent, PtyOscCwdEvent,
+        PtyProgress, PtySpawnRequest, PtySpawnResponse, PtyStatusEvent, PtyTailResponse,
+        QueryColumnMeta, QueryResultSet, RemoteSendToAiEvent, SavedClipboardImage,
         SavedWindowEntry, SessionCliKind, SftpBindHostResult, SftpTransferResult, SkinDefinition,
         SplitLayoutNode, SshAuthMethod, SshConfigHostPatchRequest, SshDiscoveredHost, SshEnvTag,
         SshHostConfig, SshHostRole, SshHostSaveRequest, SshHostSource, SshHostStats,
@@ -90,7 +90,7 @@ mod bindings {
         TablePageRequest, TerminalCursorStyle, TrustedPeerInfo, VibrancyMaterial,
         WindowBootContext, WindowOpenDbWorkbenchResult, WindowOpenProjectResult,
         WindowOpenRemoteSftpResult, WindowOpenScratchResult, WindowOpenSshWorkbenchResult,
-        WindowRestorePlan, WorkspaceKind, WorkspaceSnapshotRecord,
+        WindowRestorePlan, WorkspaceKind,
     };
 
     #[test]
@@ -161,8 +161,6 @@ mod bindings {
         PromptSnippet::export_all(&cfg)?;
         SplitLayoutNode::export_all(&cfg)?;
         ProjectLastLayout::export_all(&cfg)?;
-        WorkspaceSnapshotRecord::export_all(&cfg)?;
-        NamedLayoutTemplate::export_all(&cfg)?;
         SavedWindowEntry::export_all(&cfg)?;
         WindowRestorePlan::export_all(&cfg)?;
         SessionCliKind::export_all(&cfg)?;

@@ -730,7 +730,6 @@ pub fn discover_known_project_roots(
     }
 
     for sql in [
-        "SELECT DISTINCT project_root FROM workspace_snapshots LIMIT 50",
         "SELECT DISTINCT project_root FROM command_history WHERE project_root IS NOT NULL LIMIT 50",
         "SELECT DISTINCT cwd FROM ai_sessions WHERE cwd != '' LIMIT 80",
     ] {

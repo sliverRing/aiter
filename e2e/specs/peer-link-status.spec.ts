@@ -22,6 +22,7 @@ const status: PeerLinkStatusSnapshot = {
       displayName: 'Studio',
       platform: 'windows',
       connected: true,
+      connectionState: 'live',
       signatureValid: true,
       scope: 'own-device',
       rttMs: 8,
@@ -46,6 +47,7 @@ const status: PeerLinkStatusSnapshot = {
     protectedCorners: [],
     localScreenWidth: 1920,
     localScreenHeight: 1080,
+    captureIssue: null,
   },
 };
 

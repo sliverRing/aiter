@@ -74,10 +74,19 @@ pub const K_CG_EVENT_TAP_DISABLED_BY_USER: u32 = 0xFFFF_FFFF;
 pub const FIELD_MOUSE_EVENT_CLICK_STATE: u32 = 1;
 pub const FIELD_MOUSE_DELTA_X: u32 = 4;
 pub const FIELD_MOUSE_DELTA_Y: u32 = 5;
+pub const FIELD_KEYBOARD_AUTOREPEAT: u32 = 8;
 pub const FIELD_KEYBOARD_KEYCODE: u32 = 9;
 pub const FIELD_SCROLL_DELTA_AXIS_1: u32 = 11;
 pub const FIELD_SCROLL_DELTA_AXIS_2: u32 = 12;
 pub const FIELD_EVENT_SOURCE_USER_DATA: u32 = 42;
+pub const FIELD_SCROLL_IS_CONTINUOUS: u32 = 88;
+pub const FIELD_SCROLL_POINT_DELTA_AXIS_1: u32 = 96;
+pub const FIELD_SCROLL_POINT_DELTA_AXIS_2: u32 = 97;
+pub const FIELD_SCROLL_PHASE: u32 = 99;
+pub const FIELD_SCROLL_MOMENTUM_PHASE: u32 = 123;
+
+pub const K_CG_SCROLL_EVENT_UNIT_PIXEL: u32 = 0;
+pub const K_CG_SCROLL_EVENT_UNIT_LINE: u32 = 1;
 
 pub const FLAG_CAPS: u64 = 0x0001_0000;
 pub const FLAG_SHIFT: u64 = 0x0002_0000;
@@ -92,6 +101,11 @@ extern "C" {
     pub fn AXIsProcessTrusted() -> bool;
     pub fn AXIsProcessTrustedWithOptions(options: CFDictionaryRef) -> bool;
     pub static kAXTrustedCheckOptionPrompt: CFStringRef;
+}
+
+#[link(name = "Carbon", kind = "framework")]
+extern "C" {
+    pub fn IsSecureEventInputEnabled() -> bool;
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -161,18 +175,21 @@ extern "C" {
     pub fn CGEventSetFlags(event: CGEventRef, flags: u64);
     pub fn CGEventGetIntegerValueField(event: CGEventRef, field: u32) -> i64;
     pub fn CGEventSetIntegerValueField(event: CGEventRef, field: u32, value: i64);
+    pub fn CGEventGetDoubleValueField(event: CGEventRef, field: u32) -> f64;
+    pub fn CGEventSetDoubleValueField(event: CGEventRef, field: u32, value: f64);
     pub fn CGEventCreateMouseEvent(
         source: *const c_void,
         mouse_type: u32,
         mouse_cursor_position: CGPoint,
         mouse_button: u32,
     ) -> CGEventRef;
-    pub fn CGEventCreateScrollWheelEvent(
+    pub fn CGEventCreateScrollWheelEvent2(
         source: *const c_void,
         units: u32,
         wheel_count: u32,
         wheel1: i32,
         wheel2: i32,
+        wheel3: i32,
     ) -> CGEventRef;
     pub fn CGEventCreateKeyboardEvent(
         source: *const c_void,
@@ -331,6 +348,7 @@ pub fn screen_layout() -> (
         max_y: f64::from(bottom),
     };
     let mut screen = Screen::new(right - left, bottom - top, vec![]);
+    screen.scale_milli = 1000;
     if displays.len() > 1 {
         for r in &mut displays {
             r.left -= left;
@@ -396,11 +414,20 @@ pub fn post_tagged_mouse(
     btn: u32,
     clicks: i64,
     flags: u64,
+    delta: (f64, f64),
 ) {
+    let (delta_x, delta_y) = delta;
+    // SAFETY: Caller passes a valid CGEventSourceRef (or null) and finite coordinates.
     unsafe {
         let ev = CGEventCreateMouseEvent(src, ev_type, pt, btn);
         if !ev.is_null() {
             CGEventSetFlags(ev, flags);
+            if delta_x != 0.0 {
+                CGEventSetDoubleValueField(ev, FIELD_MOUSE_DELTA_X, delta_x);
+            }
+            if delta_y != 0.0 {
+                CGEventSetDoubleValueField(ev, FIELD_MOUSE_DELTA_Y, delta_y);
+            }
             if clicks > 0 {
                 CGEventSetIntegerValueField(ev, FIELD_MOUSE_EVENT_CLICK_STATE, clicks);
             }
@@ -411,12 +438,22 @@ pub fn post_tagged_mouse(
     }
 }
 
-pub fn post_tagged_key(src: *const c_void, kc: u16, down: bool, flags: Option<u64>) {
+pub fn post_tagged_key(
+    src: *const c_void,
+    kc: u16,
+    down: bool,
+    flags: Option<u64>,
+    autorepeat: bool,
+) {
+    // SAFETY: Caller passes a valid CGEventSourceRef (or null).
     unsafe {
         let ev = CGEventCreateKeyboardEvent(src, kc, down);
         if !ev.is_null() {
             if let Some(f) = flags {
                 CGEventSetFlags(ev, f);
+            }
+            if autorepeat {
+                CGEventSetIntegerValueField(ev, FIELD_KEYBOARD_AUTOREPEAT, 1);
             }
             CGEventSetIntegerValueField(ev, FIELD_EVENT_SOURCE_USER_DATA, SELF_INJECTED_TAG);
             CGEventPost(K_CG_HID_EVENT_TAP, ev);
@@ -425,18 +462,42 @@ pub fn post_tagged_key(src: *const c_void, kc: u16, down: bool, flags: Option<u6
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn post_tagged_wheel(
     src: *const c_void,
-    dx: i16,
-    dy: i16,
+    wheel1: i32,
+    wheel2: i32,
     pixel: bool,
+    point_x: f64,
+    point_y: f64,
+    phase: u8,
+    momentum: u8,
     at: CGPoint,
     flags: u64,
 ) {
+    // SAFETY: CGEventCreateScrollWheelEvent2 is non-variadic and accepts a nullable source.
     unsafe {
-        let units = u32::from(!pixel);
-        let ev = CGEventCreateScrollWheelEvent(src, units, 2, i32::from(dy), i32::from(dx));
+        let units = if pixel {
+            K_CG_SCROLL_EVENT_UNIT_PIXEL
+        } else {
+            K_CG_SCROLL_EVENT_UNIT_LINE
+        };
+        let ev = CGEventCreateScrollWheelEvent2(src, units, 2, wheel1, wheel2, 0);
         if !ev.is_null() {
+            if pixel {
+                CGEventSetDoubleValueField(ev, FIELD_SCROLL_POINT_DELTA_AXIS_1, point_y);
+                CGEventSetDoubleValueField(ev, FIELD_SCROLL_POINT_DELTA_AXIS_2, point_x);
+                if phase != 0 {
+                    CGEventSetIntegerValueField(ev, FIELD_SCROLL_PHASE, i64::from(phase));
+                }
+                if momentum != 0 {
+                    CGEventSetIntegerValueField(
+                        ev,
+                        FIELD_SCROLL_MOMENTUM_PHASE,
+                        i64::from(momentum),
+                    );
+                }
+            }
             CGEventSetLocation(ev, at);
             CGEventSetFlags(ev, flags);
             CGEventSetIntegerValueField(ev, FIELD_EVENT_SOURCE_USER_DATA, SELF_INJECTED_TAG);

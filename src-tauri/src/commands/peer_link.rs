@@ -89,7 +89,31 @@ pub async fn peer_link_respond_beam(
     beam_id: String,
     accept: bool,
 ) -> Result<PeerLinkStatusSnapshot, AppError> {
-    state.peer_link.respond_beam(&beam_id, accept)
+    state.peer_link.respond_beam(&beam_id, accept).await
+}
+
+#[tauri::command]
+pub async fn peer_link_connect_peer(
+    state: State<'_, AppState>,
+    node_id: String,
+) -> Result<PeerLinkStatusSnapshot, AppError> {
+    state.peer_link.connect_trusted_peer(&node_id).await
+}
+
+#[tauri::command]
+pub async fn peer_link_cancel_beam(
+    state: State<'_, AppState>,
+    beam_id: String,
+) -> Result<(), AppError> {
+    state.peer_link.cancel_beam(&beam_id)
+}
+
+#[tauri::command]
+pub async fn peer_link_get_beam_text(
+    state: State<'_, AppState>,
+    beam_id: String,
+) -> Result<String, AppError> {
+    state.peer_link.get_beam_text(&beam_id).await
 }
 
 #[tauri::command]

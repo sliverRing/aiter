@@ -3,9 +3,19 @@ import { act } from 'react';
 import { type Root, createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { DbConnectionConfig, DbSchemaTree, QueryResultSet } from '@/core/contracts/generated';
+import type {
+  DbConnectionConfig,
+  DbImportRequest,
+  DbSchemaTree,
+  QueryResultSet,
+} from '@/core/contracts/generated';
 
 const ipcMocks = vi.hoisted(() => ({
+  dbImportData: vi.fn(async (_req: DbImportRequest) => ({
+    rowsImported: 1n,
+    engineMode: 'rust-stream',
+  })),
+
   clipboardWriteText: vi.fn(async (_text: string) => {}),
   dbTablePage: vi.fn<() => Promise<QueryResultSet>>(),
   dbDdlPreview: vi.fn(async () => ({ sql: 'CREATE TABLE "users" ("id" INTEGER PRIMARY KEY);' })),
@@ -31,7 +41,16 @@ vi.mock('@/core/ipc', () => ({
   }),
   dbConnectionsList: vi.fn(async () => [TEST_CONN]),
   dbDiscoverProjectSources: vi.fn(async () => []),
-  dbDriverStatus: vi.fn(async () => []),
+  dbDriverStatus: vi.fn(async () => [
+    {
+      engine: 'postgres',
+      tier: 'builtin',
+      installed: true,
+      capabilities: { supportsAtomicReplace: true },
+    },
+  ]),
+  pickExecutableFile: vi.fn(async () => '/tmp/import.sql'),
+  dbImportData: ipcMocks.dbImportData,
   dbMcpStatus: ipcMocks.dbMcpStatus,
   dbTablePage: ipcMocks.dbTablePage,
   dbPreviewMutations: vi.fn(async () => ({ statements: [] })),
@@ -170,6 +189,7 @@ const TEST_SCHEMA: DbSchemaTree = {
   ],
 };
 
+import { translate } from '@/core/i18n';
 import {
   EmbeddedWorkbenchPane,
   GlassPeekPanel,
@@ -226,10 +246,17 @@ describe('Real DOM client mount lifecycle for Database & Glass views (useEffect 
       sourceTable: 'users',
       sourceSchema: 'public',
     });
-    useWorkspaceStore.setState({ projectRoot: '/repo/aiter', workspaceKind: 'local-project' });
+    useWorkspaceStore.setState({
+      projectRoot: '/repo/aiter',
+      workspaceKind: 'local-project',
+      confirmRequest: null,
+    });
     usePeekStore.getState().reset();
     useWorkbenchPanesStore.getState().reset();
     useDatabaseStore.setState({
+      transferModalOpen: false,
+      transferInitialTable: null,
+      drivers: [],
       connections: [TEST_CONN],
       schemas: { 'conn-pg': TEST_SCHEMA },
       sessions: {
@@ -254,6 +281,127 @@ describe('Real DOM client mount lifecycle for Database & Glass views (useEffect 
       root.unmount();
     });
     host.remove();
+  });
+
+  const transferButton = (label: string) =>
+    Array.from(document.querySelectorAll('button')).find(
+      (el) => el.getAttribute('aria-label') === label || el.textContent?.trim() === label,
+    );
+
+  const click = async (label: string) => {
+    const button = transferButton(label);
+    expect(button, label).toBeDefined();
+    await act(async () => {
+      button?.click();
+    });
+  };
+
+  const openImportForm = async () => {
+    useDatabaseStore
+      .getState()
+      .openTransferModal({ connectionId: TEST_CONN.id, table: 'users', schema: 'public' });
+    await act(async () => {
+      root.render(<DbTransferModal />);
+    });
+    await click(translate()('db.transferDirectionImport'));
+  };
+
+  it('submits SQL import without the clear-table intent from the previous format', async () => {
+    const t = translate();
+    await openImportForm();
+    await click(t('db.transferTruncateBefore'));
+    await click(t('db.transferFormatLabel'));
+    await click('SQL Dump / INSERT');
+    expect(document.querySelector('[role="switch"]')).toBeNull();
+    await click(t('db.transferPickFile'));
+    await click(t('db.transferStartBtn'));
+    expect(ipcMocks.dbImportData).toHaveBeenCalledWith(
+      expect.objectContaining({
+        connectionId: TEST_CONN.id,
+        format: 'sql',
+        truncateBefore: false,
+      }),
+    );
+    expect(useWorkspaceStore.getState().confirmRequest).toBeNull();
+  });
+
+  it('requires a new confirmation after changing the table or reopening the form', async () => {
+    const t = translate();
+    await openImportForm();
+    await click(t('db.transferPickFile'));
+    await click(t('db.transferTruncateBefore'));
+    await click(t('db.transferStartBtn'));
+    const old = useWorkspaceStore.getState().confirmRequest;
+    expect(old?.body).toContain('public / users');
+    expect(ipcMocks.dbImportData).not.toHaveBeenCalled();
+
+    await click(t('db.openTable'));
+    await click('dj_role');
+    await act(async () => {
+      await old?.onConfirm();
+    });
+    expect(ipcMocks.dbImportData).not.toHaveBeenCalled();
+    expect(transferButton(t('db.transferTruncateBefore'))?.getAttribute('aria-checked')).toBe(
+      'false',
+    );
+    await click(t('db.transferTruncateBefore'));
+    await click(t('db.transferStartBtn'));
+    const other = useWorkspaceStore.getState().confirmRequest;
+    expect(other?.body).toContain('public / dj_role');
+    await act(async () => {
+      await other?.onConfirm();
+    });
+    expect(ipcMocks.dbImportData).toHaveBeenCalledTimes(1);
+    expect(ipcMocks.dbImportData).toHaveBeenCalledWith(
+      expect.objectContaining({ table: 'dj_role', schema: 'public', truncateBefore: true }),
+    );
+    await act(async () => {
+      useDatabaseStore
+        .getState()
+        .openTransferModal({ connectionId: TEST_CONN.id, table: 'dj_role', schema: 'public' });
+    });
+    expect(transferButton(t('db.transferTruncateBefore'))?.getAttribute('aria-checked')).toBe(
+      'false',
+    );
+    await act(async () => {
+      await other?.onConfirm();
+    });
+    expect(ipcMocks.dbImportData).toHaveBeenCalledTimes(1);
+  });
+
+  it('invalidates a pending replacement when its table disappears or its driver loses the capability', async () => {
+    const t = translate();
+    await openImportForm();
+    await click(t('db.transferPickFile'));
+    await click(t('db.transferTruncateBefore'));
+    await click(t('db.transferStartBtn'));
+    const old = useWorkspaceStore.getState().confirmRequest;
+    expect(old).not.toBeNull();
+    await act(async () => {
+      useDatabaseStore.setState({ drivers: [] });
+    });
+    expect(transferButton(t('db.transferTruncateBefore'))).toBeUndefined();
+    await act(async () => {
+      await old?.onConfirm();
+    });
+    const withoutUsers = {
+      ...TEST_SCHEMA,
+      schemas: TEST_SCHEMA.schemas.map((s) => ({
+        ...s,
+        tables: s.tables.filter((tbl) => tbl.name !== 'users'),
+      })),
+    };
+    await act(async () => {
+      useDatabaseStore.setState({ schemas: { [TEST_CONN.id]: withoutUsers } });
+    });
+    expect(transferButton(t('db.transferStartBtn'))?.disabled).toBe(true);
+    expect(ipcMocks.dbImportData).not.toHaveBeenCalled();
+    await click(t('db.openTable'));
+    await click('dj_role');
+    await click(t('db.transferStartBtn'));
+    expect(ipcMocks.dbImportData).toHaveBeenCalledWith(
+      expect.objectContaining({ table: 'dj_role', schema: 'public', truncateBefore: false }),
+    );
   });
 
   it('mounts GlassPeekPanel with db-table, db-console, db-designer, db-er, and db-redis without infinite render loops', async () => {

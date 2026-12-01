@@ -171,6 +171,7 @@ pub struct DriverCapabilities {
     pub supports_schemas: bool,
     pub supports_explain: bool,
     pub supports_mutations: bool,
+    pub supports_atomic_replace: bool,
     pub supports_ddl: bool,
     pub supports_redis: bool,
     pub supports_cancel: bool,

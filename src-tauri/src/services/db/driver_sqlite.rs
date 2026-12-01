@@ -387,16 +387,32 @@ fn execute_single_sqlite_stmt(
 }
 
 impl DbDriver for SqliteDriver {
+    fn replace_table_rows(
+        &self,
+        schema: Option<&str>,
+        table: &str,
+        write_rows: &mut super::ImportRows<'_>,
+    ) -> Result<u64, AppError> {
+        let db_error = |e: rusqlite::Error| AppError::new(ErrorCode::DbError, e.to_string());
+        let mut conn = self.open(false)?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(db_error)?;
+        let target = qualify_table(schema, table, SqlDialect::Sqlite);
+        tx.execute(&format!("DELETE FROM {target}"), [])
+            .map_err(db_error)?;
+        let rows = write_rows(&mut |batch| {
+            for insert in batch {
+                tx.execute(insert, []).map_err(db_error)?;
+            }
+            Ok(())
+        })?;
+        tx.commit().map_err(db_error)?;
+        Ok(rows)
+    }
+
     fn capabilities(&self) -> DriverCapabilities {
-        DriverCapabilities {
-            supports_sql: true,
-            supports_schemas: false,
-            supports_explain: true,
-            supports_mutations: true,
-            supports_ddl: true,
-            supports_redis: false,
-            supports_cancel: true,
-        }
+        super::sidecar::capabilities_for_engine(DbEngine::Sqlite)
     }
 
     fn inspect_schema(&self, _target: Option<&str>) -> Result<DbSchemaTree, AppError> {

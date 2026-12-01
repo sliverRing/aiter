@@ -41,8 +41,7 @@ import {
   updateSplitRatio,
 } from './splitTree';
 import {
-  type ClosedItem,
-  MAX_CLOSED_STACK,
+  type ClosedPane,
   type PaneLaunchSpec,
   type PaneModel,
   type ResumeFallbackReason,
@@ -86,7 +85,6 @@ interface TerminalState {
   tabs: TerminalTab[];
   activeTabId: string | null;
   panes: Record<string, PaneModel>;
-  closedStack: ClosedItem[];
   workspaceProjectRoot: string | null;
   envSummary: EnvSummary | null;
   viewportSize: SplitViewportSize | null;
@@ -117,8 +115,6 @@ interface TerminalState {
     remoteDirOverride?: string | null,
   ) => boolean;
   openDockerSession: (container: DockerContainerInfo, mode: 'tab' | 'active') => void;
-  applyLayoutSnapshot: (layout: ProjectLastLayout) => void;
-  reopenLastClosed: () => boolean;
   createTab: (preset?: CliPreset | null, detectResult?: DetectResult) => void;
   selectTab: (tabId: string) => void;
   selectTabByIndex: (oneBased: number) => void;
@@ -198,7 +194,7 @@ interface TerminalState {
   clearActivePane: () => void;
   setPaneSearchOpen: (paneId: string, open: boolean) => void;
   handleLayoutCommand: (event: LayoutCommandEvent) => void;
-  closePaneForce: (paneId: string) => void;
+  closePaneForce: (paneId: string, options?: { recordHistory: boolean }) => void;
   closeTabForce: (tabId: string) => void;
   closeOtherTabsForce: (keepTabId: string) => void;
   diagnoseFailedCommand: (
@@ -434,11 +430,202 @@ function hydrateSavedLayout(
   };
 }
 
+function disposeWorkspacePanes(panes: Record<string, PaneModel>): void {
+  for (const pane of Object.values(panes)) {
+    if (pane.ptyId) void ptyKill(pane.ptyId);
+  }
+  getWorkbenchBridge()?.resetAll();
+  clearClosedHistory();
+}
+
+function restoreClosedPane(closed: ClosedPane): boolean {
+  const { tabs, panes, viewportSize, cachedPresets, cachedDetectMap } = useTerminalStore.getState();
+  let paneMode: PaneModel['mode'] = 'launcher';
+  let fallbackReason: ResumeFallbackReason | null = null;
+  let paneLaunchSpec: PaneLaunchSpec | null = null;
+  if (closed.presetId) {
+    const autoSpec = tryBuildAutoResumeLaunchSpec(
+      {
+        title: closed.title,
+        presetId: closed.presetId,
+        resumePresetId: closed.presetId,
+        aiSessionId: closed.aiSessionId,
+        worktreeRoot: closed.worktreeRoot,
+        worktreeBranch: closed.worktreeBranch,
+      },
+      cachedPresets,
+      cachedDetectMap,
+    );
+    if (autoSpec.ok) {
+      paneMode = 'terminal';
+      paneLaunchSpec = autoSpec.launchSpec;
+    } else {
+      paneMode = 'resume-skeleton';
+      fallbackReason = autoSpec.reason;
+    }
+  }
+
+  const restoredPane: PaneModel = {
+    ...makeEmptyPane(closed.title, closed.worktreeRoot ?? closed.liveCwd),
+    mode: paneMode,
+    presetId: closed.presetId,
+    resumePresetId: closed.presetId,
+    resumeFallbackReason: fallbackReason,
+    launchSpec: paneLaunchSpec,
+    status: paneLaunchSpec?.command ? 'running' : 'idle',
+    initialCwd: closed.worktreeRoot ?? closed.liveCwd,
+    liveCwd: closed.worktreeRoot ?? closed.liveCwd,
+    worktreeRoot: closed.worktreeRoot,
+    worktreeBranch: closed.worktreeBranch,
+    aiSessionId: closed.aiSessionId,
+    ghostTailLines: closed.ghostTailLines,
+  };
+  const targetTab = tabs.find((t) => t.id === closed.tabId);
+  if (
+    targetTab &&
+    canSplitPaneInTree(targetTab.root, targetTab.focusedPaneId, 'horizontal', viewportSize).allowed
+  ) {
+    useTerminalStore.setState({
+      panes: { ...panes, [restoredPane.id]: restoredPane },
+      tabs: tabs.map((tab) =>
+        tab.id === targetTab.id
+          ? {
+              ...tab,
+              root: splitLeaf(
+                tab.root,
+                targetTab.focusedPaneId,
+                restoredPane.id,
+                'horizontal',
+                nextUid('split'),
+              ),
+              focusedPaneId: restoredPane.id,
+              zoomedPaneId: null,
+            }
+          : tab,
+      ),
+      activeTabId: targetTab.id,
+    });
+    return true;
+  }
+
+  const newTab: TerminalTab = {
+    id: nextUid('tab'),
+    title: nextDefaultViewTitle(tabs),
+    root: { type: 'leaf', paneId: restoredPane.id },
+    focusedPaneId: restoredPane.id,
+    zoomedPaneId: null,
+    customTitle: false,
+  };
+  useTerminalStore.setState({
+    tabs: [...tabs, newTab],
+    activeTabId: newTab.id,
+    panes: { ...panes, [restoredPane.id]: restoredPane },
+  });
+  return true;
+}
+
+function closeViews(closing: TerminalTab[], recordHistory = true): void {
+  if (closing.length === 0) return;
+  const state = useTerminalStore.getState();
+  const remaining = state.tabs.filter((tab) => !closing.includes(tab));
+  const panes = { ...state.panes };
+  const closingPanes: Record<string, PaneModel> = {};
+  for (const tab of closing) {
+    for (const id of collectLeafPaneIds(tab.root)) {
+      const pane = panes[id];
+      if (pane) closingPanes[id] = pane;
+      delete panes[id];
+    }
+  }
+  const savedTabs = recordHistory
+    ? captureLayoutSyncWithGhostTails(closing, state.activeTabId, closingPanes).tabs
+    : [];
+  const workbenchIds = Object.values(closingPanes)
+    .filter((pane) => pane.mode === 'workbench')
+    .map((pane) => pane.id);
+  if (workbenchIds.length) getWorkbenchBridge()?.removePanes(workbenchIds);
+  for (const pane of Object.values(closingPanes)) {
+    if (pane.ptyId) void ptyKill(pane.ptyId);
+  }
+
+  let placeholder: TerminalTab | undefined;
+  if (!remaining.length && useWorkspaceStore.getState().workspaceKind !== 'ssh-workbench') {
+    const pane = makeEmptyPane();
+    panes[pane.id] = pane;
+    placeholder = {
+      id: nextUid('tab'),
+      title: nextDefaultViewTitle([]),
+      root: { type: 'leaf', paneId: pane.id },
+      focusedPaneId: pane.id,
+      zoomedPaneId: null,
+      customTitle: false,
+    };
+    remaining.push(placeholder);
+  }
+  useTerminalStore.setState({
+    tabs: remaining,
+    panes,
+    activeTabId: remaining.some((tab) => tab.id === state.activeTabId)
+      ? state.activeTabId
+      : (remaining[0]?.id ?? null),
+  });
+  if (!savedTabs.length) return;
+
+  const positions = new Map(state.tabs.map((tab, index) => [tab.id, index]));
+  const previousActive = state.activeTabId;
+  const undo = pushClosedHistory({
+    source: 'terminal',
+    restore: () => {
+      const current = useTerminalStore.getState();
+      const tabs = [...current.tabs];
+      const restoredPanes = { ...current.panes };
+      if (placeholder && tabs.length === 1 && tabs[0] === placeholder) {
+        const pane = restoredPanes[placeholder.focusedPaneId];
+        if (pane?.mode === 'launcher' && !pane.customTitle) {
+          tabs.pop();
+          delete restoredPanes[pane.id];
+        }
+      }
+      let activeTabId = current.activeTabId;
+      for (const saved of savedTabs) {
+        const activate = savedTabs.length === 1 || saved.id === previousActive;
+        const tab = hydrateSavedTab(
+          saved,
+          restoredPanes,
+          current.cachedPresets,
+          current.cachedDetectMap,
+          activate,
+          current.workspaceProjectRoot,
+        );
+        tabs.splice(positions.get(saved.id ?? '') ?? tabs.length, 0, tab);
+        if (activate) activeTabId = tab.id;
+      }
+      useTerminalStore.setState({ tabs, activeTabId, panes: restoredPanes });
+      return true;
+    },
+  });
+
+  const t = translate();
+  const only = closing.length === 1 ? closing[0] : undefined;
+  showToast(
+    only
+      ? t('toast.closedView', { name: only.title })
+      : t('toast.closedViews', { count: closing.length }),
+    'info',
+    {
+      label: t('toast.undo'),
+      shortcut: 'terminal.reopenClosed',
+      onClick: () => {
+        void undo();
+      },
+    },
+  );
+}
+
 export const useTerminalStore = create<TerminalState>((set, get) => ({
   tabs: [],
   activeTabId: null,
   panes: {},
-  closedStack: [],
   workspaceProjectRoot: null,
   envSummary: null,
   viewportSize: null,
@@ -461,27 +648,18 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
   },
   setPendingExactLaunch: (pendingExactLaunch) => set({ pendingExactLaunch }),
   resetWorkspace: () => {
-    for (const p of Object.values(get().panes)) {
-      if (p.ptyId) void ptyKill(p.ptyId);
-    }
-    getWorkbenchBridge()?.resetAll();
-    clearClosedHistory();
+    disposeWorkspacePanes(get().panes);
     set({
       tabs: [],
       activeTabId: null,
       panes: {},
-      closedStack: [],
       workspaceProjectRoot: null,
       pendingExactLaunch: null,
     });
   },
 
   initForProject: (config, presets, detectMap) => {
-    const oldPanes = Object.values(get().panes);
-    for (const p of oldPanes) {
-      if (p.ptyId) void ptyKill(p.ptyId);
-    }
-    getWorkbenchBridge()?.resetAll();
+    disposeWorkspacePanes(get().panes);
 
     const savedTabs = config.lastLayout?.tabs ?? [];
     if (config.lastLayout && savedTabs.length > 0) {
@@ -490,7 +668,6 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
         tabs: restored.tabs,
         activeTabId: restored.activeTabId,
         panes: restored.panes,
-        closedStack: [],
         workspaceProjectRoot: config.path,
         cachedPresets: presets,
         cachedDetectMap: detectMap ?? {},
@@ -521,7 +698,6 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
         tabs: [tab],
         activeTabId: tab.id,
         panes,
-        closedStack: [],
         workspaceProjectRoot: config.path,
         cachedPresets: presets,
         cachedDetectMap: detectMap ?? {},
@@ -545,11 +721,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
   },
 
   initForScratch: (presets, initialCwd) => {
-    const oldPanes = Object.values(get().panes);
-    for (const p of oldPanes) {
-      if (p.ptyId) void ptyKill(p.ptyId);
-    }
-    getWorkbenchBridge()?.resetAll();
+    disposeWorkspacePanes(get().panes);
     const shellPreset = presets.find((p) => p.id === 'shell') ?? null;
     const launchSpec = shellPreset
       ? createLaunchSpec(shellPreset, false)
@@ -581,7 +753,6 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
       tabs: [tab],
       activeTabId: tab.id,
       panes: { [pane.id]: pane },
-      closedStack: [],
       workspaceProjectRoot: null,
       cachedPresets: presets,
       cachedDetectMap: {},
@@ -589,11 +760,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
   },
 
   initForRemoteSftp: (host, remoteRoot) => {
-    const oldPanes = Object.values(get().panes);
-    for (const p of oldPanes) {
-      if (p.ptyId) void ptyKill(p.ptyId);
-    }
-    getWorkbenchBridge()?.resetAll();
+    disposeWorkspacePanes(get().panes);
     const spec = createSshLaunchSpec(host, remoteRoot);
     const pane = makeEmptyPane(spec.title, remoteRoot);
     pane.mode = 'terminal';
@@ -611,7 +778,6 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
       tabs: [tab],
       activeTabId: tab.id,
       panes: { [pane.id]: pane },
-      closedStack: [],
       workspaceProjectRoot: remoteRoot,
     });
   },
@@ -740,149 +906,6 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
         panes: { ...curr.panes, [pane.id]: pane },
       };
     });
-  },
-
-  applyLayoutSnapshot: (layout) => {
-    if (layout.tabs.length === 0) return;
-    for (const p of Object.values(get().panes)) {
-      if (p.ptyId) void ptyKill(p.ptyId);
-    }
-    getWorkbenchBridge()?.resetAll();
-    const { cachedPresets, cachedDetectMap, workspaceProjectRoot } = get();
-    const restored = hydrateSavedLayout(
-      layout,
-      cachedPresets,
-      cachedDetectMap,
-      workspaceProjectRoot,
-    );
-    set({
-      tabs: restored.tabs,
-      activeTabId: restored.activeTabId,
-      panes: restored.panes,
-    });
-  },
-
-  reopenLastClosed: () => {
-    const {
-      closedStack,
-      tabs,
-      panes,
-      viewportSize,
-      cachedPresets,
-      cachedDetectMap,
-      workspaceProjectRoot,
-    } = get();
-    const top = closedStack[closedStack.length - 1];
-    if (!top) return false;
-    const nextStack = closedStack.slice(0, -1);
-
-    if (top.kind === 'tab') {
-      const nextPanes = { ...panes };
-      const restoredTab = hydrateSavedTab(
-        top.savedTab,
-        nextPanes,
-        cachedPresets,
-        cachedDetectMap,
-        true,
-        workspaceProjectRoot,
-      );
-      const nextTabs = [...tabs];
-      const insertAt = Math.min(Math.max(0, top.tabIndex), nextTabs.length);
-      nextTabs.splice(insertAt, 0, restoredTab);
-      set({
-        tabs: nextTabs,
-        activeTabId: restoredTab.id,
-        panes: nextPanes,
-        closedStack: nextStack,
-      });
-      return true;
-    }
-
-    let paneMode: PaneModel['mode'] = 'launcher';
-    let fallbackReason: ResumeFallbackReason | null = null;
-    let paneLaunchSpec: PaneLaunchSpec | null = null;
-    if (top.presetId) {
-      const autoSpec = tryBuildAutoResumeLaunchSpec(
-        {
-          title: top.title,
-          presetId: top.presetId,
-          resumePresetId: top.presetId,
-          aiSessionId: top.aiSessionId,
-          worktreeRoot: top.worktreeRoot,
-          worktreeBranch: top.worktreeBranch,
-        },
-        cachedPresets,
-        cachedDetectMap,
-      );
-      if (autoSpec.ok) {
-        paneMode = 'terminal';
-        paneLaunchSpec = autoSpec.launchSpec;
-      } else {
-        paneMode = 'resume-skeleton';
-        fallbackReason = autoSpec.reason;
-      }
-    }
-
-    const restoredPane: PaneModel = {
-      ...makeEmptyPane(top.title, top.worktreeRoot ?? top.liveCwd),
-      mode: paneMode,
-      presetId: top.presetId,
-      resumePresetId: top.presetId,
-      resumeFallbackReason: fallbackReason,
-      launchSpec: paneLaunchSpec,
-      status: paneLaunchSpec?.command ? 'running' : 'idle',
-      initialCwd: top.worktreeRoot ?? top.liveCwd,
-      liveCwd: top.worktreeRoot ?? top.liveCwd,
-      worktreeRoot: top.worktreeRoot,
-      worktreeBranch: top.worktreeBranch,
-      aiSessionId: top.aiSessionId,
-      ghostTailLines: top.ghostTailLines,
-    };
-    const targetTab = tabs.find((t) => t.id === top.tabId);
-    if (
-      targetTab &&
-      canSplitPaneInTree(targetTab.root, targetTab.focusedPaneId, 'horizontal', viewportSize)
-        .allowed
-    ) {
-      set({
-        panes: { ...panes, [restoredPane.id]: restoredPane },
-        tabs: tabs.map((tab) =>
-          tab.id === targetTab.id
-            ? {
-                ...tab,
-                root: splitLeaf(
-                  tab.root,
-                  targetTab.focusedPaneId,
-                  restoredPane.id,
-                  'horizontal',
-                  nextUid('split'),
-                ),
-                focusedPaneId: restoredPane.id,
-                zoomedPaneId: null,
-              }
-            : tab,
-        ),
-        activeTabId: targetTab.id,
-        closedStack: nextStack,
-      });
-      return true;
-    }
-
-    const newTab: TerminalTab = {
-      id: nextUid('tab'),
-      title: nextDefaultViewTitle(tabs),
-      root: { type: 'leaf', paneId: restoredPane.id },
-      focusedPaneId: restoredPane.id,
-      zoomedPaneId: null,
-      customTitle: false,
-    };
-    set({
-      tabs: [...tabs, newTab],
-      activeTabId: newTab.id,
-      panes: { ...panes, [restoredPane.id]: restoredPane },
-      closedStack: nextStack,
-    });
-    return true;
   },
 
   createTab: (preset, detectResult) => {
@@ -1800,16 +1823,20 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     }
   },
 
-  closePaneForce: (paneId) => {
-    const { tabs, activeTabId, panes, closedStack } = get();
+  closePaneForce: (paneId, options) => {
+    const recordHistory = options?.recordHistory ?? true;
+    const { tabs, panes } = get();
     if (!canClosePaneInWorkspace(tabs, panes, paneId)) return;
     const target = panes[paneId];
-    const ownerTab = tabs.find((t) => collectLeafPaneIds(t.root).includes(paneId));
-    let nextClosedStack = closedStack;
-    if (target && target.mode !== 'launcher' && target.mode !== 'workbench' && ownerTab) {
+    const ownerTab = tabs.find((tab) => containsPane(tab.root, paneId));
+    if (!target || !ownerTab) return;
+    if (ownerTab.root.type === 'leaf') {
+      closeViews([ownerTab], recordHistory);
+      return;
+    }
+    if (recordHistory && target.mode !== 'launcher' && target.mode !== 'workbench') {
       const syncTail = target.mode === 'terminal' ? readPaneTailSync(paneId, 200) : null;
-      const closedEntry: ClosedItem = {
-        kind: 'pane',
+      const closedEntry: ClosedPane = {
         tabId: ownerTab.id,
         title: target.title,
         presetId: target.presetId ?? target.resumePresetId,
@@ -1819,187 +1846,44 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
         aiSessionId: target.aiSessionId,
         ghostTailLines: syncTail ?? target.ghostTailLines,
       };
-      nextClosedStack = [...closedStack, closedEntry].slice(-MAX_CLOSED_STACK);
-      pushClosedHistory({ source: 'terminal', restore: () => get().reopenLastClosed() });
+      pushClosedHistory({ source: 'terminal', restore: () => restoreClosedPane(closedEntry) });
     }
-    if (target?.mode === 'workbench') {
-      getWorkbenchBridge()?.removePanes([paneId]);
-    }
-    if (target?.ptyId) void ptyKill(target.ptyId);
+    const nextRoot = removeLeaf(ownerTab.root, paneId);
+    if (!nextRoot) return;
+    if (target.mode === 'workbench') getWorkbenchBridge()?.removePanes([paneId]);
+    if (target.ptyId) void ptyKill(target.ptyId);
     const nextPanes = { ...panes };
     delete nextPanes[paneId];
-
-    const updatedTabs: TerminalTab[] = [];
-    for (const tab of tabs) {
-      const ids = collectLeafPaneIds(tab.root);
-      if (!ids.includes(paneId)) {
-        updatedTabs.push(tab);
-        continue;
-      }
-      const nextRoot = removeLeaf(tab.root, paneId);
-      if (nextRoot) {
-        const remaining = collectLeafPaneIds(nextRoot);
-        const nextZoom =
-          remaining.length <= 1 || tab.zoomedPaneId === paneId ? null : tab.zoomedPaneId;
-        updatedTabs.push({
-          ...tab,
-          root: nextRoot,
-          focusedPaneId: remaining.includes(tab.focusedPaneId)
-            ? tab.focusedPaneId
-            : (remaining[0] ?? tab.focusedPaneId),
-          zoomedPaneId: nextZoom,
-        });
-      }
-    }
-
-    if (updatedTabs.length === 0) {
-      if (useWorkspaceStore.getState().workspaceKind === 'ssh-workbench') {
-        set({
-          tabs: [],
-          activeTabId: null,
-          panes: nextPanes,
-          closedStack: nextClosedStack,
-        });
-        return;
-      }
-      const fallback = makeEmptyPane();
-      nextPanes[fallback.id] = fallback;
-      const freshTab: TerminalTab = {
-        id: nextUid('tab'),
-        title: nextDefaultViewTitle([]),
-        root: { type: 'leaf', paneId: fallback.id },
-        focusedPaneId: fallback.id,
-        zoomedPaneId: null,
-        customTitle: false,
-      };
-      set({
-        tabs: [freshTab],
-        activeTabId: freshTab.id,
-        panes: nextPanes,
-        closedStack: nextClosedStack,
-      });
-      return;
-    }
-
-    const nextActive = updatedTabs.some((t) => t.id === activeTabId)
-      ? activeTabId
-      : (updatedTabs[0]?.id ?? null);
+    const remaining = collectLeafPaneIds(nextRoot);
     set({
-      tabs: updatedTabs,
-      activeTabId: nextActive,
       panes: nextPanes,
-      closedStack: nextClosedStack,
+      tabs: tabs.map((tab) =>
+        tab.id === ownerTab.id
+          ? {
+              ...tab,
+              root: nextRoot,
+              focusedPaneId: remaining.includes(tab.focusedPaneId)
+                ? tab.focusedPaneId
+                : (remaining[0] ?? tab.focusedPaneId),
+              zoomedPaneId:
+                remaining.length <= 1 || tab.zoomedPaneId === paneId ? null : tab.zoomedPaneId,
+            }
+          : tab,
+      ),
     });
   },
 
   closeTabForce: (tabId) => {
-    const { tabs, panes, closedStack } = get();
-    if (!canCloseTabInWorkspace(tabs, panes, tabId)) return;
-    const tabIndex = tabs.findIndex((t) => t.id === tabId);
-    const tab = tabIndex >= 0 ? tabs[tabIndex] : undefined;
-    if (!tab) return;
-    const ids = collectLeafPaneIds(tab.root);
-    const hasMeaningfulPane = ids.some((id) => panes[id] && panes[id]?.mode !== 'launcher');
-    let nextClosedStack = closedStack;
-    if (hasMeaningfulPane) {
-      const captured = captureLayoutSyncWithGhostTails([tab], tab.id, panes);
-      const savedTab = captured.tabs[0];
-      if (savedTab) {
-        nextClosedStack = [...closedStack, { kind: 'tab' as const, tabIndex, savedTab }].slice(
-          -MAX_CLOSED_STACK,
-        );
-        pushClosedHistory({ source: 'terminal', restore: () => get().reopenLastClosed() });
-      }
-    }
-
-    const workbenchIds: string[] = [];
-    const nextPanes = { ...get().panes };
-    for (const id of ids) {
-      const p = nextPanes[id];
-      if (p?.ptyId) void ptyKill(p.ptyId);
-      if (p?.mode === 'workbench') workbenchIds.push(id);
-      delete nextPanes[id];
-    }
-    if (workbenchIds.length > 0) {
-      getWorkbenchBridge()?.removePanes(workbenchIds);
-    }
-    const remaining = get().tabs.filter((t) => t.id !== tabId);
-    if (remaining.length === 0) {
-      if (useWorkspaceStore.getState().workspaceKind === 'ssh-workbench') {
-        set({
-          tabs: [],
-          activeTabId: null,
-          panes: nextPanes,
-          closedStack: nextClosedStack,
-        });
-        return;
-      }
-      const fallback = makeEmptyPane();
-      nextPanes[fallback.id] = fallback;
-      const freshTab: TerminalTab = {
-        id: nextUid('tab'),
-        title: nextDefaultViewTitle([]),
-        root: { type: 'leaf', paneId: fallback.id },
-        focusedPaneId: fallback.id,
-        zoomedPaneId: null,
-        customTitle: false,
-      };
-      set({
-        tabs: [freshTab],
-        activeTabId: freshTab.id,
-        panes: nextPanes,
-        closedStack: nextClosedStack,
-      });
-      return;
-    }
-    const nextActive = get().activeTabId === tabId ? (remaining[0]?.id ?? null) : get().activeTabId;
-    set({
-      tabs: remaining,
-      activeTabId: nextActive,
-      panes: nextPanes,
-      closedStack: nextClosedStack,
-    });
+    const { tabs, panes } = get();
+    const tab = tabs.find((item) => item.id === tabId);
+    if (tab && canCloseTabInWorkspace(tabs, panes, tabId)) closeViews([tab]);
   },
 
   closeOtherTabsForce: (keepTabId) => {
-    const { tabs, panes, closedStack } = get();
-    const keep = tabs.find((t) => t.id === keepTabId);
-    if (!keep) return;
-    let nextClosedStack = closedStack;
-    const workbenchIds: string[] = [];
-    const nextPanes = { ...panes };
-    for (let idx = 0; idx < tabs.length; idx += 1) {
-      const tab = tabs[idx];
-      if (!tab || tab.id === keepTabId) continue;
-      const ids = collectLeafPaneIds(tab.root);
-      const hasMeaningfulPane = ids.some((id) => panes[id] && panes[id]?.mode !== 'launcher');
-      if (hasMeaningfulPane) {
-        const captured = captureLayoutSyncWithGhostTails([tab], tab.id, panes);
-        const savedTab = captured.tabs[0];
-        if (savedTab) {
-          nextClosedStack = [
-            ...nextClosedStack,
-            { kind: 'tab' as const, tabIndex: idx, savedTab },
-          ].slice(-MAX_CLOSED_STACK);
-          pushClosedHistory({ source: 'terminal', restore: () => get().reopenLastClosed() });
-        }
-      }
-      for (const id of ids) {
-        const p = nextPanes[id];
-        if (p?.ptyId) void ptyKill(p.ptyId);
-        if (p?.mode === 'workbench') workbenchIds.push(id);
-        delete nextPanes[id];
-      }
+    const { tabs } = get();
+    if (tabs.some((tab) => tab.id === keepTabId)) {
+      closeViews(tabs.filter((tab) => tab.id !== keepTabId));
     }
-    if (workbenchIds.length > 0) {
-      getWorkbenchBridge()?.removePanes(workbenchIds);
-    }
-    set({
-      tabs: [keep],
-      activeTabId: keepTabId,
-      panes: nextPanes,
-      closedStack: nextClosedStack,
-    });
   },
 
   countBusyInPane: (paneId) => (isPaneBusy(get().panes[paneId]) ? 1 : 0),
