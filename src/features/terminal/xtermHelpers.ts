@@ -517,12 +517,36 @@ export function createPtyBackpressureWriter(
   };
 }
 
+export function isMetaKeyUp(event: Pick<KeyboardEvent, 'type' | 'key' | 'keyCode'>): boolean {
+  return (
+    event.type === 'keyup' &&
+    (event.key === 'Meta' || event.keyCode === 91 || event.keyCode === 93 || event.keyCode === 224)
+  );
+}
+
+export function resolveSpawnArgsForPane(
+  launchSpec: Pick<PaneLaunchSpec, 'presetId' | 'command' | 'args'>,
+  cols: number,
+): string[] | null {
+  const cmdBase = (launchSpec.command ?? '').trim().split(/[\\/]/).pop()?.toLowerCase() ?? '';
+  const isAntigravity =
+    launchSpec.presetId === 'cli-antigravity' ||
+    cmdBase === 'agy' ||
+    cmdBase === 'agy.exe' ||
+    cmdBase === 'agy.cmd';
+  if (isAntigravity && cols < 80 && !launchSpec.args.includes('--hide-header')) {
+    return [...launchSpec.args, '--hide-header'];
+  }
+  return launchSpec.args.length > 0 ? launchSpec.args : null;
+}
+
 export function formatShellCdCommand(dirPath: string, shellHint?: string | null): string {
   const isWindowsPath = /^[A-Za-z]:[\\/]/.test(dirPath) || /^\\\\/.test(dirPath);
   if (isWindowsPath) {
     const hint = (shellHint ?? '').trim();
     if (/\b(?:bash|zsh|fish|sh)(?:\.exe)?\b/i.test(hint)) {
-      return `cd '${dirPath.replace(/'/g, `'\\''`)}'\r`;
+      const posixPath = dirPath.replace(/\\/g, '/');
+      return `cd '${posixPath.replace(/'/g, `'\\''`)}'\r`;
     }
     const winPath = dirPath.replace(/\//g, '\\');
     if (/\bcmd(?:\.exe)?\b/i.test(hint)) {

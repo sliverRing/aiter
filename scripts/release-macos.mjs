@@ -191,6 +191,11 @@ if (isAll) {
       buildEnv,
     );
     run(
+      process.execPath,
+      [path.join(ROOT_DIR, 'scripts', 'stage-windows-git-runtime.mjs')],
+      buildEnv,
+    );
+    run(
       TAURI_BIN,
       [
         'build',
@@ -202,6 +207,8 @@ if (isAll) {
         'nsis',
         '-c',
         'src-tauri/tauri.sidecar.conf.json',
+        '-c',
+        'src-tauri/tauri.win-runtime.conf.json',
       ],
       buildEnv,
     );

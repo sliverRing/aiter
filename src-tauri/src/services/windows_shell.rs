@@ -107,6 +107,60 @@ fn command_payload(program: &str, args: &[String]) -> HashMap<String, String> {
 }
 
 #[cfg(windows)]
+pub(super) fn prepare_bash_cli(
+    program: &str,
+    args: &[String],
+    bash_init: &Path,
+) -> io::Result<PreparedShellLaunch> {
+    Ok(prepare_bash_cli_with_runner(
+        program,
+        args,
+        bash_init,
+        &runner_path()?,
+    ))
+}
+
+pub fn prepare_bash_cli_with_runner(
+    program: &str,
+    args: &[String],
+    bash_init: &Path,
+    runner: &Path,
+) -> PreparedShellLaunch {
+    let mut extra_env = command_payload(program, args);
+    let keys: Vec<_> = extra_env.keys().cloned().collect();
+    let count = keys.len();
+    let runner_str = dunce::simplified(runner).to_string_lossy().into_owned();
+    let bash_init_posix = dunce::simplified(bash_init)
+        .to_string_lossy()
+        .replace('\\', "/");
+    extra_env.insert(RUNNER_ENV.into(), runner_str);
+    extra_env.insert("CHERE_INVOKING".into(), "1".into());
+    extra_env.insert("MSYS2_PATH_TYPE".into(), "inherit".into());
+
+    let mut unset_vars = keys.join(" ");
+    if !unset_vars.is_empty() {
+        unset_vars.push(' ');
+    }
+    let script = format!(
+        "if [ -n \"${{AITER_EXTRA_PATH_DIR:-}}\" ]; then \
+           __aiter_extra=\"$AITER_EXTRA_PATH_DIR\"; \
+           if command -v cygpath >/dev/null 2>&1; then __aiter_extra=$(cygpath -u \"$__aiter_extra\"); fi; \
+           export PATH=\"$__aiter_extra:$PATH\"; \
+           unset __aiter_extra; \
+         fi; \
+         if [ -n \"${{AITER_COLORFGBG:-}}\" ]; then export COLORFGBG=\"$AITER_COLORFGBG\"; fi; \
+         MSYS_NO_PATHCONV=1 \"$AITER_PTY_RUNNER\" {RUN_PTY_COMMAND} {count}; \
+         unset {unset_vars}{RUNNER_ENV} AITER_SHELL_INTEGRATION_LOADED; \
+         exec \"$0\" --rcfile {} -i",
+        super::shell_integration::shell_quote(&bash_init_posix)
+    );
+    PreparedShellLaunch {
+        argv: vec!["-i".into(), "-c".into(), script],
+        extra_env,
+    }
+}
+
+#[cfg(windows)]
 pub(super) fn installer_launch(
     program: &Path,
     args: &[String],

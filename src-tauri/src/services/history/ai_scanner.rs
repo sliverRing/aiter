@@ -13,7 +13,6 @@ use crate::contracts::{
     SessionCliKind,
 };
 use crate::error::{AppError, ErrorCode};
-use crate::services::env_probe::find_executable_in_path;
 use crate::services::platform::background_command;
 use crate::services::pty_service::agy_log_path_for_pty;
 
@@ -68,10 +67,7 @@ pub fn resolve_git_worktree_roots(project_root: &str, path_env: Option<&str>) ->
     roots.push(canon_main);
 
     let merged_path = crate::services::env_probe::merge_fallback_paths(path_env.unwrap_or(""));
-    let git_bin = find_executable_in_path("git", &merged_path).map_or_else(
-        || "git".to_string(),
-        |resolved| resolved.to_string_lossy().to_string(),
-    );
+    let git_bin = crate::services::git_service::resolve_git_bin(Some(&merged_path));
     let Ok(out) = background_command(&git_bin)
         .args(["-C", project_root, "worktree", "list", "--porcelain"])
         .stdin(Stdio::null())

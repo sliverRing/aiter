@@ -28,6 +28,7 @@ import {
   pasteClipboardIntoTerminal,
   readPaneTailSync,
   registerPaneTailReader,
+  resolveSpawnArgsForPane,
   shouldInterceptTuiLinkClick,
   shouldSuppressFailedExitBanner,
   writePreservingScrollback,
@@ -246,7 +247,26 @@ describe('xtermHelpers link routing and cell geometry', () => {
       "Set-Location -LiteralPath 'D:\\work\\demo'\r",
     );
     expect(formatShellCdCommand('D:\\work\\demo', 'cmd.exe')).toBe('cd /d "D:\\work\\demo"\r');
+    expect(formatShellCdCommand('D:\\work\\demo', 'bash.exe')).toBe("cd 'D:/work/demo'\r");
     expect(formatShellCdCommand('/d/work/demo', 'bash.exe')).toBe("cd '/d/work/demo'\r");
+  });
+
+  it('adds --hide-header for narrow Antigravity CLI panes', () => {
+    expect(
+      resolveSpawnArgsForPane(
+        { presetId: 'cli-antigravity', command: 'agy', args: ['--chat'] },
+        79,
+      ),
+    ).toEqual(['--chat', '--hide-header']);
+    expect(
+      resolveSpawnArgsForPane({ presetId: 'cli-antigravity', command: 'agy.exe', args: [] }, 80),
+    ).toBeNull();
+    expect(
+      resolveSpawnArgsForPane(
+        { presetId: 'custom', command: 'C:\\bin\\agy.cmd', args: ['--hide-header'] },
+        60,
+      ),
+    ).toEqual(['--hide-header']);
   });
 
   it('batches ptyAck backpressure credits at 64 KiB and flushes small tails on timer', () => {

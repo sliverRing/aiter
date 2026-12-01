@@ -3,6 +3,13 @@ import type { ImagePasteMode } from '@/core/contracts/generated';
 const UNQUOTED_SAFE_RE = /^[A-Za-z0-9_./~-]+$/;
 
 export function quoteFilePathForCli(rawPath: string, atPrefixed: boolean): string {
+  if (/^[A-Za-z]:[\\/]/.test(rawPath)) {
+    const normalized = rawPath.replace(/\\/g, '/');
+    if (/^[A-Za-z]:\/[A-Za-z0-9_./~-]+$/.test(normalized)) {
+      return normalized;
+    }
+    return `"${normalized.replace(/"/g, '\\"')}"`;
+  }
   if (UNQUOTED_SAFE_RE.test(rawPath)) {
     return rawPath;
   }

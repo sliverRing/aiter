@@ -434,6 +434,8 @@ fn setup_app(
     background_login: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let data_dir = app.path().app_data_dir()?;
+    #[cfg(windows)]
+    services::windows_git_runtime::ensure_runtime_extracted_async(app.path().resource_dir().ok());
     let pty_manager = Arc::new(PortablePtyManager::new(
         env_service.clone(),
         data_dir.join("shell-integration"),

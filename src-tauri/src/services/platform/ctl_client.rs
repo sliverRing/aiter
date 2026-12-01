@@ -119,58 +119,47 @@ fn parse_notify_args(args: &[String]) -> Result<Value, String> {
     Ok(json!({ "action": "notify", "title": title, "message": message }))
 }
 
-#[cfg(unix)]
-pub fn run_ctl_cli(args: &[String]) -> i32 {
-    use std::io::{BufRead, BufReader, Write};
-    use std::os::unix::net::UnixStream;
+enum CtlCliAction {
+    Exit(i32),
+    Send { sock: String, line: String },
+}
 
+fn prepare_ctl_cli(args: &[String]) -> CtlCliAction {
     if args.first().map(String::as_str) == Some("askpass") {
-        return crate::services::ssh_askpass::redeem_askpass_from_env();
+        return CtlCliAction::Exit(crate::services::ssh_askpass::redeem_askpass_from_env());
     }
     if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help" | "help") {
         print_help();
-        return 0;
+        return CtlCliAction::Exit(0);
     }
     let Ok(sock) = std::env::var("AITER_CTL_SOCKET") else {
         eprintln!("aiter ctl: AITER_CTL_SOCKET is not set (run inside an Aiter terminal pane)");
-        return 1;
+        return CtlCliAction::Exit(1);
     };
+    if sock.trim().is_empty() {
+        eprintln!("aiter ctl: AITER_CTL_SOCKET is not set (run inside an Aiter terminal pane)");
+        return CtlCliAction::Exit(1);
+    }
     let Ok(token) = std::env::var("AITER_CTL_TOKEN") else {
         eprintln!("aiter ctl: AITER_CTL_TOKEN is not set");
-        return 1;
+        return CtlCliAction::Exit(1);
     };
     let window_label = std::env::var("AITER_WINDOW_LABEL").ok();
     let pane_id = std::env::var("AITER_PANE_ID").ok();
 
-    let payload =
-        match build_ctl_request_json(args, &token, window_label.as_deref(), pane_id.as_deref()) {
-            Ok(p) => p,
-            Err(msg) => {
-                eprintln!("aiter ctl: {msg}");
-                return 1;
-            }
-        };
-
-    let mut stream = match UnixStream::connect(&sock) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("aiter ctl: cannot connect to {sock}: {e}");
-            return 1;
+    match build_ctl_request_json(args, &token, window_label.as_deref(), pane_id.as_deref()) {
+        Ok(payload) => CtlCliAction::Send {
+            sock,
+            line: payload.to_string(),
+        },
+        Err(msg) => {
+            eprintln!("aiter ctl: {msg}");
+            CtlCliAction::Exit(1)
         }
-    };
-    let line = payload.to_string();
-    if stream.write_all(line.as_bytes()).is_err()
-        || stream.write_all(b"\n").is_err()
-        || stream.flush().is_err()
-    {
-        eprintln!("aiter ctl: write failed");
-        return 1;
     }
-    let mut reply = String::new();
-    if BufReader::new(&stream).read_line(&mut reply).is_err() {
-        eprintln!("aiter ctl: no response");
-        return 1;
-    }
+}
+
+fn handle_ctl_reply(reply: &str) -> i32 {
     match serde_json::from_str::<Value>(reply.trim()) {
         Ok(v) if v.get("ok").and_then(Value::as_bool) == Some(true) => {
             if let Some(data) = v.get("data") {
@@ -195,11 +184,61 @@ pub fn run_ctl_cli(args: &[String]) -> i32 {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(unix)]
+pub fn run_ctl_cli(args: &[String]) -> i32 {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
+
+    let (sock, line) = match prepare_ctl_cli(args) {
+        CtlCliAction::Exit(code) => return code,
+        CtlCliAction::Send { sock, line } => (sock, line),
+    };
+    let mut stream = match UnixStream::connect(&sock) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("aiter ctl: cannot connect to {sock}: {e}");
+            return 1;
+        }
+    };
+    if stream.write_all(line.as_bytes()).is_err()
+        || stream.write_all(b"\n").is_err()
+        || stream.flush().is_err()
+    {
+        eprintln!("aiter ctl: write failed");
+        return 1;
+    }
+    let mut reply = String::new();
+    if BufReader::new(&stream).read_line(&mut reply).is_err() {
+        eprintln!("aiter ctl: no response");
+        return 1;
+    }
+    handle_ctl_reply(&reply)
+}
+
+#[cfg(windows)]
+pub fn run_ctl_cli(args: &[String]) -> i32 {
+    let (sock, line) = match prepare_ctl_cli(args) {
+        CtlCliAction::Exit(code) => return code,
+        CtlCliAction::Send { sock, line } => (sock, line),
+    };
+    match crate::shell::windows_pipe::send_pipe_request(std::path::Path::new(&sock), &line) {
+        Ok(reply) if reply.trim().is_empty() => {
+            eprintln!("aiter ctl: no response");
+            1
+        }
+        Ok(reply) => handle_ctl_reply(&reply),
+        Err(err) => {
+            eprintln!("aiter ctl: {err}");
+            1
+        }
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 pub fn run_ctl_cli(args: &[String]) -> i32 {
     if args.first().map(String::as_str) == Some("askpass") {
         return crate::services::ssh_askpass::redeem_askpass_from_env();
     }
-    eprintln!("aiter ctl is only supported on Unix hosts");
+    eprintln!("aiter ctl is not supported on this platform");
     1
 }

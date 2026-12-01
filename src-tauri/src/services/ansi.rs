@@ -1,6 +1,7 @@
 use regex::{Regex, RegexBuilder};
 
 use crate::contracts::{AgentAttentionKind, AgentStatusState, ProgressState, PtyProgress};
+use crate::services::ansi_osc7501::Osc7501Tracker;
 
 #[derive(Debug, Clone)]
 pub struct CompiledTrigger {
@@ -56,6 +57,7 @@ pub struct TerminalStreamParser {
     local_hostname: Option<String>,
     detect_tail: String,
     line_triggered: bool,
+    osc7501: Osc7501Tracker,
 }
 
 impl Default for TerminalStreamParser {
@@ -156,6 +158,7 @@ impl TerminalStreamParser {
             local_hostname,
             detect_tail: String::new(),
             line_triggered: false,
+            osc7501: Osc7501Tracker::new(),
         }
     }
 
@@ -198,7 +201,7 @@ impl TerminalStreamParser {
     }
 
     fn step_osc(
-        &self,
+        &mut self,
         ch: char,
         mut buf: String,
         saw_esc: bool,
@@ -208,7 +211,12 @@ impl TerminalStreamParser {
         if saw_esc {
             if ch == '\\' {
                 if !overflow {
-                    apply_osc_payload(&buf, self.local_hostname.as_deref(), signals);
+                    apply_osc_payload(
+                        &buf,
+                        self.local_hostname.as_deref(),
+                        &mut self.osc7501,
+                        signals,
+                    );
                 }
                 return ParseMode::Ground;
             }
@@ -216,7 +224,12 @@ impl TerminalStreamParser {
         }
         if ch == '\x07' {
             if !overflow {
-                apply_osc_payload(&buf, self.local_hostname.as_deref(), signals);
+                apply_osc_payload(
+                    &buf,
+                    self.local_hostname.as_deref(),
+                    &mut self.osc7501,
+                    signals,
+                );
             }
             return ParseMode::Ground;
         }
@@ -344,16 +357,37 @@ fn clip_tail(raw: &str, max_bytes: usize) -> String {
     raw[start..].to_string()
 }
 
-fn apply_osc_payload(osc: &str, local_hostname: Option<&str>, signals: &mut ScanSignals) {
+fn apply_osc_payload(
+    osc: &str,
+    local_hostname: Option<&str>,
+    osc7501: &mut Osc7501Tracker,
+    signals: &mut ScanSignals,
+) {
+    if osc == "133;A" || osc.starts_with("133;A;") {
+        if let Some(agg) = osc7501.on_prompt_start() {
+            signals.agent_state = Some(agg.state);
+            signals.attention_kind = agg.attention_kind;
+            if agg.detail.is_some() {
+                signals.status_detail = agg.detail;
+            }
+            if agg.progress.is_some() {
+                signals.progress = agg.progress;
+            }
+        }
+        return;
+    }
     if let Some(progress) = parse_osc9_progress(osc) {
         signals.progress = Some(progress);
         return;
     }
-    if let Some((agent_state, attention_kind, status_detail)) = parse_osc7501(osc) {
-        signals.agent_state = Some(agent_state);
-        signals.attention_kind = attention_kind;
-        if status_detail.is_some() {
-            signals.status_detail = status_detail;
+    if let Some(agg) = osc7501.apply_osc(osc) {
+        signals.agent_state = Some(agg.state);
+        signals.attention_kind = agg.attention_kind;
+        if agg.detail.is_some() {
+            signals.status_detail = agg.detail;
+        }
+        if agg.progress.is_some() {
+            signals.progress = agg.progress;
         }
         return;
     }
@@ -367,7 +401,9 @@ fn apply_osc_payload(osc: &str, local_hostname: Option<&str>, signals: &mut Scan
     }
     if let Some(msg) = parse_osc_notice(osc) {
         signals.notice = Some(msg);
-    } else if let Some(cwd) = parse_osc7_cwd_for_host(osc, local_hostname) {
+    } else if let Some(cwd) =
+        parse_osc7_cwd_for_host(osc, local_hostname).or_else(|| parse_osc9_9_cwd(osc))
+    {
         signals.cwd = Some(cwd);
     }
 }
@@ -418,6 +454,60 @@ pub fn parse_osc7_cwd(osc: &str) -> Option<String> {
     parse_osc7_cwd_for_host(osc, crate::services::env_probe::local_hostname().as_deref())
 }
 
+fn normalize_windows_drive_path(decoded: &str) -> Option<String> {
+    let trimmed = decoded.trim().trim_matches('"');
+    let rest = trimmed.strip_prefix('/').unwrap_or(trimmed);
+    let mut chars = rest.chars();
+    let drive = chars.next().filter(char::is_ascii_alphabetic)?;
+    if chars.next() != Some(':') {
+        return None;
+    }
+    let tail_raw = &rest[2..];
+    if !tail_raw.is_empty() && !tail_raw.starts_with('/') && !tail_raw.starts_with('\\') {
+        return None;
+    }
+    let slash_tail = tail_raw.replace('\\', "/");
+    let clean_tail = slash_tail.trim_end_matches('/');
+    if clean_tail.is_empty() {
+        Some(format!("{}:/", drive.to_ascii_uppercase()))
+    } else {
+        Some(format!("{}:{clean_tail}", drive.to_ascii_uppercase()))
+    }
+}
+
+pub fn normalize_msys_drive_path(decoded: &str) -> Option<String> {
+    let trimmed = decoded.trim();
+    let rest = trimmed.strip_prefix('/')?;
+    let drive = rest.chars().next().filter(char::is_ascii_alphabetic)?;
+    let tail = &rest[drive.len_utf8()..];
+    if !tail.is_empty() && !tail.starts_with('/') {
+        return None;
+    }
+    let clean_tail = tail.trim_end_matches('/');
+    if clean_tail.is_empty() {
+        Some(format!("{}:/", drive.to_ascii_uppercase()))
+    } else {
+        Some(format!("{}:{clean_tail}", drive.to_ascii_uppercase()))
+    }
+}
+
+fn parse_osc9_9_cwd(osc: &str) -> Option<String> {
+    let rest = osc.strip_prefix("9;9;")?;
+    let trimmed = rest.trim().trim_matches('"').trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    if let Some(win) = normalize_windows_drive_path(trimmed) {
+        return Some(win);
+    }
+    let clean = if trimmed.len() > 1 {
+        trimmed.trim_end_matches('/')
+    } else {
+        trimmed
+    };
+    clean.starts_with('/').then(|| clean.to_string())
+}
+
 pub fn parse_osc7_cwd_for_host(osc: &str, local_hostname: Option<&str>) -> Option<String> {
     let rest = osc.strip_prefix("7;")?.trim();
     let after_scheme = rest.strip_prefix("file://")?;
@@ -428,6 +518,13 @@ pub fn parse_osc7_cwd_for_host(osc: &str, local_hostname: Option<&str>) -> Optio
     }
     let raw_path = &after_scheme[slash_idx..];
     let decoded = percent_decode_utf8(raw_path)?;
+    if let Some(win) = normalize_windows_drive_path(&decoded) {
+        return Some(win);
+    }
+    #[cfg(windows)]
+    if let Some(win) = normalize_msys_drive_path(&decoded) {
+        return Some(win);
+    }
     let normalized = if decoded.len() > 1 {
         decoded.trim_end_matches('/').to_string()
     } else {
@@ -484,7 +581,7 @@ fn parse_osc9_progress(osc: &str) -> Option<PtyProgress> {
     Some(PtyProgress { state, percent })
 }
 
-fn map_attention_kind(raw: &str) -> Option<AgentAttentionKind> {
+pub(crate) fn map_attention_kind(raw: &str) -> Option<AgentAttentionKind> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "permission" | "approval" => Some(AgentAttentionKind::Permission),
         "question" | "input" | "prompt" => Some(AgentAttentionKind::Question),
@@ -494,7 +591,7 @@ fn map_attention_kind(raw: &str) -> Option<AgentAttentionKind> {
     }
 }
 
-fn map_agent_state(raw: &str) -> Option<AgentStatusState> {
+pub(crate) fn map_agent_state(raw: &str) -> Option<AgentStatusState> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "idle" | "ready" | "clear" => Some(AgentStatusState::Idle),
         "working" | "running" | "busy" | "thinking" => Some(AgentStatusState::Working),
@@ -503,37 +600,6 @@ fn map_agent_state(raw: &str) -> Option<AgentStatusState> {
         "error" | "failed" | "fail" => Some(AgentStatusState::Error),
         _ => None,
     }
-}
-
-fn parse_osc7501(
-    osc: &str,
-) -> Option<(AgentStatusState, Option<AgentAttentionKind>, Option<String>)> {
-    let rest = osc.strip_prefix("7501;")?.trim();
-    if rest.is_empty() || rest == "?" || rest.starts_with("?:") {
-        return None;
-    }
-    let mut state = None;
-    let mut kind = None;
-    let mut detail = None;
-    for part in rest.split(':') {
-        let Some((key, value)) = part.split_once('=') else {
-            continue;
-        };
-        let clean_val = value.trim();
-        match key.trim().to_ascii_lowercase().as_str() {
-            "state" | "status" => state = map_agent_state(clean_val),
-            "kind" => kind = map_attention_kind(clean_val),
-            "detail" | "msg" | "message" | "label" if !clean_val.is_empty() => {
-                detail = Some(clean_val.to_string());
-            }
-            _ => {}
-        }
-    }
-    let resolved_state = state?;
-    if resolved_state == AgentStatusState::Blocked && kind.is_none() {
-        kind = Some(AgentAttentionKind::Generic);
-    }
-    Some((resolved_state, kind, detail))
 }
 
 fn parse_osc21337(
@@ -611,160 +677,5 @@ fn extract_local_ports(text: &str) -> Vec<u16> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{
-        compile_triggers, parse_osc7_cwd_for_host, scan_terminal_signals,
-        scan_terminal_signals_with_triggers, strip_ansi, TerminalStreamParser,
-    };
-
-    #[test]
-    fn strips_csi_and_osc_sequences() {
-        let raw = "\x1b[32mhello\x1b[0m \x1b]0;window title\x07world\r\n";
-        assert_eq!(strip_ansi(raw), "hello world\n");
-    }
-
-    #[test]
-    fn parses_osc_notice_without_triggering_standalone_bell() {
-        let raw = b"\x1b]9;Build finished\x07Server at http://localhost:5173/\n";
-        let res = scan_terminal_signals(raw);
-        assert!(!res.bell);
-        assert_eq!(res.notice.as_deref(), Some("Build finished"));
-        assert_eq!(res.detected_ports, vec![5173]);
-    }
-
-    #[test]
-    fn detects_standalone_bell_and_osc777() {
-        let raw = b"\x07\x1b]777;notify;Aiter;Task ready\x1b\\Listening on 127.0.0.1:3000";
-        let res = scan_terminal_signals(raw);
-        assert!(res.bell);
-        assert_eq!(res.notice.as_deref(), Some("Aiter — Task ready"));
-        assert_eq!(res.detected_ports, vec![3000]);
-    }
-
-    #[test]
-    fn validates_osc7_hostname_and_matches_lite_triggers() {
-        assert_eq!(
-            parse_osc7_cwd_for_host(
-                "7;file://MacBook.local/Volumes/%E6%A2%B5%E6%83%B3/aiter/",
-                Some("MacBook.local")
-            ),
-            Some("/Volumes/梵想/aiter".to_string())
-        );
-        assert_eq!(
-            parse_osc7_cwd_for_host("7;file://macbook/repo/", Some("MacBook.local")),
-            Some("/repo".to_string())
-        );
-        assert_eq!(
-            parse_osc7_cwd_for_host("7;file://remote-prod-host/var/www", Some("MacBook.local")),
-            None
-        );
-        assert_eq!(
-            parse_osc7_cwd_for_host("7;file:///", Some("MacBook.local")),
-            Some("/".to_string())
-        );
-
-        let triggers = compile_triggers(&[
-            "Waiting for approval".to_string(),
-            "/^error:\\s+fatal/i".to_string(),
-            "/([invalid/".to_string(),
-            String::new(),
-        ]);
-        assert_eq!(triggers.len(), 2);
-
-        let res = scan_terminal_signals_with_triggers(
-            b"\x1b]7;file://localhost/repo/sub\x07\x1b[31mERROR: fatal build issue\x1b[0m\n",
-            &triggers,
-        );
-        assert_eq!(res.cwd.as_deref(), Some("/repo/sub"));
-        assert_eq!(
-            res.trigger_notice.as_deref(),
-            Some("ERROR: fatal build issue")
-        );
-    }
-
-    #[test]
-    fn streams_split_osc_utf8_and_st_across_chunks_without_false_bell() {
-        let triggers = compile_triggers(&["^Ready on".to_string()]);
-        let mut parser = TerminalStreamParser::new(Some("devbox.local".to_string()));
-
-        // Chunk 1 ends mid-OSC and mid-UTF8 CJK sequence (\xE6\xA2\xB5 = 梵)
-        let part1 = b"\x1b]9;Build\x1b";
-        let out1 = parser.feed(part1, &triggers);
-        assert!(!out1.signals.bell);
-        assert_eq!(out1.signals.notice, None);
-
-        // Chunk 2 closes with ST (`\`), starts OSC 7 with partial UTF-8 bytes
-        let part2 = b"\\\x1b]7;file://devbox.local/tmp/\xE6\xA2";
-        let out2 = parser.feed(part2, &triggers);
-        assert_eq!(out2.signals.notice.as_deref(), Some("Build"));
-        assert!(!out2.signals.bell);
-        assert_eq!(out2.signals.cwd, None);
-
-        // Chunk 3 completes UTF-8 and OSC 7 with `\x07` (must not emit bell)
-        let part3 = b"\xB5\x07Ready\r\x1b[32mhttp://localhost:4321";
-        let out3 = parser.feed(part3, &triggers);
-        assert_eq!(out3.signals.cwd.as_deref(), Some("/tmp/梵"));
-        assert!(!out3.signals.bell);
-        assert_eq!(out3.signals.detected_ports, vec![4321]);
-
-        let out4 = parser.feed(b"/\n", &triggers);
-        assert_eq!(out4.stripped, "/\n");
-        assert!(out4.signals.cwd.is_none());
-    }
-
-    #[test]
-    fn parses_osc9_progress_without_false_notice_and_parses_7501_21337() {
-        use super::{AgentAttentionKind, AgentStatusState, ProgressState, PtyProgress};
-
-        let p_norm = scan_terminal_signals(b"\x1b]9;4;1;42\x07");
-        assert!(!p_norm.bell);
-        assert_eq!(p_norm.notice, None);
-        assert_eq!(
-            p_norm.progress,
-            Some(PtyProgress {
-                state: ProgressState::Normal,
-                percent: Some(42),
-            })
-        );
-
-        let p_ind = scan_terminal_signals(b"\x1b]9;4;3\x1b\\");
-        assert_eq!(p_ind.notice, None);
-        assert_eq!(
-            p_ind.progress,
-            Some(PtyProgress {
-                state: ProgressState::Indeterminate,
-                percent: None,
-            })
-        );
-
-        let p_clr = scan_terminal_signals(b"\x1b]9;4;0;150\x07");
-        assert_eq!(
-            p_clr.progress,
-            Some(PtyProgress {
-                state: ProgressState::Clear,
-                percent: Some(100),
-            })
-        );
-
-        let q = scan_terminal_signals(b"\x1b]7501;?\x1b\\");
-        assert_eq!(q.agent_state, None);
-
-        let blocked =
-            scan_terminal_signals(b"\x1b]7501;state=blocked:kind=permission:detail=Run bash\x1b\\");
-        assert_eq!(blocked.agent_state, Some(AgentStatusState::Blocked));
-        assert_eq!(blocked.attention_kind, Some(AgentAttentionKind::Permission));
-        assert_eq!(blocked.status_detail.as_deref(), Some("Run bash"));
-
-        let iterm =
-            scan_terminal_signals(b"\x1b]21337;status=working;indicator=busy;msg=Compiling\x07");
-        assert_eq!(iterm.agent_state, Some(AgentStatusState::Working));
-        assert_eq!(iterm.status_detail.as_deref(), Some("Compiling"));
-
-        let win_cwd = scan_terminal_signals(b"\x1b]9;9;\"C:\\Users\\dev\\repo\"\x07");
-        assert_eq!(win_cwd.notice, None);
-        assert!(!win_cwd.bell);
-
-        let notify = scan_terminal_signals(b"\x1b]9;Build ready\x07");
-        assert_eq!(notify.notice.as_deref(), Some("Build ready"));
-    }
-}
+#[path = "ansi_tests.rs"]
+mod tests;

@@ -79,13 +79,15 @@ import {
   createPtyBackpressureWriter,
   extractXtermBufferTail,
   handleTerminalImagePaste,
+  isMetaKeyUp,
   pasteClipboardIntoTerminal,
   registerPaneFocusTarget,
   registerPaneTailReader,
+  resolveSpawnArgsForPane,
   shouldInterceptTuiLinkClick,
   shouldSuppressFailedExitBanner,
 } from './xtermHelpers';
-import { attachPaneWebglAddon } from './xtermRenderer';
+import { attachPaneWebglAddon, shouldAllowWebglWithTransparency } from './xtermRenderer';
 import {
   type ResizeSettleController,
   createResizeSettleController,
@@ -373,7 +375,8 @@ export function XtermPane({
     contrastGuardRef.current = contrastGuard;
     appliedThemeRef.current = initialSkin;
     const activateRenderer = () => {
-      if (!isTabVisibleRef.current || term.options.allowTransparency) return;
+      if (!isTabVisibleRef.current) return;
+      if (term.options.allowTransparency && !shouldAllowWebglWithTransparency()) return;
       attachPaneWebglAddon(
         paneId,
         term,
@@ -572,6 +575,7 @@ export function XtermPane({
       const completed = blockTracker.handleOsc133(payload);
       syncMarkers();
       if (completed) {
+        protocolController.resetInputModes();
         lastPromptJumpLineRef.current = null;
         setHasCompletedBlock(true);
         if (completed.command.trim().length > 0) {
@@ -616,13 +620,7 @@ export function XtermPane({
       if (!isPaneActiveForInput()) {
         return false;
       }
-      if (
-        event.type === 'keyup' &&
-        (event.key === 'Meta' ||
-          event.keyCode === 91 ||
-          event.keyCode === 93 ||
-          event.keyCode === 224)
-      ) {
+      if (isMetaKeyUp(event)) {
         return false;
       }
       const action = resolveTerminalKeyEvent(event, {
@@ -631,6 +629,7 @@ export function XtermPane({
         kittyFlags: protocolController.getKittyKeyboardFlags(),
         modifyOtherKeysLevel: protocolController.getModifyOtherKeysLevel(),
         macOptionIsMeta: useSkinStore.getState().macOptionIsMeta,
+        hasSelection: term.hasSelection(),
       });
       if (action.type === 'xterm') return true;
       if (action.type === 'passthrough') return false;
@@ -661,6 +660,7 @@ export function XtermPane({
       }
       if (term.hasSelection()) {
         const text = trimSelectionTrailingSpaces(term.getSelection());
+        term.clearSelection();
         void clipboardWriteText(text).then(
           () =>
             showGlobalToast(translate()('toast.copiedSelection', { chars: text.length }), 'info'),
@@ -820,7 +820,7 @@ export function XtermPane({
           ...(install ? { installRecipeId: install.recipeId } : {}),
           presetId: launchSpec.presetId,
           command: launchSpec.command,
-          args: launchSpec.args.length > 0 ? launchSpec.args : null,
+          args: resolveSpawnArgsForPane(launchSpec, initialCols),
           env: spawnEnv,
           triggers: launchSpec.triggers.length > 0 ? launchSpec.triggers : null,
           sshHostId: launchSpec.sshHostId ?? null,
@@ -1072,7 +1072,7 @@ export function XtermPane({
     if (!term) return;
     const rendererChanged = term.options.allowTransparency !== customWorkspaceBg;
     if (rendererChanged) {
-      if (customWorkspaceBg) {
+      if (customWorkspaceBg && !shouldAllowWebglWithTransparency()) {
         releaseWebgl(paneId);
         webglRef.current = null;
       }

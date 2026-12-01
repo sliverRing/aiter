@@ -60,7 +60,8 @@ jobs:
         if: runner.os == 'Windows' && github.event_name != 'pull_request'
         run: |
           node scripts/stage-sidecar-bins.mjs
-          pnpm exec tauri build --bundles nsis -c src-tauri/tauri.sidecar.conf.json
+          node scripts/stage-windows-git-runtime.mjs
+          pnpm exec tauri build --bundles nsis -c src-tauri/tauri.sidecar.conf.json -c src-tauri/tauri.win-runtime.conf.json
 
       - name: Upload Windows NSIS test installer artifact
         if: runner.os == 'Windows' && github.event_name != 'pull_request'

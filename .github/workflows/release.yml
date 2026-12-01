@@ -92,7 +92,7 @@ jobs:
             rust_target: x86_64-apple-darwin
           - label: windows-x64
             os: windows-latest
-            args: --bundles nsis -c src-tauri/tauri.sidecar.conf.json
+            args: --bundles nsis -c src-tauri/tauri.sidecar.conf.json -c src-tauri/tauri.win-runtime.conf.json
             rust_target: x86_64-pc-windows-msvc
           - label: linux-x64
             os: ubuntu-22.04
@@ -131,6 +131,10 @@ jobs:
 
       - name: Stage aiter-mcp, aiter-ctl & aiter-kvm sidecar binaries
         run: node scripts/stage-sidecar-bins.mjs --target ${{ matrix.rust_target }}
+
+      - name: Stage Windows PortableGit runtime archive
+        if: matrix.label == 'windows-x64'
+        run: node scripts/stage-windows-git-runtime.mjs
 
       - name: Prepare Developer ID and notarization credentials
         if: runner.os == 'macOS' && startsWith(github.ref, 'refs/tags/v')

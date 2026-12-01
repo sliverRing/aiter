@@ -7,7 +7,9 @@ use tauri::{AppHandle, Emitter, Manager};
 use uuid::Uuid;
 
 use crate::contracts::{CtlCommandEvent, WorkspaceKind};
-use crate::error::{AppError, ErrorCode};
+use crate::error::AppError;
+#[cfg(unix)]
+use crate::error::ErrorCode;
 use crate::AppState;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -48,6 +50,15 @@ impl CtlServerHandle {
         Self::default()
     }
 
+    #[cfg(windows)]
+    pub(super) fn active(socket_path: PathBuf, token: String, stop: Arc<AtomicBool>) -> Self {
+        Self {
+            socket_path: Some(socket_path),
+            token,
+            stop,
+        }
+    }
+
     pub fn socket_path(&self) -> Option<&str> {
         self.socket_path.as_deref().and_then(|p| p.to_str())
     }
@@ -63,6 +74,11 @@ impl CtlServerHandle {
             {
                 let _ = std::os::unix::net::UnixStream::connect(path);
             }
+            #[cfg(windows)]
+            {
+                super::windows_pipe::wake_pipe(path);
+            }
+            #[cfg(not(windows))]
             let _ = std::fs::remove_file(path);
         }
     }
@@ -125,7 +141,10 @@ fn resolve_target_window(app: &AppHandle, requested: Option<&str>) -> Option<Str
         })
 }
 
-fn dispatch_app_ctl(app: &AppHandle, req: CtlRequest) -> Result<Option<serde_json::Value>, String> {
+pub(super) fn dispatch_app_ctl(
+    app: &AppHandle,
+    req: CtlRequest,
+) -> Result<Option<serde_json::Value>, String> {
     match req.action.as_str() {
         "status" => {
             let state = app.state::<AppState>();
@@ -250,7 +269,14 @@ pub fn start_ctl_server(app_handle: AppHandle) -> Result<CtlServerHandle, AppErr
     })
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+pub fn start_ctl_server(app_handle: AppHandle) -> Result<CtlServerHandle, AppError> {
+    let token = Uuid::new_v4().simple().to_string();
+    let stop = Arc::new(AtomicBool::new(false));
+    super::windows_pipe::start_windows_ctl_server(app_handle, token, stop)
+}
+
+#[cfg(not(any(unix, windows)))]
 pub fn start_ctl_server(_app_handle: AppHandle) -> Result<CtlServerHandle, AppError> {
     Ok(CtlServerHandle::disabled())
 }

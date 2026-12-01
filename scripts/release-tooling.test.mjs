@@ -12,6 +12,7 @@ import {
 } from './build-linux-packages.mjs';
 import { compareDirectories } from './gen-contracts.mjs';
 import { SIDECARS, resolveTargetDir } from './stage-sidecar-bins.mjs';
+import { stageRuntimeArchive, verifySha256 } from './stage-windows-git-runtime.mjs';
 import { formatLiveSummary } from './verify-live-app.mjs';
 import { verifyFullRelease } from './verify-release.mjs';
 
@@ -301,4 +302,43 @@ test('UI-05: 0.x tags resolve to preview channel and render preview badge cleanl
   });
   assert.match(stableHtml, /is-stable/);
   assert.match(stableHtml, /cl-badge stable">正式版</);
+});
+
+test('Windows PortableGit runtime staging enforces SHA-256 and wires CI/NSIS configs', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aiter-win-rt-stage-'));
+  try {
+    const srcArchive = path.join(tmpDir, 'PortableGit.7z.exe');
+    const payload = Buffer.from('mock-portable-git-sfx-bytes');
+    fs.writeFileSync(srcArchive, payload);
+    const digest = createHash('sha256').update(payload).digest('hex');
+
+    assert.throws(() => verifySha256(srcArchive, '0'.repeat(64)), /SHA-256 mismatch/);
+
+    const destDir = path.join(tmpDir, 'out');
+    const staged = stageRuntimeArchive({
+      sourceFile: srcArchive,
+      destDir,
+      expectedSha256: digest,
+    });
+    assert.equal(staged.sha256, digest);
+    assert.equal(fs.existsSync(path.join(destDir, 'PortableGit-sfx.exe')), true);
+    const manifest = JSON.parse(fs.readFileSync(path.join(destDir, 'manifest.json'), 'utf8'));
+    assert.equal(manifest.entryBash, 'bin\\bash.exe');
+    assert.equal(manifest.entryGit, 'cmd\\git.exe');
+    const notice = fs.readFileSync(path.join(destDir, 'NOTICE-PortableGit.txt'), 'utf8');
+    assert.match(notice, /GNU General Public License/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  const winConf = JSON.parse(
+    fs.readFileSync(path.resolve('src-tauri/tauri.win-runtime.conf.json'), 'utf8'),
+  );
+  assert.equal(winConf.bundle.windows.nsis.installerHooks, 'windows/hooks.nsh');
+  const ciYml = fs.readFileSync(path.resolve('.github/workflows/ci.yml'), 'utf8');
+  assert.match(ciYml, /stage-windows-git-runtime\.mjs/);
+  assert.match(ciYml, /tauri\.win-runtime\.conf\.json/);
+  const releaseYml = fs.readFileSync(path.resolve('.github/workflows/release.yml'), 'utf8');
+  assert.match(releaseYml, /stage-windows-git-runtime\.mjs/);
+  assert.match(releaseYml, /tauri\.win-runtime\.conf\.json/);
 });

@@ -196,6 +196,10 @@ function buildNonMacHost({ explicitTarget }) {
 
   const bundles = process.platform === 'win32' ? 'nsis' : 'deb,appimage';
   const tauriArgs = ['build', '--bundles', bundles, '-c', 'src-tauri/tauri.sidecar.conf.json'];
+  if (process.platform === 'win32') {
+    run(process.execPath, [path.join(ROOT_DIR, 'scripts', 'stage-windows-git-runtime.mjs')]);
+    tauriArgs.push('-c', 'src-tauri/tauri.win-runtime.conf.json');
+  }
   if (explicitTarget) tauriArgs.push('--target', explicitTarget);
   console.log(`==> Building ${process.platform}/${process.arch} installer (${bundles})...`);
   run(TAURI_BIN, tauriArgs);
@@ -265,6 +269,7 @@ if (process.platform !== 'darwin') {
         '--target',
         'x86_64-pc-windows-msvc',
       ]);
+      run(process.execPath, [path.join(ROOT_DIR, 'scripts', 'stage-windows-git-runtime.mjs')]);
       run(TAURI_BIN, [
         'build',
         '--runner',
@@ -275,6 +280,8 @@ if (process.platform !== 'darwin') {
         'nsis',
         '-c',
         'src-tauri/tauri.sidecar.conf.json',
+        '-c',
+        'src-tauri/tauri.win-runtime.conf.json',
       ]);
     } else {
       console.warn(

@@ -325,7 +325,48 @@ fn build_spawn_command(
             cmd.env(k, v);
         }
     }
+    #[cfg(windows)]
+    inject_windows_runtime_env(&mut cmd, env_map, req.env.as_ref());
     Ok(cmd)
+}
+
+#[cfg(windows)]
+fn find_env_ci<'a>(map: &'a HashMap<String, String>, target: &str) -> Option<&'a str> {
+    map.iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(target))
+        .map(|(_, v)| v.as_str())
+}
+
+#[cfg(windows)]
+fn inject_windows_runtime_env(
+    cmd: &mut CommandBuilder,
+    env_map: &HashMap<String, String>,
+    req_env: Option<&HashMap<String, String>>,
+) {
+    let is_set = |key: &str| {
+        req_env
+            .and_then(|m| find_env_ci(m, key))
+            .or_else(|| find_env_ci(env_map, key))
+            .is_some_and(|v| !v.trim().is_empty())
+    };
+    for (src, dst) in [("TEMP", "AITER_WIN_TEMP"), ("TMP", "AITER_WIN_TMP")] {
+        if req_env.and_then(|m| find_env_ci(m, dst)).is_some() {
+            continue;
+        }
+        let val = find_env_ci(env_map, src)
+            .map(str::to_string)
+            .or_else(|| std::env::var(src).ok());
+        if let Some(v) = val.filter(|v| !v.trim().is_empty() && v != "/tmp") {
+            cmd.env(dst, v);
+        }
+    }
+    if !is_set("CLAUDE_CODE_GIT_BASH_PATH") {
+        if let Some(bash) =
+            crate::services::windows_git_runtime::resolve_windows_interactive_shell()
+        {
+            cmd.env("CLAUDE_CODE_GIT_BASH_PATH", bash);
+        }
+    }
 }
 
 fn is_local_aider_launch(req: &PtySpawnRequest) -> bool {

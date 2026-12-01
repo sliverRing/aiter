@@ -34,6 +34,7 @@ export interface TerminalProtocolController extends IDisposable {
   pushColorSchemeIfSubscribed: (mode: 'dark' | 'light') => boolean;
   getKittyKeyboardFlags: () => number;
   getModifyOtherKeysLevel: () => number;
+  resetInputModes: () => void;
 }
 
 export function formatColorSchemeReport(mode: 'dark' | 'light'): string {
@@ -340,6 +341,7 @@ export function registerTerminalProtocolHandlers({
     },
     getKittyKeyboardFlags,
     getModifyOtherKeysLevel,
+    resetInputModes,
     dispose: () => {
       for (const disp of disposables) {
         disp.dispose();

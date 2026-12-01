@@ -1,16 +1,22 @@
 use std::collections::{HashMap, HashSet};
+#[cfg(not(windows))]
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
-use std::time::{Duration, Instant};
+#[cfg(not(windows))]
+use std::time::Duration;
+use std::time::Instant;
 
 use crate::contracts::{EnvProbeSource, EnvSummary};
 use crate::services::platform::background_command;
 
+#[cfg(not(windows))]
 const PROBE_TIMEOUT: Duration = Duration::from_millis(5000);
+#[cfg(not(windows))]
 const LOGIN_FALLBACK_TIMEOUT: Duration = Duration::from_millis(2000);
+#[cfg(not(windows))]
 const MAX_PROBE_STDOUT_BYTES: u64 = 1024 * 1024;
 const PROBE_START_SENTINEL: &str = "__AITER_ENV_BEGIN__";
 const PROBE_END_SENTINEL: &str = "__AITER_ENV_END__";
@@ -219,25 +225,26 @@ pub fn probe_blocking(shell_override: Option<&str>) -> ResolvedEnv {
 }
 
 fn read_shell_environment(shell: &str) -> (EnvProbeSource, HashMap<String, String>) {
-    let name = Path::new(shell)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
     #[cfg(windows)]
-    if !matches!(
-        name.as_str(),
-        "bash" | "sh" | "zsh" | "fish" | "ksh" | "dash"
-    ) {
-        return (EnvProbeSource::Process, inherited_environment());
+    {
+        let _ = shell;
+        (EnvProbeSource::Process, inherited_environment())
     }
-    let script = login_env_script(&name);
-    run_probe_command(shell, &["-l", "-i", "-c", &script], PROBE_TIMEOUT)
-        .or_else(|| run_probe_command(shell, &["-l", "-c", &script], LOGIN_FALLBACK_TIMEOUT))
-        .map_or_else(
-            || (EnvProbeSource::Fallback, inherited_environment()),
-            |raw| (EnvProbeSource::LoginShell, parse_null_env(&raw)),
-        )
+    #[cfg(not(windows))]
+    {
+        let name = Path::new(shell)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let script = login_env_script(&name);
+        run_probe_command(shell, &["-l", "-i", "-c", &script], PROBE_TIMEOUT)
+            .or_else(|| run_probe_command(shell, &["-l", "-c", &script], LOGIN_FALLBACK_TIMEOUT))
+            .map_or_else(
+                || (EnvProbeSource::Fallback, inherited_environment()),
+                |raw| (EnvProbeSource::LoginShell, parse_null_env(&raw)),
+            )
+    }
 }
 
 fn inherited_environment() -> HashMap<String, String> {
@@ -292,7 +299,18 @@ fn hydrate_essential_env(env_map: &mut HashMap<String, String>) {
 fn resolve_default_shell(shell_override: Option<&str>) -> String {
     shell_override
         .map(str::to_string)
-        .or_else(|| std::env::var("SHELL").ok().filter(|s| !s.trim().is_empty()))
+        .or_else(|| {
+            #[cfg(windows)]
+            {
+                crate::services::windows_git_runtime::resolve_windows_interactive_shell()
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .or_else(|| std::env::var("SHELL").ok().filter(|s| !s.trim().is_empty()))
+            }
+            #[cfg(not(windows))]
+            {
+                std::env::var("SHELL").ok().filter(|s| !s.trim().is_empty())
+            }
+        })
         .unwrap_or_else(|| {
             #[cfg(windows)]
             {
@@ -308,6 +326,7 @@ fn resolve_default_shell(shell_override: Option<&str>) -> String {
         })
 }
 
+#[cfg(not(windows))]
 fn login_env_script(shell_name: &str) -> String {
     // MSYS and Cygwin export POSIX paths. Append the native PATH to the same environment dump.
     let native_path = match (cfg!(windows), shell_name) {
@@ -327,6 +346,7 @@ fi"#
     format!("printf '__AITER_ENV_BEGIN__\\0'\ncommand env -0\n{native_path}\nprintf '\\0__AITER_ENV_END__'")
 }
 
+#[cfg(not(windows))]
 fn run_probe_command(shell: &str, args: &[&str], timeout: Duration) -> Option<Vec<u8>> {
     let mut cmd = background_command(shell);
     cmd.args(args)

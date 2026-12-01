@@ -253,6 +253,29 @@ fn installs_detects_and_uninstalls_cli_in_temp_dir() -> Result<(), AppError> {
         }
     }
 
+    // Windows .cmd install also maintains an extensionless POSIX shim for Git Bash.
+    let win_dir = root.join("win_bin");
+    let _ = fs::create_dir_all(&win_dir);
+    let cmd_candidate = win_dir.join("aiter.cmd");
+    let win_app = root.join("Aiter.exe");
+    let _ = fs::write(&win_app, "");
+    let _ = fs::write(root.join("aiter-ctl.exe"), "");
+    let win_installed = install_cli_at(
+        std::slice::from_ref(&cmd_candidate),
+        &cmd_candidate,
+        &win_app,
+        Some(&win_dir.to_string_lossy()),
+    )?;
+    assert!(win_installed.installed);
+    let posix_shim = win_dir.join("aiter");
+    assert!(posix_shim.is_file());
+    let shim_body = fs::read_to_string(&posix_shim).unwrap_or_default();
+    assert!(shim_body.contains("MSYS_NO_PATHCONV=1"));
+    assert!(shim_body.contains("aiter-ctl.exe"));
+    uninstall_cli_in(std::slice::from_ref(&cmd_candidate), Some(""))?;
+    assert!(!cmd_candidate.exists());
+    assert!(!posix_shim.exists());
+
     let _ = fs::remove_dir_all(&root);
     Ok(())
 }

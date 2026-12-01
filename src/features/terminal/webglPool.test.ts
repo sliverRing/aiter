@@ -13,6 +13,10 @@ import {
   touchWebgl,
   upgradeWebgl2FragmentPrecision,
 } from './webglPool';
+import {
+  HIDPI_WEBGL_TRANSPARENCY_MIN_DPR,
+  shouldAllowWebglWithTransparency,
+} from './xtermRenderer';
 
 describe('webglPool', () => {
   afterEach(() => {
@@ -162,5 +166,12 @@ void main() {}`;
       [0x0de1, 0x2801, 0x2601],
       [0x0de1, 0x2800, 0x2601],
     ]);
+  });
+
+  it('keeps WebGL enabled with custom wallpaper transparency on HiDPI displays only', () => {
+    expect(shouldAllowWebglWithTransparency(HIDPI_WEBGL_TRANSPARENCY_MIN_DPR)).toBe(true);
+    expect(shouldAllowWebglWithTransparency(2)).toBe(true);
+    expect(shouldAllowWebglWithTransparency(1.25)).toBe(false);
+    expect(shouldAllowWebglWithTransparency(1)).toBe(false);
   });
 });

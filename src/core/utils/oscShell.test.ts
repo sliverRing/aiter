@@ -41,6 +41,10 @@ describe('oscShell helpers', () => {
     expect(formatRelativeCwd('/repo/aiter', '/repo/aiter')).toBe('');
     expect(formatRelativeCwd('/repo/aiter/src-tauri/src', '/repo/aiter')).toBe('src-tauri/src');
     expect(formatRelativeCwd('/Users/alice/dev/other', '/repo/aiter')).toBe('…/dev/other');
+    expect(parseOsc7Payload('file://WINHOST/d/work/repo', 'WINHOST', true)).toBe('D:/work/repo');
+    expect(parseOsc7Payload('file://localhost/c', null, true)).toBe('C:/');
+    expect(formatRelativeCwd('d:\\Work\\repo\\src', 'D:/work/repo')).toBe('src');
+    expect(formatRelativeCwd('D:\\work\\repo', 'd:/Work/repo')).toBe('');
   });
 
   it('builds localized failed command diagnostics bounded to 6000 chars', () => {

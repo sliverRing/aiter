@@ -82,6 +82,7 @@ export interface TerminalKeymapOptions {
   kittyFlags?: number | undefined;
   modifyOtherKeysLevel?: number | undefined;
   macOptionIsMeta?: boolean | undefined;
+  hasSelection?: boolean | undefined;
 }
 
 export type TerminalKeyAction =
@@ -110,6 +111,37 @@ const CODE_TO_KITTY_PUNCT: Readonly<Record<string, number>> = {
   Minus: 45,
 };
 
+const KITTY_CURSOR_KEY_MAP: Readonly<Record<string, string>> = {
+  ArrowUp: 'A',
+  ArrowDown: 'B',
+  ArrowRight: 'C',
+  ArrowLeft: 'D',
+  Home: 'H',
+  End: 'F',
+};
+
+const KITTY_FN1_4_KEY_MAP: Readonly<Record<string, string>> = {
+  F1: 'P',
+  F2: 'Q',
+  F3: 'R',
+  F4: 'S',
+};
+
+const KITTY_TILDE_KEY_MAP: Readonly<Record<string, number>> = {
+  Insert: 2,
+  Delete: 3,
+  PageUp: 5,
+  PageDown: 6,
+  F5: 15,
+  F6: 17,
+  F7: 18,
+  F8: 19,
+  F9: 20,
+  F10: 21,
+  F11: 23,
+  F12: 24,
+};
+
 function encodeKittyKey(event: TerminalKeyEventLike): string | null {
   const mod = computeKittyModifier(event);
   if (event.key === 'Enter' || event.code === 'Enter') {
@@ -126,6 +158,17 @@ function encodeKittyKey(event: TerminalKeyEventLike): string | null {
   }
   if ((event.key === ' ' || event.code === 'Space') && mod > 1) {
     return `\x1b[32;${mod}u`;
+  }
+  if (mod > 1 && !event.metaKey) {
+    const lookupKey = event.key || event.code || '';
+    const cursorOrFn = KITTY_CURSOR_KEY_MAP[lookupKey] ?? KITTY_FN1_4_KEY_MAP[lookupKey];
+    if (cursorOrFn) {
+      return `\x1b[1;${mod}${cursorOrFn}`;
+    }
+    const tildeNum = KITTY_TILDE_KEY_MAP[lookupKey];
+    if (tildeNum !== undefined) {
+      return `\x1b[${tildeNum};${mod}~`;
+    }
   }
   if (event.ctrlKey && !event.metaKey) {
     if (event.key === 'i' || event.key === 'I' || event.code === 'KeyI') {
@@ -261,13 +304,14 @@ export function resolveTerminalKeyEvent(
   }
 
   if (event.ctrlKey && !event.metaKey) {
-    if (
-      !options.isMac &&
-      !event.altKey &&
-      event.shiftKey &&
-      (event.key.toLowerCase() === 'c' || event.code === 'KeyC')
-    ) {
-      return { type: 'copy-selection' };
+    if (!options.isMac && !event.altKey) {
+      const lower = event.key.toLowerCase();
+      if ((lower === 'c' || event.code === 'KeyC') && (event.shiftKey || options.hasSelection)) {
+        return { type: 'copy-selection' };
+      }
+      if (lower === 'v' || event.code === 'KeyV') {
+        return { type: 'paste-clipboard' };
+      }
     }
     if (kittyActive) {
       const kitty = encodeKittyKey(event);

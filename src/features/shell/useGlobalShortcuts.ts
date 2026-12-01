@@ -10,6 +10,27 @@ import { useTerminalStore } from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
 import { executeAction, hasAnyOpenModal } from './actionDispatcher';
 
+const TERMINAL_CTRL_CODES = new Set(['Space', 'BracketLeft', 'Backslash', 'BracketRight', 'Slash']);
+const TERMINAL_CTRL_KEYS = new Set([' ', '[', '\\', ']', '/', '^', '_']);
+
+export function shouldYieldCtrlKeyToTerminal(
+  event: Pick<KeyboardEvent, 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey' | 'key' | 'code'>,
+  activeElement: Element | null | undefined,
+  isMac: boolean,
+): boolean {
+  if (isMac || !event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) {
+    return false;
+  }
+  if (!activeElement?.closest('.xterm, .xterm-helper-textarea')) {
+    return false;
+  }
+  const lower = event.key.toLowerCase();
+  if (/^[a-z]$/.test(lower) || TERMINAL_CTRL_KEYS.has(lower)) {
+    return true;
+  }
+  return /^Key[A-Z]$/.test(event.code) || TERMINAL_CTRL_CODES.has(event.code);
+}
+
 export function useGlobalShortcuts() {
   useEffect(() => {
     const isMac = isMacPlatform();
@@ -72,6 +93,7 @@ export function useGlobalShortcuts() {
 
       const mod = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
       if (!mod) return;
+      if (shouldYieldCtrlKeyToTerminal(e, document.activeElement, isMac)) return;
 
       const hasProject = ws.projectRoot !== null;
 

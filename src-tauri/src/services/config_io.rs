@@ -66,11 +66,7 @@ pub fn detect_git_branch_with_path(project_dir: &Path, path_env: Option<&str>) -
         return None;
     }
     let merged_path = crate::services::env_probe::merge_fallback_paths(path_env.unwrap_or(""));
-    let git_bin = crate::services::env_probe::find_executable_in_path("git", &merged_path)
-        .map_or_else(
-            || "git".to_string(),
-            |resolved| resolved.to_string_lossy().to_string(),
-        );
+    let git_bin = crate::services::git_service::resolve_git_bin(Some(&merged_path));
     let sym_out = background_command(&git_bin)
         .arg("-C")
         .arg(project_dir)

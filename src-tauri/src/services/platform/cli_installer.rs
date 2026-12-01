@@ -75,6 +75,21 @@ pub fn render_cli_cmd_script(app_target: &Path) -> String {
     )
 }
 
+pub fn render_cli_posix_windows_script(app_target: &Path) -> String {
+    let target_posix = sh_single_quote(&app_target.to_string_lossy().replace('\\', "/"));
+    let ctl_posix = app_target
+        .parent()
+        .map(|dir| dir.join("aiter-ctl.exe"))
+        .filter(|p| p.exists())
+        .map_or_else(
+            || target_posix.clone(),
+            |p| sh_single_quote(&p.to_string_lossy().replace('\\', "/")),
+        );
+    format!(
+        "#!/bin/sh\n{CLI_MARKER}\nset -eu\nAPP_TARGET='{target_posix}'\nCTL_TARGET='{ctl_posix}'\nif command -v cygpath >/dev/null 2>&1; then\n  APP_TARGET=$(cygpath -u \"$APP_TARGET\")\n  CTL_TARGET=$(cygpath -u \"$CTL_TARGET\")\nfi\nif [ $# -eq 0 ]; then\n  \"$APP_TARGET\" >/dev/null 2>&1 &\n  exit 0\nfi\nif [ \"$1\" = \"ctl\" ]; then\n  shift\n  MSYS_NO_PATHCONV=1 exec \"$CTL_TARGET\" \"$@\"\nfi\nif [ \"$1\" = \"ssh\" ]; then\n  \"$APP_TARGET\" \"$@\" >/dev/null 2>&1 &\n  exit 0\nfi\nfor arg in \"$@\"; do\n  case \"$arg\" in\n    -h|--help)\n      printf 'Usage: aiter [dir] | aiter --scratch | aiter ssh [host] | aiter ctl <cmd>\\n'\n      exit 0\n      ;;\n    -s|--scratch)\n      \"$APP_TARGET\" --scratch >/dev/null 2>&1 &\n      exit 0\n      ;;\n    *)\n      if [ -d \"$arg\" ]; then\n        TARGET_DIR=$(cd \"$arg\" && pwd -P)\n      elif [ -e \"$arg\" ]; then\n        TARGET_DIR=$(cd \"$(dirname \"$arg\")\" && pwd -P)\n      else\n        printf 'aiter: directory not found: %s\\n' \"$arg\" >&2\n        exit 1\n      fi\n      if command -v cygpath >/dev/null 2>&1; then\n        TARGET_DIR=$(cygpath -w \"$TARGET_DIR\")\n      fi\n      \"$APP_TARGET\" \"$TARGET_DIR\" >/dev/null 2>&1 &\n      ;;\n  esac\ndone\n"
+    )
+}
+
 pub fn candidate_cli_paths(home_dir: &str) -> Vec<PathBuf> {
     if cfg!(windows) {
         return vec![PathBuf::from(home_dir)
@@ -185,6 +200,13 @@ pub fn install_cli_at(
         render_cli_script(app_target)
     };
     fs::write(&target, script).map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?;
+    if is_cmd {
+        let posix_sibling = target.with_file_name("aiter");
+        if !posix_sibling.exists() || is_managed_cli(&posix_sibling) {
+            fs::write(&posix_sibling, render_cli_posix_windows_script(app_target))
+                .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?;
+        }
+    }
     #[cfg(unix)]
     fs::set_permissions(&target, fs::Permissions::from_mode(0o755))
         .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?;
@@ -212,6 +234,17 @@ pub fn uninstall_cli_in(
         if is_managed_cli(candidate) {
             fs::remove_file(candidate)
                 .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?;
+        }
+        if candidate
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("cmd"))
+        {
+            let posix_sibling = candidate.with_file_name("aiter");
+            if is_managed_cli(&posix_sibling) {
+                fs::remove_file(&posix_sibling)
+                    .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?;
+            }
         }
     }
     Ok(detect_cli_status_in(candidates, path_env))

@@ -1,4 +1,5 @@
 pub mod ansi;
+pub mod ansi_osc7501;
 pub mod clipboard_service;
 pub mod config_io;
 pub mod config_service;
@@ -42,6 +43,8 @@ pub mod unix_pgid;
 pub mod vibrancy;
 pub mod window_chrome;
 pub mod window_registry;
+#[cfg(any(windows, test))]
+pub mod windows_git_runtime;
 #[cfg(windows)]
 pub mod windows_job;
 #[cfg(windows)]

@@ -5,9 +5,10 @@ use std::process::{Command, Stdio};
 
 use crate::contracts::{GitDiffResult, GitDiffScope, GitFileStatus, GitStatusSnapshot};
 use crate::error::{AppError, ErrorCode};
+#[cfg(not(windows))]
+use crate::services::env_probe::find_executable_in_path;
 use crate::services::{
     config_io::detect_git_branch_with_path,
-    env_probe::find_executable_in_path,
     fs_service::{
         decode_text_bytes, read_bounded_file, resolve_safe_path, trash_entry, MAX_PEEK_READ_BYTES,
     },
@@ -36,12 +37,12 @@ pub(crate) fn env_map_from_path(path_env: Option<&str>) -> Option<HashMap<String
 }
 
 pub(crate) fn resolve_git_bin(path_env: Option<&str>) -> String {
+    #[cfg(windows)]
+    return crate::services::windows_git_runtime::resolve_preferred_git_bin(path_env);
+    #[cfg(not(windows))]
     path_env
         .and_then(|env_path| find_executable_in_path("git", env_path))
-        .map_or_else(
-            || "git".to_string(),
-            |resolved| resolved.to_string_lossy().to_string(),
-        )
+        .map_or_else(|| "git".to_string(), |p| p.to_string_lossy().to_string())
 }
 
 pub(crate) fn resolve_repo_prefix_with_env<S: BuildHasher>(

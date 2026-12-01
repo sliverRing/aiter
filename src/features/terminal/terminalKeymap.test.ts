@@ -316,5 +316,61 @@ describe('resolveTerminalKeyEvent', () => {
         LINUX_OPTS,
       ),
     ).toEqual({ type: 'copy-selection' });
+
+    // Kitty modified arrows, navigation keys, and F1-F12
+    expect(
+      resolveTerminalKeyEvent(
+        makeEvent({ key: 'ArrowUp', code: 'ArrowUp', shiftKey: true }),
+        kittyOpts,
+      ),
+    ).toEqual({ type: 'write', data: '\x1b[1;2A' });
+    expect(
+      resolveTerminalKeyEvent(makeEvent({ key: 'Home', code: 'Home', ctrlKey: true }), kittyOpts),
+    ).toEqual({ type: 'write', data: '\x1b[1;5H' });
+    expect(
+      resolveTerminalKeyEvent(
+        makeEvent({ key: 'Delete', code: 'Delete', altKey: true }),
+        kittyOpts,
+      ),
+    ).toEqual({ type: 'write', data: '\x1b[3;3~' });
+    expect(
+      resolveTerminalKeyEvent(makeEvent({ key: 'F5', code: 'F5', shiftKey: true }), kittyOpts),
+    ).toEqual({ type: 'write', data: '\x1b[15;2~' });
+    expect(
+      resolveTerminalKeyEvent(makeEvent({ key: 'F1', code: 'F1', ctrlKey: true }), kittyOpts),
+    ).toEqual({ type: 'write', data: '\x1b[1;5P' });
+  });
+
+  it('handles non-Mac smart Ctrl+C (copy on selection, xterm otherwise) and Ctrl+V paste', () => {
+    expect(
+      resolveTerminalKeyEvent(makeEvent({ key: 'c', code: 'KeyC', ctrlKey: true }), {
+        ...LINUX_OPTS,
+        hasSelection: true,
+      }),
+    ).toEqual({ type: 'copy-selection' });
+    expect(
+      resolveTerminalKeyEvent(makeEvent({ key: 'c', code: 'KeyC', ctrlKey: true }), {
+        ...LINUX_OPTS,
+        hasSelection: false,
+      }),
+    ).toEqual({ type: 'xterm' });
+    expect(
+      resolveTerminalKeyEvent(
+        makeEvent({ key: 'C', code: 'KeyC', ctrlKey: true, shiftKey: true }),
+        {
+          ...LINUX_OPTS,
+          hasSelection: false,
+        },
+      ),
+    ).toEqual({ type: 'copy-selection' });
+    expect(
+      resolveTerminalKeyEvent(makeEvent({ key: 'v', code: 'KeyV', ctrlKey: true }), LINUX_OPTS),
+    ).toEqual({ type: 'paste-clipboard' });
+    expect(
+      resolveTerminalKeyEvent(
+        makeEvent({ key: 'V', code: 'KeyV', ctrlKey: true, shiftKey: true }),
+        LINUX_OPTS,
+      ),
+    ).toEqual({ type: 'paste-clipboard' });
   });
 });

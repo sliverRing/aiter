@@ -2,6 +2,13 @@ import { WebglAddon } from '@xterm/addon-webgl';
 import type { Terminal } from '@xterm/xterm';
 import { acquireWebgl, isWebglBlocked, markWebglContextLost, touchWebgl } from './webglPool';
 
+export const HIDPI_WEBGL_TRANSPARENCY_MIN_DPR = 1.5;
+
+export function shouldAllowWebglWithTransparency(dpr?: number): boolean {
+  const resolved = dpr ?? (typeof window !== 'undefined' ? window.devicePixelRatio : 1);
+  return Number.isFinite(resolved) && resolved >= HIDPI_WEBGL_TRANSPARENCY_MIN_DPR;
+}
+
 export function attachPaneWebglAddon(
   paneId: string,
   term: Terminal,

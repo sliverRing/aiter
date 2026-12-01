@@ -1,6 +1,24 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(target_os = "linux")]
+fn configure_linux_wayland_nvidia() {
+    if std::env::var_os("WAYLAND_DISPLAY").is_some()
+        && std::path::Path::new("/proc/driver/nvidia/version").exists()
+    {
+        if std::env::var_os("__NV_DISABLE_EXPLICIT_SYNC").is_none() {
+            std::env::set_var("__NV_DISABLE_EXPLICIT_SYNC", "1");
+        }
+        if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none()
+            && std::env::var("AITER_LINUX_DMABUF").ok().as_deref() != Some("force")
+        {
+            std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+        }
+    }
+}
+
 fn main() {
+    #[cfg(target_os = "linux")]
+    configure_linux_wayland_nvidia();
     let args: Vec<String> = std::env::args().collect();
     #[cfg(all(windows, debug_assertions))]
     if args

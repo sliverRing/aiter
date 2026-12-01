@@ -44,9 +44,14 @@ export function isLocalOsc7Host(host: string, localHostname?: string | null | un
   return Boolean(hostShort) && hostShort === localShort;
 }
 
+function defaultIsWindowsHost(): boolean {
+  return typeof navigator !== 'undefined' && /Win/i.test(navigator.platform || navigator.userAgent);
+}
+
 export function parseOsc7Payload(
   payload: string,
   localHostname?: string | null | undefined,
+  isWindows = defaultIsWindowsHost(),
 ): string | null {
   const trimmed = payload.trim();
   if (!trimmed.startsWith('file://')) return null;
@@ -56,6 +61,18 @@ export function parseOsc7Payload(
   const host = afterScheme.slice(0, slashIdx);
   if (!isLocalOsc7Host(host, localHostname)) return null;
   const decoded = decodeUriSafe(afterScheme.slice(slashIdx));
+  const winDrive = decoded.match(/^\/([A-Za-z]):(\/.*|$)/);
+  if (winDrive?.[1]) {
+    const tail = (winDrive[2] || '/').replace(/\/+$/, '');
+    return tail ? `${winDrive[1].toUpperCase()}:${tail}` : `${winDrive[1].toUpperCase()}:/`;
+  }
+  if (isWindows) {
+    const msysDrive = decoded.match(/^\/([A-Za-z])(\/.*|$)/);
+    if (msysDrive?.[1]) {
+      const tail = (msysDrive[2] || '/').replace(/\/+$/, '');
+      return tail ? `${msysDrive[1].toUpperCase()}:${tail}` : `${msysDrive[1].toUpperCase()}:/`;
+    }
+  }
   const normalized = normalizePosixPath(decoded);
   return normalized.startsWith('/') ? normalized : null;
 }
@@ -98,10 +115,14 @@ export function parseOsc133Payload(payload: string): Osc133Signal | null {
 
 export function formatRelativeCwd(cwd: string | null | undefined, projectRoot: string): string {
   if (!cwd) return '';
-  const cleanCwd = normalizePosixPath(cwd);
-  const cleanRoot = normalizePosixPath(projectRoot);
-  if (!cleanCwd || cleanCwd === cleanRoot) return '';
-  if (cleanRoot && cleanRoot !== '/' && cleanCwd.startsWith(`${cleanRoot}/`)) {
+  const cleanCwd = normalizePosixPath(cwd.replace(/\\/g, '/'));
+  const cleanRoot = normalizePosixPath(projectRoot.replace(/\\/g, '/'));
+  if (!cleanCwd) return '';
+  const isWinPair = /^[A-Za-z]:\//.test(cleanCwd) && /^[A-Za-z]:\//.test(cleanRoot);
+  const cmpCwd = isWinPair ? cleanCwd.toLowerCase() : cleanCwd;
+  const cmpRoot = isWinPair ? cleanRoot.toLowerCase() : cleanRoot;
+  if (cmpCwd === cmpRoot) return '';
+  if (cleanRoot && cleanRoot !== '/' && cmpCwd.startsWith(`${cmpRoot}/`)) {
     return cleanCwd.slice(cleanRoot.length + 1);
   }
   const segments = cleanCwd.split('/').filter(Boolean);

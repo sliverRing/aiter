@@ -9,6 +9,7 @@ import {
   formatImagePasteRef,
   formatLineRef,
   inferCodeFenceLang,
+  quoteFilePathForCli,
   trimSelectionTrailingSpaces,
   wrapBracketedPaste,
 } from './templates';
@@ -25,6 +26,8 @@ describe('templates helpers', () => {
     expect(formatFileRef('{{relPath}} ', 'src/my file.ts', '/repo/src/my file.ts')).toBe(
       "'src/my file.ts' ",
     );
+    expect(quoteFilePathForCli('C:\\work\\src\\app.ts', false)).toBe('C:/work/src/app.ts');
+    expect(quoteFilePathForCli('C:\\My Docs\\app file.ts', true)).toBe('"C:/My Docs/app file.ts"');
   });
 
   it('decodes CLI escape sequences and wraps bracketed paste safely', () => {

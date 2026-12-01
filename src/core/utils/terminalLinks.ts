@@ -244,9 +244,17 @@ export function parseTerminalLinkTarget(
   const baseDir =
     normRoot && normCwd && isInsideRoot(normCwd, normRoot) ? normCwd : normRoot || normCwd;
 
+  let effectiveSlash = slashPath;
+  if (isWindowsStylePath(normRoot || normCwd)) {
+    const msysDrive = effectiveSlash.match(/^\/([A-Za-z])(\/.*|$)/);
+    if (msysDrive?.[1]) {
+      effectiveSlash = `${msysDrive[1].toUpperCase()}:${msysDrive[2] || '/'}`;
+    }
+  }
+
   let absPath: string;
-  if (isAbsoluteAnyPath(slashPath)) {
-    absPath = normalizeRootAwarePath(slashPath);
+  if (isAbsoluteAnyPath(effectiveSlash)) {
+    absPath = normalizeRootAwarePath(effectiveSlash);
   } else if (baseDir) {
     absPath = normalizeRootAwarePath(`${baseDir}/${slashPath}`);
   } else {
@@ -256,9 +264,10 @@ export function parseTerminalLinkTarget(
   }
 
   if (ctx.projectRoot === null) {
-    return { kind: 'external-file', absPath, line, col };
+    return absPath.startsWith('//') ? null : { kind: 'external-file', absPath, line, col };
   }
   if (!normRoot) {
+    if (absPath.startsWith('//')) return null;
     return {
       kind: 'file',
       relPath: absPath.replace(/^\/+/, ''),
@@ -273,7 +282,7 @@ export function parseTerminalLinkTarget(
     const relPath = absPath.slice(prefixLen);
     return relPath ? { kind: 'file', relPath, absPath, line, col } : null;
   }
-  return { kind: 'external-file', absPath, line, col };
+  return absPath.startsWith('//') ? null : { kind: 'external-file', absPath, line, col };
 }
 
 function collectMatchedFileLinks(

@@ -135,11 +135,19 @@ elif [ -r "$HOME/.bashrc" ]; then
   source "$HOME/.bashrc"
 fi
 
+if [ -n "${AITER_WIN_TEMP:-}" ]; then export TEMP="$AITER_WIN_TEMP"; fi
+if [ -n "${AITER_WIN_TMP:-}" ]; then export TMP="$AITER_WIN_TMP"; fi
+
 if [ -n "${AITER_EXTRA_PATH_DIR:-}" ]; then
+  __aiter_extra_dir="$AITER_EXTRA_PATH_DIR"
+  if command -v cygpath >/dev/null 2>&1; then
+    __aiter_extra_dir=$(cygpath -u "$__aiter_extra_dir")
+  fi
   case ":$PATH:" in
-    *":$AITER_EXTRA_PATH_DIR:"*) ;;
-    *) export PATH="$AITER_EXTRA_PATH_DIR:$PATH" ;;
+    *":$__aiter_extra_dir:"*) ;;
+    *) export PATH="$__aiter_extra_dir:$PATH" ;;
   esac
+  unset __aiter_extra_dir
 fi
 if [ -n "${AITER_COLORFGBG:-}" ]; then
   export COLORFGBG="$AITER_COLORFGBG"
@@ -186,7 +194,14 @@ if [ -z "${AITER_SHELL_INTEGRATION_LOADED:-}" ]; then
 
   __aiter_precmd_end() {
     local __aiter_rc=$?
-    __aiter_urlencode "$PWD"
+    local __aiter_cwd="$PWD"
+    if [ -n "${MSYSTEM:-}" ] || [ "${OS:-}" = "Windows_NT" ]; then
+      case "$__aiter_cwd" in
+        /[a-zA-Z]) __aiter_cwd="/${__aiter_cwd:1:1}:/" ;;
+        /[a-zA-Z]/*) __aiter_cwd="/${__aiter_cwd:1:1}:${__aiter_cwd:2}" ;;
+      esac
+    fi
+    __aiter_urlencode "$__aiter_cwd"
     printf '\e]7;file://%s%s\a' "${HOSTNAME:-localhost}" "$__AITER_ENC"
     printf '\e]133;A\a'
     __aiter_in_prompt=0
@@ -303,6 +318,15 @@ pub fn prepare_shell_integration_with_command(
     #[cfg(any(windows, test))]
     if let Some(shell) = super::windows_shell::WindowsShell::from_name(shell_name(shell)) {
         return shell.prepare(command, args).map(Some);
+    }
+    #[cfg(windows)]
+    if shell_name(shell) == "bash" {
+        if let Some(bin) = command {
+            fs::create_dir_all(base_dir)?;
+            let bash_init = base_dir.join("init.bash");
+            write_if_changed(&bash_init, BASH_INIT_SCRIPT)?;
+            return super::windows_shell::prepare_bash_cli(bin, args, &bash_init).map(Some);
+        }
     }
     Ok(prepare_posix_launch(
         base_dir,
@@ -443,9 +467,12 @@ fn prepare_shell_integration(
             fs::create_dir_all(base_dir).ok()?;
             let bash_init = base_dir.join("init.bash");
             write_if_changed(&bash_init, BASH_INIT_SCRIPT).ok()?;
-            // Git for Windows/MSYS login profiles otherwise change to HOME.
+            // Git for Windows/MSYS login profiles otherwise change to HOME or alter PATH.
             #[cfg(windows)]
-            extra_env.insert("CHERE_INVOKING".into(), "1".into());
+            {
+                extra_env.insert("CHERE_INVOKING".into(), "1".into());
+                extra_env.insert("MSYS2_PATH_TYPE".into(), "inherit".into());
+            }
             Some(PreparedShellLaunch {
                 argv: vec![
                     "--rcfile".to_string(),
@@ -645,5 +672,27 @@ mod tests {
 
         let _ = fs::remove_dir_all(&si_root);
         Ok(())
+    }
+
+    #[test]
+    fn prepares_windows_bash_cli_runner_without_path_mangling() {
+        let launch = crate::services::windows_shell::prepare_bash_cli_with_runner(
+            "claude",
+            &["--continue".to_string()],
+            std::path::Path::new("C:\\Users\\dev\\.aiter\\init.bash"),
+            std::path::Path::new("C:\\Program Files\\Aiter\\aiter-ctl.exe"),
+        );
+        assert_eq!(launch.argv[0], "-i");
+        assert_eq!(launch.argv[1], "-c");
+        assert!(launch.argv[2].contains("MSYS_NO_PATHCONV=1"));
+        assert!(launch.argv[2].contains("exec \"$0\" --rcfile"));
+        assert_eq!(
+            launch.extra_env.get("CHERE_INVOKING").map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(
+            launch.extra_env.get("MSYS2_PATH_TYPE").map(String::as_str),
+            Some("inherit")
+        );
     }
 }

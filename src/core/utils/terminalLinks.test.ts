@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { parseOsc7Payload } from './oscShell';
 import { findTerminalLinksInLine, parseTerminalLinkTarget } from './terminalLinks';
 
 describe('terminal link parser', () => {
@@ -197,5 +198,28 @@ describe('terminal link parser', () => {
     expect(links[3]).toMatchObject({ raw: 'src/App.tsx:10', line: 10 });
     expect(links[4]?.line).toBe(12);
     expect(links[5]?.line).toBe(4);
+  });
+
+  it('normalizes Windows drive OSC 7 URIs and blocks external UNC links', () => {
+    expect(parseOsc7Payload('file://WINHOST/c:/work/demo/', 'WINHOST')).toBe('C:/work/demo');
+    expect(parseOsc7Payload('file:///D:/', null)).toBe('D:/');
+
+    expect(
+      parseTerminalLinkTarget('\\\\evil.example\\share\\secret.txt', {
+        projectRoot: 'D:\\work\\demo',
+      }),
+    ).toBeNull();
+    expect(parseTerminalLinkTarget('\\\\evil.example\\share\\secret.txt', {})).toBeNull();
+
+    expect(
+      parseTerminalLinkTarget('/d/work/src/app.ts:12', {
+        projectRoot: 'D:\\work',
+      }),
+    ).toEqual({
+      kind: 'file',
+      absPath: 'D:/work/src/app.ts',
+      relPath: 'src/app.ts',
+      line: 12,
+    });
   });
 });

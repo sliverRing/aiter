@@ -10,6 +10,8 @@ dist-ssr/
 src-tauri/target/
 src-tauri/gen/
 src-tauri/binaries/
+src-tauri/resources/win-runtime/
+.cache/
 
 # OS / Editor
 .DS_Store
