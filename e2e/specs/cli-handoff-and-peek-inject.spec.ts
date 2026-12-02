@@ -54,6 +54,29 @@ test.describe('CLI Protocol Compatibility, Quick Open & Multi-Pane Broadcast', (
       appPage.locator('[data-tab-item="true"]').filter({ hasText: 'batch_resolve.go' }),
     ).toBeVisible();
 
+    // Verify GlassPeekHeader Code / Diff segmented switcher icons are vertically centered
+    const peekModeTabs = appPage.locator('[role="tablist"][aria-label="代码"] [role="tab"]');
+    await expect(peekModeTabs.first()).toBeVisible();
+    const peekOffsets = await peekModeTabs.evaluateAll((buttons) =>
+      buttons.map((btn) => {
+        const btnRect = btn.getBoundingClientRect();
+        const svg = btn.querySelector('svg');
+        const svgRect = svg?.getBoundingClientRect();
+        const btnCenterY = btnRect.top + btnRect.height / 2;
+        const svgCenterY = svgRect ? svgRect.top + svgRect.height / 2 : Number.NaN;
+        return {
+          text: btn.textContent?.trim() ?? '',
+          hasSvg: Boolean(svgRect),
+          deltaY: Math.abs(svgCenterY - btnCenterY),
+        };
+      }),
+    );
+    expect(peekOffsets.length).toBeGreaterThanOrEqual(2);
+    for (const item of peekOffsets) {
+      expect(item.hasSvg).toBe(true);
+      expect(item.deltaY).toBeLessThanOrEqual(0.75);
+    }
+
     // Open Draft Box via Titlebar, switch target to "全部终端 (2)", and broadcast prompt
     await appPage.locator('header button[aria-label="打开输入框"]').click();
     const draftTextarea = appPage.getByPlaceholder(/输入内容/);

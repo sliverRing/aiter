@@ -117,6 +117,7 @@ export function SegmentedControl<T extends string = string>({
     >
       {options.map((opt) => {
         const active = opt.id === activeOptionId;
+        const isPrimitiveLabel = typeof opt.label === 'string' || typeof opt.label === 'number';
         return (
           <button
             key={opt.id}
@@ -132,7 +133,7 @@ export function SegmentedControl<T extends string = string>({
               onChange(opt.id);
             }}
             className={[
-              'skin-segmented-btn relative inline-flex h-full min-w-0 cursor-pointer items-center justify-center gap-1 rounded-[4px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45',
+              'skin-segmented-btn relative inline-flex h-full min-w-0 cursor-pointer items-center justify-center gap-1 rounded-[4px] font-medium leading-[1.2] transition-colors disabled:cursor-not-allowed disabled:opacity-45',
               padClass,
               active ? 'text-primary' : 'text-secondary hover:text-primary',
             ].join(' ')}
@@ -144,8 +145,8 @@ export function SegmentedControl<T extends string = string>({
                 className="skin-segmented-thumb skin-segmented-thumb-inline"
               />
             ) : null}
-            <span className="relative z-10 inline-flex min-w-0 items-center gap-1 truncate whitespace-nowrap">
-              <span className="truncate">{opt.label}</span>
+            <span className="relative z-10 inline-flex min-w-0 items-center gap-1 overflow-hidden whitespace-nowrap">
+              {isPrimitiveLabel ? <span className="truncate">{opt.label}</span> : opt.label}
               {opt.badge}
             </span>
           </button>
