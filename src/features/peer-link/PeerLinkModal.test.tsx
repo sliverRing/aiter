@@ -284,7 +284,8 @@ describe('Peer Link & Seamless KVM store and components', () => {
     expect(liveHtml).toContain('1920×1080');
     expect(liveHtml).toContain('2ms');
     expect(liveHtml).toContain('MacBook-Air');
-    expect(liveHtml).not.toContain('role="switch"');
+    expect(liveHtml.match(/role="switch"/g)?.length).toBe(4);
+    expect(liveHtml).not.toContain(translate()('peerLink.kvmEnableLabel'));
 
     const offHtml = renderToStaticMarkup(<PeerDevicesTab snapshot={{ ...snap, enabled: false }} />);
     expect(offHtml).not.toEqual(liveHtml);
@@ -639,5 +640,14 @@ describe('Peer Link & Seamless KVM store and components', () => {
     ipcMocks.peerLinkPanicDisconnect.mockResolvedValue({ ...snap, trustedPeers: [] });
     await usePeerLinkStore.getState().panicDisconnect();
     expect(ipcMocks.peerLinkPanicDisconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders protected corner toggles inside KvmTopologyCard when KVM is supported', () => {
+    const t = translate();
+    const snap = sampleSnapshot();
+    const html = renderToStaticMarkup(<KvmTopologyCard snapshot={snap} />);
+    expect(html).toContain(t('peerLink.protectedCorners'));
+    expect(html).toContain(t('peerLink.corner.top-left'));
+    expect(html).toContain(t('peerLink.corner.bottom-right'));
   });
 });

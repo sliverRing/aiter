@@ -77,7 +77,6 @@ export function GeneralSettingsTab() {
   const terminalCursorStyle = useSkinStore((s) => s.terminalCursorStyle);
   const terminalCursorBlink = useSkinStore((s) => s.terminalCursorBlink);
   const copyOnSelect = useSkinStore((s) => s.copyOnSelect);
-  const inheritPaneCwd = useSkinStore((s) => s.inheritPaneCwd);
   const allowScrollbackClear = useSkinStore((s) => s.allowScrollbackClear);
   const macOptionIsMeta = useSkinStore((s) => s.macOptionIsMeta);
   const terminalMinContrast = useSkinStore((s) => s.terminalMinContrast);
@@ -88,7 +87,6 @@ export function GeneralSettingsTab() {
   const setTerminalCursorStyle = useSkinStore((s) => s.setTerminalCursorStyle);
   const setTerminalCursorBlink = useSkinStore((s) => s.setTerminalCursorBlink);
   const setCopyOnSelect = useSkinStore((s) => s.setCopyOnSelect);
-  const setInheritPaneCwd = useSkinStore((s) => s.setInheritPaneCwd);
   const setAllowScrollbackClear = useSkinStore((s) => s.setAllowScrollbackClear);
   const setMacOptionIsMeta = useSkinStore((s) => s.setMacOptionIsMeta);
   const setTerminalMinContrast = useSkinStore((s) => s.setTerminalMinContrast);
@@ -324,15 +322,6 @@ export function GeneralSettingsTab() {
               checked={copyOnSelect}
               onCheckedChange={setCopyOnSelect}
               label={t('settings.general.copyOnSelectLabel')}
-            />
-          </div>
-
-          <div className="flex items-center justify-between gap-3 px-4 py-3">
-            <span className="text-secondary">{t('settings.general.inheritCwdLabel')}</span>
-            <Switch
-              checked={inheritPaneCwd}
-              onCheckedChange={setInheritPaneCwd}
-              label={t('settings.general.inheritCwdLabel')}
             />
           </div>
 

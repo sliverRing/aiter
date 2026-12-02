@@ -6,17 +6,11 @@ import { envUndoPathRegister, normalizeIpcError } from '@/core/ipc';
 import { isImeComposing } from '@/core/shortcuts/ime';
 import { useToastStore } from '@/core/toast';
 import { CliBrandEmblem, SkinIcon } from '@/design-system/icons';
-import { Select, Switch } from '@/design-system/primitives';
+import { Switch } from '@/design-system/primitives';
 import { usePresetStore } from '@/features/presets';
-import { useDraftStore, useTerminalStore } from '@/features/terminal';
+import { useDraftStore } from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
-
-const NEWLINE_OPTIONS = [
-  { value: '\x1b[13;2u', labelKey: 'settings.cli.newlineKitty' },
-  { value: '\x1b\r', labelKey: 'settings.cli.newlineAltEnter' },
-  { value: '\n', labelKey: 'settings.cli.newlineLf' },
-] as const;
 
 function hasCodexSidepaneDisableFlag(args: readonly string[]): boolean {
   const idx = args.indexOf('--disable');
@@ -80,8 +74,6 @@ export function CliSettingsTab() {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const registeredDirs = usePresetStore((s) => s.registeredPathDirs);
   const handleLocateBinary = usePresetStore((s) => s.locatePresetBinary);
-  const [triggerDrafts, setTriggerDrafts] = useState<Record<string, string>>({});
-  const [titleDrafts, setTitleDrafts] = useState<Record<string, string>>({});
   const [editingSnippetId, setEditingSnippetId] = useState<string | null>(null);
   const [snippetTrigger, setSnippetTrigger] = useState('');
   const [snippetTitle, setSnippetTitle] = useState('');
@@ -162,19 +154,6 @@ export function CliSettingsTab() {
     });
   };
 
-  const addTrigger = (preset: CliPreset, raw: string) => {
-    const trimmed = raw.trim();
-    if (!trimmed) return;
-    if (!preset.triggers.includes(trimmed)) {
-      updatePreset(preset, { triggers: [...preset.triggers, trimmed] });
-    }
-    setTriggerDrafts((prev) => ({ ...prev, [preset.id]: '' }));
-  };
-
-  const removeTrigger = (preset: CliPreset, target: string) => {
-    updatePreset(preset, { triggers: preset.triggers.filter((item) => item !== target) });
-  };
-
   return (
     <div className="space-y-5 text-[12px]">
       <section className="space-y-2">
@@ -211,7 +190,8 @@ export function CliSettingsTab() {
           {installedPresets.map((preset) => {
             const detect = detectMap[preset.id];
             const isOutsidePath = detect?.status === 'foundOutsidePath' && detect.missingPathDir;
-            const expanded = expandedId === preset.id;
+            const hasConfigPanel = preset.id !== 'shell';
+            const expanded = hasConfigPanel && expandedId === preset.id;
             const resolvedPath =
               detect?.binPath || preset.command || t('settings.cli.defaultLoginShell');
             return (
@@ -248,25 +228,27 @@ export function CliSettingsTab() {
                         {t('launcher.registerPathBtn')}
                       </button>
                     ) : null}
-                    <button
-                      type="button"
-                      data-active={expanded ? 'true' : 'false'}
-                      onClick={() =>
-                        setExpandedId((prev) => (prev === preset.id ? null : preset.id))
-                      }
-                      className="glass-pill inline-flex h-[26px] cursor-pointer items-center gap-1 rounded-skin-sm px-2.5 text-[11px] text-secondary hover:text-primary"
-                    >
-                      <span>{t('settings.cli.configureBtn')}</span>
-                      <SkinIcon
-                        name="chevron-right"
-                        size={14}
-                        packId={packId}
-                        className={[
-                          'transition-transform duration-150',
-                          expanded ? 'rotate-90' : 'rotate-0',
-                        ].join(' ')}
-                      />
-                    </button>
+                    {hasConfigPanel ? (
+                      <button
+                        type="button"
+                        data-active={expanded ? 'true' : 'false'}
+                        onClick={() =>
+                          setExpandedId((prev) => (prev === preset.id ? null : preset.id))
+                        }
+                        className="glass-pill inline-flex h-[26px] cursor-pointer items-center gap-1 rounded-skin-sm px-2.5 text-[11px] text-secondary hover:text-primary"
+                      >
+                        <span>{t('settings.cli.configureBtn')}</span>
+                        <SkinIcon
+                          name="chevron-right"
+                          size={14}
+                          packId={packId}
+                          className={[
+                            'transition-transform duration-150',
+                            expanded ? 'rotate-90' : 'rotate-0',
+                          ].join(' ')}
+                        />
+                      </button>
+                    ) : null}
                     <Switch
                       checked={preset.enabled}
                       disabled={preset.id === 'shell'}
@@ -283,84 +265,22 @@ export function CliSettingsTab() {
 
                 {expanded ? (
                   <div className="-mx-4 mt-3 -mb-3 space-y-3 border-t border-subtle/40 bg-sidebar/40 px-4 py-3">
-                    {preset.id !== 'shell' ? (
-                      <div className="flex items-center justify-between gap-3">
-                        <span className="text-[11px] text-secondary">
-                          {t('settings.cli.paneTitleLabel')}
-                        </span>
-                        <input
-                          type="text"
-                          value={titleDrafts[preset.id] ?? preset.shortLabel}
-                          onChange={(e) =>
-                            setTitleDrafts((prev) => ({
-                              ...prev,
-                              [preset.id]: e.target.value,
-                            }))
-                          }
-                          onBlur={() => {
-                            const raw = (titleDrafts[preset.id] ?? preset.shortLabel).trim();
-                            const nextLabel = raw || preset.name;
-                            setTitleDrafts((prev) => {
-                              const copy = { ...prev };
-                              delete copy[preset.id];
-                              return copy;
-                            });
-                            if (nextLabel !== preset.shortLabel) {
-                              updatePreset(preset, { shortLabel: nextLabel });
-                              useTerminalStore
-                                .getState()
-                                .syncPresetDefaultTitle(preset.id, nextLabel, [
-                                  preset.shortLabel,
-                                  preset.name,
-                                ]);
-                            }
-                          }}
-                          onKeyDown={(e) => {
-                            if (!isImeComposing(e) && e.key === 'Enter') {
-                              e.preventDefault();
-                              e.currentTarget.blur();
-                            }
-                          }}
-                          placeholder={t('settings.cli.paneTitlePlaceholder')}
-                          className="skin-input h-[28px] w-[180px] px-2.5 text-[11px] text-primary placeholder:text-muted outline-none"
-                        />
-                      </div>
-                    ) : null}
-
-                    {preset.id !== 'shell' ? (
-                      <div className="flex items-center justify-between gap-3">
-                        <div className="min-w-0 flex-1">
-                          <div className="text-[11px] text-secondary">
-                            {t('settings.cli.binaryPathLabel')}
-                          </div>
-                          <div className="mt-0.5 truncate font-mono text-[11px] text-muted">
-                            {resolvedPath}
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => void handleLocateBinary(preset)}
-                          className="glass-pill h-[26px] shrink-0 cursor-pointer rounded-skin-sm px-2.5 text-[11px] text-secondary hover:text-primary"
-                        >
-                          {t('settings.cli.changePathBtn')}
-                        </button>
-                      </div>
-                    ) : null}
-
                     <div className="flex items-center justify-between gap-3">
-                      <span className="text-[11px] text-secondary">
-                        {t('settings.cli.newlineLabel')}
-                      </span>
-                      <Select
-                        value={preset.newlineSequence}
-                        onChange={(val) => updatePreset(preset, { newlineSequence: val })}
-                        size="sm"
-                        ariaLabel={t('settings.cli.newlineLabel')}
-                        options={NEWLINE_OPTIONS.map((opt) => ({
-                          value: opt.value,
-                          label: t(opt.labelKey),
-                        }))}
-                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[11px] text-secondary">
+                          {t('settings.cli.binaryPathLabel')}
+                        </div>
+                        <div className="mt-0.5 truncate font-mono text-[11px] text-muted">
+                          {resolvedPath}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleLocateBinary(preset)}
+                        className="glass-pill h-[26px] shrink-0 cursor-pointer rounded-skin-sm px-2.5 text-[11px] text-secondary hover:text-primary"
+                      >
+                        {t('settings.cli.changePathBtn')}
+                      </button>
                     </div>
 
                     {preset.id === 'codex' ? (
@@ -440,45 +360,6 @@ export function CliSettingsTab() {
                         />
                       </div>
                     ) : null}
-
-                    <div className="space-y-1.5">
-                      <div className="text-[11px] text-secondary">
-                        {t('settings.cli.triggersLabel')}
-                      </div>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {preset.triggers.map((pattern) => (
-                          <span
-                            key={pattern}
-                            className="glass-pill inline-flex items-center gap-1 rounded-[4px] px-2 py-0.5 font-mono text-[10px] text-secondary"
-                          >
-                            <span>{pattern}</span>
-                            <button
-                              type="button"
-                              aria-label={t('settings.cli.removeTriggerAria')}
-                              onClick={() => removeTrigger(preset, pattern)}
-                              className="inline-flex cursor-pointer items-center text-muted hover:text-status-deleted"
-                            >
-                              <SkinIcon name="close" size={14} packId={packId} />
-                            </button>
-                          </span>
-                        ))}
-                        <input
-                          type="text"
-                          value={triggerDrafts[preset.id] ?? ''}
-                          onChange={(e) =>
-                            setTriggerDrafts((prev) => ({ ...prev, [preset.id]: e.target.value }))
-                          }
-                          onKeyDown={(e) => {
-                            if (!isImeComposing(e) && e.key === 'Enter') {
-                              e.preventDefault();
-                              addTrigger(preset, triggerDrafts[preset.id] ?? '');
-                            }
-                          }}
-                          placeholder={t('settings.cli.triggerPlaceholder')}
-                          className="skin-input h-[28px] min-w-[180px] flex-1 px-2.5 font-mono text-[11px] text-primary placeholder:text-muted outline-none"
-                        />
-                      </div>
-                    </div>
                   </div>
                 ) : null}
               </div>

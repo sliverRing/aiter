@@ -379,3 +379,118 @@ test('WIN-PKG-03 & WIN-LINK-04: cross-platform contract scripts, SFX retention, 
   assert.match(hooksNsh, /netsh advfirewall firewall add rule name="Aiter Peer Link"/);
   assert.match(hooksNsh, /netsh advfirewall firewall delete rule name="Aiter Peer Link"/);
 });
+
+test('ARCH-02: website release sync rejects stale old-version binaries and frontend trusts verified manifest', async (t) => {
+  const syncPath = path.resolve('official-website/sync-releases.mjs');
+  const changelogSyncPath = path.resolve('official-website/sync-changelog.mjs');
+  const dlPath = path.resolve('official-website/scripts/downloads.js');
+  if (!fs.existsSync(syncPath) || !fs.existsSync(changelogSyncPath) || !fs.existsSync(dlPath)) {
+    t.skip('official-website/ is local-only and absent in CI checkout');
+    return;
+  }
+  const { syncReleaseArtifacts } = await import(pathToFileURL(syncPath).href);
+  const { syncManifestVersion } = await import(pathToFileURL(changelogSyncPath).href);
+  const { verifyArtifactExists } = await import(pathToFileURL(dlPath).href);
+
+  assert.equal(await verifyArtifactExists('./downloads/Aiter-linux-x64.deb', false), false);
+  assert.equal(await verifyArtifactExists('./downloads/Aiter-linux-x64.deb', true), true);
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'aiter-arch02-'));
+  try {
+    const websiteDir = path.join(tmpRoot, 'website');
+    const downloadsDir = path.join(websiteDir, 'downloads');
+    const candidateDir = path.join(tmpRoot, 'candidates');
+    fs.mkdirSync(downloadsDir, { recursive: true });
+    fs.mkdirSync(candidateDir, { recursive: true });
+
+    // Sample 1: bumping manifest to 0.0.2 invalidates 0.0.1 entries & prunes stale binary -> 0/5
+    const staleDeb = path.join(downloadsDir, 'Aiter-linux-x64.deb');
+    const staleSha = createHash('sha256').update('stale-0.0.1-deb-bytes').digest('hex');
+    fs.writeFileSync(staleDeb, 'stale-0.0.1-deb-bytes');
+    const manifestPath = path.join(downloadsDir, 'manifest.json');
+    fs.writeFileSync(
+      manifestPath,
+      JSON.stringify({
+        version: '0.0.1',
+        artifacts: {
+          'linux-deb': {
+            available: true,
+            file: 'Aiter-linux-x64.deb',
+            size: '1.0 MB',
+            sha256: staleSha,
+          },
+        },
+      }),
+    );
+
+    syncManifestVersion(manifestPath, '0.0.2');
+    const invalidated = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    assert.equal(invalidated.version, '0.0.2');
+    assert.equal(invalidated.artifacts['linux-deb'].available, false);
+    assert.equal(invalidated.artifacts['linux-deb'].sha256, null);
+
+    const pruned = syncReleaseArtifacts({
+      version: '0.0.2',
+      websiteDir,
+      rootDir: tmpRoot,
+      customDir: candidateDir,
+      skipStapler: true,
+    });
+    assert.equal(pruned.readyCount, 0);
+    assert.equal(fs.existsSync(staleDeb), false);
+    assert.equal(pruned.manifest.artifacts['linux-deb'].available, false);
+
+    // Sample 2: old 0.0.1 binary placed in custom candidateDir is ignored when targeting 0.0.2
+    fs.writeFileSync(path.join(candidateDir, 'Aiter_0.0.1_amd64.deb'), 'stale-candidate');
+    const emptyRes = syncReleaseArtifacts({
+      version: '0.0.2',
+      websiteDir,
+      rootDir: tmpRoot,
+      customDir: candidateDir,
+      skipStapler: true,
+    });
+    assert.equal(emptyRes.readyCount, 0);
+
+    // Sample 3: matching 0.0.2 candidate verified against SHA256SUMS.txt -> 1/5
+    const goodPayload = 'valid-0.0.2-deb-bytes';
+    const goodSha = createHash('sha256').update(goodPayload).digest('hex');
+    fs.writeFileSync(path.join(candidateDir, 'Aiter_0.0.2_amd64.deb'), goodPayload);
+    fs.writeFileSync(
+      path.join(candidateDir, 'SHA256SUMS.txt'),
+      `${goodSha}  Aiter_0.0.2_amd64.deb\n`,
+    );
+    const validRes = syncReleaseArtifacts({
+      version: '0.0.2',
+      websiteDir,
+      rootDir: tmpRoot,
+      customDir: candidateDir,
+      skipStapler: true,
+    });
+    assert.equal(validRes.readyCount, 1);
+    assert.equal(validRes.manifest.artifacts['linux-deb'].available, true);
+    assert.equal(validRes.manifest.artifacts['linux-deb'].sha256, goodSha);
+
+    // Sample 4: same-version rerun preserves matching artifact, whereas tampering prunes it
+    const rerunRes = syncReleaseArtifacts({
+      version: '0.0.2',
+      websiteDir,
+      rootDir: tmpRoot,
+      customDir: path.join(tmpRoot, 'empty-rerun'),
+      skipStapler: true,
+    });
+    assert.equal(rerunRes.readyCount, 1);
+
+    fs.writeFileSync(path.join(downloadsDir, 'Aiter-linux-x64.deb'), 'tampered-bytes');
+    const tamperedRes = syncReleaseArtifacts({
+      version: '0.0.2',
+      websiteDir,
+      rootDir: tmpRoot,
+      customDir: path.join(tmpRoot, 'empty-rerun'),
+      skipStapler: true,
+    });
+    assert.equal(tamperedRes.readyCount, 0);
+    assert.equal(tamperedRes.manifest.artifacts['linux-deb'].available, false);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});

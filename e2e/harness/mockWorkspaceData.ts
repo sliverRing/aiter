@@ -299,7 +299,6 @@ export function createDefaultMockSeed(overrides?: Partial<MockHarnessSeed>): Moc
     terminalCursorStyle: 'block',
     terminalCursorBlink: false,
     copyOnSelect: false,
-    inheritPaneCwd: true,
     trayEnabled: true,
     quickTerminalEnabled: false,
     quickTerminalHotkey: 'Alt+Space',

@@ -28,7 +28,6 @@ const BASE_SETTINGS: AppSettings = {
   terminalCursorStyle: 'block',
   terminalCursorBlink: true,
   copyOnSelect: false,
-  inheritPaneCwd: true,
   trayEnabled: true,
   quickTerminalEnabled: true,
   quickTerminalHotkey: DEFAULT_QUICK_TERMINAL_HOTKEY,

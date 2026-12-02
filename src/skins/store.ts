@@ -36,7 +36,6 @@ interface SkinState {
   terminalCursorStyle: TerminalCursorStyle;
   terminalCursorBlink: boolean;
   copyOnSelect: boolean;
-  inheritPaneCwd: boolean;
   trayEnabled: boolean;
   quickTerminalEnabled: boolean;
   quickTerminalHotkey: string;
@@ -74,7 +73,6 @@ interface SkinState {
   setTerminalCursorStyle: (style: TerminalCursorStyle) => void;
   setTerminalCursorBlink: (blink: boolean) => void;
   setCopyOnSelect: (enabled: boolean) => void;
-  setInheritPaneCwd: (enabled: boolean) => void;
   setTrayEnabled: (enabled: boolean) => Promise<void>;
   setQuickTerminalEnabled: (enabled: boolean) => Promise<void>;
   setQuickTerminalHotkey: (hotkey: string) => Promise<void>;
@@ -155,7 +153,6 @@ function buildSettingsSnapshot(state: SkinState): AppSettings {
     terminalCursorStyle: state.terminalCursorStyle,
     terminalCursorBlink: state.terminalCursorBlink,
     copyOnSelect: state.copyOnSelect,
-    inheritPaneCwd: state.inheritPaneCwd,
     trayEnabled: state.trayEnabled,
     quickTerminalEnabled: state.quickTerminalEnabled,
     quickTerminalHotkey: state.quickTerminalHotkey,
@@ -214,7 +211,6 @@ export const useSkinStore = create<SkinState>((set, get) => ({
   terminalCursorStyle: 'block',
   terminalCursorBlink: true,
   copyOnSelect: false,
-  inheritPaneCwd: true,
   trayEnabled: true,
   quickTerminalEnabled: true,
   quickTerminalHotkey: DEFAULT_QUICK_TERMINAL_HOTKEY,
@@ -266,7 +262,6 @@ export const useSkinStore = create<SkinState>((set, get) => ({
       terminalCursorStyle: settings.terminalCursorStyle ?? 'block',
       terminalCursorBlink: settings.terminalCursorBlink ?? true,
       copyOnSelect: settings.copyOnSelect ?? false,
-      inheritPaneCwd: settings.inheritPaneCwd ?? true,
       trayEnabled: settings.trayEnabled ?? true,
       quickTerminalEnabled: settings.quickTerminalEnabled ?? true,
       quickTerminalHotkey: hotkey,
@@ -403,11 +398,6 @@ export const useSkinStore = create<SkinState>((set, get) => ({
   setCopyOnSelect: (copyOnSelect) => {
     set({ copyOnSelect });
     persistSnapshot(get());
-  },
-
-  setInheritPaneCwd: (inheritPaneCwd) => {
-    set({ inheritPaneCwd });
-    void persistSnapshot(get());
   },
 
   setTrayEnabled: (trayEnabled) => {

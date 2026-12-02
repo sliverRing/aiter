@@ -739,8 +739,10 @@ describe('workbench tab switching and toast render flows', () => {
     expect(html).toContain('已安装 (2)');
     expect(html).toContain('未安装 (1)');
     expect(html).toContain('配置');
-    // Installed items collapse advanced fields by default
+    // Redundant title, Shift+Enter protocol, and internal triggers controls are hidden from settings UI
+    expect(html).not.toContain('默认终端标题');
     expect(html).not.toContain('Shift+Enter 换行');
+    expect(html).not.toContain('触发提醒');
 
     const uninstalledSlice = html.split('未安装 (1)')[1]?.split('文本片段')[0] ?? '';
     expect(uninstalledSlice).toContain('Aider');

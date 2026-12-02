@@ -179,13 +179,11 @@ test('login startup is opt-in in the pairing panel and reflects the Advanced swi
   await expect(toggle).not.toBeChecked();
 });
 
-test('each local corner can be protected independently in Advanced settings', async ({
-  appPage,
-}) => {
+test('each local corner can be protected independently inside Peer Link', async ({ appPage }) => {
   await connectTestDevice(appPage);
-  await appPage.getByRole('button', { name: '设置', exact: true }).first().click();
-  await appPage.getByRole('button', { name: '高级', exact: true }).click();
-  const group = appPage.getByRole('group', { name: '禁止从本机这些角落跨屏' });
+  await appPage.getByRole('button', { name: /1 台互联.*8 ms/ }).click();
+  const dialog = appPage.getByRole('dialog');
+  const group = dialog.getByRole('group', { name: '禁止从本机这些角落跨屏' });
   await expect(group.getByRole('switch', { checked: false })).toHaveCount(4);
   const left = group.getByRole('switch', { name: '左下角' });
   await left.click();

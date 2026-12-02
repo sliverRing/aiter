@@ -22,13 +22,13 @@ for (const platform of ['MacIntel', 'Win32']) {
       const notice = appPage.getByRole('status').filter({ hasText: '已关闭「视图 2」' });
       const mac = platform === 'MacIntel';
       await expect(notice.locator('kbd')).toHaveText(
-        mac ? ['⌘', '⇧', 'T'] : ['Ctrl', 'Shift', 'T'],
+        mac ? ['⌘', '⇧', 'T'] : ['Ctrl', 'Alt', 'Shift', 'T'],
       );
       await notice.getByRole('button', { name: '撤回', exact: true }).click();
       await expect(views).toHaveCount(2);
       await expect(views.last()).toContainText('视图 2');
       await close();
-      await appPage.keyboard.press(mac ? 'Meta+Shift+t' : 'Control+Shift+t');
+      await appPage.keyboard.press(mac ? 'Meta+Shift+t' : 'Control+Alt+Shift+t');
       await expect(views).toHaveCount(2);
       await expect(views.last()).toContainText('视图 2');
     });
@@ -209,6 +209,7 @@ test('光标和键盘设置沿用渲染器，改变窗口大小则通知原终�
 
 test.describe('xterm 同步输出', () => {
   test.use({
+    deviceScaleFactor: 1,
     seedOptions: {
       settings: {
         ...createDefaultMockSeed().settings,

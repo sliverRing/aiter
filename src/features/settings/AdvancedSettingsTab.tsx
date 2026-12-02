@@ -3,16 +3,9 @@ import { useEffect } from 'react';
 import { useI18n } from '@/core/i18n';
 import { useLoginStartupStore } from '@/core/platform/loginStartup';
 import { Switch } from '@/design-system/primitives';
-import { usePeerLinkStore } from '@/features/peer-link';
 
 export function AdvancedSettingsTab() {
   const { t } = useI18n();
-  const kvm = usePeerLinkStore((state) => state.snapshot?.kvm);
-  const refreshPeer = usePeerLinkStore((state) => state.refresh);
-  const setProtectedCorner = usePeerLinkStore((state) => state.setProtectedCorner);
-  useEffect(() => {
-    void refreshPeer();
-  }, [refreshPeer]);
   const { status, saving, readFailed, refresh, change, openSystemSettings } =
     useLoginStartupStore();
   useEffect(() => {
@@ -55,26 +48,6 @@ export function AdvancedSettingsTab() {
           />
         )}
       </section>
-      {kvm?.supported && (
-        <fieldset
-          className="skin-card-section min-w-0 px-4 py-3 text-[12px]"
-          aria-label={t('settings.advanced.protectedCorners')}
-        >
-          <div className="text-secondary">{t('settings.advanced.protectedCorners')}</div>
-          <div className="mt-3 grid grid-cols-2 gap-x-6 gap-y-3">
-            {(['top-left', 'top-right', 'bottom-left', 'bottom-right'] as const).map((corner) => (
-              <div key={corner} className="flex items-center justify-between gap-2 text-secondary">
-                <span>{t(`settings.advanced.${corner}`)}</span>
-                <Switch
-                  label={t(`settings.advanced.${corner}`)}
-                  checked={kvm.protectedCorners.includes(corner)}
-                  onCheckedChange={(enabled) => void setProtectedCorner(corner, enabled)}
-                />
-              </div>
-            ))}
-          </div>
-        </fieldset>
-      )}
     </div>
   );
 }

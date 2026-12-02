@@ -70,7 +70,6 @@ import {
   computeInsertWorkbenchUpdate,
   computeSplitPaneUpdate,
   makeEmptyPane,
-  resolveInheritedCwd,
 } from './storeLayoutActions';
 import { getWorkbenchBridge } from './workbenchBridge';
 import { focusPaneDomSync, formatShellCdCommand, readPaneTailSync } from './xtermHelpers';
@@ -131,7 +130,6 @@ interface TerminalState {
   renameTab: (tabId: string, title: string) => void;
   renamePane: (paneId: string, title: string) => void;
   setPanePromptTitle: (paneId: string, title: string) => void;
-  syncPresetDefaultTitle: (presetId: string, nextTitle: string, prevTitles: string[]) => void;
   reorderTab: (fromTabId: string, toTabId: string) => void;
   toggleZoomPane: (paneId?: string) => void;
   focusPane: (paneId: string) => void;
@@ -935,13 +933,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
   },
 
   createTab: (preset, detectResult) => {
-    const prev = get();
-    const activeTab = prev.tabs.find((t) => t.id === prev.activeTabId);
-    const inheritedCwd = resolveInheritedCwd(prev.panes, activeTab?.focusedPaneId);
-    const pane = makeEmptyPane(
-      preset?.shortLabel ?? translate()('titlebar.defaultTabTitle'),
-      inheritedCwd,
-    );
+    const pane = makeEmptyPane(preset?.shortLabel ?? translate()('titlebar.defaultTabTitle'), null);
     if (preset) {
       pane.mode = 'terminal';
       pane.presetId = preset.id;
@@ -1110,30 +1102,6 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
           },
         },
       };
-    }),
-
-  syncPresetDefaultTitle: (presetId, nextTitle, prevTitles) =>
-    set((state) => {
-      const cleanNext = nextTitle.trim();
-      if (!cleanNext) return state;
-      const prevSet = new Set(prevTitles.map((item) => item.trim()).filter(Boolean));
-      let changed = false;
-      const nextPanes: Record<string, PaneModel> = { ...state.panes };
-      for (const [id, pane] of Object.entries(state.panes)) {
-        if (pane.presetId !== presetId || pane.customTitle) continue;
-        if (!prevSet.has(pane.title.trim())) continue;
-        changed = true;
-        nextPanes[id] = {
-          ...pane,
-          title: cleanNext,
-        };
-      }
-      const nextPresets = state.cachedPresets.map((item) =>
-        item.id === presetId ? { ...item, shortLabel: cleanNext } : item,
-      );
-      return changed
-        ? { panes: nextPanes, cachedPresets: nextPresets }
-        : { cachedPresets: nextPresets };
     }),
 
   reorderTab: (fromTabId, toTabId) =>

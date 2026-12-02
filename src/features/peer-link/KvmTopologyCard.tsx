@@ -16,6 +16,7 @@ import {
   Select,
   type SelectOption,
   StatusDot,
+  Switch,
 } from '@/design-system/primitives';
 import { useSkinStore } from '@/skins';
 import { KvmDisplayStage, formatPeerPlatform } from './KvmDisplayStage';
@@ -49,6 +50,7 @@ export function KvmTopologyCard({ snapshot }: KvmTopologyCardProps) {
   const requestedAccessibility = usePeerLinkStore((s) => s.requestedAccessibility);
   const checkingAccessibility = usePeerLinkStore((s) => s.checkingAccessibility);
   const toggleKvmLock = usePeerLinkStore((s) => s.toggleKvmLock);
+  const setProtectedCorner = usePeerLinkStore((s) => s.setProtectedCorner);
   const updateGrant = usePeerLinkStore((s) => s.updateGrant);
   const revokePeer = usePeerLinkStore((s) => s.revokePeer);
   const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
@@ -331,6 +333,29 @@ export function KvmTopologyCard({ snapshot }: KvmTopologyCardProps) {
             })}
           </div>
         </section>
+      ) : null}
+
+      {kvm.supported ? (
+        <fieldset
+          className="skin-card-section min-w-0 px-4 py-3 text-[12px]"
+          aria-label={t('peerLink.protectedCorners')}
+        >
+          <div className="text-[11.5px] font-medium text-secondary">
+            {t('peerLink.protectedCorners')}
+          </div>
+          <div className="mt-2.5 grid grid-cols-2 gap-x-6 gap-y-2.5">
+            {(['top-left', 'top-right', 'bottom-left', 'bottom-right'] as const).map((corner) => (
+              <div key={corner} className="flex items-center justify-between gap-2 text-secondary">
+                <span>{t(`peerLink.corner.${corner}`)}</span>
+                <Switch
+                  label={t(`peerLink.corner.${corner}`)}
+                  checked={kvm.protectedCorners.includes(corner)}
+                  onCheckedChange={(enabled) => void setProtectedCorner(corner, enabled)}
+                />
+              </div>
+            ))}
+          </div>
+        </fieldset>
       ) : null}
     </div>
   );

@@ -1,7 +1,6 @@
 import type { LayoutDirection } from '@/core/contracts/generated';
 import { translate } from '@/core/i18n';
 import { showToast } from '@/core/toast';
-import { useSkinStore } from '@/skins';
 import {
   MAX_PANES_PER_TAB,
   type SplitViewportSize,
@@ -46,14 +45,6 @@ export function makeEmptyPane(
     searchOpen: false,
     searchFocusNonce: 0,
   };
-}
-
-export function resolveInheritedCwd(
-  panes: Record<string, PaneModel>,
-  sourcePaneId: string | undefined,
-): string | null {
-  if (!useSkinStore.getState().inheritPaneCwd || !sourcePaneId) return null;
-  return panes[sourcePaneId]?.liveCwd ?? null;
 }
 
 export function computeFocusPaneUpdate(
@@ -115,8 +106,7 @@ export function computeSplitPaneUpdate(
     );
     return null;
   }
-  const inheritedCwd = resolveInheritedCwd(panes, paneId);
-  const newPane = makeEmptyPane(undefined, inheritedCwd);
+  const newPane = makeEmptyPane();
   return {
     panes: { ...panes, [newPane.id]: newPane },
     tabs: tabs.map((tab) => {

@@ -122,7 +122,6 @@ fn reads_default_settings_and_persists_updates() -> Result<(), AppError> {
         terminal_cursor_style: TerminalCursorStyle::Bar,
         terminal_cursor_blink: false,
         copy_on_select: true,
-        inherit_pane_cwd: false,
         tray_enabled: false,
         quick_terminal_enabled: true,
         quick_terminal_hotkey: "Ctrl+`".to_string(),
@@ -170,7 +169,6 @@ fn reads_default_settings_and_persists_updates() -> Result<(), AppError> {
     assert_eq!(reloaded.terminal_cursor_style, TerminalCursorStyle::Bar);
     assert!(!reloaded.terminal_cursor_blink);
     assert!(reloaded.copy_on_select);
-    assert!(!reloaded.inherit_pane_cwd);
     assert!(!reloaded.tray_enabled);
     assert_eq!(reloaded.quick_terminal_hotkey, "Ctrl+`");
     assert!(!reloaded.quick_terminal_hide_on_blur);
@@ -210,7 +208,6 @@ fn reads_default_settings_and_persists_updates() -> Result<(), AppError> {
     );
     assert!(from_partial.terminal_cursor_blink);
     assert!(!from_partial.copy_on_select);
-    assert!(from_partial.inherit_pane_cwd);
 
     let _ = fs::remove_dir_all(&cfg_dir);
     Ok(())

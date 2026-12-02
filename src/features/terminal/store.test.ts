@@ -25,7 +25,6 @@ import {
   pushClosedHistory,
 } from '@/core/shortcuts/closedItemsHistory';
 import { useToastStore } from '@/core/toast';
-import { useSkinStore } from '@/skins';
 import { useDraftStore } from './draftStore';
 import { collectLeafPaneIds } from './splitTree';
 import { useTerminalStore } from './store';
@@ -243,8 +242,7 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
     expect(ipcMocks.ptyWrite).not.toHaveBeenCalled();
   });
 
-  it('supports tab rename, tab reorder, zoom pane auto-restore, liveCwd inheritance, and failure AI diagnostics', () => {
-    useSkinStore.setState({ inheritPaneCwd: true });
+  it('supports tab rename, tab reorder, zoom pane auto-restore, project-root default CWD, and failure AI diagnostics', () => {
     useDraftStore.setState({ open: false, text: '' });
     const store = useTerminalStore.getState();
     store.initForProject(makeConfig([], null), [CODEX_PRESET]);
@@ -258,13 +256,13 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
     store.toggleZoomPane(p1);
     expect(useTerminalStore.getState().tabs[0]?.zoomedPaneId).toBeNull();
 
-    // Inherit liveCwd into new split and new tab
+    // New splits default to project root instead of inheriting subdirectory liveCwd
     store.setPanePty(p1, 'pty-shell-1', 'zsh', '/repo/aiter');
     store.setPaneLiveCwd(p1, '/repo/aiter/src-tauri');
     store.splitPane(p1, 'horizontal');
     const p2 = useTerminalStore.getState().tabs[0]?.focusedPaneId ?? '';
     expect(p2).not.toBe(p1);
-    expect(useTerminalStore.getState().panes[p2]?.initialCwd).toBe('/repo/aiter/src-tauri');
+    expect(useTerminalStore.getState().panes[p2]?.initialCwd).toBeNull();
 
     // Zoom multi-pane tab, then focus sibling auto-clears zoom
     store.toggleZoomPane(p2);
@@ -281,15 +279,13 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
     store.renameTab(tab1.id, '   ');
     expect(useTerminalStore.getState().tabs[0]?.customTitle).toBe(false);
 
-    // Tab reordering preserves activeTabId
+    // Tab reordering preserves activeTabId and new tabs start from project root
     store.createTab(null);
     const tabsBefore = useTerminalStore.getState().tabs;
     expect(tabsBefore).toHaveLength(2);
     const secondTab = tabsBefore[1];
     if (!secondTab) return;
-    expect(useTerminalStore.getState().panes[secondTab.focusedPaneId]?.initialCwd).toBe(
-      '/repo/aiter/src-tauri',
-    );
+    expect(useTerminalStore.getState().panes[secondTab.focusedPaneId]?.initialCwd).toBeNull();
     store.reorderTab(secondTab.id, tab1.id);
     expect(useTerminalStore.getState().tabs[0]?.id).toBe(secondTab.id);
     expect(useTerminalStore.getState().activeTabId).toBe(secondTab.id);
@@ -1129,13 +1125,9 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
     store.setPanePty(paneId, 'pty-agy-1', 'Antigravity');
     expect(useTerminalStore.getState().panes[paneId]?.title).toBe('Antigravity');
 
-    // Generic OSC title does not overwrite preset title, while preset default title sync updates it
+    // Generic OSC title does not overwrite preset title
     store.setPaneOscTitle(paneId, 'Antigravity');
     expect(useTerminalStore.getState().panes[paneId]?.title).toBe('Antigravity');
-    store.syncPresetDefaultTitle('antigravity', 'AGY', ['Antigravity', 'Antigravity CLI']);
-    expect(useTerminalStore.getState().panes[paneId]?.launchSpec).toBe(runningLaunch);
-    store.setPanePty(paneId, 'pty-agy-1', 'Antigravity');
-    expect(useTerminalStore.getState().panes[paneId]?.title).toBe('AGY');
 
     // First submitted prompt updates non-custom Antigravity pane title
     store.setPanePromptTitle(paneId, '查看下"dev-doc/安全审计报告与最终技术架构方案.md"');
@@ -1156,7 +1148,7 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
     store.renamePane(paneId, '   ');
     expect(useTerminalStore.getState().panes[paneId]?.launchSpec).toBe(runningLaunch);
     expect(useTerminalStore.getState().panes[paneId]?.customTitle).toBe(false);
-    expect(useTerminalStore.getState().panes[paneId]?.title).toBe('AGY');
+    expect(useTerminalStore.getState().panes[paneId]?.title).toBe('Antigravity');
   });
 
   it('preserves multi-split pane order, prompt titles, worktree metadata, and OSC noise immunity across layout restore', () => {
