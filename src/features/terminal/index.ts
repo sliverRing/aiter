@@ -14,19 +14,28 @@ export { SplitTreeView } from './SplitTreeView';
 export { useDraftStore } from './draftStore';
 export {
   aggregateTabStatus,
+  attachCrossWindowExactLaunchListener,
   buildLastLayout,
   canClosePaneInWorkspace,
   canCloseTabInWorkspace,
   captureLayoutSyncWithGhostTails,
   captureLayoutWithGhostTails,
+  consumeCrossWindowExactLaunch,
   createDockerLaunchSpec,
   createSshLaunchSpec,
+  findPresetForSessionCli,
   isRemoteSshPane,
   listAttentionPanes,
   nextDefaultViewTitle,
   resolveSessionCliKind,
+  writeCrossWindowExactLaunch,
 } from './storeHelpers';
-export type { PaneLaunchSpec, PaneModel, TerminalTab } from './storeHelpers';
+export type {
+  CrossWindowExactLaunch,
+  PaneLaunchSpec,
+  PaneModel,
+  TerminalTab,
+} from './storeHelpers';
 export { collectLeafPaneIds, containsPane } from './splitTree';
 export type { SplitNode } from './splitTree';
 export { useTerminalStore } from './store';
@@ -34,5 +43,12 @@ export type { PendingExactSessionLaunch } from './store';
 export { createPromptTitleTracker, summarizePromptForTitle } from './promptTitleTracker';
 export { evaluateSshSplitRightGuard } from './sshSplitGuard';
 export type { SshSplitGuardTerminalSlice } from './sshSplitGuard';
-export { focusPaneDomSync, registerPaneFocusTarget } from './xtermHelpers';
+export {
+  type PaneEditHandler,
+  focusPaneDomSync,
+  registerPaneEditHandler,
+  registerPaneFocusTarget,
+  runPaneEditAction,
+  tryInjectDroppedFiles,
+} from './xtermHelpers';
 export { XtermPane } from './XtermPane';

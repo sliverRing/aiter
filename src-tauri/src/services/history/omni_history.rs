@@ -5,6 +5,7 @@ use uuid::Uuid;
 use crate::contracts::{CommandHistoryEntry, DraftHistoryEntry};
 use crate::error::AppError;
 
+use super::ai_parsers::{cwd_matches_root, normalize_history_path};
 use super::db::{build_fts_query, map_sqlite_err};
 use super::redact::redact_secrets;
 
@@ -15,6 +16,24 @@ fn clean_opt(raw: Option<&str>) -> Option<String> {
     raw.map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
+}
+
+fn clean_normalized_path(raw: Option<&str>) -> Option<String> {
+    clean_opt(raw).map(|s| normalize_history_path(&s, cfg!(windows)))
+}
+
+fn matches_project_filter(
+    row_root: Option<&str>,
+    target_root: Option<&str>,
+    include_global: bool,
+) -> bool {
+    let Some(target) = target_root else {
+        return true;
+    };
+    match row_root {
+        None => include_global,
+        Some(row) => cwd_matches_root(row, target),
+    }
 }
 
 fn row_to_command(row: &rusqlite::Row<'_>) -> rusqlite::Result<CommandHistoryEntry> {
@@ -54,8 +73,8 @@ pub fn record_command(
         return Ok(None);
     }
     let cleaned_cmd = redact_secrets(trimmed);
-    let clean_root = clean_opt(project_root);
-    let clean_cwd = clean_opt(cwd);
+    let clean_root = clean_normalized_path(project_root);
+    let clean_cwd = clean_normalized_path(cwd);
     let id = Uuid::new_v4().to_string();
     let now = Utc::now().to_rfc3339();
     let exit_i64 = exit_code.map(i64::from);
@@ -100,33 +119,45 @@ pub fn search_commands(
     failed_only: bool,
     limit: u32,
 ) -> Result<Vec<CommandHistoryEntry>, AppError> {
-    let capped = i64::from(limit.clamp(1, 200));
-    let clean_root = clean_opt(project_root);
+    let limit_usize = usize::try_from(limit.clamp(1, 200)).unwrap_or(50);
+    let clean_root = clean_normalized_path(project_root);
+    let fetch_cap = if clean_root.is_some() {
+        500_i64
+    } else {
+        i64::from(limit.clamp(1, 200))
+    };
     let fail_flag = i32::from(failed_only);
-    if let Some(fts) = build_fts_query(query) {
+    let raw_items: Vec<CommandHistoryEntry> = if let Some(fts) = build_fts_query(query) {
         let mut stmt = conn
             .prepare(
-                "SELECT c.id, c.project_root, c.cwd, c.command, c.exit_code, c.duration_ms, c.created_at FROM command_history c JOIN command_history_fts f ON f.id = c.id WHERE command_history_fts MATCH ?1 AND (?2 IS NULL OR c.project_root = ?2) AND (?3 = 0 OR (c.exit_code IS NOT NULL AND c.exit_code != 0)) ORDER BY c.created_at DESC LIMIT ?4",
+                "SELECT c.id, c.project_root, c.cwd, c.command, c.exit_code, c.duration_ms, c.created_at FROM command_history c JOIN command_history_fts f ON f.id = c.id WHERE command_history_fts MATCH ?1 AND (?2 = 0 OR (c.exit_code IS NOT NULL AND c.exit_code != 0)) ORDER BY c.created_at DESC LIMIT ?3",
             )
             .map_err(|err| map_sqlite_err(&err))?;
         let rows = stmt
-            .query_map(params![fts, clean_root, fail_flag, capped], row_to_command)
+            .query_map(params![fts, fail_flag, fetch_cap], row_to_command)
             .map_err(|err| map_sqlite_err(&err))?;
-        return rows
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|err| map_sqlite_err(&err));
-    }
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|err| map_sqlite_err(&err))?
+    } else {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, project_root, cwd, command, exit_code, duration_ms, created_at FROM command_history WHERE (?1 = 0 OR (exit_code IS NOT NULL AND exit_code != 0)) ORDER BY created_at DESC LIMIT ?2",
+            )
+            .map_err(|err| map_sqlite_err(&err))?;
+        let rows = stmt
+            .query_map(params![fail_flag, fetch_cap], row_to_command)
+            .map_err(|err| map_sqlite_err(&err))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|err| map_sqlite_err(&err))?
+    };
 
-    let mut stmt = conn
-        .prepare(
-            "SELECT id, project_root, cwd, command, exit_code, duration_ms, created_at FROM command_history WHERE (?1 IS NULL OR project_root = ?1) AND (?2 = 0 OR (exit_code IS NOT NULL AND exit_code != 0)) ORDER BY created_at DESC LIMIT ?3",
-        )
-        .map_err(|err| map_sqlite_err(&err))?;
-    let rows = stmt
-        .query_map(params![clean_root, fail_flag, capped], row_to_command)
-        .map_err(|err| map_sqlite_err(&err))?;
-    rows.collect::<Result<Vec<_>, _>>()
-        .map_err(|err| map_sqlite_err(&err))
+    Ok(raw_items
+        .into_iter()
+        .filter(|entry| {
+            matches_project_filter(entry.project_root.as_deref(), clean_root.as_deref(), false)
+        })
+        .take(limit_usize)
+        .collect())
 }
 
 pub fn delete_command(conn: &Connection, id: &str) -> Result<(), AppError> {
@@ -148,7 +179,7 @@ pub fn record_draft(
         return Ok(None);
     }
     let cleaned_prompt = redact_secrets(trimmed);
-    let clean_root = clean_opt(project_root);
+    let clean_root = clean_normalized_path(project_root);
     let clean_mode = if target_mode.trim().is_empty() {
         "active".to_string()
     } else {
@@ -219,32 +250,44 @@ pub fn search_drafts(
     project_root: Option<&str>,
     limit: u32,
 ) -> Result<Vec<DraftHistoryEntry>, AppError> {
-    let capped = i64::from(limit.clamp(1, 100));
-    let clean_root = clean_opt(project_root);
-    if let Some(fts) = build_fts_query(query) {
+    let limit_usize = usize::try_from(limit.clamp(1, 100)).unwrap_or(50);
+    let clean_root = clean_normalized_path(project_root);
+    let fetch_cap = if clean_root.is_some() {
+        500_i64
+    } else {
+        i64::from(limit.clamp(1, 100))
+    };
+    let raw_items: Vec<DraftHistoryEntry> = if let Some(fts) = build_fts_query(query) {
         let mut stmt = conn
             .prepare(
-                "SELECT d.id, d.project_root, d.prompt_text, d.target_mode, d.created_at FROM draft_history d JOIN draft_history_fts f ON f.id = d.id WHERE draft_history_fts MATCH ?1 AND (?2 IS NULL OR d.project_root IS NULL OR d.project_root = ?2) ORDER BY d.created_at DESC LIMIT ?3",
+                "SELECT d.id, d.project_root, d.prompt_text, d.target_mode, d.created_at FROM draft_history d JOIN draft_history_fts f ON f.id = d.id WHERE draft_history_fts MATCH ?1 ORDER BY d.created_at DESC LIMIT ?2",
             )
             .map_err(|err| map_sqlite_err(&err))?;
         let rows = stmt
-            .query_map(params![fts, clean_root, capped], row_to_draft)
+            .query_map(params![fts, fetch_cap], row_to_draft)
             .map_err(|err| map_sqlite_err(&err))?;
-        return rows
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|err| map_sqlite_err(&err));
-    }
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|err| map_sqlite_err(&err))?
+    } else {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, project_root, prompt_text, target_mode, created_at FROM draft_history ORDER BY created_at DESC LIMIT ?1",
+            )
+            .map_err(|err| map_sqlite_err(&err))?;
+        let rows = stmt
+            .query_map(params![fetch_cap], row_to_draft)
+            .map_err(|err| map_sqlite_err(&err))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|err| map_sqlite_err(&err))?
+    };
 
-    let mut stmt = conn
-        .prepare(
-            "SELECT id, project_root, prompt_text, target_mode, created_at FROM draft_history WHERE (?1 IS NULL OR project_root IS NULL OR project_root = ?1) ORDER BY created_at DESC LIMIT ?2",
-        )
-        .map_err(|err| map_sqlite_err(&err))?;
-    let rows = stmt
-        .query_map(params![clean_root, capped], row_to_draft)
-        .map_err(|err| map_sqlite_err(&err))?;
-    rows.collect::<Result<Vec<_>, _>>()
-        .map_err(|err| map_sqlite_err(&err))
+    Ok(raw_items
+        .into_iter()
+        .filter(|entry| {
+            matches_project_filter(entry.project_root.as_deref(), clean_root.as_deref(), true)
+        })
+        .take(limit_usize)
+        .collect())
 }
 
 pub fn delete_draft(conn: &Connection, id: &str) -> Result<(), AppError> {

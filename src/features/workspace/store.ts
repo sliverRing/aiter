@@ -5,6 +5,7 @@ import type {
   ProjectLastLayout,
   ProjectSummary,
   SshEnvTag,
+  WindowOpenProjectResult,
   WorkspaceKind,
 } from '@/core/contracts/generated';
 import {
@@ -23,6 +24,7 @@ import {
   windowSetTitle,
 } from '@/core/ipc';
 import { isRemoteFsRoot } from '@/core/sftpVirtualRoot';
+import { abbreviatePath, resolveHomeFallback } from '@/core/utils';
 
 import type { ShortcutSurfaceContext } from '@/core/shortcuts/contextualShortcuts';
 
@@ -87,6 +89,10 @@ interface WorkspaceState {
   initWindow: (initialProjectRoot: string | null) => Promise<ProjectConfig | null>;
   loadRecentProjects: () => Promise<void>;
   openProjectPath: (path: string, mode: 'replace' | 'new-window') => Promise<ProjectConfig | null>;
+  openProjectWindow: (
+    path: string,
+    mode: 'replace' | 'new-window',
+  ) => Promise<WindowOpenProjectResult>;
   browseAndOpenProject: (mode: 'replace' | 'new-window') => Promise<ProjectConfig | null>;
   removeRecent: (path: string) => Promise<void>;
   setActiveRailDomain: (domain: ProjectRailDomain) => void;
@@ -139,7 +145,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   setHomeDir: (homeDir) => set({ homeDir }),
   enterScratchHome: (homeDir, initialCwd) => {
     const label = get().windowLabel;
-    const resolvedHome = homeDir || get().homeDir || '/';
+    const resolvedHome = resolveHomeFallback(homeDir || get().homeDir);
+    const scratchTitle = resolvedHome ? `Aiter — ${abbreviatePath(resolvedHome)}` : 'Aiter — Home';
     set({
       workspaceKind: 'scratch-home',
       homeDir: resolvedHome,
@@ -152,8 +159,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       projectConfig: null,
       sidebarCollapsed: true,
     });
-    void windowMarkScratch(label, initialCwd ?? homeDir).catch(() => {});
-    void windowSetTitle(label, 'Aiter — ~').catch(() => {});
+    void windowMarkScratch(label, initialCwd ?? (resolvedHome || undefined)).catch(() => {});
+    void windowSetTitle(label, scratchTitle).catch(() => {});
   },
   enterDatabaseWorkbench: () => {
     const label = get().windowLabel;
@@ -269,7 +276,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const recentProjects = await projectListRecent();
     set({ recentProjects });
   },
-  openProjectPath: async (path, mode) => {
+  openProjectWindow: async (path, mode) => {
     const label = get().windowLabel;
     const res = await windowOpenProject(path, mode === 'replace' ? label : null);
     if (!res.created && res.windowLabel === label) {
@@ -284,9 +291,17 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         sidebarWidth: cfg.sidebarWidth,
         sidebarCollapsed: cfg.sidebarCollapsed,
       });
-      return cfg;
+      return res;
     }
     await get().loadRecentProjects();
+    return res;
+  },
+  openProjectPath: async (path, mode) => {
+    const label = get().windowLabel;
+    const res = await get().openProjectWindow(path, mode);
+    if (!res.created && res.windowLabel === label) {
+      return get().projectConfig;
+    }
     return null;
   },
   browseAndOpenProject: async (mode) => {

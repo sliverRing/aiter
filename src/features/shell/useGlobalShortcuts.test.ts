@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { isAltGraphEvent } from '@/core/shortcuts/registry';
 import { shouldYieldCtrlKeyToTerminal } from './useGlobalShortcuts';
 
 const fakeXtermEl = {
@@ -57,5 +58,48 @@ describe('shouldYieldCtrlKeyToTerminal', () => {
     ]) {
       expect(shouldYieldCtrlKeyToTerminal(ev, fakeXtermEl, false)).toBe(false);
     }
+  });
+});
+
+describe('isAltGraphEvent', () => {
+  it('treats AltGraph modifier and printable Ctrl+Alt symbols as AltGr on Windows/Linux', () => {
+    expect(
+      isAltGraphEvent(
+        {
+          key: 'ł',
+          ctrlKey: true,
+          altKey: true,
+          metaKey: false,
+          getModifierState: (mod) => mod === 'AltGraph',
+        },
+        false,
+      ),
+    ).toBe(true);
+    for (const key of ['@', '{', '[', '\\', '€', 'Dead']) {
+      expect(isAltGraphEvent({ key, ctrlKey: true, altKey: true, metaKey: false }, false)).toBe(
+        true,
+      );
+    }
+  });
+
+  it('does not block legitimate Ctrl+Alt letter shortcuts or macOS Option+Ctrl combos', () => {
+    expect(isAltGraphEvent({ key: 'l', ctrlKey: true, altKey: true, metaKey: false }, false)).toBe(
+      false,
+    );
+    expect(isAltGraphEvent({ key: 'm', ctrlKey: true, altKey: true, metaKey: false }, false)).toBe(
+      false,
+    );
+    expect(
+      isAltGraphEvent(
+        {
+          key: '@',
+          ctrlKey: true,
+          altKey: true,
+          metaKey: false,
+          getModifierState: () => true,
+        },
+        true,
+      ),
+    ).toBe(false);
   });
 });

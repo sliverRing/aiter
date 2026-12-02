@@ -22,6 +22,7 @@ fn window_session_handles_single_close_and_crash_loop_quarantine() {
             y: Some(120),
             width: Some(1240),
             height: Some(820),
+            maximized: false,
         },
         SavedWindowEntry {
             window_label: "scratch-1".to_string(),
@@ -35,6 +36,7 @@ fn window_session_handles_single_close_and_crash_loop_quarantine() {
             y: None,
             width: None,
             height: None,
+            maximized: false,
         },
     ];
     assert!(window_session::save_window_session(&dir, entries, true).is_ok());
@@ -71,6 +73,7 @@ fn dummy_window(label: &str) -> SavedWindowEntry {
         y: Some(20),
         width: Some(1200),
         height: Some(800),
+        maximized: false,
     }
 }
 

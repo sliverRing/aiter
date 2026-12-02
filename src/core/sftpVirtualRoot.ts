@@ -56,9 +56,18 @@ export function isInteractiveWorkspace(
 }
 
 export function resolveEffectivePathForRoot(root: string, relPath: string): string {
-  const cleanRel = relPath.replace(/^\.\/+/, '').replace(/^\/+/, '');
+  const cleanRel = relPath
+    .replace(/\\/g, '/')
+    .replace(/^\.\/+/, '')
+    .replace(/^\/+/, '');
   const parsedSftp = parseSftpVirtualRoot(root);
-  const base = parsedSftp ? parsedSftp.remoteRoot : root.replace(/\/+$/, '') || '/';
+  const rawBase = parsedSftp ? parsedSftp.remoteRoot : root.replace(/\\/g, '/');
+  const base =
+    rawBase === '/' || /^[A-Za-z]:\/$/.test(rawBase)
+      ? rawBase
+      : /^[A-Za-z]:$/.test(rawBase)
+        ? `${rawBase}/`
+        : rawBase.replace(/\/+$/, '') || '/';
   if (!cleanRel) return base;
-  return base === '/' ? `/${cleanRel}` : `${base}/${cleanRel}`;
+  return base === '/' || /^[A-Za-z]:\/$/.test(base) ? `${base}${cleanRel}` : `${base}/${cleanRel}`;
 }

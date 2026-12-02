@@ -20,6 +20,8 @@ pub struct SavedWindowEntry {
     pub y: Option<i32>,
     pub width: Option<u32>,
     pub height: Option<u32>,
+    #[serde(default)]
+    pub maximized: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]

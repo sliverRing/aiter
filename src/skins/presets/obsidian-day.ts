@@ -1,4 +1,5 @@
 import type { SkinDefinition } from '@/core/contracts/generated';
+import { DISPLAY_SANS_STACK, MONO_FONT_FALLBACK, UI_FONT_STACK } from './fontStacks';
 
 export const obsidianDaySkin: SkinDefinition = {
   meta: {
@@ -48,10 +49,9 @@ export const obsidianDaySkin: SkinDefinition = {
     specularBorder: 'rgba(255, 255, 255, 0.72)',
   },
   typography: {
-    uiFont:
-      '"SF Pro Text", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", sans-serif',
-    displayFont: '"SF Pro Display", -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif',
-    monoFontFallback: '"JetBrains Mono", "SF Mono", "Maple Mono", ui-monospace, Menlo, monospace',
+    uiFont: UI_FONT_STACK,
+    displayFont: DISPLAY_SANS_STACK,
+    monoFontFallback: MONO_FONT_FALLBACK,
   },
   icons: {
     packId: 'obsidian-pro',

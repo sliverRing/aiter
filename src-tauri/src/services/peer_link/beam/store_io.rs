@@ -1,9 +1,10 @@
 //! Staging paths, MIME sniffing (BEAM-07), download file allocation, and OS clipboard I/O.
 
 use std::fmt::Write as _;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use arboard::ImageData;
 use sha2::{Digest, Sha256};
@@ -145,6 +146,41 @@ pub(crate) fn resolve_kind(header: &BeamHeader, sniffed: Option<&str>) -> PeerBe
     header.kind
 }
 
+static BEAM_DL_LOCK: Mutex<()> = Mutex::new(());
+
+fn is_windows_reserved_device_name(name: &str) -> bool {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or(name)
+        .trim_end_matches([' ', '.']);
+    matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 pub(crate) fn sanitize_filename(raw: &str) -> String {
     let base = Path::new(raw)
         .file_name()
@@ -167,32 +203,70 @@ pub(crate) fn sanitize_filename(raw: &str) -> String {
     let trimmed = cleaned.trim().trim_matches('.');
     if trimmed.is_empty() {
         "beam-item".to_owned()
+    } else if is_windows_reserved_device_name(trimmed) {
+        format!("_{trimmed}")
     } else {
         trimmed.to_owned()
     }
 }
 
-fn resolve_user_downloads_dir() -> PathBuf {
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from);
-    if let Some(h) = home {
-        let dl = h.join("Downloads");
-        if dl.is_dir() {
-            return dl;
+#[cfg(windows)]
+fn expand_win_env_vars(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        if let Some(end) = after.find('%') {
+            let var = &after[..end];
+            if let Ok(val) = std::env::var(var) {
+                out.push_str(&val);
+            } else {
+                out.push('%');
+                out.push_str(var);
+                out.push('%');
+            }
+            rest = &after[end + 1..];
+        } else {
+            out.push_str(&rest[start..]);
+            rest = "";
         }
+    }
+    out.push_str(rest);
+    out
+}
+
+#[cfg(windows)]
+fn resolve_windows_known_downloads_dir() -> Option<PathBuf> {
+    use winreg::{enums::HKEY_CURRENT_USER, RegKey};
+
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let key = hkcu
+        .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders")
+        .ok()?;
+    let raw: String = key
+        .get_value("{374DE290-123F-4565-9164-39C4925E467B}")
+        .ok()?;
+    let expanded = expand_win_env_vars(raw.trim());
+    let candidate = dunce::simplified(Path::new(&expanded)).to_path_buf();
+    candidate.is_dir().then_some(candidate)
+}
+
+fn resolve_user_downloads_dir() -> PathBuf {
+    #[cfg(windows)]
+    if let Some(known) = resolve_windows_known_downloads_dir() {
+        return known;
+    }
+    let dl = crate::services::platform::resolve_home_dir_path().join("Downloads");
+    if dl.is_dir() {
+        return dl;
     }
     let fallback = std::env::temp_dir().join("aiter-drops");
     let _ = fs::create_dir_all(&fallback);
     fallback
 }
 
-fn allocate_unique_download_path(
-    title: &str,
-    default_ext: &str,
-) -> Result<(PathBuf, File), AppError> {
-    let dir = resolve_user_downloads_dir();
-    fs::create_dir_all(&dir).map_err(|e| AppError::new(ErrorCode::FsError, e.to_string()))?;
+fn pick_unique_download_path(dir: &Path, title: &str, default_ext: &str) -> PathBuf {
     let clean = sanitize_filename(title);
     let (stem, ext) = match clean.rsplit_once('.') {
         Some((s, e)) if !s.is_empty() && !e.is_empty() => (s.to_owned(), e.to_owned()),
@@ -205,20 +279,34 @@ fn allocate_unique_download_path(
             format!("{stem} ({idx}).{ext}")
         };
         let dest = dir.join(candidate_name);
-        match OpenOptions::new().write(true).create_new(true).open(&dest) {
-            Ok(file) => return Ok((dest, file)),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(AppError::new(ErrorCode::FsError, e.to_string())),
+        if fs::symlink_metadata(&dest).is_err() {
+            return dest;
         }
     }
     let uid = &uuid::Uuid::new_v4().simple().to_string()[..8];
-    let fallback = dir.join(format!("{stem}-{uid}.{ext}"));
-    let file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&fallback)
-        .map_err(|e| AppError::new(ErrorCode::FsError, e.to_string()))?;
-    Ok((fallback, file))
+    dir.join(format!("{stem}-{uid}.{ext}"))
+}
+
+fn hidden_temp_in_dir(dir: &Path) -> PathBuf {
+    let uid = &uuid::Uuid::new_v4().simple().to_string()[..12];
+    dir.join(format!(".aiter-beam-{uid}.tmp"))
+}
+
+fn is_transient_share_err(err: &std::io::Error) -> bool {
+    err.kind() == std::io::ErrorKind::PermissionDenied || matches!(err.raw_os_error(), Some(5 | 32))
+}
+
+fn rename_with_retry(src: &Path, dst: &Path) -> std::io::Result<()> {
+    for attempt in 0..5 {
+        match fs::rename(src, dst) {
+            Ok(()) => return Ok(()),
+            Err(err) if attempt < 4 && is_transient_share_err(&err) => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn write_user_beam_file(
@@ -226,9 +314,27 @@ pub(crate) fn write_user_beam_file(
     default_ext: &str,
     bytes: &[u8],
 ) -> Result<PathBuf, AppError> {
-    let (dest, mut file) = allocate_unique_download_path(title, default_ext)?;
-    if let Err(e) = file.write_all(bytes) {
-        let _ = fs::remove_file(&dest);
+    let dir = resolve_user_downloads_dir();
+    fs::create_dir_all(&dir).map_err(|e| AppError::new(ErrorCode::FsError, e.to_string()))?;
+    let tmp = hidden_temp_in_dir(&dir);
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .map_err(|e| AppError::new(ErrorCode::FsError, e.to_string()))?;
+    if let Err(e) = file.write_all(bytes).and_then(|()| file.flush()) {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(AppError::new(ErrorCode::FsError, e.to_string()));
+    }
+    drop(file);
+
+    let _guard = BEAM_DL_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dest = pick_unique_download_path(&dir, title, default_ext);
+    if let Err(e) = rename_with_retry(&tmp, &dest) {
+        let _ = fs::remove_file(&tmp);
         return Err(AppError::new(ErrorCode::FsError, e.to_string()));
     }
     Ok(dest)
@@ -239,20 +345,30 @@ pub(crate) fn move_part_to_downloads(
     title: &str,
     default_ext: &str,
 ) -> Result<PathBuf, AppError> {
-    let (dest, file) = allocate_unique_download_path(title, default_ext)?;
-    drop(file);
-    if let Err(e) = move_file_with_fallback(part_path, &dest) {
-        let _ = fs::remove_file(&dest);
-        return Err(e);
-    }
+    let dir = resolve_user_downloads_dir();
+    fs::create_dir_all(&dir).map_err(|e| AppError::new(ErrorCode::FsError, e.to_string()))?;
+    let _guard = BEAM_DL_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dest = pick_unique_download_path(&dir, title, default_ext);
+    move_file_with_fallback(part_path, &dest)?;
     Ok(dest)
 }
 
 pub(crate) fn move_file_with_fallback(src: &Path, dst: &Path) -> Result<(), AppError> {
-    if fs::rename(src, dst).is_ok() {
+    if rename_with_retry(src, dst).is_ok() {
         return Ok(());
     }
-    fs::copy(src, dst).map_err(|e| AppError::new(ErrorCode::FsError, e.to_string()))?;
+    let parent = dst.parent().unwrap_or_else(|| Path::new("."));
+    let staged = hidden_temp_in_dir(parent);
+    if let Err(e) = fs::copy(src, &staged) {
+        let _ = fs::remove_file(&staged);
+        return Err(AppError::new(ErrorCode::FsError, e.to_string()));
+    }
+    if let Err(e) = rename_with_retry(&staged, dst) {
+        let _ = fs::remove_file(&staged);
+        return Err(AppError::new(ErrorCode::FsError, e.to_string()));
+    }
     let _ = fs::remove_file(src);
     Ok(())
 }
@@ -273,5 +389,36 @@ pub(crate) fn source_from_legacy(kind: PeerBeamKind, auto_clipboard: bool) -> Be
         PeerBeamKind::Text | PeerBeamKind::ImagePng if auto_clipboard => BeamSource::Clipboard,
         PeerBeamKind::Text => BeamSource::Text,
         PeerBeamKind::ImagePng | PeerBeamKind::File => BeamSource::File,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitizes_windows_reserved_device_names_with_or_without_extensions() {
+        assert_eq!(sanitize_filename("CON"), "_CON");
+        assert_eq!(sanitize_filename("nul.txt"), "_nul.txt");
+        assert_eq!(sanitize_filename("COM1.log"), "_COM1.log");
+        assert_eq!(sanitize_filename("lpt9.tar.gz"), "_lpt9.tar.gz");
+        assert_eq!(sanitize_filename("notes.txt"), "notes.txt");
+    }
+
+    #[test]
+    fn moves_staged_part_file_via_same_dir_fallback_without_placeholder() -> Result<(), AppError> {
+        let tmp =
+            tempfile::tempdir().map_err(|e| AppError::new(ErrorCode::FsError, e.to_string()))?;
+        let src = tmp.path().join("src.part");
+        let dst = tmp.path().join("final.txt");
+        fs::write(&src, b"beam-payload")
+            .map_err(|e| AppError::new(ErrorCode::FsError, e.to_string()))?;
+        move_file_with_fallback(&src, &dst)?;
+        assert!(!src.exists());
+        assert_eq!(
+            fs::read(&dst).map_err(|e| AppError::new(ErrorCode::FsError, e.to_string()))?,
+            b"beam-payload"
+        );
+        Ok(())
     }
 }

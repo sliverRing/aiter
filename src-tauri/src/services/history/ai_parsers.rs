@@ -23,6 +23,77 @@ pub struct ParsedAiSession {
     pub messages: Vec<AiSessionMessage>,
 }
 
+pub(super) fn is_absolute_local_path(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    let clean = trimmed
+        .strip_prefix(r"\\?\")
+        .or_else(|| trimmed.strip_prefix("//?/"))
+        .unwrap_or(trimmed);
+    if clean.starts_with('/') {
+        return true;
+    }
+    let bytes = clean.as_bytes();
+    bytes.first().is_some_and(u8::is_ascii_alphabetic)
+        && bytes.get(1) == Some(&b':')
+        && matches!(bytes.get(2), Some(b'\\' | b'/'))
+}
+
+pub(super) fn normalize_history_path(raw: &str, normalize_msys: bool) -> String {
+    let raw_trimmed = raw.trim();
+    let trimmed = raw_trimmed
+        .strip_prefix(r"\\?\")
+        .or_else(|| raw_trimmed.strip_prefix("//?/"))
+        .unwrap_or(raw_trimmed)
+        .replace('\\', "/");
+    if trimmed.is_empty() {
+        return trimmed;
+    }
+    if normalize_msys {
+        if let Some(msys) = crate::services::ansi::normalize_msys_drive_path(&trimmed) {
+            return msys;
+        }
+    }
+    if let Some(win) = crate::services::ansi::normalize_windows_drive_path(&trimmed) {
+        return win;
+    }
+    if trimmed.len() > 1 {
+        trimmed.trim_end_matches('/').to_string()
+    } else {
+        trimmed
+    }
+}
+
+pub(super) fn cwd_matches_root(cwd: &str, root: &str) -> bool {
+    let norm_root_raw = normalize_history_path(root, cfg!(windows));
+    let msys = cfg!(windows) || norm_root_raw.as_bytes().get(1) == Some(&b':');
+    let norm_cwd = normalize_history_path(cwd, msys);
+    let norm_root = if msys && !cfg!(windows) {
+        normalize_history_path(root, true)
+    } else {
+        norm_root_raw
+    };
+    if norm_cwd.is_empty() || norm_root.is_empty() {
+        return false;
+    }
+    let is_win =
+        norm_cwd.as_bytes().get(1) == Some(&b':') && norm_root.as_bytes().get(1) == Some(&b':');
+    let (lhs, rhs) = if is_win {
+        (
+            norm_cwd.to_ascii_lowercase(),
+            norm_root.to_ascii_lowercase(),
+        )
+    } else {
+        (norm_cwd, norm_root)
+    };
+    lhs == rhs
+        || if rhs == "/" || (rhs.len() == 3 && rhs.ends_with(":/")) {
+            lhs.starts_with(&rhs)
+        } else {
+            lhs.strip_prefix(&rhs)
+                .is_some_and(|rest| rest.starts_with('/'))
+        }
+}
+
 pub(super) fn truncate_chars(s: &str, max_chars: usize) -> String {
     let trimmed = s.trim();
     if trimmed.chars().count() <= max_chars {

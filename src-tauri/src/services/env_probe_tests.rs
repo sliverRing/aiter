@@ -157,3 +157,39 @@ fn locate_existing_rejects_documents_and_extensionless_shims() -> std::io::Resul
     }
     Ok(())
 }
+
+#[test]
+fn windows_default_shell_rejects_posix_shell_env_and_prefers_interactive_shell() {
+    use crate::services::platform::resolve_default_shell_for_platform;
+    use std::path::PathBuf;
+
+    let resolved_posix_rejected = resolve_default_shell_for_platform(
+        true,
+        None,
+        None,
+        Some("/usr/bin/bash"),
+        Some(r"C:\Windows\System32\cmd.exe"),
+        |_| true,
+    );
+    assert_eq!(resolved_posix_rejected, r"C:\Windows\System32\cmd.exe");
+
+    let resolved_missing_rejected = resolve_default_shell_for_platform(
+        true,
+        None,
+        None,
+        Some(r"C:\missing\bash.exe"),
+        None,
+        |_| false,
+    );
+    assert_eq!(resolved_missing_rejected, "cmd.exe");
+
+    let resolved_interactive = resolve_default_shell_for_platform(
+        true,
+        None,
+        Some(PathBuf::from(r"C:\Program Files\Git\bin\bash.exe")),
+        Some("/usr/bin/bash"),
+        Some(r"C:\Windows\System32\cmd.exe"),
+        |_| true,
+    );
+    assert_eq!(resolved_interactive, r"C:\Program Files\Git\bin\bash.exe");
+}

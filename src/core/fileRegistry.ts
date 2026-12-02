@@ -1,4 +1,5 @@
 import type { LspServerId } from '@/core/contracts/generated';
+import { pathBasename } from '@/core/utils';
 
 export type RichPreviewKind = 'markdown' | 'image' | 'svg' | 'csv' | 'json';
 
@@ -87,7 +88,7 @@ const FILE_METADATA_BY_EXT: Record<string, FileMetadataEntry> = {
 };
 
 export function splitFilePathTokens(relPath: string): { baseLower: string; ext: string } {
-  const baseLower = (relPath.split('/').pop() ?? relPath).toLowerCase();
+  const baseLower = pathBasename(relPath).toLowerCase();
   const dot = baseLower.lastIndexOf('.');
   return {
     baseLower,

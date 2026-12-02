@@ -26,6 +26,8 @@
     --surface-card-hover: #132b1c;
     --surface-pill: #0b1810;
     --surface-pill-hover: #142f1e;
+    --btn-secondary-bg: #102418;
+    --btn-secondary-hover: #173422;
   }
 
   :root[data-chrome-style="crt"] .crt-optical-frame {

@@ -3,13 +3,18 @@
 use std::ffi::c_void;
 use std::ptr;
 
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GetLastError, ERROR_ACCESS_DENIED, HANDLE, STILL_ACTIVE,
+};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
     SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
-use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE};
+use windows_sys::Win32::System::Threading::{
+    GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA,
+    PROCESS_TERMINATE,
+};
 
 pub struct WindowsJobObject {
     handle: HANDLE,
@@ -80,6 +85,26 @@ pub fn create_kill_on_close_for_pid(pid: u32) -> Option<WindowsJobObject> {
     }
 
     Some(WindowsJobObject { handle: job })
+}
+
+pub fn is_process_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    // SAFETY: Query-limited handle read-only checks process liveness without mutating target process.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        // SAFETY: `GetLastError` reads thread-local last Win32 error immediately after `OpenProcess`.
+        return unsafe { GetLastError() } == ERROR_ACCESS_DENIED;
+    }
+    let mut exit_code: u32 = 0;
+    // SAFETY: `handle` is valid and `exit_code` points to a writable `u32`.
+    let ok = unsafe { GetExitCodeProcess(handle, &raw mut exit_code) };
+    // SAFETY: `handle` was opened locally and is no longer needed.
+    unsafe {
+        CloseHandle(handle);
+    }
+    ok != 0 && exit_code == u32::from_ne_bytes(STILL_ACTIVE.to_ne_bytes())
 }
 
 impl WindowsJobObject {

@@ -40,7 +40,8 @@
 | **SSH 工作台与 SFTP** | 独立 **SSH 远程工作台**窗口（左侧资产与跟随目录 SFTP 树 + 右侧多屏终端）与项目级按需关联（`Cmd+Shift+S`），支持四角色自动识别（`server` / `bastion` / `sftp-only` / `git-identity` 自动降噪）、系统钥匙串凭据隔离、`PROD` 远端文件默认只读锁、本地端口转发隧道与 Docker 容器直连。 |
 | **数据库工作台** | 支持独立数据库工作台窗口与项目侧边栏面板（`Cmd+Opt+B`），原生直连 **PostgreSQL、MySQL、SQLite、Redis**（另支持按需扩展 DuckDB、ClickHouse、MongoDB、SQL Server），支持 `.env` / `docker-compose.yml` 自动发现、可视化表结构设计与 ER 图、SQL 变更预览、生产写锁保护及只读 `aiter-mcp` 服务。 |
 | **13 套皮肤 × 12 套图标包** | 内置 `Obsidian Pro`、`Obsidian Day`、`Ceramic Studio`、`Titanium Field`、`Nordic Frost`、`Botanical Moss`、`Rosé Dusk`、`Carta E-Ink`、`Warm Paper`、`Famicom Arcade`、`Retro Pixel`、`Cyber Neon`、`CRT Hacker`；支持 macOS 原生毛玻璃、实底降级与自定义图片/视频背景。 |
-| **系统级随手呼出** | 全局热键下拉式 **Quick Terminal**、菜单栏托盘、Finder 右键“在 Aiter 中打开”，以及命令行工具 `aiter`。 |
+| **Peer Link 局域网互联（KVM 与 Beam）** | 基于 mTLS QUIC 自动发现同一局域网或 Tailscale/ZeroTier 虚拟组网中的 macOS、Windows、Linux 设备，鼠标滑出屏幕边缘即可跨机键鼠控制（KVM），并支持跨机剪贴板同步与文件直传（Beam）。 |
+| **系统级随手呼出** | 全局热键下拉式 **Quick Terminal**、菜单栏托盘、Windows 10/11 开箱内置 **PortableGit / Git Bash** 运行时、Finder 右键“在 Aiter 中打开”以及命令行工具 `aiter`。 |
 
 ---
 
@@ -49,7 +50,7 @@
 > [!WARNING]
 > **0.x 预览版演进声明（Breaking Changes Notice）**：当前处于 `0.x` 公开预览阶段，后续每次预览版更新**均可能包含破坏性变更**（`1.0` 正式版发布前不编写历史版本数据迁移逻辑，不承诺旧版配置、快捷键或本地历史元数据的跨版本向后兼容）。
 
-直接前往官网下载对应系统的最新安装包（支持 macOS Apple Silicon / Intel、Windows x64、Linux AppImage/Deb）：
+直接前往官网下载对应系统的最新安装包（支持 macOS Apple Silicon / Intel、Windows 10/11 x64（内置 PortableGit / Git Bash 运行时）、Linux AppImage/Deb）：
 
 👉 **[https://aiter.3c3it.com/](https://aiter.3c3it.com/)**
 

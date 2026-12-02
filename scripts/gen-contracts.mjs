@@ -1,9 +1,26 @@
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const GENERATED_DIR = path.join(ROOT_DIR, 'src/core/contracts/generated');
+
+function runCargoExportBindings(envOverrides = {}) {
+  const result = spawnSync(
+    'cargo',
+    ['test', '--manifest-path', 'src-tauri/Cargo.toml', 'export_bindings', '--', '--nocapture'],
+    {
+      cwd: ROOT_DIR,
+      stdio: 'inherit',
+      env: { ...process.env, ...envOverrides },
+    },
+  );
+  if (result.error) throw result.error;
+  if (typeof result.status === 'number' && result.status !== 0) {
+    process.exit(result.status);
+  }
+}
 
 export function normalizeLineEndings(source) {
   return source.replace(/\r\n/g, '\n');
@@ -65,24 +82,38 @@ export function compareDirectories(expectedDir, actualDir) {
   return diffs;
 }
 
+function compareAndVerify(compareTarget) {
+  try {
+    finalizeDirectory(compareTarget);
+    const diffs = compareDirectories(compareTarget, GENERATED_DIR);
+    if (diffs.length > 0) {
+      console.error('Generated TypeScript contracts are out of sync with Rust SSOT:');
+      for (const diff of diffs) console.error(`  - ${diff}`);
+      console.error('Run `pnpm types:gen` to update them.');
+      process.exit(1);
+    }
+    console.log('Contracts verified against Rust SSOT.');
+  } finally {
+    fs.rmSync(compareTarget, { recursive: true, force: true });
+  }
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const args = process.argv.slice(2);
-  if (args.includes('--compare')) {
+  if (args.includes('--generate')) {
+    fs.rmSync(GENERATED_DIR, { recursive: true, force: true });
+    runCargoExportBindings();
+    finalizeDirectory(GENERATED_DIR);
+    console.log(`Generated contracts in ${path.relative(ROOT_DIR, GENERATED_DIR)}.`);
+  } else if (args.includes('--verify')) {
+    const tmpDir = path.join(ROOT_DIR, '.tmp-contracts');
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    runCargoExportBindings({ TS_RS_EXPORT_DIR: tmpDir });
+    compareAndVerify(tmpDir);
+  } else if (args.includes('--compare')) {
     const idx = args.indexOf('--compare');
     const compareTarget = path.resolve(ROOT_DIR, args[idx + 1] ?? '.tmp-contracts');
-    try {
-      finalizeDirectory(compareTarget);
-      const diffs = compareDirectories(compareTarget, GENERATED_DIR);
-      if (diffs.length > 0) {
-        console.error('Generated TypeScript contracts are out of sync with Rust SSOT:');
-        for (const diff of diffs) console.error(`  - ${diff}`);
-        console.error('Run `pnpm types:gen` to update them.');
-        process.exit(1);
-      }
-      console.log('Contracts verified against Rust SSOT.');
-    } finally {
-      fs.rmSync(compareTarget, { recursive: true, force: true });
-    }
+    compareAndVerify(compareTarget);
   } else {
     finalizeDirectory(GENERATED_DIR);
     console.log(`Post-processed contracts in ${path.relative(ROOT_DIR, GENERATED_DIR)}.`);

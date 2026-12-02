@@ -13,6 +13,7 @@ use crate::contracts::{
     SkinMode, VibrancyMaterial,
 };
 use crate::error::{AppError, ErrorCode};
+use crate::services::platform::canonicalize_clean;
 use crate::services::{
     fs_service::resolve_safe_path, notify_service, vibrancy::set_window_vibrancy,
     window_chrome::configure_window_chrome,
@@ -37,7 +38,16 @@ pub fn window_set_vibrancy(
             label,
         )
     })?;
-    set_window_vibrancy(&target, material, enabled, mode)
+    set_window_vibrancy(&target, material, enabled, mode)?;
+    #[cfg(not(target_os = "macos"))]
+    {
+        let bg = match mode {
+            SkinMode::Dark => crate::shell::quick_terminal::DEFAULT_DARK_WINDOW_BG,
+            SkinMode::Light => crate::shell::quick_terminal::DEFAULT_LIGHT_WINDOW_BG,
+        };
+        let _ = target.set_background_color(Some(bg));
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -57,7 +67,7 @@ fn normalize_detach_target(
     let (norm_root, norm_rel) = if project_root.trim().is_empty() {
         (String::new(), rel_path.to_string())
     } else if rel_path.trim().is_empty() || rel_path.starts_with("db:") {
-        let canon_root = std::fs::canonicalize(project_root)
+        let canon_root = canonicalize_clean(project_root)
             .unwrap_or_else(|_| PathBuf::from(project_root))
             .to_string_lossy()
             .to_string();
@@ -167,7 +177,10 @@ pub async fn window_detach_peek(
         .accept_first_mouse(true)
         .traffic_light_position(tauri::LogicalPosition::new(14.0, 22.0));
     #[cfg(not(target_os = "macos"))]
-    let builder = builder.decorations(false).shadow(true);
+    let builder = builder
+        .decorations(false)
+        .shadow(true)
+        .background_color(crate::shell::quick_terminal::DEFAULT_DARK_WINDOW_BG);
     let win = builder
         .build()
         .map_err(|err| AppError::new(ErrorCode::InternalError, err.to_string()))?;

@@ -10,6 +10,7 @@ import type {
   PeekViewMode,
   SshEnvTag,
 } from '@/core/contracts/generated';
+import { isSameFsPath, pathBasename } from '@/core/utils';
 import type { GlassTabKind, PeekDockSide, PeekPresentation } from './detachHelpers';
 
 type DbMetaForwarder = (tabId: string, patch: Partial<DbGlassTabMeta>) => void;
@@ -139,7 +140,7 @@ export const EMPTY_ACTIVE_MIRROR: ActiveTabMirror = {
 };
 
 export function basenameOfPath(relPath: string): string {
-  return relPath.split('/').pop() || relPath;
+  return pathBasename(relPath) || relPath;
 }
 
 export function syncActiveTabMirror(
@@ -195,7 +196,7 @@ export function mergeGlassTabs(
     const match = merged.findIndex(
       (other) =>
         other.id === tab.id ||
-        ((other.projectRoot ?? existingRoot) === tab.projectRoot &&
+        (isSameFsPath(other.projectRoot ?? existingRoot, tab.projectRoot) &&
           other.relPath === tab.relPath &&
           other.commitHash === tab.commitHash),
     );

@@ -11,6 +11,7 @@ use crate::contracts::{
 };
 use crate::error::{AppError, ErrorCode};
 use crate::services::fs_fuzzy::{make_fuzzy_match, score_fuzzy_path};
+use crate::services::platform::canonicalize_clean;
 
 const MAX_FUZZY_FILES: usize = 50_000;
 pub const MAX_PEEK_READ_BYTES: u64 = 2 * 1024 * 1024;
@@ -79,7 +80,7 @@ fn canonicalize_longest_existing_prefix(path: &Path) -> PathBuf {
         };
         existing = parent;
     }
-    let mut base = fs::canonicalize(existing).unwrap_or_else(|_| existing.to_path_buf());
+    let mut base = canonicalize_clean(existing).unwrap_or_else(|_| existing.to_path_buf());
     for seg in tail.into_iter().rev() {
         base.push(seg);
     }
@@ -123,7 +124,7 @@ pub fn resolve_safe_path(
     rel_path: &str,
     must_exist: bool,
 ) -> Result<(PathBuf, PathBuf), AppError> {
-    let canon_root = fs::canonicalize(project_root).map_err(|err| {
+    let canon_root = canonicalize_clean(project_root).map_err(|err| {
         AppError::with_param(
             ErrorCode::ProjectNotFound,
             format!("Invalid project root: {err}"),
@@ -140,11 +141,17 @@ pub fn resolve_safe_path(
         ));
     }
 
-    let trimmed = rel_path.trim_start_matches("./");
-    if trimmed.is_empty() {
+    let mut trimmed = rel_path.trim();
+    while let Some(rest) = trimmed
+        .strip_prefix("./")
+        .or_else(|| trimmed.strip_prefix(".\\"))
+    {
+        trimmed = rest;
+    }
+    if trimmed.is_empty() || trimmed == "." {
         return Ok((canon_root.clone(), canon_root));
     }
-    if trimmed.starts_with('/') || trimmed.contains('\0') {
+    if trimmed.starts_with('/') || trimmed.starts_with('\\') || trimmed.contains('\0') {
         return Err(AppError::new(
             ErrorCode::PathOutOfBounds,
             "Absolute path not permitted",
@@ -166,7 +173,7 @@ pub fn resolve_safe_path(
 
     let joined = canon_root.join(rel);
     if must_exist {
-        let canon_target = fs::canonicalize(&joined).map_err(|err| {
+        let canon_target = canonicalize_clean(&joined).map_err(|err| {
             AppError::new(ErrorCode::FsError, format!("Path does not exist: {err}"))
         })?;
         if !canon_target.starts_with(&canon_root) {
@@ -187,7 +194,7 @@ pub fn resolve_safe_path(
         cur.push(seg);
         match fs::symlink_metadata(&cur) {
             Ok(meta) => {
-                let resolved = fs::canonicalize(&cur).map_err(|_| {
+                let resolved = canonicalize_clean(&cur).map_err(|_| {
                     AppError::new(
                         ErrorCode::PathOutOfBounds,
                         if meta.file_type().is_symlink() {
@@ -386,7 +393,12 @@ pub fn rename_entry(project_root: &str, old_rel: &str, new_rel: &str) -> Result<
     }
     let (_, old_path) = resolve_safe_path(project_root, old_rel, true)?;
     let (_, new_path) = resolve_safe_path(project_root, new_rel, false)?;
-    if new_path.exists() {
+    let is_case_only_same_path = cfg!(windows)
+        && old_path != new_path
+        && old_path
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&new_path.to_string_lossy());
+    if new_path.exists() && !is_case_only_same_path {
         return Err(AppError::new(
             ErrorCode::FsError,
             "Destination already exists",

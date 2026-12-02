@@ -37,6 +37,7 @@ export function createResizeSettleController({
   fitAddon,
   host,
   onFitted,
+  onDprChange,
   onCommitPtySize,
   settleDelayMs = 150,
 }: {
@@ -44,6 +45,7 @@ export function createResizeSettleController({
   fitAddon: FitAddon;
   host: HTMLElement;
   onFitted?: (() => void) | undefined;
+  onDprChange?: (() => void) | undefined;
   onCommitPtySize: (
     cols: number,
     rows: number,
@@ -125,6 +127,8 @@ export function createResizeSettleController({
     resolution.removeEventListener('change', onResolutionChange);
     resolution = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
     resolution.addEventListener('change', onResolutionChange);
+    lastHost = null;
+    onDprChange?.();
     schedule();
   };
   resolution.addEventListener('change', onResolutionChange);

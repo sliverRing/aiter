@@ -16,7 +16,11 @@ import {
   windowEmitPeekInject,
   windowTakePeekPayload,
 } from '@/core/ipc';
-import { isMacPlatform, matchDetachedPeekAction } from '@/core/shortcuts/registry';
+import {
+  isBlockedBrowserShortcut,
+  isMacPlatform,
+  matchDetachedPeekAction,
+} from '@/core/shortcuts/registry';
 import { useToastStore } from '@/core/toast';
 import { SkinAmbientStage } from '@/design-system/primitives';
 import { WindowCaptionControls, useWindowFullscreen } from '@/features/shell';
@@ -222,11 +226,20 @@ export function DetachedPeekView() {
         }
       }
     };
+    const isMac = isMacPlatform();
+    const onBubbleKeyDown = (e: KeyboardEvent) => {
+      if (isBlockedBrowserShortcut(e, isMac)) {
+        e.preventDefault();
+      }
+    };
+
     window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keydown', onBubbleKeyDown, false);
 
     return () => {
       cancelled = true;
       window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('keydown', onBubbleKeyDown, false);
       for (const fn of unlisteners) fn();
     };
   }, []);

@@ -13,7 +13,7 @@ import {
 import { getShortcutKeycaps, isMacPlatform } from '@/core/shortcuts/registry';
 import { SkinBrandEmblem } from '@/design-system/icons';
 import { FloatingMenu, Keycap, type PopoverCoords } from '@/design-system/primitives';
-import { useTerminalStore } from '@/features/terminal';
+import { runPaneEditAction, useTerminalStore } from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
 import { executeAction } from './actionDispatcher';
@@ -36,9 +36,18 @@ export interface WindowMenuBarProps {
 
 function isEditableElement(el: Element | null): boolean {
   if (!el) return false;
+  if (el.classList.contains('xterm-helper-textarea') || Boolean(el.closest('.xterm'))) {
+    return false;
+  }
   const tag = el.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA') return true;
   return (el as HTMLElement).isContentEditable || Boolean(el.closest('.cm-content'));
+}
+
+function getFocusedPaneId(): string | null {
+  const term = useTerminalStore.getState();
+  const activeTab = term.tabs.find((tab) => tab.id === term.activeTabId) ?? term.tabs[0];
+  return activeTab?.focusedPaneId ?? null;
 }
 
 export function WindowMenuBar({ hasSidebar = false }: WindowMenuBarProps) {
@@ -134,6 +143,9 @@ export function WindowMenuBar({ hasSidebar = false }: WindowMenuBarProps) {
         id: 'copy',
         label: t('winMenu.copy'),
         run: () => {
+          const active = document.activeElement;
+          const paneId = !isEditableElement(active) ? getFocusedPaneId() : null;
+          if (paneId && runPaneEditAction(paneId, 'copy')) return;
           const sel = window.getSelection()?.toString() ?? '';
           if (sel) {
             void clipboardWriteText(sel);
@@ -146,9 +158,12 @@ export function WindowMenuBar({ hasSidebar = false }: WindowMenuBarProps) {
         id: 'paste',
         label: t('winMenu.paste'),
         run: () => {
+          const active = document.activeElement;
+          const paneId = !isEditableElement(active) ? getFocusedPaneId() : null;
+          if (paneId && runPaneEditAction(paneId, 'paste')) return;
           void clipboardReadText().then((text) => {
             if (!text) return;
-            if (isEditableElement(document.activeElement)) {
+            if (isEditableElement(active)) {
               document.execCommand('insertText', false, text);
             } else {
               useTerminalStore.getState().sendBracketedTextToActivePane(text);
@@ -160,6 +175,9 @@ export function WindowMenuBar({ hasSidebar = false }: WindowMenuBarProps) {
         id: 'select-all',
         label: t('winMenu.selectAll'),
         run: () => {
+          const active = document.activeElement;
+          const paneId = !isEditableElement(active) ? getFocusedPaneId() : null;
+          if (paneId && runPaneEditAction(paneId, 'select-all')) return;
           document.execCommand('selectAll');
         },
       },
@@ -266,6 +284,7 @@ export function WindowMenuBar({ hasSidebar = false }: WindowMenuBarProps) {
             type="button"
             aria-expanded={active}
             aria-haspopup="menu"
+            onMouseDown={(e) => e.preventDefault()}
             onClick={(e) => handleTriggerClick(item.id, e)}
             onMouseEnter={(e) => handleTriggerHover(item.id, e)}
             className={[

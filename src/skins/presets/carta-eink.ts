@@ -1,4 +1,5 @@
 import type { SkinDefinition } from '@/core/contracts/generated';
+import { MONO_FONT_FALLBACK, UI_FONT_STACK } from './fontStacks';
 
 export const cartaEinkSkin: SkinDefinition = {
   meta: {
@@ -49,10 +50,10 @@ export const cartaEinkSkin: SkinDefinition = {
     specularBorder: 'rgba(255, 255, 255, 0.82)',
   },
   typography: {
-    uiFont:
-      '"SF Pro Text", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", sans-serif',
-    displayFont: '"JetBrains Mono", "SF Pro Display", -apple-system, "PingFang SC", sans-serif',
-    monoFontFallback: '"JetBrains Mono", "SF Mono", "Maple Mono", ui-monospace, Menlo, monospace',
+    uiFont: UI_FONT_STACK,
+    displayFont:
+      '"JetBrains Mono", "Cascadia Mono", "SF Pro Display", -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif',
+    monoFontFallback: MONO_FONT_FALLBACK,
   },
   icons: {
     packId: 'carta-eink',

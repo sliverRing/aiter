@@ -9,8 +9,13 @@ use crate::contracts::SavedClipboardImage;
 use crate::error::{AppError, ErrorCode};
 
 pub fn project_clip_dir(base_tmp: &Path, project_root: &str) -> PathBuf {
+    project_clip_dir_with_case(base_tmp, project_root, cfg!(windows))
+}
+
+fn project_clip_dir_with_case(base_tmp: &Path, project_root: &str, fold_case: bool) -> PathBuf {
+    let key = crate::services::platform::normalize_path_key_with_case(project_root, fold_case);
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in project_root.as_bytes() {
+    for byte in key.as_bytes() {
         hash ^= u64::from(*byte);
         hash = hash.wrapping_mul(0x0100_0000_01b3);
     }
@@ -120,7 +125,23 @@ mod tests {
 
     use crate::error::ErrorCode;
 
-    use super::{cleanup_stale_clips, save_rgba_as_png};
+    use super::{
+        cleanup_stale_clips, project_clip_dir, project_clip_dir_with_case, save_rgba_as_png,
+    };
+
+    #[test]
+    fn normalizes_windows_clip_dir_hash_across_case_slash_and_verbatim_forms() {
+        let base = std::env::temp_dir();
+        assert_eq!(
+            project_clip_dir(&base, r"C:\Work\Repo\"),
+            project_clip_dir(&base, r"\\?\C:\Work\Repo")
+        );
+        let a = project_clip_dir_with_case(&base, r"C:\Work\Repo\", true);
+        let b = project_clip_dir_with_case(&base, "c:/work/repo", true);
+        let c = project_clip_dir_with_case(&base, r"\\?\C:\Work\Repo", true);
+        assert_eq!(a, b);
+        assert_eq!(b, c);
+    }
 
     fn temp_root(name: &str) -> PathBuf {
         let dir =

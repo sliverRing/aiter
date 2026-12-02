@@ -262,6 +262,12 @@ const PRESETS: &[Preset] = &[
                 All,
                 Tool("npm", &["install", "-g", "opencode-ai"]),
             ),
+            recipe(
+                "opencode-scoop",
+                "Scoop",
+                Windows,
+                Tool("scoop", &["install", "opencode"]),
+            ),
         ],
     },
 ];

@@ -267,6 +267,7 @@
 }
 
 :root[data-chrome-style="pixel"] *::-webkit-scrollbar-thumb,
-:root[data-chrome-style="pixel"] .xterm .xterm-viewport::-webkit-scrollbar-thumb {
+:root[data-chrome-style="pixel"] .xterm .xterm-viewport::-webkit-scrollbar-thumb,
+:root[data-chrome-style="pixel"] .xterm .xterm-scrollable-element > .scrollbar.vertical > .slider {
   border-radius: 2px;
 }

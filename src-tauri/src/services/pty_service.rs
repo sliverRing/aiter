@@ -40,6 +40,9 @@ pub trait PtyManager: Send + Sync {
     fn kill(&self, pty_id: &str) -> Result<(), AppError>;
     fn ack(&self, pty_id: &str, bytes: usize) -> Result<(), AppError>;
     fn kill_by_window(&self, window_label: &str);
+    fn authorize_window(&self, pty_id: &str, window_label: &str) -> Result<(), AppError>;
+    fn authorize_window_if_present(&self, pty_id: &str, window_label: &str)
+        -> Result<(), AppError>;
     fn read_tail(&self, pty_id: &str, lines: usize) -> Result<PtyTailResponse, AppError>;
     fn kill_all(&self);
 }
@@ -74,42 +77,28 @@ struct PtySession {
     stream_state: Arc<PtyStreamState>,
 }
 
-pub fn agy_log_dir(temp_root: &Path) -> PathBuf {
-    temp_root.join("aiter-agy-logs")
-}
+pub use crate::services::pty_runner::{agy_log_dir, agy_log_path_for_pty, cleanup_stale_agy_logs};
 
-pub fn agy_log_path_for_pty(temp_root: &Path, pty_id: &str) -> Option<PathBuf> {
-    let clean = pty_id.trim();
-    if clean.is_empty()
-        || !clean
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-    {
-        return None;
-    }
-    Some(agy_log_dir(temp_root).join(format!("{clean}.log")))
-}
-
-pub fn cleanup_stale_agy_logs(temp_root: &Path, max_age: std::time::Duration) {
-    let dir = agy_log_dir(temp_root);
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return;
+pub(crate) fn matches_cli_binary_name(command: Option<&str>, expected_stem: &str) -> bool {
+    let Some(file_name) = command
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|c| c.rsplit(['/', '\\']).next())
+    else {
+        return false;
     };
-    let now = std::time::SystemTime::now();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("log") {
-            continue;
-        }
-        let stale = std::fs::metadata(&path)
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|mtime| now.duration_since(mtime).ok())
-            .is_some_and(|age| age > max_age);
-        if stale {
-            let _ = std::fs::remove_file(&path);
-        }
-    }
+    let name_path = Path::new(file_name);
+    let matches_stem = name_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case(expected_stem));
+    let valid_ext = match name_path.extension().and_then(|s| s.to_str()) {
+        None => true,
+        Some(ext) => ["exe", "cmd", "bat", "com"]
+            .iter()
+            .any(|known| ext.eq_ignore_ascii_case(known)),
+    };
+    matches_stem && valid_ext
 }
 
 fn prepare_cli_session_hooks(
@@ -126,16 +115,8 @@ fn prepare_cli_session_hooks(
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
-    let base_cmd = req
-        .command
-        .as_deref()
-        .map(str::trim)
-        .and_then(|c| Path::new(c).file_name())
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
 
-    if preset == "antigravity" || base_cmd == "agy" || base_cmd == "agy.exe" {
+    if preset == "antigravity" || matches_cli_binary_name(req.command.as_deref(), "agy") {
         let has_log_flag = args
             .iter()
             .any(|a| a == "--log-file" || a.starts_with("--log-file="));
@@ -160,7 +141,7 @@ fn prepare_cli_session_hooks(
         return (args, None, None);
     }
 
-    if preset == "claude" || base_cmd == "claude" || base_cmd == "claude.exe" {
+    if preset == "claude" || matches_cli_binary_name(req.command.as_deref(), "claude") {
         let has_session_or_batch_flag = args.iter().any(|a| {
             matches!(
                 a.as_str(),
@@ -217,15 +198,7 @@ impl PortablePtyManager {
         if let Some(dir) = requested.map(Path::new).filter(|dir| dir.is_dir()) {
             return dunce::simplified(dir).to_owned();
         }
-        std::env::var_os("HOME")
-            .into_iter()
-            .chain(std::env::var_os("USERPROFILE"))
-            .map(PathBuf::from)
-            .find(|dir| dir.is_dir())
-            .map_or_else(
-                || PathBuf::from("/"),
-                |dir| dunce::simplified(&dir).to_owned(),
-            )
+        crate::services::platform::resolve_home_dir_path()
     }
 }
 
@@ -287,46 +260,53 @@ fn build_spawn_command(
     }
     cmd.cwd(resolved_cwd);
     cmd.env_clear();
-    for (k, v) in env_map {
-        cmd.env(k, v);
-    }
+    let mut env_pairs: Vec<(String, String)> = env_map
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
     // Baseline terminal capability env vars applied before preset/request overrides.
-    cmd.env("TERM", "xterm-256color");
-    cmd.env("COLORTERM", "truecolor");
-    cmd.env("TERM_PROGRAM", "Aiter");
-    cmd.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
-    cmd.env("FORCE_HYPERLINK", "1");
+    for (k, v) in [
+        ("TERM", "xterm-256color"),
+        ("COLORTERM", "truecolor"),
+        ("TERM_PROGRAM", "Aiter"),
+        ("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION")),
+        ("FORCE_HYPERLINK", "1"),
+    ] {
+        env_pairs.push((k.to_string(), v.to_string()));
+    }
     if let Some(extra_env) = &req.env {
-        for (k, v) in extra_env {
-            cmd.env(k, v);
-        }
+        env_pairs.extend(extra_env.iter().map(|(k, v)| (k.clone(), v.clone())));
         if let Some(fgbg) = extra_env.get("COLORFGBG") {
             if !fgbg.trim().is_empty() {
-                cmd.env("AITER_COLORFGBG", fgbg);
+                env_pairs.push(("AITER_COLORFGBG".to_string(), fgbg.clone()));
             }
             if is_local_aider_launch(req) && !has_explicit_aider_theme(req, env_map, extra_env) {
                 let is_light = fgbg
                     .rsplit(';')
                     .next()
                     .is_some_and(|bg| matches!(bg.trim(), "7" | "15"));
-                cmd.env(
-                    if is_light {
-                        "AIDER_LIGHT_MODE"
-                    } else {
-                        "AIDER_DARK_MODE"
-                    },
-                    "true",
-                );
+                let aider_var = if is_light {
+                    "AIDER_LIGHT_MODE"
+                } else {
+                    "AIDER_DARK_MODE"
+                };
+                env_pairs.push((aider_var.to_string(), "true".to_string()));
             }
         }
     }
     if let Some(launch) = shell_launch {
-        for (k, v) in launch.extra_env {
-            cmd.env(k, v);
-        }
+        env_pairs.extend(launch.extra_env);
     }
     #[cfg(windows)]
-    inject_windows_runtime_env(&mut cmd, env_map, req.env.as_ref());
+    {
+        inject_windows_runtime_env(&mut env_pairs, env_map, req.env.as_ref());
+        env_pairs = super::windows_shell::merge_env_case_insensitive(
+            env_pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())),
+        );
+    }
+    for (k, v) in env_pairs {
+        cmd.env(k, v);
+    }
     Ok(cmd)
 }
 
@@ -339,7 +319,7 @@ fn find_env_ci<'a>(map: &'a HashMap<String, String>, target: &str) -> Option<&'a
 
 #[cfg(windows)]
 fn inject_windows_runtime_env(
-    cmd: &mut CommandBuilder,
+    env_pairs: &mut Vec<(String, String)>,
     env_map: &HashMap<String, String>,
     req_env: Option<&HashMap<String, String>>,
 ) {
@@ -357,14 +337,15 @@ fn inject_windows_runtime_env(
             .map(str::to_string)
             .or_else(|| std::env::var(src).ok());
         if let Some(v) = val.filter(|v| !v.trim().is_empty() && v != "/tmp") {
-            cmd.env(dst, v);
+            env_pairs.push((dst.to_string(), v));
         }
     }
     if !is_set("CLAUDE_CODE_GIT_BASH_PATH") {
-        if let Some(bash) =
-            crate::services::windows_git_runtime::resolve_windows_interactive_shell()
-        {
-            cmd.env("CLAUDE_CODE_GIT_BASH_PATH", bash);
+        if let Some(bash) = crate::services::windows_git_runtime::resolve_windows_git_bash() {
+            env_pairs.push((
+                "CLAUDE_CODE_GIT_BASH_PATH".to_string(),
+                bash.to_string_lossy().into_owned(),
+            ));
         }
     }
 }
@@ -379,15 +360,7 @@ fn is_local_aider_launch(req: &PtySpawnRequest) -> bool {
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
-    let base_cmd = req
-        .command
-        .as_deref()
-        .map(str::trim)
-        .and_then(|c| Path::new(c).file_name())
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    preset == "aider" || base_cmd == "aider" || base_cmd == "aider.exe"
+    preset == "aider" || matches_cli_binary_name(req.command.as_deref(), "aider")
 }
 
 fn has_explicit_aider_theme(
@@ -711,6 +684,29 @@ impl PtyManager for PortablePtyManager {
         };
         let list: Vec<Arc<PtySession>> = targets.into_iter().map(|(_, s)| s).collect();
         cleanup_sessions_parallel(&list);
+    }
+
+    fn authorize_window(&self, pty_id: &str, window_label: &str) -> Result<(), AppError> {
+        let session = self.get_session(pty_id)?;
+        if session.window_label != window_label {
+            return Err(AppError::new(
+                ErrorCode::PathOutOfBounds,
+                format!("PTY {pty_id} does not belong to window {window_label}"),
+            ));
+        }
+        Ok(())
+    }
+
+    fn authorize_window_if_present(
+        &self,
+        pty_id: &str,
+        window_label: &str,
+    ) -> Result<(), AppError> {
+        match self.authorize_window(pty_id, window_label) {
+            Ok(()) => Ok(()),
+            Err(err) if err.code == ErrorCode::PtyNotFound => Ok(()),
+            Err(err) => Err(err),
+        }
     }
 
     fn read_tail(&self, pty_id: &str, lines: usize) -> Result<PtyTailResponse, AppError> {

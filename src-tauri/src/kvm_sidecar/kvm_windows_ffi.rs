@@ -10,6 +10,10 @@ use std::mem::size_of;
 use std::ptr;
 
 use windows_sys::Win32::Foundation::POINT;
+use windows_sys::Win32::UI::Input::{
+    GetRawInputData, RegisterRawInputDevices, HRAWINPUT, MOUSE_MOVE_ABSOLUTE, RAWINPUT,
+    RAWINPUTDEVICE, RAWINPUTHEADER, RIDEV_INPUTSINK, RID_INPUT, RIM_TYPEMOUSE,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetCursor, GetCursorInfo, GetSystemMetrics, LoadCursorW, CURSORINFO, HCURSOR, IDC_ARROW,
     SM_CXSCREEN, SM_CYSCREEN,
@@ -33,7 +37,9 @@ const HWND_TOPMOST_PTR: *mut c_void = -1_isize as *mut c_void;
 const WM_SETCURSOR_MSG: u32 = 0x0020;
 const WM_MOUSEACTIVATE_MSG: u32 = 0x0021;
 const MA_NOACTIVATE_RET: isize = 3;
+const WM_INPUT_MSG: u32 = 0x00FF;
 pub const WM_APP_KVM_INPUT: u32 = 0x8000 + 1;
+pub const WM_APP_KVM_RELEASE_HIDER: u32 = 0x8000 + 2;
 
 // Only the GUI thread owns the hider. Some Windows hosts have no physical mouse to refresh it.
 thread_local! {
@@ -85,6 +91,7 @@ extern "system" {
         flags: u32,
     ) -> i32;
     fn ShowWindow(hwnd: *mut c_void, cmd_show: i32) -> i32;
+    fn ShowWindowAsync(hwnd: *mut c_void, cmd_show: i32) -> i32;
     fn SetCursor(cursor: *mut c_void) -> *mut c_void;
     pub fn PostMessageW(hwnd: *mut c_void, msg: u32, wparam: usize, lparam: isize) -> i32;
 }
@@ -255,11 +262,45 @@ pub fn disable_eco_qos_and_boost_hook_thread() {
 
 pub fn hide_hider_window_any_thread(hwnd: *mut c_void) {
     if !hwnd.is_null() {
-        // SAFETY: ShowWindow(SW_HIDE) is safe to post to a valid window handle on exit cleanup.
+        // SAFETY: Posts async cursor release + non-blocking hide to avoid GUI/lock ABBA deadlocks.
         unsafe {
-            let _ = ShowWindow(hwnd, SW_HIDE_CMD);
+            let _ = PostMessageW(hwnd, WM_APP_KVM_RELEASE_HIDER, 0, 0);
+            let _ = ShowWindowAsync(hwnd, SW_HIDE_CMD);
         }
     }
+}
+
+unsafe fn read_raw_mouse_delta(lparam: isize) -> Option<(i32, i32)> {
+    let mut size: u32 = 0;
+    let header_size = size_of::<RAWINPUTHEADER>() as u32;
+    let hraw = lparam as HRAWINPUT;
+    if unsafe { GetRawInputData(hraw, RID_INPUT, ptr::null_mut(), &raw mut size, header_size) } != 0
+        || size == 0
+        || size as usize > size_of::<RAWINPUT>()
+    {
+        return None;
+    }
+    let mut raw: RAWINPUT = unsafe { std::mem::zeroed() };
+    let copied = unsafe {
+        GetRawInputData(
+            hraw,
+            RID_INPUT,
+            (&raw mut raw).cast::<c_void>(),
+            &raw mut size,
+            header_size,
+        )
+    };
+    if copied == u32::MAX || raw.header.dwType != RIM_TYPEMOUSE {
+        return None;
+    }
+    let mouse = unsafe { raw.data.mouse };
+    if (mouse.usFlags & MOUSE_MOVE_ABSOLUTE as u16) != 0 {
+        return None;
+    }
+    if mouse.lLastX == 0 && mouse.lLastY == 0 {
+        return None;
+    }
+    Some((mouse.lLastX, mouse.lLastY))
 }
 
 unsafe extern "system" fn hider_wnd_proc(
@@ -278,8 +319,18 @@ unsafe extern "system" fn hider_wnd_proc(
             1
         }
         WM_MOUSEACTIVATE_MSG => MA_NOACTIVATE_RET,
+        WM_INPUT_MSG => {
+            if let Some((dx, dy)) = unsafe { read_raw_mouse_delta(lparam) } {
+                crate::kvm_windows::on_raw_mouse_delta(dx, dy);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
         WM_APP_KVM_INPUT => {
             crate::kvm_windows::dispatch_next_frame();
+            0
+        }
+        WM_APP_KVM_RELEASE_HIDER => {
+            release_hider_on_gui_thread(hwnd);
             0
         }
         WM_TIMER => {
@@ -341,6 +392,13 @@ pub fn create_cursor_hider_window() -> *mut c_void {
         );
         if !hwnd.is_null() {
             let _ = SetLayeredWindowAttributes(hwnd, 0, 1, LWA_ALPHA_FLAG);
+            let rid = RAWINPUTDEVICE {
+                usUsagePage: 0x01,
+                usUsage: 0x02,
+                dwFlags: RIDEV_INPUTSINK,
+                hwndTarget: hwnd,
+            };
+            let _ = RegisterRawInputDevices(&raw const rid, 1, size_of::<RAWINPUTDEVICE>() as u32);
         }
         hwnd
     }

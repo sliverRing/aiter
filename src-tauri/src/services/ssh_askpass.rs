@@ -1,5 +1,7 @@
 use std::collections::HashMap;
-use std::fs::{self, OpenOptions};
+use std::fs;
+#[cfg(not(windows))]
+use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -227,6 +229,12 @@ pub fn redeem_askpass_endpoint(endpoint: &str, token: &str) -> Option<String> {
     None
 }
 
+#[must_use]
+pub fn has_askpass_env() -> bool {
+    let valid = |key: &str| std::env::var(key).is_ok_and(|val| !val.trim().is_empty());
+    valid("AITER_ASKPASS_ENDPOINT") && valid("AITER_ASKPASS_TOKEN")
+}
+
 pub fn redeem_askpass_from_env() -> i32 {
     let Ok(endpoint) = std::env::var("AITER_ASKPASS_ENDPOINT") else {
         return 1;
@@ -249,60 +257,81 @@ pub fn resolve_askpass_ctl_binary() -> Option<String> {
     } else {
         "aiter-ctl"
     };
-    if let Some(sibling) = exe.parent().map(|d| d.join(ctl_name)) {
-        if sibling.is_file() {
-            return Some(sibling.to_string_lossy().to_string());
-        }
+    let clean = |p: &std::path::Path| dunce::simplified(p).to_string_lossy().to_string();
+    if let Some(sibling) = exe
+        .parent()
+        .map(|d| d.join(ctl_name))
+        .filter(|p| p.is_file())
+    {
+        return Some(clean(&sibling));
+    }
+    #[cfg(any(debug_assertions, test))]
+    if let Some(parent_ctl) = exe
+        .parent()
+        .and_then(|d| d.parent())
+        .map(|d| d.join(ctl_name))
+        .filter(|p| p.is_file())
+    {
+        return Some(clean(&parent_ctl));
     }
     let stem = exe.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-    if matches!(stem, "aiter" | "aiter-ctl") {
-        return Some(exe.to_string_lossy().to_string());
+    if stem.eq_ignore_ascii_case("aiter") || stem.eq_ignore_ascii_case("aiter-ctl") {
+        return Some(clean(&exe));
     }
+    #[cfg(test)]
+    return Some(clean(&exe));
+    #[cfg(not(test))]
     None
 }
 
 pub fn ensure_askpass_helper() -> Result<(PathBuf, Option<String>), AppError> {
     let bin_dir = crate::services::platform::resolve_app_data_dir().join("bin");
-    fs::create_dir_all(&bin_dir)
-        .map_err(|err| AppError::new(ErrorCode::SshError, err.to_string()))?;
-    #[cfg(unix)]
+    #[cfg(windows)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&bin_dir, fs::Permissions::from_mode(0o700));
+        let _ = fs::remove_file(bin_dir.join("aiter-ssh-askpass.cmd"));
+        let helper_exe = resolve_askpass_ctl_binary().ok_or_else(|| {
+            AppError::new(
+                ErrorCode::SshError,
+                "Native SSH askpass helper binary not found",
+            )
+        })?;
+        Ok((PathBuf::from(&helper_exe), Some(helper_exe)))
     }
-    let (file_name, body) = if cfg!(windows) {
-        (
-            "aiter-ssh-askpass.cmd",
-            "@echo off\r\nif defined AITER_ASKPASS_BIN (\r\n  \"%AITER_ASKPASS_BIN%\" ctl askpass\r\n  exit /b %ERRORLEVEL%\r\n)\r\nexit /b 1\r\n",
-        )
-    } else {
-        (
-            "aiter-ssh-askpass.sh",
-            "#!/bin/sh\nif [ -n \"${AITER_ASKPASS_BIN:-}\" ] && [ -x \"$AITER_ASKPASS_BIN\" ]; then\n  exec \"$AITER_ASKPASS_BIN\" ctl askpass\nfi\nif command -v nc >/dev/null 2>&1; then\n  SOCK=\"${AITER_ASKPASS_ENDPOINT#unix:}\"\n  OUT=$(printf '%s\\n' \"${AITER_ASKPASS_TOKEN:-}\" | nc -U \"$SOCK\" 2>/dev/null || true)\n  if [ -n \"$OUT\" ]; then\n    printf '%s\\n' \"$OUT\"\n    exit 0\n  fi\nfi\nexit 1\n",
-        )
-    };
-    let helper = bin_dir.join(file_name);
-    let is_symlink = fs::symlink_metadata(&helper).is_ok_and(|m| m.file_type().is_symlink());
-    let needs_write = is_symlink || fs::read_to_string(&helper).ok().as_deref() != Some(body);
-    if needs_write {
-        let tmp_helper = bin_dir.join(format!("aiter-ssh-askpass.tmp.{}", Uuid::new_v4().simple()));
-        let mut opts = OpenOptions::new();
-        opts.create_new(true).write(true);
+    #[cfg(not(windows))]
+    {
+        fs::create_dir_all(&bin_dir)
+            .map_err(|err| AppError::new(ErrorCode::SshError, err.to_string()))?;
         #[cfg(unix)]
         {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o700);
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&bin_dir, fs::Permissions::from_mode(0o700));
         }
-        let mut file = opts
-            .open(&tmp_helper)
-            .map_err(|err| AppError::new(ErrorCode::SshError, err.to_string()))?;
-        file.write_all(body.as_bytes())
-            .and_then(|()| file.sync_all())
-            .map_err(|err| AppError::new(ErrorCode::SshError, err.to_string()))?;
-        fs::rename(&tmp_helper, &helper)
-            .map_err(|err| AppError::new(ErrorCode::SshError, err.to_string()))?;
+        let file_name = "aiter-ssh-askpass.sh";
+        let body = "#!/bin/sh\nif [ -n \"${AITER_ASKPASS_BIN:-}\" ] && [ -x \"$AITER_ASKPASS_BIN\" ]; then\n  exec \"$AITER_ASKPASS_BIN\" ctl askpass\nfi\nif command -v nc >/dev/null 2>&1; then\n  SOCK=\"${AITER_ASKPASS_ENDPOINT#unix:}\"\n  OUT=$(printf '%s\\n' \"${AITER_ASKPASS_TOKEN:-}\" | nc -U \"$SOCK\" 2>/dev/null || true)\n  if [ -n \"$OUT\" ]; then\n    printf '%s\\n' \"$OUT\"\n    exit 0\n  fi\nfi\nexit 1\n";
+        let helper = bin_dir.join(file_name);
+        let is_symlink = fs::symlink_metadata(&helper).is_ok_and(|m| m.file_type().is_symlink());
+        let needs_write = is_symlink || fs::read_to_string(&helper).ok().as_deref() != Some(body);
+        if needs_write {
+            let tmp_helper =
+                bin_dir.join(format!("aiter-ssh-askpass.tmp.{}", Uuid::new_v4().simple()));
+            let mut opts = OpenOptions::new();
+            opts.create_new(true).write(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o700);
+            }
+            let mut file = opts
+                .open(&tmp_helper)
+                .map_err(|err| AppError::new(ErrorCode::SshError, err.to_string()))?;
+            file.write_all(body.as_bytes())
+                .and_then(|()| file.sync_all())
+                .map_err(|err| AppError::new(ErrorCode::SshError, err.to_string()))?;
+            fs::rename(&tmp_helper, &helper)
+                .map_err(|err| AppError::new(ErrorCode::SshError, err.to_string()))?;
+        }
+        Ok((helper, resolve_askpass_ctl_binary()))
     }
-    Ok((helper, resolve_askpass_ctl_binary()))
 }
 
 #[cfg(test)]
@@ -319,6 +348,7 @@ mod tests {
             Some("hunter2-pass")
         );
         assert_eq!(redeem_askpass_endpoint(&endpoint, &token), None);
+        assert!(!has_askpass_env());
         Ok(())
     }
 }

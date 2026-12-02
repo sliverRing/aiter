@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tauri::image::Image;
@@ -17,7 +18,47 @@ use crate::AppState;
 
 pub const TRAY_ID: &str = "aiter-tray";
 
+static TRAY_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+#[must_use]
+pub fn is_tray_active() -> bool {
+    TRAY_ACTIVE.load(Ordering::Acquire)
+}
+
 const TRAY_ICON_PNG: &[u8] = include_bytes!("../../icons/tray-template.png");
+
+#[cfg(target_os = "windows")]
+fn is_windows_light_taskbar() -> bool {
+    use winreg::{enums::HKEY_CURRENT_USER, RegKey};
+
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    hkcu.open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
+        .and_then(|k| k.get_value::<u32, _>("SystemUsesLightTheme"))
+        .unwrap_or(0)
+        != 0
+}
+
+fn load_tray_icon() -> Result<Image<'static>, AppError> {
+    let img = Image::from_bytes(TRAY_ICON_PNG)
+        .map_err(|err| AppError::new(ErrorCode::InternalError, err.to_string()))?;
+    #[cfg(target_os = "windows")]
+    let rgba = {
+        let mut buf = img.rgba().to_vec();
+        if !is_windows_light_taskbar() {
+            for px in buf.chunks_exact_mut(4) {
+                if px[3] > 0 {
+                    px[0] = 245;
+                    px[1] = 245;
+                    px[2] = 247;
+                }
+            }
+        }
+        buf
+    };
+    #[cfg(not(target_os = "windows"))]
+    let rgba = img.rgba().to_vec();
+    Ok(Image::new_owned(rgba, img.width(), img.height()))
+}
 
 fn build_tray_menu(
     app: &AppHandle,
@@ -93,6 +134,7 @@ fn build_tray_menu(
 
 pub fn sync_tray(app: &AppHandle, enabled: bool, locale: LocalePreference) -> Result<(), AppError> {
     if !enabled {
+        TRAY_ACTIVE.store(false, Ordering::Release);
         if let Some(existing) = app.tray_by_id(TRAY_ID) {
             existing
                 .set_visible(false)
@@ -104,17 +146,19 @@ pub fn sync_tray(app: &AppHandle, enabled: bool, locale: LocalePreference) -> Re
     let menu = build_tray_menu(app, locale)?;
 
     if let Some(existing) = app.tray_by_id(TRAY_ID) {
+        #[cfg(target_os = "windows")]
+        let _ = existing.set_icon(load_tray_icon().ok());
         existing
             .set_menu(Some(menu))
             .map_err(|err| AppError::new(ErrorCode::InternalError, err.to_string()))?;
         existing
             .set_visible(true)
             .map_err(|err| AppError::new(ErrorCode::InternalError, err.to_string()))?;
+        TRAY_ACTIVE.store(true, Ordering::Release);
         return Ok(());
     }
 
-    let icon = Image::from_bytes(TRAY_ICON_PNG)
-        .map_err(|err| AppError::new(ErrorCode::InternalError, err.to_string()))?;
+    let icon = load_tray_icon()?;
 
     let builder = TrayIconBuilder::with_id(TRAY_ID)
         .icon(icon)
@@ -145,7 +189,44 @@ pub fn sync_tray(app: &AppHandle, enabled: bool, locale: LocalePreference) -> Re
     builder
         .build(app)
         .map_err(|err| AppError::new(ErrorCode::InternalError, err.to_string()))?;
+    TRAY_ACTIVE.store(true, Ordering::Release);
     Ok(())
+}
+
+#[must_use]
+pub fn capture_window_geometry(
+    win: &tauri::WebviewWindow,
+) -> (Option<i32>, Option<i32>, Option<u32>, Option<u32>, bool) {
+    let maximized = win.is_maximized().unwrap_or(false);
+    if win.is_minimized().unwrap_or(false) {
+        return (None, None, None, None, maximized);
+    }
+    let scale = win.scale_factor().unwrap_or(1.0);
+    let pos = win
+        .outer_position()
+        .ok()
+        .map(|p| p.to_logical::<i32>(scale))
+        .filter(|p| (-10_000..=20_000).contains(&p.x) && (-10_000..=20_000).contains(&p.y));
+    let size = win
+        .inner_size()
+        .ok()
+        .map(|s| s.to_logical::<u32>(scale))
+        .filter(|s| s.width >= 520 && s.height >= 360);
+    (
+        pos.map(|p| p.x),
+        pos.map(|p| p.y),
+        size.map(|s| s.width),
+        size.map(|s| s.height),
+        maximized,
+    )
+}
+
+#[must_use]
+pub fn should_prevent_exit_to_tray(app: &AppHandle, exit_code: Option<i32>) -> bool {
+    if cfg!(target_os = "macos") || exit_code.is_some() || !is_tray_active() {
+        return false;
+    }
+    !app.state::<AppState>().app_quitting.load(Ordering::SeqCst)
 }
 
 pub fn handle_tray_menu_action(app: &AppHandle, id: &str) {

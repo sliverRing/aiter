@@ -195,12 +195,21 @@ const PROTECTED_TAURI_SERVICES = new Set([
   'src-tauri/src/services/window_chrome.rs',
   'src-tauri/src/services/vibrancy.rs',
 ]);
+const ALLOWED_UNSAFE_RUST_FILES = new Set([
+  'src-tauri/src/services/unix_pgid.rs',
+  'src-tauri/src/services/windows_job.rs',
+  'src-tauri/src/services/platform/windows_dpapi.rs',
+  'src-tauri/src/shell/windows_pipe.rs',
+  'src-tauri/src/bin/aiter_kvm.rs',
+]);
 
 for (const rsFile of rustFiles) {
   const rel = path.relative(ROOT_DIR, rsFile).replace(/\\/g, '/');
   const content = fs.readFileSync(rsFile, 'utf8');
   const lines = content.split('\n');
   const isRustTest = rel.endsWith('_tests.rs') || rel.endsWith('/tests.rs');
+  const isUnsafeAllowed =
+    ALLOWED_UNSAFE_RUST_FILES.has(rel) || rel.startsWith('src-tauri/src/kvm_sidecar/');
 
   if (rel.startsWith('src-tauri/src/services/') && !PROTECTED_TAURI_SERVICES.has(rel)) {
     lines.forEach((line, idx) => {
@@ -209,6 +218,23 @@ for (const rsFile of rustFiles) {
       if (/\btauri::|\bWebviewWindow\b|\bAppHandle\b|\bAppState\b/.test(line)) {
         violations.push(
           `${rel}:${idx + 1} -> Forbidden Tauri host/AppState coupling inside services/ (move host glue to src-tauri/src/shell/ or commands/)`,
+        );
+      }
+    });
+  }
+
+  if (!isRustTest && !isUnsafeAllowed) {
+    let inCfgTest = false;
+    lines.forEach((line, idx) => {
+      const trimmed = line.trim();
+      if (trimmed.startsWith('#[cfg(test)]')) inCfgTest = true;
+      if (inCfgTest || trimmed.startsWith('//')) return;
+      if (
+        /allow\s*\(\s*unsafe_code\s*\)/.test(line) ||
+        /\bunsafe\s*(?:\{|\bfn\b|\bimpl\b)/.test(line)
+      ) {
+        violations.push(
+          `${rel}:${idx + 1} -> Forbidden unsafe_code outside FFI whitelist (update REL-04 allowlist only for minimal OS FFI)`,
         );
       }
     });

@@ -5,6 +5,7 @@ import { formatAppError, useI18n } from '@/core/i18n';
 import { normalizeIpcError } from '@/core/ipc';
 import type { SshSplitRightGuard } from '@/core/sftpVirtualRoot';
 import { useToastStore } from '@/core/toast';
+import { filterOutPath } from '@/core/utils';
 import { SkinIcon } from '@/design-system/icons';
 import { ModalShell, SegmentedControl, usePresence } from '@/design-system/primitives';
 import { useWorkspaceStore } from '@/features/workspace';
@@ -381,8 +382,9 @@ export function SshManagerModal({
                               envTag: target.envTag,
                               roleOverride: target.roleOverride,
                               defaultRemoteDir: target.defaultRemoteDir,
-                              pinnedProjectRoots: target.pinnedProjectRoots.filter(
-                                (p) => p !== projectRoot,
+                              pinnedProjectRoots: filterOutPath(
+                                target.pinnedProjectRoots,
+                                projectRoot,
                               ),
                               workbenchVisible: target.workbenchVisible,
                             });

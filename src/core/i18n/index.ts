@@ -93,7 +93,11 @@ export function formatAppError(err: AppErrorPayload, t: TranslateFn = translate(
     INTERNAL_ERROR: () => t('error.INTERNAL_ERROR', { detail: err.message }),
   };
   const base = map[err.code]();
+  const isMac =
+    typeof navigator === 'undefined' ||
+    /Mac/i.test(navigator.platform || navigator.userAgent || 'Mac');
   if (
+    isMac &&
     LOCAL_NETWORK_ERROR_CODES.has(err.code) &&
     /no route to host|ehostunreach/i.test(err.message)
   ) {

@@ -8,6 +8,7 @@ import type {
 import { formatAppError, useI18n } from '@/core/i18n';
 import { normalizeIpcError, windowOpenSshWorkbench } from '@/core/ipc';
 import { useToastStore } from '@/core/toast';
+import { filterOutPath, pathIncludes } from '@/core/utils';
 import { SkinIcon } from '@/design-system/icons';
 import { Checkbox } from '@/design-system/primitives';
 import { useSkinStore } from '@/skins';
@@ -56,7 +57,7 @@ export function SshProjectDiscoveryPanel({
           (g) =>
             g.host.toLowerCase() === item.host.toLowerCase() &&
             g.port === item.port &&
-            g.pinnedProjectRoots.includes(projectRoot),
+            pathIncludes(g.pinnedProjectRoots, projectRoot),
         );
         if (!alreadyPinned) srvList.push(item);
       }
@@ -65,9 +66,9 @@ export function SshProjectDiscoveryPanel({
   }, [discoveredHosts, globalHosts, projectRoot]);
 
   const togglePinHost = async (host: SshHostConfig) => {
-    const isPinned = host.pinnedProjectRoots.includes(projectRoot);
+    const isPinned = pathIncludes(host.pinnedProjectRoots, projectRoot);
     const nextRoots = isPinned
-      ? host.pinnedProjectRoots.filter((p) => p !== projectRoot)
+      ? filterOutPath(host.pinnedProjectRoots, projectRoot)
       : [...host.pinnedProjectRoots, projectRoot];
     try {
       await patchHostPrefs({

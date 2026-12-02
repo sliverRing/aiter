@@ -40,12 +40,7 @@ impl ClaudeLockManager {
         if self.port == 0 {
             return;
         }
-        let Some(home) = std::env::var_os("HOME")
-            .or_else(|| std::env::var_os("USERPROFILE"))
-            .map(PathBuf::from)
-        else {
-            return;
-        };
+        let home = crate::services::platform::resolve_home_dir_path();
         let ide_dir = home.join(".claude").join("ide");
         if folders.is_empty() {
             self.remove_lock();
@@ -126,7 +121,12 @@ fn is_process_alive(pid: u64) -> bool {
         .is_ok_and(|s| s.success())
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn is_process_alive(pid: u64) -> bool {
+    u32::try_from(pid).is_ok_and(crate::services::windows_job::is_process_alive)
+}
+
+#[cfg(not(any(unix, windows)))]
 fn is_process_alive(_pid: u64) -> bool {
     true
 }

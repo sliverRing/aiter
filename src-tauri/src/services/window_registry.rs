@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 use crate::contracts::{HotExitState, WorkspaceKind};
 use crate::error::{AppError, ErrorCode};
 use crate::services::fs_provider::{LocalFsProvider, WorkspaceFsProvider};
+use crate::services::platform::{canonicalize_clean, is_same_or_child_path, normalize_path_key};
 use crate::services::sftp_provider::{parse_sftp_virtual_root, SftpFsProvider};
 
 #[derive(Clone)]
@@ -410,11 +411,15 @@ impl WindowRegistry {
                 guard.peek_sources.remove(&lbl);
                 guard.peek_payloads.remove(&lbl);
             }
+            let target_key = normalize_path_key(canonical_path);
             guard
                 .windows
                 .iter()
                 .find(|(lbl, entry)| {
-                    entry.project_root.as_deref() == Some(canonical_path)
+                    entry
+                        .project_root
+                        .as_deref()
+                        .is_some_and(|root| normalize_path_key(root) == target_key)
                         && ignore_label != Some(lbl.as_str())
                 })
                 .map(|(lbl, _)| lbl.clone())
@@ -495,31 +500,33 @@ impl WindowRegistry {
                 "Window has no bound project root",
             ));
         };
-        let norm_req = std::fs::canonicalize(req_trimmed).map_or_else(
-            |_| req_trimmed.trim_end_matches(['/', '\\']).to_string(),
+        let norm_req = canonicalize_clean(req_trimmed).map_or_else(
+            |_| req_trimmed.to_string(),
             |p| p.to_string_lossy().to_string(),
         );
-        let norm_bound = std::fs::canonicalize(bound_raw).map_or_else(
-            |_| bound_raw.trim_end_matches(['/', '\\']).to_string(),
+        let norm_bound = canonicalize_clean(bound_raw).map_or_else(
+            |_| bound_raw.to_string(),
             |p| p.to_string_lossy().to_string(),
         );
-        if norm_req == norm_bound
-            || norm_req.starts_with(&format!("{norm_bound}/"))
-            || norm_req.starts_with(&format!("{norm_bound}\\"))
-        {
+        if is_same_or_child_path(&norm_req, &norm_bound) {
             return Ok(());
         }
         // Allow only verified git worktrees (<repo>-worktrees/*, <parent>/.worktrees/*, or .git gitdir link)
-        if norm_req.starts_with(&format!("{norm_bound}-worktrees/"))
-            || norm_req.starts_with(&format!("{norm_bound}-worktrees\\"))
-        {
+        let req_key = normalize_path_key(&norm_req);
+        let bound_key = normalize_path_key(&norm_bound);
+        if req_key.starts_with(&format!("{bound_key}-worktrees/")) {
             return Ok(());
         }
         if let (Some(req_parent), Some(bound_parent)) = (
             std::path::Path::new(&norm_req).parent(),
             std::path::Path::new(&norm_bound).parent(),
         ) {
-            if req_parent.ends_with(".worktrees") && req_parent.parent() == Some(bound_parent) {
+            if req_parent.file_name().is_some_and(|n| n == ".worktrees")
+                && req_parent.parent().is_some_and(|rp| {
+                    normalize_path_key(&rp.to_string_lossy())
+                        == normalize_path_key(&bound_parent.to_string_lossy())
+                })
+            {
                 return Ok(());
             }
         }
@@ -589,22 +596,21 @@ impl WindowRegistry {
             if req_trimmed.is_empty() || provider.root() == req_trimmed {
                 return Ok(Arc::clone(provider));
             }
-            let norm_req = std::fs::canonicalize(req_trimmed).map_or_else(
+            let norm_req = canonicalize_clean(req_trimmed).map_or_else(
                 |_| req_trimmed.trim_end_matches(['/', '\\']).to_string(),
                 |p| p.to_string_lossy().to_string(),
             );
-            let norm_prov = std::fs::canonicalize(provider.root()).map_or_else(
+            let norm_prov = canonicalize_clean(provider.root()).map_or_else(
                 |_| provider.root().trim_end_matches(['/', '\\']).to_string(),
                 |p| p.to_string_lossy().to_string(),
             );
-            if norm_req == norm_prov {
+            if normalize_path_key(&norm_req) == normalize_path_key(&norm_prov) {
                 return Ok(Arc::clone(provider));
             }
             if matches!(
                 entry.kind,
                 WorkspaceKind::ScratchHome | WorkspaceKind::LocalProject
-            ) && (norm_req.starts_with(&format!("{norm_prov}/"))
-                || norm_req.starts_with(&format!("{norm_prov}\\")))
+            ) && is_same_or_child_path(&norm_req, &norm_prov)
             {
                 return Ok(Arc::new(LocalFsProvider::new(&norm_req)));
             }
@@ -708,14 +714,17 @@ fn is_linked_git_worktree_of(req_dir: &std::path::Path, bound_dir: &std::path::P
     } else {
         req_dir.join(candidate)
     };
-    let Ok(canon_gitdir) = std::fs::canonicalize(&resolved) else {
+    let Ok(canon_gitdir) = canonicalize_clean(&resolved) else {
         return false;
     };
-    let Ok(canon_worktrees_root) = std::fs::canonicalize(bound_dir.join(".git").join("worktrees"))
+    let Ok(canon_worktrees_root) = canonicalize_clean(bound_dir.join(".git").join("worktrees"))
     else {
         return false;
     };
-    canon_gitdir.starts_with(&canon_worktrees_root)
+    is_same_or_child_path(
+        &canon_gitdir.to_string_lossy(),
+        &canon_worktrees_root.to_string_lossy(),
+    )
 }
 
 #[cfg(test)]

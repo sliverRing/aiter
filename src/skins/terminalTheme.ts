@@ -123,12 +123,19 @@ export function getAnsiPaletteColor(skin: SkinDefinition, index: number): string
 export function buildXtermTheme(skin: SkinDefinition, transparentBg = false): ITheme {
   const accentRgb = parseHexTriplet(skin.tokens.accent);
   const termBgRgb = parseHexTriplet(skin.terminal.background);
+  const thumbHex = formatHexTriplet(parseHexTriplet(skin.tokens.textPrimary));
   const selectionInactiveBackground = `${formatHexTriplet(accentRgb)}24`;
+
+  const transparentTermBg = `${formatHexTriplet(termBgRgb)}00`;
 
   return {
     ...skin.terminal,
-    background: transparentBg ? `${formatHexTriplet(termBgRgb)}00` : skin.terminal.background,
+    background: transparentBg ? transparentTermBg : skin.terminal.background,
     selectionInactiveBackground,
+    scrollbarSliderBackground: `${thumbHex}2e`,
+    scrollbarSliderHoverBackground: `${thumbHex}5c`,
+    scrollbarSliderActiveBackground: `${thumbHex}8f`,
+    overviewRulerBorder: transparentTermBg,
     extendedAnsi: buildExtendedAnsiPalette(skin),
   };
 }

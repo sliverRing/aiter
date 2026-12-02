@@ -1,5 +1,4 @@
 use std::collections::{HashMap, HashSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -13,6 +12,7 @@ use crate::contracts::{
 use crate::error::{AppError, ErrorCode};
 use crate::services::config_io::{detect_git_branch, read_json_or_default, write_json_atomic};
 use crate::services::env_probe::{detect_executable_three_state, EnvService};
+use crate::services::platform::{canonicalize_clean, normalize_path_key};
 use crate::services::presets_builtin::builtin_presets;
 use crate::services::snippets_builtin::builtin_snippets;
 
@@ -310,7 +310,7 @@ impl ConfigService {
     }
 
     pub fn open_project(&self, project_root: &str) -> Result<ProjectConfig, AppError> {
-        let canon = fs::canonicalize(project_root).map_err(|err| {
+        let canon = canonicalize_clean(project_root).map_err(|err| {
             AppError::with_param(
                 ErrorCode::ProjectNotFound,
                 err.to_string(),
@@ -327,6 +327,7 @@ impl ConfigService {
             ));
         }
         let canon_str = canon.to_string_lossy().to_string();
+        let canon_key = normalize_path_key(&canon_str);
         let name = canon
             .file_name()
             .and_then(|s| s.to_str())
@@ -340,9 +341,25 @@ impl ConfigService {
             .lock()
             .map_err(|_| AppError::new(ErrorCode::InternalError, "Config lock poisoned"))?;
         let mut store: ProjectsFile = read_json_or_default(&self.projects_path())?;
-        store.recent_order.retain(|p| p != &canon_str);
+        store
+            .recent_order
+            .retain(|p| normalize_path_key(p) != canon_key);
         store.recent_order.insert(0, canon_str.clone());
         store.recent_order.truncate(MAX_RECENT_PROJECTS);
+
+        if !store.projects.contains_key(&canon_str) {
+            if let Some(legacy_key) = store
+                .projects
+                .keys()
+                .find(|k| normalize_path_key(k) == canon_key)
+                .cloned()
+            {
+                if let Some(mut migrated) = store.projects.remove(&legacy_key) {
+                    migrated.path.clone_from(&canon_str);
+                    store.projects.insert(canon_str.clone(), migrated);
+                }
+            }
+        }
 
         let entry = store
             .projects
@@ -376,24 +393,37 @@ impl ConfigService {
         project_root: &str,
         patch: ProjectConfigPatch,
     ) -> Result<ProjectConfig, AppError> {
-        let canon_str = fs::canonicalize(project_root).map_or_else(
+        let canon_str = canonicalize_clean(project_root).map_or_else(
             |_| project_root.to_string(),
             |p| p.to_string_lossy().to_string(),
         );
+        let canon_key = normalize_path_key(&canon_str);
 
         let _guard = self
             .io_lock
             .lock()
             .map_err(|_| AppError::new(ErrorCode::InternalError, "Config lock poisoned"))?;
         let mut store: ProjectsFile = read_json_or_default(&self.projects_path())?;
-        let entry = store.projects.get_mut(&canon_str).ok_or_else(|| {
-            AppError::with_param(
-                ErrorCode::ProjectNotFound,
-                "Project config not initialized",
-                "projectRoot",
-                &canon_str,
-            )
-        })?;
+        let matched_key = if store.projects.contains_key(&canon_str) {
+            Some(canon_str.clone())
+        } else {
+            store
+                .projects
+                .keys()
+                .find(|k| normalize_path_key(k) == canon_key)
+                .cloned()
+        };
+        let entry = matched_key
+            .as_deref()
+            .and_then(|k| store.projects.get_mut(k))
+            .ok_or_else(|| {
+                AppError::with_param(
+                    ErrorCode::ProjectNotFound,
+                    "Project config not initialized",
+                    "projectRoot",
+                    &canon_str,
+                )
+            })?;
 
         if patch.clear_auto_launch == Some(true) {
             entry.auto_launch_preset_id = None;
@@ -423,18 +453,15 @@ impl ConfigService {
 
     pub fn remove_recent_project(&self, project_root: &str) -> Result<(), AppError> {
         let trimmed = project_root.trim();
-        let norm_raw = if trimmed.len() > 1 {
-            trimmed.trim_end_matches('/').to_string()
-        } else {
-            trimmed.to_string()
-        };
-        let canon = fs::canonicalize(trimmed)
+        let target_key = normalize_path_key(trimmed);
+        let canon_key = canonicalize_clean(trimmed)
             .ok()
-            .map(|p| p.to_string_lossy().to_string());
+            .map(|p| normalize_path_key(&p.to_string_lossy()));
         let matches_target = |candidate: &str| -> bool {
+            let cand_key = normalize_path_key(candidate);
             candidate == project_root
-                || candidate == norm_raw
-                || canon.as_deref().is_some_and(|c| c == candidate)
+                || (!target_key.is_empty() && cand_key == target_key)
+                || canon_key.as_deref().is_some_and(|c| cand_key == c)
         };
 
         let _guard = self
@@ -449,10 +476,11 @@ impl ConfigService {
 
     #[must_use]
     pub fn is_local_binaries_trusted(&self, project_root: &str) -> bool {
-        let Ok(canon) = fs::canonicalize(project_root) else {
+        let Ok(canon) = canonicalize_clean(project_root) else {
             return false;
         };
         let canon_str = canon.to_string_lossy().to_string();
+        let canon_key = normalize_path_key(&canon_str);
         let Ok(_guard) = self.io_lock.lock() else {
             return false;
         };
@@ -462,6 +490,13 @@ impl ConfigService {
         store
             .projects
             .get(&canon_str)
+            .or_else(|| {
+                store
+                    .projects
+                    .iter()
+                    .find(|(k, _)| normalize_path_key(k) == canon_key)
+                    .map(|(_, v)| v)
+            })
             .is_some_and(|cfg| cfg.trust_local_binaries)
     }
 }

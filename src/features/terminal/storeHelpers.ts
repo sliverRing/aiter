@@ -122,13 +122,108 @@ export function resolveSessionCliKind(
   command?: string | null,
 ): SessionCliKind | null {
   const id = (presetId ?? '').trim().toLowerCase();
-  const baseCmd = (command ?? '').trim().split('/').pop()?.toLowerCase() ?? '';
+  const baseCmd =
+    (command ?? '')
+      .trim()
+      .split(/[\\/]/)
+      .pop()
+      ?.replace(/\.(?:exe|cmd|bat)$/i, '')
+      .toLowerCase() ?? '';
   if (id === 'claude' || baseCmd === 'claude') return 'claude';
   if (id === 'codex' || baseCmd === 'codex') return 'codex';
   if (id === 'antigravity' || id === 'agy' || baseCmd === 'agy') return 'antigravity';
   if (id === 'aider' || baseCmd === 'aider') return 'aider';
   if (id === 'opencode' || baseCmd === 'opencode') return 'opencode';
   return null;
+}
+
+export function findPresetForSessionCli(
+  presets: CliPreset[],
+  kind: SessionCliKind,
+): CliPreset | null {
+  const byId = presets.find((p) => p.id.toLowerCase() === kind);
+  if (byId) return byId;
+  const expectedIcon = `cli-${kind}`;
+  const byIcon = presets.find((p) => p.icon === expectedIcon);
+  if (byIcon) return byIcon;
+  return presets.find((p) => resolveSessionCliKind(p.id, p.command) === kind) ?? null;
+}
+
+export interface CrossWindowExactLaunch {
+  cliType: SessionCliKind;
+  sessionId: string;
+  cwd: string;
+  title?: string | null | undefined;
+  fork?: boolean | undefined;
+}
+
+interface StoredCrossWindowExactLaunch {
+  payload: CrossWindowExactLaunch;
+  expiresAt: number;
+}
+
+const CROSS_WINDOW_LAUNCH_PREFIX = 'aiter:pending-exact-launch:';
+const CROSS_WINDOW_LAUNCH_TTL_MS = 30_000;
+
+function crossWindowLaunchKey(windowLabel: string): string {
+  return `${CROSS_WINDOW_LAUNCH_PREFIX}${windowLabel}`;
+}
+
+export function writeCrossWindowExactLaunch(
+  windowLabel: string,
+  payload: CrossWindowExactLaunch,
+): void {
+  if (typeof window === 'undefined' || !windowLabel.trim()) return;
+  try {
+    const entry: StoredCrossWindowExactLaunch = {
+      payload,
+      expiresAt: Date.now() + CROSS_WINDOW_LAUNCH_TTL_MS,
+    };
+    window.localStorage.setItem(crossWindowLaunchKey(windowLabel), JSON.stringify(entry));
+  } catch {
+    // Ignore storage quota/availability failures.
+  }
+}
+
+export function consumeCrossWindowExactLaunch(windowLabel: string): CrossWindowExactLaunch | null {
+  if (typeof window === 'undefined' || !windowLabel.trim()) return null;
+  const key = crossWindowLaunchKey(windowLabel);
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return null;
+    window.localStorage.removeItem(key);
+    const parsed = JSON.parse(raw) as Partial<StoredCrossWindowExactLaunch>;
+    if (
+      !parsed?.payload?.sessionId ||
+      !parsed.payload.cliType ||
+      typeof parsed.expiresAt !== 'number' ||
+      parsed.expiresAt <= Date.now()
+    ) {
+      return null;
+    }
+    return parsed.payload;
+  } catch {
+    return null;
+  }
+}
+
+export function attachCrossWindowExactLaunchListener(
+  windowLabel: string,
+  onLaunch: (payload: CrossWindowExactLaunch) => void,
+): () => void {
+  if (typeof window === 'undefined' || !windowLabel.trim()) {
+    return () => {};
+  }
+  const key = crossWindowLaunchKey(windowLabel);
+  const handler = (event: StorageEvent) => {
+    if (event.key !== key || !event.newValue) return;
+    const pending = consumeCrossWindowExactLaunch(windowLabel);
+    if (pending) {
+      onLaunch(pending);
+    }
+  };
+  window.addEventListener('storage', handler);
+  return () => window.removeEventListener('storage', handler);
 }
 
 export function createLaunchSpec(

@@ -15,6 +15,7 @@ import {
   fsTrashEntry,
   gitStatus,
 } from '@/core/ipc';
+import { isSameFsPath } from '@/core/utils';
 import { collectAffectedParentDirs, collectAncestorPaths } from './gitTreeHelpers';
 
 export interface FlatTreeRow {
@@ -299,10 +300,7 @@ export function createTreeStore() {
 
     applyFsChanged: (event) => {
       const { projectRoot, childrenByDir, expandedDirs, recentPulseByPath } = get();
-      if (
-        !projectRoot ||
-        event.projectRoot.replace(/\/+$/, '') !== projectRoot.replace(/\/+$/, '')
-      ) {
+      if (!projectRoot || !isSameFsPath(event.projectRoot, projectRoot)) {
         return;
       }
       const expiresAt = Date.now() + PULSE_TTL_MS;

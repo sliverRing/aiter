@@ -247,18 +247,44 @@ pub fn wildcard_match(pattern: &str, candidate: &str) -> bool {
     p_idx == pat_chars.len()
 }
 
+pub(crate) fn split_ssh_include_patterns(val: &str) -> Vec<String> {
+    let (mut out, mut cur, mut quoted) = (Vec::new(), String::new(), false);
+    for ch in val.chars() {
+        if ch == '"' {
+            quoted = !quoted;
+        } else if ch.is_whitespace() && !quoted {
+            if !cur.is_empty() {
+                out.push(std::mem::take(&mut cur));
+            }
+        } else {
+            cur.push(ch);
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+fn is_abs_include_pattern(pattern: &str) -> bool {
+    let b = pattern.as_bytes();
+    let win_drive =
+        b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/');
+    Path::new(pattern).is_absolute() || win_drive || pattern.starts_with("\\\\")
+}
+
 pub fn expand_include_files(pattern: &str, ssh_dir: &Path) -> Vec<PathBuf> {
-    let resolved = if pattern.starts_with('/') {
+    let resolved = if is_abs_include_pattern(pattern) {
         PathBuf::from(pattern)
-    } else if let Some(rest) = pattern.strip_prefix("~/") {
+    } else if let Some(rest) = pattern
+        .strip_prefix("~/")
+        .or_else(|| pattern.strip_prefix("~\\"))
+    {
         PathBuf::from(resolve_home_dir()).join(rest)
     } else {
         ssh_dir.join(pattern)
     };
-    let file_name = resolved
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or_default();
+    let file_name = resolved.file_name().and_then(|n| n.to_str()).unwrap_or("");
     if !file_name.contains('*') && !file_name.contains('?') {
         return resolved.is_file().then_some(resolved).into_iter().collect();
     }
@@ -764,11 +790,8 @@ fn extract_ansible_candidates(
     let mut out = Vec::new();
     for line in raw.lines().take(200) {
         let clean = line.split(['#', ';']).next().unwrap_or("").trim();
-        if clean.is_empty() || clean.starts_with('[') {
-            continue;
-        }
         let tokens: Vec<&str> = clean.split_whitespace().collect();
-        let Some(first) = tokens.first().copied() else {
+        let Some(&first) = (!clean.starts_with('[')).then(|| tokens.first()).flatten() else {
             continue;
         };
         let mut target_host = first;
@@ -780,11 +803,7 @@ fn extract_ansible_candidates(
                     "ansible_host" => target_host = v,
                     "ansible_user" => user = v,
                     "ansible_port" => {
-                        if let Ok(p) = v.parse::<u16>() {
-                            if p > 0 {
-                                port = p;
-                            }
-                        }
+                        port = v.parse::<u16>().ok().filter(|&p| p > 0).unwrap_or(port);
                     }
                     _ => {}
                 }
@@ -809,13 +828,14 @@ fn extract_ansible_candidates(
         }) {
             continue;
         }
+        let label = if first == host {
+            host.clone()
+        } else {
+            format!("{first} ({host})")
+        };
         out.push(SshDiscoveredHost {
             id: format!("discovered:ansible:{host}:{final_port}"),
-            label: if first == host {
-                host.clone()
-            } else {
-                format!("{first} ({host})")
-            },
+            label,
             host,
             port: final_port,
             username: final_user,
@@ -828,3 +848,7 @@ fn extract_ansible_candidates(
     }
     out
 }
+
+#[cfg(test)]
+#[path = "ssh_discovery_tests.rs"]
+mod tests;

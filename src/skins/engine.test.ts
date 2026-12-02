@@ -214,4 +214,19 @@ describe('skin engine & store', () => {
       ).toBeGreaterThanOrEqual(3);
     }
   });
+
+  it('includes Windows UI/CJK and monospaced font fallbacks in every preset (WIN-SKIN-05)', () => {
+    for (const skin of BUILTIN_SKINS) {
+      expect(skin.typography.uiFont, `${skin.meta.id}.uiFont`).toContain('Microsoft YaHei');
+      expect(skin.typography.displayFont, `${skin.meta.id}.displayFont`).toContain(
+        'Microsoft YaHei',
+      );
+      expect(skin.typography.monoFontFallback, `${skin.meta.id}.monoFontFallback`).toContain(
+        'Cascadia Mono',
+      );
+      expect(skin.typography.monoFontFallback, `${skin.meta.id}.monoFontFallback`).toContain(
+        'Consolas',
+      );
+    }
+  });
 });

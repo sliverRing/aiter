@@ -24,12 +24,29 @@ export type {
 export {
   formatFailedCommandDiagnostic,
   formatRelativeCwd,
+  isAbsoluteOscCwd,
   isLocalOsc7Host,
+  isSameOrSubPath,
+  normalizeLocalFsPath,
   normalizePosixPath,
   parseOsc7Payload,
   parseOsc133Payload,
 } from './oscShell';
 export type { Osc133Signal } from './oscShell';
+export {
+  filterOutPath,
+  isAbsoluteFsPath,
+  isSameFsPath,
+  isWindowsFsPath,
+  joinFsPath,
+  pathBasename,
+  pathDirname,
+  pathIncludes,
+  pathKey,
+  resolveHomeFallback,
+  stripWindowsVerbatimPrefix,
+  toRelativeFsPath,
+} from './paths';
 export {
   abbreviatePath,
   decodeEscapeSequence,
@@ -40,6 +57,7 @@ export {
   formatLineRef,
   inferCodeFenceLang,
   quoteFilePathForCli,
+  quoteShellArg,
   trimSelectionTrailingSpaces,
   wrapBracketedPaste,
 } from './templates';

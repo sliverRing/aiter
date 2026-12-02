@@ -1,5 +1,4 @@
 use std::collections::{HashMap, HashSet};
-use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -13,8 +12,10 @@ use uuid::Uuid;
 
 use crate::contracts::{LspDetectItem, LspRpcRecvEvent, LspServerId, LspStartResult};
 use crate::error::{AppError, ErrorCode};
-use crate::services::env_probe::ResolvedEnv;
-use crate::services::platform::background_command;
+use crate::services::env_probe::{
+    executable_at, find_executable_in_path, resolve_path_from_env, ResolvedEnv,
+};
+use crate::services::platform::{background_command, canonicalize_clean};
 
 pub type LspEventSink = Arc<dyn Fn(LspRpcRecvEvent, Vec<String>) + Send + Sync>;
 
@@ -74,40 +75,22 @@ fn spec_for(server_id: LspServerId) -> Option<&'static LspServerSpec> {
     LSP_SERVER_SPECS.iter().find(|spec| spec.id == server_id)
 }
 
-#[cfg(unix)]
-fn is_executable_file(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    path.metadata()
-        .is_ok_and(|meta| meta.is_file() && (meta.permissions().mode() & 0o111) != 0)
-}
-
-#[cfg(not(unix))]
-fn is_executable_file(path: &Path) -> bool {
-    path.is_file()
-}
-
 pub fn find_lsp_bin(
     canon_root: &Path,
     bins: &[&str],
     resolved_env: &ResolvedEnv,
     trust_local_binaries: bool,
 ) -> Option<(String, PathBuf)> {
-    let path_str = resolved_env
-        .env_map
-        .get("PATH")
-        .map_or(resolved_env.native_path.as_str(), String::as_str);
+    let path_str = resolve_path_from_env(resolved_env);
     for bin in bins {
         if trust_local_binaries {
             let local_node_bin = canon_root.join("node_modules/.bin").join(bin);
-            if is_executable_file(&local_node_bin) {
-                return Some(((*bin).to_string(), local_node_bin));
+            if let Some(resolved) = executable_at(&local_node_bin) {
+                return Some(((*bin).to_string(), resolved));
             }
         }
-        for dir in std::env::split_paths(path_str) {
-            let candidate = dir.join(bin);
-            if is_executable_file(&candidate) {
-                return Some(((*bin).to_string(), candidate));
-            }
+        if let Some(resolved) = find_executable_in_path(bin, path_str) {
+            return Some(((*bin).to_string(), resolved));
         }
     }
     None
@@ -162,6 +145,8 @@ pub fn read_lsp_frame<R: BufRead>(reader: &mut R) -> std::io::Result<Option<Stri
 struct LspSessionState {
     stdin: Option<ChildStdin>,
     child: Child,
+    #[cfg(windows)]
+    job: Option<crate::services::windows_job::WindowsJobObject>,
     window_labels: HashSet<String>,
     open_docs: HashSet<String>,
     last_activity: Instant,
@@ -228,7 +213,7 @@ impl LspManager {
         resolved_env: &ResolvedEnv,
         trust_local_binaries: bool,
     ) -> Result<Vec<LspDetectItem>, AppError> {
-        let canon_root = fs::canonicalize(project_root).map_err(|err| {
+        let canon_root = canonicalize_clean(project_root).map_err(|err| {
             AppError::with_param(
                 ErrorCode::ProjectNotFound,
                 format!("Invalid project root: {err}"),
@@ -290,7 +275,7 @@ impl LspManager {
         sink: LspEventSink,
     ) -> Result<LspStartResult, AppError> {
         self.ensure_gc_loop();
-        let canon_root = fs::canonicalize(project_root).map_err(|err| {
+        let canon_root = canonicalize_clean(project_root).map_err(|err| {
             AppError::with_param(
                 ErrorCode::ProjectNotFound,
                 format!("Invalid project root: {err}"),
@@ -610,6 +595,8 @@ fn new_session_arc(
 ) -> Arc<LspSession> {
     let mut labels = HashSet::new();
     labels.insert(window_label.to_string());
+    #[cfg(windows)]
+    let job = crate::services::windows_job::create_kill_on_close_for_pid(child.id());
     Arc::new(LspSession {
         id,
         server_id,
@@ -618,6 +605,8 @@ fn new_session_arc(
         inner: Mutex::new(LspSessionState {
             stdin: Some(stdin),
             child,
+            #[cfg(windows)]
+            job,
             window_labels: labels,
             open_docs: HashSet::new(),
             last_activity: Instant::now(),
@@ -710,9 +699,15 @@ fn terminate_session_locked(session: &Arc<LspSession>) {
         let _ = stdin.write_all(&exit);
         let _ = stdin.flush();
     }
-    let pid = st.child.id();
     #[cfg(unix)]
-    crate::services::unix_pgid::terminate_process_group(pid);
+    {
+        let pid = st.child.id();
+        crate::services::unix_pgid::terminate_process_group(pid);
+    }
+    #[cfg(windows)]
+    if let Some(job) = st.job.take() {
+        job.terminate();
+    }
     let _ = st.child.kill();
     let _ = st.child.wait();
 }
@@ -721,6 +716,7 @@ fn terminate_session_locked(session: &Arc<LspSession>) {
 mod tests {
     use super::*;
     use crate::contracts::EnvProbeSource;
+    use std::fs;
     use std::io::Cursor;
 
     #[test]

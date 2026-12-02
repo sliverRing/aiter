@@ -69,17 +69,115 @@ pub fn detect_runtime_in(base_dir: &Path) -> Option<WindowsGitRuntime> {
     validate_runtime_root(base_dir.join(format!("git-{PORTABLE_GIT_VERSION}")))
 }
 
-pub fn resolve_windows_interactive_shell() -> Option<PathBuf> {
-    if let Some(explicit) = std::env::var_os("AITER_WINDOWS_SHELL").filter(|v| !v.is_empty()) {
-        let explicit_path = PathBuf::from(explicit);
-        if explicit_path.is_file() {
-            return Some(explicit_path);
+fn is_git_bash_executable(path: &Path) -> bool {
+    path.is_file()
+        && path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| {
+                name.eq_ignore_ascii_case("bash.exe") || name.eq_ignore_ascii_case("sh.exe")
+            })
+}
+
+fn find_registry_git_bash(registry_install_paths: &[PathBuf]) -> Option<PathBuf> {
+    for install_root in registry_install_paths {
+        for candidate in [
+            install_root.join("bin").join("bash.exe"),
+            install_root.join("usr").join("bin").join("bash.exe"),
+        ] {
+            if candidate.is_file() {
+                return Some(candidate);
+            }
         }
     }
-    runtime_base_dir()
-        .as_deref()
-        .and_then(detect_runtime_in)
-        .map(|rt| rt.bash_bin)
+    None
+}
+
+pub fn resolve_windows_git_bash_with(
+    explicit_shell: Option<&Path>,
+    runtime_base: Option<&Path>,
+    registry_install_paths: &[PathBuf],
+) -> Option<PathBuf> {
+    if let Some(path) = explicit_shell.filter(|p| is_git_bash_executable(p)) {
+        return Some(path.to_path_buf());
+    }
+    if let Some(bundled) = runtime_base.and_then(detect_runtime_in) {
+        return Some(bundled.bash_bin);
+    }
+    find_registry_git_bash(registry_install_paths)
+}
+
+#[must_use]
+pub fn resolve_windows_git_bash() -> Option<PathBuf> {
+    let explicit = std::env::var_os("AITER_WINDOWS_SHELL")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let base_dir = runtime_base_dir();
+    #[cfg(windows)]
+    let reg_paths = read_registry_git_install_paths();
+    #[cfg(not(windows))]
+    let reg_paths: Vec<PathBuf> = Vec::new();
+    resolve_windows_git_bash_with(explicit.as_deref(), base_dir.as_deref(), &reg_paths)
+}
+
+pub fn resolve_windows_interactive_shell_with(
+    explicit_shell: Option<&Path>,
+    runtime_base: Option<&Path>,
+    registry_install_paths: &[PathBuf],
+    native_path: Option<&str>,
+    system_root: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(path) = explicit_shell.filter(|p| p.is_file()) {
+        return Some(path.to_path_buf());
+    }
+    if let Some(bundled) = runtime_base.and_then(detect_runtime_in) {
+        return Some(bundled.bash_bin);
+    }
+    if let Some(reg_bash) = find_registry_git_bash(registry_install_paths) {
+        return Some(reg_bash);
+    }
+    if let Some(path_env) = native_path {
+        if let Some(pwsh) = find_executable_in_path("pwsh.exe", path_env) {
+            return Some(pwsh);
+        }
+        if let Some(powershell) = find_executable_in_path("powershell.exe", path_env) {
+            return Some(powershell);
+        }
+    }
+    if let Some(sys_root) = system_root {
+        let win_ps = sys_root
+            .join("System32")
+            .join("WindowsPowerShell")
+            .join("v1.0")
+            .join("powershell.exe");
+        if win_ps.is_file() {
+            return Some(win_ps);
+        }
+    }
+    None
+}
+
+#[must_use]
+pub fn resolve_windows_interactive_shell() -> Option<PathBuf> {
+    let explicit = std::env::var_os("AITER_WINDOWS_SHELL")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let base_dir = runtime_base_dir();
+    #[cfg(windows)]
+    let reg_paths = read_registry_git_install_paths();
+    #[cfg(not(windows))]
+    let reg_paths: Vec<PathBuf> = Vec::new();
+    let native_path = std::env::var("PATH").ok();
+    let system_root = std::env::var_os("SystemRoot")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    resolve_windows_interactive_shell_with(
+        explicit.as_deref(),
+        base_dir.as_deref(),
+        &reg_paths,
+        native_path.as_deref(),
+        system_root.as_deref(),
+    )
 }
 
 fn normalized_cmp_path(path: &Path) -> String {
@@ -166,7 +264,10 @@ pub fn resolve_preferred_git_bin(path_env: Option<&str>) -> String {
 }
 
 #[cfg(windows)]
-pub fn ensure_runtime_extracted_async(resource_dir: Option<PathBuf>) {
+pub fn ensure_runtime_extracted_async(
+    resource_dir: Option<PathBuf>,
+    env_service: crate::services::env_probe::EnvService,
+) {
     let Some(res_dir) = resource_dir else {
         return;
     };
@@ -178,7 +279,9 @@ pub fn ensure_runtime_extracted_async(resource_dir: Option<PathBuf>) {
         return;
     }
     std::thread::spawn(move || {
-        let _ = extract_runtime_into(&sfx_path, &base_dir);
+        if extract_runtime_into(&sfx_path, &base_dir).is_ok() {
+            let _ = env_service.refresh();
+        }
     });
 }
 
@@ -189,13 +292,17 @@ fn extract_runtime_into(sfx_path: &Path, base_dir: &Path) -> std::io::Result<()>
     }
     fs::create_dir_all(base_dir)?;
     let target_dir = base_dir.join(format!("git-{PORTABLE_GIT_VERSION}"));
-    let staging_dir = base_dir.join(format!("git-{PORTABLE_GIT_VERSION}.staging"));
+    let staging_dir = base_dir.join(format!(
+        "git-{PORTABLE_GIT_VERSION}.staging-{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&staging_dir);
     fs::create_dir_all(&staging_dir)?;
 
     let status = crate::services::platform::background_command(sfx_path)
         .arg(format!("-o{}", staging_dir.display()))
         .arg("-y")
+        .arg("-gm2")
         .status()?;
     if !status.success()
         || !staging_dir.join("bin").join("bash.exe").is_file()
@@ -206,10 +313,27 @@ fn extract_runtime_into(sfx_path: &Path, base_dir: &Path) -> std::io::Result<()>
             "PortableGit self-extractor validation failed",
         ));
     }
-    if target_dir.exists() {
-        let _ = fs::remove_dir_all(&target_dir);
+    let git_bash = staging_dir.join("git-bash.exe");
+    let post_install = staging_dir.join("post-install.bat");
+    if git_bash.is_file() && post_install.is_file() {
+        let _ = crate::services::platform::background_command(&git_bash)
+            .current_dir(&staging_dir)
+            .args([
+                "--no-needs-console",
+                "--hide",
+                "--no-cd",
+                "--command=post-install.bat",
+            ])
+            .status();
     }
-    fs::rename(&staging_dir, &target_dir)?;
+    let _ = fs::create_dir_all(staging_dir.join("tmp"));
+    if target_dir.exists() {
+        fs::remove_dir_all(&target_dir)?;
+    }
+    if let Err(err) = fs::rename(&staging_dir, &target_dir) {
+        let _ = fs::remove_dir_all(&staging_dir);
+        return Err(err);
+    }
     fs::write(target_dir.join(READY_MARKER_FILE), PORTABLE_GIT_VERSION)?;
     let manifest = serde_json::json!({
         "version": PORTABLE_GIT_VERSION,
@@ -300,6 +424,63 @@ mod tests {
         // Prefers registry GitForWindows install over bundled runtime.
         let via_reg = resolve_preferred_git_bin_with(None, Some(&base), &[reg_root]);
         assert_eq!(via_reg, reg_git.to_string_lossy());
+        Ok(())
+    }
+
+    #[test]
+    fn resolves_claude_git_bash_without_leaking_pwsh_and_ranks_interactive_shells(
+    ) -> std::io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let base = tmp.path().join("runtime");
+        let rt_root = base.join(format!("git-{PORTABLE_GIT_VERSION}"));
+        create_mock_runtime(&rt_root, true);
+
+        let reg_root = tmp.path().join("reg-git");
+        fs::create_dir_all(reg_root.join("bin"))?;
+        let reg_bash = reg_root.join("bin").join("bash.exe");
+        fs::write(&reg_bash, b"bash")?;
+
+        let pwsh_dir = tmp.path().join("pwsh-bin");
+        fs::create_dir_all(&pwsh_dir)?;
+        let pwsh_exe = pwsh_dir.join("pwsh.exe");
+        fs::write(&pwsh_exe, b"pwsh")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&pwsh_exe, fs::Permissions::from_mode(0o755))?;
+        }
+
+        // `AITER_WINDOWS_SHELL=pwsh.exe` works for interactive shell but never leaks into CLAUDE_CODE_GIT_BASH_PATH.
+        let claude_bash =
+            resolve_windows_git_bash_with(Some(&pwsh_exe), None, std::slice::from_ref(&reg_root));
+        assert_eq!(claude_bash, Some(reg_bash.clone()));
+
+        let custom_sh_dir = tmp.path().join("custom");
+        fs::create_dir_all(&custom_sh_dir)?;
+        let custom_bash = custom_sh_dir.join("bash.exe");
+        fs::write(&custom_bash, b"bash")?;
+        assert_eq!(
+            resolve_windows_git_bash_with(Some(&custom_bash), Some(&base), &[]),
+            Some(custom_bash)
+        );
+
+        let interactive_pwsh = resolve_windows_interactive_shell_with(
+            None,
+            None,
+            &[],
+            Some(&pwsh_dir.to_string_lossy()),
+            None,
+        );
+        assert_eq!(interactive_pwsh, Some(pwsh_exe));
+
+        let interactive_reg = resolve_windows_interactive_shell_with(
+            None,
+            None,
+            std::slice::from_ref(&reg_root),
+            Some(&pwsh_dir.to_string_lossy()),
+            None,
+        );
+        assert_eq!(interactive_reg, Some(reg_bash));
         Ok(())
     }
 }

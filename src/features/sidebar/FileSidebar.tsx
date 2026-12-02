@@ -18,6 +18,7 @@ import {
   resolveEffectivePathForRoot,
 } from '@/core/sftpVirtualRoot';
 import { useToastStore } from '@/core/toast';
+import { isSameFsPath, joinFsPath, pathBasename } from '@/core/utils';
 import { SkinIcon } from '@/design-system/icons';
 import {
   SidebarHeader,
@@ -240,10 +241,10 @@ export function FileSidebar({
     }
     const localDbEngine = !isRemoteSftp ? resolveLocalDbEngine(node.name) : null;
     if (localDbEngine) {
-      const absPath = `${projectRoot}/${node.relPath}`;
+      const absPath = joinFsPath(projectRoot, node.relPath);
       const engine = localDbEngine;
       const dbStore = useDatabaseStore.getState();
-      const existing = dbStore.connections.find((c) => c.filePath === absPath);
+      const existing = dbStore.connections.find((c) => isSameFsPath(c.filePath, absPath));
       void (async () => {
         try {
           const conn =
@@ -450,7 +451,7 @@ export function FileSidebar({
     ? `${remoteHostName || 'SFTP'} · ${projectRoot}`
     : isDbWorkbench
       ? t('db.workbenchTitle')
-      : projectName || projectRoot.split('/').filter(Boolean).pop() || t('sidebar.explorerTitle');
+      : projectName || pathBasename(projectRoot) || t('sidebar.explorerTitle');
 
   if (embeddedSftpOnly) {
     return (

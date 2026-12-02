@@ -454,7 +454,7 @@ pub fn parse_osc7_cwd(osc: &str) -> Option<String> {
     parse_osc7_cwd_for_host(osc, crate::services::env_probe::local_hostname().as_deref())
 }
 
-fn normalize_windows_drive_path(decoded: &str) -> Option<String> {
+pub fn normalize_windows_drive_path(decoded: &str) -> Option<String> {
     let trimmed = decoded.trim().trim_matches('"');
     let rest = trimmed.strip_prefix('/').unwrap_or(trimmed);
     let mut chars = rest.chars();

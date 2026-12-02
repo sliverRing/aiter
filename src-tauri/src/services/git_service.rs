@@ -12,7 +12,7 @@ use crate::services::{
     fs_service::{
         decode_text_bytes, read_bounded_file, resolve_safe_path, trash_entry, MAX_PEEK_READ_BYTES,
     },
-    platform::background_command,
+    platform::{background_command, canonicalize_clean},
 };
 
 pub(crate) fn git_command<S: BuildHasher>(
@@ -86,7 +86,7 @@ pub(crate) fn resolve_repo_toplevel_with_env<S: BuildHasher>(
     if raw.is_empty() {
         return None;
     }
-    Some(PathBuf::from(raw))
+    Some(canonicalize_clean(Path::new(&raw)).unwrap_or_else(|_| PathBuf::from(raw)))
 }
 
 pub(crate) fn has_head_commit_with_env<S: BuildHasher>(

@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import type { LocalePreference, TerminalCursorStyle } from '@/core/contracts/generated';
 import { useI18n } from '@/core/i18n';
 import { isImeComposing } from '@/core/shortcuts/ime';
+import { isMacPlatform } from '@/core/shortcuts/registry';
 import { SkinIcon } from '@/design-system/icons';
 import { SegmentedControl, Switch } from '@/design-system/primitives';
 import { lspClient } from '@/features/peek';
@@ -20,12 +21,49 @@ const SCROLLBACK_OPTIONS = [
   { value: 50_000, label: '50k' },
 ] as const;
 
-const FONT_OPTIONS = [
+const MAC_FONT_OPTIONS = [
   { id: 'default', value: null },
-  { id: 'jetbrains', label: 'JetBrains Mono', value: '"JetBrains Mono", ui-monospace, monospace' },
+  {
+    id: 'jetbrains',
+    label: 'JetBrains Mono',
+    value: '"JetBrains Mono", "Cascadia Mono", Consolas, ui-monospace, monospace',
+  },
   { id: 'sf-mono', label: 'SF Mono', value: '"SF Mono", ui-monospace, monospace' },
-  { id: 'maple', label: 'Maple Mono', value: '"Maple Mono", ui-monospace, monospace' },
+  {
+    id: 'maple',
+    label: 'Maple Mono',
+    value: '"Maple Mono", "Cascadia Mono", Consolas, ui-monospace, monospace',
+  },
   { id: 'menlo', label: 'Menlo', value: 'Menlo, monospace' },
+] as const;
+
+const NON_MAC_FONT_OPTIONS = [
+  { id: 'default', value: null },
+  {
+    id: 'jetbrains',
+    label: 'JetBrains Mono',
+    value: '"JetBrains Mono", "Cascadia Mono", Consolas, ui-monospace, monospace',
+  },
+  {
+    id: 'cascadia-mono',
+    label: 'Cascadia Mono',
+    value: '"Cascadia Mono", "Cascadia Code", Consolas, ui-monospace, monospace',
+  },
+  {
+    id: 'cascadia-code',
+    label: 'Cascadia Code',
+    value: '"Cascadia Code", "Cascadia Mono", Consolas, ui-monospace, monospace',
+  },
+  {
+    id: 'consolas',
+    label: 'Consolas',
+    value: 'Consolas, "Cascadia Mono", ui-monospace, monospace',
+  },
+  {
+    id: 'maple',
+    label: 'Maple Mono',
+    value: '"Maple Mono", "Cascadia Mono", Consolas, ui-monospace, monospace',
+  },
 ] as const;
 
 export function GeneralSettingsTab() {
@@ -122,7 +160,7 @@ export function GeneralSettingsTab() {
         </h3>
         <div className="skin-card-section space-y-2.5 px-4 py-3">
           <div className="flex flex-wrap gap-1.5">
-            {FONT_OPTIONS.map((opt) => {
+            {(isMacPlatform() ? MAC_FONT_OPTIONS : NON_MAC_FONT_OPTIONS).map((opt) => {
               const active = opt.value === null ? monoFont === null : monoFont === opt.value;
               return (
                 <button
@@ -328,14 +366,16 @@ export function GeneralSettingsTab() {
             </div>
           </div>
 
-          <div className="flex items-center justify-between gap-3 px-4 py-3">
-            <span className="text-secondary">{t('settings.general.macOptionIsMetaLabel')}</span>
-            <Switch
-              checked={macOptionIsMeta}
-              onCheckedChange={setMacOptionIsMeta}
-              label={t('settings.general.macOptionIsMetaLabel')}
-            />
-          </div>
+          {isMacPlatform() ? (
+            <div className="flex items-center justify-between gap-3 px-4 py-3">
+              <span className="text-secondary">{t('settings.general.macOptionIsMetaLabel')}</span>
+              <Switch
+                checked={macOptionIsMeta}
+                onCheckedChange={setMacOptionIsMeta}
+                label={t('settings.general.macOptionIsMetaLabel')}
+              />
+            </div>
+          ) : null}
 
           <div className="flex items-center justify-between gap-3 px-4 py-3">
             <span className="text-secondary">{t('settings.general.scrollbackShieldLabel')}</span>

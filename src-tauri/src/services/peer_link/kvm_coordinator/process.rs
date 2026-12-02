@@ -205,20 +205,26 @@ impl KvmCoordinator {
     }
 }
 
-pub(super) fn reap_child_in_background(mut child: Child, graceful: bool) {
+pub(super) struct ManagedKvmChild {
+    pub(super) child: Child,
+    #[cfg(target_os = "windows")]
+    pub(super) _job: Option<crate::services::windows_job::WindowsJobObject>,
+}
+
+pub(super) fn reap_child_in_background(mut managed: ManagedKvmChild, graceful: bool) {
     let _ = std::thread::Builder::new()
         .name("aiter-kvm-reap".into())
         .spawn(move || {
             if graceful {
                 for _ in 0..20 {
-                    if matches!(child.try_wait(), Ok(Some(_))) {
+                    if matches!(managed.child.try_wait(), Ok(Some(_))) {
                         return;
                     }
                     std::thread::sleep(Duration::from_millis(10));
                 }
-                let _ = child.kill();
+                let _ = managed.child.kill();
             }
-            let _ = child.wait();
+            let _ = managed.child.wait();
         });
 }
 

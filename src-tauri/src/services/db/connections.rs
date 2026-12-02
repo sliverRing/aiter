@@ -13,24 +13,28 @@ use crate::contracts::{
 use crate::error::{AppError, ErrorCode};
 use crate::services::config_io::write_json_atomic;
 use crate::services::platform::secret_store::SecretStore;
+use crate::services::platform::{canonicalize_clean, normalize_path_key};
 
 pub const DB_CONNECTIONS_FILE: &str = "connections.json";
 
 pub fn normalize_scope_path(raw: &str) -> String {
-    let trimmed = raw.trim().trim_end_matches('/');
+    let trimmed = raw.trim();
     if trimmed.is_empty() {
         return String::new();
     }
-    fs::canonicalize(trimmed)
-        .map_or_else(|_| trimmed.to_string(), |p| p.to_string_lossy().to_string())
+    let clean = canonicalize_clean(trimmed)
+        .map_or_else(|_| trimmed.to_string(), |p| p.to_string_lossy().to_string());
+    normalize_path_key(&clean)
 }
 
 fn connection_matches_scope(conn: &DbConnectionConfig, normalized_project: Option<&str>) -> bool {
     match normalized_project {
-        Some(project) => conn
-            .pinned_project_roots
-            .iter()
-            .any(|p| normalize_scope_path(p) == project),
+        Some(project) => {
+            let target_key = normalize_path_key(project);
+            conn.pinned_project_roots
+                .iter()
+                .any(|p| normalize_scope_path(p) == target_key)
+        }
         None => conn.pinned_project_roots.is_empty() || conn.workbench_visible,
     }
 }
@@ -368,7 +372,13 @@ pub fn parse_connection_uri(raw: &str) -> Result<DbParsedUri, AppError> {
 
     if matches!(engine, DbEngine::Sqlite | DbEngine::Duckdb) {
         let path_part = rest.split('?').next().unwrap_or(rest).trim();
-        let clean = path_part.strip_prefix("localhost").unwrap_or(path_part);
+        let raw_clean = path_part.strip_prefix("localhost").unwrap_or(path_part);
+        let b = raw_clean.as_bytes();
+        let clean = if b.len() >= 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b':' {
+            &raw_clean[1..]
+        } else {
+            raw_clean
+        };
         let label = Path::new(clean)
             .file_name()
             .and_then(|s| s.to_str())
@@ -749,7 +759,7 @@ fn scan_local_db_files(root: &Path, dir: &Path, depth: u8, out: &mut Vec<DbDisco
                 .strip_prefix(root)
                 .unwrap_or(&path)
                 .to_string_lossy()
-                .to_string();
+                .replace('\\', "/");
             out.push(DbDiscoveredSource {
                 id: format!("file:{rel}"),
                 origin: DbSourceOrigin::LocalFile,
@@ -791,10 +801,17 @@ pub fn scan_competitor_connections(home_dir: &Path) -> Vec<DbImportedConnectionC
     }
 
     // 3. DBeaver modern workspace JSON
-    let dbeaver_paths = [
+    let mut dbeaver_paths = vec![
         home_dir.join("Library/DBeaverData/workspace6/General/.dbeaver/data-sources.json"),
         home_dir.join(".local/share/DBeaverData/workspace6/General/.dbeaver/data-sources.json"),
+        home_dir.join("AppData/Roaming/DBeaverData/workspace6/General/.dbeaver/data-sources.json"),
     ];
+    if let Some(appdata) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
+        dbeaver_paths.push(
+            PathBuf::from(appdata)
+                .join("DBeaverData/workspace6/General/.dbeaver/data-sources.json"),
+        );
+    }
     for dp in dbeaver_paths {
         if let Ok(raw) = fs::read_to_string(&dp) {
             parse_dbeaver_json(&raw, &mut out);
@@ -1069,6 +1086,11 @@ mod tests {
         assert_eq!(redis.redis_db, Some(2));
         assert_eq!(redis.ssl_mode, DbSslMode::Require);
         assert_eq!(redis.suggested_env_tag, DbEnvTag::Staging);
+        let win_sqlite = parse_connection_uri("sqlite:///C:/Users/alice/app.db")?;
+        assert_eq!(
+            win_sqlite.file_path.as_deref(),
+            Some("C:/Users/alice/app.db")
+        );
         Ok(())
     }
 

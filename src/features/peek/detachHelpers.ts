@@ -1,4 +1,5 @@
 import type { PeekDetachedClosedEvent, PeekViewMode } from '@/core/contracts/generated';
+import { isSameFsPath } from '@/core/utils';
 
 export type PeekPresentation = 'overlay' | 'pinned' | 'expanded';
 
@@ -47,7 +48,7 @@ export function resolveReattachPlan(
   if (!detachedWindowLabel || detachedWindowLabel !== event.windowLabel || !snapshot) {
     return null;
   }
-  if (!currentProjectRoot || snapshot.projectRoot !== currentProjectRoot) {
+  if (!currentProjectRoot || !isSameFsPath(snapshot.projectRoot, currentProjectRoot)) {
     return null;
   }
   const relPath = event.relPath ?? snapshot.relPath;

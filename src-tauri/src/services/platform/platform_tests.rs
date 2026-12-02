@@ -267,6 +267,9 @@ fn installs_detects_and_uninstalls_cli_in_temp_dir() -> Result<(), AppError> {
         Some(&win_dir.to_string_lossy()),
     )?;
     assert!(win_installed.installed);
+    let cmd_body = fs::read_to_string(&cmd_candidate).unwrap_or_default();
+    assert!(!cmd_body.contains("\n  shift\r"));
+    assert!(cmd_body.contains("if /I \"%~1\"==\"ctl\""));
     let posix_shim = win_dir.join("aiter");
     assert!(posix_shim.is_file());
     let shim_body = fs::read_to_string(&posix_shim).unwrap_or_default();
@@ -278,4 +281,105 @@ fn installs_detects_and_uninstalls_cli_in_temp_dir() -> Result<(), AppError> {
 
     let _ = fs::remove_dir_all(&root);
     Ok(())
+}
+
+#[test]
+fn normalizes_path_keys_and_checks_containment_cross_platform() {
+    use super::{is_same_or_child_path_with_case, normalize_path_key_with_case};
+
+    assert_eq!(
+        normalize_path_key_with_case(r"\\?\C:\Users\Alice\Repo\", true),
+        "c:/users/alice/repo"
+    );
+    assert_eq!(normalize_path_key_with_case("c:", true), "c:/");
+    assert_eq!(
+        normalize_path_key_with_case(r"\\?\UNC\Server\Share\Sub\", true),
+        "//server/share/sub"
+    );
+    assert_eq!(
+        normalize_path_key_with_case("/Users/Alice/Repo/", false),
+        "/Users/Alice/Repo"
+    );
+    assert_eq!(normalize_path_key_with_case("/", false), "/");
+
+    assert!(is_same_or_child_path_with_case(
+        r"\\?\c:\Users\Alice\Repo\src\main.rs",
+        r"C:\users\alice\repo\",
+        true
+    ));
+    assert!(!is_same_or_child_path_with_case(
+        r"C:\Users\Alice\Repo-Extra",
+        r"C:\Users\Alice\Repo",
+        true
+    ));
+    assert!(is_same_or_child_path_with_case(
+        r"D:\work\file.ts",
+        r"D:\",
+        true
+    ));
+}
+
+#[test]
+fn resolves_windows_home_dir_without_msys_or_slash_fallback() {
+    use super::resolve_home_dir_from_env;
+    use std::ffi::OsStr;
+
+    let exists = |p: &std::path::Path| {
+        matches!(
+            p.to_string_lossy().as_ref(),
+            r"C:\Users\Alice" | r"D:\Users\Bob" | r"C:\Work" | r"C:\Temp" | r"C:\fallback"
+        )
+    };
+
+    // USERPROFILE wins over MSYS HOME even if HOME is set.
+    let p1 = resolve_home_dir_from_env(
+        true,
+        Some(OsStr::new(r"C:\Users\Alice")),
+        Some(OsStr::new("D:")),
+        Some(OsStr::new(r"\Users\Bob")),
+        Some(OsStr::new("/c/Users/Alice")),
+        Some(PathBuf::from(r"C:\Work")),
+        PathBuf::from(r"C:\Temp"),
+        exists,
+    );
+    assert_eq!(p1, PathBuf::from(r"C:\Users\Alice"));
+
+    // Empty USERPROFILE falls back to HOMEDRIVE + HOMEPATH.
+    let p2 = resolve_home_dir_from_env(
+        true,
+        Some(OsStr::new("   ")),
+        Some(OsStr::new("D:")),
+        Some(OsStr::new(r"\Users\Bob")),
+        Some(OsStr::new("/home/msys")),
+        Some(PathBuf::from(r"C:\Work")),
+        PathBuf::from(r"C:\Temp"),
+        exists,
+    );
+    assert_eq!(p2, PathBuf::from(r"D:\Users\Bob"));
+
+    // MSYS HOME (/c/...) is ignored; falls back to current_dir instead of "/".
+    let p3 = resolve_home_dir_from_env(
+        true,
+        None,
+        None,
+        None,
+        Some(OsStr::new("/c/Users/Alice")),
+        Some(PathBuf::from(r"C:\Work")),
+        PathBuf::from(r"C:\Temp"),
+        exists,
+    );
+    assert_eq!(p3, PathBuf::from(r"C:\Work"));
+
+    // No valid home or current_dir falls back to temp_dir rather than "/".
+    let p4 = resolve_home_dir_from_env(
+        true,
+        None,
+        None,
+        None,
+        None,
+        None,
+        PathBuf::from(r"C:\fallback"),
+        |_| false,
+    );
+    assert_eq!(p4, PathBuf::from(r"C:\fallback"));
 }

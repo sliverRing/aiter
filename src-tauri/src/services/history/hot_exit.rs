@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use crate::contracts::HotExitState;
 use crate::error::{AppError, ErrorCode};
 use crate::services::config_io::write_json_atomic;
+use crate::services::platform::{canonicalize_clean, normalize_path_key};
 
 fn fnv1a_hex(input: &str) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
@@ -15,9 +16,9 @@ fn fnv1a_hex(input: &str) -> String {
 }
 
 fn hot_exit_file_path(data_dir: &Path, project_root: &str) -> PathBuf {
-    let canonical = fs::canonicalize(project_root).map_or_else(
-        |_| project_root.trim().trim_end_matches('/').to_string(),
-        |p| p.to_string_lossy().to_string(),
+    let canonical = canonicalize_clean(project_root).map_or_else(
+        |_| normalize_path_key(project_root),
+        |p| normalize_path_key(&p.to_string_lossy()),
     );
     let key = fnv1a_hex(&canonical);
     data_dir.join("hot-exit").join(format!("{key}.json"))

@@ -55,6 +55,12 @@ import {
   windowOpenSshWorkbench,
 } from '@/core/ipc';
 import { showToast } from '@/core/toast';
+import {
+  isAbsoluteOscCwd,
+  isSameFsPath,
+  resolveHomeFallback,
+  toRelativeFsPath,
+} from '@/core/utils';
 import { IconPackProvider } from '@/design-system/icons';
 import { SkinAmbientStage, TooltipLayer } from '@/design-system/primitives';
 import { CommandPaletteModal, QuickOpenModal } from '@/features/command-palette';
@@ -102,6 +108,7 @@ import {
   buildLastLayout,
   captureLayoutSyncWithGhostTails,
   evaluateSshSplitRightGuard,
+  tryInjectDroppedFiles,
   useDraftStore,
   useTerminalStore,
 } from '@/features/terminal';
@@ -239,11 +246,11 @@ function WorkspaceApp() {
             await launchPendingSsh(focusHostParam);
           }
         } else if (isScratch) {
-          ws.enterScratchHome(bootCtx?.homeDir || '/', scratchCwd);
+          ws.enterScratchHome(resolveHomeFallback(bootCtx?.homeDir), scratchCwd);
         } else if (bootCtx?.pendingProjectPath) {
           await ws.initWindow(bootCtx.pendingProjectPath);
         } else if (bootCtx?.pendingScratch) {
-          ws.enterScratchHome(bootCtx.homeDir || '/');
+          ws.enterScratchHome(resolveHomeFallback(bootCtx.homeDir));
         } else if (bootCtx?.pendingSshHost != null) {
           await launchPendingSsh(bootCtx.pendingSshHost);
         } else {
@@ -258,7 +265,7 @@ function WorkspaceApp() {
             const others = restorePlan.windows.filter((w) => w !== primary);
             let closeIdleMainAfterSpawn = false;
             if (primary?.workspaceKind === 'scratch-home') {
-              ws.enterScratchHome(bootCtx?.homeDir || '/', primary.scratchCwd);
+              ws.enterScratchHome(resolveHomeFallback(bootCtx?.homeDir), primary.scratchCwd);
             } else if (primary?.workspaceKind === 'database-workbench') {
               ws.enterDatabaseWorkbench();
             } else if (primary?.workspaceKind === 'ssh-workbench') {
@@ -349,7 +356,7 @@ function WorkspaceApp() {
         const focusedPane = activeTab ? term.panes[activeTab.focusedPaneId] : undefined;
         const isFocusedPty = focusedPane?.ptyId === evt.ptyId;
         const ws = useWorkspaceStore.getState();
-        if (ws.workspaceKind === 'scratch-home' && isFocusedPty && evt.cwd.startsWith('/')) {
+        if (ws.workspaceKind === 'scratch-home' && isFocusedPty && isAbsoluteOscCwd(evt.cwd)) {
           void windowMarkScratch(ws.windowLabel, evt.cwd).catch(() => {});
         } else if (
           ws.workspaceKind === 'remote-sftp' &&
@@ -409,14 +416,8 @@ function WorkspaceApp() {
         const resolveRel = (raw: string | null | undefined): string | null => {
           const clean = (raw ?? '').trim();
           if (!clean) return null;
-          const isAbs = clean.startsWith('/') || /^[A-Za-z]:[\\/]/.test(clean);
-          if (isAbs) {
-            if (wsRoot && (clean.startsWith(`${wsRoot}/`) || clean.startsWith(`${wsRoot}\\`))) {
-              return clean.slice(wsRoot.length + 1).replace(/\\/g, '/');
-            }
-            return null;
-          }
-          return clean.replace(/^\.\/+/, '');
+          if (!wsRoot) return clean.replace(/\\/g, '/').replace(/^\.\//, '');
+          return toRelativeFsPath(clean, wsRoot);
         };
         if (evt.action === 'peek' || evt.action === 'diff') {
           const rel = resolveRel(evt.path);
@@ -492,12 +493,7 @@ function WorkspaceApp() {
         if (!wsRoot) return;
         const clean = evt.path.trim();
         if (!clean) return;
-        const isAbs = clean.startsWith('/') || /^[A-Za-z]:[\\/]/.test(clean);
-        const rel = isAbs
-          ? clean.startsWith(`${wsRoot}/`) || clean.startsWith(`${wsRoot}\\`)
-            ? clean.slice(wsRoot.length + 1).replace(/\\/g, '/')
-            : ''
-          : clean.replace(/^\.\/+/, '');
+        const rel = toRelativeFsPath(clean, wsRoot);
         if (!rel) return;
         void openWorkspaceFile(rel, {
           projectRoot: wsRoot,
@@ -520,7 +516,7 @@ function WorkspaceApp() {
       }),
       onGitStatusChanged((evt) => {
         const tree = useTreeStore.getState();
-        if (tree.projectRoot === evt.projectRoot) void tree.refreshGitStatus();
+        if (isSameFsPath(tree.projectRoot, evt.projectRoot)) void tree.refreshGitStatus();
       }),
       onPeekDetachedClosed((evt) => {
         void usePeekStore.getState().handleDetachedClosed(evt);
@@ -640,16 +636,21 @@ function WorkspaceApp() {
           showToast(formatAppError(normalizeIpcError(err), translate()), 'error');
         });
       }),
-      onWindowFileDrop((paths) => {
+      onWindowFileDrop((paths, position) => {
         const firstPath = paths[0];
         if (!firstPath) return;
         // Peer Link modal routes dropped files to the device under the cursor instead.
         if (usePeerLinkStore.getState().modalOpen) return;
         const ws = useWorkspaceStore.getState();
-        if (ws.workspaceKind === 'remote-sftp') {
+        if (ws.workspaceKind === 'remote-sftp' || ws.workspaceKind === 'ssh-workbench') {
+          const hostId =
+            ws.workspaceKind === 'ssh-workbench'
+              ? useRemoteStore.getState().workbenchSftpBinding?.hostId
+              : undefined;
+          if (ws.workspaceKind === 'ssh-workbench' && !hostId) return;
           void Promise.all(
             paths.map((p) =>
-              sftpUpload(p, '').then(
+              sftpUpload(p, '', hostId).then(
                 (res) =>
                   showToast(
                     translate()('sftp.uploadSuccessToast', { path: res.remotePath }),
@@ -662,31 +663,27 @@ function WorkspaceApp() {
           ).then(() => void useTreeStore.getState().loadDir(''));
           return;
         }
-        if (ws.workspaceKind === 'ssh-workbench') {
-          const binding = useRemoteStore.getState().workbenchSftpBinding;
-          if (!binding) return;
-          void Promise.all(
-            paths.map((p) =>
-              sftpUpload(p, '', binding.hostId).then(
-                (res) =>
-                  showToast(
-                    translate()('sftp.uploadSuccessToast', { path: res.remotePath }),
-                    'info',
-                  ),
-                (err: unknown) =>
-                  showToast(formatAppError(normalizeIpcError(err), translate()), 'error'),
-              ),
-            ),
-          ).then(() => void useTreeStore.getState().loadDir(''));
+        const term = useTerminalStore.getState();
+        if (
+          ws.workspaceKind !== 'welcome' &&
+          tryInjectDroppedFiles(paths, ws.projectRoot, term, position)
+        ) {
           return;
         }
-        const busy = useTerminalStore.getState().countBusyTotal();
-        const mode = ws.projectRoot === null && busy === 0 ? 'replace' : 'new-window';
+        const mode =
+          ws.projectRoot === null && term.countBusyTotal() === 0 ? 'replace' : 'new-window';
         void ws.openProjectPath(firstPath, mode).catch((err: unknown) => {
+          if (
+            ws.workspaceKind !== 'welcome' &&
+            tryInjectDroppedFiles(paths, ws.projectRoot, term, position, true)
+          ) {
+            return;
+          }
           showToast(formatAppError(normalizeIpcError(err), translate()), 'error');
         });
       }),
       onWindowCloseRequested(() => requestCloseCurrentWorkspace()),
+      useTerminalStore.getState().subscribeCrossWindowExactLaunch(),
     ]).then((fns) => {
       if (cancelled) {
         for (const unlisten of fns) unlisten();
@@ -746,7 +743,10 @@ function WorkspaceApp() {
     const ws = useWorkspaceStore.getState();
     useTerminalStore
       .getState()
-      .initForScratch(usePresetStore.getState().presets, ws.scratchInitialCwd || ws.homeDir || '/');
+      .initForScratch(
+        usePresetStore.getState().presets,
+        ws.scratchInitialCwd || resolveHomeFallback(ws.homeDir),
+      );
   }, [workspaceKind, projectRoot, presetsLoaded, bootReady]);
 
   useEffect(() => {
@@ -786,7 +786,7 @@ function WorkspaceApp() {
           const ws = useWorkspaceStore.getState();
           useTerminalStore
             .getState()
-            .initForScratch(usePresetStore.getState().presets, ws.homeDir || '/');
+            .initForScratch(usePresetStore.getState().presets, resolveHomeFallback(ws.homeDir));
         }
       }
     }
@@ -1003,7 +1003,7 @@ function WorkspaceApp() {
       !ws.projectRoot &&
       (ws.workspaceKind === 'welcome' || ws.workspaceKind === 'database-workbench')
     ) {
-      const cwd = ws.homeDir || '/';
+      const cwd = resolveHomeFallback(ws.homeDir);
       if (ws.workspaceKind === 'welcome') {
         scratchInitializedRef.current = true;
         ws.enterScratchHome(cwd);

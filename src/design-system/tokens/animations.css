@@ -177,7 +177,6 @@
   .overlay-sheet {
     transition: opacity var(--duration-panel) var(--ease-snappy), transform var(--duration-panel)
       var(--ease-snappy);
-    will-change: transform, opacity;
   }
 
   .overlay-sheet[data-phase="entering"] {
@@ -199,7 +198,6 @@
   .peek-slide {
     transition: opacity var(--duration-panel) var(--ease-snappy), transform var(--duration-panel)
       var(--ease-snappy);
-    will-change: transform, opacity;
   }
 
   .peek-slide[data-side="right"][data-phase="entering"],
@@ -234,7 +232,6 @@
   .drawer-slide-right {
     transition: opacity var(--duration-panel) var(--ease-snappy), transform var(--duration-panel)
       var(--ease-snappy);
-    will-change: transform, opacity;
   }
 
   .drawer-slide-right[data-phase="entering"],
@@ -251,6 +248,16 @@
   .drawer-slide-up {
     transition: opacity var(--duration-panel) var(--ease-snappy), transform var(--duration-panel)
       var(--ease-snappy);
+  }
+
+  .overlay-sheet[data-phase="entering"],
+  .overlay-sheet[data-phase="exiting"],
+  .peek-slide[data-phase="entering"],
+  .peek-slide[data-phase="exiting"],
+  .drawer-slide-right[data-phase="entering"],
+  .drawer-slide-right[data-phase="exiting"],
+  .drawer-slide-up[data-phase="entering"],
+  .drawer-slide-up[data-phase="exiting"] {
     will-change: transform, opacity;
   }
 

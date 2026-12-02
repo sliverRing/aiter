@@ -96,11 +96,11 @@ export async function onWindowCloseRequested(
 }
 
 export async function onWindowFileDrop(
-  onPathsDropped: (paths: string[]) => void,
+  onPathsDropped: (paths: string[], position?: { x: number; y: number }) => void,
 ): Promise<UnlistenFn> {
   return getCurrentWindow().onDragDropEvent((event) => {
     if (event.payload.type === 'drop' && event.payload.paths.length > 0) {
-      onPathsDropped(event.payload.paths);
+      onPathsDropped(event.payload.paths, event.payload.position);
     }
   });
 }

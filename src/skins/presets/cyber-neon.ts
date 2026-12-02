@@ -1,4 +1,5 @@
 import type { SkinDefinition } from '@/core/contracts/generated';
+import { MONO_FONT_FALLBACK, UI_FONT_STACK } from './fontStacks';
 
 export const cyberNeonSkin: SkinDefinition = {
   meta: {
@@ -48,10 +49,10 @@ export const cyberNeonSkin: SkinDefinition = {
     specularBorder: 'rgba(0, 229, 255, 0.24)',
   },
   typography: {
-    uiFont:
-      '"SF Pro Text", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", sans-serif',
-    displayFont: '"Oxanium", "PingFang SC", sans-serif',
-    monoFontFallback: '"JetBrains Mono", "SF Mono", "Maple Mono", ui-monospace, Menlo, monospace',
+    uiFont: UI_FONT_STACK,
+    displayFont:
+      '"Oxanium", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif',
+    monoFontFallback: MONO_FONT_FALLBACK,
   },
   icons: {
     packId: 'cyber-neon',

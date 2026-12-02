@@ -2,8 +2,10 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 
 static SI_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+static SI_WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreparedShellLaunch {
@@ -287,11 +289,16 @@ pub fn shell_quote(raw: &str) -> String {
     format!("'{}'", raw.replace('\'', "'\"'\"'"))
 }
 
+fn is_transient_rename_err(err: &std::io::Error) -> bool {
+    err.kind() == std::io::ErrorKind::PermissionDenied || matches!(err.raw_os_error(), Some(5 | 32))
+}
+
 fn write_if_changed(path: &Path, content: &str) -> std::io::Result<()> {
-    if let Ok(existing) = fs::read_to_string(path) {
-        if existing == content {
-            return Ok(());
-        }
+    let _lock = SI_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if fs::read_to_string(path).is_ok_and(|existing| existing == content) {
+        return Ok(());
     }
     let seq = SI_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("si");
@@ -300,9 +307,17 @@ fn write_if_changed(path: &Path, content: &str) -> std::io::Result<()> {
         let _ = fs::remove_file(&tmp_path);
         return Err(err);
     }
-    if let Err(err) = fs::rename(&tmp_path, path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(err);
+    for attempt in 0..5 {
+        match fs::rename(&tmp_path, path) {
+            Ok(()) => return Ok(()),
+            Err(err) if attempt < 4 && is_transient_rename_err(&err) => {
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+            Err(err) => {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(err);
+            }
+        }
     }
     Ok(())
 }
@@ -682,8 +697,14 @@ mod tests {
             std::path::Path::new("C:\\Users\\dev\\.aiter\\init.bash"),
             std::path::Path::new("C:\\Program Files\\Aiter\\aiter-ctl.exe"),
         );
-        assert_eq!(launch.argv[0], "-i");
+        assert_eq!(launch.argv[0], "--norc");
         assert_eq!(launch.argv[1], "-c");
+        let temp_restore_pos = launch.argv[2].find("AITER_WIN_TEMP");
+        let runner_pos = launch.argv[2].find("$AITER_PTY_RUNNER");
+        assert!(
+            matches!((temp_restore_pos, runner_pos), (Some(a), Some(b)) if a < b),
+            "TEMP must be restored before launching $AITER_PTY_RUNNER"
+        );
         assert!(launch.argv[2].contains("MSYS_NO_PATHCONV=1"));
         assert!(launch.argv[2].contains("exec \"$0\" --rcfile"));
         assert_eq!(

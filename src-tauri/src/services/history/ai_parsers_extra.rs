@@ -10,8 +10,8 @@ use serde_json::Value;
 use crate::contracts::{AiSessionMessage, SessionCliKind};
 
 use super::ai_parsers::{
-    clean_single_line, finalize_parsed, make_session_message, truncate_chars, ParsedAiSession,
-    SessionMetaInput,
+    clean_single_line, finalize_parsed, is_absolute_local_path, make_session_message,
+    normalize_history_path, truncate_chars, ParsedAiSession, SessionMetaInput,
 };
 
 #[derive(Debug, Clone, Default)]
@@ -55,7 +55,7 @@ pub fn decode_file_uri_to_path(raw_uri: &str) -> Option<String> {
     {
         path_str.remove(0);
     }
-    let clean = path_str.trim_end_matches('/').to_string();
+    let clean = normalize_history_path(&path_str, false);
     (!clean.is_empty()).then_some(clean)
 }
 
@@ -208,7 +208,7 @@ pub fn load_antigravity_hints(home_dir: &Path) -> HashMap<String, AgyHint> {
         if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(&raw) {
             for (k, v) in obj {
                 if let Some(cid_str) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                    if k.starts_with('/') {
+                    if is_absolute_local_path(&k) {
                         map.entry(cid_str.to_string()).or_default().cwd = Some(k);
                     }
                 } else if let Some(cid_str) = v
@@ -219,7 +219,7 @@ pub fn load_antigravity_hints(home_dir: &Path) -> HashMap<String, AgyHint> {
                     .filter(|s| !s.is_empty())
                 {
                     let entry = map.entry(cid_str.to_string()).or_default();
-                    if k.starts_with('/') && entry.cwd.is_none() {
+                    if is_absolute_local_path(&k) && entry.cwd.is_none() {
                         entry.cwd = Some(k);
                     }
                     if let Some(ws) = v.get("workspace").and_then(Value::as_str) {
@@ -270,27 +270,61 @@ fn extract_user_request_tag(raw: &str) -> String {
 
 fn infer_repo_root_from_tool_path(raw_arg: &str) -> Option<String> {
     let unquoted = raw_arg.trim().trim_matches('"').trim();
-    if !unquoted.starts_with('/')
-        || unquoted.contains("/.gemini/antigravity")
-        || unquoted.starts_with("/tmp/")
+    if !is_absolute_local_path(unquoted) {
+        return None;
+    }
+    let clean = normalize_history_path(unquoted, false);
+    let clean_lower = clean.to_ascii_lowercase();
+    if clean.is_empty()
+        || clean_lower.contains("/.gemini/antigravity")
+        || clean_lower.starts_with("/tmp/")
+        || clean_lower.contains("/appdata/local/temp/")
+        || clean_lower.contains("/windows/temp/")
     {
         return None;
     }
-    let p = Path::new(unquoted);
-    let mut cur = if p.is_dir() { Some(p) } else { p.parent() };
+    let mut cur = if Path::new(&clean).is_dir() {
+        Some(clean)
+    } else {
+        clean.rsplit_once('/').map(|(parent, _)| {
+            if parent.is_empty() {
+                "/".to_string()
+            } else if parent.len() == 2 && parent.ends_with(':') {
+                format!("{parent}/")
+            } else {
+                parent.to_string()
+            }
+        })
+    };
     let mut fallback_dir: Option<String> = None;
     while let Some(dir) = cur {
-        let dir_str = dir.to_string_lossy();
-        if dir_str == "/" || dir_str == "/Users" || dir_str == "/Volumes" {
+        let lower = dir.to_ascii_lowercase();
+        let is_win_root = lower.len() == 3 && lower.ends_with(":/");
+        let is_win_users = lower.len() == 8
+            && lower.as_bytes().get(1) == Some(&b':')
+            && lower.ends_with(":/users");
+        if dir == "/"
+            || dir == "/Users"
+            || dir == "/Volumes"
+            || dir == "/home"
+            || is_win_root
+            || is_win_users
+        {
             break;
         }
         if fallback_dir.is_none() {
-            fallback_dir = Some(dir_str.to_string());
+            fallback_dir = Some(dir.clone());
         }
-        if dir.join(".git").exists() {
-            return Some(dir_str.to_string());
+        if Path::new(&dir).join(".git").exists() {
+            return Some(dir);
         }
-        cur = dir.parent();
+        cur = dir.rsplit_once('/').and_then(|(parent, _)| {
+            if parent.is_empty() || (parent.len() == 2 && parent.ends_with(':')) {
+                None
+            } else {
+                Some(parent.to_string())
+            }
+        });
     }
     fallback_dir
 }
@@ -698,12 +732,21 @@ pub fn discover_known_project_roots(
     let mut seen: HashSet<String> = HashSet::new();
     let mut roots: Vec<String> = Vec::new();
     let mut push_root = |raw: &str| {
-        let trimmed = raw.trim().trim_end_matches('/');
-        if trimmed.is_empty() || !trimmed.starts_with('/') {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || !is_absolute_local_path(trimmed) {
             return;
         }
-        if seen.insert(trimmed.to_string()) {
-            roots.push(trimmed.to_string());
+        let norm = normalize_history_path(trimmed, cfg!(windows));
+        if norm.is_empty() {
+            return;
+        }
+        let dedup_key = if norm.as_bytes().get(1) == Some(&b':') {
+            norm.to_ascii_lowercase()
+        } else {
+            norm.clone()
+        };
+        if seen.insert(dedup_key) {
+            roots.push(norm);
         }
     };
 

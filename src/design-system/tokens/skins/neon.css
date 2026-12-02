@@ -25,6 +25,8 @@
     --surface-card-hover: #14243c;
     --surface-pill: #11162b;
     --surface-pill-hover: #172a45;
+    --btn-secondary-bg: #122038;
+    --btn-secondary-hover: #1a2f52;
   }
 
   :root[data-chrome-style="neon"] .neon-hud-ruler {

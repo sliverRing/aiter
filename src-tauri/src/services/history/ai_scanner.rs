@@ -13,10 +13,10 @@ use crate::contracts::{
     SessionCliKind,
 };
 use crate::error::{AppError, ErrorCode};
-use crate::services::platform::background_command;
+use crate::services::platform::{background_command, canonicalize_clean};
 use crate::services::pty_service::agy_log_path_for_pty;
 
-use super::ai_parsers::{clean_single_line, parse_session_file, truncate_chars};
+use super::ai_parsers::{clean_single_line, cwd_matches_root, parse_session_file, truncate_chars};
 use super::ai_parsers_extra::{
     discover_known_project_roots, extract_active_agy_conversation_from_log, load_antigravity_hints,
     parse_aider_slice_file, parse_antigravity_jsonl, read_opencode_session_messages,
@@ -46,24 +46,12 @@ pub fn parse_cli_kind(raw: &str) -> SessionCliKind {
     }
 }
 
-fn cwd_matches_root(cwd: &str, root: &str) -> bool {
-    let norm_cwd = cwd.trim().trim_end_matches('/');
-    let norm_root = root.trim().trim_end_matches('/');
-    if norm_cwd.is_empty() || norm_root.is_empty() {
-        return false;
-    }
-    norm_cwd == norm_root
-        || norm_cwd
-            .strip_prefix(norm_root)
-            .is_some_and(|rest| rest.starts_with('/'))
-}
-
 pub fn resolve_git_worktree_roots(project_root: &str, path_env: Option<&str>) -> Vec<String> {
     let mut roots = Vec::new();
-    let canon_main = fs::canonicalize(project_root)
-        .unwrap_or_else(|_| PathBuf::from(project_root))
-        .to_string_lossy()
-        .to_string();
+    let canon_main = canonicalize_clean(project_root).map_or_else(
+        |_| project_root.to_string(),
+        |p| p.to_string_lossy().to_string(),
+    );
     roots.push(canon_main);
 
     let merged_path = crate::services::env_probe::merge_fallback_paths(path_env.unwrap_or(""));
@@ -83,10 +71,8 @@ pub fn resolve_git_worktree_roots(project_root: &str, path_env: Option<&str>) ->
         if let Some(raw_path) = line.strip_prefix("worktree ") {
             let trimmed = raw_path.trim();
             if !trimmed.is_empty() {
-                let norm = fs::canonicalize(trimmed)
-                    .unwrap_or_else(|_| PathBuf::from(trimmed))
-                    .to_string_lossy()
-                    .to_string();
+                let norm = canonicalize_clean(trimmed)
+                    .map_or_else(|_| trimmed.to_string(), |p| p.to_string_lossy().to_string());
                 if !roots.contains(&norm) {
                     roots.push(norm);
                 }
@@ -275,7 +261,9 @@ pub fn load_scan_snapshot(
     extra_roots: &[String],
 ) -> AiScanSnapshot {
     let mut known_mtimes = HashMap::new();
-    if let Ok(mut stmt) = conn.prepare("SELECT source_path, source_mtime FROM ai_sessions") {
+    if let Ok(mut stmt) =
+        conn.prepare("SELECT source_path, source_mtime FROM ai_sessions WHERE cwd != ''")
+    {
         if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
         {
             for (src, mt) in rows.flatten() {
@@ -459,68 +447,76 @@ pub fn scan_ai_sessions(
 }
 
 fn collect_opencode_upserts(home_dir: &Path, out: &mut Vec<StagedAiSessionUpsert>) {
-    let base = home_dir.join(".local/share/opencode");
-    if !base.is_dir() {
-        return;
+    let mut candidate_dirs = vec![home_dir.join(".local/share/opencode")];
+    if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+        let win_dir = PathBuf::from(local_app_data).join("opencode");
+        if !candidate_dirs.contains(&win_dir) {
+            candidate_dirs.push(win_dir);
+        }
     }
-    let Ok(entries) = fs::read_dir(&base) else {
-        return;
-    };
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-        if !path.is_file() || (ext != "db" && ext != "sqlite") {
+    for base in candidate_dirs {
+        if !base.is_dir() {
             continue;
         }
-        let Ok(oc_conn) = Connection::open_with_flags(&path, flags) else {
+        let Ok(entries) = fs::read_dir(&base) else {
             continue;
         };
-        let _ = oc_conn.busy_timeout(std::time::Duration::from_millis(1500));
-        let Ok(mut stmt) = oc_conn.prepare(
-            "SELECT id, COALESCE(directory, ''), COALESCE(title, 'OpenCode session'), COALESCE(time_updated, 0)
-             FROM session ORDER BY time_updated DESC LIMIT 60",
-        ) else {
-            continue;
-        };
-        let Ok(rows) = stmt.query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, i64>(3)?,
-            ))
-        }) else {
-            continue;
-        };
-        let src_str = path.to_string_lossy().to_string();
-        for row in rows.flatten() {
-            let (sid, cwd, title, ts_ms) = row;
-            if sid.trim().is_empty() {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+            if !path.is_file() || (ext != "db" && ext != "sqlite") {
                 continue;
             }
-            let secs = if ts_ms > 10_000_000_000 {
-                ts_ms / 1000
-            } else {
-                ts_ms
+            let Ok(oc_conn) = Connection::open_with_flags(&path, flags) else {
+                continue;
             };
-            let updated_at = chrono::DateTime::<chrono::Utc>::from_timestamp(secs, 0)
-                .map_or_else(|| chrono::Utc::now().to_rfc3339(), |dt| dt.to_rfc3339());
-            let oc_msgs = read_opencode_session_messages(&path, &sid);
-            let (clean_title, preview, msg_cnt) = summarize_opencode_messages(&title, &oc_msgs);
-            out.push(StagedAiSessionUpsert {
-                row_id: format!("opencode:{sid}"),
-                cli_str: "opencode".to_string(),
-                session_id: sid,
-                cwd,
-                git_branch: None,
-                title: clean_title,
-                preview,
-                message_count: i64::from(msg_cnt),
-                source_path: src_str.clone(),
-                updated_at,
-                source_mtime: ts_ms,
-            });
+            let _ = oc_conn.busy_timeout(std::time::Duration::from_millis(1500));
+            let Ok(mut stmt) = oc_conn.prepare(
+                "SELECT id, COALESCE(directory, ''), COALESCE(title, 'OpenCode session'), COALESCE(time_updated, 0)
+                 FROM session ORDER BY time_updated DESC LIMIT 60",
+            ) else {
+                continue;
+            };
+            let Ok(rows) = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            }) else {
+                continue;
+            };
+            let src_str = path.to_string_lossy().to_string();
+            for row in rows.flatten() {
+                let (sid, cwd, title, ts_ms) = row;
+                if sid.trim().is_empty() {
+                    continue;
+                }
+                let secs = if ts_ms > 10_000_000_000 {
+                    ts_ms / 1000
+                } else {
+                    ts_ms
+                };
+                let updated_at = chrono::DateTime::<chrono::Utc>::from_timestamp(secs, 0)
+                    .map_or_else(|| chrono::Utc::now().to_rfc3339(), |dt| dt.to_rfc3339());
+                let oc_msgs = read_opencode_session_messages(&path, &sid);
+                let (clean_title, preview, msg_cnt) = summarize_opencode_messages(&title, &oc_msgs);
+                out.push(StagedAiSessionUpsert {
+                    row_id: format!("opencode:{sid}"),
+                    cli_str: "opencode".to_string(),
+                    session_id: sid,
+                    cwd,
+                    git_branch: None,
+                    title: clean_title,
+                    preview,
+                    message_count: i64::from(msg_cnt),
+                    source_path: src_str.clone(),
+                    updated_at,
+                    source_mtime: ts_ms,
+                });
+            }
         }
     }
 }

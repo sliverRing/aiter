@@ -27,6 +27,14 @@ fn config_error(err: io::Error) -> AppError {
     AppError::new(ErrorCode::ConfigIoError, err.to_string())
 }
 
+fn normalize_windows_dir(raw: &str) -> String {
+    dunce::simplified(Path::new(raw))
+        .components()
+        .collect::<PathBuf>()
+        .display()
+        .to_string()
+}
+
 fn target(raw: &str) -> Result<String, AppError> {
     let dir = dunce::simplified(Path::new(raw));
     if !dir.is_absolute() || !dir.is_dir() || raw.contains(['\0', '\r', '\n', '"']) {
@@ -35,7 +43,7 @@ fn target(raw: &str) -> Result<String, AppError> {
             "Invalid PATH directory",
         ));
     }
-    Ok(dir.display().to_string())
+    Ok(normalize_windows_dir(raw))
 }
 
 fn encode_entry(dir: &str) -> String {
@@ -281,7 +289,8 @@ pub fn apply_path_register(target_dir: &str) -> Result<PathRegisterResult, AppEr
 }
 
 pub fn undo_path_register(target_dir: &str) -> Result<PathRegisterResult, AppError> {
-    update(Change::Remove(target_dir))
+    let normalized = normalize_windows_dir(target_dir);
+    update(Change::Remove(&normalized))
 }
 
 #[cfg(test)]

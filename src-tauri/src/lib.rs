@@ -34,9 +34,7 @@ pub(crate) mod lib_helpers {
     use std::path::PathBuf;
 
     pub fn resolved_home_dir() -> PathBuf {
-        std::env::var_os("HOME")
-            .or_else(|| std::env::var_os("USERPROFILE"))
-            .map_or_else(|| PathBuf::from("/"), PathBuf::from)
+        crate::services::platform::resolve_home_dir_path()
     }
 }
 
@@ -240,12 +238,7 @@ pub(crate) fn collect_open_workspace_windows(
             if kind == WorkspaceKind::Welcome {
                 return None;
             }
-            let scale = win.scale_factor().unwrap_or(1.0);
-            let pos = win
-                .outer_position()
-                .ok()
-                .map(|p| p.to_logical::<i32>(scale));
-            let size = win.inner_size().ok().map(|s| s.to_logical::<u32>(scale));
+            let (x, y, width, height, maximized) = shell::tray::capture_window_geometry(&win);
             Some(SavedWindowEntry {
                 window_label: lbl.clone(),
                 workspace_kind: kind,
@@ -262,10 +255,11 @@ pub(crate) fn collect_open_workspace_windows(
                     .then_some(project_root)
                     .flatten(),
                 focused: win.is_focused().unwrap_or(false),
-                x: pos.map(|p| p.x),
-                y: pos.map(|p| p.y),
-                width: size.map(|s| s.width),
-                height: size.map(|s| s.height),
+                x,
+                y,
+                width,
+                height,
+                maximized,
             })
         })
         .collect();
@@ -393,7 +387,13 @@ fn open_launch_targets(app_handle: &tauri::AppHandle, targets: Vec<OpenTarget>) 
 
 fn handle_app_run_event(app_handle: &tauri::AppHandle, event: &RunEvent) {
     match event {
-        RunEvent::ExitRequested { .. } => save_quit_session(app_handle),
+        RunEvent::ExitRequested { code, api, .. } => {
+            if shell::tray::should_prevent_exit_to_tray(app_handle, *code) {
+                api.prevent_exit();
+                return;
+            }
+            save_quit_session(app_handle);
+        }
         RunEvent::Exit => {
             save_quit_session(app_handle);
             let state = app_handle.state::<AppState>();
@@ -435,7 +435,10 @@ fn setup_app(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let data_dir = app.path().app_data_dir()?;
     #[cfg(windows)]
-    services::windows_git_runtime::ensure_runtime_extracted_async(app.path().resource_dir().ok());
+    services::windows_git_runtime::ensure_runtime_extracted_async(
+        app.path().resource_dir().ok(),
+        env_service.clone(),
+    );
     let pty_manager = Arc::new(PortablePtyManager::new(
         env_service.clone(),
         data_dir.join("shell-integration"),
@@ -532,17 +535,7 @@ pub fn run() {
     let background_login =
         platform::login_startup::is_background_login(&std::env::args().collect::<Vec<_>>());
     let mut context = tauri::generate_context!();
-    if background_login {
-        if let Some(main) = context
-            .config_mut()
-            .app
-            .windows
-            .iter_mut()
-            .find(|w| w.label == "main")
-        {
-            main.create = false;
-        }
-    }
+    shell::quick_terminal::configure_initial_main_window(&mut context, background_login);
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]
     let builder = builder.activate_ignoring_other_apps(!background_login);

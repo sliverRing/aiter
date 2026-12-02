@@ -3,6 +3,7 @@ import type { IBufferLine, IBufferRange, IDisposable, ILinkHandler, Terminal } f
 import {
   clipboardReadText,
   clipboardSaveImage,
+  clipboardWriteText,
   ptyAck,
   ptyWrite,
   sftpUploadTempImage,
@@ -13,6 +14,8 @@ import {
   findTerminalLinksInLine,
   formatImagePasteRef,
   parseTerminalLinkTarget,
+  toRelativeFsPath,
+  trimSelectionTrailingSpaces,
   wrapBracketedPaste,
 } from '@/core/utils';
 import type { PaneLaunchSpec } from './storeHelpers';
@@ -21,6 +24,77 @@ import type { TerminalHoverPopup } from './terminalHoverPopup';
 const encoder = new TextEncoder();
 const paneTailReaders = new Map<string, (maxLines: number) => string[]>();
 const paneFocusTargets = new Map<string, () => void>();
+const paneEditHandlers = new Map<string, PaneEditHandler>();
+
+export interface PaneEditHandler {
+  copySelection: () => boolean;
+  pasteClipboard: () => void;
+  selectAll: () => void;
+}
+
+export function registerPaneEditHandler(paneId: string, handler: PaneEditHandler): () => void {
+  paneEditHandlers.set(paneId, handler);
+  return () => {
+    if (paneEditHandlers.get(paneId) === handler) {
+      paneEditHandlers.delete(paneId);
+    }
+  };
+}
+
+export function runPaneEditAction(
+  paneId: string,
+  action: 'copy' | 'paste' | 'select-all',
+): boolean {
+  const handler = paneEditHandlers.get(paneId);
+  if (!handler) return false;
+  if (action === 'copy') return handler.copySelection();
+  if (action === 'paste') {
+    handler.pasteClipboard();
+    return true;
+  }
+  handler.selectAll();
+  return true;
+}
+
+export function createXtermEditHandler(opts: {
+  term: Terminal;
+  getProjectRoot: () => string;
+  getPtyId: () => string | null;
+  launchSpec: PaneLaunchSpec;
+  writeText: (payload: string) => void;
+  onCopied: (chars: number) => void;
+  onImagePasted: (fileName: string) => void;
+  onError: (err: unknown) => void;
+  onCopyFailed: () => void;
+}): PaneEditHandler {
+  return {
+    copySelection: () => {
+      if (!opts.term.hasSelection()) return false;
+      const selected = trimSelectionTrailingSpaces(opts.term.getSelection());
+      opts.term.clearSelection();
+      void clipboardWriteText(selected).then(
+        () => opts.onCopied(selected.length),
+        opts.onCopyFailed,
+      );
+      return true;
+    },
+    pasteClipboard: () => {
+      void pasteClipboardIntoTerminal({
+        projectRoot: opts.getProjectRoot(),
+        term: opts.term,
+        getPtyId: opts.getPtyId,
+        launchSpec: opts.launchSpec,
+        writeText: opts.writeText,
+        onImagePasted: opts.onImagePasted,
+        onError: opts.onError,
+      });
+    },
+    selectAll: () => {
+      opts.term.selectAll();
+      opts.term.focus();
+    },
+  };
+}
 
 export function registerPaneFocusTarget(paneId: string, focusFn: () => void): () => void {
   paneFocusTargets.set(paneId, focusFn);
@@ -338,6 +412,52 @@ export function handleTerminalImagePaste(
     .catch((err: unknown) => onError(err));
 }
 
+export function normalizeTerminalPastePayload(text: string, bracketedPasteMode: boolean): string {
+  return bracketedPasteMode ? wrapBracketedPaste(text) : text.replace(/\r\n|\n/g, '\r');
+}
+
+export function resolveDroppedTerminalPaneId(
+  position?: { x: number; y: number } | null,
+): string | null {
+  if (!position || typeof document === 'undefined') return null;
+  const dpr =
+    typeof window !== 'undefined' && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
+  const candidates: Array<[number, number]> =
+    dpr !== 1
+      ? [
+          [position.x / dpr, position.y / dpr],
+          [position.x, position.y],
+        ]
+      : [[position.x, position.y]];
+  for (const [x, y] of candidates) {
+    const hit = document.elementFromPoint(x, y)?.closest<HTMLElement>('[data-pane-id]')
+      ?.dataset.paneId;
+    if (hit) return hit;
+  }
+  return null;
+}
+
+export function tryInjectDroppedFiles(
+  paths: readonly string[],
+  projectRoot: string | null,
+  term: {
+    panes: Record<string, { mode: string; ptyId: string | null }>;
+    injectPathToPane: (paneId: string, rel: string, abs: string) => boolean;
+    injectPathToActivePane: (rel: string, abs: string) => boolean;
+  },
+  position?: { x: number; y: number } | null,
+  fallbackActive = false,
+): boolean {
+  const relFor = (p: string) => (projectRoot ? toRelativeFsPath(p, projectRoot) : null) ?? p;
+  if (!fallbackActive) {
+    const hitPaneId = resolveDroppedTerminalPaneId(position);
+    const hitPane = hitPaneId ? term.panes[hitPaneId] : undefined;
+    if (!hitPaneId || hitPane?.mode !== 'terminal' || !hitPane.ptyId) return false;
+    return paths.every((p) => term.injectPathToPane(hitPaneId, relFor(p), p));
+  }
+  return paths.every((p) => term.injectPathToActivePane(relFor(p), p));
+}
+
 export async function pasteClipboardIntoTerminal(opts: {
   projectRoot: string;
   term: Terminal | null;
@@ -348,26 +468,30 @@ export async function pasteClipboardIntoTerminal(opts: {
   onError: (err: unknown) => void;
 }): Promise<void> {
   try {
-    const clip = await clipboardReadText();
-    if (clip) {
-      const payload = opts.term?.modes.bracketedPasteMode ? wrapBracketedPaste(clip) : clip;
-      opts.writeText(payload);
+    const saved = await clipboardSaveImage(opts.projectRoot);
+    if (saved) {
+      const targetPath = opts.launchSpec.sshHostId
+        ? await sftpUploadTempImage(opts.launchSpec.sshHostId, saved.absPath)
+        : saved.absPath;
+      const livePty = opts.getPtyId();
+      if (!livePty) return;
+      const refText = formatImagePasteRef(
+        opts.launchSpec.imagePasteMode,
+        opts.launchSpec.fileRefTemplate,
+        targetPath,
+      );
+      void ptyWrite(livePty, encoder.encode(refText));
+      opts.onImagePasted(saved.fileName);
       return;
     }
-    const saved = await clipboardSaveImage(opts.projectRoot);
-    if (!saved) return;
-    const targetPath = opts.launchSpec.sshHostId
-      ? await sftpUploadTempImage(opts.launchSpec.sshHostId, saved.absPath)
-      : saved.absPath;
-    const livePty = opts.getPtyId();
-    if (!livePty) return;
-    const refText = formatImagePasteRef(
-      opts.launchSpec.imagePasteMode,
-      opts.launchSpec.fileRefTemplate,
-      targetPath,
-    );
-    void ptyWrite(livePty, encoder.encode(refText));
-    opts.onImagePasted(saved.fileName);
+    const clip = await clipboardReadText();
+    if (clip) {
+      const payload = normalizeTerminalPastePayload(
+        clip,
+        Boolean(opts.term?.modes.bracketedPasteMode),
+      );
+      opts.writeText(payload);
+    }
   } catch (err) {
     opts.onError(err);
   }
@@ -530,6 +654,7 @@ export function resolveSpawnArgsForPane(
 ): string[] | null {
   const cmdBase = (launchSpec.command ?? '').trim().split(/[\\/]/).pop()?.toLowerCase() ?? '';
   const isAntigravity =
+    launchSpec.presetId === 'antigravity' ||
     launchSpec.presetId === 'cli-antigravity' ||
     cmdBase === 'agy' ||
     cmdBase === 'agy.exe' ||

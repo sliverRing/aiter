@@ -10,6 +10,7 @@ import {
   formatLineRef,
   inferCodeFenceLang,
   quoteFilePathForCli,
+  quoteShellArg,
   trimSelectionTrailingSpaces,
   wrapBracketedPaste,
 } from './templates';
@@ -55,6 +56,10 @@ describe('templates helpers', () => {
 
   it('abbreviates home directories cleanly', () => {
     expect(abbreviatePath('/Users/alice/projects/aiter')).toBe('~/projects/aiter');
+    expect(abbreviatePath('/home/alice/projects/aiter')).toBe('~/projects/aiter');
+    expect(abbreviatePath('C:\\Users\\Alice')).toBe('~');
+    expect(abbreviatePath('C:\\Users\\Alice\\work\\repo')).toBe('~/work/repo');
+    expect(abbreviatePath('\\\\?\\C:\\Users\\Alice\\app')).toBe('~/app');
     expect(abbreviatePath('/Volumes/SSD/aiter')).toBe('/Volumes/SSD/aiter');
   });
 
@@ -98,5 +103,17 @@ describe('templates helpers', () => {
     expect(formatCodeSnippet('src/auth.ts', 12, 12, 'return true;')).toBe(
       'src/auth.ts:L12\n```ts\nreturn true;\n```\n',
     );
+  });
+
+  it('uses Windows-safe double quoting for paths with spaces and UNC shares', () => {
+    expect(quoteShellArg('C:\\Program Files\\Aiter\\aiter-mcp.exe', true)).toBe(
+      '"C:\\Program Files\\Aiter\\aiter-mcp.exe"',
+    );
+    expect(quoteShellArg('\\\\?\\C:\\My Repo\\app', true)).toBe('"C:\\My Repo\\app"');
+    expect(quoteShellArg('/Users/alice/My Project', false)).toBe("'/Users/alice/My Project'");
+    expect(quoteFilePathForCli('\\\\fileserver\\share\\My Doc.md', false, true)).toBe(
+      '"//fileserver/share/My Doc.md"',
+    );
+    expect(quoteFilePathForCli('sub dir\\file.ts', false, true)).toBe('"sub dir/file.ts"');
   });
 });

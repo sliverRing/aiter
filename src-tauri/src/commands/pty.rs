@@ -173,6 +173,7 @@ struct PtyWriteBatchJsonFallback {
 
 #[tauri::command]
 pub fn pty_write(
+    window: Window,
     state: State<'_, AppState>,
     request: tauri::ipc::Request<'_>,
 ) -> Result<(), AppError> {
@@ -189,6 +190,7 @@ pub fn pty_write(
                         "Missing x-pty-id header for raw pty_write",
                     )
                 })?;
+            state.pty_manager.authorize_window(pty_id, window.label())?;
             state.pty_manager.write(pty_id, bytes)
         }
         tauri::ipc::InvokeBody::Json(value) => {
@@ -199,6 +201,9 @@ pub fn pty_write(
                         format!("Invalid pty_write payload: {err}"),
                     )
                 })?;
+            state
+                .pty_manager
+                .authorize_window(&parsed.pty_id, window.label())?;
             state.pty_manager.write(&parsed.pty_id, &parsed.data)
         }
     }
@@ -206,6 +211,7 @@ pub fn pty_write(
 
 #[tauri::command]
 pub fn pty_write_batch(
+    window: Window,
     state: State<'_, AppState>,
     request: tauri::ipc::Request<'_>,
 ) -> Result<(), AppError> {
@@ -225,6 +231,11 @@ pub fn pty_write_batch(
             if pty_ids.is_empty() {
                 return Ok(());
             }
+            for id in &pty_ids {
+                state
+                    .pty_manager
+                    .authorize_window_if_present(id, window.label())?;
+            }
             state.pty_manager.write_batch(&pty_ids, bytes)
         }
         tauri::ipc::InvokeBody::Json(value) => {
@@ -235,6 +246,11 @@ pub fn pty_write_batch(
                         format!("Invalid pty_write_batch payload: {err}"),
                     )
                 })?;
+            for id in &parsed.pty_ids {
+                state
+                    .pty_manager
+                    .authorize_window_if_present(id, window.label())?;
+            }
             state.pty_manager.write_batch(&parsed.pty_ids, &parsed.data)
         }
     }
@@ -242,6 +258,7 @@ pub fn pty_write_batch(
 
 #[tauri::command]
 pub fn pty_resize(
+    window: Window,
     state: State<'_, AppState>,
     pty_id: String,
     cols: u16,
@@ -249,6 +266,9 @@ pub fn pty_resize(
     pixel_width: Option<u16>,
     pixel_height: Option<u16>,
 ) -> Result<(), AppError> {
+    state
+        .pty_manager
+        .authorize_window(&pty_id, window.label())?;
     state.pty_manager.resize(
         &pty_id,
         cols,
@@ -259,7 +279,14 @@ pub fn pty_resize(
 }
 
 #[tauri::command]
-pub async fn pty_kill(state: State<'_, AppState>, pty_id: String) -> Result<(), AppError> {
+pub async fn pty_kill(
+    window: Window,
+    state: State<'_, AppState>,
+    pty_id: String,
+) -> Result<(), AppError> {
+    state
+        .pty_manager
+        .authorize_window_if_present(&pty_id, window.label())?;
     let pty_manager = Arc::clone(&state.pty_manager);
     tauri::async_runtime::spawn_blocking(move || pty_manager.kill(&pty_id))
         .await
@@ -267,16 +294,28 @@ pub async fn pty_kill(state: State<'_, AppState>, pty_id: String) -> Result<(), 
 }
 
 #[tauri::command]
-pub fn pty_ack(state: State<'_, AppState>, pty_id: String, bytes: usize) -> Result<(), AppError> {
+pub fn pty_ack(
+    window: Window,
+    state: State<'_, AppState>,
+    pty_id: String,
+    bytes: usize,
+) -> Result<(), AppError> {
+    state
+        .pty_manager
+        .authorize_window_if_present(&pty_id, window.label())?;
     state.pty_manager.ack(&pty_id, bytes)
 }
 
 #[tauri::command]
 pub fn pty_read_tail(
+    window: Window,
     state: State<'_, AppState>,
     pty_id: String,
     lines: usize,
 ) -> Result<PtyTailResponse, AppError> {
+    state
+        .pty_manager
+        .authorize_window(&pty_id, window.label())?;
     state.pty_manager.read_tail(&pty_id, lines)
 }
 

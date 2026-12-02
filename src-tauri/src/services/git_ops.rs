@@ -19,6 +19,7 @@ use crate::services::git_service::{
     read_git_object_with_env, resolve_git_bin, resolve_repo_prefix_with_env,
     resolve_repo_toplevel_with_env,
 };
+use crate::services::platform::{canonicalize_clean, is_same_or_child_path, normalize_path_key};
 
 pub(crate) fn clean_git_error_text(raw: &str) -> String {
     let trimmed = raw.trim();
@@ -255,7 +256,7 @@ fn validate_patch_headers(
                 }
             }
         }
-        if !normalized.starts_with(canon_root) {
+        if !is_same_or_child_path(&normalized.to_string_lossy(), &canon_root.to_string_lossy()) {
             return Err(AppError::new(
                 ErrorCode::PathOutOfBounds,
                 "Patch target lies outside current project root",
@@ -596,7 +597,7 @@ pub fn list_branches_and_worktrees_with_env<S: BuildHasher>(
         .filter(|o| o.status.success());
 
     let toplevel = resolve_repo_toplevel_with_env(&git_bin, &canon_root, env_map)
-        .and_then(|p| fs::canonicalize(p).ok())
+        .and_then(|p| canonicalize_clean(p).ok())
         .unwrap_or_else(|| canon_root.clone());
     let worktrees = wt_out.map_or_default(|o| {
         parse_worktree_porcelain(&String::from_utf8_lossy(&o.stdout), &toplevel)
@@ -615,6 +616,7 @@ fn parse_worktree_porcelain(raw: &str, current_toplevel: &Path) -> Vec<GitWorktr
     let mut cur_branch: Option<String> = None;
     let mut cur_head = String::new();
     let mut cur_bare = false;
+    let toplevel_key = normalize_path_key(&current_toplevel.to_string_lossy());
 
     let flush = |items: &mut Vec<GitWorktreeItem>,
                  path_opt: &mut Option<String>,
@@ -622,7 +624,8 @@ fn parse_worktree_porcelain(raw: &str, current_toplevel: &Path) -> Vec<GitWorktr
                  head: &mut String,
                  bare: &mut bool| {
         if let Some(path) = path_opt.take() {
-            let is_current = fs::canonicalize(&path).is_ok_and(|c| c == current_toplevel);
+            let is_current = canonicalize_clean(&path)
+                .is_ok_and(|c| normalize_path_key(&c.to_string_lossy()) == toplevel_key);
             let head_short = head.chars().take(7).collect();
             items.push(GitWorktreeItem {
                 path,
@@ -1139,7 +1142,7 @@ pub fn create_worktree_with_env<S: BuildHasher>(
         return Err(git_err(&out, "Failed to create git worktree"));
     }
 
-    let resolved_wt = fs::canonicalize(&wt_dir).unwrap_or(wt_dir);
+    let resolved_wt = canonicalize_clean(&wt_dir).unwrap_or(wt_dir);
     let trimmed_prefix = prefix.trim_matches('/');
     let final_path = if trimmed_prefix.is_empty() {
         resolved_wt
@@ -1167,7 +1170,7 @@ pub fn remove_worktree_with_env<S: BuildHasher>(
 ) -> Result<(), AppError> {
     let (canon_root, git_bin, _) = require_repo_context(project_root, env_map)?;
     let target = Path::new(worktree_path.trim());
-    let resolved = fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
+    let resolved = canonicalize_clean(target).unwrap_or_else(|_| target.to_path_buf());
     let is_aiter_worktree = resolved
         .components()
         .any(|c| c.as_os_str() == ".aiter-worktrees");

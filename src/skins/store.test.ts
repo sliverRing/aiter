@@ -105,4 +105,21 @@ describe('useSkinStore preview echo protection and terminal clamps', () => {
     useSkinStore.getState().setMacOptionIsMeta(false);
     expect(useSkinStore.getState().macOptionIsMeta).toBe(false);
   });
+
+  it('forces glassEnabled to false on non-macOS hosts even when saved settings request glass', async () => {
+    const origNav = globalThis.navigator;
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: { platform: 'Win32', userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
+    });
+    try {
+      await useSkinStore.getState().hydrateFromSettings({ ...BASE_SETTINGS, glassEnabled: true });
+      expect(useSkinStore.getState().glassEnabled).toBe(false);
+    } finally {
+      Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        value: origNav,
+      });
+    }
+  });
 });

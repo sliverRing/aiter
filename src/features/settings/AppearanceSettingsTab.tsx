@@ -1,6 +1,6 @@
 import { useI18n } from '@/core/i18n';
 import { Switch } from '@/design-system/primitives';
-import { SKIN_FAMILIES, useSkinStore } from '@/skins';
+import { SKIN_FAMILIES, supportsNativeGlass, useSkinStore } from '@/skins';
 import { BackgroundSettingsSection } from './BackgroundSettingsSection';
 import { SkinPreviewCard } from './SkinPreviewCard';
 
@@ -35,22 +35,26 @@ export function AppearanceSettingsTab() {
       </div>
 
       <div className="skin-card-section divide-y divide-subtle/45 overflow-hidden">
-        <div className="flex items-center justify-between gap-3 px-4 py-3">
-          <div>
-            <div className="font-medium text-primary">{t('settings.appearance.glassLabel')}</div>
-            <div className="mt-0.5 text-[11px] text-muted">
-              {t('settings.appearance.glassDesc')}
+        {supportsNativeGlass() ? (
+          <div className="flex items-center justify-between gap-3 px-4 py-3">
+            <div>
+              <div className="font-medium text-primary">{t('settings.appearance.glassLabel')}</div>
+              <div className="mt-0.5 text-[11px] text-muted">
+                {t('settings.appearance.glassDesc')}
+              </div>
             </div>
+            <Switch
+              checked={glassEnabled}
+              onCheckedChange={() => void toggleGlass()}
+              label={t('settings.appearance.glassLabel')}
+              title={
+                glassEnabled
+                  ? t('settings.appearance.toggleOn')
+                  : t('settings.appearance.toggleOff')
+              }
+            />
           </div>
-          <Switch
-            checked={glassEnabled}
-            onCheckedChange={() => void toggleGlass()}
-            label={t('settings.appearance.glassLabel')}
-            title={
-              glassEnabled ? t('settings.appearance.toggleOn') : t('settings.appearance.toggleOff')
-            }
-          />
-        </div>
+        ) : null}
 
         <div className="flex items-center justify-between gap-3 px-4 py-3">
           <div>

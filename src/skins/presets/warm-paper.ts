@@ -1,4 +1,5 @@
 import type { SkinDefinition } from '@/core/contracts/generated';
+import { MONO_FONT_FALLBACK, UI_FONT_STACK } from './fontStacks';
 
 export const warmPaperSkin: SkinDefinition = {
   meta: {
@@ -48,10 +49,10 @@ export const warmPaperSkin: SkinDefinition = {
     specularBorder: 'rgba(255, 252, 244, 0.76)',
   },
   typography: {
-    uiFont:
-      '"SF Pro Text", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", sans-serif',
-    displayFont: '"Newsreader", "Songti SC", "STSong", Georgia, serif',
-    monoFontFallback: '"JetBrains Mono", "SF Mono", "Maple Mono", ui-monospace, Menlo, monospace',
+    uiFont: UI_FONT_STACK,
+    displayFont:
+      '"Newsreader", "Songti SC", "STSong", "Noto Serif SC", "Microsoft YaHei UI", "Microsoft YaHei", Georgia, serif',
+    monoFontFallback: MONO_FONT_FALLBACK,
   },
   icons: {
     packId: 'warm-paper',

@@ -1,4 +1,5 @@
 import type { SkinDefinition } from '@/core/contracts/generated';
+import { MONO_FONT_FALLBACK, UI_FONT_STACK } from './fontStacks';
 
 export const crtHackerSkin: SkinDefinition = {
   meta: {
@@ -48,10 +49,10 @@ export const crtHackerSkin: SkinDefinition = {
     specularBorder: 'rgba(124, 255, 178, 0.20)',
   },
   typography: {
-    uiFont:
-      '"SF Pro Text", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", sans-serif',
-    displayFont: '"Share Tech Mono", "PingFang SC", ui-monospace, monospace',
-    monoFontFallback: '"JetBrains Mono", "SF Mono", "Maple Mono", ui-monospace, Menlo, monospace',
+    uiFont: UI_FONT_STACK,
+    displayFont:
+      '"Share Tech Mono", "Cascadia Mono", Consolas, "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", ui-monospace, monospace',
+    monoFontFallback: MONO_FONT_FALLBACK,
   },
   icons: {
     packId: 'crt-hacker',

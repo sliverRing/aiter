@@ -1,3 +1,4 @@
+export { supportsNativeGlass } from '@/core/shortcuts/registry';
 export {
   applySkin,
   applySkinToDom,

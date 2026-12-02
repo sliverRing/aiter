@@ -57,6 +57,12 @@
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
   }
+
+  :root[data-glass="off"],
+  :root[data-glass="off"] body,
+  :root[data-glass="off"] #root {
+    background: rgb(var(--rgb-bg-app));
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

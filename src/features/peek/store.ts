@@ -16,6 +16,7 @@ import { translate } from '@/core/i18n';
 import { fsReadFileChunk, historyHotExitLoad, windowDetachPeek } from '@/core/ipc';
 import { pushClosedHistory } from '@/core/shortcuts/closedItemsHistory';
 import { showToast } from '@/core/toast';
+import { isSameFsPath } from '@/core/utils';
 import { useTerminalStore } from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
 import {
@@ -906,7 +907,12 @@ export const usePeekStore = create<PeekState>((set, get) => ({
     const state = get();
     for (const tab of state.tabs) {
       const root = tab.projectRoot ?? state.projectRoot ?? useWorkspaceStore.getState().projectRoot;
-      if (!root || (projectRoot && root !== projectRoot) || tab.dbMeta || tab.commitHash !== null)
+      if (
+        !root ||
+        (projectRoot && !isSameFsPath(root, projectRoot)) ||
+        tab.dbMeta ||
+        tab.commitHash !== null
+      )
         continue;
       const isRemoved = removed.includes(tab.relPath);
       const isModified = modified.includes(tab.relPath);

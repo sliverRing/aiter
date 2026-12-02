@@ -386,7 +386,14 @@ pub const fn win_vk_to_hid(vk: u16) -> Option<u16> {
     Some(hid)
 }
 
+pub const fn is_win_altgr_synthetic_lctrl(vk: u16, scan: u32, extended: bool) -> bool {
+    (vk == 0xA2 || vk == 0x11) && scan == 0x21D && !extended
+}
+
 pub const fn win_hook_key_to_hid(vk: u16, scan: u32, extended: bool) -> Option<u16> {
+    if is_win_altgr_synthetic_lctrl(vk, scan, extended) {
+        return None;
+    }
     match vk {
         0x10 if scan == 0x36 => Some(0xe5), // generic Shift with the right Shift scan code
         0x11 if extended => Some(0xe4),     // generic Control with the E0 prefix
@@ -495,7 +502,7 @@ pub const fn hid_to_win_key_spec(hid: u16) -> Option<WinKeySpec> {
         0x50 => sc(0x25, 0x4B, true),
         0x51 => sc(0x28, 0x50, true),
         0x52 => sc(0x26, 0x48, true),
-        0x53 => sc(0x90, 0x45, false),
+        0x53 => sc(0x90, 0x45, true),
         0x54 => sc(0x6F, 0x35, true),
         0x55 => sc(0x6A, 0x37, false),
         0x56 => sc(0x6D, 0x4A, false),
@@ -719,6 +726,19 @@ mod tests {
             );
         }
 
+        Ok(())
+    }
+
+    #[test]
+    fn filters_altgr_synthetic_lctrl_and_marks_numlock_extended() -> Result<(), &'static str> {
+        assert!(is_win_altgr_synthetic_lctrl(0xA2, 0x21D, false));
+        assert!(is_win_altgr_synthetic_lctrl(0x11, 0x21D, false));
+        assert!(!is_win_altgr_synthetic_lctrl(0xA2, 0x1D, false));
+        assert_eq!(win_hook_key_to_hid(0xA2, 0x21D, false), None);
+        assert_eq!(win_hook_key_to_hid(0xA2, 0x1D, false), Some(0xE0));
+
+        let numlock = hid_to_win_key_spec(0x53).ok_or("missing NumLock spec")?;
+        assert!(numlock.use_scancode && numlock.extended && numlock.scan == 0x45);
         Ok(())
     }
 }

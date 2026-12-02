@@ -222,4 +222,50 @@ describe('terminal link parser', () => {
       line: 12,
     });
   });
+
+  it('parses Windows verbatim prefixes, spaced Program Files (x86), MSVC, and Python tracebacks', () => {
+    const winCtx = { projectRoot: 'C:\\Program Files (x86)\\My App', liveCwd: null };
+    expect(
+      parseTerminalLinkTarget('\\\\?\\C:\\Program Files (x86)\\My App\\src\\Foo.cs(12,5)', winCtx),
+    ).toEqual({
+      kind: 'file',
+      relPath: 'src/Foo.cs',
+      absPath: 'C:/Program Files (x86)/My App/src/Foo.cs',
+      line: 12,
+      col: 5,
+    });
+
+    const msvcLine =
+      'Build failed: C:\\Program Files (x86)\\My App\\src\\Foo.cs(12,5): error CS1002';
+    const msvcLinks = findTerminalLinksInLine(msvcLine);
+    expect(msvcLinks[0]).toMatchObject({
+      kind: 'file',
+      target: 'C:\\Program Files (x86)\\My App\\src\\Foo.cs',
+      line: 12,
+      col: 5,
+    });
+
+    const pyLine = '  File "C:\\Users\\Alice Smith\\app.py", line 42, in <module>';
+    const pyLinks = findTerminalLinksInLine(pyLine);
+    expect(pyLinks[0]).toMatchObject({
+      kind: 'file',
+      target: 'C:\\Users\\Alice Smith\\app.py',
+      line: 42,
+    });
+
+    const uriLine = 'Open file:///C:/Program%20Files%20(x86)/My%20App/src/app.ts:10 now.';
+    const uriLinks = findTerminalLinksInLine(uriLine);
+    expect(uriLinks[0]).toMatchObject({
+      kind: 'file',
+      raw: 'file:///C:/Program%20Files%20(x86)/My%20App/src/app.ts:10',
+      line: 10,
+    });
+    expect(parseTerminalLinkTarget(uriLinks[0]?.raw ?? '', winCtx)).toEqual({
+      kind: 'file',
+      relPath: 'src/app.ts',
+      absPath: 'C:/Program Files (x86)/My App/src/app.ts',
+      line: 10,
+      col: undefined,
+    });
+  });
 });

@@ -9,11 +9,22 @@ import {
   toggleMaximizeCurrentWindow,
 } from '@/core/ipc';
 import { isMacPlatform } from '@/core/shortcuts/registry';
+import { useWindowFullscreen } from './useWindowFullscreen';
 
 export function WindowCaptionControls() {
   const { t } = useI18n();
   const isMac = isMacPlatform();
+  const isFullscreen = useWindowFullscreen();
   const [maximized, setMaximized] = useState(false);
+
+  useEffect(() => {
+    if (isMac || typeof document === 'undefined') return;
+    document.documentElement.dataset.windowFrame =
+      !maximized && !isFullscreen ? 'bordered' : 'none';
+    return () => {
+      delete document.documentElement.dataset.windowFrame;
+    };
+  }, [isMac, maximized, isFullscreen]);
 
   useEffect(() => {
     if (isMac) return;
@@ -94,7 +105,13 @@ export function WindowCaptionControls() {
         className="window-caption-btn window-caption-btn-close"
       >
         <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
-          <path d="M1.5 1.5L8.5 8.5M8.5 1.5L1.5 8.5" stroke="currentColor" strokeWidth="1.1" />
+          <path
+            d="M1.5 1.5L8.5 8.5M8.5 1.5L1.5 8.5"
+            stroke="currentColor"
+            strokeWidth="1"
+            strokeLinecap="round"
+            shapeRendering="geometricPrecision"
+          />
         </svg>
       </button>
     </div>

@@ -24,16 +24,19 @@ use crate::services::fs_service::{
 };
 use crate::services::platform::background_command;
 use crate::services::sftp_subsystem;
-use crate::services::ssh_service::{
-    resolve_ssh_binary, sh_single_quote, SshHostService, SshInvocationMode,
-};
+#[cfg(unix)]
+use crate::services::ssh_service::resolve_ssh_binary;
+use crate::services::ssh_service::{sh_single_quote, SshHostService, SshInvocationMode};
 
 const MAX_REMOTE_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
 const REMOTE_HASH_MISMATCH_PREFIX: &str = "AITER_HASH_MISMATCH";
 
 struct ControlSocketGuard {
     socket_path: PathBuf,
+    #[cfg(unix)]
     env_map: Option<HashMap<String, String>>,
+    #[cfg(not(unix))]
+    last_live_at: Mutex<Option<std::time::Instant>>,
 }
 
 impl Drop for ControlSocketGuard {
@@ -70,7 +73,6 @@ impl Drop for ControlSocketGuard {
         }
         #[cfg(not(unix))]
         {
-            let _ = &self.env_map;
             let _ = fs::remove_file(&self.socket_path);
         }
     }
@@ -117,7 +119,10 @@ impl SftpFsProvider {
         };
         let socket_guard = Arc::new(ControlSocketGuard {
             socket_path,
+            #[cfg(unix)]
             env_map: env_map.clone(),
+            #[cfg(not(unix))]
+            last_live_at: Mutex::new(None),
         });
         Self {
             host_id,
@@ -150,7 +155,31 @@ impl SftpFsProvider {
 
     #[must_use]
     pub fn has_live_control_socket(&self) -> bool {
-        self.socket_guard.socket_path.exists()
+        #[cfg(unix)]
+        return self.socket_guard.socket_path.exists();
+        #[cfg(not(unix))]
+        return self
+            .socket_guard
+            .last_live_at
+            .lock()
+            .ok()
+            .and_then(|g| *g)
+            .is_some_and(|at| at.elapsed() <= std::time::Duration::from_secs(180));
+    }
+
+    #[cfg_attr(unix, allow(clippy::unused_self))]
+    fn record_live_state(&self, live: bool) {
+        #[cfg(not(unix))]
+        if let Ok(mut guard) = self.socket_guard.last_live_at.lock() {
+            *guard = live.then(std::time::Instant::now);
+        }
+        #[cfg(unix)]
+        let _ = live;
+    }
+
+    fn track_sftp<T>(&self, res: Result<T, AppError>) -> Result<T, AppError> {
+        self.record_live_state(res.is_ok());
+        res
     }
 
     fn path_env(&self) -> Option<&str> {
@@ -275,6 +304,7 @@ impl SftpFsProvider {
             if status.success() {
                 write_res?;
             }
+            self.record_live_state(status.success());
             Ok(Output {
                 status,
                 stdout,
@@ -329,7 +359,7 @@ impl SftpFsProvider {
         let target_remote = resolve_remote_path(&self.root, &rel_target)?;
         let bytes_transferred = fs::metadata(&local).map_or(0, |m| m.len());
         let clean_local = local.to_string_lossy().to_string();
-        sftp_subsystem::subsystem_upload_file(
+        self.track_sftp(sftp_subsystem::subsystem_upload_file(
             &self.ssh_service,
             &self.host_id,
             &self.socket_guard.socket_path,
@@ -337,7 +367,7 @@ impl SftpFsProvider {
             &clean_local,
             &target_remote,
             bytes_transferred,
-        )
+        ))
     }
 
     pub fn download_remote_file(
@@ -348,24 +378,24 @@ impl SftpFsProvider {
         let safe_dest = crate::services::fs_service::validate_safe_export_path(local_dest_path)?;
         let remote_abs = resolve_remote_path(&self.root, remote_rel_path)?;
         let clean_dest = safe_dest.to_string_lossy().to_string();
-        sftp_subsystem::subsystem_download_file(
+        self.track_sftp(sftp_subsystem::subsystem_download_file(
             &self.ssh_service,
             &self.host_id,
             &self.socket_guard.socket_path,
             self.env_map.as_ref(),
             &remote_abs,
             &clean_dest,
-        )
+        ))
     }
 
     pub fn upload_temp_image(&self, local_path: &str) -> Result<String, AppError> {
-        sftp_subsystem::subsystem_upload_temp_image(
+        self.track_sftp(sftp_subsystem::subsystem_upload_temp_image(
             &self.ssh_service,
             &self.host_id,
             &self.socket_guard.socket_path,
             self.env_map.as_ref(),
             local_path,
-        )
+        ))
     }
 
     pub fn sample_host_stats(&self) -> Result<SshHostStats, AppError> {
@@ -404,7 +434,7 @@ impl WorkspaceFsProvider for SftpFsProvider {
     fn read_dir(&self, rel_dir: &str, show_ignored: bool) -> Result<Vec<DirEntryNode>, AppError> {
         let target_abs = resolve_remote_path(&self.root, rel_dir)?;
         if self.use_sftp_subsystem() {
-            return sftp_subsystem::subsystem_read_dir(
+            return self.track_sftp(sftp_subsystem::subsystem_read_dir(
                 &self.ssh_service,
                 &self.host_id,
                 &self.socket_guard.socket_path,
@@ -412,7 +442,7 @@ impl WorkspaceFsProvider for SftpFsProvider {
                 &target_abs,
                 rel_dir,
                 show_ignored,
-            );
+            ));
         }
         let q = sh_single_quote(&target_abs);
         let cmd = format!("LC_ALL=C ls -1Ap -- {q}");
@@ -1200,47 +1230,5 @@ fn compute_content_sig(bytes: &[u8]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn resolves_remote_paths_and_blocks_traversal() -> Result<(), AppError> {
-        assert_eq!(resolve_remote_path("/srv/app", "")?, "/srv/app");
-        assert_eq!(
-            resolve_remote_path("/srv/app/", "./src/main.rs")?,
-            "/srv/app/src/main.rs"
-        );
-        assert_eq!(resolve_remote_path("/", "etc/hosts")?, "/etc/hosts");
-        assert!(resolve_remote_path("/srv/app", "../../etc/passwd").is_err());
-        assert!(resolve_remote_path("/srv/app", "/etc/passwd").is_err());
-        assert!(resolve_remote_path("/srv/app", "bad\0file").is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn parses_ls_output_and_host_stats() {
-        let ls = ".env\nsrc/\nREADME.md\ndist/\n";
-        let filtered = parse_ls_output(ls, "app", false);
-        assert_eq!(filtered.len(), 3);
-        assert!(filtered[0].is_dir);
-        assert_eq!(filtered[0].name, "dist");
-        assert_eq!(filtered[2].rel_path, "app/README.md");
-
-        let with_hidden = parse_ls_output(ls, "", true);
-        assert_eq!(with_hidden.len(), 4);
-        assert!(with_hidden.iter().any(|n| n.name == ".env" && n.is_ignored));
-
-        let stats_raw = "\
-LOAD:0.42 0.35 0.28 1/312 19402
-MEM:MemTotal:=16384000;MemAvailable:=8192000;
-DISK:/dev/vda1 41287680 18432000 20755680 47% /
-CPU:cpu  100 0 50 850 0 0 0 0 0 0
-";
-        let stats = parse_host_stats_output(stats_raw);
-        assert_eq!(stats.load_avg.as_deref(), Some("0.42"));
-        assert_eq!(stats.mem_total_mb, Some(16000));
-        assert_eq!(stats.mem_used_mb, Some(8000));
-        assert_eq!(stats.disk_used_percent, Some(47));
-        assert_eq!(stats.cpu_percent, Some(15.0));
-    }
-}
+#[path = "sftp_provider_tests.rs"]
+mod tests;

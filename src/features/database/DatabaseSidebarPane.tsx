@@ -8,6 +8,7 @@ import type {
 import { formatAppError, useI18n } from '@/core/i18n';
 import { clipboardWriteText, normalizeIpcError } from '@/core/ipc';
 import { useToastStore } from '@/core/toast';
+import { pathIncludes } from '@/core/utils';
 import { DbTableIcon, SkinIcon } from '@/design-system/icons';
 import { Badge, FloatingMenu } from '@/design-system/primitives';
 import { useActiveWorkbenchTab, usePeekStore } from '@/features/peek';
@@ -96,8 +97,8 @@ export function DatabaseSidebarPane({ hideToolbar = false }: DatabaseSidebarPane
   }, [activeDbSyncKey, hasActiveConnSchema]);
 
   const sortedConnections = [...connections].sort((a, b) => {
-    const ap = projectRoot && a.pinnedProjectRoots.includes(projectRoot) ? 0 : 1;
-    const bp = projectRoot && b.pinnedProjectRoots.includes(projectRoot) ? 0 : 1;
+    const ap = pathIncludes(a.pinnedProjectRoots, projectRoot) ? 0 : 1;
+    const bp = pathIncludes(b.pinnedProjectRoots, projectRoot) ? 0 : 1;
     if (ap !== bp) return ap - bp;
     return a.name.localeCompare(b.name);
   });
@@ -268,7 +269,7 @@ export function DatabaseSidebarPane({ hideToolbar = false }: DatabaseSidebarPane
             const isExpanded = Boolean(expandedConns[conn.id]);
             const isLoading = Boolean(loadingSchemas[conn.id]);
             const tree = schemas[conn.id];
-            const isPinned = Boolean(projectRoot && conn.pinnedProjectRoots.includes(projectRoot));
+            const isPinned = pathIncludes(conn.pinnedProjectRoots, projectRoot);
             const isConnDirectlyActive =
               (activeTab?.kind === 'db-console' || activeTab?.kind === 'db-er') &&
               activeDbMeta?.connectionId === conn.id;
@@ -738,7 +739,7 @@ export function DatabaseSidebarPane({ hideToolbar = false }: DatabaseSidebarPane
                   className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-[4px] px-2 py-1 text-left text-secondary hover:bg-hover hover:text-primary"
                 >
                   <span>{t('db.pinToggle')}</span>
-                  {lastMenuRef.conn.pinnedProjectRoots.includes(projectRoot) ? (
+                  {pathIncludes(lastMenuRef.conn.pinnedProjectRoots, projectRoot) ? (
                     <SkinIcon name="pin" size={14} packId={packId} className="text-accent-alt" />
                   ) : null}
                 </button>

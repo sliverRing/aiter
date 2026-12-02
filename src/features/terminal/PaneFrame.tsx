@@ -9,7 +9,7 @@ import {
 } from '@/core/ipc';
 import { getShortcutKeycaps } from '@/core/shortcuts/registry';
 import { useToastStore } from '@/core/toast';
-import { formatRelativeCwd } from '@/core/utils';
+import { formatRelativeCwd, resolveHomeFallback } from '@/core/utils';
 import { SkinIcon } from '@/design-system/icons';
 import { StatusDot, encodeTooltipKeys } from '@/design-system/primitives';
 import { usePresetStore } from '@/features/presets';
@@ -71,7 +71,7 @@ export function PaneFrame({
 
   const windowLabel = useWorkspaceStore((s) => s.windowLabel);
   const projectRoot = useWorkspaceStore((s) => s.projectRoot) ?? '';
-  const homeDir = useWorkspaceStore((s) => s.homeDir) || '/';
+  const homeDir = resolveHomeFallback(useWorkspaceStore((s) => s.homeDir));
   const workspaceRoot = projectRoot || homeDir;
   const customPresets = useWorkspaceStore((s) => s.projectConfig?.customPresets);
   const requestConfirm = useWorkspaceStore((s) => s.requestConfirm);
@@ -173,6 +173,7 @@ export function PaneFrame({
     <div
       role="region"
       aria-label={t('pane.badgeAria', { index: paneIndex })}
+      data-pane-id={paneId}
       data-focused={isFocused ? 'true' : 'false'}
       onMouseDownCapture={() => focusPane(paneId)}
       onContextMenuCapture={() => focusPane(paneId)}

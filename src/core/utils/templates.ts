@@ -1,22 +1,54 @@
 import type { ImagePasteMode } from '@/core/contracts/generated';
+import { isWindowsFsPath, pathBasename, stripWindowsVerbatimPrefix } from './paths';
 
 const UNQUOTED_SAFE_RE = /^[A-Za-z0-9_./~-]+$/;
 
-export function quoteFilePathForCli(rawPath: string, atPrefixed: boolean): string {
-  if (/^[A-Za-z]:[\\/]/.test(rawPath)) {
-    const normalized = rawPath.replace(/\\/g, '/');
-    if (/^[A-Za-z]:\/[A-Za-z0-9_./~-]+$/.test(normalized)) {
+function defaultIsWindowsHost(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return /Win/i.test(navigator.platform || navigator.userAgent);
+}
+
+export function quoteShellArg(arg: string, isWin?: boolean): string {
+  const cleaned = stripWindowsVerbatimPrefix(arg);
+  if (!cleaned) return '""';
+  const winMode = isWin ?? (defaultIsWindowsHost() || isWindowsFsPath(cleaned));
+  if (winMode) {
+    if (/^[A-Za-z0-9_./:\\~-]+$/.test(cleaned)) {
+      return cleaned;
+    }
+    const escaped = cleaned.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1');
+    return `"${escaped}"`;
+  }
+  if (/^[A-Za-z0-9_./:~-]+$/.test(cleaned)) {
+    return cleaned;
+  }
+  return `'${cleaned.replace(/'/g, "'\\''")}'`;
+}
+
+export function quoteFilePathForCli(rawPath: string, atPrefixed: boolean, isWin?: boolean): string {
+  const cleaned = stripWindowsVerbatimPrefix(rawPath);
+  const winMode =
+    isWin ??
+    (defaultIsWindowsHost() ||
+      /^[A-Za-z]:[\\/]/.test(cleaned) ||
+      /^\\\\[^\\\s]+[\\/]/.test(cleaned));
+  if (winMode) {
+    const normalized = cleaned.replace(/\\/g, '/');
+    if (
+      /^(?:[A-Za-z]:\/|\/\/)[A-Za-z0-9_./~-]+$/.test(normalized) ||
+      UNQUOTED_SAFE_RE.test(normalized)
+    ) {
       return normalized;
     }
     return `"${normalized.replace(/"/g, '\\"')}"`;
   }
-  if (UNQUOTED_SAFE_RE.test(rawPath)) {
-    return rawPath;
+  if (UNQUOTED_SAFE_RE.test(cleaned)) {
+    return cleaned;
   }
   if (atPrefixed) {
-    return `"${rawPath.replace(/"/g, '\\"')}"`;
+    return `"${cleaned.replace(/"/g, '\\"')}"`;
   }
-  return `'${rawPath.replace(/'/g, "'\\''")}'`;
+  return `'${cleaned.replace(/'/g, "'\\''")}'`;
 }
 
 export function formatFileRef(template: string, relPath: string, absPath: string): string {
@@ -92,15 +124,21 @@ export function expandSnippetBody(body: string, ctx: SnippetExpandContext): stri
 }
 
 export function abbreviatePath(absPath: string): string {
-  const macUsers = absPath.match(/^\/Users\/[^/]+(\/.*)?$/);
+  const clean = stripWindowsVerbatimPrefix(absPath);
+  const macUsers = clean.match(/^\/Users\/[^/]+(\/.*)?$/);
   if (macUsers) {
     return `~${macUsers[1] ?? ''}`;
   }
-  const linuxHome = absPath.match(/^\/home\/[^/]+(\/.*)?$/);
+  const linuxHome = clean.match(/^\/home\/[^/]+(\/.*)?$/);
   if (linuxHome) {
     return `~${linuxHome[1] ?? ''}`;
   }
-  return absPath;
+  const winUsers = clean.match(/^[A-Za-z]:[\\/]Users[\\/][^\\/]+([\\/].*)?$/i);
+  if (winUsers) {
+    const tail = (winUsers[1] ?? '').replace(/\\/g, '/');
+    return `~${tail}`;
+  }
+  return clean;
 }
 
 const FENCE_LANG_BY_EXT: Record<string, string> = {
@@ -157,7 +195,7 @@ export function formatLineRef(
 }
 
 export function inferCodeFenceLang(relPath: string): string {
-  const base = relPath.split('/').pop() ?? relPath;
+  const base = pathBasename(relPath) || relPath;
   const dotIdx = base.lastIndexOf('.');
   if (dotIdx <= 0) return '';
   const ext = base.slice(dotIdx + 1).toLowerCase();

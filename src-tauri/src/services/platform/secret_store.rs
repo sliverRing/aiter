@@ -4,8 +4,7 @@ use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
 #[cfg(not(windows))]
-use std::process::Command;
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 
 use sha2::{Digest, Sha256};
@@ -548,53 +547,12 @@ impl SystemWithVaultFallbackStore {
     }
     #[cfg(target_os = "windows")]
     fn dpapi_protect(value: &str) -> Option<String> {
-        let mut child = super::background_command("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "Add-Type -AssemblyName System.Security; $s = [Console]::In.ReadToEnd(); $b = [System.Text.Encoding]::UTF8.GetBytes($s); $e = [System.Security.Cryptography.ProtectedData]::Protect($b, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser); [Convert]::ToBase64String($e)",
-            ])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .ok()?;
-        if let Some(mut stdin) = child.stdin.take() {
-            if stdin.write_all(value.as_bytes()).is_err() {
-                return None;
-            }
-        }
-        let out = child.wait_with_output().ok()?;
-        out.status
-            .success()
-            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
-            .filter(|s| !s.is_empty())
+        super::windows_dpapi::protect_utf8(value)
     }
 
     #[cfg(target_os = "windows")]
     fn dpapi_unprotect(b64_blob: &str) -> Option<String> {
-        let mut child = super::background_command("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "Add-Type -AssemblyName System.Security; $s = [Console]::In.ReadToEnd().Trim(); $e = [Convert]::FromBase64String($s); $b = [System.Security.Cryptography.ProtectedData]::Unprotect($e, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser); [Console]::Out.Write([System.Text.Encoding]::UTF8.GetString($b))",
-            ])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .ok()?;
-        if let Some(mut stdin) = child.stdin.take() {
-            if stdin.write_all(b64_blob.as_bytes()).is_err() {
-                return None;
-            }
-        }
-        let out = child.wait_with_output().ok()?;
-        out.status
-            .success()
-            .then(|| String::from_utf8_lossy(&out.stdout).to_string())
+        super::windows_dpapi::unprotect_utf8(b64_blob)
     }
 
     #[cfg(target_os = "windows")]
@@ -637,6 +595,9 @@ impl SecretStore for SystemWithVaultFallbackStore {
         }
         #[cfg(target_os = "windows")]
         {
+            let _guard = self.dpapi_lock.lock().map_err(|_| {
+                AppError::new(ErrorCode::SecretStoreError, "DPAPI vault lock poisoned")
+            })?;
             let path = self.dpapi_map_path();
             if let Ok(raw) = fs::read_to_string(&path) {
                 if let Ok(map) = serde_json::from_str::<HashMap<String, String>>(&raw) {

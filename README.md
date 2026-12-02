@@ -40,7 +40,8 @@ When you run three CLI coding agents side by side (Claude Code, Codex CLI, Aider
 | **SSH Workbench & SFTP** | Standalone **SSH Workbench** window (asset tree + live CWD-following SFTP + multi-pane SSH terminals) and project-scoped host binding (`Cmd+Shift+S`), 4-role auto-classification (`server` / `bastion` / `sftp-only` / `git-identity`), OS Keychain secret storage, `PROD` remote read-only locks, SSH port tunnels, and one-click local Docker container shells. |
 | **Database Workbench** | Standalone Database Workbench window or project sidebar panel (`Cmd+Opt+B`) with native drivers for **PostgreSQL, MySQL, SQLite, and Redis** (plus optional sidecar drivers for DuckDB, ClickHouse, MongoDB, and SQL Server), `.env` / `docker-compose.yml` discovery, visual table designer & ER diagrams, SQL mutation preview, production write locks, and read-only non-prod `aiter-mcp`. |
 | **13 Skins × 12 Icon Packs** | Built-in `Obsidian Pro`, `Obsidian Day`, `Ceramic Studio`, `Titanium Field`, `Nordic Frost`, `Botanical Moss`, `Rosé Dusk`, `Carta E-Ink`, `Warm Paper`, `Famicom Arcade`, `Retro Pixel`, `Cyber Neon`, and `CRT Hacker` themes, with native macOS vibrancy, solid opaque fallback, and custom image/video backgrounds. |
-| **OS-Level Entry Points** | Global hotkey drop-down **Quick Terminal**, system tray menu, macOS Finder "Open in Aiter" Quick Action, and the `aiter` command-line launcher. |
+| **Peer Link (LAN KVM & Beam)** | Connect your macOS, Windows, and Linux machines over mTLS QUIC with zero-config LAN discovery or Tailscale/ZeroTier routes, slide your cursor across screen edges for keyboard/mouse KVM control, and drag-and-drop or copy-sync screenshots and files with Clipboard Beam. |
+| **OS-Level Entry Points** | Global hotkey drop-down **Quick Terminal**, system tray menu, built-in **PortableGit / Git Bash** runtime on Windows 10/11, macOS Finder "Open in Aiter" Quick Action, and the `aiter` command-line launcher. |
 
 ---
 
@@ -49,7 +50,7 @@ When you run three CLI coding agents side by side (Claude Code, Codex CLI, Aider
 > [!WARNING]
 > **0.x Public Preview — Breaking Changes Notice**: Aiter is currently in `0.x` Public Preview. Subsequent preview updates **will introduce breaking changes by design** — no legacy config, shortcut, or local metadata migrations are maintained prior to `1.0`.
 
-Grab the latest installer for **macOS (Apple Silicon & Intel)**, **Windows (x64)**, or **Linux (AppImage / Deb)** from the official download page:
+Grab the latest installer for **macOS (Apple Silicon & Intel)**, **Windows 10/11 (x64, built-in PortableGit & Git Bash runtime)**, or **Linux (AppImage / Deb)** from the official download page:
 
 👉 **[https://aiter.3c3it.com/](https://aiter.3c3it.com/)**
 

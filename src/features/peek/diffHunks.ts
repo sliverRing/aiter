@@ -11,22 +11,22 @@ export interface ParsedDiffHunk {
 const HUNK_HEADER_RE = /^@@\s+-(\d+)(?:,\d+)?\s+\+(\d+)(?:,\d+)?\s+@@/;
 
 export function parseUnifiedPatchHunks(unifiedPatch: string): ParsedDiffHunk[] {
-  const normalized = unifiedPatch.replace(/\r\n/g, '\n');
-  if (!normalized.trim()) return [];
-  const lines = normalized.split('\n');
-  if (lines.length > 0 && lines[lines.length - 1] === '') {
-    lines.pop();
+  if (!unifiedPatch.trim()) return [];
+  const rawLines = unifiedPatch.split('\n');
+  if (rawLines.length > 0 && rawLines[rawLines.length - 1] === '') {
+    rawLines.pop();
   }
+  const cleanHeaderLine = (line: string) => (line.endsWith('\r') ? line.slice(0, -1) : line);
 
-  const firstHunkIdx = lines.findIndex((line) => HUNK_HEADER_RE.test(line));
+  const firstHunkIdx = rawLines.findIndex((line) => HUNK_HEADER_RE.test(cleanHeaderLine(line)));
   if (firstHunkIdx === -1) return [];
 
-  const fileHeader = lines.slice(0, firstHunkIdx);
+  const fileHeader = rawLines.slice(0, firstHunkIdx).map(cleanHeaderLine);
   const hunks: ParsedDiffHunk[] = [];
 
   let cursor = firstHunkIdx;
-  while (cursor < lines.length) {
-    const headerLine = lines[cursor] ?? '';
+  while (cursor < rawLines.length) {
+    const headerLine = cleanHeaderLine(rawLines[cursor] ?? '');
     const match = HUNK_HEADER_RE.exec(headerLine);
     if (!match) {
       cursor += 1;
@@ -38,8 +38,11 @@ export function parseUnifiedPatchHunks(unifiedPatch: string): ParsedDiffHunk[] {
     let nextIdx = cursor + 1;
     let addedLines = 0;
     let removedLines = 0;
-    while (nextIdx < lines.length && !HUNK_HEADER_RE.test(lines[nextIdx] ?? '')) {
-      const line = lines[nextIdx] ?? '';
+    while (
+      nextIdx < rawLines.length &&
+      !HUNK_HEADER_RE.test(cleanHeaderLine(rawLines[nextIdx] ?? ''))
+    ) {
+      const line = rawLines[nextIdx] ?? '';
       if (line.startsWith('+') && !line.startsWith('+++')) {
         addedLines += 1;
       } else if (line.startsWith('-') && !line.startsWith('---')) {
@@ -48,8 +51,9 @@ export function parseUnifiedPatchHunks(unifiedPatch: string): ParsedDiffHunk[] {
       nextIdx += 1;
     }
 
-    const body = lines.slice(cursor, nextIdx);
-    const patch = `${[...fileHeader, ...body].join('\n')}\n`;
+    // Keep body line endings intact so `git apply` matches CRLF worktree files accurately.
+    const body = rawLines.slice(cursor + 1, nextIdx);
+    const patch = `${[...fileHeader, headerLine, ...body].join('\n')}\n`;
     hunks.push({
       index: hunks.length,
       header: headerLine,

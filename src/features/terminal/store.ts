@@ -26,6 +26,8 @@ import {
   formatFailedCommandDiagnostic,
   formatFileRef,
   formatLineRef,
+  isWindowsFsPath,
+  pathBasename,
   wrapBracketedPaste,
 } from '@/core/utils';
 import { useWorkspaceStore } from '@/features/workspace';
@@ -42,16 +44,20 @@ import {
 } from './splitTree';
 import {
   type ClosedPane,
+  type CrossWindowExactLaunch,
   type PaneLaunchSpec,
   type PaneModel,
   type ResumeFallbackReason,
   type TerminalTab,
+  attachCrossWindowExactLaunchListener,
   canClosePaneInWorkspace,
   canCloseTabInWorkspace,
   captureLayoutSyncWithGhostTails,
+  consumeCrossWindowExactLaunch,
   createDockerLaunchSpec,
   createLaunchSpec,
   createSshLaunchSpec,
+  findPresetForSessionCli,
   isPaneBusy,
   isRemoteSshPane,
   listAttentionPanes,
@@ -105,7 +111,10 @@ interface TerminalState {
     config: ProjectConfig,
     presets: CliPreset[],
     detectMap?: Record<string, DetectResult>,
+    windowLabel?: string | null,
   ) => void;
+  resumeCrossWindowSession: (req: CrossWindowExactLaunch) => boolean;
+  subscribeCrossWindowExactLaunch: () => () => void;
   initForScratch: (presets: CliPreset[], initialCwd: string) => void;
   initForRemoteSftp: (host: SshHostConfig, remoteRoot: string) => void;
   launchSshInPane: (paneId: string, host: SshHostConfig, remoteDirOverride?: string | null) => void;
@@ -658,7 +667,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     });
   },
 
-  initForProject: (config, presets, detectMap) => {
+  initForProject: (config, presets, detectMap, windowLabel) => {
     disposeWorkspacePanes(get().panes);
 
     const savedTabs = config.lastLayout?.tabs ?? [];
@@ -704,12 +713,13 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
       });
     }
 
-    const pending = get().pendingExactLaunch;
+    const effectiveLabel = windowLabel ?? useWorkspaceStore.getState().windowLabel;
+    const pending =
+      get().pendingExactLaunch ??
+      (effectiveLabel ? consumeCrossWindowExactLaunch(effectiveLabel) : null);
     if (pending) {
       set({ pendingExactLaunch: null });
-      const matched =
-        presets.find((p) => p.id.toLowerCase() === pending.cliType) ??
-        presets.find((p) => p.command.trim().split('/').pop()?.toLowerCase() === pending.cliType);
+      const matched = findPresetForSessionCli(presets, pending.cliType);
       if (matched) {
         get().launchExactAiSession(matched, pending.sessionId, pending.cwd, {
           fork: pending.fork,
@@ -719,6 +729,22 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
       }
     }
   },
+
+  resumeCrossWindowSession: (req) => {
+    const { cachedPresets, cachedDetectMap } = get();
+    const matched = findPresetForSessionCli(cachedPresets, req.cliType);
+    if (!matched) return false;
+    return get().launchExactAiSession(matched, req.sessionId, req.cwd, {
+      fork: req.fork,
+      title: req.title,
+      detectResult: cachedDetectMap[matched.id],
+    });
+  },
+
+  subscribeCrossWindowExactLaunch: () =>
+    attachCrossWindowExactLaunchListener(useWorkspaceStore.getState().windowLabel, (req) => {
+      get().resumeCrossWindowSession(req);
+    }),
 
   initForScratch: (presets, initialCwd) => {
     disposeWorkspacePanes(get().panes);
@@ -1515,16 +1541,27 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
         const preset = pane.presetId
           ? state.cachedPresets.find((item) => item.id === pane.presetId)
           : undefined;
-        const cmdBase = preset?.command.trim().split('/').pop()?.toLowerCase() ?? '';
+        const cmdBase = pathBasename(preset?.command.trim() ?? '')
+          .toLowerCase()
+          .replace(/\.(?:exe|cmd|bat|ps1)$/i, '');
         const isShellOrCmdBoilerplate =
           !stripped ||
           stripped.startsWith('~/') ||
+          stripped.startsWith('~\\') ||
           stripped.startsWith('/') ||
+          isWindowsFsPath(stripped) ||
           /^[a-z0-9._-]+@[a-z0-9._-]+[:\s]/i.test(stripped) ||
           lower === 'zsh' ||
           lower === '-zsh' ||
           lower === 'bash' ||
+          lower === 'bash.exe' ||
           lower === 'fish' ||
+          lower === 'cmd' ||
+          lower === 'cmd.exe' ||
+          lower === 'powershell' ||
+          lower === 'powershell.exe' ||
+          lower === 'pwsh' ||
+          lower === 'pwsh.exe' ||
           lower === 'agy' ||
           lower.startsWith('agy ') ||
           lower.startsWith('claude ') ||

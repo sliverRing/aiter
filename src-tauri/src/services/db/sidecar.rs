@@ -16,7 +16,7 @@ use crate::error::{AppError, ErrorCode};
 use crate::services::config_io::{read_json_or_default, write_json_atomic};
 use crate::services::db::guard::{detect_unsafe_query_for_engine, is_write_sql_for_engine};
 use crate::services::db::DbDriver;
-use crate::services::platform::background_command;
+use crate::services::platform::{background_command, canonicalize_clean};
 
 const DRIVERS_MANIFEST_FILE: &str = "manifest.json";
 
@@ -313,13 +313,13 @@ impl SidecarRegistry {
                 format!("Sidecar driver binary missing: {}", path.display()),
             ));
         }
-        let canon_dir = fs::canonicalize(&self.drivers_dir).map_err(|e| {
+        let canon_dir = canonicalize_clean(&self.drivers_dir).map_err(|e| {
             AppError::new(
                 ErrorCode::DbDriverError,
                 format!("Invalid sidecar drivers directory: {e}"),
             )
         })?;
-        let canon_bin = fs::canonicalize(&path).map_err(|e| {
+        let canon_bin = canonicalize_clean(&path).map_err(|e| {
             AppError::new(
                 ErrorCode::DbDriverError,
                 format!("Invalid sidecar binary path: {e}"),

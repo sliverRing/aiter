@@ -85,3 +85,19 @@ Launch the **standalone Database Workbench window** directly from the Welcome sc
 - **Safe Editing & Transfers**: Inspect table schemas, paginate and filter rows, preview generated `INSERT`/`UPDATE`/`DELETE` SQL statements before applying mutations, diff schemas, and import/export SQL, CSV, or JSONL.
 - **Production Write Lock**: Connections tagged `Prod` block mutating queries by default until explicitly unlocked for the current session.
 - **Read-Only `aiter-mcp` Server**: Ships a standalone `aiter-mcp` stdio binary for external MCP-compatible tools. `Prod` connections are hard-blocked in code; explicitly opted-in non-prod connections are restricted to schema inspection, `EXPLAIN`, and read-only queries capped at 200 rows and a 10-second timeout.
+
+---
+
+## 6. Peer Link & Built-in Windows Runtime
+
+### LAN KVM & Clipboard Beam
+
+- **Zero-Config Discovery & mTLS Pairing**: Open Peer Link from the titlebar on each device. Aiter discovers peers across local subnets and Tailscale / ZeroTier virtual interfaces, authenticating with certificate pinning plus 6-digit PIN and SAS confirmation.
+- **Screen-Edge KVM Control**: Arrange peer displays in the topology editor and glide your cursor off the configured edge to control macOS or Windows peers seamlessly (with dual-side modifier mapping, smooth scrolling, and emergency escape hot-corners).
+- **Clipboard Beam & File Transfer**: Drop files or send clipboard items directly between paired machines with resumable chunked transfers.
+- **Windows Firewall Note**: On Windows `Public` networks, if discovery stays empty, confirm Windows Defender Firewall allows inbound `UDP 47500` and `UDP 47501` for `Aiter`.
+
+### Built-in PortableGit / Git Bash on Windows 10/11
+
+- The Windows NSIS installer bundles a SHA-256 verified **PortableGit / Git Bash** runtime and extracts it silently into `%LOCALAPPDATA%\Aiter\runtime` on install or first launch, powering interactive terminals, Git operations, and `CLAUDE_CODE_GIT_BASH_PATH` out of the box.
+- User-installed Git for Windows and explicit `AITER_WINDOWS_SHELL` overrides always take precedence when present.

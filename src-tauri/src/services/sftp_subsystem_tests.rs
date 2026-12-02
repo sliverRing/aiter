@@ -49,3 +49,19 @@ fn build_remote_temp_image_path_sanitizes_filename() -> Result<(), AppError> {
     assert!(build_remote_temp_image_path(Path::new("/")).is_err());
     Ok(())
 }
+
+#[test]
+fn normalizes_windows_local_paths_for_sftp_batch_without_backslash_doubling() -> Result<(), AppError>
+{
+    let win_space_glob = normalize_sftp_local_path(r"C:\Users\alice\my file [1].txt", true);
+    assert_eq!(win_space_glob, "C:/Users/alice/my file [1].txt");
+    assert_eq!(
+        sftp_batch_quote_glob_safe(&win_space_glob)?,
+        "\"C:/Users/alice/my file \\[1\\].txt\""
+    );
+    assert_eq!(
+        sftp_batch_quote_local_path(r"\\?\D:\docs\shot.png")?,
+        "\"D:/docs/shot.png\""
+    );
+    Ok(())
+}

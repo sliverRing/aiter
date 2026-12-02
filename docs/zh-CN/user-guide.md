@@ -85,3 +85,19 @@ Aiter 将集中式运维工作台与本地项目远程连接拆分为互不干�
 - **数据浏览与改写预览**：表结构查看、分页筛选、单元格编辑前先生成待执行 SQL 预览（`Preview Mutations`），确认无误后再提交；支持 SQL / CSV / JSONL 导入导出与库表结构对比（Schema Diff）。
 - **生产库写锁保护**：标记为 `Prod`（生产）的连接默认锁定写操作，执行变更语句前必须显式临时解锁，防止手滑误删改线上数据。
 - **只读 `aiter-mcp` 服务**：内置独立的 `aiter-mcp`（stdio 协议），仅对**显式勾选允许且非 `Prod` 环境**的连接开放表结构查询、`EXPLAIN` 与最多 200 行 / 10 秒超时的只读查询，生产库在协议层硬拦截。
+
+---
+
+## 6. Peer Link 局域网互联与 Windows 开箱运行时
+
+### 跨机键鼠 KVM 与剪贴板 Beam
+
+- **零配置发现与 mTLS 配对**：在两台机器打开 Peer Link（标题栏入口）并启用互联，支持同一局域网多播与 Tailscale / ZeroTier 虚拟组网，提供 PIN 码与 SAS 指纹双向校验。
+- **边缘穿越控制**：在设备拓扑中拖拽摆放相邻屏幕边缘，鼠标滑过边界即可控制另一台 macOS 或 Windows 设备键盘与鼠标（支持双指平滑滚轮与左右独立修饰键），随时可用 `Alt+Ctrl+Esc` 或触发防卡死热角脱出。
+- **Clipboard Beam 与文件直传**：在设备列表中拖放文件或发送剪贴板内容，小文件直传、大文件分块断点续传并自动写入系统剪贴板或下载目录。
+- **Windows 防火墙放行提示**：若在 Windows 处于「公用」网络且未能自动发现对端设备，请确认 Windows Defender 防火墙已放行 `Aiter` 的入站 `UDP 47500` 与 `UDP 47501`。
+
+### Windows 10/11 内置 PortableGit / Git Bash
+
+- Windows NSIS 安装包内置签名校验过的 **PortableGit / Git Bash** 运行时。首次安装或启动时后台静默解压至本机 `%LOCALAPPDATA%\Aiter\runtime`，即使未提前安装 Git 也可直接使用终端交互 Shell、Git 状态探测与 `CLAUDE_CODE_GIT_BASH_PATH` 自动注入。
+- 若本机此前已自行安装 Git for Windows 或配置了自定义的 `AITER_WINDOWS_SHELL`，Aiter 会优先尊重用户本机环境，不覆盖个人 Git 与环境变量配置。

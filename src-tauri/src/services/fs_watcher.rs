@@ -15,6 +15,7 @@ use notify_debouncer_mini::{
 };
 
 use crate::contracts::{FsChangedEvent, GitStatusChangedEvent};
+use crate::services::platform::canonicalize_clean;
 
 pub trait FsWatchEventSink: Send + Sync + 'static {
     fn on_fs_changed(&self, window_label: &str, event: FsChangedEvent);
@@ -96,7 +97,7 @@ impl FsWatcherManager {
         sink: Arc<dyn FsWatchEventSink>,
     ) {
         self.unwatch_window(window_label);
-        let Ok(canon_root) = fs::canonicalize(project_root) else {
+        let Ok(canon_root) = canonicalize_clean(project_root) else {
             return;
         };
         let root_str = canon_root.to_string_lossy().to_string();
@@ -130,10 +131,13 @@ impl FsWatcherManager {
                     if is_git_meta_trigger(&rel_str) {
                         continue;
                     }
-                    if ev.path.exists() {
-                        modified.insert(rel_str);
-                    } else {
-                        removed.insert(rel_str);
+                    match fs::symlink_metadata(&ev.path) {
+                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                            removed.insert(rel_str);
+                        }
+                        _ => {
+                            modified.insert(rel_str);
+                        }
                     }
                 }
 

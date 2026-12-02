@@ -341,4 +341,41 @@ test('Windows PortableGit runtime staging enforces SHA-256 and wires CI/NSIS con
   const releaseYml = fs.readFileSync(path.resolve('.github/workflows/release.yml'), 'utf8');
   assert.match(releaseYml, /stage-windows-git-runtime\.mjs/);
   assert.match(releaseYml, /tauri\.win-runtime\.conf\.json/);
+
+  const hooksNsh = fs.readFileSync(path.resolve('src-tauri/windows/hooks.nsh'), 'utf8');
+  assert.match(hooksNsh, /post-install\.bat/);
+  assert.match(hooksNsh, /active-git-runtime\.json/);
+  assert.match(hooksNsh, /-gm2/);
+  assert.match(hooksNsh, /ClearErrors/);
+  assert.match(hooksNsh, /NSIS_HOOK_POSTUNINSTALL/);
+  assert.doesNotMatch(hooksNsh, /NSIS_HOOK_PREUNINSTALL/);
+});
+
+test('WIN-PKG-01: verify-all invokes JS CLIs via process.execPath instead of .bin shims', () => {
+  const verifyAll = fs.readFileSync(path.resolve('scripts/verify-all.mjs'), 'utf8');
+  assert.doesNotMatch(verifyAll, /\.bin/);
+  assert.match(verifyAll, /process\.execPath/);
+  for (const rel of [
+    ['node_modules', 'typescript', 'bin', 'tsc'],
+    ['node_modules', '@biomejs', 'biome', 'bin', 'biome'],
+    ['node_modules', 'vitest', 'vitest.mjs'],
+    ['node_modules', 'vite', 'bin', 'vite.js'],
+    ['node_modules', '@playwright', 'test', 'cli.js'],
+  ]) {
+    assert.equal(fs.existsSync(path.resolve(...rel)), true);
+  }
+});
+
+test('WIN-PKG-03 & WIN-LINK-04: cross-platform contract scripts, SFX retention, and NSIS firewall rules', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.resolve('package.json'), 'utf8'));
+  assert.equal(pkg.scripts['types:gen'], 'node scripts/gen-contracts.mjs --generate');
+  assert.equal(pkg.scripts['types:verify'], 'node scripts/gen-contracts.mjs --verify');
+  assert.doesNotMatch(pkg.scripts['types:gen'], /rm -rf/);
+  assert.doesNotMatch(pkg.scripts['types:verify'], /TS_RS_EXPORT_DIR=/);
+
+  const hooksNsh = fs.readFileSync(path.resolve('src-tauri/windows/hooks.nsh'), 'utf8');
+  assert.doesNotMatch(hooksNsh, /Delete "\$R2"/);
+  assert.match(hooksNsh, /-gm2/);
+  assert.match(hooksNsh, /netsh advfirewall firewall add rule name="Aiter Peer Link"/);
+  assert.match(hooksNsh, /netsh advfirewall firewall delete rule name="Aiter Peer Link"/);
 });

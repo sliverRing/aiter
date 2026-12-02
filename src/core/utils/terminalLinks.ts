@@ -1,4 +1,5 @@
 import { isLocalOsc7Host, normalizePosixPath } from './oscShell';
+import { stripWindowsVerbatimPrefix } from './paths';
 
 export interface ParsedTerminalLink {
   kind: 'url' | 'file';
@@ -33,10 +34,17 @@ export type ResolvedTerminalLinkTarget =
     };
 
 const URI_RE =
-  /(?:https?:\/\/|file:\/\/|(?:vscode|vscode-insiders|cursor|windsurf):\/\/file\/|localhost:|127\.0\.0\.1:|0\.0\.0\.0:|\[::1\]:)[^\s<>"'`)\]\u3000-\u303f\uff01-\uffef]+/gi;
+  /(?:https?:\/\/|file:\/\/|(?:vscode|vscode-insiders|cursor|windsurf):\/\/file\/|localhost:|127\.0\.0\.1:|0\.0\.0\.0:|\[::1\]:)[^\s<>"'`\]\u3000-\u303f\uff01-\uffef]+/gi;
 const BRACKET_PATH_RE = /<([^<>\r\n]+)>/g;
+const PYTHON_TRACEBACK_RE = /File\s+"([^"\r\n]+)",\s+line\s+(\d+)/g;
+const QUOTED_WIN_PATH_RE =
+  /"((?:\\\\\?\\)?[A-Za-z]:[\\/][^"\r\n]+?\.[A-Za-z][A-Za-z0-9]{0,9})"(?::(\d+)(?::(\d+))?)?/g;
+const MSVC_WIN_ABS_RE =
+  /(?:^|[\s'"`(\[])((?:\\\\\?\\)?[A-Za-z]:[\\/][^'"`<>{}|?*\r\n]+?\.[A-Za-z][A-Za-z0-9]{0,9})\((\d+)(?:,(\d+)(?:-\d+)?)?\)/g;
+const MSVC_REL_RE =
+  /(?:^|[\s'"`(\[])((?:\.{0,2}[\\/])?(?:[^\s/\\'"`()[\]<>{}:;,!?@\u3000-\u303f\uff01-\uffef]+[\\/])*[^\s/\\'"`()[\]<>{}:;,!?@\u3000-\u303f\uff01-\uffef]+\.[A-Za-z][A-Za-z0-9]{0,9})\((\d+)(?:,(\d+)(?:-\d+)?)?\)/g;
 const PATH_PREFIX =
-  '(?:[A-Za-z]:[\\\\/]|\\\\\\\\[^\\\\/\\s]+\\\\[^\\\\/\\s]+[\\\\/]?|\\.{0,2}[\\\\/]?)?';
+  '(?:(?:\\\\\\\\\\?\\\\(?:UNC\\\\)?)?(?:[A-Za-z]:[\\\\/]|\\\\\\\\[^\\\\/\\s]+\\\\[^\\\\/\\s]+[\\\\/]?)|\\.{0,2}[\\\\/]?)?';
 const SEG_CHAR = '[^\\s/\\\\\'"`()\\[\\]<>{}:;,!?@\\u3000-\\u303f\\uff01-\\uffef]';
 const ROUTE_OR_SEG = `(?:\\[${SEG_CHAR}+\\]|\\(${SEG_CHAR}+\\)|${SEG_CHAR})+`;
 const LOC_SUFFIX = '(?::(\\d+)(?::(\\d+))?|#L(\\d+)(?:C(\\d+)|-L?\\d+)?)?';
@@ -80,7 +88,30 @@ function decodeUriComponentSafe(raw: string): string {
   }
 }
 
+function trimTrailingUriDelim(raw: string): string {
+  let cur = raw.replace(TRAILING_PUNCT_RE, '');
+  while (cur.endsWith(')')) {
+    let open = 0;
+    let close = 0;
+    for (const ch of cur) {
+      if (ch === '(') open += 1;
+      else if (ch === ')') close += 1;
+    }
+    if (close <= open) break;
+    cur = cur.slice(0, -1).replace(TRAILING_PUNCT_RE, '');
+  }
+  return cur;
+}
+
 function stripLocationSuffix(raw: string): { path: string; line?: number; col?: number } {
+  const msvcParen = raw.match(/^(.*\.[A-Za-z][A-Za-z0-9]{0,9})\((\d+)(?:,(\d+)(?:-\d+)?)?\)$/);
+  if (msvcParen?.[1] && msvcParen[2]) {
+    return {
+      path: msvcParen[1],
+      line: Number.parseInt(msvcParen[2], 10),
+      ...(msvcParen[3] ? { col: Number.parseInt(msvcParen[3], 10) } : {}),
+    };
+  }
   const hashLineCol = raw.match(/^(.*)#L(\d+)C(\d+)$/);
   if (hashLineCol?.[1] && hashLineCol[2] && hashLineCol[3]) {
     return {
@@ -125,7 +156,7 @@ function normalizePosixSegments(raw: string, isAbsolute: boolean): string {
 }
 
 function normalizeRootAwarePath(raw: string): string {
-  const slash = raw.replace(/\\/g, '/').trim();
+  const slash = stripWindowsVerbatimPrefix(raw.trim()).replace(/\\/g, '/');
   const winDrive = slash.match(WIN_DRIVE_PREFIX_RE);
   if (winDrive?.[1]) {
     const drive = winDrive[1].toUpperCase();
@@ -194,9 +225,9 @@ export function parseTerminalLinkTarget(
   rawUriOrPath: string,
   ctx: TerminalLinkContext = {},
 ): ResolvedTerminalLinkTarget | null {
-  let trimmed = rawUriOrPath.trim();
+  let trimmed = stripWindowsVerbatimPrefix(rawUriOrPath.trim());
   if (trimmed.startsWith('<') && trimmed.endsWith('>') && trimmed.length > 2) {
-    trimmed = trimmed.slice(1, -1).trim();
+    trimmed = stripWindowsVerbatimPrefix(trimmed.slice(1, -1).trim());
   }
   if (!trimmed) return null;
 
@@ -357,7 +388,7 @@ export function findTerminalLinksInLine(lineText: string): ParsedTerminalLink[] 
   for (const match of lineText.matchAll(URI_RE)) {
     const startCol = match.index ?? -1;
     if (startCol < 0) continue;
-    const raw = match[0].replace(TRAILING_PUNCT_RE, '');
+    const raw = trimTrailingUriDelim(match[0]);
     if (!raw) continue;
     const endCol = startCol + raw.length;
     const resolved = parseTerminalLinkTarget(raw);
@@ -398,6 +429,73 @@ export function findTerminalLinksInLine(lineText: string): ParsedTerminalLink[] 
       col: parsed.col,
     });
     taken.push([pathStart, pathEnd]);
+  }
+
+  for (const match of lineText.matchAll(PYTHON_TRACEBACK_RE)) {
+    const fullIndex = match.index ?? -1;
+    const pathPart = match[1];
+    const lineStr = match[2];
+    if (fullIndex < 0 || !pathPart || !lineStr) continue;
+    const startCol = fullIndex + match[0].indexOf(pathPart);
+    const endCol = startCol + pathPart.length;
+    if (overlapsRange(startCol, endCol, taken)) continue;
+    links.push({
+      kind: 'file',
+      raw: pathPart,
+      target: pathPart.replace(/^\.[\\/]/, ''),
+      startCol,
+      endCol,
+      line: Number.parseInt(lineStr, 10),
+    });
+    taken.push([startCol, endCol]);
+  }
+
+  for (const match of lineText.matchAll(QUOTED_WIN_PATH_RE)) {
+    const fullIndex = match.index ?? -1;
+    const pathPart = match[1];
+    if (fullIndex < 0 || !pathPart) continue;
+    const startCol = fullIndex + 1;
+    const endCol = startCol + pathPart.length;
+    if (overlapsRange(startCol, endCol, taken)) continue;
+    const lineNum = match[2] ? Number.parseInt(match[2], 10) : undefined;
+    const colNum = match[3] ? Number.parseInt(match[3], 10) : undefined;
+    links.push({
+      kind: 'file',
+      raw: pathPart,
+      target: pathPart,
+      startCol,
+      endCol,
+      line: lineNum,
+      col: colNum,
+    });
+    taken.push([startCol, endCol]);
+  }
+
+  for (const msvcRe of [MSVC_WIN_ABS_RE, MSVC_REL_RE]) {
+    for (const match of lineText.matchAll(msvcRe)) {
+      const fullIndex = match.index ?? -1;
+      const pathPart = match[1];
+      const lineStr = match[2];
+      if (fullIndex < 0 || !pathPart || !lineStr) continue;
+      const pathOffset = match[0].indexOf(pathPart);
+      const startCol = fullIndex + pathOffset;
+      const closeParenIdx = match[0].indexOf(')', pathOffset + pathPart.length);
+      const endCol =
+        closeParenIdx >= 0 ? fullIndex + closeParenIdx + 1 : startCol + pathPart.length;
+      if (overlapsRange(startCol, endCol, taken)) continue;
+      const lineNum = Number.parseInt(lineStr, 10);
+      const colNum = match[3] ? Number.parseInt(match[3], 10) : undefined;
+      links.push({
+        kind: 'file',
+        raw: lineText.slice(startCol, endCol),
+        target: pathPart.replace(/^\.[\\/]/, ''),
+        startCol,
+        endCol,
+        line: lineNum,
+        col: colNum,
+      });
+      taken.push([startCol, endCol]);
+    }
   }
 
   collectMatchedFileLinks(lineText, FILE_RE, links, taken, true);

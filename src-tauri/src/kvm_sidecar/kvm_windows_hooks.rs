@@ -1,9 +1,10 @@
 use std::ptr;
 use std::sync::atomic::Ordering;
+use std::sync::MutexGuard;
 
 use windows_sys::Win32::Foundation::{LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetKeyState, VK_CAPITAL, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
+    GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetCursorPos, KBDLLHOOKSTRUCT, LLKHF_EXTENDED, MSLLHOOKSTRUCT, WM_KEYDOWN,
@@ -17,11 +18,109 @@ use aiter_lib::services::peer_link::kvm_wire::{
 };
 
 use super::{
-    desktop_bounds, emit_frame, engage_hider_on_gui_thread, move_pointer, now_ms,
-    release_hider_on_gui_thread, restore_capture, LLKHF_INJECTED, LLMHF_INJECTED, SELF_EXTRA_INFO,
-    WIN_GLOBALS,
+    apply_restore_capture, desktop_bounds, emit_frame, engage_hider_on_gui_thread, move_pointer,
+    now_ms, release_hider_on_gui_thread, take_restore_capture, WinDaemonState, WinGlobals,
+    LLKHF_INJECTED, LLMHF_INJECTED, SELF_EXTRA_INFO, WIN_GLOBALS,
 };
-use crate::kvm_keymap::{hid_to_win_vk, win_hook_key_to_hid, ModifierKeys};
+use crate::kvm_keymap::{
+    hid_to_win_vk, is_win_altgr_synthetic_lctrl, win_hook_key_to_hid, ModifierKeys,
+};
+
+fn try_edge_entry_locked(
+    g: &WinGlobals,
+    mut st: MutexGuard<'_, WinDaemonState>,
+    pt: POINT,
+    cur: POINT,
+    delta: Point,
+) -> bool {
+    if delta == Point::new(0, 0)
+        || st.active_remote.is_some()
+        || st.slave_pointer.is_some()
+        || st.cursor_locked
+        || st.targets.is_empty()
+        || [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON]
+            .iter()
+            .any(|key| unsafe { GetAsyncKeyState(i32::from(*key)) } < 0)
+    {
+        return false;
+    }
+    let b = st.bounds;
+    let at = Point::new(pt.x - b.min_x, pt.y - b.min_y);
+    let previous = Point::new(cur.x - b.min_x, cur.y - b.min_y);
+    let candidate = st
+        .targets
+        .iter()
+        .find_map(|t| Capture::enter(&st.screen, t, at, delta, Some(previous)));
+    if !st
+        .edge_dwell
+        .admit(now_ms(), candidate.is_some(), KVM_EDGE_DWELL_MS)
+    {
+        return false;
+    }
+    let Some(capture) = candidate else {
+        return false;
+    };
+    let right_alt_down = unsafe { GetAsyncKeyState(0xA5) } < 0;
+    let held = ModifierKeys::from_pressed(|hid| {
+        if hid == 0xE0 && right_alt_down && !st.local_held_hids.contains(&0xE0) {
+            return false;
+        }
+        hid_to_win_vk(hid).is_some_and(|vk| unsafe { GetAsyncKeyState(i32::from(vk)) < 0 })
+    });
+    let caps_toggles = if g.caps_lock_on.load(Ordering::Acquire) {
+        MOD_CAPS_LOCK
+    } else {
+        0
+    };
+    let mut entry = held.entry_frames(capture.target.clone(), capture.sample(), caps_toggles);
+    st.master_modifiers = held;
+    st.pre_entry_held_hids = std::mem::take(&mut st.local_held_hids);
+    let anchor = crate::kvm_windows_ffi::capture_anchor(pt, b);
+    st.cursor_hidden = true;
+    st.capture_anchor = Some(anchor);
+    st.active_remote = Some(capture);
+    drop(st);
+    let hwnd = g.hider_hwnd.load(Ordering::Relaxed);
+    engage_hider_on_gui_thread(hwnd, anchor.x, anchor.y);
+    if !move_pointer(b, Point::new(anchor.x - b.min_x, anchor.y - b.min_y)) {
+        if let Ok(mut guard) = g.state.lock() {
+            let st = &mut *guard;
+            st.active_remote = None;
+            st.capture_anchor = None;
+            st.cursor_hidden = false;
+            st.local_held_hids.extend(st.pre_entry_held_hids.drain());
+        }
+        release_hider_on_gui_thread(hwnd);
+        return false;
+    }
+    if entry.all(|frame| emit_frame(g, SidecarIpcFrame::Control(frame))) {
+        return true;
+    }
+    let rollback_target = g
+        .state
+        .lock()
+        .ok()
+        .and_then(|mut st| take_restore_capture(&mut st));
+    apply_restore_capture(g, rollback_target, true);
+    false
+}
+
+pub(super) fn try_raw_edge_entry(g: &WinGlobals) {
+    let mut cur = POINT { x: 0, y: 0 };
+    if unsafe { GetCursorPos(&raw mut cur) } == 0 {
+        return;
+    }
+    let delta = Point::new(
+        g.raw_delta_x.swap(0, Ordering::AcqRel),
+        g.raw_delta_y.swap(0, Ordering::AcqRel),
+    );
+    if delta == Point::new(0, 0) {
+        return;
+    }
+    if let Ok(st) = g.state.lock() {
+        let _ = try_edge_entry_locked(g, st, cur, cur, delta);
+    }
+}
 
 pub(super) unsafe extern "system" fn mouse_ll_proc(
     code: i32,
@@ -141,69 +240,25 @@ pub(super) unsafe extern "system" fn mouse_ll_proc(
         st.cursor_hidden = false;
         release_hider_on_gui_thread(g.hider_hwnd.load(Ordering::Relaxed));
     }
-    if st.slave_pointer.is_none()
-        && !st.cursor_locked
-        && !st.targets.is_empty()
-        && msg == WM_MOUSEMOVE
-        && [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON]
-            .iter()
-            .all(|key| unsafe { GetAsyncKeyState(i32::from(*key)) } >= 0)
-    {
-        let b = st.bounds;
-        let at = Point::new(info.pt.x - b.min_x, info.pt.y - b.min_y);
-        let previous = Point::new(cur.x - b.min_x, cur.y - b.min_y);
-        let candidate = st
-            .targets
-            .iter()
-            .find_map(|t| Capture::enter(&st.screen, t, at, delta, Some(previous)));
-        if st
-            .edge_dwell
-            .admit(now_ms(), candidate.is_some(), KVM_EDGE_DWELL_MS)
+    if msg == WM_MOUSEMOVE {
+        let effective_delta = if delta == Point::new(0, 0)
+            && now_ms().saturating_sub(g.raw_delta_ms.load(Ordering::Acquire)) <= 50
         {
-            if let Some(capture) = candidate {
-                let held = ModifierKeys::from_pressed(|hid| {
-                    hid_to_win_vk(hid)
-                        .is_some_and(|vk| unsafe { GetAsyncKeyState(i32::from(vk)) < 0 })
-                });
-                // SAFETY: GetKeyState(VK_CAPITAL) reads the CapsLock toggle bit.
-                let caps_toggles = if (unsafe { GetKeyState(i32::from(VK_CAPITAL)) } & 1) != 0 {
-                    MOD_CAPS_LOCK
-                } else {
-                    0
-                };
-                let mut entry =
-                    held.entry_frames(capture.target.clone(), capture.sample(), caps_toggles);
-                st.master_modifiers = held;
-                st.pre_entry_held_hids = st.local_held_hids.clone();
-                let anchor = crate::kvm_windows_ffi::capture_anchor(info.pt, b);
-                st.cursor_hidden = true;
-                st.capture_anchor = Some(anchor);
-                st.active_remote = Some(capture);
-                drop(st);
-                let hwnd = g.hider_hwnd.load(Ordering::Relaxed);
-                engage_hider_on_gui_thread(hwnd, anchor.x, anchor.y);
-                if !move_pointer(b, Point::new(anchor.x - b.min_x, anchor.y - b.min_y)) {
-                    if let Ok(mut guard) = g.state.lock() {
-                        let st = &mut *guard;
-                        st.active_remote = None;
-                        st.capture_anchor = None;
-                        st.cursor_hidden = false;
-                        st.local_held_hids.extend(st.pre_entry_held_hids.drain());
-                    }
-                    release_hider_on_gui_thread(hwnd);
-                    return unsafe { CallNextHookEx(ptr::null_mut(), code, wparam, lparam) };
-                }
-                if entry.all(|frame| emit_frame(g, SidecarIpcFrame::Control(frame))) {
-                    return 1;
-                }
-                if let Ok(mut st) = g.state.lock() {
-                    restore_capture(g, &mut st);
-                }
-                return unsafe { CallNextHookEx(ptr::null_mut(), code, wparam, lparam) };
-            }
+            Point::new(
+                g.raw_delta_x.swap(0, Ordering::AcqRel),
+                g.raw_delta_y.swap(0, Ordering::AcqRel),
+            )
+        } else {
+            g.raw_delta_x.store(0, Ordering::Release);
+            g.raw_delta_y.store(0, Ordering::Release);
+            delta
+        };
+        if try_edge_entry_locked(g, st, info.pt, cur, effective_delta) {
+            return 1;
         }
+    } else {
+        drop(st);
     }
-    drop(st);
 
     unsafe { CallNextHookEx(ptr::null_mut(), code, wparam, lparam) }
 }
@@ -228,10 +283,20 @@ pub(super) unsafe extern "system" fn keyboard_ll_proc(
     let down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
     let up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
     let vk = info.vkCode as u16;
-    let hid = win_hook_key_to_hid(vk, info.scanCode, info.flags & LLKHF_EXTENDED != 0);
+    let extended = info.flags & LLKHF_EXTENDED != 0;
+    let is_altgr_lctrl = is_win_altgr_synthetic_lctrl(vk, info.scanCode, extended);
+    let hid = win_hook_key_to_hid(vk, info.scanCode, extended);
     let Ok(mut st) = g.state.lock() else {
         return unsafe { CallNextHookEx(ptr::null_mut(), code, wparam, lparam) };
     };
+    if hid == Some(0x39) {
+        if down && !st.caps_key_down {
+            st.caps_key_down = true;
+            g.caps_lock_on.fetch_xor(true, Ordering::AcqRel);
+        } else if up {
+            st.caps_key_down = false;
+        }
+    }
     if st.active_remote.is_none() {
         if let Some(hid) = hid.filter(|h| (down || up) && *h != 0x39) {
             if down {
@@ -242,6 +307,10 @@ pub(super) unsafe extern "system" fn keyboard_ll_proc(
         }
         drop(st);
         return unsafe { CallNextHookEx(ptr::null_mut(), code, wparam, lparam) };
+    }
+    if is_altgr_lctrl {
+        drop(st);
+        return 1;
     }
     let Some(hid_usage) = hid.filter(|_| down || up) else {
         // Pass unmapped keys through to local Windows instead of swallowing them.
@@ -259,8 +328,9 @@ pub(super) unsafe extern "system" fn keyboard_ll_proc(
         && (mods & MOD_LEFT_ALT) != 0
         && (mods & MOD_LEFT_SHIFT) != 0
     {
-        restore_capture(g, &mut st);
+        let target = take_restore_capture(&mut st);
         drop(st);
+        apply_restore_capture(g, target, true);
         emit_frame(
             g,
             SidecarIpcFrame::Control(KvmControlFrame::EscapeTriggered),

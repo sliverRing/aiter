@@ -10,6 +10,7 @@ import { formatAppError, useI18n } from '@/core/i18n';
 import { normalizeIpcError, pickExecutableFile } from '@/core/ipc';
 import { isImeComposing } from '@/core/shortcuts/ime';
 import { useToastStore } from '@/core/toast';
+import { joinFsPath, pathIncludes } from '@/core/utils';
 import { SkinIcon } from '@/design-system/icons';
 import { SegmentedControl, Select } from '@/design-system/primitives';
 import { useWorkspaceStore } from '@/features/workspace';
@@ -86,7 +87,7 @@ export function SshHostEditor({
   };
 
   const handleBrowseKey = async () => {
-    const defaultDir = homeDir ? `${homeDir.replace(/\/+$/, '')}/.ssh` : undefined;
+    const defaultDir = homeDir ? joinFsPath(homeDir, '.ssh') : undefined;
     const picked = await pickExecutableFile(t('remote.browseKeyBtn'), defaultDir);
     if (picked) {
       setPrivateKeyPath(picked);
@@ -99,7 +100,7 @@ export function SshHostEditor({
     setSaving(true);
     try {
       const nextRoots =
-        currentProjectRoot && !initial.pinnedProjectRoots.includes(currentProjectRoot)
+        currentProjectRoot && !pathIncludes(initial.pinnedProjectRoots, currentProjectRoot)
           ? [...initial.pinnedProjectRoots, currentProjectRoot]
           : initial.pinnedProjectRoots;
       if (isReadOnlySshConfig) {

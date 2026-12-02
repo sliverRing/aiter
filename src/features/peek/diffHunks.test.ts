@@ -62,4 +62,23 @@ describe('parseUnifiedPatchHunks', () => {
     expect(hunks[0]?.addedLines).toBe(1);
     expect(hunks[0]?.removedLines).toBe(0);
   });
+
+  it('preserves CRLF endings in hunk body lines while stripping CR from headers', () => {
+    const crlfBodyPatch = [
+      'diff --git a/win.txt b/win.txt',
+      'index 1111111..2222222 100644',
+      '--- a/win.txt\r',
+      '+++ b/win.txt\r',
+      '@@ -1,2 +1,2 @@\r',
+      ' line1\r',
+      '-old\r',
+      '+new\r',
+      '',
+    ].join('\n');
+    const hunks = parseUnifiedPatchHunks(crlfBodyPatch);
+    expect(hunks).toHaveLength(1);
+    expect(hunks[0]?.header).toBe('@@ -1,2 +1,2 @@');
+    expect(hunks[0]?.patch).toContain('--- a/win.txt\n+++ b/win.txt\n@@ -1,2 +1,2 @@\n');
+    expect(hunks[0]?.patch).toContain(' line1\r\n-old\r\n+new\r\n');
+  });
 });

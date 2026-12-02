@@ -65,10 +65,20 @@ export function CodeMirrorDiffView({
       }
     });
 
+    const originalLineSep = originalContent.includes('\r\n')
+      ? EditorState.lineSeparator.of('\r\n')
+      : [];
+    const modifiedLineSep = modifiedContent.includes('\r\n')
+      ? EditorState.lineSeparator.of('\r\n')
+      : [];
+
     if (diffLayout === 'split') {
       const merge = new MergeView({
-        a: { doc: originalContent, extensions: shared },
-        b: { doc: modifiedContent, extensions: [...shared, selectionListener] },
+        a: { doc: originalContent, extensions: [originalLineSep, ...shared] },
+        b: {
+          doc: modifiedContent,
+          extensions: [modifiedLineSep, ...shared, selectionListener],
+        },
         parent: host,
         highlightChanges: true,
         gutter: true,
@@ -83,6 +93,7 @@ export function CodeMirrorDiffView({
       state: EditorState.create({
         doc: modifiedContent,
         extensions: [
+          modifiedLineSep,
           ...shared,
           unifiedMergeView({
             original: originalContent,

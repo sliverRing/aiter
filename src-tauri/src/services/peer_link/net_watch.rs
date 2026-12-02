@@ -39,7 +39,7 @@ pub(crate) fn interface_fingerprint() -> BTreeSet<IpAddr> {
     };
     ifaces
         .into_iter()
-        .filter(|i| !i.is_loopback())
+        .filter(super::discovery::is_usable_interface)
         .map(|i| i.ip())
         .filter(|ip| match ip {
             IpAddr::V4(v4) => !v4.is_unspecified(),

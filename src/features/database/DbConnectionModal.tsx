@@ -20,6 +20,7 @@ import {
 } from '@/core/ipc';
 import { isImeComposing } from '@/core/shortcuts/ime';
 import { useToastStore } from '@/core/toast';
+import { pathBasename } from '@/core/utils';
 import { SkinIcon } from '@/design-system/icons';
 import {
   ModalShell,
@@ -176,8 +177,7 @@ export function DbConnectionModal() {
     const cfg: DbConnectionConfig = {
       id: editing?.id ?? '',
       name:
-        name.trim() ||
-        (isFileEngine ? filePath.split('/').pop() || 'Local DB' : `${engine}@${host}`),
+        name.trim() || (isFileEngine ? pathBasename(filePath) || 'Local DB' : `${engine}@${host}`),
       engine,
       envTag,
       host: isFileEngine ? null : host.trim() || '127.0.0.1',

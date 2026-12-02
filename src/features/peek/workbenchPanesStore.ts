@@ -11,6 +11,7 @@ import type {
 import { translate } from '@/core/i18n';
 import { windowDetachPeek } from '@/core/ipc';
 import { pushClosedHistory } from '@/core/shortcuts/closedItemsHistory';
+import { isSameFsPath } from '@/core/utils';
 import {
   type TerminalTab,
   collectLeafPaneIds,
@@ -700,7 +701,7 @@ export const useWorkbenchPanesStore = create<WorkbenchPanesState>((set, get) => 
     for (const pane of entries) {
       for (const tab of pane.tabs) {
         const root = tab.projectRoot ?? pane.projectRoot;
-        if (!root || (projectRoot && root !== projectRoot)) continue;
+        if (!root || (projectRoot && !isSameFsPath(root, projectRoot))) continue;
         if (tab.kind.startsWith('db-') || tab.commitHash !== null) continue;
         if (removedSet.has(tab.relPath) && !tab.isDirty) {
           get().closeTab(pane.paneId, tab.id, true);

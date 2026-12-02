@@ -137,7 +137,7 @@ export function buildCodemirrorTheme(skin: SkinDefinition, monoFont: string | nu
         outline: '1px solid var(--accent)',
       },
       '.cm-tooltip': {
-        backgroundColor: 'var(--bg-popover)',
+        backgroundColor: 'var(--bg-drawer)',
         color: 'var(--text-primary)',
         border: '1px solid var(--border-strong)',
         borderRadius: 'var(--radius-sm)',

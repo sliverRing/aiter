@@ -4,7 +4,6 @@ import type {
   AiSessionDetail,
   AiSessionSummary,
   CliIconId,
-  CliPreset,
   HistoryScope,
   SessionCliKind,
   SkinDefinition,
@@ -12,10 +11,15 @@ import type {
 import { formatAppError, useI18n } from '@/core/i18n';
 import { normalizeIpcError } from '@/core/ipc';
 import { useToastStore } from '@/core/toast';
+import { isSameOrSubPath, normalizeLocalFsPath, resolveHomeFallback } from '@/core/utils';
 import { CliBrandEmblem, SkinIcon } from '@/design-system/icons';
 import { SegmentedControl } from '@/design-system/primitives';
 import { usePresetStore } from '@/features/presets';
-import { useTerminalStore } from '@/features/terminal';
+import {
+  findPresetForSessionCli,
+  useTerminalStore,
+  writeCrossWindowExactLaunch,
+} from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
 import {
   HistoryEmptyState,
@@ -33,16 +37,6 @@ const CLI_ICON_MAP: Record<SessionCliKind, CliIconId> = {
   aider: 'cli-aider',
   opencode: 'cli-opencode',
 };
-
-function findMatchingPreset(presets: CliPreset[], kind: SessionCliKind): CliPreset | null {
-  const byId = presets.find((p) => p.id.toLowerCase() === kind);
-  if (byId) return byId;
-  const expectedBin = kind === 'antigravity' ? 'agy' : kind;
-  const byCmd = presets.find(
-    (p) => p.command.trim().split('/').pop()?.toLowerCase() === expectedBin,
-  );
-  return byCmd ?? null;
-}
 
 function formatShortTime(iso: string): string {
   const date = new Date(iso);
@@ -103,11 +97,12 @@ export function AiSessionsPane({
   const presets = usePresetStore((s) => s.presets);
   const detectMap = usePresetStore((s) => s.detectMap);
   const workspaceKind = useWorkspaceStore((s) => s.workspaceKind);
+  const windowLabel = useWorkspaceStore((s) => s.windowLabel);
   const dbTerminalOpen = useWorkspaceStore((s) => s.dbTerminalOpen);
   const setDbTerminalOpen = useWorkspaceStore((s) => s.setDbTerminalOpen);
   const homeDir = useWorkspaceStore((s) => s.homeDir);
   const projectRoot = useWorkspaceStore((s) => s.projectRoot);
-  const openProjectPath = useWorkspaceStore((s) => s.openProjectPath);
+  const openProjectWindow = useWorkspaceStore((s) => s.openProjectWindow);
   const launchExactAiSession = useTerminalStore((s) => s.launchExactAiSession);
   const initForScratch = useTerminalStore((s) => s.initForScratch);
   const terminalTabCount = useTerminalStore((s) => s.tabs.length);
@@ -115,68 +110,17 @@ export function AiSessionsPane({
   const sendBracketedTextToActivePane = useTerminalStore((s) => s.sendBracketedTextToActivePane);
   const showToast = useToastStore((s) => s.showToast);
 
-  const openFromWelcome = (summary: AiSessionSummary, fork: boolean) => {
-    const cwd = summary.cwd.trim();
-    if (!cwd) {
-      showToast(t('history.missingProjectCwdToast'), 'error');
-      return;
-    }
-    setPendingExactLaunch({
-      cliType: summary.cliType,
-      sessionId: summary.sessionId,
-      cwd,
-      title: summary.title,
-      fork,
-    });
-    onCloseModal();
-    void openProjectPath(cwd, 'replace').catch((err: unknown) => {
-      setPendingExactLaunch(null);
-      showToast(formatAppError(normalizeIpcError(err)), 'error');
-    });
-  };
-
-  const launchSession = (summary: AiSessionSummary, opts: { split?: boolean; fork?: boolean }) => {
-    if (isWelcomeMode) {
-      openFromWelcome(summary, Boolean(opts.fork));
-      return;
-    }
-    const cleanCwd = summary.cwd.trim().replace(/\/+$/, '');
-    const cleanRoot = (projectRoot ?? '').trim().replace(/\/+$/, '');
-    const isNonLocalWorkspace =
-      workspaceKind === 'ssh-workbench' ||
-      workspaceKind === 'database-workbench' ||
-      workspaceKind === 'remote-sftp';
-    if (
-      cleanCwd &&
-      (isNonLocalWorkspace ||
-        (cleanRoot && cleanCwd !== cleanRoot && !cleanCwd.startsWith(`${cleanRoot}/`)))
-    ) {
-      setPendingExactLaunch({
-        cliType: summary.cliType,
-        sessionId: summary.sessionId,
-        cwd: cleanCwd,
-        title: summary.title,
-        fork: Boolean(opts.fork),
-      });
-      onCloseModal();
-      void openProjectPath(cleanCwd, 'new-window').catch((err: unknown) => {
-        setPendingExactLaunch(null);
-        showToast(formatAppError(normalizeIpcError(err)), 'error');
-      });
-      return;
-    }
-    if (workspaceKind === 'database-workbench' && !dbTerminalOpen) {
-      setDbTerminalOpen(true);
-      if (terminalTabCount === 0) {
-        initForScratch(presets, homeDir || '/');
-      }
-    }
-    const preset = findMatchingPreset(presets, summary.cliType);
+  const launchInCurrentWindow = (
+    summary: AiSessionSummary,
+    opts: { split?: boolean; fork?: boolean },
+    targetCwd: string | null,
+  ) => {
+    const preset = findPresetForSessionCli(presets, summary.cliType);
     if (!preset) {
       showToast(t('history.presetMissingToast', { cli: summary.cliType }), 'error');
       return;
     }
-    const launched = launchExactAiSession(preset, summary.sessionId, summary.cwd || projectRoot, {
+    const launched = launchExactAiSession(preset, summary.sessionId, targetCwd, {
       ...opts,
       title: summary.title,
       detectResult: detectMap[preset.id],
@@ -190,6 +134,75 @@ export function AiSessionsPane({
         'info',
       );
     }
+  };
+
+  const openCrossWindowOrReplace = (
+    summary: AiSessionSummary,
+    opts: { split?: boolean; fork?: boolean },
+    targetCwd: string,
+    mode: 'replace' | 'new-window',
+  ) => {
+    const payload = {
+      cliType: summary.cliType,
+      sessionId: summary.sessionId,
+      cwd: targetCwd,
+      title: summary.title,
+      fork: Boolean(opts.fork),
+    };
+    if (mode === 'replace') {
+      setPendingExactLaunch(payload);
+    }
+    onCloseModal();
+    void openProjectWindow(targetCwd, mode)
+      .then((res) => {
+        if (res.windowLabel === windowLabel) {
+          if (mode === 'new-window') {
+            launchInCurrentWindow(summary, opts, targetCwd);
+          }
+          return;
+        }
+        if (mode === 'replace') {
+          setPendingExactLaunch(null);
+        }
+        writeCrossWindowExactLaunch(res.windowLabel, payload);
+      })
+      .catch((err: unknown) => {
+        if (mode === 'replace') {
+          setPendingExactLaunch(null);
+        }
+        showToast(formatAppError(normalizeIpcError(err)), 'error');
+      });
+  };
+
+  const launchSession = (summary: AiSessionSummary, opts: { split?: boolean; fork?: boolean }) => {
+    const isWinProject = /^[A-Za-z]:[\\/]/.test(projectRoot ?? '');
+    const normalizedCwd = normalizeLocalFsPath(summary.cwd, isWinProject || undefined);
+    if (isWelcomeMode) {
+      if (!normalizedCwd) {
+        showToast(t('history.missingProjectCwdToast'), 'error');
+        return;
+      }
+      openCrossWindowOrReplace(summary, opts, normalizedCwd, 'replace');
+      return;
+    }
+    const isNonLocalWorkspace =
+      workspaceKind === 'ssh-workbench' ||
+      workspaceKind === 'database-workbench' ||
+      workspaceKind === 'remote-sftp';
+    if (
+      normalizedCwd &&
+      (isNonLocalWorkspace || (projectRoot && !isSameOrSubPath(summary.cwd, projectRoot)))
+    ) {
+      openCrossWindowOrReplace(summary, opts, normalizedCwd, 'new-window');
+      return;
+    }
+    if (workspaceKind === 'database-workbench' && !dbTerminalOpen) {
+      setDbTerminalOpen(true);
+      if (terminalTabCount === 0) {
+        initForScratch(presets, resolveHomeFallback(homeDir));
+      }
+    }
+    launchInCurrentWindow(summary, opts, normalizedCwd || projectRoot);
   };
 
   const feedExcerpt = (content: string) => {

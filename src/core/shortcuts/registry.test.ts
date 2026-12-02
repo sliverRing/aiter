@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { ACTION_SHORTCUTS, matchDetachedPeekAction } from './registry';
+import {
+  ACTION_SHORTCUTS,
+  formatAcceleratorKeycaps,
+  isBlockedBrowserShortcut,
+  matchDetachedPeekAction,
+} from './registry';
 
 describe('ACTION_SHORTCUTS registry uniqueness', () => {
   afterEach(() => {
@@ -77,5 +82,56 @@ describe('ACTION_SHORTCUTS registry uniqueness', () => {
         shiftKey: false,
       }),
     ).toBe('terminal.prevTab');
+  });
+
+  it('keeps Windows terminal/global shortcuts free of plain Ctrl+letter collisions', () => {
+    for (const entry of Object.values(ACTION_SHORTCUTS)) {
+      if (
+        entry.scopes.includes('terminal') &&
+        !entry.id.startsWith('peek.') &&
+        entry.winKeycap.length === 2 &&
+        entry.winKeycap[0] === 'Ctrl'
+      ) {
+        const key = entry.winKeycap[1] ?? '';
+        expect(
+          /^[A-Z]$/.test(key) || key === '/',
+          `Windows shortcut ${entry.id} (${entry.winKeycap.join('+')}) collides with terminal control key`,
+        ).toBe(false);
+      }
+    }
+  });
+
+  it('blocks dangerous WebView2 shortcuts and formats CmdOrCtrl keycaps cleanly', () => {
+    expect(
+      isBlockedBrowserShortcut(
+        { key: 'F5', code: 'F5', ctrlKey: false, metaKey: false, altKey: false, shiftKey: false },
+        false,
+        true,
+      ),
+    ).toBe(true);
+    expect(
+      isBlockedBrowserShortcut(
+        { key: 'F12', code: 'F12', ctrlKey: false, metaKey: false, altKey: false, shiftKey: false },
+        false,
+        false,
+      ),
+    ).toBe(true);
+    expect(
+      isBlockedBrowserShortcut(
+        { key: 'F5', code: 'F5', ctrlKey: false, metaKey: false, altKey: false, shiftKey: false },
+        true,
+        false,
+      ),
+    ).toBe(false);
+    expect(formatAcceleratorKeycaps('CmdOrCtrl+Shift+Space', false)).toEqual([
+      'Ctrl',
+      'Shift',
+      'Space',
+    ]);
+    expect(formatAcceleratorKeycaps('CmdOrCtrl+Shift+Space', true)).toEqual([
+      'Cmd',
+      'Shift',
+      'Space',
+    ]);
   });
 });

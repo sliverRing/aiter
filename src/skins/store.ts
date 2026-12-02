@@ -10,6 +10,7 @@ import type {
 } from '@/core/contracts/generated';
 import { useI18nStore } from '@/core/i18n';
 import { getCurrentWindowLabel, settingsSave } from '@/core/ipc';
+import { supportsNativeGlass } from '@/core/shortcuts/registry';
 import { applySkin, syncCustomBackgroundDom } from './engine';
 import { obsidianProSkin } from './presets/obsidian-pro';
 import { findSkinById } from './presets/registry';
@@ -204,7 +205,7 @@ export const useSkinStore = create<SkinState>((set, get) => ({
   activeSkin: obsidianProSkin,
   committedSkin: obsidianProSkin,
   isPreviewing: false,
-  glassEnabled: true,
+  glassEnabled: supportsNativeGlass(),
   fxEnabled: true,
   monoFont: null,
   terminalFontSize: DEFAULT_TERMINAL_FONT_SIZE,
@@ -247,11 +248,12 @@ export const useSkinStore = create<SkinState>((set, get) => ({
     const bgEnabled = settings.backgroundEnabled ?? false;
     const bgPath = settings.backgroundPath?.trim() ? settings.backgroundPath.trim() : null;
     const bgCoverage = settings.backgroundCoverage ?? 'full';
+    const effectiveGlass = supportsNativeGlass() && settings.glassEnabled;
     set({
       activeSkin: effectiveActiveSkin,
       committedSkin: skin,
       isPreviewing: keepPreview,
-      glassEnabled: settings.glassEnabled,
+      glassEnabled: effectiveGlass,
       fxEnabled: settings.fxEnabled,
       monoFont,
       terminalFontSize: clampFontSize(settings.terminalFontSize ?? DEFAULT_TERMINAL_FONT_SIZE),
@@ -295,7 +297,7 @@ export const useSkinStore = create<SkinState>((set, get) => ({
     syncCustomBackgroundDom(bgEnabled, Boolean(bgPath), bgCoverage);
     await applySkin(
       effectiveActiveSkin,
-      settings.glassEnabled,
+      effectiveGlass,
       settings.fxEnabled,
       getCurrentWindowLabel(),
       monoFont,
@@ -336,6 +338,7 @@ export const useSkinStore = create<SkinState>((set, get) => ({
   },
 
   toggleGlass: async () => {
+    if (!supportsNativeGlass()) return;
     const { activeSkin, glassEnabled, fxEnabled, monoFont } = get();
     const next = !glassEnabled;
     set({ glassEnabled: next });

@@ -205,9 +205,16 @@ export function PeerDevicesTab({ snapshot }: PeerDevicesTabProps) {
               </button>
             </div>
           ) : unpairedDiscovered.length === 0 ? (
-            <div className="skin-card-section flex items-center gap-2.5 px-4 py-3 text-[11.5px] text-muted">
-              <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-accent" />
-              <span>{t('peerLink.discoveredScanning')}</span>
+            <div className="skin-card-section flex items-start gap-2.5 px-4 py-3 text-[11.5px] text-muted">
+              <span className="mt-1.5 h-2 w-2 shrink-0 animate-pulse rounded-full bg-accent" />
+              <div className="space-y-1">
+                <div>{t('peerLink.discoveredScanning')}</div>
+                {snapshot.platform === 'windows' ? (
+                  <div className="text-[11px] text-muted/85">
+                    {t('peerLink.windowsFirewallHint')}
+                  </div>
+                ) : null}
+              </div>
             </div>
           ) : (
             <div className="skin-card-section divide-y divide-subtle/60">

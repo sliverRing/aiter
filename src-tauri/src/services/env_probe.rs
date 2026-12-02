@@ -297,33 +297,22 @@ fn hydrate_essential_env(env_map: &mut HashMap<String, String>) {
 }
 
 fn resolve_default_shell(shell_override: Option<&str>) -> String {
-    shell_override
-        .map(str::to_string)
-        .or_else(|| {
-            #[cfg(windows)]
-            {
-                crate::services::windows_git_runtime::resolve_windows_interactive_shell()
-                    .map(|path| path.to_string_lossy().into_owned())
-                    .or_else(|| std::env::var("SHELL").ok().filter(|s| !s.trim().is_empty()))
-            }
-            #[cfg(not(windows))]
-            {
-                std::env::var("SHELL").ok().filter(|s| !s.trim().is_empty())
-            }
-        })
-        .unwrap_or_else(|| {
-            #[cfg(windows)]
-            {
-                std::env::var("COMSPEC")
-                    .ok()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| "cmd.exe".to_string())
-            }
-            #[cfg(not(windows))]
-            {
-                "/bin/zsh".to_string()
-            }
-        })
+    #[cfg(windows)]
+    let interactive_shell =
+        crate::services::windows_git_runtime::resolve_windows_interactive_shell();
+    #[cfg(not(windows))]
+    let interactive_shell: Option<PathBuf> = None;
+
+    let env_shell = std::env::var("SHELL").ok();
+    let env_comspec = std::env::var("COMSPEC").ok();
+    crate::services::platform::resolve_default_shell_for_platform(
+        cfg!(windows),
+        shell_override,
+        interactive_shell,
+        env_shell.as_deref(),
+        env_comspec.as_deref(),
+        Path::is_file,
+    )
 }
 
 #[cfg(not(windows))]
@@ -461,11 +450,20 @@ pub fn merge_fallback_paths(existing: &str) -> String {
 fn supplemental_paths() -> Vec<PathBuf> {
     let mut paths = Vec::new();
     for (key, suffix) in [
-        ("USERPROFILE", ".local/bin"),
+        ("USERPROFILE", r".local\bin"),
+        ("USERPROFILE", r".opencode\bin"),
+        ("USERPROFILE", r"scoop\shims"),
+        ("USERPROFILE", r".cargo\bin"),
+        ("USERPROFILE", r".bun\bin"),
+        ("USERPROFILE", r".volta\bin"),
+        ("VOLTA_HOME", "bin"),
         ("APPDATA", "npm"),
-        ("LOCALAPPDATA", "agy/bin"),
-        ("LOCALAPPDATA", "Programs/OpenAI/Codex/bin"),
-        ("LOCALAPPDATA", "Microsoft/WinGet/Links"),
+        ("LOCALAPPDATA", "pnpm"),
+        ("LOCALAPPDATA", r"agy\bin"),
+        ("LOCALAPPDATA", r"Programs\Antigravity\resources\app\bin"),
+        ("LOCALAPPDATA", r"Programs\OpenAI\Codex\bin"),
+        ("LOCALAPPDATA", r"Microsoft\WinGet\Links"),
+        ("ChocolateyInstall", "bin"),
         ("UV_TOOL_BIN_DIR", ""),
         ("PIPX_BIN_DIR", ""),
         ("NPM_CONFIG_PREFIX", ""),
@@ -555,6 +553,25 @@ pub fn parse_nvm_semver(dir_name: &str) -> (u64, u64, u64) {
     (major, minor, patch)
 }
 
+pub fn resolve_path_from_env(resolved_env: &ResolvedEnv) -> &str {
+    let map_path = resolved_env
+        .env_map
+        .get("PATH")
+        .or_else(|| {
+            resolved_env
+                .env_map
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
+                .map(|(_, v)| v)
+        })
+        .map_or("", String::as_str);
+    if map_path.is_empty() {
+        resolved_env.native_path.as_str()
+    } else {
+        map_path
+    }
+}
+
 pub fn find_executable_in_path(bin: &str, path_env: &str) -> Option<PathBuf> {
     #[cfg(windows)]
     if Path::new(bin).components().count() > 1 {
@@ -565,7 +582,7 @@ pub fn find_executable_in_path(bin: &str, path_env: &str) -> Option<PathBuf> {
         .find_map(|dir| executable_at(&dir.join(bin)))
 }
 
-fn executable_at(path: &Path) -> Option<PathBuf> {
+pub fn executable_at(path: &Path) -> Option<PathBuf> {
     #[cfg(windows)]
     if path.extension().is_none() {
         // npm installs an extensionless sh wrapper beside its Windows .cmd entry.
@@ -581,10 +598,8 @@ fn executable_at(path: &Path) -> Option<PathBuf> {
 }
 
 fn expand_tilde(raw: &str) -> PathBuf {
-    if let Some(rest) = raw.strip_prefix("~/") {
-        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-            return home.join(rest);
-        }
+    if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+        return crate::services::platform::resolve_home_dir_path().join(rest);
     }
     PathBuf::from(raw)
 }
@@ -613,7 +628,11 @@ pub fn detect_executable_three_state(
         };
     }
 
-    if clean.starts_with('/') || clean.starts_with("~/") || Path::new(clean).is_absolute() {
+    if clean.starts_with('/')
+        || clean.starts_with("~/")
+        || clean.starts_with("~\\")
+        || Path::new(clean).is_absolute()
+    {
         if let Some(abs) = executable_at(&expand_tilde(clean)) {
             let parent_dir = abs.parent().map(|p| p.to_string_lossy().to_string());
             let in_native = abs.parent().is_some_and(|dir| {
@@ -682,7 +701,7 @@ fn is_executable(path: &Path) -> bool {
                 .iter()
                 .any(|known| ext.eq_ignore_ascii_case(known))
         })
-        && path.is_file()
+        && (path.is_file() || std::fs::symlink_metadata(path).is_ok_and(|m| !m.is_dir()))
 }
 
 pub fn apply_env_map<S: std::hash::BuildHasher>(

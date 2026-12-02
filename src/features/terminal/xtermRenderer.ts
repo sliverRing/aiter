@@ -1,5 +1,7 @@
 import { WebglAddon } from '@xterm/addon-webgl';
 import type { Terminal } from '@xterm/xterm';
+
+import { detectHostPlatform } from '@/core/shortcuts/registry';
 import { acquireWebgl, isWebglBlocked, markWebglContextLost, touchWebgl } from './webglPool';
 
 export const HIDPI_WEBGL_TRANSPARENCY_MIN_DPR = 1.5;
@@ -7,6 +9,26 @@ export const HIDPI_WEBGL_TRANSPARENCY_MIN_DPR = 1.5;
 export function shouldAllowWebglWithTransparency(dpr?: number): boolean {
   const resolved = dpr ?? (typeof window !== 'undefined' ? window.devicePixelRatio : 1);
   return Number.isFinite(resolved) && resolved >= HIDPI_WEBGL_TRANSPARENCY_MIN_DPR;
+}
+
+export function isFractionalDpr(dpr: number): boolean {
+  return Number.isFinite(dpr) && Math.abs(dpr - Math.round(dpr)) > 0.01;
+}
+
+export function shouldAllowWebglForDisplay(opts: {
+  transparent: boolean;
+  dpr?: number | undefined;
+  isWindows?: boolean | undefined;
+}): boolean {
+  const resolvedDpr = opts.dpr ?? (typeof window !== 'undefined' ? window.devicePixelRatio : 1);
+  const isWin = opts.isWindows ?? detectHostPlatform() === 'windows';
+  if (opts.transparent && !shouldAllowWebglWithTransparency(resolvedDpr)) {
+    return false;
+  }
+  if (isWin && isFractionalDpr(resolvedDpr)) {
+    return false;
+  }
+  return true;
 }
 
 export function attachPaneWebglAddon(

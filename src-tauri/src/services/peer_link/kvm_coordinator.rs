@@ -1,12 +1,12 @@
 use std::io::BufReader;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 mod process;
 pub use process::resolve_kvm_sidecar_binary;
-use process::{apply_no_window_flags, reap_child_in_background};
+use process::{apply_no_window_flags, reap_child_in_background, ManagedKvmChild};
 
 use serde::Deserialize;
 
@@ -115,7 +115,7 @@ pub struct KvmCoordinator {
     cached_targets: Mutex<Vec<KvmEdgeTarget>>,
     capture_issue: Mutex<Option<KvmCaptureIssue>>,
     child_stdin: Mutex<Option<Arc<SidecarOutbox>>>,
-    child_proc: Mutex<Option<Child>>,
+    child_proc: Mutex<Option<ManagedKvmChild>>,
 }
 
 impl Default for KvmCoordinator {
@@ -634,7 +634,7 @@ impl KvmCoordinator {
             return Ok(());
         }
         if let Some(mut previous) = child_slot.take() {
-            let _ = previous.kill();
+            let _ = previous.child.kill();
             reap_child_in_background(previous, false);
         }
         let bin_path = resolve_kvm_sidecar_binary().ok_or_else(|| {
@@ -656,6 +656,8 @@ impl KvmCoordinator {
                 format!("Failed to start aiter-kvm: {e}"),
             )
         })?;
+        #[cfg(target_os = "windows")]
+        let job = crate::services::windows_job::create_kill_on_close_for_pid(child.id());
         let mut stdin = child.stdin.take().ok_or_else(|| {
             AppError::new(ErrorCode::PeerLinkError, "Missing aiter-kvm stdin pipe")
         })?;
@@ -682,7 +684,11 @@ impl KvmCoordinator {
             *g = Some(outbox);
         }
 
-        *child_slot = Some(child);
+        *child_slot = Some(ManagedKvmChild {
+            child,
+            #[cfg(target_os = "windows")]
+            _job: job,
+        });
         let generation = self
             .daemon_generation
             .fetch_add(1, Ordering::SeqCst)

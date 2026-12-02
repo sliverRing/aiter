@@ -214,6 +214,10 @@ fn rejects_patch_headers_escaping_project_root() {
     let valid_patch =
         "--- a/packages/web/src/App.tsx\n+++ b/packages/web/src/App.tsx\n@@ -1 +1 @@\n-a\n+b\n";
     assert!(super::validate_patch_headers(sub, repo, valid_patch).is_ok());
+
+    let verbatim_sub = Path::new("//?/C:/repo/packages/web");
+    let disk_repo = Path::new("C:/repo");
+    assert!(super::validate_patch_headers(verbatim_sub, disk_repo, valid_patch).is_ok());
 }
 
 #[test]

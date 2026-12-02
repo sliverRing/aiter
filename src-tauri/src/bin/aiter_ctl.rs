@@ -7,6 +7,9 @@ fn main() {
     {
         std::process::exit(aiter_lib::services::windows_shell::run_pty_command());
     }
+    if aiter_lib::services::ssh_askpass::has_askpass_env() {
+        std::process::exit(aiter_lib::services::ssh_askpass::redeem_askpass_from_env());
+    }
     let slice = if args.first().map(String::as_str) == Some("ctl") {
         &args[1..]
     } else {

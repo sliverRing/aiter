@@ -15,6 +15,8 @@ import {
 } from './webglPool';
 import {
   HIDPI_WEBGL_TRANSPARENCY_MIN_DPR,
+  isFractionalDpr,
+  shouldAllowWebglForDisplay,
   shouldAllowWebglWithTransparency,
 } from './xtermRenderer';
 
@@ -173,5 +175,21 @@ void main() {}`;
     expect(shouldAllowWebglWithTransparency(2)).toBe(true);
     expect(shouldAllowWebglWithTransparency(1.25)).toBe(false);
     expect(shouldAllowWebglWithTransparency(1)).toBe(false);
+  });
+
+  it('disables WebGL2 at Windows fractional DPI scales to keep DirectWrite text sharp (WIN-SKIN-08)', () => {
+    expect(isFractionalDpr(1.25)).toBe(true);
+    expect(isFractionalDpr(1.5)).toBe(true);
+    expect(isFractionalDpr(1.75)).toBe(true);
+    expect(isFractionalDpr(2)).toBe(false);
+
+    expect(shouldAllowWebglForDisplay({ transparent: false, dpr: 1.25, isWindows: true })).toBe(
+      false,
+    );
+    expect(shouldAllowWebglForDisplay({ transparent: false, dpr: 1.5, isWindows: true })).toBe(
+      false,
+    );
+    expect(shouldAllowWebglForDisplay({ transparent: false, dpr: 2, isWindows: true })).toBe(true);
+    expect(shouldAllowWebglForDisplay({ transparent: true, dpr: 2, isWindows: false })).toBe(true);
   });
 });

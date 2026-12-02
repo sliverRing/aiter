@@ -1,35 +1,20 @@
 import { useEffect } from 'react';
 
-import { closeCurrentWindow } from '@/core/ipc';
 import { isInteractiveWorkspace } from '@/core/sftpVirtualRoot';
 import { isActionAllowedInScope, resolveActiveFocusScope } from '@/core/shortcuts/focusScope';
-import { isMacPlatform } from '@/core/shortcuts/registry';
+import {
+  isAltGraphEvent,
+  isBlockedBrowserShortcut,
+  isMacPlatform,
+  shouldYieldCtrlKeyToTerminal,
+} from '@/core/shortcuts/registry';
 import { usePeekStore } from '@/features/peek';
 import { usePresetStore } from '@/features/presets';
 import { useTerminalStore } from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
 import { executeAction, hasAnyOpenModal } from './actionDispatcher';
 
-const TERMINAL_CTRL_CODES = new Set(['Space', 'BracketLeft', 'Backslash', 'BracketRight', 'Slash']);
-const TERMINAL_CTRL_KEYS = new Set([' ', '[', '\\', ']', '/', '^', '_']);
-
-export function shouldYieldCtrlKeyToTerminal(
-  event: Pick<KeyboardEvent, 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey' | 'key' | 'code'>,
-  activeElement: Element | null | undefined,
-  isMac: boolean,
-): boolean {
-  if (isMac || !event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) {
-    return false;
-  }
-  if (!activeElement?.closest('.xterm, .xterm-helper-textarea')) {
-    return false;
-  }
-  const lower = event.key.toLowerCase();
-  if (/^[a-z]$/.test(lower) || TERMINAL_CTRL_KEYS.has(lower)) {
-    return true;
-  }
-  return /^Key[A-Z]$/.test(event.code) || TERMINAL_CTRL_CODES.has(event.code);
-}
+export { shouldYieldCtrlKeyToTerminal };
 
 export function useGlobalShortcuts() {
   useEffect(() => {
@@ -93,6 +78,7 @@ export function useGlobalShortcuts() {
 
       const mod = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
       if (!mod) return;
+      if (isAltGraphEvent(e, isMac)) return;
       if (shouldYieldCtrlKeyToTerminal(e, document.activeElement, isMac)) return;
 
       const hasProject = ws.projectRoot !== null;
@@ -107,7 +93,10 @@ export function useGlobalShortcuts() {
         void executeAction('workspace.peerLink');
         return;
       }
-      if (!e.altKey && e.shiftKey && (key === 'b' || e.code === 'KeyB')) {
+      if (
+        (isMac && e.shiftKey && !e.altKey && (key === 'b' || e.code === 'KeyB')) ||
+        (!isMac && e.shiftKey && !e.altKey && (key === 'y' || e.code === 'KeyY'))
+      ) {
         e.preventDefault();
         void executeAction('workspace.peerBeam');
         return;
@@ -132,7 +121,11 @@ export function useGlobalShortcuts() {
         void executeAction('workspace.settings');
         return;
       }
-      if ((e.key === '/' || e.code === 'Slash') && !e.shiftKey && !e.altKey) {
+      if (
+        (e.key === '/' || e.key === '?' || e.code === 'Slash') &&
+        !e.altKey &&
+        (isMac ? !e.shiftKey : e.shiftKey)
+      ) {
         e.preventDefault();
         void executeAction('workspace.shortcutsModal');
         return;
@@ -158,17 +151,30 @@ export function useGlobalShortcuts() {
         void executeAction('shell.toggleLocale');
         return;
       }
-      if (inWorkspace && key === 'k' && !e.shiftKey && !e.altKey) {
+      if (
+        inWorkspace &&
+        ((isMac && !e.shiftKey && !e.altKey && (key === 'k' || e.code === 'KeyK')) ||
+          (!isMac && e.shiftKey && !e.altKey && (key === 'p' || e.code === 'KeyP')))
+      ) {
         e.preventDefault();
         void executeAction('workspace.commandPalette');
         return;
       }
-      if (inWorkspace && key === 'e' && !e.shiftKey && !e.altKey) {
+      if (
+        inWorkspace &&
+        (key === 'e' || e.code === 'KeyE') &&
+        !e.altKey &&
+        (isMac ? !e.shiftKey : e.shiftKey)
+      ) {
         e.preventDefault();
         void executeAction('terminal.draftBox');
         return;
       }
-      if (inWorkspace && key === 'p' && !e.shiftKey && !e.altKey) {
+      if (
+        inWorkspace &&
+        ((isMac && !e.shiftKey && !e.altKey && (key === 'p' || e.code === 'KeyP')) ||
+          (!isMac && e.shiftKey && !e.altKey && (key === 'q' || e.code === 'KeyQ')))
+      ) {
         e.preventDefault();
         void executeAction('workspace.quickOpen');
         return;
@@ -194,7 +200,7 @@ export function useGlobalShortcuts() {
         terminalHidden: ws.workspaceKind === 'database-workbench' && !ws.dbTerminalOpen,
       });
 
-      if (key === 'o' && !e.altKey) {
+      if ((key === 'o' || e.code === 'KeyO') && !e.altKey && (isMac ? !e.shiftKey : e.shiftKey)) {
         e.preventDefault();
         void executeAction('workspace.openProject');
         return;
@@ -206,10 +212,13 @@ export function useGlobalShortcuts() {
       }
       if (!inWorkspace) return;
 
-      if (key === 'b' && !e.shiftKey && !e.altKey) {
+      if ((key === 'b' || e.code === 'KeyB') && !e.altKey && (isMac ? !e.shiftKey : e.shiftKey)) {
         e.preventDefault();
         void executeAction('workspace.toggleSidebar');
-      } else if (key === 'p' && e.shiftKey && !e.altKey) {
+      } else if (
+        (isMac && e.shiftKey && !e.altKey && (key === 'p' || e.code === 'KeyP')) ||
+        (!isMac && e.shiftKey && !e.altKey && (key === 'g' || e.code === 'KeyG'))
+      ) {
         if (peek.isOpen) {
           e.preventDefault();
           void executeAction('peek.togglePin');
@@ -264,11 +273,19 @@ export function useGlobalShortcuts() {
       ) {
         e.preventDefault();
         void executeAction('terminal.find');
-      } else if ((key === 't' || e.code === 'KeyT') && e.shiftKey && !e.altKey) {
+      } else if (
+        (key === 't' || e.code === 'KeyT') &&
+        e.shiftKey &&
+        (isMac ? !e.altKey : e.altKey)
+      ) {
         e.preventDefault();
         e.stopPropagation();
         void executeAction('terminal.reopenClosed');
-      } else if ((key === 't' || e.code === 'KeyT') && !e.shiftKey && !e.altKey) {
+      } else if (
+        (key === 't' || e.code === 'KeyT') &&
+        !e.altKey &&
+        (isMac ? !e.shiftKey : e.shiftKey)
+      ) {
         e.preventDefault();
         void executeAction('terminal.newTab');
       } else if (key === 'd' && activeTab && (isMac ? !e.altKey : e.shiftKey !== e.altKey)) {
@@ -331,10 +348,11 @@ export function useGlobalShortcuts() {
       ) {
         e.preventDefault();
         void executeAction('terminal.copyLastOutput');
-      } else if (!isMac && key === 'w' && e.shiftKey && !e.altKey) {
-        e.preventDefault();
-        void closeCurrentWindow();
-      } else if (key === 'w' && !e.shiftKey && !e.altKey) {
+      } else if (
+        (key === 'w' || e.code === 'KeyW') &&
+        !e.altKey &&
+        (isMac ? !e.shiftKey : e.shiftKey)
+      ) {
         e.preventDefault();
         void executeAction('terminal.closePane');
       } else if (
@@ -383,7 +401,17 @@ export function useGlobalShortcuts() {
       }
     };
 
+    const onBubbleKeyDown = (e: KeyboardEvent) => {
+      if (isBlockedBrowserShortcut(e, isMac)) {
+        e.preventDefault();
+      }
+    };
+
     window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keydown', onBubbleKeyDown, false);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('keydown', onBubbleKeyDown, false);
+    };
   }, []);
 }

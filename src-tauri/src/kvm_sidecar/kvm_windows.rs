@@ -12,7 +12,7 @@ use std::ffi::c_void;
 use std::io::BufReader;
 use std::mem::size_of;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicPtr, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -64,6 +64,7 @@ struct WinDaemonState {
     edge_dwell: EdgeDwell,
     local_held_hids: HashSet<u16>,
     pre_entry_held_hids: HashSet<u16>,
+    caps_key_down: bool,
     screen: Screen,
     bounds: WinDesktopBounds,
     slave_pointer: Option<PointerSample>,
@@ -81,6 +82,10 @@ struct WinGlobals {
     last_hb_ms: AtomicI64,
     last_display_check: AtomicI64,
     last_mouse_hook_ms: AtomicI64,
+    raw_delta_x: AtomicI32,
+    raw_delta_y: AtomicI32,
+    raw_delta_ms: AtomicI64,
+    caps_lock_on: AtomicBool,
     stdin_alive: AtomicBool,
     hook_issue_active: AtomicBool,
     mouse_hook: AtomicPtr<c_void>,
@@ -94,6 +99,18 @@ fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)
+}
+
+pub fn on_raw_mouse_delta(dx: i32, dy: i32) {
+    if let Some(g) = WIN_GLOBALS.get() {
+        g.raw_delta_x.fetch_add(dx, Ordering::AcqRel);
+        g.raw_delta_y.fetch_add(dy, Ordering::AcqRel);
+        let now = now_ms();
+        g.raw_delta_ms.store(now, Ordering::Release);
+        if now.saturating_sub(g.last_mouse_hook_ms.load(Ordering::Relaxed)) > 12 {
+            hooks::try_raw_edge_entry(g);
+        }
+    }
 }
 
 pub fn dispatch_next_frame() {
@@ -157,6 +174,22 @@ fn ensure_hooks_installed(g: &WinGlobals) {
     }
 
     let unavailable = mouse.is_null() || key.is_null();
+    if should_reinstall_mouse || unavailable {
+        let detached = g.state.lock().ok().and_then(|mut st| {
+            let capture_id = st.active_remote.as_ref().map(|c| c.sample().capture)?;
+            let target = take_restore_capture(&mut st);
+            Some((capture_id, target))
+        });
+        if let Some((capture_id, target)) = detached {
+            apply_restore_capture(g, target, true);
+            emit_frame(
+                g,
+                SidecarIpcFrame::Control(KvmControlFrame::ScreenLeave {
+                    returned_capture: Some(capture_id),
+                }),
+            );
+        }
+    }
     let prev = g.hook_issue_active.swap(unavailable, Ordering::AcqRel);
     if unavailable != prev {
         emit_frame(
@@ -212,36 +245,55 @@ fn place_entry_pointer(g: &WinGlobals, st: &mut WinDaemonState, point: Point) ->
     move_pointer(st.bounds, st.screen.clamp(point))
 }
 
-fn restore_capture(g: &WinGlobals, st: &mut WinDaemonState) -> bool {
+fn take_restore_capture(st: &mut WinDaemonState) -> Option<(WinDesktopBounds, Point)> {
     st.local_held_hids.extend(st.pre_entry_held_hids.drain());
     let capture = st.active_remote.take();
     st.capture_anchor = None;
     st.cursor_hidden = false;
+    capture.map(|c| (st.bounds, st.screen.clamp(c.entry)))
+}
+
+fn apply_restore_capture(
+    g: &WinGlobals,
+    target: Option<(WinDesktopBounds, Point)>,
+    on_gui_thread: bool,
+) {
     let hwnd = g.hider_hwnd.load(Ordering::Relaxed);
-    release_hider_on_gui_thread(hwnd);
-    hide_hider_window_any_thread(hwnd);
-    if let Some(capture) = &capture {
-        move_pointer(st.bounds, st.screen.clamp(capture.entry));
+    if on_gui_thread {
+        release_hider_on_gui_thread(hwnd);
+    } else {
+        hide_hider_window_any_thread(hwnd);
     }
-    capture.is_some()
+    if let Some((bounds, point)) = target {
+        move_pointer(bounds, point);
+    }
+}
+
+fn take_held_inputs(st: &mut WinDaemonState) -> (bool, bool, bool, Vec<u16>) {
+    let left = std::mem::take(&mut st.slave_left_down);
+    let right = std::mem::take(&mut st.slave_right_down);
+    let mid = std::mem::take(&mut st.slave_mid_down);
+    let hids: Vec<u16> = st.slave_held_hids.drain().collect();
+    (left, right, mid, hids)
+}
+
+fn flush_released_inputs((left, right, mid, hids): (bool, bool, bool, Vec<u16>)) {
+    if left {
+        send_mouse_flag(MOUSEEVENTF_LEFTUP, 0);
+    }
+    if right {
+        send_mouse_flag(MOUSEEVENTF_RIGHTUP, 0);
+    }
+    if mid {
+        send_mouse_flag(MOUSEEVENTF_MIDDLEUP, 0);
+    }
+    for hid in hids {
+        send_hid_input(hid, false);
+    }
 }
 
 fn release_held_inputs(st: &mut WinDaemonState) {
-    if st.slave_left_down {
-        st.slave_left_down = false;
-        send_mouse_flag(MOUSEEVENTF_LEFTUP, 0);
-    }
-    if st.slave_right_down {
-        st.slave_right_down = false;
-        send_mouse_flag(MOUSEEVENTF_RIGHTUP, 0);
-    }
-    if st.slave_mid_down {
-        st.slave_mid_down = false;
-        send_mouse_flag(MOUSEEVENTF_MIDDLEUP, 0);
-    }
-    for hid in st.slave_held_hids.drain() {
-        send_hid_input(hid, false);
-    }
+    flush_released_inputs(take_held_inputs(st));
 }
 
 fn reject_slave_capture(g: &WinGlobals, st: &mut WinDaemonState, capture: u64) {
@@ -253,9 +305,9 @@ fn reject_slave_capture(g: &WinGlobals, st: &mut WinDaemonState, capture: u64) {
     );
 }
 
-fn send_hid_input(hid_usage: u16, down: bool) {
+fn send_hid_input(hid_usage: u16, down: bool) -> bool {
     let Some(spec) = hid_to_win_key_spec(hid_usage) else {
-        return;
+        return true;
     };
     let mut flags = if down { 0 } else { KEYEVENTF_KEYUP };
     if spec.extended {
@@ -280,9 +332,7 @@ fn send_hid_input(hid_usage: u16, down: bool) {
         },
     };
     // SAFETY: Passes a single stack-allocated INPUT struct of exact size to SendInput.
-    unsafe {
-        let _ = SendInput(1, &raw const inp, size_of::<INPUT>() as i32);
-    }
+    unsafe { SendInput(1, &raw const inp, size_of::<INPUT>() as i32) == 1 }
 }
 
 fn send_mouse_flag(flags: u32, mouse_data: i32) {
@@ -316,6 +366,7 @@ pub fn run_daemon() {
         OUTBOUND_MOTION_COALESCE,
     ));
     let inbox = Arc::new(SidecarOutbox::new(CONTROL_QUEUE_CAPACITY, Duration::ZERO));
+    let initial_caps = (unsafe { GetKeyState(i32::from(VK_CAPITAL)) } & 1) != 0;
     let globals = WIN_GLOBALS.get_or_init(|| WinGlobals {
         state: Mutex::new(WinDaemonState {
             targets: Vec::new(),
@@ -326,6 +377,7 @@ pub fn run_daemon() {
             edge_dwell: EdgeDwell::default(),
             local_held_hids: HashSet::new(),
             pre_entry_held_hids: HashSet::new(),
+            caps_key_down: false,
             screen: screen.clone(),
             bounds,
             slave_pointer: None,
@@ -340,6 +392,10 @@ pub fn run_daemon() {
         last_hb_ms: AtomicI64::new(now_ms()),
         last_display_check: AtomicI64::new(now_ms()),
         last_mouse_hook_ms: AtomicI64::new(now_ms()),
+        raw_delta_x: AtomicI32::new(0),
+        raw_delta_y: AtomicI32::new(0),
+        raw_delta_ms: AtomicI64::new(0),
+        caps_lock_on: AtomicBool::new(initial_caps),
         stdin_alive: AtomicBool::new(true),
         hook_issue_active: AtomicBool::new(false),
         mouse_hook: AtomicPtr::new(ptr::null_mut()),
@@ -380,11 +436,17 @@ pub fn run_daemon() {
         let Some(g) = WIN_GLOBALS.get() else { continue };
         let hb_expired = now_ms().saturating_sub(g.last_hb_ms.load(Ordering::Relaxed)) > 900;
         if !g.stdin_alive.load(Ordering::Relaxed) || hb_expired {
-            if let Ok(mut st) = g.state.lock() {
-                restore_capture(g, &mut st);
-                release_held_inputs(&mut st);
+            let extracted = g
+                .state
+                .lock()
+                .ok()
+                .map(|mut st| (take_restore_capture(&mut st), take_held_inputs(&mut st)));
+            if let Some((target, held)) = extracted {
+                apply_restore_capture(g, target, false);
+                flush_released_inputs(held);
+            } else {
+                apply_restore_capture(g, None, false);
             }
-            hide_hider_window_any_thread(g.hider_hwnd.load(Ordering::Relaxed));
             std::process::exit(0);
         }
     });
@@ -414,11 +476,17 @@ pub fn run_daemon() {
         if let Some(g) = WIN_GLOBALS.get() {
             g.stdin_alive.store(false, Ordering::SeqCst);
             g.inbox.close();
-            if let Ok(mut st) = g.state.lock() {
-                restore_capture(g, &mut st);
-                release_held_inputs(&mut st);
+            let extracted = g
+                .state
+                .lock()
+                .ok()
+                .map(|mut st| (take_restore_capture(&mut st), take_held_inputs(&mut st)));
+            if let Some((target, held)) = extracted {
+                apply_restore_capture(g, target, false);
+                flush_released_inputs(held);
+            } else {
+                apply_restore_capture(g, None, false);
             }
-            hide_hider_window_any_thread(g.hider_hwnd.load(Ordering::Relaxed));
         }
         std::process::exit(0);
     });
@@ -453,8 +521,11 @@ fn handle_stdin_frame(g: &WinGlobals, frame: SidecarIpcFrame) {
                     if actual.valid() && (actual != st.screen || bounds != st.bounds) {
                         st.screen = actual.clone();
                         st.bounds = bounds;
-                        if st.active_remote.is_some() {
-                            restore_capture(g, &mut st);
+                        let target = take_restore_capture(&mut st);
+                        let was_active = target.is_some();
+                        drop(st);
+                        if was_active {
+                            apply_restore_capture(g, target, true);
                             emit_frame(
                                 g,
                                 SidecarIpcFrame::Control(KvmControlFrame::ScreenLeave {
@@ -480,12 +551,18 @@ fn handle_stdin_frame(g: &WinGlobals, frame: SidecarIpcFrame) {
         }) => {
             if let Ok(mut st) = g.state.lock() {
                 st.screen.corners = corners;
-                if st
+                let should_release = st
                     .active_remote
                     .as_ref()
-                    .is_some_and(|c| cursor_locked || !c.still_configured(&targets, &st.screen))
-                {
-                    restore_capture(g, &mut st);
+                    .is_some_and(|c| cursor_locked || !c.still_configured(&targets, &st.screen));
+                let target = should_release
+                    .then(|| take_restore_capture(&mut st))
+                    .flatten();
+                st.targets = targets;
+                st.cursor_locked = cursor_locked;
+                drop(st);
+                if should_release {
+                    apply_restore_capture(g, target, true);
                     emit_frame(
                         g,
                         SidecarIpcFrame::Control(KvmControlFrame::ScreenLeave {
@@ -493,24 +570,25 @@ fn handle_stdin_frame(g: &WinGlobals, frame: SidecarIpcFrame) {
                         }),
                     );
                 }
-                st.targets = targets;
-                st.cursor_locked = cursor_locked;
             }
         }
         SidecarIpcFrame::Control(KvmControlFrame::ForceReleaseMaster) => {
-            if let Ok(mut st) = g.state.lock() {
-                restore_capture(g, &mut st);
-            }
+            let target = g
+                .state
+                .lock()
+                .ok()
+                .and_then(|mut st| take_restore_capture(&mut st));
+            apply_restore_capture(g, target, true);
         }
         SidecarIpcFrame::Control(KvmControlFrame::CaptureRejected { capture }) => {
-            if let Ok(mut st) = g.state.lock() {
-                if st
-                    .active_remote
+            let matched = g.state.lock().ok().and_then(|mut st| {
+                st.active_remote
                     .as_ref()
                     .is_some_and(|c| c.sample().capture == capture)
-                {
-                    restore_capture(g, &mut st);
-                }
+                    .then(|| take_restore_capture(&mut st))
+            });
+            if let Some(target) = matched {
+                apply_restore_capture(g, target, true);
             }
         }
         SidecarIpcFrame::Control(KvmControlFrame::ScreenEnter {
@@ -533,13 +611,13 @@ fn handle_stdin_frame(g: &WinGlobals, frame: SidecarIpcFrame) {
                         st.slave_held_hids.insert(hid);
                     }
                 }
-                // Align Windows CapsLock toggle state with the sender's CapsLock flag on entry.
-                // SAFETY: GetKeyState(VK_CAPITAL) reads the toggle bit of CapsLock.
-                let local_caps = (unsafe { GetKeyState(i32::from(VK_CAPITAL)) } & 1) != 0;
+                let local_caps = g.caps_lock_on.load(Ordering::Acquire);
                 let remote_caps = (modifiers & MOD_CAPS_LOCK) != 0;
                 if local_caps != remote_caps {
-                    send_hid_input(0x39, true);
-                    send_hid_input(0x39, false);
+                    let toggled = send_hid_input(0x39, true) && send_hid_input(0x39, false);
+                    if toggled {
+                        g.caps_lock_on.store(remote_caps, Ordering::Release);
+                    }
                 }
                 st.slave_pointer = Some(pointer);
             }
@@ -605,17 +683,24 @@ fn handle_stdin_frame(g: &WinGlobals, frame: SidecarIpcFrame) {
             if hid_to_win_key_spec(hid_usage).is_none() {
                 return;
             }
-            if let Ok(mut st) = g.state.lock() {
-                if st.slave_pointer.is_none() {
-                    return;
-                }
+            let Some(capture_id) = g.state.lock().ok().and_then(|mut st| {
+                let id = st.slave_pointer.map(|p| p.capture)?;
                 if down {
                     st.slave_held_hids.insert(hid_usage);
                 } else {
                     st.slave_held_hids.remove(&hid_usage);
                 }
+                Some(id)
+            }) else {
+                return;
+            };
+            if !send_hid_input(hid_usage, down) {
+                if let Ok(mut st) = g.state.lock() {
+                    if st.slave_pointer.is_some_and(|p| p.capture == capture_id) {
+                        reject_slave_capture(g, &mut st, capture_id);
+                    }
+                }
             }
-            send_hid_input(hid_usage, down);
         }
         SidecarIpcFrame::Datagram { pointer }
         | SidecarIpcFrame::Control(KvmControlFrame::Pointer { pointer }) => {

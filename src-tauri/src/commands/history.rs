@@ -46,6 +46,9 @@ pub async fn history_windows_restore_plan(
                     ));
                 }
             }
+            if entry.maximized {
+                let _ = main_win.maximize();
+            }
         }
     }
 

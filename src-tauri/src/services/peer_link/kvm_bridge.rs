@@ -542,6 +542,21 @@ impl PeerLinkService {
         }
         let addrs = self.collect_dial_addrs(node_id);
         let conn = self.dial_peer_addrs(node_id, &addrs).await?;
+        if !self.insert_live_connection(node_id, conn.clone(), true) {
+            if let Some(winner) = self
+                .live_peers
+                .read()
+                .ok()
+                .and_then(|m| m.get(node_id).map(|e| e.conn.clone()))
+                .filter(|c| c.close_reason().is_none())
+            {
+                return Ok(winner);
+            }
+            return Err(AppError::new(
+                ErrorCode::PeerLinkError,
+                "Peer connection lost during arbitration",
+            ));
+        }
         self.mark_peer_connected(node_id);
         let s = Arc::clone(self);
         let id_owned = node_id.to_string();

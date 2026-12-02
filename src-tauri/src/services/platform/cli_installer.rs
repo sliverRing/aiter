@@ -6,7 +6,7 @@ use std::process::Command;
 
 use crate::contracts::{CliInstallStatus, FinderActionStatus};
 use crate::error::{AppError, ErrorCode};
-use crate::services::platform::resolve_home_dir;
+use crate::services::platform::{normalize_path_key, resolve_home_dir};
 
 pub const CLI_MARKER: &str = "# Aiter CLI launcher (managed by Aiter)";
 pub const CLI_MARKER_CMD: &str = "REM Aiter CLI launcher (managed by Aiter)";
@@ -71,7 +71,7 @@ pub fn render_cli_cmd_script(app_target: &Path) -> String {
             |p| p.to_string_lossy().replace('"', ""),
         );
     format!(
-        "@echo off\r\n{CLI_MARKER_CMD}\r\nset \"APP_TARGET={target_str}\"\r\nset \"CTL_TARGET={ctl_target}\"\r\nif \"%~1\"==\"ctl\" (\r\n  shift\r\n  \"%CTL_TARGET%\" %*\r\n  exit /b %ERRORLEVEL%\r\n)\r\nstart \"\" \"%APP_TARGET%\" %*\r\n"
+        "@echo off\r\n{CLI_MARKER_CMD}\r\nsetlocal EnableExtensions\r\nset \"APP_TARGET={target_str}\"\r\nset \"CTL_TARGET={ctl_target}\"\r\nif /I \"%~1\"==\"ctl\" (\r\n  \"%CTL_TARGET%\" %*\r\n  exit /b %ERRORLEVEL%\r\n)\r\nif \"%~1\"==\"-h\" goto :usage\r\nif \"%~1\"==\"--help\" goto :usage\r\nstart \"\" \"%APP_TARGET%\" %*\r\nexit /b %ERRORLEVEL%\r\n:usage\r\necho Usage: aiter [dir] ^| aiter --scratch ^| aiter ssh [host] ^| aiter ctl ^<cmd^>\r\nexit /b 0\r\n"
     )
 }
 
@@ -110,8 +110,10 @@ fn is_managed_cli(path: &Path) -> bool {
 }
 
 fn dir_in_path(dir: &Path, path_env: Option<&str>) -> bool {
-    std::env::split_paths(path_env.unwrap_or_default())
-        .any(|entry| !entry.as_os_str().is_empty() && entry == dir)
+    let target_key = normalize_path_key(&dir.to_string_lossy());
+    std::env::split_paths(path_env.unwrap_or_default()).any(|entry| {
+        !entry.as_os_str().is_empty() && normalize_path_key(&entry.to_string_lossy()) == target_key
+    })
 }
 
 fn can_write_dir(dir: &Path) -> bool {
@@ -141,7 +143,10 @@ pub fn detect_cli_status_in(candidates: &[PathBuf], path_env: Option<&str>) -> C
                     let dir = candidate
                         .parent()
                         .map_or_else(|| "~/.local/bin".to_string(), |p| p.display().to_string());
-                    format!("export PATH=\"{dir}:$PATH\"")
+                    #[cfg(windows)]
+                    return format!("$env:Path = \"{dir};$env:Path\"");
+                    #[cfg(not(windows))]
+                    return format!("export PATH=\"{dir}:$PATH\"");
                 }),
                 app_bundle_path,
             };

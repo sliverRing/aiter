@@ -66,7 +66,7 @@ export const ACTION_SHORTCUTS: Record<ActionId, ShortcutBinding> = {
   'workspace.openProject': {
     id: 'workspace.openProject',
     macKeycap: ['Cmd', 'O'],
-    winKeycap: ['Ctrl', 'O'],
+    winKeycap: ['Ctrl', 'Shift', 'O'],
     descriptionKey: 'titlebar.openProjectAria',
     scopes: GLOBAL_SCOPES,
   },
@@ -80,21 +80,21 @@ export const ACTION_SHORTCUTS: Record<ActionId, ShortcutBinding> = {
   'workspace.toggleSidebar': {
     id: 'workspace.toggleSidebar',
     macKeycap: ['Cmd', 'B'],
-    winKeycap: ['Ctrl', 'B'],
+    winKeycap: ['Ctrl', 'Shift', 'B'],
     descriptionKey: 'titlebar.sidebarToggleAria',
     scopes: GLOBAL_SCOPES,
   },
   'workspace.quickOpen': {
     id: 'workspace.quickOpen',
     macKeycap: ['Cmd', 'P'],
-    winKeycap: ['Ctrl', 'P'],
+    winKeycap: ['Ctrl', 'Shift', 'Q'],
     descriptionKey: 'titlebar.quickOpenAria',
     scopes: GLOBAL_SCOPES,
   },
   'workspace.commandPalette': {
     id: 'workspace.commandPalette',
     macKeycap: ['Cmd', 'K'],
-    winKeycap: ['Ctrl', 'K'],
+    winKeycap: ['Ctrl', 'Shift', 'P'],
     descriptionKey: 'titlebar.commandPaletteAria',
     scopes: GLOBAL_SCOPES,
   },
@@ -129,7 +129,7 @@ export const ACTION_SHORTCUTS: Record<ActionId, ShortcutBinding> = {
   'workspace.peerBeam': {
     id: 'workspace.peerBeam',
     macKeycap: ['Cmd', 'Shift', 'B'],
-    winKeycap: ['Ctrl', 'Shift', 'B'],
+    winKeycap: ['Ctrl', 'Shift', 'Y'],
     descriptionKey: 'shortcuts.peerBeam',
     scopes: GLOBAL_SCOPES,
   },
@@ -150,7 +150,7 @@ export const ACTION_SHORTCUTS: Record<ActionId, ShortcutBinding> = {
   'workspace.shortcutsModal': {
     id: 'workspace.shortcutsModal',
     macKeycap: ['Cmd', '/'],
-    winKeycap: ['Ctrl', '/'],
+    winKeycap: ['Ctrl', 'Shift', '/'],
     descriptionKey: 'titlebar.shortcutsAria',
     scopes: GLOBAL_SCOPES,
   },
@@ -164,14 +164,14 @@ export const ACTION_SHORTCUTS: Record<ActionId, ShortcutBinding> = {
   'terminal.newTab': {
     id: 'terminal.newTab',
     macKeycap: ['Cmd', 'T'],
-    winKeycap: ['Ctrl', 'T'],
+    winKeycap: ['Ctrl', 'Shift', 'T'],
     descriptionKey: 'titlebar.newTabAria',
     scopes: TAB_WINDOW_SCOPES,
   },
   'terminal.reopenClosed': {
     id: 'terminal.reopenClosed',
     macKeycap: ['Cmd', 'Shift', 'T'],
-    winKeycap: ['Ctrl', 'Shift', 'T'],
+    winKeycap: ['Ctrl', 'Alt', 'Shift', 'T'],
     descriptionKey: 'shortcuts.reopenClosed',
     scopes: TAB_WINDOW_SCOPES,
   },
@@ -192,7 +192,7 @@ export const ACTION_SHORTCUTS: Record<ActionId, ShortcutBinding> = {
   'terminal.closePane': {
     id: 'terminal.closePane',
     macKeycap: ['Cmd', 'W'],
-    winKeycap: ['Ctrl', 'W'],
+    winKeycap: ['Ctrl', 'Shift', 'W'],
     descriptionKey: 'pane.closeAria',
     scopes: TAB_WINDOW_SCOPES,
   },
@@ -227,7 +227,7 @@ export const ACTION_SHORTCUTS: Record<ActionId, ShortcutBinding> = {
   'terminal.draftBox': {
     id: 'terminal.draftBox',
     macKeycap: ['Cmd', 'E'],
-    winKeycap: ['Ctrl', 'E'],
+    winKeycap: ['Ctrl', 'Shift', 'E'],
     descriptionKey: 'titlebar.draftBoxAria',
     scopes: TAB_WINDOW_SCOPES,
   },
@@ -318,7 +318,7 @@ export const ACTION_SHORTCUTS: Record<ActionId, ShortcutBinding> = {
   'peek.togglePin': {
     id: 'peek.togglePin',
     macKeycap: ['Cmd', 'Shift', 'P'],
-    winKeycap: ['Ctrl', 'Shift', 'P'],
+    winKeycap: ['Ctrl', 'Shift', 'G'],
     descriptionKey: 'peek.pinToggleAria',
     scopes: PEEK_SCOPES,
   },
@@ -399,6 +399,29 @@ export function isMacPlatform(): boolean {
   return detectHostPlatform() === 'macos';
 }
 
+export function supportsNativeGlass(): boolean {
+  return isMacPlatform();
+}
+
+export interface AltGraphKeyEventLike {
+  key: string;
+  ctrlKey: boolean;
+  altKey: boolean;
+  metaKey: boolean;
+  getModifierState?: ((keyArg: string) => boolean) | undefined;
+}
+
+export function isAltGraphEvent(event: AltGraphKeyEventLike, isMac = isMacPlatform()): boolean {
+  if (isMac) return false;
+  if (typeof event.getModifierState === 'function' && event.getModifierState('AltGraph')) {
+    return true;
+  }
+  if (event.ctrlKey && event.altKey && !event.metaKey) {
+    return (event.key.length === 1 && !/^[a-zA-Z0-9]$/.test(event.key)) || event.key === 'Dead';
+  }
+  return false;
+}
+
 export function getRevealInOsKey():
   | 'sidebar.menu.revealOs'
   | 'sidebar.menu.revealExplorer'
@@ -456,7 +479,7 @@ export function matchDetachedPeekAction(
   if (!e.shiftKey && (key === 's' || e.code === 'KeyS')) {
     return 'peek.save';
   }
-  if (!e.shiftKey && (key === 'w' || e.code === 'KeyW')) {
+  if ((isMac ? !e.shiftKey : true) && (key === 'w' || e.code === 'KeyW')) {
     return 'terminal.closePane';
   }
   if (isMac) {
@@ -467,4 +490,96 @@ export function matchDetachedPeekAction(
     if (!e.shiftKey && e.key === 'PageDown') return 'terminal.nextTab';
   }
   return null;
+}
+
+const TERMINAL_CTRL_CODES = new Set(['Space', 'BracketLeft', 'Backslash', 'BracketRight', 'Slash']);
+const TERMINAL_CTRL_KEYS = new Set([' ', '[', '\\', ']', '/', '^', '_']);
+
+export function shouldYieldCtrlKeyToTerminal(
+  event: Pick<KeyboardEvent, 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey' | 'key' | 'code'>,
+  activeElement: Element | null | undefined,
+  isMac: boolean,
+): boolean {
+  if (isMac || !event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) {
+    return false;
+  }
+  if (!activeElement?.closest('.xterm, .xterm-helper-textarea')) {
+    return false;
+  }
+  const lower = event.key.toLowerCase();
+  if (/^[a-z]$/.test(lower) || TERMINAL_CTRL_KEYS.has(lower)) {
+    return true;
+  }
+  return /^Key[A-Z]$/.test(event.code) || TERMINAL_CTRL_CODES.has(event.code);
+}
+
+const BLOCKED_CTRL_BROWSER_CODES = new Set([
+  'KeyR',
+  'KeyU',
+  'KeyP',
+  'KeyF',
+  'KeyG',
+  'KeyJ',
+  'Equal',
+  'Minus',
+  'Digit0',
+  'NumpadAdd',
+  'NumpadSubtract',
+  'Numpad0',
+]);
+
+export function isBlockedBrowserShortcut(
+  event: Pick<KeyboardEvent, 'key' | 'code' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey'>,
+  isMac = isMacPlatform(),
+  isDev = Boolean((import.meta as { env?: { DEV?: boolean } }).env?.DEV),
+): boolean {
+  if (isMac) return false;
+  if (
+    event.key === 'F5' ||
+    event.code === 'F5' ||
+    event.key === 'BrowserRefresh' ||
+    event.key === 'BrowserBack' ||
+    event.key === 'BrowserForward'
+  ) {
+    return true;
+  }
+  if (!isDev && (event.key === 'F12' || event.code === 'F12')) {
+    return true;
+  }
+  if (
+    event.altKey &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !event.shiftKey &&
+    (event.key === 'ArrowLeft' || event.key === 'ArrowRight')
+  ) {
+    return true;
+  }
+  if (!event.ctrlKey || event.metaKey || event.altKey) return false;
+  if (event.shiftKey) {
+    if (event.code === 'KeyR' || event.key.toLowerCase() === 'r') return true;
+    if (!isDev && (event.code === 'KeyI' || event.code === 'KeyJ')) return true;
+    return false;
+  }
+  return (
+    BLOCKED_CTRL_BROWSER_CODES.has(event.code) ||
+    event.key === '+' ||
+    event.key === '=' ||
+    event.key === '-' ||
+    event.key === '0'
+  );
+}
+
+export function formatAcceleratorKeycaps(accelerator: string, isMac = isMacPlatform()): string[] {
+  return accelerator
+    .split('+')
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .map((part) => {
+      if (part === 'CmdOrCtrl' || part === 'CommandOrControl') {
+        return isMac ? 'Cmd' : 'Ctrl';
+      }
+      if (part === 'Option') return isMac ? 'Opt' : 'Alt';
+      return part;
+    });
 }

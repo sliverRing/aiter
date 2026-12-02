@@ -1,4 +1,5 @@
 import type { SkinDefinition } from '@/core/contracts/generated';
+import { DISPLAY_HELVETICA_STACK, MONO_FONT_FALLBACK, UI_FONT_STACK } from './fontStacks';
 
 export const titaniumFieldSkin: SkinDefinition = {
   meta: {
@@ -49,11 +50,9 @@ export const titaniumFieldSkin: SkinDefinition = {
     specularBorder: 'rgba(235, 198, 138, 0.16)',
   },
   typography: {
-    uiFont:
-      '"SF Pro Text", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", sans-serif',
-    displayFont:
-      '"SF Pro Display", "Helvetica Neue", -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif',
-    monoFontFallback: '"JetBrains Mono", "SF Mono", "Maple Mono", ui-monospace, Menlo, monospace',
+    uiFont: UI_FONT_STACK,
+    displayFont: DISPLAY_HELVETICA_STACK,
+    monoFontFallback: MONO_FONT_FALLBACK,
   },
   icons: {
     packId: 'titanium-field',

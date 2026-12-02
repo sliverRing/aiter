@@ -14,6 +14,11 @@
     transition: background var(--duration-fast) var(--ease-snappy);
   }
 
+  :root[data-window-frame="bordered"] .app-shell,
+  :root[data-window-frame="bordered"] .welcome-stage {
+    box-shadow: inset 0 0 0 1px var(--border-subtle);
+  }
+
   .glass-chrome {
     background: transparent;
   }
@@ -184,6 +189,11 @@
     background: rgb(var(--rgb-bg-drawer) / 0.98);
     border: var(--border-width) solid var(--border-strong);
     box-shadow: -8px 0 12px -4px rgb(var(--rgb-bg-sidebar) / 0.94), var(--shadow-floating);
+  }
+
+  :root[data-glass="off"] .skin-floating-actions {
+    background: rgb(var(--rgb-bg-drawer));
+    box-shadow: -8px 0 12px -4px rgb(var(--rgb-bg-sidebar)), var(--shadow-floating);
   }
 
   :is(
@@ -1047,6 +1057,7 @@
 
 /* Prevent opaque canvas box covering underlying macOS vibrancy and style xterm viewport scrollbars */
 .xterm,
+.xterm .xterm-scrollable-element,
 .xterm .xterm-viewport,
 .xterm .xterm-screen {
   background-color: transparent !important;
@@ -1169,6 +1180,31 @@
 .xterm .xterm-viewport::-webkit-scrollbar-thumb:active {
   background-color: var(--scrollbar-thumb-active);
   border-width: 1px;
+}
+
+.xterm .xterm-scrollable-element > .scrollbar.vertical {
+  width: var(--scrollbar-size) !important;
+  background: var(--scrollbar-track) !important;
+}
+
+.xterm .xterm-scrollable-element > .scrollbar.vertical > .slider {
+  width: calc(var(--scrollbar-size) - 4px) !important;
+  left: 2px !important;
+  border-radius: 9999px;
+  background: var(--scrollbar-thumb-idle) !important;
+  transition: background-color 120ms ease;
+}
+
+.xterm:hover .xterm-scrollable-element > .scrollbar.vertical > .slider {
+  background: var(--scrollbar-thumb-hover) !important;
+}
+
+.xterm .xterm-scrollable-element > .scrollbar.vertical > .slider:hover {
+  background: var(--scrollbar-thumb-hover) !important;
+}
+
+.xterm .xterm-scrollable-element > .scrollbar.vertical > .slider.active {
+  background: var(--scrollbar-thumb-active) !important;
 }
 
 .window-caption-btn {

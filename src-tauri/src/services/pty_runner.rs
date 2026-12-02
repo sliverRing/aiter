@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -641,6 +642,44 @@ fn prune_ports_with<F: Fn(u16) -> bool>(target: &Mutex<Vec<u16>>, is_alive: F) -
     let before_len = guard.len();
     guard.retain(|p| alive.contains(p));
     (guard.len() != before_len).then(|| guard.clone())
+}
+
+pub fn agy_log_dir(temp_root: &Path) -> PathBuf {
+    temp_root.join("aiter-agy-logs")
+}
+
+pub fn agy_log_path_for_pty(temp_root: &Path, pty_id: &str) -> Option<PathBuf> {
+    let clean = pty_id.trim();
+    if clean.is_empty()
+        || !clean
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return None;
+    }
+    Some(agy_log_dir(temp_root).join(format!("{clean}.log")))
+}
+
+pub fn cleanup_stale_agy_logs(temp_root: &Path, max_age: Duration) {
+    let dir = agy_log_dir(temp_root);
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("log") {
+            continue;
+        }
+        let stale = std::fs::metadata(&path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|mtime| now.duration_since(mtime).ok())
+            .is_some_and(|age| age > max_age);
+        if stale {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
 }
 
 #[cfg(test)]

@@ -19,7 +19,7 @@ import { isInteractiveWorkspace } from '@/core/sftpVirtualRoot';
 import { isImeComposing } from '@/core/shortcuts/ime';
 import { getPrimaryModPrefix, getShortcutKeycaps } from '@/core/shortcuts/registry';
 import { useToastStore } from '@/core/toast';
-import { expandSnippetBody, formatImagePasteRef } from '@/core/utils';
+import { expandSnippetBody, formatImagePasteRef, resolveHomeFallback } from '@/core/utils';
 import { SkinIcon } from '@/design-system/icons';
 import {
   Checkbox,
@@ -67,7 +67,7 @@ export function DraftBoxModal() {
       : workspaceKind === 'database-workbench'
         ? '__aiter_db_workbench__'
         : null);
-  const clipRoot = projectRoot ?? (homeDir || '/');
+  const clipRoot = projectRoot ?? resolveHomeFallback(homeDir);
   const selectedPath = useTreeStore((s) => s.selectedPath ?? '');
 
   const open = useDraftStore((s) => s.open);

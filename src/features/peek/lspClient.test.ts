@@ -10,6 +10,7 @@ import {
   fromFileUriToRelPath,
   mapLspCompletionItem,
   mapLspDiagnosticsToCm,
+  normalizeFileUriKey,
   toFileUri,
 } from './lspClient';
 
@@ -41,6 +42,39 @@ describe('cmAutocomplete and lspClient helpers', () => {
     expect(uri).toBe('file:///repo/my%20app/src/hello%20world.ts');
     expect(fromFileUriToRelPath('/repo/my app', uri)).toBe('src/hello world.ts');
     expect(fromFileUriToRelPath('/repo/my app', 'file:///other/file.ts')).toBeNull();
+  });
+
+  it('normalizes Windows verbatim, drive-root, c%3A, and localhost file URIs consistently', () => {
+    expect(toFileUri('\\\\?\\C:\\Users\\Alice\\My Repo\\', 'src\\App.tsx')).toBe(
+      'file:///C:/Users/Alice/My%20Repo/src/App.tsx',
+    );
+    expect(toFileUri('C:\\', 'main.ts')).toBe('file:///C:/main.ts');
+    expect(toFileUri('C:\\', '')).toBe('file:///C:/');
+
+    expect(
+      fromFileUriToRelPath(
+        'C:\\Users\\Alice\\My Repo',
+        'file:///c%3A/Users/Alice/My%20Repo/src/App.tsx',
+      ),
+    ).toBe('src/App.tsx');
+    expect(
+      fromFileUriToRelPath(
+        '\\\\?\\C:\\Users\\Alice\\My Repo',
+        'file://localhost/C:/users/alice/my%20repo/src/Types.ts',
+      ),
+    ).toBe('src/Types.ts');
+    expect(fromFileUriToRelPath('C:\\', 'file:///c%3A/src/App.tsx')).toBe('src/App.tsx');
+    expect(fromFileUriToRelPath('C:\\', 'file:///C:/')).toBe('');
+
+    expect(normalizeFileUriKey('file:///C:/Users/Alice/Repo/src/App.tsx')).toBe(
+      'file:///c:/users/alice/repo/src/app.tsx',
+    );
+    expect(normalizeFileUriKey('file://localhost/c%3A/Users/Alice/Repo/src/App.tsx')).toBe(
+      'file:///c:/users/alice/repo/src/app.tsx',
+    );
+    expect(normalizeFileUriKey('file:////?/C:/Users/Alice/Repo/src/App.tsx')).toBe(
+      'file:///c:/users/alice/repo/src/app.tsx',
+    );
   });
 
   it('maps LSP completion, hover markdown, diagnostics, and definition targets cleanly', () => {

@@ -25,6 +25,30 @@ pub fn read_json_or_default<T: DeserializeOwned + Default>(path: &Path) -> Resul
         .map_err(|err| AppError::new(ErrorCode::ConfigIoError, format!("Invalid JSON: {err}")))
 }
 
+fn rename_atomic_with_retry(src: &Path, dst: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        for attempt in 0..6_u64 {
+            match fs::rename(src, dst) {
+                Ok(()) => return Ok(()),
+                Err(err)
+                    if attempt < 5
+                        && (err.kind() == std::io::ErrorKind::PermissionDenied
+                            || matches!(err.raw_os_error(), Some(5 | 32 | 33))) =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(15 * (attempt + 1)));
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        fs::rename(src, dst)
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(src, dst)
+    }
+}
+
 pub fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), AppError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
@@ -50,7 +74,7 @@ pub fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), App
         return Err(AppError::new(ErrorCode::ConfigIoError, err.to_string()));
     }
     drop(file);
-    if let Err(err) = fs::rename(&tmp_path, path) {
+    if let Err(err) = rename_atomic_with_retry(&tmp_path, path) {
         let _ = fs::remove_file(&tmp_path);
         return Err(AppError::new(ErrorCode::ConfigIoError, err.to_string()));
     }

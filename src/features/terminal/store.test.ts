@@ -33,8 +33,12 @@ import {
   buildLastLayout,
   canClosePaneInWorkspace,
   canCloseTabInWorkspace,
+  consumeCrossWindowExactLaunch,
   createLaunchSpec,
+  findPresetForSessionCli,
   listAttentionPanes,
+  resolveSessionCliKind,
+  writeCrossWindowExactLaunch,
 } from './storeHelpers';
 
 const CODEX_PRESET: CliPreset = {
@@ -1284,5 +1288,48 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
     });
     expect(useTerminalStore.getState().panes).toBe(panesRefAfterFirst);
     expect(useTerminalStore.getState().panes[paneId]).toBe(paneEntryAfterFirst);
+  });
+
+  it('matches Windows CLI presets and consumes cross-window exact launch requests', () => {
+    expect(resolveSessionCliKind('custom', 'C:\\Users\\dev\\.local\\bin\\agy.exe')).toBe(
+      'antigravity',
+    );
+    const agyPreset: CliPreset = {
+      ...CODEX_PRESET,
+      id: 'cli-agy-custom',
+      icon: 'cli-antigravity',
+      command: 'C:\\bin\\agy.cmd',
+    };
+    expect(findPresetForSessionCli([agyPreset], 'antigravity')?.id).toBe('cli-agy-custom');
+
+    const storage = new Map<string, string>();
+    vi.stubGlobal('window', {
+      localStorage: {
+        setItem: (k: string, v: string) => void storage.set(k, v),
+        getItem: (k: string) => storage.get(k) ?? null,
+        removeItem: (k: string) => void storage.delete(k),
+      },
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    });
+    try {
+      writeCrossWindowExactLaunch('project-win-2', {
+        cliType: 'antigravity',
+        sessionId: 'sess-agy-win',
+        cwd: 'D:/work/repo',
+        title: 'Windows 续接',
+        fork: false,
+      });
+      const store = useTerminalStore.getState();
+      store.initForProject(makeConfig([], null), [agyPreset], {}, 'project-win-2');
+      const stateAfter = useTerminalStore.getState();
+      const pane = stateAfter.panes[stateAfter.tabs[0]?.focusedPaneId ?? ''];
+      expect(pane?.mode).toBe('terminal');
+      expect(pane?.aiSessionId).toBe('sess-agy-win');
+      expect(pane?.title).toBe('Windows 续接');
+      expect(consumeCrossWindowExactLaunch('project-win-2')).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

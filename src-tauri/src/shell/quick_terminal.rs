@@ -19,6 +19,31 @@ use crate::services::window_chrome::configure_window_chrome;
 use crate::AppState;
 
 pub const QUICK_TERMINAL_LABEL: &str = "quick-terminal";
+#[cfg(not(target_os = "macos"))]
+pub const DEFAULT_DARK_WINDOW_BG: tauri::window::Color = tauri::window::Color(31, 36, 46, 255);
+#[cfg(not(target_os = "macos"))]
+pub const DEFAULT_LIGHT_WINDOW_BG: tauri::window::Color = tauri::window::Color(245, 245, 247, 255);
+
+pub fn configure_initial_main_window<R: tauri::Runtime>(
+    context: &mut tauri::Context<R>,
+    background_login: bool,
+) {
+    if let Some(main) = context
+        .config_mut()
+        .app
+        .windows
+        .iter_mut()
+        .find(|w| w.label == "main")
+    {
+        if background_login {
+            main.create = false;
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            main.background_color = Some(DEFAULT_DARK_WINDOW_BG);
+        }
+    }
+}
 
 pub fn build_workspace_window(
     app: &AppHandle,
@@ -40,7 +65,10 @@ pub fn build_workspace_window(
         .accept_first_mouse(true)
         .traffic_light_position(LogicalPosition::new(14.0, 22.0));
     #[cfg(not(target_os = "macos"))]
-    let builder = builder.decorations(false).shadow(true);
+    let builder = builder
+        .decorations(false)
+        .shadow(true)
+        .background_color(DEFAULT_DARK_WINDOW_BG);
     let win = builder
         .build()
         .map_err(|err| AppError::new(ErrorCode::InternalError, err.to_string()))?;
@@ -143,14 +171,17 @@ fn toggle_quick_terminal_inner(app: &AppHandle, from_tray: bool) -> Result<bool,
         .inner_size(f64::from(fallback_size.0), f64::from(fallback_size.1))
         .min_inner_size(520.0, 260.0)
         .decorations(false)
-        .transparent(true)
         .always_on_top(true)
         .visible_on_all_workspaces(true)
         .skip_taskbar(true)
         .resizable(true)
         .theme(Some(Theme::Dark));
     #[cfg(target_os = "macos")]
-    let builder = builder.accept_first_mouse(true);
+    let builder = builder.transparent(true).accept_first_mouse(true);
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder
+        .shadow(true)
+        .background_color(DEFAULT_DARK_WINDOW_BG);
     let win = builder
         .build()
         .map_err(|err| AppError::new(ErrorCode::InternalError, err.to_string()))?;

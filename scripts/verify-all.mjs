@@ -54,7 +54,7 @@ function checkBrandHygiene() {
       }
       const lines = fs.readFileSync(file, 'utf8').split('\n');
       lines.forEach((line, idx) => {
-        if (/gemini(?!\/antigravity)/i.test(line)) {
+        if (/gemini(?!(?:\/|\\{1,4})antigravity)/i.test(line)) {
           forbiddenCliViolations.push(`${rel}:${idx + 1}: ${line.trim()}`);
         }
         if (rel.startsWith('src/core/contracts/generated/')) return;
@@ -212,7 +212,19 @@ function runStep(label, cmd, args, extraEnv = {}) {
   }
 }
 
-const bin = (name) => path.join(ROOT_DIR, 'node_modules', '.bin', name);
+const NODE_BIN_ENTRIES = {
+  tsc: ['node_modules', 'typescript', 'bin', 'tsc'],
+  biome: ['node_modules', '@biomejs', 'biome', 'bin', 'biome'],
+  vitest: ['node_modules', 'vitest', 'vitest.mjs'],
+  vite: ['node_modules', 'vite', 'bin', 'vite.js'],
+  playwright: ['node_modules', '@playwright', 'test', 'cli.js'],
+};
+
+function runNodeBin(label, name, args, extraEnv = {}) {
+  const entry = path.join(ROOT_DIR, ...NODE_BIN_ENTRIES[name]);
+  runStep(label, process.execPath, [entry, ...args], extraEnv);
+}
+
 const cargoManifest = ['--manifest-path', path.join(ROOT_DIR, 'src-tauri', 'Cargo.toml')];
 const tmpContracts = path.join(ROOT_DIR, '.tmp-contracts');
 
@@ -242,10 +254,10 @@ runStep('[3/10] i18n dictionary parity', process.execPath, [
 runStep('[4/10] Architecture boundaries', process.execPath, [
   path.join(ROOT_DIR, 'scripts', 'check-architecture.mjs'),
 ]);
-runStep('[5/10] TypeScript check', bin('tsc'), ['--noEmit']);
-runStep('[6/10] Biome lint & format', bin('biome'), ['check', '.']);
-runStep('[7/10] Frontend unit & DOM mount lifecycle tests', bin('vitest'), ['run']);
-runStep('[8/10] Production bundle & Rollup chunk-cycle gate', bin('vite'), ['build']);
+runNodeBin('[5/10] TypeScript check', 'tsc', ['--noEmit']);
+runNodeBin('[6/10] Biome lint & format', 'biome', ['check', '.']);
+runNodeBin('[7/10] Frontend unit & DOM mount lifecycle tests', 'vitest', ['run']);
+runNodeBin('[8/10] Production bundle & Rollup chunk-cycle gate', 'vite', ['build']);
 runStep('[9/10] Rust fmt check', 'cargo', ['fmt', ...cargoManifest, '--check']);
 runStep('[9/10] Rust clippy check', 'cargo', [
   'clippy',
@@ -258,7 +270,7 @@ runStep('[9/10] Rust clippy check', 'cargo', [
 runStep('[9/10] Rust unit & integration tests', 'cargo', ['test', ...cargoManifest]);
 
 if (process.platform === 'darwin' && !process.argv.includes('--skip-e2e')) {
-  runStep('[10/10] Real-viewport WebKit E2E UI & CLI compatibility tests', bin('playwright'), [
+  runNodeBin('[10/10] Real-viewport WebKit E2E UI & CLI compatibility tests', 'playwright', [
     'test',
   ]);
 }

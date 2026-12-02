@@ -42,13 +42,43 @@ struct SignedDiscoveryBeacon {
     signature: String,
 }
 
+pub(super) fn is_ignored_virtual_interface_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    [
+        "vethernet",
+        "wsl",
+        "hyper-v",
+        "virtualbox",
+        "vmware",
+        "docker",
+        "npcap",
+        "teredo",
+        "isatap",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+pub(super) fn is_usable_interface(iface: &if_addrs::Interface) -> bool {
+    if iface.is_loopback() || !iface.is_oper_up() {
+        return false;
+    }
+    if let IfAddr::V4(v4) = &iface.addr {
+        let oct = v4.ip.octets();
+        if oct[0] == 100 && (64..=127).contains(&oct[1]) {
+            return true;
+        }
+    }
+    !is_ignored_virtual_interface_name(&iface.name)
+}
+
 pub fn enumerate_local_ipv4s() -> Vec<LocalInterfaceV4> {
     let Ok(ifaces) = get_if_addrs() else {
         return Vec::new();
     };
     let mut out = Vec::new();
     for iface in ifaces {
-        if iface.is_loopback() {
+        if !is_usable_interface(&iface) {
             continue;
         }
         let IfAddr::V4(v4) = iface.addr else {
@@ -396,6 +426,25 @@ async fn bind_discovery_socket(table: &DiscoveryTable) -> Option<UdpSocket> {
         .ok()
 }
 
+async fn broadcast_beacon_all(sock: &UdpSocket, raw: &[u8]) {
+    for target in beacon_targets() {
+        let _ = sock.send_to(raw, target).await;
+    }
+    let mcast_target = SocketAddrV4::new(MULTICAST_V4, DISCOVERY_UDP_PORT);
+    for iface in enumerate_local_ipv4s() {
+        if iface.route_kind != PeerRouteKind::LanDirect {
+            continue;
+        }
+        if let Ok(nic_sock) = UdpSocket::bind(SocketAddrV4::new(iface.ip, 0)).await {
+            let _ = nic_sock.set_broadcast(true);
+            let _ = nic_sock.send_to(raw, mcast_target).await;
+            let _ = nic_sock
+                .send_to(raw, SocketAddrV4::new(iface.broadcast, DISCOVERY_UDP_PORT))
+                .await;
+        }
+    }
+}
+
 pub async fn run_discovery_loop(
     identity: NodeIdentity,
     display_name: String,
@@ -455,9 +504,7 @@ pub async fn run_discovery_loop(
             if let Some(raw) =
                 build_beacon(&identity, &display_name, &platform, quic_port, BEACON_MAGIC)
             {
-                for target in beacon_targets() {
-                    let _ = sock.send_to(&raw, target).await;
-                }
+                broadcast_beacon_all(&sock, &raw).await;
             }
         }
     }
@@ -471,12 +518,22 @@ pub fn send_bye_beacon(identity: &NodeIdentity, display_name: &str, platform: &s
     let Some(raw) = build_beacon(identity, display_name, platform, port, BYE_MAGIC) else {
         return;
     };
-    let Ok(sock) = std::net::UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0)) else {
-        return;
-    };
-    let _ = sock.set_broadcast(true);
-    for target in beacon_targets() {
-        let _ = sock.send_to(&raw, target);
+    if let Ok(sock) = std::net::UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0)) {
+        let _ = sock.set_broadcast(true);
+        for target in beacon_targets() {
+            let _ = sock.send_to(&raw, target);
+        }
+    }
+    let mcast_target = SocketAddrV4::new(MULTICAST_V4, DISCOVERY_UDP_PORT);
+    for iface in enumerate_local_ipv4s() {
+        if iface.route_kind != PeerRouteKind::LanDirect {
+            continue;
+        }
+        if let Ok(nic_sock) = std::net::UdpSocket::bind(SocketAddrV4::new(iface.ip, 0)) {
+            let _ = nic_sock.set_broadcast(true);
+            let _ = nic_sock.send_to(&raw, mcast_target);
+            let _ = nic_sock.send_to(&raw, SocketAddrV4::new(iface.broadcast, DISCOVERY_UDP_PORT));
+        }
     }
 }
 
@@ -571,5 +628,20 @@ mod tests {
             Vec::<std::net::SocketAddr>::new()
         );
         Ok(())
+    }
+
+    #[test]
+    fn skips_virtual_switch_adapters_while_keeping_physical_and_mesh_names() {
+        for noisy in [
+            "vEthernet (Default Switch)",
+            "vEthernet (WSL (Hyper-V firewall))",
+            "VMware Network Adapter VMnet8",
+            "VirtualBox Host-Only Ethernet Adapter",
+        ] {
+            assert!(is_ignored_virtual_interface_name(noisy), "{noisy}");
+        }
+        for keep in ["Wi-Fi", "Ethernet", "en0", "Tailscale"] {
+            assert!(!is_ignored_virtual_interface_name(keep), "{keep}");
+        }
     }
 }

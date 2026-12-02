@@ -107,12 +107,13 @@ fn reads_default_settings_and_persists_updates() -> Result<(), AppError> {
     let initial = svc.get_settings()?;
     assert_eq!(initial.skin_id, "obsidian-pro");
     assert_eq!(initial.locale, LocalePreference::System);
-    assert!(initial.glass_enabled);
+    assert_eq!(initial.glass_enabled, cfg!(target_os = "macos"));
 
+    let toggled_glass = !initial.glass_enabled;
     let updated = AppSettings {
         skin_id: "warm-paper".to_string(),
         locale: LocalePreference::EnUs,
-        glass_enabled: false,
+        glass_enabled: toggled_glass,
         fx_enabled: true,
         mono_font: Some("JetBrains Mono".to_string()),
         terminal_font_size: 16,
@@ -161,7 +162,7 @@ fn reads_default_settings_and_persists_updates() -> Result<(), AppError> {
     assert!((reloaded.terminal_min_contrast - 3.0).abs() < 0.01);
     assert_eq!(reloaded.skin_id, "warm-paper");
     assert_eq!(reloaded.locale, LocalePreference::EnUs);
-    assert!(!reloaded.glass_enabled);
+    assert_eq!(reloaded.glass_enabled, toggled_glass);
     assert_eq!(reloaded.mono_font.as_deref(), Some("JetBrains Mono"));
     assert_eq!(reloaded.terminal_font_size, 16);
     assert!((reloaded.terminal_line_height - 1.4).abs() < 0.001);

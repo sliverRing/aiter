@@ -789,28 +789,21 @@ fn escape_csv_cell(raw: &str) -> String {
     }
 }
 
+#[cfg(unix)]
 struct TempSecretFile {
     path: PathBuf,
 }
 
+#[cfg(unix)]
 impl TempSecretFile {
     fn write_restricted(prefix: &str, content: &str) -> Result<Self, AppError> {
+        use std::os::unix::fs::OpenOptionsExt;
         let dir = std::env::temp_dir();
         let file_path = dir.join(format!("{prefix}-{}", uuid::Uuid::new_v4().simple()));
-        #[cfg(unix)]
-        let mut file = {
-            use std::os::unix::fs::OpenOptionsExt;
-            fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&file_path)
-                .map_err(|e| AppError::new(ErrorCode::FsError, e.to_string()))?
-        };
-        #[cfg(not(unix))]
         let mut file = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
+            .mode(0o600)
             .open(&file_path)
             .map_err(|e| AppError::new(ErrorCode::FsError, e.to_string()))?;
         file.write_all(content.as_bytes())
@@ -819,14 +812,55 @@ impl TempSecretFile {
     }
 }
 
+#[cfg(unix)]
 impl Drop for TempSecretFile {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
     }
 }
 
+#[cfg(unix)]
 fn escape_pgpass_field(raw: &str) -> String {
     raw.replace('\\', "\\\\").replace(':', "\\:")
+}
+
+fn default_native_cli_path() -> String {
+    #[cfg(windows)]
+    {
+        let mut dirs: Vec<String> = Vec::new();
+        if let Some(pf) = std::env::var_os("ProgramFiles").map(PathBuf::from) {
+            for tool in ["PostgreSQL", "MySQL", "MariaDB"] {
+                if let Ok(entries) = fs::read_dir(pf.join(tool)) {
+                    for entry in entries.flatten() {
+                        let bin = entry.path().join("bin");
+                        if bin.is_dir() {
+                            dirs.push(bin.to_string_lossy().into_owned());
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(profile) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
+            let scoop = profile.join("scoop").join("shims");
+            if scoop.is_dir() {
+                dirs.push(scoop.to_string_lossy().into_owned());
+            }
+        }
+        if let Some(pd) = std::env::var_os("ProgramData").map(PathBuf::from) {
+            let choco = pd.join("chocolatey").join("bin");
+            if choco.is_dir() {
+                dirs.push(choco.to_string_lossy().into_owned());
+            }
+        }
+        if let Some(sys) = std::env::var_os("SystemRoot").map(PathBuf::from) {
+            dirs.push(sys.join("System32").to_string_lossy().into_owned());
+        }
+        dirs.join(";")
+    }
+    #[cfg(not(windows))]
+    {
+        "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin".to_string()
+    }
 }
 
 fn validate_cli_operand(raw: &str, field: &str) -> Result<(), AppError> {
@@ -853,11 +887,16 @@ fn try_native_cli_export(
 ) -> Result<Option<&'static str>, AppError> {
     let fallback_pe = path_env
         .or_else(|| resolved_env.map(|e| e.native_path.as_str()))
-        .unwrap_or("/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin");
+        .map_or_else(default_native_cli_path, str::to_string);
     let map_pe = resolved_env
-        .and_then(|e| e.env_map.get("PATH").map(String::as_str))
+        .and_then(|e| {
+            e.env_map
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
+                .map(|(_, v)| v.as_str())
+        })
         .filter(|s| !s.is_empty())
-        .unwrap_or(fallback_pe);
+        .unwrap_or(&fallback_pe);
 
     match conn.engine {
         DbEngine::Postgres => try_pg_dump_export(
@@ -924,6 +963,7 @@ fn try_pg_dump_export(
     if !req.include_ddl {
         cmd.arg("--data-only");
     }
+    #[cfg(unix)]
     let _cred_guard = if let Some(pw) = password {
         let h = effective_host.or(conn.host.as_deref()).unwrap_or("*");
         let p = effective_port
@@ -944,6 +984,10 @@ fn try_pg_dump_export(
     } else {
         None
     };
+    #[cfg(windows)]
+    if let Some(pw) = password {
+        cmd.arg("-w").env("PGPASSWORD", pw);
+    }
     if let Some(db) = conn.database.as_deref() {
         validate_cli_operand(db, "database")?;
         cmd.arg("--").arg(db);
@@ -966,6 +1010,7 @@ fn try_mysqldump_export(
         return Ok(None);
     };
     let mut cmd = command_with_env(&bin.to_string_lossy(), resolved_env);
+    #[cfg(unix)]
     let _cred_guard = if let Some(pw) = password {
         let esc = pw.replace('\\', "\\\\").replace('"', "\\\"");
         let cnf = format!("[client]\npassword=\"{esc}\"\n");
@@ -975,6 +1020,10 @@ fn try_mysqldump_export(
     } else {
         None
     };
+    #[cfg(windows)]
+    if let Some(pw) = password {
+        cmd.env("MYSQL_PWD", pw);
+    }
     if let Some(h) = effective_host.or(conn.host.as_deref()) {
         cmd.args(["-h", h]);
     }

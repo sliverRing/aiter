@@ -48,6 +48,45 @@ function defaultIsWindowsHost(): boolean {
   return typeof navigator !== 'undefined' && /Win/i.test(navigator.platform || navigator.userAgent);
 }
 
+export function normalizeLocalFsPath(raw: string, normalizeMsys = defaultIsWindowsHost()): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const withoutVerbatim = trimmed.replace(/^(?:\\\\\?\\|\/\/\?\/)/, '');
+  const slash = withoutVerbatim.replace(/\\/g, '/');
+  if (normalizeMsys) {
+    const msys = slash.match(/^\/([A-Za-z])(\/.*|$)/);
+    if (msys?.[1]) {
+      const tail = (msys[2] || '/').replace(/\/+$/, '');
+      return tail ? `${msys[1].toUpperCase()}:${tail}` : `${msys[1].toUpperCase()}:/`;
+    }
+  }
+  const winDrive = slash.match(/^\/?([A-Za-z]):(\/.*|$)/);
+  if (winDrive?.[1]) {
+    const tail = (winDrive[2] || '/').replace(/\/+$/, '');
+    return tail ? `${winDrive[1].toUpperCase()}:${tail}` : `${winDrive[1].toUpperCase()}:/`;
+  }
+  return normalizePosixPath(slash);
+}
+
+export function isSameOrSubPath(candidate: string, root: string): boolean {
+  const rawRoot = root
+    .trim()
+    .replace(/^(?:\\\\\?\\|\/\/\?\/)/, '')
+    .replace(/\\/g, '/');
+  const isWinRoot = /^[A-Za-z]:\//.test(rawRoot) || defaultIsWindowsHost();
+  const normCand = normalizeLocalFsPath(candidate, isWinRoot);
+  const normRoot = normalizeLocalFsPath(root, isWinRoot);
+  if (!normCand || !normRoot) return false;
+  const bothWin = /^[A-Za-z]:\//.test(normCand) && /^[A-Za-z]:\//.test(normRoot);
+  const cmpCand = bothWin ? normCand.toLowerCase() : normCand;
+  const cmpRoot = bothWin ? normRoot.toLowerCase() : normRoot;
+  if (cmpCand === cmpRoot) return true;
+  if (cmpRoot === '/' || /^[A-Za-z]:\/$/.test(cmpRoot)) {
+    return cmpCand.startsWith(cmpRoot);
+  }
+  return cmpCand.startsWith(`${cmpRoot}/`);
+}
+
 export function parseOsc7Payload(
   payload: string,
   localHostname?: string | null | undefined,
@@ -128,6 +167,10 @@ export function formatRelativeCwd(cwd: string | null | undefined, projectRoot: s
   const segments = cleanCwd.split('/').filter(Boolean);
   if (segments.length <= 2) return cleanCwd;
   return `…/${segments.slice(-2).join('/')}`;
+}
+
+export function isAbsoluteOscCwd(cwd: string): boolean {
+  return /^(\/|[A-Za-z]:[\\/])/.test(cwd);
 }
 
 export function formatFailedCommandDiagnostic(opts: {

@@ -108,7 +108,7 @@ impl Default for AppSettings {
         Self {
             skin_id: "obsidian-pro".to_string(),
             locale: LocalePreference::System,
-            glass_enabled: true,
+            glass_enabled: cfg!(target_os = "macos"),
             fx_enabled: true,
             mono_font: None,
             terminal_font_size: 13,

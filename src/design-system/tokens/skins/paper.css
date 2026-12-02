@@ -26,6 +26,8 @@
     --surface-card-hover: #ffffff;
     --surface-pill: #fffdf9;
     --surface-pill-hover: #ffffff;
+    --btn-secondary-bg: #f4efe6;
+    --btn-secondary-hover: #ebe4d7;
   }
 
   :root[data-chrome-style="paper"] .dialog-sheet,

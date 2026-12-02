@@ -100,6 +100,7 @@ export function installTauriHarness(seed: MockHarnessSeed): void {
               y: null,
               width: 1280,
               height: 800,
+              maximized: false,
             },
           ]
         : [],

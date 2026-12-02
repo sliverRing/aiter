@@ -17,6 +17,7 @@ use crate::contracts::{IdeBridgeActionEvent, IdeContextSyncRequest, IdeDiagnosti
 use crate::error::{AppError, ErrorCode};
 use crate::services::ide_bridge::claude_lock::ClaudeLockManager;
 use crate::services::ide_bridge::sensitive::is_sensitive_path;
+use crate::services::platform::{canonicalize_clean, is_same_or_child_path};
 
 const MAX_IDE_BRIDGE_CLIENTS: usize = 16;
 
@@ -32,7 +33,7 @@ pub struct IdeBridgeState {
 }
 
 fn canonical_or_trimmed(raw: &str) -> String {
-    std::fs::canonicalize(raw).map_or_else(
+    canonicalize_clean(raw).map_or_else(
         |_| raw.trim_end_matches(['/', '\\']).to_string(),
         |p| p.to_string_lossy().to_string(),
     )
@@ -50,9 +51,12 @@ fn is_sensitive_or_escaped_in_root(project_root: Option<&str>, candidate_path: &
             std::path::Path::new(root).join(cand)
         };
         if let (Ok(canon_root), Ok(canon_target)) =
-            (std::fs::canonicalize(root), std::fs::canonicalize(&full))
+            (canonicalize_clean(root), canonicalize_clean(&full))
         {
-            if !canon_target.starts_with(&canon_root) {
+            if !is_same_or_child_path(
+                &canon_target.to_string_lossy(),
+                &canon_root.to_string_lossy(),
+            ) {
                 return true;
             }
             if is_sensitive_path(&canon_target.to_string_lossy()) {
@@ -71,11 +75,7 @@ impl IdeBridgeState {
                 ctx.project_root
                     .as_deref()
                     .map(canonical_or_trimmed)
-                    .is_some_and(|r| {
-                        r == norm_hint
-                            || norm_hint.starts_with(&format!("{r}/"))
-                            || norm_hint.starts_with(&format!("{r}\\"))
-                    })
+                    .is_some_and(|r| is_same_or_child_path(&norm_hint, &r))
             }) {
                 return Some(found);
             }

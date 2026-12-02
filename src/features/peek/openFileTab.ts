@@ -7,6 +7,7 @@ import type {
 import { formatAppError, translate } from '@/core/i18n';
 import { normalizeIpcError, sftpBindWindowHost } from '@/core/ipc';
 import { parseSftpVirtualRoot } from '@/core/sftpVirtualRoot';
+import { isSameFsPath } from '@/core/utils';
 import { useRemoteStore } from '@/features/remote';
 import { useWorkspaceStore } from '@/features/workspace';
 import { loadPeekPayload } from './peekLoader';
@@ -38,7 +39,7 @@ export function findFileTab(
 ): GlassTabState | undefined {
   const matches = (tab: GlassTabState) =>
     !tab.dbMeta &&
-    (tab.projectRoot ?? paneRoot) === root &&
+    isSameFsPath(tab.projectRoot ?? paneRoot, root) &&
     tab.relPath === relPath &&
     tab.commitHash === commitHash;
   const active = activeTabId && tabs.find((tab) => tab.id === activeTabId);

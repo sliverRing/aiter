@@ -2,9 +2,12 @@ pub mod cli_installer;
 pub mod ctl_client;
 pub mod login_startup;
 pub mod secret_store;
+#[cfg(target_os = "windows")]
+mod windows_dpapi;
 
+use std::ffi::OsStr;
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -198,12 +201,213 @@ pub fn resolve_app_data_dir() -> PathBuf {
     }
 }
 
+pub fn canonicalize_clean(path: impl AsRef<Path>) -> std::io::Result<PathBuf> {
+    dunce::canonicalize(path.as_ref())
+}
+
+pub(crate) fn strip_windows_verbatim_prefix(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(prefix_len) = ["\\\\?\\UNC\\", "//?/UNC/"].iter().find_map(|prefix| {
+        trimmed
+            .get(..prefix.len())
+            .filter(|head| head.eq_ignore_ascii_case(prefix))
+            .map(|_| prefix.len())
+    }) {
+        return format!("//{}", &trimmed[prefix_len..]);
+    }
+    if let Some(rest) = trimmed
+        .strip_prefix("\\\\?\\")
+        .or_else(|| trimmed.strip_prefix("//?/"))
+    {
+        return rest.to_string();
+    }
+    trimmed.to_string()
+}
+
+pub(crate) fn normalize_path_key_with_case(raw: &str, fold_case: bool) -> String {
+    let stripped = strip_windows_verbatim_prefix(raw);
+    if stripped.is_empty() {
+        return String::new();
+    }
+    let mut out = stripped.replace('\\', "/");
+    while out.len() > 1 && out.ends_with('/') {
+        let bytes = out.as_bytes();
+        if bytes.len() == 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            break;
+        }
+        if out == "//" {
+            break;
+        }
+        out.pop();
+    }
+    let bytes = out.as_bytes();
+    if bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        out.push('/');
+    }
+    if fold_case {
+        out.make_ascii_lowercase();
+    }
+    out
+}
+
+#[must_use]
+pub fn normalize_path_key(raw: &str) -> String {
+    normalize_path_key_with_case(raw, cfg!(windows))
+}
+
+pub(crate) fn is_same_or_child_path_with_case(
+    candidate: &str,
+    root: &str,
+    fold_case: bool,
+) -> bool {
+    let cand_key = normalize_path_key_with_case(candidate, fold_case);
+    let root_key = normalize_path_key_with_case(root, fold_case);
+    if cand_key.is_empty() || root_key.is_empty() {
+        return false;
+    }
+    if cand_key == root_key {
+        return true;
+    }
+    if root_key.ends_with('/') {
+        cand_key.starts_with(&root_key)
+    } else {
+        cand_key
+            .strip_prefix(&root_key)
+            .is_some_and(|rest| rest.starts_with('/'))
+    }
+}
+
+#[must_use]
+pub fn is_same_or_child_path(candidate: &str, root: &str) -> bool {
+    is_same_or_child_path_with_case(candidate, root, cfg!(windows))
+}
+
+fn non_empty_trimmed_path(raw: Option<&OsStr>) -> Option<PathBuf> {
+    let s = raw?.to_string_lossy();
+    let trimmed = s.trim();
+    (!trimmed.is_empty()).then(|| PathBuf::from(trimmed))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_home_dir_from_env<F>(
+    is_windows: bool,
+    userprofile: Option<&OsStr>,
+    homedrive: Option<&OsStr>,
+    homepath: Option<&OsStr>,
+    home: Option<&OsStr>,
+    current_dir: Option<PathBuf>,
+    temp_dir: PathBuf,
+    is_dir: F,
+) -> PathBuf
+where
+    F: Fn(&Path) -> bool,
+{
+    if is_windows {
+        let drive_home = match (homedrive, homepath) {
+            (Some(drive), Some(path)) => {
+                let d = drive.to_string_lossy();
+                let p = path.to_string_lossy();
+                let dt = d.trim();
+                let pt = p.trim();
+                if !dt.is_empty() && !pt.is_empty() {
+                    Some(PathBuf::from(format!("{dt}{pt}")))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        let valid_win_home = home.and_then(|val| {
+            let s = val.to_string_lossy();
+            let trimmed = s.trim();
+            (!trimmed.is_empty() && !trimmed.starts_with('/')).then(|| PathBuf::from(trimmed))
+        });
+        for candidate in [
+            non_empty_trimmed_path(userprofile),
+            drive_home,
+            valid_win_home,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if is_dir(&candidate) {
+                return dunce::simplified(&candidate).to_path_buf();
+            }
+        }
+        let fallback = current_dir.filter(|dir| is_dir(dir)).unwrap_or(temp_dir);
+        return dunce::simplified(&fallback).to_path_buf();
+    }
+
+    for candidate in [
+        non_empty_trimmed_path(home),
+        non_empty_trimmed_path(userprofile),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if is_dir(&candidate) {
+            return candidate;
+        }
+    }
+    current_dir
+        .filter(|dir| is_dir(dir))
+        .unwrap_or_else(|| PathBuf::from("/"))
+}
+
+#[must_use]
+pub fn resolve_home_dir_path() -> PathBuf {
+    let userprofile = std::env::var_os("USERPROFILE");
+    let homedrive = std::env::var_os("HOMEDRIVE");
+    let homepath = std::env::var_os("HOMEPATH");
+    let home = std::env::var_os("HOME");
+    resolve_home_dir_from_env(
+        cfg!(windows),
+        userprofile.as_deref(),
+        homedrive.as_deref(),
+        homepath.as_deref(),
+        home.as_deref(),
+        std::env::current_dir().ok(),
+        std::env::temp_dir(),
+        Path::is_dir,
+    )
+}
+
+#[must_use]
 pub fn resolve_home_dir() -> String {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-        .filter(|p| p.is_dir())
-        .map_or_else(|| "/".to_string(), |p| p.to_string_lossy().to_string())
+    resolve_home_dir_path().to_string_lossy().to_string()
+}
+
+#[must_use]
+pub fn resolve_default_shell_for_platform(
+    is_windows: bool,
+    shell_override: Option<&str>,
+    interactive_shell: Option<PathBuf>,
+    env_shell: Option<&str>,
+    env_comspec: Option<&str>,
+    is_file: impl Fn(&Path) -> bool,
+) -> String {
+    if let Some(explicit) = shell_override.map(str::trim).filter(|s| !s.is_empty()) {
+        return explicit.to_string();
+    }
+    if is_windows {
+        if let Some(shell) = interactive_shell {
+            return shell.to_string_lossy().into_owned();
+        }
+        if let Some(valid_env_shell) = env_shell
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.starts_with('/') && is_file(Path::new(s)))
+        {
+            return valid_env_shell.to_string();
+        }
+        return env_comspec
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map_or_else(|| "cmd.exe".to_string(), str::to_string);
+    }
+    env_shell
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map_or_else(|| "/bin/zsh".to_string(), str::to_string)
 }
 
 pub fn encode_query_component(raw: &str) -> String {

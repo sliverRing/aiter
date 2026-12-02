@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { useI18n } from '@/core/i18n';
 import { clipboardWriteText } from '@/core/ipc';
 import { useToastStore } from '@/core/toast';
+import { quoteShellArg, stripWindowsVerbatimPrefix } from '@/core/utils';
 import { SkinIcon } from '@/design-system/icons';
 import { ModalShell, SegmentedControl, usePresence } from '@/design-system/primitives';
 import { useWorkspaceStore } from '@/features/workspace';
@@ -10,11 +11,6 @@ import { useSkinStore } from '@/skins';
 import { useDatabaseStore } from './store';
 
 type McpSnippetFormat = 'claude' | 'codex' | 'json';
-
-function shellQuote(arg: string): string {
-  if (/^[A-Za-z0-9_./:-]+$/.test(arg)) return arg;
-  return `'${arg.replace(/'/g, `'\\''`)}'`;
-}
 
 export function DbMcpModal() {
   const { t } = useI18n();
@@ -37,14 +33,16 @@ export function DbMcpModal() {
   const { mounted, phase } = usePresence(open, 150);
   if (!mounted) return null;
 
-  const binPath = mcpStatus?.binaryPath || 'aiter-mcp';
-  const isLocalProject = workspaceKind === 'local-project' && Boolean(projectRoot);
-  const mcpArgs = isLocalProject && projectRoot ? ['--project-root', projectRoot] : ['--workbench'];
-  const cliArgTail = mcpArgs.map(shellQuote).join(' ');
+  const binPath = stripWindowsVerbatimPrefix(mcpStatus?.binaryPath || 'aiter-mcp');
+  const cleanProjectRoot = projectRoot ? stripWindowsVerbatimPrefix(projectRoot) : null;
+  const isLocalProject = workspaceKind === 'local-project' && Boolean(cleanProjectRoot);
+  const mcpArgs =
+    isLocalProject && cleanProjectRoot ? ['--project-root', cleanProjectRoot] : ['--workbench'];
+  const cliArgTail = mcpArgs.map((arg) => quoteShellArg(arg)).join(' ');
 
   const snippet =
     format === 'claude'
-      ? `claude mcp add aiterDbReadonly -- ${shellQuote(binPath)} ${cliArgTail}`
+      ? `claude mcp add aiterDbReadonly -- ${quoteShellArg(binPath)} ${cliArgTail}`
       : format === 'codex'
         ? `[mcp_servers.aiterDbReadonly]\ncommand = ${JSON.stringify(binPath)}\nargs = ${JSON.stringify(mcpArgs)}`
         : JSON.stringify(

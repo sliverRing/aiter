@@ -5,7 +5,7 @@ import { isImeComposing } from '@/core/shortcuts/ime';
 import { SkinBrandEmblem, SkinIcon } from '@/design-system/icons';
 import { ModalShell, Switch, usePresence } from '@/design-system/primitives';
 import { useWorkspaceStore } from '@/features/workspace';
-import { BUILTIN_SKINS, projectScopedSkinVars, useSkinStore } from '@/skins';
+import { BUILTIN_SKINS, projectScopedSkinVars, supportsNativeGlass, useSkinStore } from '@/skins';
 
 export function SkinSwitcherModal() {
   const { t } = useI18n();
@@ -187,14 +187,16 @@ export function SkinSwitcherModal() {
 
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-subtle bg-sidebar/65 px-4 py-2.5 text-[11px]">
         <div className="flex items-center gap-4">
-          <div className="flex items-center gap-2">
-            <span className="text-secondary">{t('settings.appearance.glassLabel')}</span>
-            <Switch
-              checked={glassEnabled}
-              onCheckedChange={() => void toggleGlass()}
-              label={t('settings.appearance.glassLabel')}
-            />
-          </div>
+          {supportsNativeGlass() ? (
+            <div className="flex items-center gap-2">
+              <span className="text-secondary">{t('settings.appearance.glassLabel')}</span>
+              <Switch
+                checked={glassEnabled}
+                onCheckedChange={() => void toggleGlass()}
+                label={t('settings.appearance.glassLabel')}
+              />
+            </div>
+          ) : null}
           <div className="flex items-center gap-2">
             <span className="text-secondary">{t('settings.appearance.fxLabel')}</span>
             <Switch

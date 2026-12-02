@@ -1,5 +1,6 @@
 import type { BackgroundCoverage, SkinDefinition } from '@/core/contracts/generated';
 import { windowSetVibrancy } from '@/core/ipc';
+import { supportsNativeGlass } from '@/core/shortcuts/registry';
 
 export interface SkinProjectionOptions {
   glassEnabled: boolean;
@@ -30,11 +31,11 @@ export function projectSkinToCssVars(
     fxEnabled && skin.fx.scanlines ? Math.min(0.08, Math.max(0, skin.fx.scanlineOpacity)) : 0;
   const fontBadge =
     skin.meta.chromeStyle === 'arcade' || skin.meta.chromeStyle === 'pixel'
-      ? '"Silkscreen", "PingFang SC", sans-serif'
+      ? '"Silkscreen", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif'
       : skin.meta.chromeStyle === 'field' ||
           skin.meta.chromeStyle === 'ceramic' ||
           skin.meta.chromeStyle === 'eink'
-        ? '"JetBrains Mono", "SF Mono", ui-monospace, Menlo, monospace'
+        ? '"JetBrains Mono", "SF Mono", "Cascadia Mono", "Cascadia Code", Consolas, ui-monospace, Menlo, monospace'
         : skin.typography.displayFont;
 
   return {
@@ -145,6 +146,7 @@ export function applySkinToDom(
   monoFont?: string | null,
 ): void {
   if (typeof document === 'undefined') return;
+  const effectiveGlass = glassEnabled && supportsNativeGlass();
   const root = document.documentElement;
   const prevSkin = root.getAttribute('data-skin');
   if (prevSkin && prevSkin !== skin.meta.id) {
@@ -158,10 +160,10 @@ export function applySkinToDom(
   root.setAttribute('data-skin', skin.meta.id);
   root.setAttribute('data-mode', skin.meta.mode);
   root.setAttribute('data-chrome-style', skin.meta.chromeStyle);
-  root.setAttribute('data-glass', glassEnabled ? 'on' : 'off');
+  root.setAttribute('data-glass', effectiveGlass ? 'on' : 'off');
   root.setAttribute('data-fx', fxEnabled ? 'on' : 'off');
 
-  const vars = projectSkinToCssVars(skin, { glassEnabled, fxEnabled, monoFont });
+  const vars = projectSkinToCssVars(skin, { glassEnabled: effectiveGlass, fxEnabled, monoFont });
   for (const [key, value] of Object.entries(vars)) {
     root.style.setProperty(key, value);
   }
@@ -174,9 +176,15 @@ export async function applySkin(
   windowLabel = 'main',
   monoFont?: string | null,
 ): Promise<void> {
-  applySkinToDom(skin, glassEnabled, fxEnabled, monoFont);
+  const effectiveGlass = glassEnabled && supportsNativeGlass();
+  applySkinToDom(skin, effectiveGlass, fxEnabled, monoFont);
   try {
-    await windowSetVibrancy(windowLabel, skin.glass.vibrancyMaterial, glassEnabled, skin.meta.mode);
+    await windowSetVibrancy(
+      windowLabel,
+      skin.glass.vibrancyMaterial,
+      effectiveGlass,
+      skin.meta.mode,
+    );
   } catch {
     // Non-fatal in headless tests or unsupported compositors; CSS solid fallback already applies.
   }

@@ -1,4 +1,5 @@
 import type { SkinDefinition } from '@/core/contracts/generated';
+import { MONO_FONT_FALLBACK, UI_FONT_STACK } from './fontStacks';
 
 export const famicomArcadeSkin: SkinDefinition = {
   meta: {
@@ -48,10 +49,10 @@ export const famicomArcadeSkin: SkinDefinition = {
     specularBorder: 'rgba(255, 250, 238, 0.84)',
   },
   typography: {
-    uiFont:
-      '"SF Pro Text", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", sans-serif',
-    displayFont: '"Chakra Petch", "PingFang SC", sans-serif',
-    monoFontFallback: '"JetBrains Mono", "SF Mono", "Maple Mono", ui-monospace, Menlo, monospace',
+    uiFont: UI_FONT_STACK,
+    displayFont:
+      '"Chakra Petch", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif',
+    monoFontFallback: MONO_FONT_FALLBACK,
   },
   icons: {
     packId: 'famicom-arcade',

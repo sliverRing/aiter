@@ -137,7 +137,7 @@ export function PeerLinkModal() {
       sheetClassName="h-[600px] max-h-[86vh] !flex-row"
       ariaLabel={t('peerLink.title')}
     >
-      <aside className="flex w-[204px] shrink-0 flex-col gap-1 border-r border-subtle/50 bg-sidebar/75 p-3.5 select-none">
+      <aside className="flex min-h-0 w-[204px] shrink-0 flex-col gap-1 overflow-y-auto border-r border-subtle/50 bg-sidebar/75 p-3.5 select-none">
         <div className="mb-2 flex items-center gap-2 px-2 py-1 font-display text-[13px] font-semibold text-primary">
           <SkinIcon name="peer-link" size={16} packId={packId} className="text-accent-alt" />
           <span>{t('peerLink.title')}</span>

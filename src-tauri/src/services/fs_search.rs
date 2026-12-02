@@ -321,10 +321,17 @@ pub fn replace_content(
         }
         let replacements = u32::try_from(count_usize).unwrap_or(u32::MAX);
         if !req.dry_run {
-            let updated = if req.is_regex {
-                regex.replace_all(&content, req.replacement.as_str())
+            let effective_replacement: std::borrow::Cow<'_, str> = if content.contains("\r\n")
+                && req.replacement.contains('\n')
+            {
+                std::borrow::Cow::Owned(req.replacement.replace("\r\n", "\n").replace('\n', "\r\n"))
             } else {
-                regex.replace_all(&content, NoExpand(req.replacement.as_str()))
+                std::borrow::Cow::Borrowed(req.replacement.as_str())
+            };
+            let updated = if req.is_regex {
+                regex.replace_all(&content, effective_replacement.as_ref())
+            } else {
+                regex.replace_all(&content, NoExpand(effective_replacement.as_ref()))
             };
             fs_service::write_file(project_root, &rel_path, updated.as_ref())?;
         }
@@ -490,6 +497,36 @@ mod tests {
             },
         );
         assert!(traversal.is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn replace_content_preserves_crlf_line_endings() {
+        let dir = setup_temp_dir("crlf_replace");
+        let target = dir.join("src/crlf.ts");
+        assert!(fs::write(&target, "const a = 1;\r\nconst b = 2;\r\n").is_ok());
+        let root = dir.to_string_lossy().to_string();
+
+        let res = replace_content(
+            &root,
+            &ContentReplaceRequest {
+                query: "const a = 1;".into(),
+                replacement: "const a = 10;\nconst a2 = 11;".into(),
+                is_regex: false,
+                case_sensitive: true,
+                whole_word: false,
+                include_glob: None,
+                exclude_glob: None,
+                rel_paths: Some(vec!["src/crlf.ts".into()]),
+                dry_run: false,
+            },
+        );
+        assert!(matches!(&res, Ok(r) if r.total_replacements == 1));
+        assert_eq!(
+            fs::read_to_string(&target).ok().as_deref(),
+            Some("const a = 10;\r\nconst a2 = 11;\r\nconst b = 2;\r\n")
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

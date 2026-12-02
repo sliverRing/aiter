@@ -139,6 +139,7 @@ export function CodeMirrorEditor({
     lang: new Compartment(),
     readOnly: new Compartment(),
     wrap: new Compartment(),
+    lineSep: new Compartment(),
     vim: new Compartment(),
     lsp: new Compartment(),
   });
@@ -172,7 +173,7 @@ export function CodeMirrorEditor({
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
-    const { theme, lang, readOnly: readOnlyComp, wrap, vim, lsp } = compsRef.current;
+    const { theme, lang, readOnly: readOnlyComp, wrap, lineSep, vim, lsp } = compsRef.current;
     const skinState = useSkinStore.getState();
 
     const restored = restoreEditorSession(session.snapshot, content);
@@ -180,6 +181,7 @@ export function CodeMirrorEditor({
       ...(restored.selection ? { selection: restored.selection } : {}),
       doc: content,
       extensions: [
+        lineSep.of(content.includes('\r\n') ? EditorState.lineSeparator.of('\r\n') : []),
         vim.of([]),
         lineNumbers(),
         highlightActiveLineGutter(),
@@ -266,6 +268,9 @@ export function CodeMirrorEditor({
     if (current === content) return;
     applyingExternalRef.current = true;
     view.dispatch({
+      effects: compsRef.current.lineSep.reconfigure(
+        content.includes('\r\n') ? EditorState.lineSeparator.of('\r\n') : [],
+      ),
       changes: { from: 0, to: current.length, insert: content },
     });
     applyingExternalRef.current = false;

@@ -52,10 +52,90 @@ export function detectLspLanguageId(relPath: string): string {
   return resolveFileMetadata(relPath)?.lspLanguageId ?? 'plaintext';
 }
 
-export function toFileUri(projectRoot: string, relPath: string): string {
-  const normalizedRoot = projectRoot.replace(/\\/g, '/').replace(/\/+$/, '');
+function stripWindowsVerbatimPrefix(rawPath: string): string {
+  const normalized = rawPath.replace(/\\/g, '/');
+  if (/^\/\/\?\/unc\//i.test(normalized)) {
+    return `//${normalized.slice(8)}`;
+  }
+  if (/^\/\/\?\//.test(normalized)) {
+    return normalized.slice(4);
+  }
+  return normalized;
+}
+
+function trimTrailingSlashPreserveRoot(fsPath: string): string {
+  const normalized = fsPath.replace(/\\/g, '/');
+  if (/^[A-Za-z]:\/+$/.test(normalized)) {
+    return `${normalized.slice(0, 2)}/`;
+  }
+  if (/^[A-Za-z]:$/.test(normalized)) {
+    return `${normalized}/`;
+  }
+  if (normalized === '/' || normalized === '//') {
+    return normalized;
+  }
+  return normalized.replace(/\/+$/, '') || '/';
+}
+
+function normalizeProjectPathForUri(projectRoot: string, relPath: string): string {
+  const cleanRoot = stripWindowsVerbatimPrefix(projectRoot.trim());
+  const normalizedRoot = cleanRoot ? trimTrailingSlashPreserveRoot(cleanRoot) : '';
   const normalizedRel = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
-  const joined = normalizedRel ? `${normalizedRoot}/${normalizedRel}` : normalizedRoot;
+  if (!normalizedRel) return normalizedRoot;
+  if (!normalizedRoot) return normalizedRel;
+  return normalizedRoot.endsWith('/')
+    ? `${normalizedRoot}${normalizedRel}`
+    : `${normalizedRoot}/${normalizedRel}`;
+}
+
+function decodeFileUriToPath(uri: string): string | null {
+  if (!/^file:\/\//i.test(uri)) return null;
+  let afterScheme = uri.slice('file://'.length);
+  const cleanVerbatim = stripWindowsVerbatimPrefix(afterScheme);
+  if (cleanVerbatim !== afterScheme) {
+    afterScheme = cleanVerbatim;
+  }
+  let rawPath: string;
+  if (/^localhost(?:[/?#]|$)/i.test(afterScheme)) {
+    rawPath = afterScheme.slice('localhost'.length) || '/';
+  } else if (afterScheme.startsWith('/') || /^[A-Za-z](?::|%3[Aa])/.test(afterScheme)) {
+    rawPath = afterScheme;
+  } else {
+    // UNC authority such as file://server/share/file.ts
+    rawPath = `//${afterScheme}`;
+  }
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(rawPath);
+  } catch {
+    decoded = rawPath;
+  }
+  decoded = stripWindowsVerbatimPrefix(decoded);
+  if (/^\/[A-Za-z]:(?:\/|$)/.test(decoded)) {
+    decoded = decoded.slice(1);
+  }
+  return decoded;
+}
+
+export function normalizeFileUriKey(uri: string): string {
+  const fsPath = decodeFileUriToPath(uri);
+  if (!fsPath) return uri;
+  const normalized = trimTrailingSlashPreserveRoot(fsPath);
+  const isWindows = /^[A-Za-z]:/.test(normalized) || normalized.startsWith('//');
+  const folded = isWindows ? normalized.toLowerCase() : normalized;
+  if (folded.startsWith('//')) {
+    return `file:${folded}`;
+  }
+  return folded.startsWith('/') ? `file://${folded}` : `file:///${folded}`;
+}
+
+export function toFileUri(projectRoot: string, relPath: string): string {
+  const joined = normalizeProjectPathForUri(projectRoot, relPath);
+  if (joined.startsWith('//')) {
+    const [host = '', ...rest] = joined.slice(2).split('/');
+    const encodedRest = rest.map((seg) => encodeURIComponent(seg)).join('/');
+    return `file://${host}${encodedRest ? `/${encodedRest}` : ''}`;
+  }
   const encoded = joined
     .split('/')
     .map((seg, idx) => (idx === 0 && /^[A-Za-z]:$/.test(seg) ? seg : encodeURIComponent(seg)))
@@ -64,15 +144,25 @@ export function toFileUri(projectRoot: string, relPath: string): string {
 }
 
 export function fromFileUriToRelPath(projectRoot: string, uri: string): string | null {
-  if (!uri.startsWith('file://')) return null;
-  let fsPath = decodeURIComponent(uri.slice('file://'.length));
-  if (/^\/[A-Za-z]:\//.test(fsPath)) {
-    fsPath = fsPath.slice(1);
+  const fsPath = decodeFileUriToPath(uri);
+  if (!fsPath) return null;
+  const normalizedRoot = trimTrailingSlashPreserveRoot(
+    stripWindowsVerbatimPrefix(projectRoot.trim()),
+  );
+  const normalizedPath = trimTrailingSlashPreserveRoot(fsPath);
+  const isWindows =
+    /^[A-Za-z]:/.test(normalizedRoot) ||
+    /^[A-Za-z]:/.test(normalizedPath) ||
+    normalizedRoot.startsWith('//') ||
+    normalizedPath.startsWith('//');
+  const cmpRoot = isWindows ? normalizedRoot.toLowerCase() : normalizedRoot;
+  const cmpPath = isWindows ? normalizedPath.toLowerCase() : normalizedPath;
+  if (cmpPath === cmpRoot) return '';
+  if (cmpRoot.endsWith('/')) {
+    if (!cmpPath.startsWith(cmpRoot)) return null;
+    return normalizedPath.slice(normalizedRoot.length);
   }
-  const normalizedRoot = projectRoot.replace(/\\/g, '/').replace(/\/+$/, '');
-  const normalizedPath = fsPath.replace(/\\/g, '/');
-  if (normalizedPath === normalizedRoot) return '';
-  if (!normalizedPath.startsWith(`${normalizedRoot}/`)) return null;
+  if (!cmpPath.startsWith(`${cmpRoot}/`)) return null;
   return normalizedPath.slice(normalizedRoot.length + 1);
 }
 
@@ -297,8 +387,9 @@ class LspClientManager {
       const params = msg.params as { uri?: unknown; diagnostics?: unknown };
       if (typeof params.uri === 'string' && Array.isArray(params.diagnostics)) {
         const items = params.diagnostics as LspRawDiagnostic[];
-        this.diagnosticsByUri.set(params.uri, items);
-        const listeners = this.diagListeners.get(params.uri);
+        const key = normalizeFileUriKey(params.uri);
+        this.diagnosticsByUri.set(key, items);
+        const listeners = this.diagListeners.get(key);
         if (listeners) {
           for (const cb of listeners) cb(items);
         }
@@ -464,26 +555,26 @@ class LspClientManager {
     relPath: string,
     cb: (items: LspRawDiagnostic[]) => void,
   ): () => void {
-    const uri = toFileUri(projectRoot, relPath);
-    let set = this.diagListeners.get(uri);
+    const key = normalizeFileUriKey(toFileUri(projectRoot, relPath));
+    let set = this.diagListeners.get(key);
     if (!set) {
       set = new Set();
-      this.diagListeners.set(uri, set);
+      this.diagListeners.set(key, set);
     }
     set.add(cb);
-    const existing = this.diagnosticsByUri.get(uri);
+    const existing = this.diagnosticsByUri.get(key);
     if (existing) cb(existing);
     return () => {
-      const current = this.diagListeners.get(uri);
+      const current = this.diagListeners.get(key);
       if (current) {
         current.delete(cb);
-        if (current.size === 0) this.diagListeners.delete(uri);
+        if (current.size === 0) this.diagListeners.delete(key);
       }
     };
   }
 
   getCachedDiagnostics(projectRoot: string, relPath: string): LspRawDiagnostic[] {
-    return this.diagnosticsByUri.get(toFileUri(projectRoot, relPath)) ?? [];
+    return this.diagnosticsByUri.get(normalizeFileUriKey(toFileUri(projectRoot, relPath))) ?? [];
   }
 
   async openDocument(projectRoot: string, relPath: string, text: string): Promise<void> {

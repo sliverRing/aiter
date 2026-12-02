@@ -3,7 +3,10 @@ import { describe, expect, it } from 'vitest';
 import {
   formatFailedCommandDiagnostic,
   formatRelativeCwd,
+  isAbsoluteOscCwd,
   isLocalOsc7Host,
+  isSameOrSubPath,
+  normalizeLocalFsPath,
   parseOsc7Payload,
   parseOsc133Payload,
 } from './oscShell';
@@ -45,6 +48,18 @@ describe('oscShell helpers', () => {
     expect(parseOsc7Payload('file://localhost/c', null, true)).toBe('C:/');
     expect(formatRelativeCwd('d:\\Work\\repo\\src', 'D:/work/repo')).toBe('src');
     expect(formatRelativeCwd('D:\\work\\repo', 'd:/Work/repo')).toBe('');
+
+    expect(normalizeLocalFsPath('\\\\?\\d:\\Work\\repo\\')).toBe('D:/Work/repo');
+    expect(normalizeLocalFsPath('/d/work/repo/', true)).toBe('D:/work/repo');
+    expect(isSameOrSubPath('d:\\Work\\repo\\packages\\web', '\\\\?\\D:\\work\\repo')).toBe(true);
+    expect(isSameOrSubPath('/d/work/repo/sub', 'D:\\work\\repo')).toBe(true);
+    expect(isSameOrSubPath('D:\\work\\repo-other', 'D:\\work\\repo')).toBe(false);
+    expect(isSameOrSubPath('D:\\work', 'D:\\')).toBe(true);
+    expect(isAbsoluteOscCwd('C:/Users/alice/proj')).toBe(true);
+    expect(isAbsoluteOscCwd('C:\\Users\\alice\\proj')).toBe(true);
+    expect(isAbsoluteOscCwd('/tmp/demo')).toBe(true);
+    expect(isAbsoluteOscCwd('relative/path')).toBe(false);
+    expect(isAbsoluteOscCwd('')).toBe(false);
   });
 
   it('builds localized failed command diagnostics bounded to 6000 chars', () => {

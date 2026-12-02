@@ -9,7 +9,14 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use arboard::{Clipboard, ImageData};
 
-fn host() -> MutexGuard<'static, Option<Clipboard>> {
+#[allow(dead_code)]
+#[path = "clip_formats.rs"]
+mod clip_formats;
+#[cfg(windows)]
+#[path = "clip_windows.rs"]
+mod clip_windows;
+
+pub(super) fn host() -> MutexGuard<'static, Option<Clipboard>> {
     static HOST: OnceLock<Mutex<Option<Clipboard>>> = OnceLock::new();
     HOST.get_or_init(|| Mutex::new(None))
         .lock()
@@ -94,6 +101,12 @@ pub(crate) struct ClipSnapshot {
     pub files: Vec<PathBuf>,
 }
 
+#[cfg(windows)]
+pub(crate) fn read_snapshot(include_image: bool) -> Result<ClipSnapshot, arboard::Error> {
+    clip_windows::read_snapshot(include_image)
+}
+
+#[cfg(not(windows))]
 pub(crate) fn read_snapshot(include_image: bool) -> Result<ClipSnapshot, arboard::Error> {
     with_clipboard(|cb| {
         let files = cb.get().file_list().unwrap_or_default();
@@ -148,9 +161,19 @@ pub(crate) fn write_formats(
     }
 }
 
+#[cfg(windows)]
+pub(crate) fn write_formats(
+    text: Option<&str>,
+    html: Option<&str>,
+    png: Option<&[u8]>,
+    image: Option<&ImageData<'static>>,
+) -> Result<(), arboard::Error> {
+    clip_windows::write_formats(text, html, png, image)
+}
+
 /// arboard replaces the clipboard on every set, so keep the richest text form,
 /// or the image when there is no text.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 pub(crate) fn write_formats(
     text: Option<&str>,
     html: Option<&str>,

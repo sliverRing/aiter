@@ -4,6 +4,7 @@ import type { GitBranchOverview } from '@/core/contracts/generated';
 import { formatAppError, useI18n } from '@/core/i18n';
 import { gitBranches, gitCheckout, normalizeIpcError, windowOpenProject } from '@/core/ipc';
 import { useToastStore } from '@/core/toast';
+import { pathBasename } from '@/core/utils';
 import { SkinIcon } from '@/design-system/icons';
 import { FloatingMenu } from '@/design-system/primitives';
 import { useSkinStore } from '@/skins';
@@ -162,7 +163,7 @@ export function GitBranchPopover({
                 </div>
                 <div className="space-y-0.5">
                   {overview.worktrees.map((wt) => {
-                    const folderName = wt.path.split('/').filter(Boolean).pop() ?? wt.path;
+                    const folderName = pathBasename(wt.path) || wt.path;
                     return (
                       <button
                         key={wt.path}

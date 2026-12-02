@@ -11,32 +11,48 @@ export interface ParsedSshCommand {
 }
 
 function tokenizeShellArgs(raw: string): string[] {
+  const input = raw.trim();
   const tokens: string[] = [];
   let cur = '';
   let quote: '"' | "'" | null = null;
-  let escaped = false;
 
-  for (const ch of raw.trim()) {
-    if (escaped) {
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i] ?? '';
+    const next = input[i + 1] ?? '';
+
+    if (quote === '"') {
+      if (ch === '\\' && next === '"') {
+        cur += '"';
+        i += 1;
+        continue;
+      }
+      if (ch === '"') {
+        quote = null;
+        continue;
+      }
       cur += ch;
-      escaped = false;
       continue;
     }
-    if (ch === '\\' && quote !== "'") {
-      escaped = true;
+
+    if (quote === "'") {
+      if (ch === "'") {
+        quote = null;
+        continue;
+      }
+      cur += ch;
+      continue;
+    }
+
+    if (ch === '\\' && (next === ' ' || next === '\t' || next === '"' || next === "'")) {
+      cur += next;
+      i += 1;
       continue;
     }
     if (ch === '"' || ch === "'") {
-      if (quote === ch) {
-        quote = null;
-      } else if (quote === null) {
-        quote = ch;
-      } else {
-        cur += ch;
-      }
+      quote = ch;
       continue;
     }
-    if (!quote && /\s/.test(ch)) {
+    if (/\s/.test(ch)) {
       if (cur.length > 0) {
         tokens.push(cur);
         cur = '';

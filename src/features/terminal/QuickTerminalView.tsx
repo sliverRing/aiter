@@ -14,9 +14,15 @@ import {
   settingsGet,
   windowGetBootContext,
 } from '@/core/ipc';
-import { isMacPlatform } from '@/core/shortcuts/registry';
+import {
+  formatAcceleratorKeycaps,
+  isAltGraphEvent,
+  isBlockedBrowserShortcut,
+  isMacPlatform,
+  shouldYieldCtrlKeyToTerminal,
+} from '@/core/shortcuts/registry';
 import { showToast } from '@/core/toast';
-import { abbreviatePath } from '@/core/utils';
+import { abbreviatePath, resolveHomeFallback } from '@/core/utils';
 import { SkinIcon } from '@/design-system/icons';
 import { IconButton, Keycap, SkinAmbientStage } from '@/design-system/primitives';
 import { usePresetStore } from '@/features/presets';
@@ -34,7 +40,7 @@ export function QuickTerminalView() {
   const tabs = useTerminalStore((s) => s.tabs);
   const activeTabId = useTerminalStore((s) => s.activeTabId);
   const panes = useTerminalStore((s) => s.panes);
-  const [homeDir, setHomeDir] = useState<string>('/');
+  const [homeDir, setHomeDir] = useState<string>(() => resolveHomeFallback(null));
   const [windowLabel] = useState(() => getCurrentWindowLabel());
 
   useEffect(() => {
@@ -53,7 +59,7 @@ export function QuickTerminalView() {
         useI18nStore.getState().setPreference(saved.locale);
         await useSkinStore.getState().hydrateFromSettings(saved);
       }
-      const dir = bootCtx?.homeDir || '/';
+      const dir = resolveHomeFallback(bootCtx?.homeDir);
       setHomeDir(dir);
       useTerminalStore.getState().initForScratch(presets, dir);
     });
@@ -96,6 +102,8 @@ export function QuickTerminalView() {
     const onKeyDown = (e: KeyboardEvent) => {
       const mod = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
       if (!mod) return;
+      if (isAltGraphEvent(e, isMac)) return;
+      if (shouldYieldCtrlKeyToTerminal(e, document.activeElement, isMac)) return;
 
       const term = useTerminalStore.getState();
       const tab = term.tabs.find((item) => item.id === term.activeTabId) ?? term.tabs[0];
@@ -153,14 +161,24 @@ export function QuickTerminalView() {
       } else if (key === 'r' && (isMac ? !e.shiftKey : e.shiftKey) && !e.altKey && paneId) {
         e.preventDefault();
         term.restartPane(paneId);
-      } else if (key === 'w' && !e.shiftKey && !e.altKey) {
+      } else if (key === 'w' && (isMac ? !e.shiftKey : e.shiftKey) && !e.altKey) {
         e.preventDefault();
         void platformQuickTerminalHide();
       }
     };
 
+    const onBubbleKeyDown = (e: KeyboardEvent) => {
+      if (isBlockedBrowserShortcut(e, isMac)) {
+        e.preventDefault();
+      }
+    };
+
     window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keydown', onBubbleKeyDown, false);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('keydown', onBubbleKeyDown, false);
+    };
   }, [t]);
 
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0] ?? null;
@@ -172,22 +190,24 @@ export function QuickTerminalView() {
       <SkinAmbientStage variant="workspace" chromeStyle={chromeStyle} fxEnabled={fxEnabled} />
       <header className="glass-chrome relative z-20 flex h-[32px] w-full shrink-0 items-center justify-between gap-2 border-b border-subtle/60 px-2.5 select-none">
         <div
-          data-tauri-drag-region
+          data-tauri-drag-region="deep"
           className="flex min-w-0 flex-1 items-center gap-2 text-[11px] font-medium text-primary"
         >
           <SkinIcon
             name="cli-shell"
             size={14}
             packId={packId}
-            className="shrink-0 text-accent-alt"
+            className="pointer-events-none shrink-0 text-accent-alt"
           />
-          <span className="truncate font-display">{t('quickTerminal.title')}</span>
-          <span className="truncate font-mono text-[10px] text-muted">
+          <span className="pointer-events-none truncate font-display">
+            {t('quickTerminal.title')}
+          </span>
+          <span className="pointer-events-none truncate font-mono text-[10px] text-muted">
             {abbreviatePath(liveCwd)}
           </span>
         </div>
         <div data-tauri-drag-region="false" className="flex shrink-0 items-center gap-1.5">
-          {hotkey ? <Keycap keys={hotkey.split('+').filter(Boolean)} /> : null}
+          {hotkey ? <Keycap keys={formatAcceleratorKeycaps(hotkey)} /> : null}
           <IconButton
             label={t('quickTerminal.promoteAria')}
             onClick={() => void platformQuickTerminalPromote(liveCwd)}

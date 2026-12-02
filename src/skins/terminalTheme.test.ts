@@ -75,9 +75,14 @@ describe('buildXtermTheme', () => {
     expect(paper[225]).not.toBe(crt[225]);
   });
 
-  it('provides an explicit inactive selection background across all built-in skins', () => {
+  it('provides explicit inactive selection and scrollbar slider colors across all built-in skins', () => {
     for (const skin of BUILTIN_SKINS) {
-      expect(buildXtermTheme(skin).selectionInactiveBackground).toMatch(/^#[0-9a-f]{6}24$/);
+      const theme = buildXtermTheme(skin);
+      expect(theme.selectionInactiveBackground).toMatch(/^#[0-9a-f]{6}24$/);
+      expect(theme.scrollbarSliderBackground).toMatch(/^#[0-9a-f]{6}2e$/);
+      expect(theme.scrollbarSliderHoverBackground).toMatch(/^#[0-9a-f]{6}5c$/);
+      expect(theme.scrollbarSliderActiveBackground).toMatch(/^#[0-9a-f]{6}8f$/);
+      expect(theme.overviewRulerBorder).toMatch(/^#[0-9a-f]{6}00$/);
     }
   });
 

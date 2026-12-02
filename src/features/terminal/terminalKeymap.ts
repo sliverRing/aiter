@@ -1,3 +1,4 @@
+import { isAltGraphEvent } from '@/core/shortcuts/registry';
 import { decodeEscapeSequence } from '@/core/utils';
 
 export const GLOBAL_META_KEYS = new Set([
@@ -74,6 +75,7 @@ export interface TerminalKeyEventLike {
   ctrlKey: boolean;
   altKey: boolean;
   isComposing: boolean;
+  getModifierState?: ((keyArg: string) => boolean) | undefined;
 }
 
 export interface TerminalKeymapOptions {
@@ -262,6 +264,9 @@ export function resolveTerminalKeyEvent(
   options: TerminalKeymapOptions,
 ): TerminalKeyAction {
   if (event.type !== 'keydown' || event.isComposing || event.keyCode === 229) {
+    return { type: 'xterm' };
+  }
+  if (isAltGraphEvent(event, options.isMac)) {
     return { type: 'xterm' };
   }
 

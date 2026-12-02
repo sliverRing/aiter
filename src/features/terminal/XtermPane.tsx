@@ -30,8 +30,10 @@ import {
   type TerminalLinkContext,
   type TerminalProtocolController,
   isTerminalProtocolReply,
+  joinFsPath,
   parseOsc7Payload,
   parseOsc52ClipboardPayload,
+  pathDirname,
   registerTerminalProtocolHandlers,
   resolveColorFgBg,
   trimSelectionTrailingSpaces,
@@ -77,17 +79,19 @@ import {
   attachTerminalLinkProvider,
   createOsc8LinkHandler,
   createPtyBackpressureWriter,
+  createXtermEditHandler,
   extractXtermBufferTail,
   handleTerminalImagePaste,
   isMetaKeyUp,
   pasteClipboardIntoTerminal,
+  registerPaneEditHandler,
   registerPaneFocusTarget,
   registerPaneTailReader,
   resolveSpawnArgsForPane,
   shouldInterceptTuiLinkClick,
   shouldSuppressFailedExitBanner,
 } from './xtermHelpers';
-import { attachPaneWebglAddon, shouldAllowWebglWithTransparency } from './xtermRenderer';
+import { attachPaneWebglAddon, shouldAllowWebglForDisplay } from './xtermRenderer';
 import {
   type ResizeSettleController,
   createResizeSettleController,
@@ -301,9 +305,7 @@ export function XtermPane({
         return;
       }
       if (isQuickTerminalRef.current) {
-        const parentDir = target.absPath.includes('/')
-          ? target.absPath.slice(0, target.absPath.lastIndexOf('/')) || '/'
-          : null;
+        const parentDir = pathDirname(target.absPath);
         void platformQuickTerminalPromote(parentDir).catch(() => {});
         return;
       }
@@ -376,7 +378,11 @@ export function XtermPane({
     appliedThemeRef.current = initialSkin;
     const activateRenderer = () => {
       if (!isTabVisibleRef.current) return;
-      if (term.options.allowTransparency && !shouldAllowWebglWithTransparency()) return;
+      if (!shouldAllowWebglForDisplay({ transparent: Boolean(term.options.allowTransparency) })) {
+        releaseWebgl(paneId);
+        webglRef.current = null;
+        return;
+      }
       attachPaneWebglAddon(
         paneId,
         term,
@@ -492,6 +498,20 @@ export function XtermPane({
       });
     };
     writeUserInputRef.current = writeUserInput;
+    const editHandler = createXtermEditHandler({
+      term,
+      getProjectRoot: () =>
+        useTerminalStore.getState().panes[paneId]?.worktreeRoot || projectRootRef.current,
+      getPtyId: () => activePtyId,
+      launchSpec,
+      writeText: writeUserInput,
+      onCopied: (chars) => showGlobalToast(translate()('toast.copiedSelection', { chars }), 'info'),
+      onImagePasted: (name) => showGlobalToast(translate()('toast.imagePasted', { name }), 'info'),
+      onError: (err) =>
+        showGlobalToast(formatAppError(normalizeIpcError(err), translate()), 'error'),
+      onCopyFailed: () => showGlobalToast(translate()('toast.clipboardFailed'), 'error'),
+    });
+    const unregisterEditHandler = registerPaneEditHandler(paneId, editHandler);
     let pendingProtocolReplies: string[] = [];
     const dispatchProtocolReply = (targetPtyId: string, reply: string) => {
       void ptyWrite(targetPtyId, encoder.encode(reply)).catch((err: unknown) => {
@@ -617,6 +637,9 @@ export function XtermPane({
     });
 
     term.attachCustomKeyEventHandler((event) => {
+      if (event.defaultPrevented) {
+        return false;
+      }
       if (!isPaneActiveForInput()) {
         return false;
       }
@@ -643,30 +666,10 @@ export function XtermPane({
       }
       if (action.type === 'paste-clipboard') {
         event.preventDefault();
-        const pasteRoot =
-          useTerminalStore.getState().panes[paneId]?.worktreeRoot || projectRootRef.current;
-        void pasteClipboardIntoTerminal({
-          projectRoot: pasteRoot,
-          term,
-          getPtyId: () => activePtyId,
-          launchSpec,
-          writeText: writeUserInput,
-          onImagePasted: (name) =>
-            showGlobalToast(translate()('toast.imagePasted', { name }), 'info'),
-          onError: (err) =>
-            showGlobalToast(formatAppError(normalizeIpcError(err), translate()), 'error'),
-        });
+        editHandler.pasteClipboard();
         return false;
       }
-      if (term.hasSelection()) {
-        const text = trimSelectionTrailingSpaces(term.getSelection());
-        term.clearSelection();
-        void clipboardWriteText(text).then(
-          () =>
-            showGlobalToast(translate()('toast.copiedSelection', { chars: text.length }), 'info'),
-          () => showGlobalToast(translate()('toast.clipboardFailed'), 'error'),
-        );
-      }
+      editHandler.copySelection();
       return false;
     });
 
@@ -765,6 +768,7 @@ export function XtermPane({
         measureCellHeight();
         syncMarkers();
       },
+      onDprChange: activateRenderer,
       onCommitPtySize: (cols, rows, pixelWidth, pixelHeight) => {
         if (isLivePty() && activePtyId) {
           return ptyResize(activePtyId, cols, rows, pixelWidth, pixelHeight);
@@ -972,6 +976,7 @@ export function XtermPane({
       searchAddonRef.current = null;
       blockTrackerRef.current = null;
       term.textarea?.removeEventListener('focus', onTextareaFocus);
+      unregisterEditHandler();
       unregisterFocusTarget();
       bufferResizeDisp.dispose();
       tailReader.dispose();
@@ -1072,10 +1077,6 @@ export function XtermPane({
     if (!term) return;
     const rendererChanged = term.options.allowTransparency !== customWorkspaceBg;
     if (rendererChanged) {
-      if (customWorkspaceBg && !shouldAllowWebglWithTransparency()) {
-        releaseWebgl(paneId);
-        webglRef.current = null;
-      }
       term.options.allowTransparency = customWorkspaceBg;
       activateRendererRef.current?.();
       resizeRef.current?.invalidateMetrics();
@@ -1085,7 +1086,7 @@ export function XtermPane({
       appliedThemeRef.current = activeSkin;
       contrastGuardRef.current?.invalidate();
     }
-  }, [activeSkin, customWorkspaceBg, paneId]);
+  }, [activeSkin, customWorkspaceBg]);
 
   const contrast = resolveEffectiveMinContrast(activeSkin.meta.mode, terminalMinContrast);
   useEffect(() => {
@@ -1196,7 +1197,7 @@ export function XtermPane({
     const text = extractFullBufferText(
       term as unknown as Parameters<typeof extractFullBufferText>[0],
     );
-    const defaultName = `${projectRoot.replace(/\/+$/, '')}/aiter-terminal.log`;
+    const defaultName = joinFsPath(projectRoot, 'aiter-terminal.log');
     const savePath = await pickExportTextPath(defaultName, t('terminal.exportTitle'));
     if (!savePath) return;
     try {

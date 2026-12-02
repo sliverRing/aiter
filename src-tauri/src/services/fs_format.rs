@@ -5,7 +5,9 @@ use std::process::Stdio;
 
 use crate::contracts::{FormatFileResult, ImagePreviewResult};
 use crate::error::{AppError, ErrorCode};
-use crate::services::env_probe::ResolvedEnv;
+use crate::services::env_probe::{
+    executable_at, find_executable_in_path, resolve_path_from_env, ResolvedEnv,
+};
 use crate::services::fs_service;
 use crate::services::platform::background_command;
 
@@ -160,22 +162,16 @@ fn find_formatter_bin(
     resolved_env: &ResolvedEnv,
     trust_local_binaries: bool,
 ) -> Option<PathBuf> {
-    let path_str = resolved_env
-        .env_map
-        .get("PATH")
-        .map_or(resolved_env.native_path.as_str(), String::as_str);
+    let path_str = resolve_path_from_env(resolved_env);
     for bin in bin_names {
         if trust_local_binaries {
             let local_node_bin = canon_root.join("node_modules/.bin").join(bin);
-            if local_node_bin.is_file() {
-                return Some(local_node_bin);
+            if let Some(resolved) = executable_at(&local_node_bin) {
+                return Some(resolved);
             }
         }
-        for dir in std::env::split_paths(path_str) {
-            let candidate = dir.join(bin);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
+        if let Some(resolved) = find_executable_in_path(bin, path_str) {
+            return Some(resolved);
         }
     }
     None

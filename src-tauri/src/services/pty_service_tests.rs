@@ -84,11 +84,18 @@ fn windows_shells_open_interactively_and_keep_the_prompt_after_a_cli() -> std::i
             super::build_spawn_command(root.path(), shell, &HashMap::new(), req, root.path(), args)
         };
         let plain = build(&shell_request, &[])?;
-        assert_eq!(
-            plain.get_argv().len(),
-            1,
-            "{shell} received unexpected switches"
+        assert!(
+            plain.get_argv().iter().any(|arg| arg == keep_open),
+            "{shell} did not receive interactive shell integration switches"
         );
+        let plain_joined = plain
+            .get_argv()
+            .iter()
+            .map(|s| s.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(plain_joined.contains("AITER_EXTRA_PATH_DIR"), "{shell}");
+        assert!(plain_joined.contains("9;9;"), "{shell}");
         let mut args = ["中文 a b", "", "a\"b", "%PATH%", "!name!", "末尾\\", "a&b"]
             .map(str::to_owned)
             .to_vec();
@@ -452,5 +459,66 @@ fn build_spawn_command_injects_aider_polarity_env_and_preserves_colorfgbg() -> s
     )?;
     assert_eq!(explicit_cmd.get_env("AIDER_LIGHT_MODE"), None);
     assert_eq!(explicit_cmd.get_env("AIDER_DARK_MODE"), None);
+    Ok(())
+}
+
+#[test]
+fn matches_windows_cmd_bat_and_exe_cli_wrappers_for_hooks_and_theme() {
+    use super::matches_cli_binary_name;
+
+    assert!(matches_cli_binary_name(
+        Some(r"C:\Users\alice\AppData\Roaming\npm\claude.cmd"),
+        "claude"
+    ));
+    assert!(matches_cli_binary_name(
+        Some(r"C:\Users\alice\AppData\Local\agy\bin\AGY.BAT"),
+        "agy"
+    ));
+    assert!(matches_cli_binary_name(
+        Some(r"D:\Tools\aider.exe"),
+        "aider"
+    ));
+    assert!(!matches_cli_binary_name(
+        Some(r"D:\Tools\claude.txt"),
+        "claude"
+    ));
+}
+
+#[test]
+fn authorizes_pty_operations_only_for_owning_window() -> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    let manager = PortablePtyManager::new(EnvService::new(), root.path().join("integration"));
+    let output = Arc::new(Mutex::new(Vec::new()));
+    let resp = manager.spawn(
+        &PtySpawnRequest {
+            install_recipe_id: None,
+            window_label: "win-alpha".into(),
+            pane_id: None,
+            cwd: None,
+            preset_id: None,
+            command: None,
+            args: None,
+            env: Some(isolated_shell_env(root.path())),
+            triggers: None,
+            ssh_host_id: None,
+            ssh_remote_dir: None,
+            cols: 80,
+            rows: 24,
+            pixel_width: None,
+            pixel_height: None,
+        },
+        Arc::new(TestOutputSink { chunks: output }),
+        Arc::new(TestEventSink),
+    )?;
+    manager.authorize_window(&resp.pty_id, "win-alpha")?;
+    let mismatch = manager.authorize_window(&resp.pty_id, "win-beta");
+    assert!(matches!(
+        mismatch,
+        Err(ref err) if err.code == crate::error::ErrorCode::PathOutOfBounds
+    ));
+    assert!(manager
+        .authorize_window_if_present("missing-pty", "win-beta")
+        .is_ok());
+    manager.kill(&resp.pty_id)?;
     Ok(())
 }

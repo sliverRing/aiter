@@ -184,6 +184,28 @@ fn reads_large_file_chunks_head_mid_tail_and_utf8_boundaries() -> Result<(), App
     let err_escape = read_file_chunk(&root_str, "../etc/passwd", Some(0), None, false).err();
     assert_eq!(err_escape.map(|e| e.code), Some(ErrorCode::PathOutOfBounds));
 
+    let (canon_root, resolved_cur) = resolve_safe_path(&root_str, ".", true)?;
+    assert_eq!(canon_root, resolved_cur);
+    let (_, resolved_dot_bs) = resolve_safe_path(&root_str, ".\\logs/app.log", true)?;
+    assert_eq!(resolved_dot_bs, canon_root.join("logs/app.log"));
+    let lead_bs_err = resolve_safe_path(&root_str, "\\logs\\app.log", false).err();
+    assert_eq!(
+        lead_bs_err.map(|e| e.code),
+        Some(ErrorCode::PathOutOfBounds)
+    );
+
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn rename_entry_rejects_existing_distinct_target() -> Result<(), AppError> {
+    let root = temp_test_dir("rename_distinct");
+    let root_str = root.to_string_lossy().to_string();
+    write_file(&root_str, "a.txt", "a")?;
+    write_file(&root_str, "b.txt", "b")?;
+    let err = rename_entry(&root_str, "a.txt", "b.txt").err();
+    assert_eq!(err.map(|e| e.code), Some(ErrorCode::FsError));
     let _ = fs::remove_dir_all(&root);
     Ok(())
 }

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use crate::contracts::{PathRegisterPlan, PathRegisterResult};
 use crate::error::{AppError, ErrorCode};
+use crate::services::platform::canonicalize_clean;
 use crate::services::shell_integration::shell_quote;
 
 const BLOCK_START: &str = "# >>> Aiter managed PATH >>>";
@@ -188,7 +189,7 @@ fn owned_directory(line: &str, is_fish: bool) -> Option<String> {
 }
 
 fn write_rc(path: &Path, original: &str, text: &str) -> Result<(), AppError> {
-    let target = match fs::canonicalize(path) {
+    let target = match canonicalize_clean(path) {
         Ok(target) => target,
         Err(err) if err.kind() == io::ErrorKind::NotFound => path.to_owned(),
         Err(err) => return Err(config_error(err)),

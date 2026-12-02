@@ -373,4 +373,20 @@ describe('resolveTerminalKeyEvent', () => {
       ),
     ).toEqual({ type: 'paste-clipboard' });
   });
+
+  it('preserves Windows/Linux AltGr printable symbols under Kitty and modifyOtherKeys', () => {
+    const kittyWin = { ...LINUX_OPTS, kittyFlags: 1 };
+    const modOtherWin = { ...LINUX_OPTS, modifyOtherKeysLevel: 2 };
+    for (const [key, code] of [
+      ['@', 'Digit2'],
+      ['{', 'Digit7'],
+      ['[', 'Digit8'],
+      [']', 'Digit9'],
+      ['\\', 'Minus'],
+    ] as const) {
+      const ev = makeEvent({ key, code, ctrlKey: true, altKey: true });
+      expect(resolveTerminalKeyEvent(ev, kittyWin)).toEqual({ type: 'xterm' });
+      expect(resolveTerminalKeyEvent(ev, modOtherWin)).toEqual({ type: 'xterm' });
+    }
+  });
 });

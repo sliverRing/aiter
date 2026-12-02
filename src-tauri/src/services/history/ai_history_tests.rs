@@ -566,5 +566,106 @@ fn isolates_multi_pane_antigravity_claude_and_codex_bindings_without_cross_steal
         .unwrap_or(None);
     assert!(codex_second.is_none());
 
+    assert!(super::ai_parsers::cwd_matches_root(
+        r"d:\work\repo\sub",
+        r"\\?\D:\work\repo\"
+    ));
+    assert!(super::ai_parsers::cwd_matches_root(
+        "/d/work/repo/sub",
+        r"D:\work\repo"
+    ));
+    assert!(super::ai_parsers::cwd_matches_root(r"D:\foo", r"D:\"));
+    assert!(!super::ai_parsers::cwd_matches_root(
+        r"D:\work\repo-other",
+        r"D:\work\repo"
+    ));
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn handles_windows_history_association_and_empty_cwd_rescan() {
+    let base = std::env::temp_dir().join(format!("aiter-win-hist-{}", Uuid::new_v4()));
+    let home = base.join("home");
+    let data = base.join("data");
+    let _ = fs::create_dir_all(home.join(".gemini/antigravity-cli/cache"));
+    let _ = fs::create_dir_all(&data);
+
+    assert!(super::ai_parsers::is_absolute_local_path(r"D:\work\repo"));
+    assert!(super::ai_parsers::is_absolute_local_path(
+        r"\\?\C:\Users\dev\app"
+    ));
+    assert!(!super::ai_parsers::is_absolute_local_path("relative/path"));
+
+    let _ = fs::write(
+        home.join(".gemini/antigravity-cli/cache/last_conversations.json"),
+        r#"{"D:\\work\\repo":"conv-win-cache-1"}"#,
+    );
+    let hints = super::ai_parsers_extra::load_antigravity_hints(&home);
+    assert_eq!(
+        hints.get("conv-win-cache-1").and_then(|h| h.cwd.as_deref()),
+        Some(r"D:\work\repo")
+    );
+
+    let agy_log_dir =
+        home.join(".gemini/antigravity/brain/conv-win-infer-2/.system_generated/logs");
+    let _ = fs::create_dir_all(&agy_log_dir);
+    let agy_transcript = agy_log_dir.join("transcript.jsonl");
+    let _ = fs::write(
+        &agy_transcript,
+        concat!(
+            "{\"type\":\"USER_INPUT\",\"source\":\"USER_EXPLICIT\",\"created_at\":\"2026-12-01T08:00:00Z\",\"content\":\"check win paths\"}\n",
+            "{\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"tool_calls\":[{\"args\":{\"Path\":\"C:\\\\Users\\\\dev\\\\.gemini\\\\antigravity\\\\brain\\\\tmp.md\"}},{\"args\":{\"Path\":\"D:\\\\work\\\\repo\\\\src\\\\main.ts\"}}],\"content\":\"done\"}\n"
+        ),
+    );
+    let empty_hints = std::collections::HashMap::new();
+    let inferred = super::ai_parsers_extra::parse_antigravity_jsonl(&agy_transcript, &empty_hints);
+    assert_eq!(
+        inferred.as_ref().map(|p| p.cwd.as_str()),
+        Some("D:/work/repo/src")
+    );
+
+    let Ok(svc) = HistoryService::new(data.clone()) else {
+        return;
+    };
+    assert!(svc
+        .record_command(
+            Some(r"\\?\D:\work\repo\"),
+            Some(r"d:\work\repo\src"),
+            "cargo check",
+            Some(0),
+            Some(10),
+        )
+        .is_ok());
+    assert!(svc
+        .record_draft(Some(r"D:\work\repo"), "fix windows", "active")
+        .is_ok());
+    let cmds = svc
+        .search_commands("cargo", Some(r"D:\work\repo"), false, 20)
+        .unwrap_or_default();
+    assert_eq!(cmds.len(), 1);
+    let drafts = svc
+        .search_drafts("windows", Some(r"d:/work/repo/"), 20)
+        .unwrap_or_default();
+    assert_eq!(drafts.len(), 1);
+
+    let conn = svc.lock_conn().ok();
+    if let Some(conn) = conn {
+        let roots = super::ai_parsers_extra::discover_known_project_roots(
+            &conn,
+            &data,
+            &[r"D:\work\repo".to_string(), r"d:/work/repo/".to_string()],
+        );
+        assert_eq!(roots, vec!["D:/work/repo".to_string()]);
+
+        let _ = conn.execute(
+            "INSERT INTO ai_sessions (id, cli_type, session_id, cwd, git_branch, title, preview, message_count, source_path, archived_path, pinned, updated_at, source_mtime)
+             VALUES ('agy:empty-cwd', 'antigravity', 'empty-cwd', '', NULL, 't', 'p', 1, '/tmp/empty.jsonl', NULL, 0, '2026-12-01T00:00:00Z', 123)",
+            [],
+        );
+        let snap = super::ai_scanner::load_scan_snapshot(&conn, &data, &[]);
+        assert!(!snap.known_mtimes.contains_key("/tmp/empty.jsonl"));
+    }
+
     let _ = fs::remove_dir_all(&base);
 }

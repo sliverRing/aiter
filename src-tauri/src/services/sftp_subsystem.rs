@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use crate::contracts::{DirEntryNode, FsEntryKind, SftpTransferResult, SshHostSource};
 use crate::error::{AppError, ErrorCode};
-use crate::services::platform::background_command;
+use crate::services::platform::{background_command, strip_windows_verbatim_prefix};
 use crate::services::ssh_service::{
     expand_tilde_path, resolve_ssh_binary, SshHostService, SshInvocationMode,
 };
@@ -85,6 +85,22 @@ pub fn sftp_batch_quote_glob_safe(raw: &str) -> Result<String, AppError> {
 
 pub fn sftp_batch_quote(raw: &str) -> Result<String, AppError> {
     sftp_batch_quote_glob_safe(raw)
+}
+
+pub(crate) fn normalize_sftp_local_path(raw: &str, is_windows: bool) -> String {
+    let clean = strip_windows_verbatim_prefix(raw);
+    let b = clean.as_bytes();
+    let has_drive = b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':';
+    if is_windows || has_drive || clean.starts_with("\\\\") {
+        clean.replace('\\', "/")
+    } else {
+        clean
+    }
+}
+
+pub fn sftp_batch_quote_local_path(raw: &str) -> Result<String, AppError> {
+    let normalized = normalize_sftp_local_path(raw, cfg!(windows));
+    sftp_batch_quote_glob_safe(&normalized)
 }
 
 fn extract_jump_arg(ssh_args: &[String]) -> Option<String> {
@@ -417,7 +433,7 @@ pub fn subsystem_fetch_bytes(
 ) -> Result<Vec<u8>, AppError> {
     let tmp = TempFileGuard::create_empty("aiter-sftp-get")?;
     let q_remote = sftp_batch_quote_glob_safe(target_abs)?;
-    let q_local = sftp_batch_quote_glob_safe(&tmp.path().to_string_lossy())?;
+    let q_local = sftp_batch_quote_local_path(&tmp.path().to_string_lossy())?;
     let script = format!("get -- {q_remote} {q_local}\n");
     let _ = run_sftp_batch(
         ssh_service,
@@ -441,7 +457,7 @@ pub fn subsystem_put_bytes_atomic(
     let existing =
         subsystem_stat_entry(ssh_service, host_id, control_socket, env_map, target_abs).ok();
     let tmp = TempFileGuard::create_with_bytes("aiter-sftp-put", bytes)?;
-    let q_local_glob = sftp_batch_quote_glob_safe(&tmp.path().to_string_lossy())?;
+    let q_local_glob = sftp_batch_quote_local_path(&tmp.path().to_string_lossy())?;
     let q_target_glob = sftp_batch_quote_glob_safe(target_abs)?;
     if existing.is_some_and(|st| st.is_symlink) {
         let inplace = format!("put -- {q_local_glob} {q_target_glob}\n");
@@ -531,7 +547,7 @@ pub fn subsystem_create_entry(
         }
         FsEntryKind::File => {
             let tmp = TempFileGuard::create_empty("aiter-sftp-touch")?;
-            let q_local = sftp_batch_quote_glob_safe(&tmp.path().to_string_lossy())?;
+            let q_local = sftp_batch_quote_local_path(&tmp.path().to_string_lossy())?;
             let q_target = sftp_batch_quote_glob_safe(target_abs)?;
             let script = format!("{mkdir_lines}put -- {q_local} {q_target}\n");
             let _ = run_sftp_batch(
@@ -652,7 +668,7 @@ pub fn subsystem_upload_file(
 ) -> Result<SftpTransferResult, AppError> {
     let script = format!(
         "put -- {} {}\n",
-        sftp_batch_quote_glob_safe(local_path)?,
+        sftp_batch_quote_local_path(local_path)?,
         sftp_batch_quote_glob_safe(target_remote)?
     );
     let _ = run_sftp_batch(
@@ -681,7 +697,7 @@ pub fn subsystem_download_file(
     let script = format!(
         "get -- {} {}\n",
         sftp_batch_quote_glob_safe(remote_abs)?,
-        sftp_batch_quote_glob_safe(local_dest_path)?
+        sftp_batch_quote_local_path(local_dest_path)?
     );
     let _ = run_sftp_batch(
         ssh_service,
