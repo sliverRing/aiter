@@ -16,9 +16,9 @@ export function Checkbox({
   className,
 }: CheckboxProps) {
   return (
+    // biome-ignore lint/a11y/useSemanticElements: custom skin-styled checkbox button matches active theme tokens
     <button
       type="button"
-      // biome-ignore lint/a11y/useSemanticElements: custom skin-styled checkbox button matches active theme tokens
       role="checkbox"
       aria-checked={checked}
       aria-label={label}

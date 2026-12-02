@@ -1,6 +1,4 @@
-import { defineTabModel, defineTabResource } from '@/core/workbench/tabRuntime';
 import { useCallback, useEffect } from 'react';
-
 import type {
   DbConnectionConfig,
   DbRedisFieldEntry,
@@ -18,6 +16,7 @@ import {
 } from '@/core/ipc';
 import { isImeComposing } from '@/core/shortcuts/ime';
 import { useToastStore } from '@/core/toast';
+import { defineTabModel, defineTabResource } from '@/core/workbench/tabRuntime';
 import { SkinIcon } from '@/design-system/icons';
 import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';

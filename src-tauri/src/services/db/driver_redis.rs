@@ -560,6 +560,7 @@ fn format_redis_value(val: &RedisValue, indent: usize) -> String {
         RedisValue::Attribute { data, .. } => format_redis_value(data, indent),
         RedisValue::Push { data, .. } => format!("{data:?}"),
         RedisValue::ServerError(err) => format!("(error) {}", err.details().unwrap_or("")),
+        _ => format!("{val:?}"),
     }
 }
 

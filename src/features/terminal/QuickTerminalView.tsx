@@ -27,8 +27,8 @@ import { SkinIcon } from '@/design-system/icons';
 import { IconButton, Keycap, SkinAmbientStage } from '@/design-system/primitives';
 import { usePresetStore } from '@/features/presets';
 import { applySkin, useSkinStore } from '@/skins';
-import { XtermPane } from './XtermPane';
 import { useTerminalStore } from './store';
+import { XtermPane } from './XtermPane';
 
 export function QuickTerminalView() {
   const { t } = useI18n();

@@ -1,10 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-  MAX_PANES_PER_TAB,
-  MIN_PANE_HEIGHT_PX,
-  MIN_PANE_WIDTH_PX,
-  SPLIT_GUTTER_PX,
   canSplitPaneInTree,
   collectLeafPaneIds,
   computePaneRects,
@@ -14,19 +10,23 @@ import {
   formatLinearDim,
   hydrateLayout,
   linearRectToStyle,
+  MAX_PANES_PER_TAB,
+  MIN_PANE_HEIGHT_PX,
+  MIN_PANE_WIDTH_PX,
   measureSubtreeMinSize,
   removeLeaf,
   resolveLinearDimPx,
+  SPLIT_GUTTER_PX,
   serializeLayout,
   splitLeaf,
   updateSplitRatio,
 } from './splitTree';
 import {
+  canClosePaneInWorkspace,
+  canCloseTabInWorkspace,
   type PaneMode,
   type PaneModel,
   type TerminalTab,
-  canClosePaneInWorkspace,
-  canCloseTabInWorkspace,
 } from './storeHelpers';
 
 let seq = 0;

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { IME_FALLBACK_DELAY_MS, ImeInputGuard, attachImeInputGuard } from './imeInputGuard';
+import { attachImeInputGuard, IME_FALLBACK_DELAY_MS, ImeInputGuard } from './imeInputGuard';
 
 function createFakeTextarea(initialValue = '') {
   const listeners = new Map<string, Set<(event: unknown) => void>>();

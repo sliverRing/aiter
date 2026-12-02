@@ -11,7 +11,7 @@ import {
   writeBundleChecksums,
 } from './build-linux-packages.mjs';
 import { compareDirectories } from './gen-contracts.mjs';
-import { SIDECARS, resolveTargetDir } from './stage-sidecar-bins.mjs';
+import { resolveTargetDir, SIDECARS } from './stage-sidecar-bins.mjs';
 import { stageRuntimeArchive, verifySha256 } from './stage-windows-git-runtime.mjs';
 import { formatLiveSummary } from './verify-live-app.mjs';
 import { verifyFullRelease } from './verify-release.mjs';

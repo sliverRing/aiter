@@ -31,14 +31,18 @@
   }
 
   :root[data-chrome-style="crt"] .crt-optical-frame {
-    box-shadow: inset 0 0 42px rgba(4, 10, 6, 0.48), inset 0 0 0 1px rgba(124, 255, 178, 0.14);
+    box-shadow:
+      inset 0 0 42px rgba(4, 10, 6, 0.48),
+      inset 0 0 0 1px rgba(124, 255, 178, 0.14);
   }
 
   :root[data-chrome-style="crt"] .dialog-sheet,
   :root[data-chrome-style="crt"] .skin-modal,
   [data-skin-preview="crt"].skin-preview-window {
     border: 1px solid rgba(124, 255, 178, 0.28);
-    box-shadow: var(--shadow-floating), inset 0 1px 0 rgba(124, 255, 178, 0.14);
+    box-shadow:
+      var(--shadow-floating),
+      inset 0 1px 0 rgba(124, 255, 178, 0.14);
   }
 
   :root[data-chrome-style="crt"] .skin-card-section {
@@ -160,7 +164,9 @@
 
   :root[data-chrome-style="crt"] .glass-peek-panel {
     border-color: rgba(124, 255, 178, 0.28);
-    box-shadow: var(--shadow-floating), inset 0 1px 0 rgba(124, 255, 178, 0.2);
+    box-shadow:
+      var(--shadow-floating),
+      inset 0 1px 0 rgba(124, 255, 178, 0.2);
   }
 
   :root[data-chrome-style="crt"] .skin-tooltip {
@@ -170,7 +176,9 @@
   :root[data-chrome-style="crt"] .skin-toast {
     background: rgba(10, 22, 15, 0.9);
     border: 1px solid rgba(124, 255, 178, 0.36);
-    box-shadow: var(--shadow-floating), inset 0 1px 0 rgba(124, 255, 178, 0.18);
+    box-shadow:
+      var(--shadow-floating),
+      inset 0 1px 0 rgba(124, 255, 178, 0.18);
   }
 
   :root[data-chrome-style="crt"][data-glass="off"] .skin-toast {

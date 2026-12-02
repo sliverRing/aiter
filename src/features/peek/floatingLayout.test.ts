@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-  MIN_FLOATING_HEIGHT,
-  MIN_FLOATING_WIDTH,
   clampFloatingRect,
   detectDropZone,
+  MIN_FLOATING_HEIGHT,
+  MIN_FLOATING_WIDTH,
 } from './floatingLayout';
 
 describe('floatingLayout', () => {

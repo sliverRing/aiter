@@ -1253,7 +1253,7 @@ mod tests {
         let cancel = Arc::new(AtomicBool::new(false));
         let check_old = || -> Result<(), rusqlite::Error> {
             let reopened = Connection::open(&path)?;
-            let summary: (u64, i64) =
+            let summary: (i64, i64) =
                 reopened.query_row("SELECT COUNT(*), MIN(v) FROM items", [], |r| {
                     Ok((r.get(0)?, r.get(1)?))
                 })?;
@@ -1289,7 +1289,7 @@ mod tests {
         cancel.store(false, Ordering::Release);
         let result = import_data(&driver, &cfg, false, &req, &cancel, |_| {})?;
         assert_eq!(result.rows_imported, 100);
-        let summary: (u64, i64) =
+        let summary: (i64, i64) =
             conn.query_row("SELECT COUNT(*), MIN(v) FROM items", [], |r| {
                 Ok((r.get(0)?, r.get(1)?))
             })?;

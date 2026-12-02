@@ -1,10 +1,10 @@
 import type { IDisposable, Terminal } from '@xterm/xterm';
 
 import {
-  type OscDynamicColorCode,
   formatOsc4ColorReplies,
   formatOscColorReplies,
   formatXtgettcapReplies,
+  type OscDynamicColorCode,
 } from './oscColor';
 
 export type DecrpmState = 0 | 1 | 2 | 3 | 4;

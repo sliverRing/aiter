@@ -1,4 +1,4 @@
-import { type ReactNode, Suspense, lazy, useEffect, useMemo, useState } from 'react';
+import { lazy, type ReactNode, Suspense, useEffect, useMemo, useState } from 'react';
 
 import type {
   FileReadResult,
@@ -12,14 +12,14 @@ import { getShortcutKeycaps } from '@/core/shortcuts/registry';
 import { encodeTooltipKeys } from '@/design-system/primitives';
 import { useSkinStore } from '@/skins';
 import type { EditorCursorInfo } from './CodeMirrorEditor';
-import { ImagePreview } from './ImagePreview';
-import { MarkdownPreview } from './MarkdownPreview';
-import { type FeedTargetPane, SelectionFeedCapsule } from './SelectionFeedCapsule';
-import { StructuredPreview } from './StructuredPreview';
 import { detectIndentationLabel, detectLanguageLabel } from './cmLanguages';
 import { parseUnifiedPatchHunks } from './diffHunks';
+import { ImagePreview } from './ImagePreview';
 import type { LspUiStatus } from './lspClient';
+import { MarkdownPreview } from './MarkdownPreview';
 import { resolvePreviewKind } from './previewHelpers';
+import { type FeedTargetPane, SelectionFeedCapsule } from './SelectionFeedCapsule';
+import { StructuredPreview } from './StructuredPreview';
 import type { PeekDiffLayout, PeekSelection } from './store';
 import type { LargeFileChunkState } from './tabHelpers';
 

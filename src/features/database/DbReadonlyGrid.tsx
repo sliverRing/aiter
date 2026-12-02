@@ -14,8 +14,8 @@ import { useSkinStore } from '@/skins';
 import { DbCellContextMenu, type DbCellContextTarget } from './DbCellContextMenu';
 import { DbCellValueBadge } from './DbCellValueBadge';
 import {
-  type CopyRowFormat,
   buildColumnHeaderTooltip,
+  type CopyRowFormat,
   computeAutoFitColumnWidth,
   computeDefaultColumnWidth,
   formatCellCopyText,

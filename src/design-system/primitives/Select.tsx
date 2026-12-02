@@ -67,7 +67,6 @@ export function Select<T extends string = string>({
       <button
         ref={anchorRef}
         type="button"
-        // biome-ignore lint/a11y/useSemanticElements: custom skinned combobox trigger
         role="combobox"
         aria-expanded={open}
         aria-controls={listboxId}
@@ -94,7 +93,6 @@ export function Select<T extends string = string>({
         onClose={() => setOpen(false)}
         anchorRef={anchorRef}
         matchAnchorWidth
-        // biome-ignore lint/a11y/useSemanticElements: floating portal listbox
         role="listbox"
         ariaLabel={ariaLabel}
         className={['max-h-[240px] overflow-y-auto', menuClassName ?? ''].join(' ')}
@@ -106,7 +104,6 @@ export function Select<T extends string = string>({
               <button
                 key={opt.value}
                 type="button"
-                // biome-ignore lint/a11y/useSemanticElements: custom option item inside portal listbox
                 role="option"
                 aria-selected={active}
                 disabled={opt.disabled}

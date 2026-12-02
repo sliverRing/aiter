@@ -1,5 +1,6 @@
 export { copyWithToast, useCopyFeedback } from './copyFeedback';
 export { parseOsc52ClipboardPayload } from './osc52';
+export type { OscDynamicColorCode, OscDynamicColors } from './oscColor';
 export {
   formatOsc4ColorReplies,
   formatOscColorReplies,
@@ -7,20 +8,7 @@ export {
   formatXtgettcapReplies,
   resolveColorFgBg,
 } from './oscColor';
-export type { OscDynamicColorCode, OscDynamicColors } from './oscColor';
-export {
-  formatColorSchemeReport,
-  formatDecrpmReply,
-  formatXtVersionReply,
-  isTerminalProtocolReply,
-  registerTerminalProtocolHandlers,
-} from './terminalProtocol';
-export type {
-  DecrpmState,
-  TerminalProtocolController,
-  TerminalProtocolOptions,
-  TerminalProtocolThemeColors,
-} from './terminalProtocol';
+export type { Osc133Signal } from './oscShell';
 export {
   formatFailedCommandDiagnostic,
   formatRelativeCwd,
@@ -32,7 +20,6 @@ export {
   parseOsc7Payload,
   parseOsc133Payload,
 } from './oscShell';
-export type { Osc133Signal } from './oscShell';
 export {
   filterOutPath,
   isAbsoluteFsPath,
@@ -47,6 +34,7 @@ export {
   stripWindowsVerbatimPrefix,
   toRelativeFsPath,
 } from './paths';
+export type { SnippetExpandContext } from './templates';
 export {
   abbreviatePath,
   decodeEscapeSequence,
@@ -61,10 +49,22 @@ export {
   trimSelectionTrailingSpaces,
   wrapBracketedPaste,
 } from './templates';
-export type { SnippetExpandContext } from './templates';
-export { findTerminalLinksInLine, parseTerminalLinkTarget } from './terminalLinks';
 export type {
   ParsedTerminalLink,
   ResolvedTerminalLinkTarget,
   TerminalLinkContext,
 } from './terminalLinks';
+export { findTerminalLinksInLine, parseTerminalLinkTarget } from './terminalLinks';
+export type {
+  DecrpmState,
+  TerminalProtocolController,
+  TerminalProtocolOptions,
+  TerminalProtocolThemeColors,
+} from './terminalProtocol';
+export {
+  formatColorSchemeReport,
+  formatDecrpmReply,
+  formatXtVersionReply,
+  isTerminalProtocolReply,
+  registerTerminalProtocolHandlers,
+} from './terminalProtocol';

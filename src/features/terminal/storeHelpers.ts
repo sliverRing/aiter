@@ -13,7 +13,7 @@ import type {
 } from '@/core/contracts/generated';
 import { translate } from '@/core/i18n';
 import { ptyReadTail } from '@/core/ipc';
-import { type SplitNode, collectLeafPaneIds, serializeLayout } from './splitTree';
+import { collectLeafPaneIds, type SplitNode, serializeLayout } from './splitTree';
 import { getWorkbenchBridge } from './workbenchBridge';
 import { readPaneTailSync } from './xtermHelpers';
 

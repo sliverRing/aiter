@@ -1,7 +1,7 @@
 import {
   type ActiveDomZone,
-  type ShortcutSurfaceContext,
   detectActiveShortcutContext,
+  type ShortcutSurfaceContext,
 } from '@/core/shortcuts/contextualShortcuts';
 import { useDatabaseStore } from '@/features/database';
 import { usePeekStore, useWorkbenchPanesStore } from '@/features/peek';

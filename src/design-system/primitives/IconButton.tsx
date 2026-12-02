@@ -1,6 +1,6 @@
 import type { ButtonHTMLAttributes, ReactNode } from 'react';
 
-import { type TooltipSide, encodeTooltipKeys } from './TooltipLayer';
+import { encodeTooltipKeys, type TooltipSide } from './TooltipLayer';
 
 export interface IconButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   label: string;

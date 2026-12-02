@@ -5,8 +5,7 @@ import type {
   GitStatusSnapshot,
   PromptSnippet,
 } from '@/core/contracts/generated';
-import { useI18n } from '@/core/i18n';
-import { formatAppError } from '@/core/i18n';
+import { formatAppError, useI18n } from '@/core/i18n';
 import {
   clipboardSaveImage,
   gitStatus,
@@ -32,8 +31,8 @@ import { useHistoryStore } from '@/features/history';
 import { useTreeStore } from '@/features/sidebar';
 import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
-import { SnippetPopover } from './SnippetPopover';
 import { useDraftStore } from './draftStore';
+import { SnippetPopover } from './SnippetPopover';
 import { collectLeafPaneIds } from './splitTree';
 import { useTerminalStore } from './store';
 import { clipboardEventHasImage } from './xtermHelpers';

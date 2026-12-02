@@ -1,6 +1,4 @@
-import { defineTabModel } from '@/core/workbench/tabRuntime';
 import { useMemo, useRef, useState } from 'react';
-
 import type { DbConnectionConfig, DbTableMeta } from '@/core/contracts/generated';
 import { formatAppError, useI18n } from '@/core/i18n';
 import {
@@ -10,6 +8,7 @@ import {
   ptyExportText,
 } from '@/core/ipc';
 import { useToastStore } from '@/core/toast';
+import { defineTabModel } from '@/core/workbench/tabRuntime';
 import { SkinIcon } from '@/design-system/icons';
 import { IconButton } from '@/design-system/primitives';
 import { type OpenDbTabRequest, usePeekStore } from '@/features/peek';

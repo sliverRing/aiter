@@ -5,14 +5,14 @@ import { formatAppError, useI18n } from '@/core/i18n';
 import { gitWorktreeCreate, normalizeIpcError } from '@/core/ipc';
 import { useToastStore } from '@/core/toast';
 import { CliBrandEmblem, SkinIcon } from '@/design-system/icons';
-import { Keycap, SkinAmbientStage, hasOpenModalInStack } from '@/design-system/primitives';
+import { hasOpenModalInStack, Keycap, SkinAmbientStage } from '@/design-system/primitives';
 import { useHistoryStore } from '@/features/history';
 import { usePresetStore } from '@/features/presets';
 import { useRemoteStore } from '@/features/remote';
 import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
-import { ResumeSkeletonCard } from './ResumeSkeletonCard';
 import { useDraftStore } from './draftStore';
+import { ResumeSkeletonCard } from './ResumeSkeletonCard';
 import { useTerminalStore } from './store';
 import { registerPaneFocusTarget } from './xtermHelpers';
 

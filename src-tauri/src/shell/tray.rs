@@ -160,31 +160,33 @@ pub fn sync_tray(app: &AppHandle, enabled: bool, locale: LocalePreference) -> Re
 
     let icon = load_tray_icon()?;
 
-    let builder = TrayIconBuilder::with_id(TRAY_ID)
-        .icon(icon)
-        .icon_as_template(cfg!(target_os = "macos"))
-        .tooltip("Aiter")
-        .menu(&menu)
-        .show_menu_on_left_click(true)
-        .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click {
-                button_state: MouseButtonState::Down,
-                ..
-            } = event
-            {
-                let app = tray.app_handle();
-                let platform = &app.state::<AppState>().platform;
-                let qt_visible = app
-                    .get_webview_window(QUICK_TERMINAL_LABEL)
-                    .and_then(|win| win.is_visible().ok())
-                    .unwrap_or(false);
-                let recently_hidden = platform.was_blur_hidden_within(Duration::from_millis(450));
-                platform.set_tray_opened_while_qt_visible(qt_visible || recently_hidden);
-            }
-        })
-        .on_menu_event(|app, event| {
-            handle_tray_menu_action(app, event.id().as_ref());
-        });
+    let builder = if cfg!(target_os = "macos") {
+        TrayIconBuilder::with_id(TRAY_ID).icon_templated(icon)
+    } else {
+        TrayIconBuilder::with_id(TRAY_ID).icon(icon)
+    }
+    .tooltip("Aiter")
+    .menu(&menu)
+    .show_menu_on_left_click(true)
+    .on_tray_icon_event(|tray, event| {
+        if let TrayIconEvent::Click {
+            button_state: MouseButtonState::Down,
+            ..
+        } = event
+        {
+            let app = tray.app_handle();
+            let platform = &app.state::<AppState>().platform;
+            let qt_visible = app
+                .get_webview_window(QUICK_TERMINAL_LABEL)
+                .and_then(|win| win.is_visible().ok())
+                .unwrap_or(false);
+            let recently_hidden = platform.was_blur_hidden_within(Duration::from_millis(450));
+            platform.set_tray_opened_while_qt_visible(qt_visible || recently_hidden);
+        }
+    })
+    .on_menu_event(|app, event| {
+        handle_tray_menu_action(app, event.id().as_ref());
+    });
 
     builder
         .build(app)

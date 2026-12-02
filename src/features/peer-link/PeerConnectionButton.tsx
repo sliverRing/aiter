@@ -4,9 +4,9 @@ import { getShortcutKeycaps } from '@/core/shortcuts/registry';
 import { SkinIcon } from '@/design-system/icons';
 import { IconButton } from '@/design-system/primitives';
 import {
-  type PeerHealthTone,
   healthDotClass,
   isPeerReachable,
+  type PeerHealthTone,
   peerState,
   rttTone,
 } from './peerHealth';

@@ -4,7 +4,7 @@ import type { SkinDefinition } from '@/core/contracts/generated';
 import { useI18n } from '@/core/i18n';
 import { SkinBrandEmblem, SkinIcon } from '@/design-system/icons';
 import { SegmentedControl } from '@/design-system/primitives';
-import { type SkinFamily, projectScopedSkinVars } from '@/skins';
+import { projectScopedSkinVars, type SkinFamily } from '@/skins';
 
 export interface SkinPreviewCardProps {
   family: SkinFamily;

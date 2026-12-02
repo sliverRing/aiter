@@ -6,10 +6,10 @@ import { openExternalUrl } from '@/core/ipc';
 import { getShortcutKeycaps, isMacPlatform } from '@/core/shortcuts/registry';
 import { SkinIcon } from '@/design-system/icons';
 import {
+  encodeTooltipKeys,
   FloatingMenu,
   IconButton,
   StatusDot,
-  encodeTooltipKeys,
   useHorizontalTabStrip,
 } from '@/design-system/primitives';
 import { PeerConnectionButton, usePeerLinkStore } from '@/features/peer-link';
@@ -25,9 +25,9 @@ import {
 import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
 import { ACTIVITY_RAIL_WIDTH_PX } from './ActivityRail';
+import { useWindowFullscreen } from './useWindowFullscreen';
 import { WindowCaptionControls } from './WindowCaptionControls';
 import { WindowMenuBar } from './WindowMenuBar';
-import { useWindowFullscreen } from './useWindowFullscreen';
 
 export function Titlebar() {
   const { t } = useI18n();

@@ -44,7 +44,9 @@
   [data-skin-preview="neon"].skin-preview-window {
     border-radius: 8px;
     border: 1px solid rgba(0, 229, 255, 0.3);
-    box-shadow: var(--shadow-floating), inset 0 1px 0 rgba(0, 229, 255, 0.2);
+    box-shadow:
+      var(--shadow-floating),
+      inset 0 1px 0 rgba(0, 229, 255, 0.2);
   }
 
   :root[data-chrome-style="neon"] .skin-card-section {
@@ -170,20 +172,26 @@
   :root[data-chrome-style="neon"] .glass-peek-panel {
     border-radius: 8px;
     border-color: rgba(0, 229, 255, 0.34);
-    box-shadow: var(--shadow-floating), inset 0 1px 0 rgba(0, 229, 255, 0.22);
+    box-shadow:
+      var(--shadow-floating),
+      inset 0 1px 0 rgba(0, 229, 255, 0.22);
   }
 
   :root[data-chrome-style="neon"] .skin-tooltip {
     border-radius: 6px;
     border: 1px solid rgba(0, 229, 255, 0.48);
-    box-shadow: var(--shadow-floating), inset 0 1px 0 rgba(0, 229, 255, 0.22);
+    box-shadow:
+      var(--shadow-floating),
+      inset 0 1px 0 rgba(0, 229, 255, 0.22);
   }
 
   :root[data-chrome-style="neon"] .skin-toast {
     border-radius: 8px;
     background: rgba(14, 19, 36, 0.92);
     border: 1px solid rgba(0, 229, 255, 0.42);
-    box-shadow: var(--shadow-floating), inset 0 1px 0 rgba(0, 229, 255, 0.22);
+    box-shadow:
+      var(--shadow-floating),
+      inset 0 1px 0 rgba(0, 229, 255, 0.22);
   }
 
   :root[data-chrome-style="neon"][data-glass="off"] .skin-toast {

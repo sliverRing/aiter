@@ -43,7 +43,7 @@ vi.mock('./lspClient', () => ({
   },
 }));
 
-import { type TabControllerAdapter, saveTabDocument } from './tabDocumentController';
+import { saveTabDocument, type TabControllerAdapter } from './tabDocumentController';
 import type { GlassTabState } from './tabHelpers';
 
 function makeCodeTab(overrides?: Partial<GlassTabState>): GlassTabState {

@@ -15,11 +15,11 @@ import { useSkinStore } from '@/skins';
 import { GitCommitSyncBar } from './GitCommitSyncBar';
 import { GitExtraSections } from './GitExtraSections';
 import {
+  buildSortedGitChanges,
   GIT_STATUS_BADGE,
   GIT_STATUS_LABEL_KEY,
-  type SortedGitChangeItem,
-  buildSortedGitChanges,
   gitStatusToneClass,
+  type SortedGitChangeItem,
 } from './gitTreeHelpers';
 
 export interface GitChangesListProps {

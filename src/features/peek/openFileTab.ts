@@ -13,11 +13,11 @@ import { useWorkspaceStore } from '@/features/workspace';
 import { loadPeekPayload } from './peekLoader';
 import { isBinaryImagePath } from './previewHelpers';
 import {
-  type TabControllerAdapter,
   setTabDiffScope,
   setTabViewMode,
+  type TabControllerAdapter,
 } from './tabDocumentController';
-import { type GlassTabState, basenameOfPath } from './tabHelpers';
+import { basenameOfPath, type GlassTabState } from './tabHelpers';
 
 export interface FileOpenOptions {
   mode?: PeekViewMode | undefined;

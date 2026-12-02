@@ -90,21 +90,6 @@ export function StructuredPreview({ kind, relPath, content }: StructuredPreviewP
     }
   }, [kind, content]);
 
-  if (kind === 'json') {
-    if (!jsonResult?.ok) {
-      return (
-        <div className="flex h-full items-center justify-center px-6 text-center text-[12px] text-status-deleted">
-          {jsonResult?.error ?? t('peek.jsonInvalid')}
-        </div>
-      );
-    }
-    return (
-      <div className="h-full overflow-auto px-4 py-3 select-text">
-        <JsonTreeNode value={jsonResult.value} depth={0} />
-      </div>
-    );
-  }
-
   const structuredTable = useMemo(() => {
     if (!tableData || tableData.headers.length === 0) return null;
     const cols = tableData.headers.map((label, pos) => ({
@@ -122,6 +107,21 @@ export function StructuredPreview({ kind, relPath, content }: StructuredPreviewP
     }));
     return { cols, rows, truncated: tableData.truncated };
   }, [tableData]);
+
+  if (kind === 'json') {
+    if (!jsonResult?.ok) {
+      return (
+        <div className="flex h-full items-center justify-center px-6 text-center text-[12px] text-status-deleted">
+          {jsonResult?.error ?? t('peek.jsonInvalid')}
+        </div>
+      );
+    }
+    return (
+      <div className="h-full overflow-auto px-4 py-3 select-text">
+        <JsonTreeNode value={jsonResult.value} depth={0} />
+      </div>
+    );
+  }
 
   if (!structuredTable) {
     return (

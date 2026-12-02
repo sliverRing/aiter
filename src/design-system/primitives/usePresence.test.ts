@@ -3,8 +3,8 @@ import { renderToString } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
-  type PresenceSnapshot,
   createPresenceController,
+  type PresenceSnapshot,
   resolvePresenceSnapshot,
   usePresence,
 } from './usePresence';

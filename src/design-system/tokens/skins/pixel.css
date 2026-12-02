@@ -78,7 +78,9 @@
   :root[data-chrome-style="pixel"] .skin-modal,
   [data-skin-preview="pixel"].skin-preview-window {
     border: 1px solid rgba(56, 189, 248, 0.3);
-    box-shadow: inset 0 1px 0 rgba(245, 158, 11, 0.18), var(--shadow-floating);
+    box-shadow:
+      inset 0 1px 0 rgba(245, 158, 11, 0.18),
+      var(--shadow-floating);
   }
 
   :root[data-chrome-style="pixel"] .skin-card-section {
@@ -100,10 +102,15 @@
     inset: 0;
     pointer-events: none;
     z-index: 2;
-    background-image: linear-gradient(#f59e0b, #f59e0b), linear-gradient(#f59e0b, #f59e0b),
+    background-image:
+      linear-gradient(#f59e0b, #f59e0b), linear-gradient(#f59e0b, #f59e0b),
       linear-gradient(#38bdf8, #38bdf8), linear-gradient(#38bdf8, #38bdf8);
     background-size: 4px 4px;
-    background-position: 0 0, 100% 0, 0 100%, 100% 100%;
+    background-position:
+      0 0,
+      100% 0,
+      0 100%,
+      100% 100%;
     background-repeat: no-repeat;
   }
 
@@ -239,7 +246,9 @@
   :root[data-chrome-style="pixel"] .glass-peek-panel {
     border-radius: 2px;
     border: 1px solid rgba(56, 189, 248, 0.32);
-    box-shadow: inset 0 1px 0 rgba(245, 158, 11, 0.18), var(--shadow-floating);
+    box-shadow:
+      inset 0 1px 0 rgba(245, 158, 11, 0.18),
+      var(--shadow-floating);
   }
 
   :root[data-chrome-style="pixel"] .skin-tooltip {

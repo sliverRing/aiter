@@ -323,7 +323,7 @@ export function createTreeStore() {
         ...event.removed,
       ]);
       for (const dir of affectedDirs) {
-        if (dir === '' || expandedDirs[dir] || Boolean(childrenByDir[dir])) {
+        if (dir === '' || expandedDirs[dir] || childrenByDir[dir]) {
           void get().loadDir(dir);
         }
       }

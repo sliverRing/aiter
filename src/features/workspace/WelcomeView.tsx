@@ -6,7 +6,7 @@ import { abbreviatePath } from '@/core/utils';
 import { SkinBrandEmblem, SkinIcon } from '@/design-system/icons';
 import { IconButton, Keycap, SkinAmbientStage } from '@/design-system/primitives';
 import { PeerConnectionButton, usePeerLinkStore } from '@/features/peer-link';
-import { WindowCaptionControls, WindowMenuBar, useWindowFullscreen } from '@/features/shell';
+import { useWindowFullscreen, WindowCaptionControls, WindowMenuBar } from '@/features/shell';
 import { CustomBackgroundStage, useSkinStore } from '@/skins';
 import { useWorkspaceStore } from './store';
 

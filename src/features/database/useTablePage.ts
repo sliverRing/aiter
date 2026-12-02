@@ -1,10 +1,10 @@
+import { type RefObject, useCallback, useEffect, useRef } from 'react';
 import type { TablePageRequest } from '@/core/contracts/generated';
 import { formatAppError, useI18n } from '@/core/i18n';
 import { dbTablePage, normalizeIpcError } from '@/core/ipc';
 import { useToastStore } from '@/core/toast';
 import type { DbGlassTabMeta } from '@/features/peek';
 import { useWorkspaceStore } from '@/features/workspace';
-import { type RefObject, useCallback, useEffect, useRef } from 'react';
 import { useTableRequests, type useTableState } from './tableTabState';
 
 export function useTablePage(

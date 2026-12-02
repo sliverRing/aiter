@@ -209,6 +209,7 @@ export function SshProjectDiscoveryPanel({
               {linkableGlobalHosts.map((gh) => {
                 const checked = gh.pinnedProjectRoots.includes(projectRoot);
                 return (
+                  // biome-ignore lint/a11y/useSemanticElements: row wraps custom Checkbox button
                   <div
                     key={gh.id}
                     onClick={() => void togglePinHost(gh)}
@@ -218,7 +219,6 @@ export function SshProjectDiscoveryPanel({
                         void togglePinHost(gh);
                       }
                     }}
-                    // biome-ignore lint/a11y/useSemanticElements: row wraps custom Checkbox button
                     role="button"
                     tabIndex={0}
                     className="flex cursor-pointer items-center justify-between gap-2 rounded-skin-sm px-2 py-1 text-[11.5px] hover:bg-hover"

@@ -1,6 +1,6 @@
-import type { GitStatusSnapshot } from '@/core/contracts/generated';
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { GitStatusSnapshot } from '@/core/contracts/generated';
 
 function snapshot(branch: string | null): GitStatusSnapshot {
   return {

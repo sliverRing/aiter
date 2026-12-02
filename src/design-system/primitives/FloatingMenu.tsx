@@ -158,6 +158,7 @@ export function FloatingMenu({
   if (!open) return null;
 
   const content = (
+    // biome-ignore lint/a11y/useAriaPropsSupportedByRole: dynamic role defaults to menu/listbox which supports aria-label
     <div
       ref={menuRef}
       role={role}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { type TerminalKeyEventLike, resolveTerminalKeyEvent } from './terminalKeymap';
+import { resolveTerminalKeyEvent, type TerminalKeyEventLike } from './terminalKeymap';
 
 function makeEvent(overrides: Partial<TerminalKeyEventLike> = {}): TerminalKeyEventLike {
   return {

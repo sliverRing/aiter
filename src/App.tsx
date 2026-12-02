@@ -81,7 +81,7 @@ import {
   usePeekStore,
   useWorkbenchPanesStore,
 } from '@/features/peek';
-import { PeerLinkModal, listenPeerLinkEvents, usePeerLinkStore } from '@/features/peer-link';
+import { listenPeerLinkEvents, PeerLinkModal, usePeerLinkStore } from '@/features/peer-link';
 import { InstallRecipeModal, PathRegisterModal, usePresetStore } from '@/features/presets';
 import {
   SshManagerModal,
@@ -93,27 +93,27 @@ import { useSearchStore } from '@/features/search';
 import { SettingsModal, SkinSwitcherModal } from '@/features/settings';
 import {
   ActivityRail,
+  executeAction,
+  requestCloseCurrentWorkspace,
   ShortcutsModal,
   Titlebar,
   ToastOverlay,
-  executeAction,
-  requestCloseCurrentWorkspace,
   useGlobalShortcuts,
 } from '@/features/shell';
 import { FileSidebar, useSftpTreeStore, useTreeStore } from '@/features/sidebar';
 import {
-  DraftBoxModal,
-  QuickTerminalView,
-  SplitTreeView,
   buildLastLayout,
   captureLayoutSyncWithGhostTails,
+  DraftBoxModal,
   evaluateSshSplitRightGuard,
+  QuickTerminalView,
+  SplitTreeView,
   tryInjectDroppedFiles,
   useDraftStore,
   useTerminalStore,
 } from '@/features/terminal';
-import { ConfirmModal, WelcomeView, useWorkspaceStore } from '@/features/workspace';
-import { CustomBackgroundStage, applySkin, useSkinStore } from '@/skins';
+import { ConfirmModal, useWorkspaceStore, WelcomeView } from '@/features/workspace';
+import { applySkin, CustomBackgroundStage, useSkinStore } from '@/skins';
 
 function WorkspaceApp() {
   useGlobalShortcuts();

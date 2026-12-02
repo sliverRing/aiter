@@ -1,25 +1,25 @@
-export { DetachedPeekView } from './DetachedPeekView';
-export { EmbeddedWorkbenchPane } from './EmbeddedWorkbenchPane';
-export { GlassPeekPanel } from './GlassPeekPanel';
-export { MarkdownPreview } from './MarkdownPreview';
-export { StructuredPreview } from './StructuredPreview';
-export { buildCodemirrorTheme } from './cmTheme';
 export { sqlLanguage } from './cmStreamModes';
+export { buildCodemirrorTheme } from './cmTheme';
+export { DetachedPeekView } from './DetachedPeekView';
 export type { FloatingRect, GlassTabKind, PeekDockSide, PeekPresentation } from './detachHelpers';
-export { clampFloatingRect, detectDropZone } from './floatingLayout';
+export { EmbeddedWorkbenchPane } from './EmbeddedWorkbenchPane';
 export type { DropZone, SplitSnapSide } from './floatingLayout';
-export type { DbGlassTabKind, DbGlassTabMeta, GlassTabState } from './tabHelpers';
-export { usePeekStore } from './store';
+export { clampFloatingRect, detectDropZone } from './floatingLayout';
+export { GlassPeekPanel } from './GlassPeekPanel';
+export { lspClient } from './lspClient';
+export { MarkdownPreview } from './MarkdownPreview';
 export { openWorkspaceFile } from './openWorkspaceFile';
+export { StructuredPreview } from './StructuredPreview';
 export type { OpenDbTabRequest, PeekSelection } from './store';
+export { usePeekStore } from './store';
+export type { DocumentSymbol, DocumentSymbolKind } from './symbolOutline';
+export { extractDocumentSymbols } from './symbolOutline';
+export type { DbGlassTabKind, DbGlassTabMeta, GlassTabState } from './tabHelpers';
+export type { WorkbenchSurfaceKind } from './useActiveWorkbenchTab';
 export {
   setActiveWorkbenchSurface,
   useActiveWorkbenchSurface,
   useActiveWorkbenchTab,
 } from './useActiveWorkbenchTab';
-export type { WorkbenchSurfaceKind } from './useActiveWorkbenchTab';
 export { useIdeBridgeContextSync } from './useIdeBridgeContextSync';
 export { useWorkbenchPanesStore } from './workbenchPanesStore';
-export { lspClient } from './lspClient';
-export { extractDocumentSymbols } from './symbolOutline';
-export type { DocumentSymbol, DocumentSymbolKind } from './symbolOutline';

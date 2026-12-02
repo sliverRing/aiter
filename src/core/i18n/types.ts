@@ -9,11 +9,12 @@ export type NoParamMessageKey = {
 }[MessageKey];
 
 // Compile-time guarantee that en-US implements the exact key set of zh-CN.
-type AssertExactKeys<A, B> = Exclude<keyof A, keyof B> extends never
-  ? Exclude<keyof B, keyof A> extends never
-    ? true
-    : never
-  : never;
+type AssertExactKeys<A, B> =
+  Exclude<keyof A, keyof B> extends never
+    ? Exclude<keyof B, keyof A> extends never
+      ? true
+      : never
+    : never;
 
 export const _i18nKeyParityCheck: AssertExactKeys<typeof zhCN, typeof enUS> = true;
 

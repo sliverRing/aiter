@@ -1,5 +1,5 @@
-import type { ActionId } from '@/core/shortcuts/registry';
 import { create } from 'zustand';
+import type { ActionId } from '@/core/shortcuts/registry';
 
 export type ToastTone = 'info' | 'error';
 

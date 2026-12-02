@@ -11,9 +11,9 @@ import {
   useTerminalStore,
 } from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
+import { clampFloatingRect, type DropZone, detectDropZone } from './floatingLayout';
 import { GlassPeekTabBar } from './GlassPeekTabBar';
 import { GlassTabContent } from './GlassTabContent';
-import { type DropZone, clampFloatingRect, detectDropZone } from './floatingLayout';
 import { computeSmartDodgePlacement } from './smartDodge';
 import { type FloatingRect, usePeekStore } from './store';
 import { setActiveWorkbenchSurface } from './useActiveWorkbenchTab';

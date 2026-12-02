@@ -1,20 +1,20 @@
 import {
+  autocompletion,
   type Completion,
   type CompletionContext,
   type CompletionResult,
-  autocompletion,
   closeBrackets,
   closeBracketsKeymap,
   completionKeymap,
 } from '@codemirror/autocomplete';
 import { lintGutter, setDiagnostics } from '@codemirror/lint';
 import type { Extension } from '@codemirror/state';
-import { EditorView, ViewPlugin, type ViewUpdate, hoverTooltip, keymap } from '@codemirror/view';
+import { EditorView, hoverTooltip, keymap, ViewPlugin, type ViewUpdate } from '@codemirror/view';
 
 import { createLexicalCompletionSource } from './cmAutocomplete';
 import {
-  type LspUiStatus,
   detectLspServerForPath,
+  type LspUiStatus,
   lspClient,
   mapLspDiagnosticsToCm,
   offsetToPosition,

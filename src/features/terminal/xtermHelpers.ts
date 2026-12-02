@@ -9,11 +9,11 @@ import {
   sftpUploadTempImage,
 } from '@/core/ipc';
 import {
-  type ResolvedTerminalLinkTarget,
-  type TerminalLinkContext,
   findTerminalLinksInLine,
   formatImagePasteRef,
   parseTerminalLinkTarget,
+  type ResolvedTerminalLinkTarget,
+  type TerminalLinkContext,
   toRelativeFsPath,
   trimSelectionTrailingSpaces,
   wrapBracketedPaste,

@@ -1,12 +1,12 @@
 import { translate } from '@/core/i18n';
 import {
-  type UnlistenFn,
   onLoginStartupChanged,
   onPeerBeamProgress,
   onPeerBeamReceived,
   onPeerLatency,
   onPeerLinkUpdated,
   onPeerPaired,
+  type UnlistenFn,
 } from '@/core/ipc';
 import { useLoginStartupStore } from '@/core/platform/loginStartup';
 import { showToast } from '@/core/toast';

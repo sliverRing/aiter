@@ -23,7 +23,7 @@ import {
 } from '@/core/shortcuts/registry';
 import { useToastStore } from '@/core/toast';
 import { SkinAmbientStage } from '@/design-system/primitives';
-import { WindowCaptionControls, useWindowFullscreen } from '@/features/shell';
+import { useWindowFullscreen, WindowCaptionControls } from '@/features/shell';
 import { useWorkspaceStore } from '@/features/workspace';
 import { applySkin, useSkinStore } from '@/skins';
 import { GlassPeekTabBar } from './GlassPeekTabBar';

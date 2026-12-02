@@ -11,8 +11,8 @@ import type {
 import { formatAppError, translate } from '@/core/i18n';
 import {
   historyAiSessionRead,
-  historyAiSessionTogglePin,
   historyAiSessionsScan,
+  historyAiSessionTogglePin,
   historyCommandDelete,
   historyCommandsSearch,
   historyDraftDelete,

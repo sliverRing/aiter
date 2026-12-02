@@ -7,19 +7,19 @@ import { obsidianProSkin } from './presets/obsidian-pro';
 import { BUILTIN_SKINS } from './presets/registry';
 import { warmPaperSkin } from './presets/warm-paper';
 import {
-  type RgbChannels,
   contrastRatioRgb,
   ensureReadableTerminalRgb,
+  type RgbChannels,
   relativeLuminanceRgb,
   resolveDimTerminalRgb,
 } from './terminalContrastGuard';
 import {
-  TERMINAL_DARK_MIN_CONTRAST_RATIO,
-  TERMINAL_LIGHT_MIN_CONTRAST_RATIO,
-  TERMINAL_MIN_CONTRAST_RATIO,
   buildXtermTheme,
   getAnsiPaletteColor,
   resolveEffectiveMinContrast,
+  TERMINAL_DARK_MIN_CONTRAST_RATIO,
+  TERMINAL_LIGHT_MIN_CONTRAST_RATIO,
+  TERMINAL_MIN_CONTRAST_RATIO,
 } from './terminalTheme';
 
 function parseHexRgb(hex: string): RgbChannels {

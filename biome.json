@@ -1,17 +1,25 @@
 {
   "files": {
-    "ignore": [
-      ".pnpm-store",
-      ".secrets",
-      ".tmp-contracts",
-      "dist",
-      "node_modules",
-      "official-website",
-      "playwright-report",
-      "test-results",
-      "src-tauri/target",
-      "src-tauri/gen",
-      "src/core/contracts/generated"
+    "includes": [
+      "**",
+      "!**/.pnpm-store",
+      "!**/.secrets",
+      "!**/.tmp-contracts",
+      "!**/dist",
+      "!**/node_modules",
+      "!**/official-website",
+      "!**/playwright-report",
+      "!**/test-results",
+      "!**/src-tauri/target",
+      "!**/src-tauri/gen",
+      "!**/src/core/contracts/generated",
+      "!**/dev-docs",
+      "!**/.github",
+      "!**/*.md",
+      "!**/*.yml",
+      "!**/*.yaml",
+      "!**/*.toml",
+      "!**/*.svg"
     ]
   },
   "formatter": {
@@ -19,6 +27,11 @@
     "indentStyle": "space",
     "indentWidth": 2,
     "lineWidth": 100
+  },
+  "css": {
+    "parser": {
+      "tailwindDirectives": true
+    }
   },
   "javascript": {
     "formatter": {
@@ -30,13 +43,24 @@
   "linter": {
     "enabled": true,
     "rules": {
-      "recommended": true,
-      "suspicious": {
-        "noExplicitAny": "error"
+      "preset": "recommended",
+      "a11y": {
+        "noStaticElementInteractions": "off"
+      },
+      "complexity": {
+        "noImportantStyles": "off"
       },
       "correctness": {
+        "noComponentHookFactories": "off",
         "noUnusedImports": "error",
         "noUnusedVariables": "error"
+      },
+      "style": {
+        "noDescendingSpecificity": "off"
+      },
+      "suspicious": {
+        "noArrayIndexKey": "off",
+        "noExplicitAny": "error"
       }
     }
   }

@@ -44,8 +44,8 @@ vi.mock('zustand', async () => {
 import type { ProjectSummary } from '@/core/contracts/generated';
 import { useI18nStore } from '@/core/i18n';
 import { findSkinById, useSkinStore } from '@/skins';
-import { WelcomeView } from './WelcomeView';
 import { useWorkspaceStore } from './store';
+import { WelcomeView } from './WelcomeView';
 
 const RECENT_PROJECTS: ProjectSummary[] = [
   {

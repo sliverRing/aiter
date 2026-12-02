@@ -10,8 +10,8 @@ import type {
 } from '@/core/contracts/generated';
 import { formatAppError, useI18n } from '@/core/i18n';
 import {
-  dbConnectionTest,
   dbConnectionsList,
+  dbConnectionTest,
   dbDriverInstall,
   dbImportCompetitorScan,
   dbParseUri,

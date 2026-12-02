@@ -11,8 +11,8 @@ import type { PeekSelection } from './store';
 import {
   type DbGlassTabKind,
   type GlassTabState,
-  type PeekDiffLayout,
   isGlassTabProdLocked,
+  type PeekDiffLayout,
 } from './tabHelpers';
 
 interface TabBoundaryProps {

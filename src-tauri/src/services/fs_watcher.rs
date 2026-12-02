@@ -112,33 +112,41 @@ impl FsWatcherManager {
                 if cb_cancelled.load(Ordering::Acquire) {
                     return;
                 }
-                let Ok(events) = res else {
+                let Ok(batch) = res else {
                     return;
                 };
                 let mut modified = BTreeSet::new();
                 let mut removed = BTreeSet::new();
                 let mut trigger_git = false;
 
-                for ev in events {
-                    let Ok(rel) = ev.path.strip_prefix(&canon_root) else {
-                        continue;
-                    };
-                    let rel_str = rel.to_string_lossy().replace('\\', "/");
-                    if is_ignored_watch_path(&rel_str) {
-                        continue;
-                    }
-                    trigger_git = true;
-                    if is_git_meta_trigger(&rel_str) {
-                        continue;
-                    }
-                    match fs::symlink_metadata(&ev.path) {
-                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                            removed.insert(rel_str);
+                match batch {
+                    notify_debouncer_mini::DebouncedEventBatch::Events(events) => {
+                        for ev in events {
+                            let Ok(rel) = ev.path.strip_prefix(&canon_root) else {
+                                continue;
+                            };
+                            let rel_str = rel.to_string_lossy().replace('\\', "/");
+                            if is_ignored_watch_path(&rel_str) {
+                                continue;
+                            }
+                            trigger_git = true;
+                            if is_git_meta_trigger(&rel_str) {
+                                continue;
+                            }
+                            match fs::symlink_metadata(&ev.path) {
+                                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                                    removed.insert(rel_str);
+                                }
+                                _ => {
+                                    modified.insert(rel_str);
+                                }
+                            }
                         }
-                        _ => {
-                            modified.insert(rel_str);
-                        }
                     }
+                    notify_debouncer_mini::DebouncedEventBatch::Rescan => {
+                        trigger_git = true;
+                    }
+                    _ => {}
                 }
 
                 if !modified.is_empty() || !removed.is_empty() {

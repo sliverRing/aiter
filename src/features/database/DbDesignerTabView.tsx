@@ -1,6 +1,4 @@
-import { defineTabModel } from '@/core/workbench/tabRuntime';
 import { useEffect } from 'react';
-
 import type {
   DbConnectionConfig,
   DbDesignerColumn,
@@ -10,6 +8,7 @@ import type {
 import { formatAppError, useI18n } from '@/core/i18n';
 import { dbDdlPreview, dbQueryExec, normalizeIpcError } from '@/core/ipc';
 import { useToastStore } from '@/core/toast';
+import { defineTabModel } from '@/core/workbench/tabRuntime';
 import { SkinIcon } from '@/design-system/icons';
 import { Checkbox, IconButton } from '@/design-system/primitives';
 import type { DbGlassTabMeta } from '@/features/peek';

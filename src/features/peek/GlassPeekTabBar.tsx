@@ -4,7 +4,7 @@ import { useI18n } from '@/core/i18n';
 import { parseSftpVirtualRoot } from '@/core/sftpVirtualRoot';
 import { getShortcutKeycaps } from '@/core/shortcuts/registry';
 import { DbTableIcon, FileTypeIcon, SkinIcon } from '@/design-system/icons';
-import { FloatingMenu, encodeTooltipKeys, useHorizontalTabStrip } from '@/design-system/primitives';
+import { encodeTooltipKeys, FloatingMenu, useHorizontalTabStrip } from '@/design-system/primitives';
 import { useSkinStore } from '@/skins';
 import type { PeekDockSide, PeekPresentation } from './store';
 import type { GlassTabState } from './tabHelpers';
@@ -248,6 +248,7 @@ export function GlassPeekTabBar({
               </button>
               {tab.isDirty ? (
                 <span
+                  role="img"
                   aria-label={t('peek.unsavedDotTitle')}
                   className="h-1.5 w-1.5 shrink-0 rounded-full bg-status-modified"
                 />

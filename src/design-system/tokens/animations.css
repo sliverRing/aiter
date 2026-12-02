@@ -175,8 +175,9 @@
   }
 
   .overlay-sheet {
-    transition: opacity var(--duration-panel) var(--ease-snappy), transform var(--duration-panel)
-      var(--ease-snappy);
+    transition:
+      opacity var(--duration-panel) var(--ease-snappy),
+      transform var(--duration-panel) var(--ease-snappy);
   }
 
   .overlay-sheet[data-phase="entering"] {
@@ -196,8 +197,9 @@
   }
 
   .peek-slide {
-    transition: opacity var(--duration-panel) var(--ease-snappy), transform var(--duration-panel)
-      var(--ease-snappy);
+    transition:
+      opacity var(--duration-panel) var(--ease-snappy),
+      transform var(--duration-panel) var(--ease-snappy);
   }
 
   .peek-slide[data-side="right"][data-phase="entering"],
@@ -230,8 +232,9 @@
   }
 
   .drawer-slide-right {
-    transition: opacity var(--duration-panel) var(--ease-snappy), transform var(--duration-panel)
-      var(--ease-snappy);
+    transition:
+      opacity var(--duration-panel) var(--ease-snappy),
+      transform var(--duration-panel) var(--ease-snappy);
   }
 
   .drawer-slide-right[data-phase="entering"],
@@ -246,8 +249,9 @@
   }
 
   .drawer-slide-up {
-    transition: opacity var(--duration-panel) var(--ease-snappy), transform var(--duration-panel)
-      var(--ease-snappy);
+    transition:
+      opacity var(--duration-panel) var(--ease-snappy),
+      transform var(--duration-panel) var(--ease-snappy);
   }
 
   .overlay-sheet[data-phase="entering"],
@@ -273,8 +277,9 @@
   }
 
   .toast-slide {
-    transition: opacity var(--duration-panel) var(--ease-snappy), transform var(--duration-panel)
-      var(--ease-snappy);
+    transition:
+      opacity var(--duration-panel) var(--ease-snappy),
+      transform var(--duration-panel) var(--ease-snappy);
   }
 
   .toast-slide[data-phase="entering"],
@@ -290,8 +295,9 @@
 
   .context-menu-pop {
     transform-origin: top left;
-    transition: opacity var(--duration-fast) var(--ease-snappy), transform var(--duration-fast)
-      var(--ease-snappy);
+    transition:
+      opacity var(--duration-fast) var(--ease-snappy),
+      transform var(--duration-fast) var(--ease-snappy);
   }
 
   .context-menu-pop[data-phase="entering"],
@@ -306,7 +312,9 @@
   }
 
   .skin-tooltip {
-    transition: opacity 120ms var(--ease-snappy), transform 120ms var(--ease-snappy);
+    transition:
+      opacity 120ms var(--ease-snappy),
+      transform 120ms var(--ease-snappy);
     will-change: opacity, transform;
   }
 
@@ -369,8 +377,9 @@
     display: grid;
     grid-template-rows: 0fr;
     opacity: 0;
-    transition: grid-template-rows var(--duration-panel) var(--ease-snappy), opacity
-      var(--duration-fast) var(--ease-snappy);
+    transition:
+      grid-template-rows var(--duration-panel) var(--ease-snappy),
+      opacity var(--duration-fast) var(--ease-snappy);
   }
 
   .accordion-grid[data-open="true"] {
@@ -395,8 +404,10 @@
     width: calc((100% - 4px) / var(--seg-count, 2));
     background: var(--bg-active);
     border-radius: calc(var(--radius-sm) - 2px);
-    transition: transform 210ms var(--ease-tactile), width 210ms var(--ease-tactile), background
-      var(--duration-fast) var(--ease-snappy);
+    transition:
+      transform 210ms var(--ease-tactile),
+      width 210ms var(--ease-tactile),
+      background var(--duration-fast) var(--ease-snappy);
     will-change: transform, width;
     pointer-events: none;
   }
@@ -421,8 +432,11 @@
 
   .sidebar-shell {
     overflow: hidden;
-    transition: width 210ms var(--ease-snappy), opacity 170ms var(--ease-snappy), transform 210ms
-      var(--ease-snappy), margin-right 210ms var(--ease-snappy);
+    transition:
+      width 210ms var(--ease-snappy),
+      opacity 170ms var(--ease-snappy),
+      transform 210ms var(--ease-snappy),
+      margin-right 210ms var(--ease-snappy);
   }
 
   .sidebar-shell[data-collapsed="false"] {

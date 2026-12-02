@@ -1,6 +1,4 @@
-import { defineTabModel } from '@/core/workbench/tabRuntime';
 import { type MouseEvent as ReactMouseEvent, useState } from 'react';
-
 import type {
   DbConnectionConfig,
   DbQueryExecResult,
@@ -9,6 +7,7 @@ import type {
 } from '@/core/contracts/generated';
 import { useI18n } from '@/core/i18n';
 import { dbQueryCancel } from '@/core/ipc';
+import { defineTabModel } from '@/core/workbench/tabRuntime';
 import { SkinIcon } from '@/design-system/icons';
 import { IconButton, useResizeDrag } from '@/design-system/primitives';
 import { useSkinStore } from '@/skins';

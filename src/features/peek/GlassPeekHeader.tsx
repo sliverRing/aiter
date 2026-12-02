@@ -3,9 +3,9 @@ import { useI18n } from '@/core/i18n';
 import { getShortcutKeycaps } from '@/core/shortcuts/registry';
 import { SkinIcon } from '@/design-system/icons';
 import {
+  encodeTooltipKeys,
   SegmentedControl,
   Select,
-  encodeTooltipKeys,
   useHorizontalTabStrip,
 } from '@/design-system/primitives';
 import { useSkinStore } from '@/skins';

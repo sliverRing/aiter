@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
-  SHORTCUT_SHEET_CATALOG,
-  type ShortcutContextSnapshot,
   captureEventKeycaps,
   detectActiveShortcutContext,
   matchesKeycaps,
+  SHORTCUT_SHEET_CATALOG,
+  type ShortcutContextSnapshot,
 } from './contextualShortcuts';
 
 const BASE_SNAPSHOT: ShortcutContextSnapshot = {

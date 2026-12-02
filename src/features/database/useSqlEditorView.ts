@@ -1,24 +1,23 @@
-import {
-  captureEditorSession,
-  restoreEditorSession,
-  useEditorTabSession,
-} from '@/core/workbench/editorTabSession';
-import { type CompletionContext, autocompletion } from '@codemirror/autocomplete';
+import { autocompletion, type CompletionContext } from '@codemirror/autocomplete';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import { bracketMatching } from '@codemirror/language';
 import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search';
 import { Compartment, EditorState } from '@codemirror/state';
 import {
-  EditorView,
   drawSelection,
+  EditorView,
   highlightActiveLine,
   highlightActiveLineGutter,
   keymap,
   lineNumbers,
 } from '@codemirror/view';
 import { useEffect, useMemo, useRef } from 'react';
-
 import type { DbSchemaTree } from '@/core/contracts/generated';
+import {
+  captureEditorSession,
+  restoreEditorSession,
+  useEditorTabSession,
+} from '@/core/workbench/editorTabSession';
 import { buildCodemirrorTheme, sqlLanguage } from '@/features/peek';
 import { useSkinStore } from '@/skins';
 

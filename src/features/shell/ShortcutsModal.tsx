@@ -2,16 +2,16 @@ import { useEffect, useMemo, useState } from 'react';
 
 import { type NoParamMessageKey, useI18n } from '@/core/i18n';
 import {
-  SHORTCUT_SHEET_CATALOG,
-  type ShortcutCategoryId,
-  type ShortcutSheetEntry,
-  type ShortcutSubgroupId,
-  type ShortcutSurfaceContext,
   captureEventKeycaps,
   distributeGroupsIntoTwoColumns,
   formatDisplayKeyToken,
   getSheetEntryKeycaps,
   matchesKeycaps,
+  SHORTCUT_SHEET_CATALOG,
+  type ShortcutCategoryId,
+  type ShortcutSheetEntry,
+  type ShortcutSubgroupId,
+  type ShortcutSurfaceContext,
 } from '@/core/shortcuts/contextualShortcuts';
 import { getPrimaryModPrefix } from '@/core/shortcuts/registry';
 import { type SemanticIconId, SkinIcon } from '@/design-system/icons';

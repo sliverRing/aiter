@@ -34,12 +34,12 @@ import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
 import { GitBranchPopover } from './GitBranchPopover';
 import { GitChangesList } from './GitChangesList';
-import { SidebarViewTabs } from './SidebarViewTabs';
-import { type ContextMenuAction, type ContextMenuState, TreeContextMenu } from './TreeContextMenu';
-import { TreeRow } from './TreeRow';
 import { computeDirGitStatusMap } from './gitTreeHelpers';
 import { refreshGitOnWindowReturn } from './refreshGitOnWindowReturn';
-import { type SidebarViewMode, flattenTreeRows, useSftpTreeStore, useTreeStore } from './store';
+import { SidebarViewTabs } from './SidebarViewTabs';
+import { flattenTreeRows, type SidebarViewMode, useSftpTreeStore, useTreeStore } from './store';
+import { type ContextMenuAction, type ContextMenuState, TreeContextMenu } from './TreeContextMenu';
+import { TreeRow } from './TreeRow';
 
 const SIDEBAR_VIEW_ORDER: Record<SidebarViewMode, number> = {
   tree: 0,

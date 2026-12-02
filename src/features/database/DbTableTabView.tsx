@@ -6,9 +6,6 @@ import {
   useRef,
   useState,
 } from 'react';
-import { type StagedEdit, useTableState } from './tableTabState';
-import { useTablePage } from './useTablePage';
-
 import type {
   CellMutation,
   DbCellValue,
@@ -46,9 +43,9 @@ import { DbSqlCodeBlock } from './DbSqlCodeBlock';
 import { DbTableSqlDrawer } from './DbTableSqlDrawer';
 import { DbTableStructurePane } from './DbTableStructurePane';
 import {
-  type CopyRowFormat,
   buildColumnHeaderTooltip,
   buildTableDdlSnippet,
+  type CopyRowFormat,
   computeAutoFitColumnWidth,
   computeDefaultColumnWidth,
   formatCellCopyText,
@@ -59,6 +56,8 @@ import {
   resolveColumnTypeBadge,
 } from './privacyMask';
 import { useDatabaseStore } from './store';
+import { type StagedEdit, useTableState } from './tableTabState';
+import { useTablePage } from './useTablePage';
 
 export interface DbTableTabViewProps {
   tabId: string;

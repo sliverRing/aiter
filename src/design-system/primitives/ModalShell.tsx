@@ -2,9 +2,9 @@ import { type ReactNode, useEffect, useId, useRef } from 'react';
 
 import { useI18n } from '@/core/i18n';
 import { SkinIcon } from '@/design-system/icons';
+import { hasOpenModalInStack, pushEscapeLayer } from './escapeStack';
 import { IconButton } from './IconButton';
 import { Keycap } from './Keycap';
-import { hasOpenModalInStack, pushEscapeLayer } from './escapeStack';
 
 import type { PresencePhase } from './usePresence';
 
@@ -66,7 +66,6 @@ export function ModalShell({
   const isPalette = variant === 'palette';
 
   return (
-    // biome-ignore lint/a11y/useSemanticElements: portal modal overlay manages custom z-index stack and Escape layering
     <div
       role="dialog"
       aria-modal="true"

@@ -38,7 +38,6 @@ import {
 import { LARGE_FILE_CHUNK_BYTES, loadPeekPayload, toLargeFileChunkState } from './peekLoader';
 import { isBinaryImagePath } from './previewHelpers';
 import {
-  type TabControllerAdapter,
   applyTabDiffHunk,
   discardTabChanges,
   formatTabDocument,
@@ -48,19 +47,20 @@ import {
   saveTabDocument,
   setTabDiffScope,
   setTabViewMode,
+  type TabControllerAdapter,
   toggleTabTailFollow,
 } from './tabDocumentController';
 import {
+  buildHotExitSnapshot,
   type ClosedGlassTab,
   type DbGlassTabKind,
   type DbGlassTabMeta,
   EMPTY_ACTIVE_MIRROR,
+  forwardDbMetaToWorkbench,
   type GlassTabState,
   type LargeFileChunkState,
-  type PeekDiffLayout,
-  buildHotExitSnapshot,
-  forwardDbMetaToWorkbench,
   mergeGlassTabs,
+  type PeekDiffLayout,
   syncActiveTabMirror,
   updateTabById,
 } from './tabHelpers';

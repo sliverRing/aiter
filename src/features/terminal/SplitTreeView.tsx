@@ -1,15 +1,15 @@
-import { type MouseEvent as ReactMouseEvent, Suspense, lazy, useEffect, useRef } from 'react';
+import { lazy, type MouseEvent as ReactMouseEvent, Suspense, useEffect, useRef } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 
 import { useI18n } from '@/core/i18n';
 import { useResizeDrag } from '@/design-system/primitives';
 import { PaneFrame } from './PaneFrame';
 import {
-  type FlatGutterLayout,
   canSplitPaneInTree,
   collectLeafPaneIds,
   computeSplitOverlayLayout,
   computeSplitRatioBounds,
+  type FlatGutterLayout,
   linearRectToStyle,
   resolveLinearDimPx,
 } from './splitTree';

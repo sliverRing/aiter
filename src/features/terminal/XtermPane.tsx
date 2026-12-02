@@ -26,16 +26,16 @@ import {
 import { isMacPlatform } from '@/core/shortcuts/registry';
 import { showToast as showGlobalToast, useToastStore } from '@/core/toast';
 import {
-  type ResolvedTerminalLinkTarget,
-  type TerminalLinkContext,
-  type TerminalProtocolController,
   isTerminalProtocolReply,
   joinFsPath,
   parseOsc7Payload,
   parseOsc52ClipboardPayload,
   pathDirname,
+  type ResolvedTerminalLinkTarget,
   registerTerminalProtocolHandlers,
   resolveColorFgBg,
+  type TerminalLinkContext,
+  type TerminalProtocolController,
   trimSelectionTrailingSpaces,
   wrapBracketedPaste,
 } from '@/core/utils';
@@ -49,38 +49,38 @@ import {
   resolveEffectiveMinContrast,
   useSkinStore,
 } from '@/skins';
+import {
+  areVisibleMarkersEqual,
+  CommandBlockTracker,
+  extractFullBufferText,
+  resolveNextPromptJump,
+  type VisibleCommandMarker,
+} from './commandBlocks';
+import { attachImeInputGuard } from './imeInputGuard';
 import { PaneSearchBar } from './PaneSearchBar';
+import { createPromptTitleTracker, isSessionResetSlashCommand } from './promptTitleTracker';
+import { useTerminalStore } from './store';
+import {
+  canClosePaneInWorkspace,
+  type PaneLaunchSpec,
+  resolveSessionCliKind,
+} from './storeHelpers';
 import {
   type TerminalContextAction,
   TerminalContextMenu,
   type TerminalContextMenuState,
 } from './TerminalContextMenu';
-import { type FailedCommandBannerState, XtermPaneOverlays } from './XtermPaneOverlays';
-import {
-  CommandBlockTracker,
-  type VisibleCommandMarker,
-  areVisibleMarkersEqual,
-  extractFullBufferText,
-  resolveNextPromptJump,
-} from './commandBlocks';
-import { attachImeInputGuard } from './imeInputGuard';
-import { createPromptTitleTracker, isSessionResetSlashCommand } from './promptTitleTracker';
-import { useTerminalStore } from './store';
-import {
-  type PaneLaunchSpec,
-  canClosePaneInWorkspace,
-  resolveSessionCliKind,
-} from './storeHelpers';
 import { createTerminalHoverPopup } from './terminalHoverPopup';
 import { resolveTerminalKeyEvent } from './terminalKeymap';
 import { releaseWebgl } from './webglPool';
+import { type FailedCommandBannerState, XtermPaneOverlays } from './XtermPaneOverlays';
 import {
-  type HoveredLinkState,
   attachTerminalLinkProvider,
   createOsc8LinkHandler,
   createPtyBackpressureWriter,
   createXtermEditHandler,
   extractXtermBufferTail,
+  type HoveredLinkState,
   handleTerminalImagePaste,
   isMetaKeyUp,
   pasteClipboardIntoTerminal,
@@ -93,9 +93,9 @@ import {
 } from './xtermHelpers';
 import { attachPaneWebglAddon, shouldAllowWebglForDisplay } from './xtermRenderer';
 import {
-  type ResizeSettleController,
   createResizeSettleController,
   measureTerminalPixels,
+  type ResizeSettleController,
 } from './xtermResizeSettle';
 import { createSessionBinder } from './xtermSessionBinder';
 

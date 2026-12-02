@@ -1,6 +1,6 @@
-import { type Page, test as base, expect } from '@playwright/test';
+import { test as base, expect, type Page } from '@playwright/test';
 
-import { type MockHarnessSeed, createDefaultMockSeed } from './mockWorkspaceData';
+import { createDefaultMockSeed, type MockHarnessSeed } from './mockWorkspaceData';
 import { installTauriHarness } from './tauriMockInit';
 
 export interface AiterFixtures {

@@ -52,7 +52,7 @@ vi.mock('@/core/ipc', () => ({
 }));
 
 import { useSftpTreeStore, useTreeStore } from '@/features/sidebar';
-import { WelcomeView, useWorkspaceStore } from '@/features/workspace';
+import { useWorkspaceStore, WelcomeView } from '@/features/workspace';
 import { ActivityRail } from './ActivityRail';
 import { Titlebar } from './Titlebar';
 

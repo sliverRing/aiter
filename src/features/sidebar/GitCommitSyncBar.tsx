@@ -90,7 +90,7 @@ export function GitCommitSyncBar({
       return;
     }
     if (committing || syncingAction !== null) return;
-    if (amend && ahead === 0 && Boolean(upstream)) {
+    if (amend && ahead === 0 && upstream) {
       requestConfirm({
         title: t('git.amendPushedConfirmTitle'),
         body: t('git.amendPushedConfirmBody'),

@@ -57,9 +57,7 @@ export function hasAnyOpenModal(): boolean {
   );
 }
 
-export async function closeCurrentWorkspace(opts?: {
-  fromConfirm?: boolean;
-}): Promise<boolean> {
+export async function closeCurrentWorkspace(opts?: { fromConfirm?: boolean }): Promise<boolean> {
   const ws = useWorkspaceStore.getState();
   const term = useTerminalStore.getState();
   if (ws.projectRoot && ws.workspaceKind !== 'remote-sftp') {

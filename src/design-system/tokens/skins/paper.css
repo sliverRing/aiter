@@ -35,7 +35,9 @@
   [data-skin-preview="paper"].skin-preview-window {
     border-radius: 8px;
     border: 1px solid rgba(26, 24, 22, 0.14);
-    box-shadow: var(--shadow-floating), inset 0 0 0 4px rgba(194, 59, 34, 0.045);
+    box-shadow:
+      var(--shadow-floating),
+      inset 0 0 0 4px rgba(194, 59, 34, 0.045);
   }
 
   :root[data-chrome-style="paper"] .skin-card-section {
@@ -183,7 +185,9 @@
 
   :root[data-chrome-style="paper"] .glass-peek-panel {
     border-color: rgba(26, 24, 22, 0.16);
-    box-shadow: var(--shadow-floating), inset 0 1px 0 rgba(255, 254, 252, 0.9);
+    box-shadow:
+      var(--shadow-floating),
+      inset 0 1px 0 rgba(255, 254, 252, 0.9);
   }
 
   :root[data-chrome-style="paper"] .skin-tooltip {
@@ -195,7 +199,9 @@
     border-radius: 8px;
     background: rgba(255, 253, 249, 0.94);
     border: 1px solid rgba(26, 24, 22, 0.18);
-    box-shadow: var(--shadow-floating), inset 0 1px 0 rgba(255, 254, 252, 0.9);
+    box-shadow:
+      var(--shadow-floating),
+      inset 0 1px 0 rgba(255, 254, 252, 0.9);
   }
 
   :root[data-chrome-style="paper"] .glass-pill[data-active="true"] {

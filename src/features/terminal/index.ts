@@ -1,17 +1,31 @@
-export { getWorkbenchBridge, registerWorkbenchBridge } from './workbenchBridge';
+// biome-ignore assist/source/organizeImports: keep workbenchBridge before SplitTreeView to avoid circular initialization TDZ
 export type { WorkbenchBridge } from './workbenchBridge';
+export { getWorkbenchBridge, registerWorkbenchBridge } from './workbenchBridge';
 export {
   buildAdversarialReviewPrompt,
   buildHandoffBriefPrompt,
   pickRivalAiPane,
 } from './crossAgentHandoff';
 export { DraftBoxModal } from './DraftBoxModal';
+export { useDraftStore } from './draftStore';
 export { PaneFrame } from './PaneFrame';
 export { PaneSplitButtons, type PaneSplitChecks } from './PaneSplitButtons';
+export { createPromptTitleTracker, summarizePromptForTitle } from './promptTitleTracker';
 export { QuickLauncher } from './QuickLauncher';
 export { QuickTerminalView } from './QuickTerminalView';
 export { SplitTreeView } from './SplitTreeView';
-export { useDraftStore } from './draftStore';
+export type { SplitNode } from './splitTree';
+export { collectLeafPaneIds, containsPane } from './splitTree';
+export type { SshSplitGuardTerminalSlice } from './sshSplitGuard';
+export { evaluateSshSplitRightGuard } from './sshSplitGuard';
+export type { PendingExactSessionLaunch } from './store';
+export { useTerminalStore } from './store';
+export type {
+  CrossWindowExactLaunch,
+  PaneLaunchSpec,
+  PaneModel,
+  TerminalTab,
+} from './storeHelpers';
 export {
   aggregateTabStatus,
   attachCrossWindowExactLaunchListener,
@@ -30,25 +44,12 @@ export {
   resolveSessionCliKind,
   writeCrossWindowExactLaunch,
 } from './storeHelpers';
-export type {
-  CrossWindowExactLaunch,
-  PaneLaunchSpec,
-  PaneModel,
-  TerminalTab,
-} from './storeHelpers';
-export { collectLeafPaneIds, containsPane } from './splitTree';
-export type { SplitNode } from './splitTree';
-export { useTerminalStore } from './store';
-export type { PendingExactSessionLaunch } from './store';
-export { createPromptTitleTracker, summarizePromptForTitle } from './promptTitleTracker';
-export { evaluateSshSplitRightGuard } from './sshSplitGuard';
-export type { SshSplitGuardTerminalSlice } from './sshSplitGuard';
+export { XtermPane } from './XtermPane';
 export {
-  type PaneEditHandler,
   focusPaneDomSync,
+  type PaneEditHandler,
   registerPaneEditHandler,
   registerPaneFocusTarget,
   runPaneEditAction,
   tryInjectDroppedFiles,
 } from './xtermHelpers';
-export { XtermPane } from './XtermPane';

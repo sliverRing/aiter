@@ -11,20 +11,19 @@ import { getShortcutKeycaps } from '@/core/shortcuts/registry';
 import { useToastStore } from '@/core/toast';
 import { formatRelativeCwd, resolveHomeFallback } from '@/core/utils';
 import { SkinIcon } from '@/design-system/icons';
-import { StatusDot, encodeTooltipKeys } from '@/design-system/primitives';
+import { encodeTooltipKeys, StatusDot } from '@/design-system/primitives';
 import { usePresetStore } from '@/features/presets';
 import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
-import { PaneSplitButtons, type PaneSplitChecks } from './PaneSplitButtons';
-import { QuickLauncher } from './QuickLauncher';
-import { XtermPane } from './XtermPane';
 import { buildHandoffBriefPrompt, pickRivalAiPane } from './crossAgentHandoff';
 import { useDraftStore } from './draftStore';
+import { PaneSplitButtons, type PaneSplitChecks } from './PaneSplitButtons';
+import { QuickLauncher } from './QuickLauncher';
 import { collectLeafPaneIds } from './splitTree';
 import { useTerminalStore } from './store';
 import { canClosePaneInWorkspace } from './storeHelpers';
-import { focusPaneDomSync } from './xtermHelpers';
-import { readPaneTailSync } from './xtermHelpers';
+import { XtermPane } from './XtermPane';
+import { focusPaneDomSync, readPaneTailSync } from './xtermHelpers';
 
 export interface PaneFrameProps {
   paneId: string;

@@ -13,9 +13,9 @@ import { windowDetachPeek } from '@/core/ipc';
 import { pushClosedHistory } from '@/core/shortcuts/closedItemsHistory';
 import { isSameFsPath } from '@/core/utils';
 import {
-  type TerminalTab,
   collectLeafPaneIds,
   registerWorkbenchBridge,
+  type TerminalTab,
   useTerminalStore,
 } from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
@@ -32,7 +32,6 @@ import { loadPeekPayload } from './peekLoader';
 import type { OpenDbTabRequest, PeekSelection } from './store';
 import { usePeekStore } from './store';
 import {
-  type TabControllerAdapter,
   applyTabDiffHunk,
   discardTabChanges,
   formatTabDocument,
@@ -42,14 +41,15 @@ import {
   saveTabDocument,
   setTabDiffScope,
   setTabViewMode,
+  type TabControllerAdapter,
   toggleTabTailFollow,
 } from './tabDocumentController';
 import {
+  buildHotExitSnapshot,
   type DbGlassTabKind,
   type DbGlassTabMeta,
   type GlassTabState,
   type PeekDiffLayout,
-  buildHotExitSnapshot,
   registerWorkbenchDbMetaForwarder,
   updateTabById,
 } from './tabHelpers';

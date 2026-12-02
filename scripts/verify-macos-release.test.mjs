@@ -139,17 +139,15 @@ for (const [failure, change] of [
   });
 }
 
-test(
-  'both release signing steps stop immediately without credentials',
-  { skip: process.platform === 'win32' },
-  () => {
-    for (const file of ['ci-macos-signing.sh', 'ci-notarize-dmg.sh']) {
-      const attempt = spawnSync('bash', [`scripts/${file}`], {
-        env: { PATH: process.env.PATH },
-        encoding: 'utf8',
-      });
-      assert.notEqual(attempt.status, 0);
-      assert.match(attempt.stderr, /APPLE_(?:CERTIFICATE|SIGNING_IDENTITY)/);
-    }
-  },
-);
+test('both release signing steps stop immediately without credentials', {
+  skip: process.platform === 'win32',
+}, () => {
+  for (const file of ['ci-macos-signing.sh', 'ci-notarize-dmg.sh']) {
+    const attempt = spawnSync('bash', [`scripts/${file}`], {
+      env: { PATH: process.env.PATH },
+      encoding: 'utf8',
+    });
+    assert.notEqual(attempt.status, 0);
+    assert.match(attempt.stderr, /APPLE_(?:CERTIFICATE|SIGNING_IDENTITY)/);
+  }
+});

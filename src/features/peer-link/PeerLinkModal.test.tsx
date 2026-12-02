@@ -79,11 +79,11 @@ vi.mock('zustand', async () => {
   };
 });
 
+import { shouldAnnounceInThisWindow } from './events';
 import { KvmTopologyCard } from './KvmTopologyCard';
 import { PeerBeamPanel, resolveBeamTargetSelection, submitTextBeamDraft } from './PeerBeamPanel';
 import { PeerConnectionButton, peerConnectionSummary } from './PeerConnectionButton';
 import { PeerDevicesTab } from './PeerDevicesTab';
-import { shouldAnnounceInThisWindow } from './events';
 import { usePeerLinkStore } from './store';
 
 function sampleSnapshot(): PeerLinkStatusSnapshot {

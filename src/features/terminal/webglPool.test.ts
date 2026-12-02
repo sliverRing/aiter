@@ -1,17 +1,17 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
-  MAX_ACTIVE_WEBGL_CONTEXTS,
-  MAX_WEBGL_LOSS_RETRIES,
-  WEBGL_LOSS_COOLDOWN_MS,
   acquireWebgl,
   getActiveWebglPaneIds,
   installWebgl2PrecisionPatch,
   isWebglBlocked,
+  MAX_ACTIVE_WEBGL_CONTEXTS,
+  MAX_WEBGL_LOSS_RETRIES,
   markWebglContextLost,
   resetWebglPoolForTests,
   touchWebgl,
   upgradeWebgl2FragmentPrecision,
+  WEBGL_LOSS_COOLDOWN_MS,
 } from './webglPool';
 import {
   HIDPI_WEBGL_TRANSPARENCY_MIN_DPR,

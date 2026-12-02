@@ -2,14 +2,14 @@ import type { LayoutDirection } from '@/core/contracts/generated';
 import { translate } from '@/core/i18n';
 import { showToast } from '@/core/toast';
 import {
-  MAX_PANES_PER_TAB,
-  type SplitViewportSize,
   canSplitPaneInTree,
   collectLeafPaneIds,
   containsPane,
+  MAX_PANES_PER_TAB,
+  type SplitViewportSize,
   splitLeaf,
 } from './splitTree';
-import { type PaneModel, type TerminalTab, nextUid } from './storeHelpers';
+import { nextUid, type PaneModel, type TerminalTab } from './storeHelpers';
 
 export function makeEmptyPane(
   title = translate()('terminal.newPaneTitle'),

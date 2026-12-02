@@ -2,9 +2,9 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   CommandBlockTracker,
-  type TerminalLikeForBlocks,
   extractFullBufferText,
   resolveNextPromptJump,
+  type TerminalLikeForBlocks,
 } from './commandBlocks';
 
 function createMockTerminal() {

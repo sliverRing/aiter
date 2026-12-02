@@ -1,6 +1,6 @@
 import type { WorkspaceKind } from '@/core/contracts/generated';
 import type { SshSplitRightGuard } from '@/core/sftpVirtualRoot';
-import { type SplitViewportSize, canSplitPaneInTree } from './splitTree';
+import { canSplitPaneInTree, type SplitViewportSize } from './splitTree';
 import type { PaneModel, TerminalTab } from './storeHelpers';
 
 export interface SshSplitGuardTerminalSlice {

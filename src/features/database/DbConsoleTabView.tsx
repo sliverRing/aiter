@@ -1,6 +1,4 @@
-import { defineTabModel } from '@/core/workbench/tabRuntime';
 import { type MouseEvent as ReactMouseEvent, useCallback, useEffect, useState } from 'react';
-
 import type {
   DbConnectionConfig,
   DbQueryExecResult,
@@ -15,6 +13,7 @@ import {
 } from '@/core/ipc';
 import { getShortcutKeycaps } from '@/core/shortcuts/registry';
 import { copyWithToast } from '@/core/utils';
+import { defineTabModel } from '@/core/workbench/tabRuntime';
 import { SkinIcon } from '@/design-system/icons';
 import {
   IconButton,

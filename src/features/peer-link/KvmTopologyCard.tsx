@@ -19,7 +19,7 @@ import {
   Switch,
 } from '@/design-system/primitives';
 import { useSkinStore } from '@/skins';
-import { KvmDisplayStage, formatPeerPlatform } from './KvmDisplayStage';
+import { formatPeerPlatform, KvmDisplayStage } from './KvmDisplayStage';
 import {
   captureIssueLabel,
   isPeerReachable,

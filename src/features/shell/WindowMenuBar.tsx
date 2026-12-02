@@ -36,7 +36,7 @@ export interface WindowMenuBarProps {
 
 function isEditableElement(el: Element | null): boolean {
   if (!el) return false;
-  if (el.classList.contains('xterm-helper-textarea') || Boolean(el.closest('.xterm'))) {
+  if (el.classList.contains('xterm-helper-textarea') || el.closest('.xterm')) {
     return false;
   }
   const tag = el.tagName;

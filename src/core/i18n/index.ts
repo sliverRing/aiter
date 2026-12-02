@@ -154,5 +154,5 @@ const PEER_DETAIL_CODES = new Set<ErrorCode>([
   'INTERNAL_ERROR',
 ]);
 
-export { resolveSystemLocale, useI18nStore };
 export type { MessageKey, NoParamMessageKey, SupportedLocale, TranslateFn };
+export { resolveSystemLocale, useI18nStore };

@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -123,7 +123,14 @@ async fn forty_nine_mib_file_streams_over_quic_loopback() -> TestResult {
         assert_eq!(std::fs::metadata(&dst)?.len(), SIZE as u64);
         let mut actual_hash = Sha256::new();
         let mut reader = File::open(&dst)?;
-        std::io::copy(&mut reader, &mut actual_hash)?;
+        let mut buf = [0_u8; 8_192];
+        loop {
+            let n = reader.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            actual_hash.update(&buf[..n]);
+        }
         let actual_digest: [u8; 32] = actual_hash.finalize().into();
         assert_eq!(actual_digest, expected_digest);
 

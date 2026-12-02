@@ -33,23 +33,19 @@ import {
 import { useWorkspaceStore } from '@/features/workspace';
 import { useDraftStore } from './draftStore';
 import {
-  type SplitViewportSize,
   canSplitPaneInTree,
   collectLeafPaneIds,
   containsPane,
   hydrateLayout,
   removeLeaf,
+  type SplitViewportSize,
   splitLeaf,
   updateSplitRatio,
 } from './splitTree';
 import {
+  attachCrossWindowExactLaunchListener,
   type ClosedPane,
   type CrossWindowExactLaunch,
-  type PaneLaunchSpec,
-  type PaneModel,
-  type ResumeFallbackReason,
-  type TerminalTab,
-  attachCrossWindowExactLaunchListener,
   canClosePaneInWorkspace,
   canCloseTabInWorkspace,
   captureLayoutSyncWithGhostTails,
@@ -63,6 +59,10 @@ import {
   listAttentionPanes,
   nextDefaultViewTitle,
   nextUid,
+  type PaneLaunchSpec,
+  type PaneModel,
+  type ResumeFallbackReason,
+  type TerminalTab,
   tryBuildAutoResumeLaunchSpec,
 } from './storeHelpers';
 import {

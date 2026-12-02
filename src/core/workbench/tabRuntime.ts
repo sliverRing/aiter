@@ -1,4 +1,4 @@
-import { type SetStateAction, createContext, useContext, useRef } from 'react';
+import { createContext, type SetStateAction, useContext, useRef } from 'react';
 import { createStore, useStore } from 'zustand';
 
 /** A tab keeps this identity when moved between workbench surfaces in the same window. */

@@ -1,18 +1,13 @@
-import {
-  captureEditorSession,
-  restoreEditorSession,
-  useEditorTabSession,
-} from '@/core/workbench/editorTabSession';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { bracketMatching, foldGutter, foldKeymap, indentOnInput } from '@codemirror/language';
 import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search';
 import { Compartment, EditorState, StateEffect, StateField } from '@codemirror/state';
 import {
+  crosshairCursor,
   Decoration,
   type DecorationSet,
-  EditorView,
-  crosshairCursor,
   drawSelection,
+  EditorView,
   highlightActiveLine,
   highlightActiveLineGutter,
   keymap,
@@ -20,6 +15,11 @@ import {
   rectangularSelection,
 } from '@codemirror/view';
 import { useEffect, useRef } from 'react';
+import {
+  captureEditorSession,
+  restoreEditorSession,
+  useEditorTabSession,
+} from '@/core/workbench/editorTabSession';
 
 import { useSkinStore } from '@/skins';
 import { loadLanguageExtension } from './cmLanguages';

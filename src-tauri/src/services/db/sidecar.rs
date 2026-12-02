@@ -110,7 +110,11 @@ pub fn compute_file_sha256(path: &Path) -> Result<String, AppError> {
         }
         hasher.update(&buf[..n]);
     }
-    Ok(format!("{:x}", hasher.finalize()))
+    let mut hex = String::with_capacity(64);
+    for byte in hasher.finalize() {
+        let _ = std::fmt::Write::write_fmt(&mut hex, format_args!("{byte:02x}"));
+    }
+    Ok(hex)
 }
 
 pub struct SidecarRegistry {

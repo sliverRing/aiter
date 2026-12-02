@@ -24,9 +24,8 @@ import {
   windowSetTitle,
 } from '@/core/ipc';
 import { isRemoteFsRoot } from '@/core/sftpVirtualRoot';
-import { abbreviatePath, resolveHomeFallback } from '@/core/utils';
-
 import type { ShortcutSurfaceContext } from '@/core/shortcuts/contextualShortcuts';
+import { abbreviatePath, resolveHomeFallback } from '@/core/utils';
 
 export type SettingsTabId = 'general' | 'appearance' | 'cli' | 'advanced';
 export type ProjectRailDomain = 'project' | 'remote' | 'database';
