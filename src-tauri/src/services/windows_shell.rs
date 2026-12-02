@@ -7,9 +7,9 @@ use super::shell_integration::PreparedShellLaunch;
 pub const RUN_PTY_COMMAND: &str = "--run-pty-command";
 const ARGV_ENV_PREFIX: &str = "AITER_PTY_ARGV_";
 const RUNNER_ENV: &str = "AITER_PTY_RUNNER";
-const CMD_ENV_PREFIX: &str = "if defined AITER_EXTRA_PATH_DIR set PATH=%AITER_EXTRA_PATH_DIR%;%PATH%&if defined AITER_COLORFGBG if not defined COLORFGBG set COLORFGBG=%AITER_COLORFGBG%&";
+const CMD_ENV_PREFIX: &str = "if defined AITER_EXTRA_PATH_DIR set PATH=%AITER_EXTRA_PATH_DIR%;%PATH%&if defined AITER_OMNI_BIN_DIR set PATH=%AITER_OMNI_BIN_DIR%;%PATH%&if defined AITER_COLORFGBG if not defined COLORFGBG set COLORFGBG=%AITER_COLORFGBG%&";
 const CMD_PROMPT_SUFFIX: &str = "prompt $E]9;9;$P$E\\$P$G";
-const PWSH_ENV_INIT: &str = "if ($env:AITER_EXTRA_PATH_DIR) { $env:PATH = $env:AITER_EXTRA_PATH_DIR + ';' + $env:PATH }; if ($env:AITER_COLORFGBG -and -not $env:COLORFGBG) { $env:COLORFGBG = $env:AITER_COLORFGBG }";
+const PWSH_ENV_INIT: &str = "if ($env:AITER_EXTRA_PATH_DIR) { $env:PATH = $env:AITER_EXTRA_PATH_DIR + ';' + $env:PATH }; if ($env:AITER_OMNI_BIN_DIR) { $env:PATH = $env:AITER_OMNI_BIN_DIR + ';' + $env:PATH }; if ($env:AITER_COLORFGBG -and -not $env:COLORFGBG) { $env:COLORFGBG = $env:AITER_COLORFGBG }";
 const PWSH_PROMPT_INIT: &str = "$script:__aiterPrompt = $function:prompt; function global:prompt { $ok = $?; $c = if ($ok) { 0 } elseif ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { $LASTEXITCODE } else { 1 }; $e = [char]27; $b = [char]7; $p = (Get-Location).ProviderPath; [Console]::Write($e + ']133;D;' + $c + $b + $e + ']9;9;' + $p + $b + $e + ']133;A' + $b); $o = if ($script:__aiterPrompt) { & $script:__aiterPrompt } else { 'PS ' + $p + '> ' }; $o + $e + ']133;B' + $b }";
 
 #[derive(Clone, Copy)]
@@ -177,6 +177,12 @@ pub fn prepare_bash_cli_with_runner(
            if command -v cygpath >/dev/null 2>&1; then __aiter_extra=$(cygpath -u \"$__aiter_extra\"); fi; \
            export PATH=\"$__aiter_extra:$PATH\"; \
            unset __aiter_extra; \
+         fi; \
+         if [ -n \"${{AITER_OMNI_BIN_DIR:-}}\" ]; then \
+           __aiter_omni=\"$AITER_OMNI_BIN_DIR\"; \
+           if command -v cygpath >/dev/null 2>&1; then __aiter_omni=$(cygpath -u \"$__aiter_omni\"); fi; \
+           export PATH=\"$__aiter_omni:$PATH\"; \
+           unset __aiter_omni; \
          fi; \
          if [ -n \"${{AITER_COLORFGBG:-}}\" ]; then export COLORFGBG=\"$AITER_COLORFGBG\"; fi; \
          MSYS_NO_PATHCONV=1 \"$AITER_PTY_RUNNER\" {RUN_PTY_COMMAND} {count}; \

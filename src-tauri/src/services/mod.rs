@@ -1,4 +1,5 @@
 pub mod ansi;
+pub mod ansi_line;
 pub mod ansi_osc7501;
 pub mod clipboard_service;
 pub mod config_io;
@@ -20,6 +21,7 @@ pub mod ide_bridge;
 pub mod install_recipes;
 pub mod lsp_manager;
 pub mod notify_service;
+pub mod omni;
 #[cfg(not(windows))]
 pub mod path_register;
 #[cfg(windows)]
@@ -28,6 +30,7 @@ pub mod path_register;
 pub mod peer_link;
 pub mod platform;
 pub mod presets_builtin;
+pub(crate) mod pty_launch;
 pub mod pty_runner;
 pub mod pty_service;
 pub mod sftp_provider;

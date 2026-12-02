@@ -34,9 +34,7 @@ export interface GitChangesListProps {
   filterQuery: string;
   selectedPath: string | null;
   onSelectChange: (relPath: string, scope?: GitDiffScope) => void;
-  onOpenCode: (relPath: string) => void;
   onSendToTerminal: (relPath: string) => void;
-  onDiscard: (relPath: string, status: GitFileStatus) => void;
   onMutated?: (() => void) | undefined;
 }
 
@@ -52,9 +50,7 @@ export function GitChangesList({
   filterQuery,
   selectedPath,
   onSelectChange,
-  onOpenCode,
   onSendToTerminal,
-  onDiscard,
   onMutated,
 }: GitChangesListProps) {
   const { t } = useI18n();
@@ -162,27 +158,6 @@ export function GitChangesList({
         </button>
 
         <div className="skin-floating-actions pointer-events-none absolute top-1/2 right-6 z-10 flex -translate-y-1/2 items-center gap-0.5 rounded-skin-sm px-1 py-0.5 opacity-0 transition-opacity duration-120 group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100">
-          {group === 'staged' ? (
-            <button
-              type="button"
-              aria-label={t('git.unstageFileAria')}
-              data-tooltip={t('git.unstageFileAria')}
-              onClick={() => void handleUnstage([item.relPath])}
-              className="cursor-pointer rounded-[4px] px-1 font-mono text-[11px] font-bold text-muted hover:bg-hover hover:text-primary"
-            >
-              -
-            </button>
-          ) : (
-            <button
-              type="button"
-              aria-label={t('git.stageFileAria')}
-              data-tooltip={t('git.stageFileAria')}
-              onClick={() => void handleStage([item.relPath])}
-              className="cursor-pointer rounded-[4px] p-0.5 text-muted hover:bg-hover hover:text-status-added"
-            >
-              <SkinIcon name="plus" size={14} packId={packId} />
-            </button>
-          )}
           <button
             type="button"
             aria-label={t('sidebar.menu.sendToTerminal')}
@@ -192,26 +167,6 @@ export function GitChangesList({
           >
             <SkinIcon name="send-to-terminal" size={14} packId={packId} />
           </button>
-          <button
-            type="button"
-            aria-label={t('peek.viewCodeAria')}
-            data-tooltip={t('peek.viewCodeAria')}
-            onClick={() => onOpenCode(item.relPath)}
-            className="cursor-pointer rounded-[4px] p-0.5 text-muted hover:bg-hover hover:text-primary"
-          >
-            <SkinIcon name="view-code" size={14} packId={packId} />
-          </button>
-          {group === 'worktree' ? (
-            <button
-              type="button"
-              aria-label={t('peek.discardAria')}
-              data-tooltip={t('peek.discardAria')}
-              onClick={() => onDiscard(item.relPath, item.status)}
-              className="cursor-pointer rounded-[4px] p-0.5 text-muted hover:bg-hover hover:text-status-deleted"
-            >
-              <SkinIcon name="discard" size={14} packId={packId} />
-            </button>
-          ) : null}
         </div>
 
         {item.pulsing ? <span className="fs-pulse-dot h-1.5 w-1.5 shrink-0 rounded-full" /> : null}

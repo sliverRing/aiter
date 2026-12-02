@@ -1,0 +1,690 @@
+use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use chrono::Utc;
+use serde_json::json;
+
+use super::dispatcher::{OmniDispatcher, OmniHostBridge, OmniRequestMeta};
+use super::{OmniDialogueBroker, WorkspaceMirrorRegistry};
+use crate::contracts::{
+    LayoutDirection, OmniActionEvent, OmniDialoguePromptEvent, OmniDialogueReplyRequest,
+    OmniGlassSnapshot, OmniNotifyEvent, OmniPaneMirrorInput, OmniPaneMode, OmniReviewLineComment,
+    OmniReviewPromptEvent, OmniReviewReplyRequest, OmniSplitNode, OmniTabMirror,
+    OmniWindowMirrorSyncRequest, PaneStatus, PtySpawnRequest, PtySpawnResponse, PtyTailResponse,
+    SshEnvTag, WorkspaceKind,
+};
+use crate::error::{AppError, ErrorCode};
+use crate::services::env_probe::EnvService;
+use crate::services::platform::secret_store::InMemorySecretStore;
+use crate::services::pty_runner::{PtyEventSink, PtyOutputSink};
+use crate::services::pty_service::{PtyManager, PtyReadSlice, PtyRuntimeSnapshot};
+use crate::services::ssh_service::SshHostService;
+
+#[derive(Default)]
+struct DispatcherTestPty {
+    writes: Mutex<Vec<(String, Vec<u8>)>>,
+    runtimes: Mutex<HashMap<String, PtyRuntimeSnapshot>>,
+    slices: Mutex<HashMap<String, PtyReadSlice>>,
+}
+
+impl DispatcherTestPty {
+    fn set_runtime(&self, snap: PtyRuntimeSnapshot) {
+        if let Ok(mut g) = self.runtimes.lock() {
+            g.insert(snap.pty_id.clone(), snap);
+        }
+    }
+
+    fn set_slice(&self, slice: PtyReadSlice) {
+        if let Ok(mut g) = self.slices.lock() {
+            g.insert(slice.pty_id.clone(), slice);
+        }
+    }
+
+    fn take_writes(&self) -> Vec<(String, Vec<u8>)> {
+        self.writes
+            .lock()
+            .map_or_default(|mut g| std::mem::take(&mut *g))
+    }
+}
+
+impl PtyManager for DispatcherTestPty {
+    fn spawn(
+        &self,
+        _: &PtySpawnRequest,
+        _: Arc<dyn PtyOutputSink>,
+        _: Arc<dyn PtyEventSink>,
+    ) -> Result<PtySpawnResponse, AppError> {
+        Err(AppError::new(ErrorCode::InternalError, "unused"))
+    }
+    fn write(&self, pty_id: &str, data: &[u8]) -> Result<(), AppError> {
+        if let Ok(mut g) = self.writes.lock() {
+            g.push((pty_id.to_string(), data.to_vec()));
+        }
+        Ok(())
+    }
+    fn write_batch(&self, _: &[String], _: &[u8]) -> Result<(), AppError> {
+        Ok(())
+    }
+    fn resize(&self, _: &str, _: u16, _: u16, _: u16, _: u16) -> Result<(), AppError> {
+        Ok(())
+    }
+    fn kill(&self, _: &str) -> Result<(), AppError> {
+        Ok(())
+    }
+    fn ack(&self, _: &str, _: usize) -> Result<(), AppError> {
+        Ok(())
+    }
+    fn kill_by_window(&self, _: &str) {}
+    fn authorize_window(&self, _: &str, _: &str) -> Result<(), AppError> {
+        Ok(())
+    }
+    fn authorize_window_if_present(&self, _: &str, _: &str) -> Result<(), AppError> {
+        Ok(())
+    }
+    fn read_tail(&self, _: &str, _: usize) -> Result<PtyTailResponse, AppError> {
+        Err(AppError::new(ErrorCode::InternalError, "unused"))
+    }
+    fn inspect_runtime(&self, pty_id: &str) -> Option<PtyRuntimeSnapshot> {
+        self.runtimes.lock().ok()?.get(pty_id).cloned()
+    }
+    fn read_lines_since(
+        &self,
+        pty_id: &str,
+        _: usize,
+        _: Option<u64>,
+    ) -> Result<PtyReadSlice, AppError> {
+        self.slices
+            .lock()
+            .ok()
+            .and_then(|g| g.get(pty_id).cloned())
+            .ok_or_else(|| AppError::new(ErrorCode::PtyNotFound, "missing"))
+    }
+    fn kill_all(&self) {}
+}
+
+#[derive(Default)]
+struct MockHostBridge {
+    emitted: Mutex<Vec<(String, OmniActionEvent)>>,
+    dialogues: Mutex<Vec<(String, OmniDialoguePromptEvent)>>,
+    reviews: Mutex<Vec<(String, OmniReviewPromptEvent)>>,
+    notifies: Mutex<Vec<(String, OmniNotifyEvent)>>,
+    focused: Mutex<Option<String>>,
+}
+
+impl OmniHostBridge for MockHostBridge {
+    fn list_window_labels(&self) -> Vec<String> {
+        vec!["main".to_string(), "win-2".to_string()]
+    }
+    fn focused_window_label(&self) -> Option<String> {
+        self.focused.lock().ok()?.clone()
+    }
+    fn focus_window(&self, window_label: &str) -> Result<(), String> {
+        if let Ok(mut g) = self.focused.lock() {
+            *g = Some(window_label.to_string());
+        }
+        Ok(())
+    }
+    fn emit_omni_action(&self, window_label: &str, event: OmniActionEvent) -> Result<(), String> {
+        if let Ok(mut g) = self.emitted.lock() {
+            g.push((window_label.to_string(), event));
+        }
+        Ok(())
+    }
+    fn emit_omni_dialogue(
+        &self,
+        window_label: &str,
+        event: OmniDialoguePromptEvent,
+    ) -> Result<(), String> {
+        if let Ok(mut g) = self.dialogues.lock() {
+            g.push((window_label.to_string(), event));
+        }
+        Ok(())
+    }
+    fn emit_omni_review(
+        &self,
+        window_label: &str,
+        event: OmniReviewPromptEvent,
+    ) -> Result<(), String> {
+        if let Ok(mut g) = self.reviews.lock() {
+            g.push((window_label.to_string(), event));
+        }
+        Ok(())
+    }
+    fn emit_omni_notify(&self, window_label: &str, event: OmniNotifyEvent) -> Result<(), String> {
+        if let Ok(mut g) = self.notifies.lock() {
+            g.push((window_label.to_string(), event));
+        }
+        Ok(())
+    }
+    fn resolve_window_project_root(&self, _: &str) -> Option<String> {
+        None
+    }
+}
+
+fn pane(
+    pane_id: &str,
+    tab_id: &str,
+    pty_id: Option<&str>,
+    status: PaneStatus,
+    prod: bool,
+    human_ts: Option<i64>,
+) -> OmniPaneMirrorInput {
+    OmniPaneMirrorInput {
+        pane_id: pane_id.to_string(),
+        tab_id: tab_id.to_string(),
+        mode: OmniPaneMode::Terminal,
+        pty_id: pty_id.map(str::to_string),
+        title: pane_id.to_string(),
+        preset_id: Some("claude".to_string()),
+        status,
+        live_cwd: Some("/tmp/repo".to_string()),
+        worktree_root: None,
+        worktree_branch: None,
+        ssh_host_id: None,
+        ssh_env_tag: prod.then_some(SshEnvTag::Prod),
+        docker_container_id: None,
+        active_ports: vec![],
+        exit_code: None,
+        unread_attention: false,
+        attention_kind: None,
+        human_last_input_at_ms: human_ts,
+        human_locked: false,
+    }
+}
+
+struct TestHarness {
+    dispatcher: Arc<OmniDispatcher>,
+    pty: Arc<DispatcherTestPty>,
+    host: Arc<MockHostBridge>,
+    dialogue: Arc<OmniDialogueBroker>,
+}
+
+fn sync_default_test_windows(mirror: &WorkspaceMirrorRegistry) {
+    mirror.sync_window(OmniWindowMirrorSyncRequest {
+        window_label: "main".to_string(),
+        workspace_kind: WorkspaceKind::LocalProject,
+        project_root: None,
+        window_focused: true,
+        sidebar_view: "tree".to_string(),
+        sidebar_collapsed: false,
+        active_tab_id: Some("tab-1".to_string()),
+        tabs: vec![OmniTabMirror {
+            id: "tab-1".to_string(),
+            title: "Main".to_string(),
+            root: OmniSplitNode::Split {
+                id: "s1".to_string(),
+                direction: LayoutDirection::Horizontal,
+                ratio: 0.5,
+                first: Box::new(OmniSplitNode::Leaf {
+                    pane_id: "p-caller".to_string(),
+                }),
+                second: Box::new(OmniSplitNode::Leaf {
+                    pane_id: "p-idle".to_string(),
+                }),
+            },
+            focused_pane_id: "p-caller".to_string(),
+            zoomed_pane_id: None,
+            pane_ids: vec!["p-caller".to_string(), "p-idle".to_string()],
+        }],
+        panes: vec![
+            pane(
+                "p-caller",
+                "tab-1",
+                Some("pty-caller"),
+                PaneStatus::Running,
+                false,
+                None,
+            ),
+            pane(
+                "p-idle",
+                "tab-1",
+                Some("pty-idle"),
+                PaneStatus::Idle,
+                false,
+                None,
+            ),
+            pane(
+                "p-prod",
+                "tab-1",
+                Some("pty-prod"),
+                PaneStatus::Idle,
+                true,
+                None,
+            ),
+            pane(
+                "p-human",
+                "tab-1",
+                Some("pty-human"),
+                PaneStatus::Idle,
+                false,
+                Some(Utc::now().timestamp_millis()),
+            ),
+        ],
+        glass: OmniGlassSnapshot::default(),
+        synced_at_ms: 100,
+    });
+    mirror.sync_window(OmniWindowMirrorSyncRequest {
+        window_label: "win-2".to_string(),
+        workspace_kind: WorkspaceKind::LocalProject,
+        project_root: None,
+        window_focused: false,
+        sidebar_view: "tree".to_string(),
+        sidebar_collapsed: false,
+        active_tab_id: Some("tab-2".to_string()),
+        tabs: vec![],
+        panes: vec![pane(
+            "p-other",
+            "tab-2",
+            Some("pty-other"),
+            PaneStatus::Idle,
+            false,
+            None,
+        )],
+        glass: OmniGlassSnapshot::default(),
+        synced_at_ms: 100,
+    });
+}
+
+fn setup_dispatcher() -> TestHarness {
+    let mirror = Arc::new(WorkspaceMirrorRegistry::default());
+    let pty = Arc::new(DispatcherTestPty::default());
+    let dialogue = Arc::new(OmniDialogueBroker::new());
+    let secrets = Arc::new(InMemorySecretStore::default());
+    let ssh = Arc::new(SshHostService::new(
+        std::env::temp_dir().join("aiter-disp-test"),
+        secrets,
+    ));
+    let dispatcher = Arc::new(
+        OmniDispatcher::new(
+            Arc::clone(&mirror),
+            Arc::clone(&pty) as Arc<dyn PtyManager>,
+            ssh,
+            EnvService::new(),
+            Arc::new(AtomicBool::new(false)),
+        )
+        .with_dialogue(Arc::clone(&dialogue))
+        .with_l2_timeout(Duration::from_millis(30)),
+    );
+    sync_default_test_windows(&mirror);
+    TestHarness {
+        dispatcher,
+        pty,
+        host: Arc::new(MockHostBridge::default()),
+        dialogue,
+    }
+}
+
+#[test]
+fn dispatcher_enforces_prod_human_cross_window_destructive_and_spawn_limit_fuses(
+) -> Result<(), String> {
+    let TestHarness {
+        dispatcher,
+        pty,
+        host,
+        ..
+    } = setup_dispatcher();
+    let meta = OmniRequestMeta {
+        caller_window: Some("main".to_string()),
+        caller_pane_id: Some("p-caller".to_string()),
+        caller_cwd: None,
+    };
+
+    let prod_err = dispatcher
+        .dispatch(
+            host.as_ref(),
+            "omni_pane_send",
+            &json!({ "paneId": "p-prod", "text": "rm -rf /" }),
+            &meta,
+        )
+        .err()
+        .unwrap_or_default();
+    assert!(prod_err.contains("PROD_LOCKED"));
+
+    let human_err = dispatcher
+        .dispatch(
+            host.as_ref(),
+            "omni_pane_send",
+            &json!({ "paneId": "p-human", "text": "ls" }),
+            &meta,
+        )
+        .err()
+        .unwrap_or_default();
+    assert!(human_err.contains("HUMAN_ACTIVE_IN_PANE"));
+
+    let cross_err = dispatcher
+        .dispatch(
+            host.as_ref(),
+            "omni_pane_send",
+            &json!({ "paneId": "p-other", "text": "ls" }),
+            &meta,
+        )
+        .err()
+        .unwrap_or_default();
+    assert!(cross_err.contains("L2_TIMEOUT"));
+
+    let close_err = dispatcher
+        .dispatch(
+            host.as_ref(),
+            "omni_tab_control",
+            &json!({ "action": "close", "tabId": "tab-1" }),
+            &meta,
+        )
+        .err()
+        .unwrap_or_default();
+    assert!(close_err.contains("L2_TIMEOUT"));
+
+    dispatcher.dispatch(
+        host.as_ref(),
+        "omni_pane_send",
+        &json!({ "paneId": "p-idle", "text": "pwd" }),
+        &meta,
+    )?;
+    let writes = pty.take_writes();
+    assert_eq!(writes.len(), 2);
+    assert_eq!(writes[0].1, b"\x1b[200~pwd\x1b[201~");
+    assert_eq!(writes[1].1, b"\r");
+
+    for i in 0..4 {
+        dispatcher.dispatch(
+            host.as_ref(),
+            "omni_pane_spawn",
+            &json!({ "presetId": "codex", "role": format!("worker-{i}") }),
+            &meta,
+        )?;
+    }
+    let limit_err = dispatcher
+        .dispatch(
+            host.as_ref(),
+            "omni_pane_spawn",
+            &json!({ "presetId": "codex" }),
+            &meta,
+        )
+        .err()
+        .unwrap_or_default();
+    assert!(limit_err.contains("PANE_LIMIT_EXCEEDED"));
+    Ok(())
+}
+
+#[test]
+fn dispatcher_handles_pane_wait_and_glass_and_context_inspect() -> Result<(), String> {
+    let TestHarness {
+        dispatcher,
+        pty,
+        host,
+        ..
+    } = setup_dispatcher();
+    let meta = OmniRequestMeta {
+        caller_window: Some("main".to_string()),
+        caller_pane_id: Some("p-caller".to_string()),
+        caller_cwd: None,
+    };
+
+    pty.set_runtime(PtyRuntimeSnapshot {
+        pty_id: "pty-idle".to_string(),
+        window_label: "main".to_string(),
+        pane_id: Some("p-idle".to_string()),
+        preset_id: Some("shell".to_string()),
+        ssh_host_id: None,
+        pid: Some(1234),
+        live_cwd: Some("/tmp/repo".to_string()),
+        status: PaneStatus::Idle,
+        detected_ports: vec![3000],
+        last_command_exit_code: Some(0),
+        buffer_cursor: 2,
+    });
+    pty.set_slice(PtyReadSlice {
+        pty_id: "pty-idle".to_string(),
+        lines: vec!["Listening on :3000".to_string()],
+        next_cursor: 2,
+        truncated: false,
+        total_buffered: 2,
+    });
+
+    let wait_res = dispatcher.dispatch(
+        host.as_ref(),
+        "omni_pane_wait",
+        &json!({ "paneId": "p-idle", "until": "pattern", "pattern": "Listening on", "sinceCursor": 0, "timeoutSec": 1 }),
+        &meta,
+    )?;
+    assert_eq!(wait_res["matched"], true);
+    assert_eq!(wait_res["matchedLine"], "Listening on :3000");
+
+    dispatcher.dispatch(
+        host.as_ref(),
+        "omni_glass_control",
+        &json!({ "action": "preview", "title": "Arch", "markdown": "# Plan" }),
+        &meta,
+    )?;
+    let emitted = host.emitted.lock().map_or_default(|g| g.clone());
+    assert_eq!(emitted.len(), 1);
+    assert_eq!(emitted[0].1.kind, "glass_preview");
+
+    let ctx_res = dispatcher.dispatch(
+        host.as_ref(),
+        "omni_context_inspect",
+        &json!({ "includeGit": false }),
+        &meta,
+    )?;
+    assert_eq!(ctx_res["windowLabel"], "main");
+    Ok(())
+}
+
+#[test]
+fn pane_send_cursor_prevents_fast_wait_race_and_tab_create_plus_pane_close_work(
+) -> Result<(), String> {
+    let TestHarness {
+        dispatcher,
+        pty,
+        host,
+        ..
+    } = setup_dispatcher();
+    let meta = OmniRequestMeta {
+        caller_window: Some("main".to_string()),
+        caller_pane_id: Some("p-caller".to_string()),
+        caller_cwd: None,
+    };
+
+    pty.set_runtime(PtyRuntimeSnapshot {
+        pty_id: "pty-idle".to_string(),
+        window_label: "main".to_string(),
+        pane_id: Some("p-idle".to_string()),
+        preset_id: Some("shell".to_string()),
+        ssh_host_id: None,
+        pid: Some(1234),
+        live_cwd: Some("/tmp/repo".to_string()),
+        status: PaneStatus::Idle,
+        detected_ports: vec![],
+        last_command_exit_code: Some(0),
+        buffer_cursor: 5,
+    });
+
+    let send_res = dispatcher.dispatch(
+        host.as_ref(),
+        "omni_pane_send",
+        &json!({ "paneId": "p-idle", "text": "echo FAST" }),
+        &meta,
+    )?;
+    assert_eq!(send_res["cursor"], 5);
+
+    // Simulate command finishing and mirror cursor jumping to 6 before `pane_wait` starts.
+    pty.set_slice(PtyReadSlice {
+        pty_id: "pty-idle".to_string(),
+        lines: vec!["FAST-DONE".to_string()],
+        next_cursor: 6,
+        truncated: false,
+        total_buffered: 6,
+    });
+    let wait_res = dispatcher.dispatch(
+        host.as_ref(),
+        "omni_pane_wait",
+        &json!({ "paneId": "p-idle", "until": "pattern", "pattern": "FAST-DONE", "timeoutSec": 1 }),
+        &meta,
+    )?;
+    assert_eq!(wait_res["matched"], true);
+    assert_eq!(wait_res["matchedLine"], "FAST-DONE");
+
+    let tab_res = dispatcher.dispatch(
+        host.as_ref(),
+        "omni_tab_control",
+        &json!({ "action": "create", "title": "WorkerTab" }),
+        &meta,
+    )?;
+    assert!(tab_res["tabId"]
+        .as_str()
+        .is_some_and(|s| s.starts_with("omni-tab-")));
+    assert!(tab_res["paneId"]
+        .as_str()
+        .is_some_and(|s| s.starts_with("omni-pane-")));
+
+    let close_idle = dispatcher.dispatch(
+        host.as_ref(),
+        "omni_pane_close",
+        &json!({ "paneId": "p-idle" }),
+        &meta,
+    )?;
+    assert_eq!(close_idle["closed"], true);
+
+    let prod_err = dispatcher
+        .dispatch(
+            host.as_ref(),
+            "omni_pane_close",
+            &json!({ "paneId": "p-prod" }),
+            &meta,
+        )
+        .err()
+        .unwrap_or_default();
+    assert!(prod_err.contains("PROD_LOCKED"));
+    Ok(())
+}
+
+#[test]
+fn ui_ask_and_notify_roundtrip() -> Result<(), String> {
+    let TestHarness {
+        dispatcher,
+        host,
+        dialogue,
+        ..
+    } = setup_dispatcher();
+    let meta = OmniRequestMeta {
+        caller_window: Some("main".to_string()),
+        caller_pane_id: Some("p-caller".to_string()),
+        caller_cwd: None,
+    };
+
+    let d_clone = Arc::clone(&dispatcher);
+    let h_clone = Arc::clone(&host);
+    let m_clone = meta.clone();
+    let ask_handle = thread::spawn(move || {
+        d_clone.dispatch(
+            h_clone.as_ref(),
+            "omni_ui_ask",
+            &json!({
+                "title": "Deploy staging?",
+                "kind": "choice",
+                "options": [
+                    { "id": "yes", "label": "Yes" },
+                    { "id": "no", "label": "No", "destructive": true }
+                ],
+                "timeoutSec": 5
+            }),
+            &m_clone,
+        )
+    });
+
+    let ask_req_id = loop {
+        let maybe = host
+            .dialogues
+            .lock()
+            .ok()
+            .and_then(|g| g.last().map(|(_, e)| e.request_id.clone()));
+        if let Some(id) = maybe {
+            break id;
+        }
+        thread::sleep(Duration::from_millis(5));
+    };
+    dialogue
+        .resolve_ask(OmniDialogueReplyRequest {
+            request_id: ask_req_id,
+            approved: true,
+            selected_option_id: Some("yes".to_string()),
+            text: None,
+            grant_for_session: false,
+            grant_scope: None,
+        })
+        .map_err(|e| format!("{e:?}"))?;
+    let ask_res = ask_handle
+        .join()
+        .map_err(|_| "ask join failed".to_string())??;
+    assert_eq!(ask_res["approved"], true);
+    assert_eq!(ask_res["selectedOptionId"], "yes");
+
+    let notify_res = dispatcher.dispatch(
+        host.as_ref(),
+        "omni_ui_notify",
+        &json!({ "title": "Build done", "body": "All green", "level": "success", "osNotify": true }),
+        &meta,
+    )?;
+    assert_eq!(notify_res["notified"], true);
+    Ok(())
+}
+
+#[test]
+fn ui_review_roundtrip() -> Result<(), String> {
+    let TestHarness {
+        dispatcher,
+        host,
+        dialogue,
+        ..
+    } = setup_dispatcher();
+    let meta = OmniRequestMeta {
+        caller_window: Some("main".to_string()),
+        caller_pane_id: Some("p-caller".to_string()),
+        caller_cwd: None,
+    };
+
+    let rev_handle = thread::spawn({
+        let d_rev = Arc::clone(&dispatcher);
+        let h_rev = Arc::clone(&host);
+        let m_rev = meta.clone();
+        move || {
+            d_rev.dispatch(
+                h_rev.as_ref(),
+                "omni_ui_review",
+                &json!({ "path": "src/main.rs", "summary": "Check refactor", "timeoutSec": 5 }),
+                &m_rev,
+            )
+        }
+    });
+    let rev_req_id = loop {
+        let maybe = host
+            .reviews
+            .lock()
+            .ok()
+            .and_then(|g| g.last().map(|(_, e)| e.request_id.clone()));
+        if let Some(id) = maybe {
+            break id;
+        }
+        thread::sleep(Duration::from_millis(5));
+    };
+    dialogue
+        .resolve_review(OmniReviewReplyRequest {
+            request_id: rev_req_id,
+            approved: true,
+            summary_comment: Some("LGTM".to_string()),
+            line_comments: vec![OmniReviewLineComment {
+                line: 10,
+                side: "new".to_string(),
+                comment: "clean".to_string(),
+            }],
+        })
+        .map_err(|e| format!("{e:?}"))?;
+    let rev_res = rev_handle
+        .join()
+        .map_err(|_| "rev join failed".to_string())??;
+    assert_eq!(rev_res["approved"], true);
+    assert_eq!(rev_res["summaryComment"], "LGTM");
+    Ok(())
+}

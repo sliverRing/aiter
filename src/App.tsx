@@ -73,6 +73,7 @@ import {
   useDatabaseStore,
 } from '@/features/database';
 import { HistoryCenterModal, useHistoryStore } from '@/features/history';
+import { useOmniActionListener, useOmniMirrorSync } from '@/features/omni';
 import {
   DetachedPeekView,
   GlassPeekPanel,
@@ -118,6 +119,8 @@ import { applySkin, CustomBackgroundStage, useSkinStore } from '@/skins';
 function WorkspaceApp() {
   useGlobalShortcuts();
   useIdeBridgeContextSync();
+  useOmniMirrorSync();
+  useOmniActionListener();
 
   const workspaceKind = useWorkspaceStore((s) => s.workspaceKind);
   const activeRailDomain = useWorkspaceStore((s) => s.activeRailDomain);

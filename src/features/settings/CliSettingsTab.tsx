@@ -57,6 +57,8 @@ function togglePresetEnvVar(
 export function CliSettingsTab() {
   const { t } = useI18n();
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
+  const omniAutoMountEnabled = useSkinStore((s) => s.omniAutoMountEnabled);
+  const setOmniAutoMountEnabled = useSkinStore((s) => s.setOmniAutoMountEnabled);
   const presets = usePresetStore((s) => s.presets);
   const detectMap = usePresetStore((s) => s.detectMap);
   const installRecipes = usePresetStore((s) => s.installRecipes);
@@ -156,6 +158,27 @@ export function CliSettingsTab() {
 
   return (
     <div className="space-y-5 text-[12px]">
+      <section className="space-y-1.5">
+        <h3 className="px-0.5 text-[11px] font-semibold text-muted">
+          {t('settings.cli.omniSectionTitle')}
+        </h3>
+        <div className="skin-card-section px-4 py-3">
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="font-medium text-primary">{t('settings.cli.omniAutoMountLabel')}</div>
+              <div className="mt-0.5 text-[11px] text-muted">
+                {t('settings.cli.omniAutoMountDesc')}
+              </div>
+            </div>
+            <Switch
+              checked={omniAutoMountEnabled}
+              onCheckedChange={setOmniAutoMountEnabled}
+              label={t('settings.cli.omniAutoMountLabel')}
+            />
+          </div>
+        </div>
+      </section>
+
       <section className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
           <h3 className="text-[11px] font-semibold text-muted">

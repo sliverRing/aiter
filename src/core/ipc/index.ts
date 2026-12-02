@@ -71,6 +71,10 @@ export {
   onMenuOpenProject,
   onMenuSettings,
   onMenuShortcutsModal,
+  onOmniAction,
+  onOmniDialoguePrompt,
+  onOmniNotify,
+  onOmniReviewPrompt,
   onOpenProjectPath,
   onOpenSshHost,
   onPeekDetachedClosed,
@@ -142,6 +146,12 @@ export {
   historyWindowsRestorePlan,
 } from './history';
 export { lspDetect, lspRpcSend, lspStart, lspStop } from './lsp';
+export {
+  omniDialogueReply,
+  omniMirrorSync,
+  omniReviewReply,
+  omniWorkspaceSnapshot,
+} from './omni';
 export {
   peerLinkCancelBeam,
   peerLinkCheckAccessibility,

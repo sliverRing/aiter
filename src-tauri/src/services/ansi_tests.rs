@@ -170,3 +170,27 @@ fn parses_osc9_progress_without_false_notice_and_parses_7501_21337() {
     let notify = scan_terminal_signals(b"\x1b]9;Build ready\x07");
     assert_eq!(notify.notice.as_deref(), Some("Build ready"));
 }
+
+#[test]
+fn parses_osc133_command_exit_codes() {
+    let ok = scan_terminal_signals(b"\x1b]133;D;0\x07");
+    assert_eq!(ok.last_command_exit_code, Some(0));
+
+    let failed = scan_terminal_signals(b"\x1b]133;D;127;aid=foo\x1b\\");
+    assert_eq!(failed.last_command_exit_code, Some(127));
+
+    let bare = scan_terminal_signals(b"\x1b]133;D\x07");
+    assert_eq!(bare.last_command_exit_code, None);
+}
+
+#[test]
+fn strip_ansi_resolves_zsh_syntax_highlight_bs_and_csi_redraws() {
+    let raw = "p\x08\x1b[32mprintf 'OMNI-PANE-OK-2026'\x1b[0m\x1b[27D\x1b[0mprintf 'OMNI-PANE-OK-2026'\x1b[K\r\nOMNI-PANE-OK-2026\r\n";
+    assert_eq!(
+        strip_ansi(raw),
+        "printf 'OMNI-PANE-OK-2026'\nOMNI-PANE-OK-2026\n"
+    );
+
+    let cr_erase = "prompt> wrong cmd\rprompt> ok\x1b[K\n";
+    assert_eq!(strip_ansi(cr_erase), "prompt> ok\n");
+}

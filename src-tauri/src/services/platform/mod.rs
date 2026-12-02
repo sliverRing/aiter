@@ -51,6 +51,7 @@ pub struct PlatformState {
     quick_terminal_size_dirty: AtomicBool,
     last_blur_hide_at: Mutex<Option<Instant>>,
     tray_opened_while_qt_visible: AtomicBool,
+    omni_auto_mount_disabled: AtomicBool,
 }
 
 impl PlatformState {
@@ -64,6 +65,8 @@ impl PlatformState {
     }
 
     pub fn apply_settings_cache(&self, settings: &AppSettings) {
+        self.omni_auto_mount_disabled
+            .store(!settings.omni_auto_mount_enabled, Ordering::Relaxed);
         self.quick_terminal_hide_on_blur
             .store(settings.quick_terminal_hide_on_blur, Ordering::Relaxed);
         let next = (
@@ -123,6 +126,10 @@ impl PlatformState {
 
     pub fn hide_on_blur(&self) -> bool {
         self.quick_terminal_hide_on_blur.load(Ordering::Relaxed)
+    }
+
+    pub fn omni_auto_mount_enabled(&self) -> bool {
+        !self.omni_auto_mount_disabled.load(Ordering::Relaxed)
     }
 
     pub fn quick_terminal_size(&self) -> (u32, u32) {
@@ -567,6 +574,24 @@ pub fn parse_cli_args_from(args: &[String], cwd: &std::path::Path) -> Vec<OpenTa
         }
     }
     targets
+}
+
+pub(crate) fn spawn_startup_temp_cleanup() {
+    std::thread::spawn(|| {
+        let tmp = std::env::temp_dir();
+        let _ = crate::services::clipboard_service::cleanup_stale_clips(
+            &tmp,
+            std::time::Duration::from_hours(24),
+        );
+        crate::services::pty_service::cleanup_stale_agy_logs(
+            &tmp,
+            std::time::Duration::from_hours(6),
+        );
+        crate::services::omni::cli_mount::cleanup_stale_omni_configs(
+            &tmp,
+            std::time::Duration::from_hours(12),
+        );
+    });
 }
 
 #[cfg(test)]

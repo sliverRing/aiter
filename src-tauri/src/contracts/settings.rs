@@ -100,6 +100,7 @@ pub struct AppSettings {
     pub background_fit: BackgroundFit,
     pub background_blur_px: f64,
     pub background_opacity: f64,
+    pub omni_auto_mount_enabled: bool,
 }
 
 impl Default for AppSettings {
@@ -136,6 +137,7 @@ impl Default for AppSettings {
             background_fit: BackgroundFit::Cover,
             background_blur_px: 0.0,
             background_opacity: 0.28,
+            omni_auto_mount_enabled: true,
         }
     }
 }

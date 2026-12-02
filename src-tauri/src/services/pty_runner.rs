@@ -9,6 +9,7 @@ use crate::contracts::{
     AgentAttentionKind, AgentStatusState, PaneStatus, PtyExitEvent, PtyOscCwdEvent, PtyStatusEvent,
 };
 use crate::services::ansi::{strip_ansi, CompiledTrigger, TerminalStreamParser};
+use crate::services::ansi_line::{TerminalLineOp, VirtualLine};
 use crate::services::shell_integration::shell_quote;
 
 const BURST_COALESCE_WINDOW: Duration = Duration::from_micros(2500);
@@ -115,15 +116,18 @@ pub trait PtyEventSink: Send + Sync + 'static {
 }
 
 #[derive(Default)]
-pub struct PartialLineState {
-    pub text: String,
-    pub cr_pending: bool,
+struct RingBufferState {
+    lines: VecDeque<String>,
+    total_lines_emitted: u64,
 }
 
 pub struct PtyStreamState {
-    pub ring: Mutex<VecDeque<String>>,
-    pub partial: Mutex<PartialLineState>,
+    ring: Mutex<RingBufferState>,
+    pub partial: Mutex<VirtualLine>,
     pub detected_ports: Mutex<Vec<u16>>,
+    pub live_cwd: Mutex<Option<String>>,
+    pub last_status: Mutex<PaneStatus>,
+    pub last_command_exit_code: Mutex<Option<i32>>,
     pub flow_control: PtyFlowControl,
 }
 
@@ -136,11 +140,44 @@ impl Default for PtyStreamState {
 impl PtyStreamState {
     pub fn new() -> Self {
         Self {
-            ring: Mutex::new(VecDeque::with_capacity(MAX_RING_LINES)),
-            partial: Mutex::new(PartialLineState::default()),
+            ring: Mutex::new(RingBufferState {
+                lines: VecDeque::with_capacity(MAX_RING_LINES),
+                total_lines_emitted: 0,
+            }),
+            partial: Mutex::new(VirtualLine::default()),
             detected_ports: Mutex::new(Vec::new()),
+            live_cwd: Mutex::new(None),
+            last_status: Mutex::new(PaneStatus::Running),
+            last_command_exit_code: Mutex::new(None),
             flow_control: PtyFlowControl::new(),
         }
+    }
+
+    pub fn set_live_cwd(&self, cwd: String) {
+        if let Ok(mut guard) = self.live_cwd.lock() {
+            *guard = Some(cwd);
+        }
+    }
+
+    pub fn set_status(&self, status: PaneStatus) {
+        if let Ok(mut guard) = self.last_status.lock() {
+            *guard = status;
+        }
+    }
+
+    pub fn set_last_command_exit_code(&self, code: i32) {
+        if let Ok(mut guard) = self.last_command_exit_code.lock() {
+            *guard = Some(code);
+        }
+    }
+
+    pub fn snapshot_stream_meta(&self) -> (Option<String>, PaneStatus, Vec<u16>, Option<i32>, u64) {
+        let cwd = self.live_cwd.lock().ok().and_then(|g| g.clone());
+        let status = self.last_status.lock().map_or(PaneStatus::Running, |g| *g);
+        let ports = snapshot_ports(&self.detected_ports);
+        let exit_code = self.last_command_exit_code.lock().ok().and_then(|g| *g);
+        let cursor = self.ring.lock().map_or(0, |g| g.total_lines_emitted);
+        (cwd, status, ports, exit_code, cursor)
     }
 
     pub fn append_stripped(&self, raw_bytes: &[u8]) {
@@ -148,7 +185,7 @@ impl PtyStreamState {
         self.append_clean_text(&clean);
     }
 
-    pub fn append_clean_text(&self, clean: &str) {
+    pub fn apply_terminal_ops(&self, ops: &[TerminalLineOp]) {
         // Lock order is always `partial` then `ring` across all methods.
         let Ok(mut partial) = self.partial.lock() else {
             return;
@@ -156,25 +193,28 @@ impl PtyStreamState {
         let Ok(mut ring) = self.ring.lock() else {
             return;
         };
-        for ch in clean.chars() {
-            if ch == '\r' {
-                partial.cr_pending = true;
-            } else if ch == '\n' {
-                partial.cr_pending = false;
-                if ring.len() >= MAX_RING_LINES {
-                    ring.pop_front();
+        for op in ops {
+            if let Some(line) = partial.apply_op(op, MAX_PARTIAL_LINE_BYTES) {
+                if ring.lines.len() >= MAX_RING_LINES {
+                    ring.lines.pop_front();
                 }
-                ring.push_back(std::mem::take(&mut partial.text));
-            } else {
-                if partial.cr_pending {
-                    partial.text.clear();
-                    partial.cr_pending = false;
-                }
-                if partial.text.len() + ch.len_utf8() <= MAX_PARTIAL_LINE_BYTES {
-                    partial.text.push(ch);
-                }
+                ring.lines.push_back(line);
+                ring.total_lines_emitted = ring.total_lines_emitted.saturating_add(1);
             }
         }
+    }
+
+    pub fn append_clean_text(&self, clean: &str) {
+        let ops: Vec<TerminalLineOp> = clean
+            .chars()
+            .map(|ch| match ch {
+                '\r' => TerminalLineOp::CarriageReturn,
+                '\n' => TerminalLineOp::Newline,
+                '\x08' => TerminalLineOp::CursorLeft(1),
+                other => TerminalLineOp::Text(other),
+            })
+            .collect();
+        self.apply_terminal_ops(&ops);
     }
 
     pub fn tail(&self, count: usize) -> (Vec<String>, usize) {
@@ -185,17 +225,78 @@ impl PtyStreamState {
         let Ok(ring) = self.ring.lock() else {
             return (Vec::new(), 0);
         };
-        let has_partial = !partial.text.is_empty();
-        let total = ring.len() + usize::from(has_partial);
+        let has_partial = !partial.is_empty();
+        let total = ring.lines.len() + usize::from(has_partial);
         if count == 0 || total == 0 {
             return (Vec::new(), total);
         }
         let skip = total.saturating_sub(count);
-        let mut lines: Vec<String> = ring.iter().skip(skip).cloned().collect();
+        let mut lines: Vec<String> = ring.lines.iter().skip(skip).cloned().collect();
         if has_partial && lines.len() < count {
-            lines.push(partial.text.clone());
+            lines.push(partial.to_string_line());
         }
         (lines, total)
+    }
+
+    pub fn tail_since(
+        &self,
+        tail_lines: usize,
+        since_cursor: Option<u64>,
+    ) -> (Vec<String>, u64, bool, usize) {
+        // Lock order is always `partial` then `ring`.
+        let Ok(partial) = self.partial.lock() else {
+            return (Vec::new(), 0, false, 0);
+        };
+        let Ok(ring) = self.ring.lock() else {
+            return (Vec::new(), 0, false, 0);
+        };
+        let has_partial = !partial.is_empty();
+        let total_emitted = ring.total_lines_emitted;
+        let ring_len = ring.lines.len();
+        let total_buffered = ring_len + usize::from(has_partial);
+        let ring_start_cursor = total_emitted.saturating_sub(ring_len as u64);
+
+        let Some(cursor) = since_cursor else {
+            if tail_lines == 0 || total_buffered == 0 {
+                return (Vec::new(), total_emitted, false, total_buffered);
+            }
+            let skip = total_buffered.saturating_sub(tail_lines);
+            let mut lines: Vec<String> = ring.lines.iter().skip(skip).cloned().collect();
+            if has_partial && lines.len() < tail_lines {
+                lines.push(partial.to_string_line());
+            }
+            return (lines, total_emitted, false, total_buffered);
+        };
+
+        if tail_lines == 0 {
+            return (
+                Vec::new(),
+                total_emitted,
+                cursor < ring_start_cursor,
+                total_buffered,
+            );
+        }
+
+        if cursor < ring_start_cursor {
+            let mut lines: Vec<String> = ring.lines.iter().take(tail_lines).cloned().collect();
+            if has_partial && lines.len() < tail_lines {
+                lines.push(partial.to_string_line());
+            }
+            return (lines, total_emitted, true, total_buffered);
+        }
+
+        let offset = usize::try_from(cursor.saturating_sub(ring_start_cursor)).unwrap_or(ring_len);
+        let mut lines: Vec<String> = ring
+            .lines
+            .iter()
+            .skip(offset)
+            .take(tail_lines)
+            .cloned()
+            .collect();
+        if has_partial && lines.len() < tail_lines {
+            lines.push(partial.to_string_line());
+        }
+        (lines, total_emitted, false, total_buffered)
     }
 }
 
@@ -345,11 +446,12 @@ impl AdaptivePacer {
 
 fn process_batch(state: &mut OutputLoopState<'_>, batch: Vec<u8>) -> bool {
     let parsed = state.parser.feed(&batch, state.triggers);
-    state.stream_state.append_clean_text(&parsed.stripped);
+    state.stream_state.apply_terminal_ops(&parsed.ops);
     let signals = parsed.signals;
     let sink_alive = state.output_sink.send(batch);
 
     if let Some(next_cwd) = signals.cwd {
+        state.stream_state.set_live_cwd(next_cwd.clone());
         if state.last_cwd.as_deref() != Some(next_cwd.as_str()) {
             state.last_cwd = Some(next_cwd.clone());
             state.event_sink.on_osc_cwd(PtyOscCwdEvent {
@@ -357,6 +459,9 @@ fn process_batch(state: &mut OutputLoopState<'_>, batch: Vec<u8>) -> bool {
                 cwd: next_cwd,
             });
         }
+    }
+    if let Some(code) = signals.last_command_exit_code {
+        state.stream_state.set_last_command_exit_code(code);
     }
 
     let throttled_trigger = if state.seen_structured_protocol || signals.agent_state.is_some() {
@@ -379,6 +484,7 @@ fn process_batch(state: &mut OutputLoopState<'_>, batch: Vec<u8>) -> bool {
         let ports = merge_ports(&state.stream_state.detected_ports, &signals.detected_ports);
         let next_state = map_agent_state_to_pane_status(agent_state);
         state.last_state = next_state;
+        state.stream_state.set_status(next_state);
         state.event_sink.on_status(PtyStatusEvent {
             pty_id: state.pty_id.to_string(),
             state: next_state,
@@ -398,6 +504,7 @@ fn process_batch(state: &mut OutputLoopState<'_>, batch: Vec<u8>) -> bool {
             PaneStatus::Running
         };
         state.last_state = next_state;
+        state.stream_state.set_status(next_state);
         state.event_sink.on_status(PtyStatusEvent {
             pty_id: state.pty_id.to_string(),
             state: next_state,
@@ -425,6 +532,7 @@ fn process_batch(state: &mut OutputLoopState<'_>, batch: Vec<u8>) -> bool {
         });
     } else if state.last_state != PaneStatus::Running {
         state.last_state = PaneStatus::Running;
+        state.stream_state.set_status(PaneStatus::Running);
         let ports = snapshot_ports(&state.stream_state.detected_ports);
         state.event_sink.on_status(PtyStatusEvent {
             pty_id: state.pty_id.to_string(),
@@ -485,6 +593,7 @@ fn next_output_chunk(
             if elapsed >= SILENCE_WAITING_THRESHOLD {
                 *waiting_emitted = true;
                 state.last_state = PaneStatus::Waiting;
+                state.stream_state.set_status(PaneStatus::Waiting);
                 state.event_sink.on_status(PtyStatusEvent {
                     pty_id: state.pty_id.to_string(),
                     state: PaneStatus::Waiting,
@@ -683,105 +792,5 @@ pub fn cleanup_stale_agy_logs(temp_root: &Path, max_age: Duration) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn interactive_keystroke_echo_flushes_immediately_without_coalesce_delay() {
-        let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(16);
-        let _ = tx.send(b"b".to_vec());
-        let mut pacer = AdaptivePacer::new();
-        let started = Instant::now();
-        let out = pacer.coalesce_chunk(&rx, b"a".to_vec(), started);
-        assert_eq!(out, b"ab");
-        assert!(started.elapsed() < Duration::from_millis(2));
-    }
-
-    #[test]
-    fn dec2026_open_frame_waits_briefly_and_breaks_immediately_on_frame_end() {
-        let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(16);
-        thread::spawn(move || {
-            thread::sleep(Duration::from_micros(600));
-            let _ = tx.send(b"frame-body\x1b[?2026l".to_vec());
-        });
-        let mut pacer = AdaptivePacer::new();
-        let started = Instant::now();
-        let out = pacer.coalesce_chunk(&rx, b"\x1b[?2026hheader-".to_vec(), started);
-        assert_eq!(out, b"\x1b[?2026hheader-frame-body\x1b[?2026l");
-        assert!(started.elapsed() < Duration::from_millis(8));
-    }
-
-    #[test]
-    fn high_throughput_burst_coalesces_stream_and_resets_after_idle_gap() {
-        let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(16);
-        let big_first = vec![b'x'; 5 * 1024];
-        thread::spawn(move || {
-            thread::sleep(Duration::from_micros(500));
-            let _ = tx.send(b"tail".to_vec());
-        });
-        let mut pacer = AdaptivePacer::new();
-        let t0 = Instant::now();
-        let merged = pacer.coalesce_chunk(&rx, big_first, t0);
-        assert_eq!(merged.len(), 5 * 1024 + 4);
-        assert!(merged.ends_with(b"tail"));
-
-        // After an idle gap >= 8ms, small interactive echo returns to 0ms fast-lane.
-        let t1 = Instant::now() + Duration::from_millis(12);
-        let started_fast = Instant::now();
-        let echo = pacer.coalesce_chunk(&rx, b"k".to_vec(), t1);
-        assert_eq!(echo, b"k");
-        assert!(started_fast.elapsed() < Duration::from_millis(2));
-    }
-
-    #[test]
-    fn detected_ports_cap_and_prune_dead_ports() {
-        let ports = Mutex::new(Vec::new());
-        let incoming: Vec<u16> = (3000..3012).collect();
-        let merged = merge_ports(&ports, &incoming);
-        assert_eq!(merged.len(), MAX_DETECTED_PORTS);
-        assert_eq!(merged, vec![3004, 3005, 3006, 3007, 3008, 3009, 3010, 3011]);
-
-        let pruned = prune_ports_with(&ports, |p| p == 3006 || p == 3010);
-        assert_eq!(pruned, Some(vec![3006, 3010]));
-        assert_eq!(prune_ports_with(&ports, |p| p == 3006 || p == 3010), None);
-    }
-
-    #[test]
-    fn flow_control_pauses_at_high_watermark_and_resumes_at_low_watermark() {
-        let fc = Arc::new(PtyFlowControl::new());
-        fc.record_sent(PTY_HIGH_WATERMARK_BYTES);
-        assert!(fc.is_paused());
-
-        // Acking partial amount that stays above low watermark keeps it paused.
-        fc.ack(PTY_HIGH_WATERMARK_BYTES - PTY_LOW_WATERMARK_BYTES - 1);
-        assert!(fc.is_paused());
-
-        let fc_bg = Arc::clone(&fc);
-        let waiter = thread::spawn(move || {
-            fc_bg.wait_if_paused();
-        });
-        thread::sleep(Duration::from_millis(20));
-        assert!(!waiter.is_finished());
-
-        // Acking down to low watermark unblocks waiter.
-        fc.ack(1);
-        assert!(!fc.is_paused());
-        assert!(waiter.join().is_ok());
-    }
-
-    #[test]
-    fn flow_control_close_unblocks_waiting_thread() {
-        let fc = Arc::new(PtyFlowControl::new());
-        fc.record_sent(PTY_HIGH_WATERMARK_BYTES);
-        assert!(fc.is_paused());
-
-        let fc_bg = Arc::clone(&fc);
-        let waiter = thread::spawn(move || {
-            fc_bg.wait_if_paused();
-        });
-        thread::sleep(Duration::from_millis(20));
-        fc.close();
-        assert!(!fc.is_paused());
-        assert!(waiter.join().is_ok());
-    }
-}
+#[path = "pty_runner_tests.rs"]
+mod tests;

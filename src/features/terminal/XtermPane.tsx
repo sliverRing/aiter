@@ -39,6 +39,7 @@ import {
   trimSelectionTrailingSpaces,
   wrapBracketedPaste,
 } from '@/core/utils';
+import { recordHumanPaneInput } from '@/core/workbench/humanActivity';
 import { openWorkspaceFile } from '@/features/peek';
 import { usePresetStore } from '@/features/presets';
 import { useWorkspaceStore } from '@/features/workspace';
@@ -680,6 +681,7 @@ export function XtermPane({
       }
       imeGuard.onTerminalData(input);
       if (!isPaneActiveForInput()) return;
+      recordHumanPaneInput(paneId);
       writeUserInput(input);
     });
 

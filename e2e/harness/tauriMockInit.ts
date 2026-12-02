@@ -426,7 +426,16 @@ export function installTauriHarness(seed: MockHarnessSeed): void {
       case 'window_close_cleanup':
       case 'window_notify':
       case 'ide_bridge_sync_context':
+      case 'omni_mirror_sync':
+      case 'omni_dialogue_reply':
+      case 'omni_review_reply':
         return null;
+      case 'omni_workspace_snapshot':
+        return {
+          generatedAtMs: Date.now(),
+          focusedWindowLabel: 'main',
+          windows: [],
+        };
       case 'window_close_check_return_welcome':
         return false;
       case 'presets_list':

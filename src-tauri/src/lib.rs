@@ -220,6 +220,8 @@ pub struct AppState {
     pub platform: PlatformState,
     pub ctl_server: shell::ctl_server::CtlServerHandle,
     pub ide_bridge: services::ide_bridge::IdeBridgeHandle,
+    pub omni_mirror: Arc<services::omni::WorkspaceMirrorRegistry>,
+    pub omni_dialogue: Arc<services::omni::OmniDialogueBroker>,
 }
 
 pub(crate) fn collect_open_workspace_windows(
@@ -323,6 +325,8 @@ fn cleanup_window_resources(window: &tauri::Window) {
     let state = window.state::<AppState>();
     state.fs_watcher.unwatch_window(&label);
     state.window_registry.remove_window(&label);
+    state.omni_mirror.remove_window(&label);
+    state.omni_dialogue.cancel_window(&label);
     state.ide_bridge.remove_window(&label);
     state
         .ide_bridge
@@ -405,6 +409,7 @@ fn handle_app_run_event(app_handle: &tauri::AppHandle, event: &RunEvent) {
             state.fs_watcher.unwatch_all();
             state.window_registry.clear_all();
             state.ctl_server.shutdown();
+            state.omni_dialogue.cancel_all();
             state.ide_bridge.shutdown();
         }
         #[cfg(target_os = "macos")]
@@ -473,17 +478,7 @@ fn setup_app(
     if !cli_targets.is_empty() {
         platform_state.enqueue_pending_if_unbooted(cli_targets);
     }
-    std::thread::spawn(|| {
-        let tmp = std::env::temp_dir();
-        let _ = crate::services::clipboard_service::cleanup_stale_clips(
-            &tmp,
-            std::time::Duration::from_hours(24),
-        );
-        crate::services::pty_service::cleanup_stale_agy_logs(
-            &tmp,
-            std::time::Duration::from_hours(6),
-        );
-    });
+    platform::spawn_startup_temp_cleanup();
     let ctl_server = shell::ctl_server::start_ctl_server(app.handle().clone())
         .unwrap_or_else(|_| shell::ctl_server::CtlServerHandle::disabled());
     let ide_bridge = services::ide_bridge::IdeBridgeHandle::start(Arc::new(TauriIdeBridgeSink {
@@ -509,6 +504,8 @@ fn setup_app(
         platform: platform_state,
         ctl_server,
         ide_bridge,
+        omni_mirror: Arc::new(services::omni::WorkspaceMirrorRegistry::default()),
+        omni_dialogue: Arc::new(services::omni::OmniDialogueBroker::new()),
     });
     let _ = shell::tray::sync_tray(
         app.handle(),
@@ -674,6 +671,10 @@ pub fn run() {
             commands::platform::platform_install_finder_action,
             commands::platform::platform_uninstall_finder_action,
             commands::platform::ide_bridge_sync_context,
+            commands::omni::omni_mirror_sync,
+            commands::omni::omni_workspace_snapshot,
+            commands::omni::omni_dialogue_reply,
+            commands::omni::omni_review_reply,
             commands::remote::ssh_hosts_list,
             commands::remote::ssh_host_save,
             commands::remote::ssh_host_patch_prefs,

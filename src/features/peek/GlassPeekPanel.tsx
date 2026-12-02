@@ -4,6 +4,7 @@ import { useI18n } from '@/core/i18n';
 import { useToastStore } from '@/core/toast';
 import { usePresence, useResizeDrag } from '@/design-system/primitives';
 import { DatabaseEmptyStage } from '@/features/database';
+import { GlassReviewBar } from '@/features/omni-ui';
 import {
   buildAdversarialReviewPrompt,
   collectLeafPaneIds,
@@ -451,16 +452,19 @@ export function GlassPeekPanel({ standaloneCanvas = false }: GlassPeekPanelProps
         }
         onClose={standaloneCanvas ? undefined : () => close()}
       />
-      {primaryTab ? (
-        secondaryTab ? (
-          <div className="flex min-h-0 flex-1 divide-x divide-subtle overflow-hidden">
-            {renderPaneColumn(primaryTab, false)}
-            {renderPaneColumn(secondaryTab, true)}
-          </div>
-        ) : (
-          renderPaneColumn(primaryTab, false)
-        )
-      ) : null}
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+        {primaryTab ? (
+          secondaryTab ? (
+            <div className="flex min-h-0 flex-1 divide-x divide-subtle overflow-hidden">
+              {renderPaneColumn(primaryTab, false)}
+              {renderPaneColumn(secondaryTab, true)}
+            </div>
+          ) : (
+            renderPaneColumn(primaryTab, false)
+          )
+        ) : null}
+        <GlassReviewBar activeRelPath={primaryTab?.relPath ?? null} />
+      </div>
     </div>
   );
 

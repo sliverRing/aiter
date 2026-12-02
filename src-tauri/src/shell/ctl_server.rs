@@ -26,6 +26,10 @@ pub struct CtlRequest {
     pub worktree_branch: Option<String>,
     pub title: Option<String>,
     pub message: Option<String>,
+    #[serde(default)]
+    pub caller_cwd: Option<String>,
+    #[serde(default)]
+    pub params: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -41,6 +45,8 @@ pub struct CtlResponse {
 #[derive(Debug, Default)]
 pub struct CtlServerHandle {
     socket_path: Option<PathBuf>,
+    http_url: Option<String>,
+    http_port: Option<u16>,
     token: String,
     stop: Arc<AtomicBool>,
 }
@@ -54,6 +60,8 @@ impl CtlServerHandle {
     pub(super) fn active(socket_path: PathBuf, token: String, stop: Arc<AtomicBool>) -> Self {
         Self {
             socket_path: Some(socket_path),
+            http_url: None,
+            http_port: None,
             token,
             stop,
         }
@@ -63,8 +71,39 @@ impl CtlServerHandle {
         self.socket_path.as_deref().and_then(|p| p.to_str())
     }
 
+    pub fn http_url(&self) -> Option<&str> {
+        self.http_url.as_deref()
+    }
+
     pub fn token(&self) -> Option<&str> {
         (!self.token.is_empty()).then_some(self.token.as_str())
+    }
+
+    pub(super) fn stop_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.stop)
+    }
+
+    fn attach_http_and_record(&mut self, app_handle: AppHandle) {
+        if let Some(http) = super::omni_http::start_omni_http_server(
+            app_handle,
+            self.token.clone(),
+            Arc::clone(&self.stop),
+        ) {
+            self.http_port = Some(http.port);
+            self.http_url = Some(http.url);
+        }
+        let rec = crate::services::omni::endpoint::OmniEndpointRecord {
+            pid: std::process::id(),
+            socket_path: self
+                .socket_path
+                .as_ref()
+                .map(|p| p.to_string_lossy().to_string()),
+            http_url: self.http_url.clone(),
+            token: self.token.clone(),
+            version: env!("CARGO_PKG_VERSION").to_string(),
+        };
+        let data_dir = crate::services::platform::resolve_app_data_dir();
+        let _ = crate::services::omni::endpoint::write_endpoint_record(&data_dir, &rec);
     }
 
     pub fn shutdown(&self) {
@@ -81,6 +120,14 @@ impl CtlServerHandle {
             #[cfg(not(windows))]
             let _ = std::fs::remove_file(path);
         }
+        if let Some(port) = self.http_port {
+            super::omni_http::wake_http_shutdown(port);
+        }
+        let data_dir = crate::services::platform::resolve_app_data_dir();
+        crate::services::omni::endpoint::remove_endpoint_record_if_pid(
+            &data_dir,
+            std::process::id(),
+        );
     }
 }
 
@@ -189,6 +236,7 @@ pub(super) fn dispatch_app_ctl(
                 .map_err(|e| e.to_string())?;
             Ok(Some(serde_json::json!({ "windowLabel": target })))
         }
+        other if other.starts_with("omni_") => super::omni_host::dispatch_omni_ctl(app, req),
         other => Err(format!("unsupported ctl action: {other}")),
     }
 }
@@ -219,6 +267,7 @@ pub fn start_ctl_server(app_handle: AppHandle) -> Result<CtlServerHandle, AppErr
     let stop = Arc::new(AtomicBool::new(false));
     let thread_stop = Arc::clone(&stop);
     let thread_token = Arc::new(token.clone());
+    let thread_app = app_handle.clone();
     let active_workers = Arc::new(AtomicUsize::new(0));
 
     std::thread::spawn(move || {
@@ -234,7 +283,7 @@ pub fn start_ctl_server(app_handle: AppHandle) -> Result<CtlServerHandle, AppErr
                         let _ = stream.write_all(b"{\"ok\":false,\"error\":\"busy\"}\n");
                         continue;
                     }
-                    let app_clone = app_handle.clone();
+                    let app_clone = thread_app.clone();
                     let tok_clone = Arc::clone(&thread_token);
                     let workers_clone = Arc::clone(&active_workers);
                     std::thread::spawn(move || {
@@ -246,6 +295,7 @@ pub fn start_ctl_server(app_handle: AppHandle) -> Result<CtlServerHandle, AppErr
                             reader.read_line(&mut line)
                         };
                         if read_res.is_ok() && !line.trim().is_empty() {
+                            let _ = stream.set_write_timeout(Some(Duration::from_secs(610)));
                             let out = handle_ctl_payload(&line, &tok_clone, |req| {
                                 dispatch_app_ctl(&app_clone, req)
                             });
@@ -262,18 +312,25 @@ pub fn start_ctl_server(app_handle: AppHandle) -> Result<CtlServerHandle, AppErr
         }
     });
 
-    Ok(CtlServerHandle {
+    let mut handle = CtlServerHandle {
         socket_path: Some(socket_path),
+        http_url: None,
+        http_port: None,
         token,
         stop,
-    })
+    };
+    handle.attach_http_and_record(app_handle);
+    Ok(handle)
 }
 
 #[cfg(windows)]
 pub fn start_ctl_server(app_handle: AppHandle) -> Result<CtlServerHandle, AppError> {
     let token = Uuid::new_v4().simple().to_string();
     let stop = Arc::new(AtomicBool::new(false));
-    super::windows_pipe::start_windows_ctl_server(app_handle, token, stop)
+    let mut handle =
+        super::windows_pipe::start_windows_ctl_server(app_handle.clone(), token, stop)?;
+    handle.attach_http_and_record(app_handle);
+    Ok(handle)
 }
 
 #[cfg(not(any(unix, windows)))]

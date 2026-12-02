@@ -1,0 +1,285 @@
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use super::*;
+use crate::contracts::{
+    LayoutDirection, OmniGlassSnapshot, OmniPaneMirrorInput, OmniPaneMode, OmniSplitNode,
+    OmniTabMirror, PaneStatus, PtySpawnRequest, PtySpawnResponse, PtyTailResponse, WorkspaceKind,
+};
+use crate::services::pty_runner::{PtyEventSink, PtyOutputSink};
+use crate::services::pty_service::{PtyReadSlice, PtyRuntimeSnapshot};
+
+#[derive(Default)]
+struct MockPtyManager {
+    runtimes: Mutex<HashMap<String, PtyRuntimeSnapshot>>,
+    slices: Mutex<HashMap<String, PtyReadSlice>>,
+}
+
+impl MockPtyManager {
+    fn insert_runtime(&self, snap: PtyRuntimeSnapshot) {
+        if let Ok(mut guard) = self.runtimes.lock() {
+            guard.insert(snap.pty_id.clone(), snap);
+        }
+    }
+
+    fn insert_slice(&self, slice: PtyReadSlice) {
+        if let Ok(mut guard) = self.slices.lock() {
+            guard.insert(slice.pty_id.clone(), slice);
+        }
+    }
+}
+
+impl PtyManager for MockPtyManager {
+    fn spawn(
+        &self,
+        _req: &PtySpawnRequest,
+        _output_sink: Arc<dyn PtyOutputSink>,
+        _event_sink: Arc<dyn PtyEventSink>,
+    ) -> Result<PtySpawnResponse, AppError> {
+        Err(AppError::new(ErrorCode::InternalError, "unused"))
+    }
+
+    fn write(&self, _pty_id: &str, _data: &[u8]) -> Result<(), AppError> {
+        Ok(())
+    }
+
+    fn write_batch(&self, _pty_ids: &[String], _data: &[u8]) -> Result<(), AppError> {
+        Ok(())
+    }
+
+    fn resize(&self, _: &str, _: u16, _: u16, _: u16, _: u16) -> Result<(), AppError> {
+        Ok(())
+    }
+
+    fn kill(&self, _pty_id: &str) -> Result<(), AppError> {
+        Ok(())
+    }
+
+    fn ack(&self, _pty_id: &str, _bytes: usize) -> Result<(), AppError> {
+        Ok(())
+    }
+
+    fn kill_by_window(&self, _window_label: &str) {}
+
+    fn authorize_window(&self, _pty_id: &str, _window_label: &str) -> Result<(), AppError> {
+        Ok(())
+    }
+
+    fn authorize_window_if_present(
+        &self,
+        _pty_id: &str,
+        _window_label: &str,
+    ) -> Result<(), AppError> {
+        Ok(())
+    }
+
+    fn read_tail(&self, pty_id: &str, _lines: usize) -> Result<PtyTailResponse, AppError> {
+        Ok(PtyTailResponse {
+            pty_id: pty_id.to_string(),
+            lines: Vec::new(),
+            total_buffered: 0,
+        })
+    }
+
+    fn inspect_runtime(&self, pty_id: &str) -> Option<PtyRuntimeSnapshot> {
+        self.runtimes.lock().ok()?.get(pty_id).cloned()
+    }
+
+    fn read_lines_since(
+        &self,
+        pty_id: &str,
+        _tail_lines: usize,
+        _since_cursor: Option<u64>,
+    ) -> Result<PtyReadSlice, AppError> {
+        self.slices
+            .lock()
+            .ok()
+            .and_then(|g| g.get(pty_id).cloned())
+            .ok_or_else(|| AppError::new(ErrorCode::PtyNotFound, "missing"))
+    }
+
+    fn kill_all(&self) {}
+}
+
+fn sample_window(
+    label: &str,
+    focused: bool,
+    pane_id: &str,
+    pty_id: Option<&str>,
+    ssh_env_tag: Option<SshEnvTag>,
+    human_ts: Option<i64>,
+) -> OmniWindowMirrorSyncRequest {
+    OmniWindowMirrorSyncRequest {
+        window_label: label.to_string(),
+        workspace_kind: WorkspaceKind::LocalProject,
+        project_root: Some(format!("/repo/{label}")),
+        window_focused: focused,
+        sidebar_view: "tree".to_string(),
+        sidebar_collapsed: false,
+        active_tab_id: Some("tab-1".to_string()),
+        tabs: vec![OmniTabMirror {
+            id: "tab-1".to_string(),
+            title: "Main".to_string(),
+            root: OmniSplitNode::Split {
+                id: "split-1".to_string(),
+                direction: LayoutDirection::Horizontal,
+                ratio: 0.5,
+                first: Box::new(OmniSplitNode::Leaf {
+                    pane_id: pane_id.to_string(),
+                }),
+                second: Box::new(OmniSplitNode::Leaf {
+                    pane_id: format!("{pane_id}-b"),
+                }),
+            },
+            focused_pane_id: pane_id.to_string(),
+            zoomed_pane_id: None,
+            pane_ids: vec![pane_id.to_string(), format!("{pane_id}-b")],
+        }],
+        panes: vec![OmniPaneMirrorInput {
+            pane_id: pane_id.to_string(),
+            tab_id: "tab-1".to_string(),
+            mode: OmniPaneMode::Terminal,
+            pty_id: pty_id.map(str::to_string),
+            title: "Claude Code".to_string(),
+            preset_id: Some("claude".to_string()),
+            status: PaneStatus::Running,
+            live_cwd: Some(format!("/repo/{label}")),
+            worktree_root: None,
+            worktree_branch: Some("feat/omni".to_string()),
+            ssh_host_id: ssh_env_tag.map(|_| "prod-host".to_string()),
+            ssh_env_tag,
+            docker_container_id: None,
+            active_ports: vec![3000],
+            exit_code: None,
+            unread_attention: false,
+            attention_kind: None,
+            human_last_input_at_ms: human_ts,
+            human_locked: false,
+        }],
+        glass: OmniGlassSnapshot::default(),
+        synced_at_ms: 1_700_000_000_000,
+    }
+}
+
+#[test]
+fn snapshot_merges_pty_runtime_prod_lock_and_roles() {
+    let registry = WorkspaceMirrorRegistry::default();
+    let pty = MockPtyManager::default();
+    pty.insert_runtime(PtyRuntimeSnapshot {
+        pty_id: "pty-1".to_string(),
+        window_label: "win-a".to_string(),
+        pane_id: Some("pane-1".to_string()),
+        preset_id: Some("claude".to_string()),
+        ssh_host_id: Some("prod-host".to_string()),
+        pid: Some(4242),
+        live_cwd: Some("/repo/win-a/sub".to_string()),
+        status: PaneStatus::Running,
+        detected_ports: vec![5173, 3000],
+        last_command_exit_code: Some(0),
+        buffer_cursor: 88,
+    });
+
+    registry.sync_window(sample_window(
+        "win-b",
+        false,
+        "pane-2",
+        None,
+        None,
+        Some(1000),
+    ));
+    registry.sync_window(sample_window(
+        "win-a",
+        true,
+        "pane-1",
+        Some("pty-1"),
+        Some(SshEnvTag::Prod),
+        Some(2000),
+    ));
+    registry.set_pane_role("pane-1", Some("rust-backend".to_string()));
+
+    let snap = registry.build_workspace_snapshot(&pty, None, None, true);
+    assert_eq!(snap.focused_window_label.as_deref(), Some("win-a"));
+    assert_eq!(snap.windows.len(), 2);
+    assert_eq!(snap.windows[0].window_label, "win-a");
+    let p1 = &snap.windows[0].panes[0];
+    assert_eq!(p1.pid, Some(4242));
+    assert_eq!(p1.live_cwd.as_deref(), Some("/repo/win-a/sub"));
+    assert_eq!(p1.active_ports, vec![3000, 5173]);
+    assert_eq!(p1.last_command_exit_code, Some(0));
+    assert_eq!(p1.buffer_cursor, 88);
+    assert!(p1.is_prod_locked);
+    assert_eq!(p1.role.as_deref(), Some("rust-backend"));
+}
+
+#[test]
+fn resolve_whoami_supports_exact_and_cwd_fallback() -> Result<(), Box<dyn std::error::Error>> {
+    let registry = WorkspaceMirrorRegistry::default();
+    let pty = MockPtyManager::default();
+    registry.sync_window(sample_window(
+        "main",
+        true,
+        "pane-9",
+        Some("pty-9"),
+        None,
+        None,
+    ));
+
+    let exact = registry
+        .resolve_whoami(&pty, Some("main"), Some("pane-9"), None)
+        .ok_or("exact match should resolve")?;
+    assert_eq!(exact.pane_id, "pane-9");
+    assert_eq!(exact.pty_id.as_deref(), Some("pty-9"));
+
+    let by_cwd = registry
+        .resolve_whoami(&pty, None, None, Some("/repo/main/src"))
+        .ok_or("cwd inside project root should resolve")?;
+    assert_eq!(by_cwd.window_label, "main");
+    assert_eq!(by_cwd.pane_id, "pane-9");
+    Ok(())
+}
+
+#[test]
+fn human_activity_redaction_grep_and_cleanup_work() -> Result<(), Box<dyn std::error::Error>> {
+    let registry = WorkspaceMirrorRegistry::default();
+    let pty = MockPtyManager::default();
+    pty.insert_slice(PtyReadSlice {
+        pty_id: "pty-5".to_string(),
+        lines: vec![
+            "OK build passed".to_string(),
+            "export API_KEY=supersecret123".to_string(),
+            "Enter passphrase for key '/tmp/id': mypass999".to_string(),
+            "error: failed compiling crate".to_string(),
+        ],
+        next_cursor: 12,
+        truncated: false,
+        total_buffered: 4,
+    });
+
+    registry.sync_window(sample_window(
+        "main",
+        true,
+        "pane-5",
+        Some("pty-5"),
+        None,
+        Some(5_000),
+    ));
+
+    assert!(registry.is_human_active_in_pane("pane-5", 10_000, 8_000));
+    assert!(!registry.is_human_active_in_pane("pane-5", 20_000, 8_000));
+
+    let all_read = registry.read_pane_buffer(&pty, "pane-5", 50, Some(8), None)?;
+    assert_eq!(all_read.next_cursor, 12);
+    assert_eq!(all_read.lines.len(), 4);
+    assert!(!all_read.lines[1].contains("supersecret123"));
+    assert!(!all_read.lines[2].contains("mypass999"));
+
+    let filtered = registry.read_pane_buffer(&pty, "pane-5", 50, None, Some("failed"))?;
+    assert_eq!(filtered.lines, vec!["error: failed compiling crate"]);
+
+    registry.remove_window("main");
+    assert!(!registry.is_human_active_in_pane("pane-5", 10_000, 8_000));
+    assert!(registry
+        .read_pane_buffer(&pty, "pane-5", 50, None, None)
+        .is_err());
+    Ok(())
+}

@@ -48,6 +48,86 @@ impl PtyEventSink for TauriEventSink {
     }
 }
 
+struct LocalControlEnv<'a> {
+    window_label: &'a str,
+    pane_id: Option<&'a str>,
+    preset_name: &'a str,
+    local_shell: bool,
+    omni_auto_mount: bool,
+    ctl_socket: Option<String>,
+    ctl_http_url: Option<String>,
+    ctl_token: Option<String>,
+    bridge_url: Option<String>,
+    bridge_token: Option<String>,
+    bridge_port: u16,
+}
+
+fn inject_local_control_env(
+    env_map: &mut std::collections::HashMap<String, String>,
+    cfg: LocalControlEnv<'_>,
+) {
+    if cfg.local_shell {
+        if let (Some(sock), Some(tok)) = (cfg.ctl_socket, cfg.ctl_token) {
+            env_map
+                .entry("AITER_CTL_SOCKET".to_string())
+                .or_insert(sock);
+            env_map.entry("AITER_CTL_TOKEN".to_string()).or_insert(tok);
+        }
+        if let Some(http_url) = cfg.ctl_http_url {
+            env_map
+                .entry("AITER_OMNI_HTTP_URL".to_string())
+                .or_insert(http_url);
+        }
+        let ctl_bin = crate::services::omni::runtime_shims::resolve_sidecar_binary("aiter-ctl");
+        let mcp_bin = crate::services::omni::runtime_shims::resolve_sidecar_binary("aiter-mcp");
+        let app_bin = std::env::current_exe().ok();
+        if let Ok(bin_dir) = crate::services::omni::runtime_shims::ensure_runtime_bin_shims(
+            &std::env::temp_dir(),
+            ctl_bin.as_deref(),
+            mcp_bin.as_deref(),
+            app_bin.as_deref(),
+        ) {
+            env_map
+                .entry("AITER_OMNI_BIN_DIR".to_string())
+                .or_insert_with(|| bin_dir.to_string_lossy().to_string());
+        }
+        if cfg.omni_auto_mount {
+            env_map.insert("AITER_OMNI_AUTO_MOUNT".to_string(), "1".to_string());
+        } else {
+            env_map.remove("AITER_OMNI_AUTO_MOUNT");
+        }
+    } else {
+        env_map.remove("AITER_OMNI_BIN_DIR");
+        env_map.remove("AITER_OMNI_AUTO_MOUNT");
+    }
+    env_map
+        .entry("AITER_WINDOW_LABEL".to_string())
+        .or_insert_with(|| cfg.window_label.to_string());
+    if let Some(pid) = cfg.pane_id {
+        env_map
+            .entry("AITER_PANE_ID".to_string())
+            .or_insert_with(|| pid.to_string());
+    }
+    if cfg.local_shell && cfg.preset_name != "agy" && cfg.preset_name != "antigravity" {
+        if let (Some(url), Some(tok)) = (cfg.bridge_url, cfg.bridge_token) {
+            env_map
+                .entry("AITER_IDE_BRIDGE_URL".to_string())
+                .or_insert(url);
+            env_map
+                .entry("AITER_IDE_BRIDGE_TOKEN".to_string())
+                .or_insert(tok);
+        }
+        if cfg.preset_name == "claude" && cfg.bridge_port != 0 {
+            env_map
+                .entry("CLAUDE_CODE_SSE_PORT".to_string())
+                .or_insert_with(|| cfg.bridge_port.to_string());
+            env_map
+                .entry("ENABLE_IDE_INTEGRATION".to_string())
+                .or_insert_with(|| "true".to_string());
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn pty_spawn(
     window: Window,
@@ -62,7 +142,9 @@ pub async fn pty_spawn(
     let ssh_service = Arc::clone(&state.ssh_service);
     let env_service = state.env_service.clone();
     let ctl_socket = state.ctl_server.socket_path().map(str::to_string);
+    let ctl_http_url = state.ctl_server.http_url().map(str::to_string);
     let ctl_token = state.ctl_server.token().map(str::to_string);
+    let omni_auto_mount = state.platform.omni_auto_mount_enabled();
     let bridge_url = state.ide_bridge.base_url();
     let bridge_token = state.ide_bridge.token().map(str::to_string);
     let bridge_port = state.ide_bridge.port();
@@ -78,41 +160,23 @@ pub async fn pty_spawn(
         let mut env_map = req.env.take().unwrap_or_default();
         let ssh_host_id = req.ssh_host_id.clone().filter(|s| !s.trim().is_empty());
         let local_shell = ssh_host_id.is_none() && req.install_recipe_id.is_none();
-        if local_shell {
-            if let (Some(sock), Some(tok)) = (ctl_socket, ctl_token) {
-                env_map
-                    .entry("AITER_CTL_SOCKET".to_string())
-                    .or_insert(sock);
-                env_map.entry("AITER_CTL_TOKEN".to_string()).or_insert(tok);
-            }
-        }
-        env_map
-            .entry("AITER_WINDOW_LABEL".to_string())
-            .or_insert_with(|| req.window_label.clone());
-        if let Some(ref pid) = req.pane_id {
-            env_map
-                .entry("AITER_PANE_ID".to_string())
-                .or_insert_with(|| pid.clone());
-        }
         let preset_name = req.preset_id.as_deref().unwrap_or("").trim();
-        if local_shell && preset_name != "agy" && preset_name != "antigravity" {
-            if let (Some(url), Some(tok)) = (bridge_url, bridge_token) {
-                env_map
-                    .entry("AITER_IDE_BRIDGE_URL".to_string())
-                    .or_insert(url);
-                env_map
-                    .entry("AITER_IDE_BRIDGE_TOKEN".to_string())
-                    .or_insert(tok);
-            }
-            if preset_name == "claude" && bridge_port != 0 {
-                env_map
-                    .entry("CLAUDE_CODE_SSE_PORT".to_string())
-                    .or_insert_with(|| bridge_port.to_string());
-                env_map
-                    .entry("ENABLE_IDE_INTEGRATION".to_string())
-                    .or_insert_with(|| "true".to_string());
-            }
-        }
+        inject_local_control_env(
+            &mut env_map,
+            LocalControlEnv {
+                window_label: &req.window_label,
+                pane_id: req.pane_id.as_deref(),
+                preset_name,
+                local_shell,
+                omni_auto_mount,
+                ctl_socket,
+                ctl_http_url,
+                ctl_token,
+                bridge_url,
+                bridge_token,
+                bridge_port,
+            },
+        );
         if let Some(ssh_host_id) = ssh_host_id {
             let path_env = env_service.get_or_probe().env_map.get("PATH").cloned();
             let inv = ssh_service.build_terminal_command_args(

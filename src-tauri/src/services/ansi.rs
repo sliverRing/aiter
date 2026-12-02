@@ -1,6 +1,7 @@
 use regex::{Regex, RegexBuilder};
 
 use crate::contracts::{AgentAttentionKind, AgentStatusState, ProgressState, PtyProgress};
+use crate::services::ansi_line::{render_ops_to_string, TerminalLineOp};
 use crate::services::ansi_osc7501::Osc7501Tracker;
 
 #[derive(Debug, Clone)]
@@ -20,11 +21,13 @@ pub struct ScanSignals {
     pub agent_state: Option<AgentStatusState>,
     pub attention_kind: Option<AgentAttentionKind>,
     pub status_detail: Option<String>,
+    pub last_command_exit_code: Option<i32>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct ParsedTerminalChunk {
     pub stripped: String,
+    pub ops: Vec<TerminalLineOp>,
     pub signals: ScanSignals,
 }
 
@@ -38,7 +41,7 @@ enum ParseMode {
     Ground,
     Escape,
     Csi {
-        len: usize,
+        buf: String,
     },
     Osc {
         buf: String,
@@ -165,13 +168,14 @@ impl TerminalStreamParser {
     pub fn feed(&mut self, chunk: &[u8], triggers: &[CompiledTrigger]) -> ParsedTerminalChunk {
         let text = decode_utf8_streaming(&mut self.utf8_pending, chunk);
         let mut stripped = String::with_capacity(text.len());
+        let mut ops = Vec::with_capacity(text.len());
         let mut signals = ScanSignals::default();
 
         for ch in text.chars() {
             let next_mode = match std::mem::replace(&mut self.mode, ParseMode::Ground) {
-                ParseMode::Ground => Self::step_ground(ch, &mut stripped, &mut signals),
+                ParseMode::Ground => Self::step_ground(ch, &mut stripped, &mut ops, &mut signals),
                 ParseMode::Escape => step_escape(ch),
-                ParseMode::Csi { len } => step_csi(ch, len),
+                ParseMode::Csi { buf } => step_csi(ch, buf, &mut ops),
                 ParseMode::Osc {
                     buf,
                     saw_esc,
@@ -183,10 +187,19 @@ impl TerminalStreamParser {
         }
 
         self.detect_lines(&stripped, triggers, &mut signals);
-        ParsedTerminalChunk { stripped, signals }
+        ParsedTerminalChunk {
+            stripped,
+            ops,
+            signals,
+        }
     }
 
-    fn step_ground(ch: char, stripped: &mut String, signals: &mut ScanSignals) -> ParseMode {
+    fn step_ground(
+        ch: char,
+        stripped: &mut String,
+        ops: &mut Vec<TerminalLineOp>,
+        signals: &mut ScanSignals,
+    ) -> ParseMode {
         if ch == '\x1b' {
             return ParseMode::Escape;
         }
@@ -194,8 +207,23 @@ impl TerminalStreamParser {
             signals.bell = true;
             return ParseMode::Ground;
         }
-        if ch == '\r' || ch == '\n' || ch == '\t' || ch >= ' ' {
+        if ch == '\x08' {
+            ops.push(TerminalLineOp::CursorLeft(1));
+            return ParseMode::Ground;
+        }
+        if ch == '\r' {
+            stripped.push('\r');
+            ops.push(TerminalLineOp::CarriageReturn);
+            return ParseMode::Ground;
+        }
+        if ch == '\n' {
+            stripped.push('\n');
+            ops.push(TerminalLineOp::Newline);
+            return ParseMode::Ground;
+        }
+        if ch == '\t' || ch >= ' ' {
             stripped.push(ch);
+            ops.push(TerminalLineOp::Text(ch));
         }
         ParseMode::Ground
     }
@@ -302,7 +330,7 @@ impl TerminalStreamParser {
 
 fn step_escape(ch: char) -> ParseMode {
     match ch {
-        '[' => ParseMode::Csi { len: 0 },
+        '[' => ParseMode::Csi { buf: String::new() },
         ']' => ParseMode::Osc {
             buf: String::new(),
             saw_esc: false,
@@ -316,12 +344,49 @@ fn step_escape(ch: char) -> ParseMode {
     }
 }
 
-fn step_csi(ch: char, len: usize) -> ParseMode {
-    if ('\x40'..='\x7e').contains(&ch) || len >= MAX_CSI_LEN {
-        ParseMode::Ground
-    } else {
-        ParseMode::Csi { len: len + 1 }
+fn parse_first_csi_param(params: &str) -> Option<usize> {
+    let first = params.split(';').next()?.trim();
+    if first.is_empty() || !first.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
     }
+    first.parse::<usize>().ok()
+}
+
+fn step_csi(ch: char, mut buf: String, ops: &mut Vec<TerminalLineOp>) -> ParseMode {
+    if ('\x40'..='\x7e').contains(&ch) {
+        if let Some(op) = match ch {
+            'D' => Some(TerminalLineOp::CursorLeft(
+                parse_first_csi_param(&buf).unwrap_or(1).max(1),
+            )),
+            'C' => Some(TerminalLineOp::CursorRight(
+                parse_first_csi_param(&buf).unwrap_or(1).max(1),
+            )),
+            'G' => Some(TerminalLineOp::CursorCol(
+                parse_first_csi_param(&buf).unwrap_or(1).saturating_sub(1),
+            )),
+            'K' => match parse_first_csi_param(&buf).unwrap_or(0) {
+                0 => Some(TerminalLineOp::EraseToEnd),
+                1 => Some(TerminalLineOp::EraseToStart),
+                2 => Some(TerminalLineOp::EraseLine),
+                _ => None,
+            },
+            'P' => Some(TerminalLineOp::DeleteChars(
+                parse_first_csi_param(&buf).unwrap_or(1).max(1),
+            )),
+            'X' => Some(TerminalLineOp::EraseChars(
+                parse_first_csi_param(&buf).unwrap_or(1).max(1),
+            )),
+            _ => None,
+        } {
+            ops.push(op);
+        }
+        return ParseMode::Ground;
+    }
+    if buf.len() >= MAX_CSI_LEN {
+        return ParseMode::Ground;
+    }
+    buf.push(ch);
+    ParseMode::Csi { buf }
 }
 
 fn step_string_seq(ch: char, saw_esc: bool, len: usize) -> ParseMode {
@@ -363,6 +428,13 @@ fn apply_osc_payload(
     osc7501: &mut Osc7501Tracker,
     signals: &mut ScanSignals,
 ) {
+    if let Some(rest) = osc.strip_prefix("133;D;") {
+        let first = rest.split(';').next().unwrap_or("").trim();
+        if let Ok(code) = first.parse::<i32>() {
+            signals.last_command_exit_code = Some(code);
+        }
+        return;
+    }
     if osc == "133;A" || osc.starts_with("133;A;") {
         if let Some(agg) = osc7501.on_prompt_start() {
             signals.agent_state = Some(agg.state);
@@ -411,7 +483,7 @@ fn apply_osc_payload(
 pub fn strip_ansi(input: &str) -> String {
     let mut parser = TerminalStreamParser::new(None);
     let parsed = parser.feed(input.as_bytes(), &[]);
-    parsed.stripped.replace('\r', "")
+    render_ops_to_string(&parsed.ops, usize::MAX)
 }
 
 pub fn scan_terminal_signals(chunk: &[u8]) -> ScanSignals {

@@ -123,7 +123,11 @@ interface TerminalState {
     remoteDirOverride?: string | null,
   ) => boolean;
   openDockerSession: (container: DockerContainerInfo, mode: 'tab' | 'active') => void;
-  createTab: (preset?: CliPreset | null, detectResult?: DetectResult) => void;
+  createTab: (
+    preset?: CliPreset | null,
+    detectResult?: DetectResult,
+    explicitIds?: { tabId?: string | null; paneId?: string | null },
+  ) => void;
   selectTab: (tabId: string) => void;
   selectTabByIndex: (oneBased: number) => void;
   cycleTab: (delta: -1 | 1) => void;
@@ -134,7 +138,12 @@ interface TerminalState {
   toggleZoomPane: (paneId?: string) => void;
   focusPane: (paneId: string) => void;
   focusPaneByIndex: (oneBased: number) => void;
-  splitPane: (paneId: string, direction: LayoutDirection) => boolean;
+  splitPane: (
+    paneId: string,
+    direction: LayoutDirection,
+    overridePaneId?: string,
+    initialCwd?: string | null,
+  ) => boolean;
   insertWorkbenchPane: (
     targetPaneId: string,
     side: 'left' | 'right' | 'top' | 'bottom',
@@ -932,8 +941,12 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     });
   },
 
-  createTab: (preset, detectResult) => {
-    const pane = makeEmptyPane(preset?.shortLabel ?? translate()('titlebar.defaultTabTitle'), null);
+  createTab: (preset, detectResult, explicitIds) => {
+    const pane = makeEmptyPane(
+      preset?.shortLabel ?? translate()('titlebar.defaultTabTitle'),
+      null,
+      explicitIds?.paneId ?? undefined,
+    );
     if (preset) {
       pane.mode = 'terminal';
       pane.presetId = preset.id;
@@ -942,7 +955,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     }
     set((state) => {
       const tab: TerminalTab = {
-        id: nextUid('tab'),
+        id: explicitIds?.tabId?.trim() || nextUid('tab'),
         title: nextDefaultViewTitle(state.tabs),
         root: { type: 'leaf', paneId: pane.id },
         focusedPaneId: pane.id,
@@ -1153,7 +1166,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     }
   },
 
-  splitPane: (paneId, direction) => {
+  splitPane: (paneId, direction, overridePaneId, initialCwd) => {
     const state = get();
     const next = computeSplitPaneUpdate(
       state.tabs,
@@ -1161,6 +1174,8 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
       state.viewportSize,
       paneId,
       direction,
+      overridePaneId,
+      initialCwd,
     );
     if (!next) return false;
     set(next);

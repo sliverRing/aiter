@@ -973,13 +973,16 @@ describe('workbench tab switching and toast render flows', () => {
         filterQuery=""
         selectedPath="src/a.ts"
         onSelectChange={vi.fn()}
-        onOpenCode={vi.fn()}
         onSendToTerminal={vi.fn()}
-        onDiscard={vi.fn()}
       />,
     );
     expect(changesHtml).toContain('已暂存');
     expect(changesHtml).toContain('更改');
+    expect(changesHtml).toContain('插入路径到终端');
+    expect(changesHtml).not.toContain('暂存文件');
+    expect(changesHtml).not.toContain('取消暂存文件');
+    expect(changesHtml).not.toContain('查看源码');
+    expect(changesHtml).not.toContain('放弃更改');
     expect(changesHtml).toMatch(/↑(?:<!-- -->)?2/);
     expect(changesHtml).toMatch(/↓(?:<!-- -->)?1/);
     expect(changesHtml).toContain('贮藏 (Stash)');

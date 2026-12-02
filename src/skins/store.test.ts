@@ -48,6 +48,7 @@ const BASE_SETTINGS: AppSettings = {
   backgroundFit: 'cover',
   backgroundBlurPx: 0,
   backgroundOpacity: 0.28,
+  omniAutoMountEnabled: true,
 };
 
 describe('useSkinStore preview echo protection and terminal clamps', () => {

@@ -11,6 +11,10 @@ import type {
   LayoutCommandEvent,
   LoginStartupStatus,
   LspRpcRecvEvent,
+  OmniActionEvent,
+  OmniDialoguePromptEvent,
+  OmniNotifyEvent,
+  OmniReviewPromptEvent,
   PeekDetachedClosedEvent,
   PeekInjectEvent,
   PeekOpenFileEvent,
@@ -147,6 +151,30 @@ export async function onDbTransferProgress(
 
 export async function onCtlCommand(handler: (event: CtlCommandEvent) => void): Promise<UnlistenFn> {
   return getCurrentWindow().listen<CtlCommandEvent>('ctl-command', (e) => handler(e.payload));
+}
+
+export async function onOmniAction(handler: (event: OmniActionEvent) => void): Promise<UnlistenFn> {
+  return getCurrentWindow().listen<OmniActionEvent>('omni-action', (e) => handler(e.payload));
+}
+
+export async function onOmniDialoguePrompt(
+  handler: (event: OmniDialoguePromptEvent) => void,
+): Promise<UnlistenFn> {
+  return getCurrentWindow().listen<OmniDialoguePromptEvent>('omni-dialogue-prompt', (e) =>
+    handler(e.payload),
+  );
+}
+
+export async function onOmniReviewPrompt(
+  handler: (event: OmniReviewPromptEvent) => void,
+): Promise<UnlistenFn> {
+  return getCurrentWindow().listen<OmniReviewPromptEvent>('omni-review-prompt', (e) =>
+    handler(e.payload),
+  );
+}
+
+export async function onOmniNotify(handler: (event: OmniNotifyEvent) => void): Promise<UnlistenFn> {
+  return getCurrentWindow().listen<OmniNotifyEvent>('omni-notify', (e) => handler(e.payload));
 }
 
 export async function onIdeBridgeAction(

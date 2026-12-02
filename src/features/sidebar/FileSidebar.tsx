@@ -847,17 +847,12 @@ export function FileSidebar({
                         diffScope: scope,
                       });
                     }}
-                    onOpenCode={(relPath) => {
-                      setSelectedPath(relPath);
-                      void openWorkspaceFile(relPath, { projectRoot, mode: 'code' });
-                    }}
                     onSendToTerminal={(relPath) => {
                       const absPath = `${projectRoot}/${relPath}`;
                       if (injectPathToActivePane(relPath, absPath)) {
                         showToast(t('toast.pathInjected', { path: relPath }), 'info');
                       }
                     }}
-                    onDiscard={(relPath, status) => confirmDiscardFile(relPath, status)}
                     onMutated={() => {
                       void refreshGitStatus();
                       void refreshAllExpanded();

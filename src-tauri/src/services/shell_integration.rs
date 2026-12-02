@@ -65,6 +65,12 @@ if [[ -n "${AITER_EXTRA_PATH_DIR:-}" ]]; then
     *) export PATH="$AITER_EXTRA_PATH_DIR:$PATH" ;;
   esac
 fi
+if [[ -n "${AITER_OMNI_BIN_DIR:-}" ]]; then
+  case ":$PATH:" in
+    *":$AITER_OMNI_BIN_DIR:"*) ;;
+    *) export PATH="$AITER_OMNI_BIN_DIR:$PATH" ;;
+  esac
+fi
 if [[ -n "${AITER_COLORFGBG:-}" ]]; then
   export COLORFGBG="$AITER_COLORFGBG"
 fi
@@ -150,6 +156,12 @@ if [ -n "${AITER_EXTRA_PATH_DIR:-}" ]; then
     *) export PATH="$__aiter_extra_dir:$PATH" ;;
   esac
   unset __aiter_extra_dir
+fi
+if [ -n "${AITER_OMNI_BIN_DIR:-}" ]; then
+  __aiter_omni_dir="$AITER_OMNI_BIN_DIR"
+  if command -v cygpath >/dev/null 2>&1; then __aiter_omni_dir=$(cygpath -u "$__aiter_omni_dir"); fi
+  case ":$PATH:" in *":$__aiter_omni_dir:"*) ;; *) export PATH="$__aiter_omni_dir:$PATH" ;; esac
+  unset __aiter_omni_dir
 fi
 if [ -n "${AITER_COLORFGBG:-}" ]; then
   export COLORFGBG="$AITER_COLORFGBG"
@@ -244,6 +256,9 @@ fi
 const FISH_INIT_SCRIPT: &str = r#"# Aiter shell integration (fish)
 if set -q AITER_EXTRA_PATH_DIR; and test -n "$AITER_EXTRA_PATH_DIR"; and not contains -- "$AITER_EXTRA_PATH_DIR" $PATH
   set -gx PATH "$AITER_EXTRA_PATH_DIR" $PATH
+end
+if set -q AITER_OMNI_BIN_DIR; and test -n "$AITER_OMNI_BIN_DIR"; and not contains -- "$AITER_OMNI_BIN_DIR" $PATH
+  set -gx PATH "$AITER_OMNI_BIN_DIR" $PATH
 end
 if set -q AITER_COLORFGBG; and test -n "$AITER_COLORFGBG"
   set -gx COLORFGBG "$AITER_COLORFGBG"
@@ -394,6 +409,7 @@ fn prepare_posix_launch(
             );
             let script = format!(
                 "if [ -n \"${{AITER_EXTRA_PATH_DIR:-}}\" ]; then export PATH=\"$AITER_EXTRA_PATH_DIR:$PATH\"; fi; \
+                 if [ -n \"${{AITER_OMNI_BIN_DIR:-}}\" ]; then export PATH=\"$AITER_OMNI_BIN_DIR:$PATH\"; fi; \
                  if [ -n \"${{AITER_COLORFGBG:-}}\" ]; then export COLORFGBG=\"$AITER_COLORFGBG\"; fi; \
                  {full_cmd}; \
                  unset AITER_SHELL_INTEGRATION_LOADED; \
@@ -408,6 +424,7 @@ fn prepare_posix_launch(
             let bash_init_str = bash_init.to_string_lossy().to_string();
             let script = format!(
                 "if [ -n \"${{AITER_EXTRA_PATH_DIR:-}}\" ]; then export PATH=\"$AITER_EXTRA_PATH_DIR:$PATH\"; fi; \
+                 if [ -n \"${{AITER_OMNI_BIN_DIR:-}}\" ]; then export PATH=\"$AITER_OMNI_BIN_DIR:$PATH\"; fi; \
                  if [ -n \"${{AITER_COLORFGBG:-}}\" ]; then export COLORFGBG=\"$AITER_COLORFGBG\"; fi; \
                  {full_cmd}; \
                  unset AITER_SHELL_INTEGRATION_LOADED; \
@@ -422,6 +439,7 @@ fn prepare_posix_launch(
             let escaped = fish_init.to_string_lossy().replace('\'', "\\'");
             let init_cmd = format!(
                 "if set -q AITER_EXTRA_PATH_DIR; and test -n \"$AITER_EXTRA_PATH_DIR\"; set -gx PATH \"$AITER_EXTRA_PATH_DIR\" $PATH; end; \
+                 if set -q AITER_OMNI_BIN_DIR; and test -n \"$AITER_OMNI_BIN_DIR\"; set -gx PATH \"$AITER_OMNI_BIN_DIR\" $PATH; end; \
                  if set -q AITER_COLORFGBG; and test -n \"$AITER_COLORFGBG\"; set -gx COLORFGBG \"$AITER_COLORFGBG\"; end; \
                  {full_cmd}"
             );

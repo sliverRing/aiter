@@ -319,6 +319,7 @@ export function createDefaultMockSeed(overrides?: Partial<MockHarnessSeed>): Moc
     backgroundFit: 'cover',
     backgroundBlurPx: 12,
     backgroundOpacity: 0.25,
+    omniAutoMountEnabled: true,
   };
 
   const projectConfig: ProjectConfig = {

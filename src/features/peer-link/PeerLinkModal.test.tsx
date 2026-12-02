@@ -620,7 +620,7 @@ describe('Peer Link & Seamless KVM store and components', () => {
     expect(clearDraft).toHaveBeenCalledTimes(1);
   });
 
-  it('renders an independent titlebar panic disconnect button only when connected (UX-09)', async () => {
+  it('renders single titlebar peer button without stray panic close button (UX-09)', async () => {
     const t = translate();
     const snap = sampleSnapshot();
     usePeerLinkStore.setState({ snapshot: { ...snap, trustedPeers: [] } });
@@ -634,8 +634,8 @@ describe('Peer Link & Seamless KVM store and components', () => {
       <PeerConnectionButton packId="default" open={false} onClick={() => {}} />,
     );
     expect(connectedHtml.replaceAll('&amp;', '&')).toContain(t('titlebar.peerLinkAria'));
-    expect(connectedHtml.replaceAll('&amp;', '&')).toContain(t('peerLink.panicDisconnectBtn'));
-    expect(connectedHtml.match(/<button/g)?.length).toBe(2);
+    expect(connectedHtml.replaceAll('&amp;', '&')).not.toContain(t('peerLink.panicDisconnectBtn'));
+    expect(connectedHtml.match(/<button/g)?.length).toBe(1);
 
     ipcMocks.peerLinkPanicDisconnect.mockResolvedValue({ ...snap, trustedPeers: [] });
     await usePeerLinkStore.getState().panicDisconnect();

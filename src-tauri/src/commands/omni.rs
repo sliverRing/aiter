@@ -1,0 +1,58 @@
+use tauri::State;
+
+use crate::contracts::{
+    OmniDialogueReplyRequest, OmniReviewReplyRequest, OmniWindowMirrorSyncRequest,
+    OmniWorkspaceSnapshot,
+};
+use crate::error::{AppError, ErrorCode};
+use crate::AppState;
+
+#[tauri::command]
+pub async fn omni_mirror_sync(
+    window: tauri::Window,
+    state: State<'_, AppState>,
+    req: OmniWindowMirrorSyncRequest,
+) -> Result<(), AppError> {
+    if req.window_label != window.label() {
+        return Err(AppError::new(
+            ErrorCode::PathOutOfBounds,
+            format!(
+                "Mirror sync window '{}' does not match caller '{}'",
+                req.window_label,
+                window.label()
+            ),
+        ));
+    }
+    state.omni_mirror.sync_window(req);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn omni_workspace_snapshot(
+    state: State<'_, AppState>,
+    window_label: Option<String>,
+    include_all_windows: Option<bool>,
+) -> Result<OmniWorkspaceSnapshot, AppError> {
+    Ok(state.omni_mirror.build_workspace_snapshot(
+        state.pty_manager.as_ref(),
+        Some(state.ssh_service.as_ref()),
+        window_label.as_deref(),
+        include_all_windows.unwrap_or(true),
+    ))
+}
+
+#[tauri::command]
+pub async fn omni_dialogue_reply(
+    state: State<'_, AppState>,
+    reply: OmniDialogueReplyRequest,
+) -> Result<(), AppError> {
+    state.omni_dialogue.resolve_ask(reply)
+}
+
+#[tauri::command]
+pub async fn omni_review_reply(
+    state: State<'_, AppState>,
+    reply: OmniReviewReplyRequest,
+) -> Result<(), AppError> {
+    state.omni_dialogue.resolve_review(reply)
+}

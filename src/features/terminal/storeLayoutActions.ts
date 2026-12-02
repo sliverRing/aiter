@@ -14,9 +14,10 @@ import { nextUid, type PaneModel, type TerminalTab } from './storeHelpers';
 export function makeEmptyPane(
   title = translate()('terminal.newPaneTitle'),
   initialCwd: string | null = null,
+  overridePaneId?: string,
 ): PaneModel {
   return {
-    id: nextUid('pane'),
+    id: overridePaneId?.trim() || nextUid('pane'),
     mode: 'launcher',
     ptyId: null,
     title,
@@ -93,6 +94,8 @@ export function computeSplitPaneUpdate(
   viewportSize: SplitViewportSize | null,
   paneId: string,
   direction: LayoutDirection,
+  overridePaneId?: string,
+  initialCwd?: string | null,
 ): { panes: Record<string, PaneModel>; tabs: TerminalTab[] } | null {
   const targetTab = tabs.find((tab) => containsPane(tab.root, paneId));
   if (!targetTab) return null;
@@ -106,7 +109,7 @@ export function computeSplitPaneUpdate(
     );
     return null;
   }
-  const newPane = makeEmptyPane();
+  const newPane = makeEmptyPane(undefined, initialCwd ?? null, overridePaneId);
   return {
     panes: { ...panes, [newPane.id]: newPane },
     tabs: tabs.map((tab) => {

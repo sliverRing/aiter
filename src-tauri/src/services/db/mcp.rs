@@ -98,6 +98,54 @@ pub fn handle_mcp_request(mgr: &DbManager, line: &str) -> Option<Value> {
     handle_mcp_request_scoped(mgr, &McpScope::Unscoped, line)
 }
 
+#[must_use]
+pub fn db_tool_definitions() -> Vec<Value> {
+    vec![
+        json!({
+            "name": "db_list_connections",
+            "description": "List local or tunneled non-production database connections explicitly authorized for read-only MCP inspection.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        }),
+        json!({
+            "name": "db_schema_inspect",
+            "description": "Inspect tables, columns, foreign keys and indexes for an authorized non-prod connection.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "connectionId": { "type": "string" },
+                    "schema": { "type": "string" }
+                },
+                "required": ["connectionId"]
+            }
+        }),
+        json!({
+            "name": "db_query_readonly",
+            "description": "Execute a read-only SQL query capped at 200 rows and 10s timeout on an authorized non-prod connection.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "connectionId": { "type": "string" },
+                    "sql": { "type": "string" },
+                    "maxRows": { "type": "integer", "minimum": 1, "maximum": 200 }
+                },
+                "required": ["connectionId", "sql"]
+            }
+        }),
+        json!({
+            "name": "db_explain",
+            "description": "Run EXPLAIN on a read-only SQL query for an authorized non-prod connection.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "connectionId": { "type": "string" },
+                    "sql": { "type": "string" }
+                },
+                "required": ["connectionId", "sql"]
+            }
+        }),
+    ]
+}
+
 pub fn handle_mcp_request_scoped(mgr: &DbManager, scope: &McpScope, line: &str) -> Option<Value> {
     let req: Value = match serde_json::from_str(line) {
         Ok(v) => v,
@@ -121,53 +169,15 @@ pub fn handle_mcp_request_scoped(mgr: &DbManager, scope: &McpScope, line: &str) 
             "capabilities": { "tools": {} },
             "serverInfo": { "name": "aiter-mcp", "version": env!("CARGO_PKG_VERSION") }
         })),
-        "tools/list" => Ok(json!({
-            "tools": [
-                {
-                    "name": "db_list_connections",
-                    "description": "List local or tunneled non-production database connections explicitly authorized for read-only MCP inspection.",
-                    "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
-                },
-                {
-                    "name": "db_schema_inspect",
-                    "description": "Inspect tables, columns, foreign keys and indexes for an authorized non-prod connection.",
-                    "inputSchema": {
-                        "type": "object",
-                        "properties": {
-                            "connectionId": { "type": "string" },
-                            "schema": { "type": "string" }
-                        },
-                        "required": ["connectionId"]
-                    }
-                },
-                {
-                    "name": "db_query_readonly",
-                    "description": "Execute a read-only SQL query capped at 200 rows and 10s timeout on an authorized non-prod connection.",
-                    "inputSchema": {
-                        "type": "object",
-                        "properties": {
-                            "connectionId": { "type": "string" },
-                            "sql": { "type": "string" },
-                            "maxRows": { "type": "integer", "minimum": 1, "maximum": 200 }
-                        },
-                        "required": ["connectionId", "sql"]
-                    }
-                },
-                {
-                    "name": "db_explain",
-                    "description": "Run EXPLAIN on a read-only SQL query for an authorized non-prod connection.",
-                    "inputSchema": {
-                        "type": "object",
-                        "properties": {
-                            "connectionId": { "type": "string" },
-                            "sql": { "type": "string" }
-                        },
-                        "required": ["connectionId", "sql"]
-                    }
-                }
-            ]
-        })),
-        "tools/call" => call_mcp_tool(mgr, scope, &params),
+        "tools/list" => Ok(json!({ "tools": db_tool_definitions() })),
+        "tools/call" => {
+            let tool_name = params.get("name").and_then(Value::as_str).unwrap_or("");
+            let args = params
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            call_db_mcp_tool(mgr, scope, tool_name, &args)
+        }
         _ => Err((-32601, format!("Method not found: {method}"))),
     };
 
@@ -179,17 +189,12 @@ pub fn handle_mcp_request_scoped(mgr: &DbManager, scope: &McpScope, line: &str) 
     })
 }
 
-fn call_mcp_tool(
+pub fn call_db_mcp_tool(
     mgr: &DbManager,
     scope: &McpScope,
-    params: &Value,
+    tool_name: &str,
+    args: &Value,
 ) -> Result<Value, (i32, String)> {
-    let tool_name = params.get("name").and_then(Value::as_str).unwrap_or("");
-    let args = params
-        .get("arguments")
-        .cloned()
-        .unwrap_or_else(|| json!({}));
-
     let payload = match tool_name {
         "db_list_connections" => {
             let list = match scope {

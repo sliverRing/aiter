@@ -56,6 +56,7 @@ interface SkinState {
   backgroundFit: BackgroundFit;
   backgroundBlurPx: number;
   backgroundOpacity: number;
+  omniAutoMountEnabled: boolean;
   hydrateFromSettings: (settings: AppSettings) => Promise<void>;
   setSkin: (skin: SkinDefinition) => Promise<void>;
   setSkinById: (skinId: string) => Promise<void>;
@@ -92,6 +93,7 @@ interface SkinState {
   setBackgroundFit: (fit: BackgroundFit) => void;
   setBackgroundBlurPx: (blurPx: number) => void;
   setBackgroundOpacity: (opacity: number) => void;
+  setOmniAutoMountEnabled: (enabled: boolean) => void;
   saveCurrentSettings: () => void;
 }
 
@@ -173,6 +175,7 @@ function buildSettingsSnapshot(state: SkinState): AppSettings {
     backgroundFit: state.backgroundFit,
     backgroundBlurPx: state.backgroundBlurPx,
     backgroundOpacity: state.backgroundOpacity,
+    omniAutoMountEnabled: state.omniAutoMountEnabled,
   };
 }
 
@@ -231,6 +234,7 @@ export const useSkinStore = create<SkinState>((set, get) => ({
   backgroundFit: 'cover',
   backgroundBlurPx: 0,
   backgroundOpacity: 0.28,
+  omniAutoMountEnabled: true,
 
   hydrateFromSettings: async (settings) => {
     const skin = findSkinById(settings.skinId);
@@ -288,6 +292,7 @@ export const useSkinStore = create<SkinState>((set, get) => ({
       backgroundFit: settings.backgroundFit ?? 'cover',
       backgroundBlurPx: clampBgBlur(settings.backgroundBlurPx ?? 0),
       backgroundOpacity: clampBgOpacity(settings.backgroundOpacity ?? 0.28),
+      omniAutoMountEnabled: settings.omniAutoMountEnabled ?? true,
     });
     syncCustomBackgroundDom(bgEnabled, Boolean(bgPath), bgCoverage);
     await applySkin(
@@ -506,6 +511,11 @@ export const useSkinStore = create<SkinState>((set, get) => ({
   setBackgroundOpacity: (opacity) => {
     set({ backgroundOpacity: clampBgOpacity(opacity) });
     persistSnapshotDebounced(get);
+  },
+
+  setOmniAutoMountEnabled: (omniAutoMountEnabled) => {
+    set({ omniAutoMountEnabled });
+    void persistSnapshot(get());
   },
 
   saveCurrentSettings: () => {

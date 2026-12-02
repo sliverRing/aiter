@@ -8,6 +8,7 @@ pub mod git;
 pub mod history;
 pub mod layout;
 pub mod lsp;
+pub mod omni;
 pub mod peek;
 pub mod peer_link;
 pub mod platform;
@@ -28,6 +29,7 @@ pub use git::*;
 pub use history::*;
 pub use layout::*;
 pub use lsp::*;
+pub use omni::*;
 pub use peek::*;
 pub use peer_link::*;
 pub use platform::*;
@@ -74,7 +76,14 @@ mod bindings {
         IdeContextSyncRequest, IdeDiagnosticItem, IdeSelectionRange, ImagePreviewResult,
         InstallRecipe, KvmCorner, KvmEdgeSide, KvmModifierProfile, LayoutCommandEvent,
         LocalePreference, LoginStartupStatus, LspDetectItem, LspRpcRecvEvent, LspServerId,
-        LspStartResult, MutationReceipt, PairingSessionView, PaneStatus, PathRegisterPlan,
+        LspStartResult, MutationReceipt, OmniActionEvent, OmniContextInspectResult,
+        OmniDialogueAskResult, OmniDialogueKind, OmniDialogueOption, OmniDialoguePromptEvent,
+        OmniDialogueReplyRequest, OmniGlassSnapshot, OmniGlassTabSummary, OmniNotifyEvent,
+        OmniPaneMirrorInput, OmniPaneMode, OmniPaneReadResult, OmniPaneSendResult,
+        OmniPaneSnapshot, OmniPaneSpawnResult, OmniPaneWaitResult, OmniReviewLineComment,
+        OmniReviewPromptEvent, OmniReviewReplyRequest, OmniReviewResult, OmniSplitNode,
+        OmniTabMirror, OmniWhoamiResponse, OmniWindowMirrorSyncRequest, OmniWindowSnapshot,
+        OmniWorkspaceSnapshot, PairingSessionView, PaneStatus, PathRegisterPlan,
         PathRegisterResult, PeekDetachedClosedEvent, PeekInjectEvent, PeekInjectKind,
         PeekOpenFileEvent, PeekViewMode, PeerBeamItem, PeerBeamKind, PeerBeamSendRequest,
         PeerCapabilityScope, PeerGrantUpdateRequest, PeerKvmStatus, PeerLatencyUpdate,
@@ -307,6 +316,33 @@ mod bindings {
         PeerLinkStatusSnapshot::export_all(&cfg)?;
         PeerGrantUpdateRequest::export_all(&cfg)?;
         PeerBeamSendRequest::export_all(&cfg)?;
+        OmniSplitNode::export_all(&cfg)?;
+        OmniPaneMode::export_all(&cfg)?;
+        OmniGlassTabSummary::export_all(&cfg)?;
+        OmniGlassSnapshot::export_all(&cfg)?;
+        OmniPaneMirrorInput::export_all(&cfg)?;
+        OmniTabMirror::export_all(&cfg)?;
+        OmniWindowMirrorSyncRequest::export_all(&cfg)?;
+        OmniPaneSnapshot::export_all(&cfg)?;
+        OmniWindowSnapshot::export_all(&cfg)?;
+        OmniWorkspaceSnapshot::export_all(&cfg)?;
+        OmniWhoamiResponse::export_all(&cfg)?;
+        OmniPaneReadResult::export_all(&cfg)?;
+        OmniContextInspectResult::export_all(&cfg)?;
+        OmniPaneSendResult::export_all(&cfg)?;
+        OmniPaneWaitResult::export_all(&cfg)?;
+        OmniPaneSpawnResult::export_all(&cfg)?;
+        OmniActionEvent::export_all(&cfg)?;
+        OmniDialogueKind::export_all(&cfg)?;
+        OmniDialogueOption::export_all(&cfg)?;
+        OmniDialoguePromptEvent::export_all(&cfg)?;
+        OmniDialogueReplyRequest::export_all(&cfg)?;
+        OmniDialogueAskResult::export_all(&cfg)?;
+        OmniReviewLineComment::export_all(&cfg)?;
+        OmniReviewPromptEvent::export_all(&cfg)?;
+        OmniReviewReplyRequest::export_all(&cfg)?;
+        OmniReviewResult::export_all(&cfg)?;
+        OmniNotifyEvent::export_all(&cfg)?;
         Ok(())
     }
 }

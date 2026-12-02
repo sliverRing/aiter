@@ -1,4 +1,5 @@
 import { type DragEvent, useEffect, useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 
 import { formatAppError, useI18n } from '@/core/i18n';
 import {
@@ -12,6 +13,7 @@ import { useToastStore } from '@/core/toast';
 import { formatRelativeCwd, resolveHomeFallback } from '@/core/utils';
 import { SkinIcon } from '@/design-system/icons';
 import { encodeTooltipKeys, StatusDot } from '@/design-system/primitives';
+import { PaneDialogueStrip } from '@/features/omni-ui';
 import { usePresetStore } from '@/features/presets';
 import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
@@ -48,6 +50,7 @@ export function PaneFrame({
   const [dragOver, setDragOver] = useState(false);
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
   const pane = useTerminalStore((s) => s.panes[paneId]);
+  const knownPaneIds = useTerminalStore(useShallow((s) => Object.keys(s.panes)));
   const canClose = useTerminalStore((s) => canClosePaneInWorkspace(s.tabs, s.panes, paneId));
   const focusPane = useTerminalStore((s) => s.focusPane);
   const toggleZoomPane = useTerminalStore((s) => s.toggleZoomPane);
@@ -444,7 +447,8 @@ export function PaneFrame({
         </div>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-hidden">
+      <div className="relative min-h-0 flex-1 overflow-hidden">
+        <PaneDialogueStrip paneId={paneId} isFocused={isFocused} knownPaneIds={knownPaneIds} />
         {pane.mode === 'terminal' && pane.launchSpec ? (
           <XtermPane
             paneId={paneId}

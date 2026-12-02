@@ -1,8 +1,35 @@
+use std::time::Duration;
+
 use serde_json::{json, Value};
+
+use crate::services::omni::cli_args::{is_omni_cli_subcommand, parse_omni_cli_args};
+use crate::services::omni::client::{resolve_endpoint, send_raw_ctl_json, OmniCallContext};
+use crate::services::platform::resolve_app_data_dir;
+
+const CTL_REQUEST_TIMEOUT: Duration = Duration::from_secs(610);
 
 fn print_help() {
     println!(
-        "Usage:\n  aiter ctl peek <path[:line]>\n  aiter ctl diff <path>\n  aiter ctl split [--worktree <branch>] [--preset <id>] [--direction <horizontal|vertical>]\n  aiter ctl status\n  aiter ctl notify [--title <title>] <message>"
+        "Usage:
+  aiter ctl whoami
+  aiter ctl snapshot [--window <lbl>] [--focused-only]
+  aiter ctl context [--window <lbl>] [--no-git] [--no-diagnostics]
+  aiter ctl pane read <paneId> [--tail <n>] [--since <cursor>] [--grep <text>]
+  aiter ctl pane send <paneId> <text...> [--no-submit] [--signal <SIGINT|EOF|SIGTSTP>]
+  aiter ctl pane wait <paneId> [--until <idle|waiting|exited|pattern>] [--pattern <text>] [--timeout <sec>]
+  aiter ctl pane spawn [--preset <id>] [--direction <horizontal|vertical>] [--cwd <dir>] [--worktree <branch>] [--role <name>] [--prompt <text>]
+  aiter ctl pane close <paneId>
+  aiter ctl window <focus|sidebar|open> [...]
+  aiter ctl tab <create|switch|rename|close> [...]
+  aiter ctl glass <open|diff|preview|mode> [...]
+  aiter ctl ui ask <title> [--kind <confirm|choice|text_input>] [--option <id:label>] [--timeout <sec>]
+  aiter ctl ui review <path> [--base <ref>] [--summary <text>] [--diff] [--timeout <sec>]
+  aiter ctl ui notify <title> [--body <text>] [--level <info|success|warning|error>] [--os]
+  aiter ctl peek <path[:line]>
+  aiter ctl diff <path>
+  aiter ctl split [--worktree <branch>] [--preset <id>] [--direction <horizontal|vertical>]
+  aiter ctl status
+  aiter ctl notify [--title <title>] <message>"
     );
 }
 
@@ -25,24 +52,29 @@ pub fn build_ctl_request_json(
 ) -> Result<Value, String> {
     let sub = args.first().map_or("", String::as_str);
     let rest = args.get(1..).unwrap_or(&[]);
-    let mut payload = match sub {
-        "peek" => {
-            let target = rest
-                .first()
-                .ok_or_else(|| "Missing path for `ctl peek`".to_string())?;
-            let (path, line) = parse_path_and_line(target);
-            json!({ "action": "peek", "path": path, "line": line })
+    let mut payload = if is_omni_cli_subcommand(sub) {
+        let parsed = parse_omni_cli_args(args)?;
+        json!({ "action": parsed.action, "params": parsed.params })
+    } else {
+        match sub {
+            "peek" => {
+                let target = rest
+                    .first()
+                    .ok_or_else(|| "Missing path for `ctl peek`".to_string())?;
+                let (path, line) = parse_path_and_line(target);
+                json!({ "action": "peek", "path": path, "line": line })
+            }
+            "diff" => {
+                let path = rest
+                    .first()
+                    .ok_or_else(|| "Missing path for `ctl diff`".to_string())?;
+                json!({ "action": "diff", "path": path })
+            }
+            "status" => json!({ "action": "status" }),
+            "split" => parse_split_args(rest)?,
+            "notify" => parse_notify_args(rest)?,
+            other => return Err(format!("Unknown ctl subcommand: {other}")),
         }
-        "diff" => {
-            let path = rest
-                .first()
-                .ok_or_else(|| "Missing path for `ctl diff`".to_string())?;
-            json!({ "action": "diff", "path": path })
-        }
-        "status" => json!({ "action": "status" }),
-        "split" => parse_split_args(rest)?,
-        "notify" => parse_notify_args(rest)?,
-        other => return Err(format!("Unknown ctl subcommand: {other}")),
     };
     if let Some(obj) = payload.as_object_mut() {
         obj.insert("token".to_string(), json!(token));
@@ -119,126 +151,54 @@ fn parse_notify_args(args: &[String]) -> Result<Value, String> {
     Ok(json!({ "action": "notify", "title": title, "message": message }))
 }
 
-enum CtlCliAction {
-    Exit(i32),
-    Send { sock: String, line: String },
-}
-
-fn prepare_ctl_cli(args: &[String]) -> CtlCliAction {
+pub fn run_ctl_cli(args: &[String]) -> i32 {
     if args.first().map(String::as_str) == Some("askpass") {
-        return CtlCliAction::Exit(crate::services::ssh_askpass::redeem_askpass_from_env());
+        return crate::services::ssh_askpass::redeem_askpass_from_env();
     }
     if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help" | "help") {
         print_help();
-        return CtlCliAction::Exit(0);
+        return 0;
     }
-    let Ok(sock) = std::env::var("AITER_CTL_SOCKET") else {
-        eprintln!("aiter ctl: AITER_CTL_SOCKET is not set (run inside an Aiter terminal pane)");
-        return CtlCliAction::Exit(1);
-    };
-    if sock.trim().is_empty() {
-        eprintln!("aiter ctl: AITER_CTL_SOCKET is not set (run inside an Aiter terminal pane)");
-        return CtlCliAction::Exit(1);
-    }
-    let Ok(token) = std::env::var("AITER_CTL_TOKEN") else {
-        eprintln!("aiter ctl: AITER_CTL_TOKEN is not set");
-        return CtlCliAction::Exit(1);
-    };
-    let window_label = std::env::var("AITER_WINDOW_LABEL").ok();
-    let pane_id = std::env::var("AITER_PANE_ID").ok();
 
-    match build_ctl_request_json(args, &token, window_label.as_deref(), pane_id.as_deref()) {
-        Ok(payload) => CtlCliAction::Send {
-            sock,
-            line: payload.to_string(),
-        },
+    let endpoint = match resolve_endpoint(&resolve_app_data_dir()) {
+        Ok(ep) => ep,
         Err(msg) => {
             eprintln!("aiter ctl: {msg}");
-            CtlCliAction::Exit(1)
+            return 1;
         }
-    }
-}
+    };
+    let ctx = OmniCallContext::from_env_and_overrides(None, None);
 
-fn handle_ctl_reply(reply: &str) -> i32 {
-    match serde_json::from_str::<Value>(reply.trim()) {
-        Ok(v) if v.get("ok").and_then(Value::as_bool) == Some(true) => {
-            if let Some(data) = v.get("data") {
-                if !data.is_null() {
+    let mut payload = match build_ctl_request_json(
+        args,
+        &endpoint.token,
+        ctx.caller_window.as_deref(),
+        ctx.caller_pane_id.as_deref(),
+    ) {
+        Ok(p) => p,
+        Err(msg) => {
+            eprintln!("aiter ctl: {msg}");
+            return 1;
+        }
+    };
+    if let (Some(obj), Some(cwd)) = (payload.as_object_mut(), ctx.caller_cwd.as_deref()) {
+        obj.insert("callerCwd".to_string(), json!(cwd));
+    }
+
+    match send_raw_ctl_json(&endpoint, &payload, CTL_REQUEST_TIMEOUT) {
+        Ok(data) => {
+            if !data.is_null() {
+                if let Ok(pretty) = serde_json::to_string_pretty(&data) {
+                    println!("{pretty}");
+                } else {
                     println!("{data}");
                 }
             }
             0
         }
-        Ok(v) => {
-            let err = v
-                .get("error")
-                .and_then(Value::as_str)
-                .unwrap_or("ctl request failed");
-            eprintln!("aiter ctl: {err}");
-            1
-        }
-        Err(_) => {
-            eprintln!("aiter ctl: malformed response");
-            1
-        }
-    }
-}
-
-#[cfg(unix)]
-pub fn run_ctl_cli(args: &[String]) -> i32 {
-    use std::io::{BufRead, BufReader, Write};
-    use std::os::unix::net::UnixStream;
-
-    let (sock, line) = match prepare_ctl_cli(args) {
-        CtlCliAction::Exit(code) => return code,
-        CtlCliAction::Send { sock, line } => (sock, line),
-    };
-    let mut stream = match UnixStream::connect(&sock) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("aiter ctl: cannot connect to {sock}: {e}");
-            return 1;
-        }
-    };
-    if stream.write_all(line.as_bytes()).is_err()
-        || stream.write_all(b"\n").is_err()
-        || stream.flush().is_err()
-    {
-        eprintln!("aiter ctl: write failed");
-        return 1;
-    }
-    let mut reply = String::new();
-    if BufReader::new(&stream).read_line(&mut reply).is_err() {
-        eprintln!("aiter ctl: no response");
-        return 1;
-    }
-    handle_ctl_reply(&reply)
-}
-
-#[cfg(windows)]
-pub fn run_ctl_cli(args: &[String]) -> i32 {
-    let (sock, line) = match prepare_ctl_cli(args) {
-        CtlCliAction::Exit(code) => return code,
-        CtlCliAction::Send { sock, line } => (sock, line),
-    };
-    match crate::shell::windows_pipe::send_pipe_request(std::path::Path::new(&sock), &line) {
-        Ok(reply) if reply.trim().is_empty() => {
-            eprintln!("aiter ctl: no response");
-            1
-        }
-        Ok(reply) => handle_ctl_reply(&reply),
         Err(err) => {
             eprintln!("aiter ctl: {err}");
             1
         }
     }
-}
-
-#[cfg(not(any(unix, windows)))]
-pub fn run_ctl_cli(args: &[String]) -> i32 {
-    if args.first().map(String::as_str) == Some("askpass") {
-        return crate::services::ssh_askpass::redeem_askpass_from_env();
-    }
-    eprintln!("aiter ctl is not supported on this platform");
-    1
 }

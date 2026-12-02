@@ -161,6 +161,8 @@ interface PeekState {
   setDockSide: (side: PeekDockSide) => void;
   setFloatingMode: () => void;
   toggleExpanded: () => void;
+  setPresentationMode: (mode: 'overlay' | 'pinned' | 'expanded' | 'close') => void;
+  openVirtualMarkdown: (title: string, markdown: string) => void;
   collapseExpandedOrClose: () => void;
   toggleSplitCompare: () => void;
   setSecondaryTab: (tabId: string | null) => void;
@@ -684,6 +686,105 @@ export const usePeekStore = create<PeekState>((set, get) => ({
       const compact = s.presentation === 'pinned' ? 'pinned' : 'overlay';
       return { presentation: 'expanded', lastCompactPresentation: compact };
     }),
+
+  setPresentationMode: (mode) => {
+    if (mode === 'close') {
+      get().close();
+      return;
+    }
+    set((s) => {
+      if (mode === 'expanded') {
+        const compact = s.presentation === 'pinned' ? 'pinned' : s.lastCompactPresentation;
+        return { isOpen: true, presentation: 'expanded', lastCompactPresentation: compact };
+      }
+      return {
+        isOpen: true,
+        presentation: mode,
+        lastCompactPresentation: mode,
+        secondaryTabId: null,
+        ...(mode === 'pinned' ? { floatingRect: null } : {}),
+      };
+    });
+  },
+
+  openVirtualMarkdown: (title, markdown) => {
+    const cleanTitle = title.trim() || 'Preview';
+    const slug =
+      cleanTitle
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '') || 'doc';
+    const relPath = `__omni_preview__/${slug}.md`;
+    const byteSize = new TextEncoder().encode(markdown).length;
+    const fileData: FileReadResult = {
+      relPath,
+      content: markdown,
+      encoding: 'utf-8',
+      isBinary: false,
+      byteSize,
+      truncated: false,
+    };
+    const state = get();
+    const existing = state.tabs.find((t) => t.relPath === relPath);
+    if (existing) {
+      const nextTabs = state.tabs.map((t) =>
+        t.id === existing.id
+          ? {
+              ...t,
+              title: cleanTitle,
+              viewMode: 'preview' as PeekViewMode,
+              fileData,
+              draftContent: markdown,
+              savedContent: markdown,
+              isDirty: false,
+              loading: false,
+              error: null,
+            }
+          : t,
+      );
+      set({
+        isOpen: true,
+        tabs: nextTabs,
+        activeTabId: existing.id,
+        activeSelection: null,
+        ...syncActiveTabMirror(nextTabs, existing.id),
+      });
+      return;
+    }
+    const newId = `glass-tab-${++tabSeq}`;
+    const newTab: GlassTabState = {
+      lifetime: {},
+      id: newId,
+      kind: 'preview',
+      title: cleanTitle,
+      relPath,
+      viewMode: 'preview',
+      diffLayout: 'unified',
+      diffScope: 'head',
+      commitHash: null,
+      commitShortHash: null,
+      targetLine: null,
+      jumpNonce: 0,
+      loading: false,
+      saving: false,
+      error: null,
+      fileData,
+      diffData: null,
+      draftContent: markdown,
+      savedContent: markdown,
+      isDirty: false,
+      diskChangedWhileDirty: false,
+      chunkState: null,
+    };
+    const nextTabs = [...state.tabs, newTab];
+    set({
+      isOpen: true,
+      tabs: nextTabs,
+      activeTabId: newId,
+      activeSelection: null,
+      ...syncActiveTabMirror(nextTabs, newId),
+    });
+  },
 
   collapseExpandedOrClose: () => {
     const state = get();

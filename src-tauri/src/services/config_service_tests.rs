@@ -142,6 +142,7 @@ fn reads_default_settings_and_persists_updates() -> Result<(), AppError> {
         background_fit: crate::contracts::BackgroundFit::Cover,
         background_blur_px: 8.0,
         background_opacity: 0.35,
+        omni_auto_mount_enabled: true,
     };
     svc.save_settings(&updated)?;
 

@@ -3,21 +3,40 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use portable_pty::{
-    native_pty_system, Child, ChildKiller, CommandBuilder, ExitStatus, MasterPty, PtySize,
-};
+use portable_pty::{native_pty_system, Child, ChildKiller, ExitStatus, MasterPty, PtySize};
 use uuid::Uuid;
 
-use crate::contracts::{PtySpawnRequest, PtySpawnResponse, PtyTailResponse};
+use crate::contracts::{PaneStatus, PtySpawnRequest, PtySpawnResponse, PtyTailResponse};
 use crate::error::{AppError, ErrorCode};
 use crate::services::ansi::compile_triggers;
 use crate::services::env_probe::EnvService;
 use crate::services::pty_runner::{
-    build_shell_argv, spawn_output_pipeline, PtyEventSink, PtyOutputSink, PtyStreamState,
+    spawn_output_pipeline, PtyEventSink, PtyOutputSink, PtyStreamState,
 };
-use crate::services::shell_integration::{
-    prepare_shell_integration_with_command, PreparedShellLaunch,
-};
+
+#[derive(Debug, Clone)]
+pub struct PtyRuntimeSnapshot {
+    pub pty_id: String,
+    pub window_label: String,
+    pub pane_id: Option<String>,
+    pub preset_id: Option<String>,
+    pub ssh_host_id: Option<String>,
+    pub pid: Option<u32>,
+    pub live_cwd: Option<String>,
+    pub status: PaneStatus,
+    pub detected_ports: Vec<u16>,
+    pub last_command_exit_code: Option<i32>,
+    pub buffer_cursor: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct PtyReadSlice {
+    pub pty_id: String,
+    pub lines: Vec<String>,
+    pub next_cursor: u64,
+    pub truncated: bool,
+    pub total_buffered: usize,
+}
 
 pub trait PtyManager: Send + Sync {
     #[allow(clippy::too_many_lines)]
@@ -44,6 +63,13 @@ pub trait PtyManager: Send + Sync {
     fn authorize_window_if_present(&self, pty_id: &str, window_label: &str)
         -> Result<(), AppError>;
     fn read_tail(&self, pty_id: &str, lines: usize) -> Result<PtyTailResponse, AppError>;
+    fn inspect_runtime(&self, pty_id: &str) -> Option<PtyRuntimeSnapshot>;
+    fn read_lines_since(
+        &self,
+        pty_id: &str,
+        tail_lines: usize,
+        since_cursor: Option<u64>,
+    ) -> Result<PtyReadSlice, AppError>;
     fn kill_all(&self);
 }
 
@@ -66,106 +92,23 @@ fn exit_info(status: Option<ExitStatus>) -> (Option<i32>, Option<String>) {
 
 struct PtySession {
     window_label: String,
+    pane_id: Option<String>,
+    preset_id: Option<String>,
+    ssh_host_id: Option<String>,
     master: Mutex<Box<dyn MasterPty + Send>>,
     writer: Mutex<Box<dyn Write + Send>>,
     child: Mutex<SessionChild>,
-    #[cfg(unix)]
     child_pid: Option<u32>,
     #[cfg(windows)]
     job: Option<crate::services::windows_job::WindowsJobObject>,
-    agy_log_path: Option<PathBuf>,
+    temp_files: Vec<PathBuf>,
     stream_state: Arc<PtyStreamState>,
 }
 
+#[cfg(test)]
+pub(crate) use crate::services::pty_launch::{build_spawn_command, matches_cli_binary_name};
+use crate::services::pty_launch::{build_spawn_command_with_hooks, prepare_cli_session_hooks};
 pub use crate::services::pty_runner::{agy_log_dir, agy_log_path_for_pty, cleanup_stale_agy_logs};
-
-pub(crate) fn matches_cli_binary_name(command: Option<&str>, expected_stem: &str) -> bool {
-    let Some(file_name) = command
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .and_then(|c| c.rsplit(['/', '\\']).next())
-    else {
-        return false;
-    };
-    let name_path = Path::new(file_name);
-    let matches_stem = name_path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .is_some_and(|s| s.eq_ignore_ascii_case(expected_stem));
-    let valid_ext = match name_path.extension().and_then(|s| s.to_str()) {
-        None => true,
-        Some(ext) => ["exe", "cmd", "bat", "com"]
-            .iter()
-            .any(|known| ext.eq_ignore_ascii_case(known)),
-    };
-    matches_stem && valid_ext
-}
-
-fn prepare_cli_session_hooks(
-    req: &PtySpawnRequest,
-    pty_id: &str,
-) -> (Vec<String>, Option<String>, Option<PathBuf>) {
-    let mut args = req.args.clone().unwrap_or_default();
-    if req.ssh_host_id.is_some() {
-        return (args, None, None);
-    }
-    let preset = req
-        .preset_id
-        .as_deref()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-
-    if preset == "antigravity" || matches_cli_binary_name(req.command.as_deref(), "agy") {
-        let has_log_flag = args
-            .iter()
-            .any(|a| a == "--log-file" || a.starts_with("--log-file="));
-        if !has_log_flag {
-            if let Some(log_path) = agy_log_path_for_pty(&std::env::temp_dir(), pty_id) {
-                if let Some(parent) = log_path.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::PermissionsExt;
-                        let _ = std::fs::set_permissions(
-                            parent,
-                            std::fs::Permissions::from_mode(0o700),
-                        );
-                    }
-                }
-                args.push("--log-file".to_string());
-                args.push(log_path.to_string_lossy().to_string());
-                return (args, None, Some(log_path));
-            }
-        }
-        return (args, None, None);
-    }
-
-    if preset == "claude" || matches_cli_binary_name(req.command.as_deref(), "claude") {
-        let has_session_or_batch_flag = args.iter().any(|a| {
-            matches!(
-                a.as_str(),
-                "--resume"
-                    | "-r"
-                    | "--continue"
-                    | "-c"
-                    | "--session-id"
-                    | "--fork-session"
-                    | "--print"
-                    | "-p"
-            ) || a.starts_with("--resume=")
-                || a.starts_with("--session-id=")
-        });
-        if !has_session_or_batch_flag {
-            let assigned = Uuid::new_v4().to_string();
-            args.push("--session-id".to_string());
-            args.push(assigned.clone());
-            return (args, Some(assigned), None);
-        }
-    }
-
-    (args, None, None)
-}
 
 pub struct PortablePtyManager {
     env_service: EnvService,
@@ -200,193 +143,6 @@ impl PortablePtyManager {
         }
         crate::services::platform::resolve_home_dir_path()
     }
-}
-
-fn installer_launch(id: &str, path: &str) -> std::io::Result<(PathBuf, PreparedShellLaunch)> {
-    let (program, args) = super::install_recipes::resolve_install_command(id, path)?;
-    #[cfg(windows)]
-    return super::windows_shell::installer_launch(&program, &args);
-    #[cfg(not(windows))]
-    Ok((
-        program,
-        PreparedShellLaunch {
-            argv: args,
-            extra_env: HashMap::new(),
-        },
-    ))
-}
-
-fn build_spawn_command(
-    integration_dir: &Path,
-    shell: &str,
-    env_map: &HashMap<String, String>,
-    req: &PtySpawnRequest,
-    resolved_cwd: &Path,
-    effective_args: &[String],
-) -> std::io::Result<CommandBuilder> {
-    let (mut cmd, shell_launch) = if let Some(id) = &req.install_recipe_id {
-        let path = req
-            .env
-            .as_ref()
-            .and_then(|env| env.get("PATH"))
-            .or_else(|| env_map.get("PATH"))
-            .map_or("", String::as_str);
-        let (program, launch) = installer_launch(id, path)?;
-        (CommandBuilder::new(program), Some(launch))
-    } else {
-        let original_zdotdir = req
-            .env
-            .as_ref()
-            .and_then(|env| env.get("ZDOTDIR"))
-            .or_else(|| env_map.get("ZDOTDIR"))
-            .map(String::as_str);
-        let launch = prepare_shell_integration_with_command(
-            integration_dir,
-            shell,
-            original_zdotdir,
-            req.command.as_deref(),
-            effective_args,
-        )?;
-        (CommandBuilder::new(shell), launch)
-    };
-    if let Some(ref launch) = shell_launch {
-        cmd.args(&launch.argv);
-    } else {
-        cmd.args(build_shell_argv(
-            shell,
-            req.command.as_deref(),
-            effective_args,
-        ));
-    }
-    cmd.cwd(resolved_cwd);
-    cmd.env_clear();
-    let mut env_pairs: Vec<(String, String)> = env_map
-        .iter()
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect();
-    // Baseline terminal capability env vars applied before preset/request overrides.
-    for (k, v) in [
-        ("TERM", "xterm-256color"),
-        ("COLORTERM", "truecolor"),
-        ("TERM_PROGRAM", "Aiter"),
-        ("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION")),
-        ("FORCE_HYPERLINK", "1"),
-    ] {
-        env_pairs.push((k.to_string(), v.to_string()));
-    }
-    if let Some(extra_env) = &req.env {
-        env_pairs.extend(extra_env.iter().map(|(k, v)| (k.clone(), v.clone())));
-        if let Some(fgbg) = extra_env.get("COLORFGBG") {
-            if !fgbg.trim().is_empty() {
-                env_pairs.push(("AITER_COLORFGBG".to_string(), fgbg.clone()));
-            }
-            if is_local_aider_launch(req) && !has_explicit_aider_theme(req, env_map, extra_env) {
-                let is_light = fgbg
-                    .rsplit(';')
-                    .next()
-                    .is_some_and(|bg| matches!(bg.trim(), "7" | "15"));
-                let aider_var = if is_light {
-                    "AIDER_LIGHT_MODE"
-                } else {
-                    "AIDER_DARK_MODE"
-                };
-                env_pairs.push((aider_var.to_string(), "true".to_string()));
-            }
-        }
-    }
-    if let Some(launch) = shell_launch {
-        env_pairs.extend(launch.extra_env);
-    }
-    #[cfg(windows)]
-    {
-        inject_windows_runtime_env(&mut env_pairs, env_map, req.env.as_ref());
-        env_pairs = super::windows_shell::merge_env_case_insensitive(
-            env_pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())),
-        );
-    }
-    for (k, v) in env_pairs {
-        cmd.env(k, v);
-    }
-    Ok(cmd)
-}
-
-#[cfg(windows)]
-fn find_env_ci<'a>(map: &'a HashMap<String, String>, target: &str) -> Option<&'a str> {
-    map.iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case(target))
-        .map(|(_, v)| v.as_str())
-}
-
-#[cfg(windows)]
-fn inject_windows_runtime_env(
-    env_pairs: &mut Vec<(String, String)>,
-    env_map: &HashMap<String, String>,
-    req_env: Option<&HashMap<String, String>>,
-) {
-    let is_set = |key: &str| {
-        req_env
-            .and_then(|m| find_env_ci(m, key))
-            .or_else(|| find_env_ci(env_map, key))
-            .is_some_and(|v| !v.trim().is_empty())
-    };
-    for (src, dst) in [("TEMP", "AITER_WIN_TEMP"), ("TMP", "AITER_WIN_TMP")] {
-        if req_env.and_then(|m| find_env_ci(m, dst)).is_some() {
-            continue;
-        }
-        let val = find_env_ci(env_map, src)
-            .map(str::to_string)
-            .or_else(|| std::env::var(src).ok());
-        if let Some(v) = val.filter(|v| !v.trim().is_empty() && v != "/tmp") {
-            env_pairs.push((dst.to_string(), v));
-        }
-    }
-    if !is_set("CLAUDE_CODE_GIT_BASH_PATH") {
-        if let Some(bash) = crate::services::windows_git_runtime::resolve_windows_git_bash() {
-            env_pairs.push((
-                "CLAUDE_CODE_GIT_BASH_PATH".to_string(),
-                bash.to_string_lossy().into_owned(),
-            ));
-        }
-    }
-}
-
-fn is_local_aider_launch(req: &PtySpawnRequest) -> bool {
-    if req.ssh_host_id.is_some() {
-        return false;
-    }
-    let preset = req
-        .preset_id
-        .as_deref()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    preset == "aider" || matches_cli_binary_name(req.command.as_deref(), "aider")
-}
-
-fn has_explicit_aider_theme(
-    req: &PtySpawnRequest,
-    env_map: &HashMap<String, String>,
-    extra_env: &HashMap<String, String>,
-) -> bool {
-    let has_arg = req.args.as_ref().is_some_and(|args| {
-        args.iter().any(|a| {
-            matches!(
-                a.as_str(),
-                "--dark-mode"
-                    | "--light-mode"
-                    | "--user-input-color"
-                    | "--assistant-output-color"
-                    | "--code-theme"
-            ) || a.starts_with("--user-input-color=")
-                || a.starts_with("--assistant-output-color=")
-                || a.starts_with("--code-theme=")
-        })
-    });
-    has_arg
-        || env_map.contains_key("AIDER_DARK_MODE")
-        || env_map.contains_key("AIDER_LIGHT_MODE")
-        || extra_env.contains_key("AIDER_DARK_MODE")
-        || extra_env.contains_key("AIDER_LIGHT_MODE")
 }
 
 fn resolve_pane_title(shell: &str, command: Option<&str>) -> String {
@@ -442,15 +198,16 @@ impl PtyManager for PortablePtyManager {
         };
         let resolved_cwd = Self::resolve_cwd(req.cwd.as_deref());
         let pty_id = Uuid::new_v4().to_string();
-        let (effective_args, assigned_session_id, agy_log_path) =
-            prepare_cli_session_hooks(req, &pty_id);
-        let cmd = build_spawn_command(
+        let hooks =
+            prepare_cli_session_hooks(req, &pty_id, &resolved_env.env_map, &std::env::temp_dir());
+        let cmd = build_spawn_command_with_hooks(
             &self.shell_integration_dir,
             &resolved_env.shell,
             &resolved_env.env_map,
             req,
             &resolved_cwd,
-            &effective_args,
+            &hooks.args,
+            &hooks.extra_env,
         )
         .map_err(|err| AppError::new(ErrorCode::PtySpawnFailed, err.to_string()))?;
 
@@ -492,16 +249,19 @@ impl PtyManager for PortablePtyManager {
             (SessionChild::Shell(child), None)
         };
         let stream_state = Arc::new(PtyStreamState::new());
+        stream_state.set_live_cwd(resolved_cwd.to_string_lossy().to_string());
         let session = Arc::new(PtySession {
             window_label: req.window_label.clone(),
+            pane_id: req.pane_id.clone(),
+            preset_id: req.preset_id.clone(),
+            ssh_host_id: req.ssh_host_id.clone(),
             master: Mutex::new(master),
             writer: Mutex::new(writer),
             child: Mutex::new(session_child),
-            #[cfg(unix)]
             child_pid,
             #[cfg(windows)]
             job,
-            agy_log_path,
+            temp_files: hooks.temp_files,
             stream_state: Arc::clone(&stream_state),
         });
 
@@ -571,7 +331,7 @@ impl PtyManager for PortablePtyManager {
             resolved_title,
             resolved_cwd: resolved_cwd.to_string_lossy().to_string(),
             shell: resolved_env.shell,
-            assigned_session_id,
+            assigned_session_id: hooks.assigned_session_id,
         })
     }
 
@@ -719,6 +479,43 @@ impl PtyManager for PortablePtyManager {
         })
     }
 
+    fn inspect_runtime(&self, pty_id: &str) -> Option<PtyRuntimeSnapshot> {
+        let session = self.get_session(pty_id).ok()?;
+        let (live_cwd, status, detected_ports, last_command_exit_code, buffer_cursor) =
+            session.stream_state.snapshot_stream_meta();
+        Some(PtyRuntimeSnapshot {
+            pty_id: pty_id.to_string(),
+            window_label: session.window_label.clone(),
+            pane_id: session.pane_id.clone(),
+            preset_id: session.preset_id.clone(),
+            ssh_host_id: session.ssh_host_id.clone(),
+            pid: session.child_pid,
+            live_cwd,
+            status,
+            detected_ports,
+            last_command_exit_code,
+            buffer_cursor,
+        })
+    }
+
+    fn read_lines_since(
+        &self,
+        pty_id: &str,
+        tail_lines: usize,
+        since_cursor: Option<u64>,
+    ) -> Result<PtyReadSlice, AppError> {
+        let session = self.get_session(pty_id)?;
+        let (lines, next_cursor, truncated, total_buffered) =
+            session.stream_state.tail_since(tail_lines, since_cursor);
+        Ok(PtyReadSlice {
+            pty_id: pty_id.to_string(),
+            lines,
+            next_cursor,
+            truncated,
+            total_buffered,
+        })
+    }
+
     fn kill_all(&self) {
         let drained: Vec<Arc<PtySession>> = {
             let Ok(mut guard) = self.sessions.lock() else {
@@ -769,8 +566,8 @@ fn cleanup_session(session: &PtySession) {
             }
         }
     }
-    if let Some(ref log_path) = session.agy_log_path {
-        let _ = std::fs::remove_file(log_path);
+    for path in &session.temp_files {
+        let _ = std::fs::remove_file(path);
     }
 }
 
