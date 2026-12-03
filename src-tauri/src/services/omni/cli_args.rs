@@ -1,19 +1,25 @@
 use serde_json::{json, Value};
 
+use super::cli_args_bus::{parse_agent_args, parse_board_args, parse_lease_args};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedOmniCliCommand {
     pub action: String,
     pub params: Value,
 }
 
-fn take_flag_value(args: &[String], idx: &mut usize, flag: &str) -> Result<String, String> {
+pub(super) fn take_flag_value(
+    args: &[String],
+    idx: &mut usize,
+    flag: &str,
+) -> Result<String, String> {
     *idx += 1;
     args.get(*idx)
         .cloned()
         .ok_or_else(|| format!("Missing value for {flag}"))
 }
 
-fn take_flag_u64(args: &[String], idx: &mut usize, flag: &str) -> Result<u64, String> {
+pub(super) fn take_flag_u64(args: &[String], idx: &mut usize, flag: &str) -> Result<u64, String> {
     let raw = take_flag_value(args, idx, flag)?;
     raw.parse::<u64>()
         .map_err(|_| format!("Invalid integer for {flag}: {raw}"))
@@ -34,7 +40,17 @@ fn parse_path_and_line(raw: &str) -> (String, Option<u32>) {
 pub fn is_omni_cli_subcommand(sub: &str) -> bool {
     matches!(
         sub,
-        "whoami" | "snapshot" | "context" | "pane" | "window" | "tab" | "glass" | "ui"
+        "whoami"
+            | "snapshot"
+            | "context"
+            | "pane"
+            | "window"
+            | "tab"
+            | "glass"
+            | "ui"
+            | "agent"
+            | "board"
+            | "lease"
     )
 }
 
@@ -50,6 +66,9 @@ pub fn parse_omni_cli_args(args: &[String]) -> Result<ParsedOmniCliCommand, Stri
         "tab" => parse_tab_args(rest),
         "glass" => parse_glass_args(rest),
         "ui" => parse_ui_args(rest),
+        "agent" => parse_agent_args(rest),
+        "board" => parse_board_args(rest),
+        "lease" => parse_lease_args(rest),
         other => Err(format!("Unknown ctl subcommand: {other}")),
     }
 }
@@ -128,8 +147,13 @@ fn parse_pane_args(args: &[String]) -> Result<ParsedOmniCliCommand, String> {
 
 fn parse_pane_close(args: &[String]) -> Result<ParsedOmniCliCommand, String> {
     let mut pane_id: Option<String> = None;
+    let mut remove_worktree = false;
     for arg in args {
         if arg == "--json" {
+            continue;
+        }
+        if arg == "--remove-worktree" {
+            remove_worktree = true;
             continue;
         }
         if arg.starts_with('-') {
@@ -144,7 +168,10 @@ fn parse_pane_close(args: &[String]) -> Result<ParsedOmniCliCommand, String> {
     let pane_id = pane_id.ok_or_else(|| "Missing <paneId> for `ctl pane close`".to_string())?;
     Ok(ParsedOmniCliCommand {
         action: "omni_pane_close".to_string(),
-        params: json!({ "paneId": pane_id }),
+        params: json!({
+            "paneId": pane_id,
+            "removeWorktree": remove_worktree,
+        }),
     })
 }
 
@@ -187,21 +214,42 @@ fn parse_pane_send(args: &[String]) -> Result<ParsedOmniCliCommand, String> {
     let mut pane_id: Option<String> = None;
     let mut submit = true;
     let mut signal: Option<String> = None;
+    let mut wait_until: Option<String> = None;
+    let mut pattern: Option<String> = None;
+    let mut timeout: Option<u64> = None;
     let mut parts: Vec<String> = Vec::new();
+    let mut after_double_dash = false;
     let mut idx = 0usize;
     while idx < args.len() {
-        match args[idx].as_str() {
-            "--no-submit" => submit = false,
-            "--signal" => signal = Some(take_flag_value(args, &mut idx, "--signal")?),
-            "--json" => {}
-            val if val.starts_with('-') => return Err(format!("Unknown pane send flag: {val}")),
-            val => {
-                if pane_id.is_none() {
-                    pane_id = Some(val.to_string());
-                } else {
-                    parts.push(val.to_string());
+        let cur = args[idx].as_str();
+        if !after_double_dash && cur == "--" {
+            after_double_dash = true;
+            idx += 1;
+            continue;
+        }
+        if !after_double_dash {
+            match cur {
+                "--no-submit" => submit = false,
+                "--signal" => signal = Some(take_flag_value(args, &mut idx, "--signal")?),
+                "--until" => wait_until = Some(take_flag_value(args, &mut idx, "--until")?),
+                "--pattern" => pattern = Some(take_flag_value(args, &mut idx, "--pattern")?),
+                "--timeout" => timeout = Some(take_flag_u64(args, &mut idx, "--timeout")?),
+                "--json" => {}
+                val if val.starts_with('-') => {
+                    return Err(format!("Unknown pane send flag: {val}"))
+                }
+                val => {
+                    if pane_id.is_none() {
+                        pane_id = Some(val.to_string());
+                    } else {
+                        parts.push(val.to_string());
+                    }
                 }
             }
+        } else if pane_id.is_none() {
+            pane_id = Some(cur.to_string());
+        } else {
+            parts.push(cur.to_string());
         }
         idx += 1;
     }
@@ -221,6 +269,9 @@ fn parse_pane_send(args: &[String]) -> Result<ParsedOmniCliCommand, String> {
             "text": text,
             "submit": submit,
             "signal": signal,
+            "waitUntil": wait_until,
+            "pattern": pattern,
+            "timeoutSec": timeout,
         }),
     })
 }
@@ -229,12 +280,14 @@ fn parse_pane_wait(args: &[String]) -> Result<ParsedOmniCliCommand, String> {
     let mut pane_id: Option<String> = None;
     let mut until: Option<String> = None;
     let mut pattern: Option<String> = None;
+    let mut since_cursor: Option<u64> = None;
     let mut timeout: Option<u64> = None;
     let mut idx = 0usize;
     while idx < args.len() {
         match args[idx].as_str() {
             "--until" => until = Some(take_flag_value(args, &mut idx, "--until")?),
             "--pattern" => pattern = Some(take_flag_value(args, &mut idx, "--pattern")?),
+            "--since" => since_cursor = Some(take_flag_u64(args, &mut idx, "--since")?),
             "--timeout" => timeout = Some(take_flag_u64(args, &mut idx, "--timeout")?),
             "--json" => {}
             val if val.starts_with('-') => return Err(format!("Unknown pane wait flag: {val}")),
@@ -255,6 +308,7 @@ fn parse_pane_wait(args: &[String]) -> Result<ParsedOmniCliCommand, String> {
             "paneId": pane_id,
             "until": until,
             "pattern": pattern,
+            "sinceCursor": since_cursor,
             "timeoutSec": timeout,
         }),
     })
@@ -268,6 +322,11 @@ fn parse_pane_spawn(args: &[String]) -> Result<ParsedOmniCliCommand, String> {
     let mut role: Option<String> = None;
     let mut prompt: Option<String> = None;
     let mut target: Option<String> = None;
+    let mut command: Option<String> = None;
+    let mut wait_until: Option<String> = None;
+    let mut pattern: Option<String> = None;
+    let mut timeout: Option<u64> = None;
+    let mut wait_ready: Option<bool> = None;
     let mut idx = 0usize;
     while idx < args.len() {
         match args[idx].as_str() {
@@ -278,6 +337,11 @@ fn parse_pane_spawn(args: &[String]) -> Result<ParsedOmniCliCommand, String> {
             "--role" => role = Some(take_flag_value(args, &mut idx, "--role")?),
             "--prompt" => prompt = Some(take_flag_value(args, &mut idx, "--prompt")?),
             "--target" => target = Some(take_flag_value(args, &mut idx, "--target")?),
+            "--command" => command = Some(take_flag_value(args, &mut idx, "--command")?),
+            "--until" => wait_until = Some(take_flag_value(args, &mut idx, "--until")?),
+            "--pattern" => pattern = Some(take_flag_value(args, &mut idx, "--pattern")?),
+            "--timeout" => timeout = Some(take_flag_u64(args, &mut idx, "--timeout")?),
+            "--no-wait-ready" => wait_ready = Some(false),
             "--json" => {}
             other => return Err(format!("Unknown pane spawn flag: {other}")),
         }
@@ -293,6 +357,11 @@ fn parse_pane_spawn(args: &[String]) -> Result<ParsedOmniCliCommand, String> {
             "role": role,
             "initialPrompt": prompt,
             "targetPaneId": target,
+            "command": command,
+            "waitUntil": wait_until,
+            "pattern": pattern,
+            "timeoutSec": timeout,
+            "waitReady": wait_ready,
         }),
     })
 }
@@ -338,6 +407,7 @@ fn parse_tab_args(args: &[String]) -> Result<ParsedOmniCliCommand, String> {
     let verb = args.first().map_or("", String::as_str);
     let rest = args.get(1..).unwrap_or(&[]);
     let mut tab_id: Option<String> = None;
+    let mut pane_id: Option<String> = None;
     let mut title: Option<String> = None;
     let mut preset_id: Option<String> = None;
     let mut positionals: Vec<String> = Vec::new();
@@ -345,6 +415,7 @@ fn parse_tab_args(args: &[String]) -> Result<ParsedOmniCliCommand, String> {
     while idx < rest.len() {
         match rest[idx].as_str() {
             "--tab" => tab_id = Some(take_flag_value(rest, &mut idx, "--tab")?),
+            "--pane" => pane_id = Some(take_flag_value(rest, &mut idx, "--pane")?),
             "--title" => title = Some(take_flag_value(rest, &mut idx, "--title")?),
             "--preset" => preset_id = Some(take_flag_value(rest, &mut idx, "--preset")?),
             "--json" => {}
@@ -355,6 +426,11 @@ fn parse_tab_args(args: &[String]) -> Result<ParsedOmniCliCommand, String> {
     }
     match verb {
         "create" => {}
+        "zoom" => {
+            if pane_id.is_none() {
+                pane_id = positionals.first().cloned();
+            }
+        }
         "switch" | "close" => {
             if tab_id.is_none() {
                 tab_id = positionals.first().cloned();
@@ -378,6 +454,7 @@ fn parse_tab_args(args: &[String]) -> Result<ParsedOmniCliCommand, String> {
         params: json!({
             "action": verb,
             "tabId": tab_id,
+            "paneId": pane_id,
             "title": title,
             "presetId": preset_id,
         }),
@@ -389,19 +466,23 @@ fn parse_glass_args(args: &[String]) -> Result<ParsedOmniCliCommand, String> {
     let rest = args.get(1..).unwrap_or(&[]);
     let mut title: Option<String> = None;
     let mut end_line: Option<u64> = None;
+    let mut base_ref: Option<String> = None;
+    let mut window_label: Option<String> = None;
     let mut positionals: Vec<String> = Vec::new();
     let mut idx = 0usize;
     while idx < rest.len() {
         match rest[idx].as_str() {
             "--title" => title = Some(take_flag_value(rest, &mut idx, "--title")?),
             "--end-line" => end_line = Some(take_flag_u64(rest, &mut idx, "--end-line")?),
+            "--base" => base_ref = Some(take_flag_value(rest, &mut idx, "--base")?),
+            "--window" => window_label = Some(take_flag_value(rest, &mut idx, "--window")?),
             "--json" => {}
             val if val.starts_with('-') => return Err(format!("Unknown glass flag: {val}")),
             val => positionals.push(val.to_string()),
         }
         idx += 1;
     }
-    let mut params = json!({ "action": verb, "title": title });
+    let mut params = json!({ "action": verb, "title": title, "windowLabel": window_label });
     if let Some(obj) = params.as_object_mut() {
         match verb {
             "open" => {
@@ -418,6 +499,7 @@ fn parse_glass_args(args: &[String]) -> Result<ParsedOmniCliCommand, String> {
                     .first()
                     .ok_or_else(|| "Missing <path> for `ctl glass diff`".to_string())?;
                 obj.insert("path".to_string(), json!(path));
+                obj.insert("baseRef".to_string(), json!(base_ref));
             }
             "preview" => {
                 let md = if positionals.is_empty() {
@@ -459,6 +541,7 @@ fn parse_ui_ask_args(args: &[String]) -> Result<ParsedOmniCliCommand, String> {
     let mut options: Vec<Value> = Vec::new();
     let mut default_id: Option<String> = None;
     let mut free_text = false;
+    let mut context_file: Option<String> = None;
     let mut pane_id: Option<String> = None;
     let mut window_label: Option<String> = None;
     let mut timeout: Option<u64> = None;
@@ -477,6 +560,9 @@ fn parse_ui_ask_args(args: &[String]) -> Result<ParsedOmniCliCommand, String> {
             }
             "--default" => default_id = Some(take_flag_value(args, &mut idx, "--default")?),
             "--free-text" => free_text = true,
+            "--context-file" => {
+                context_file = Some(take_flag_value(args, &mut idx, "--context-file")?);
+            }
             "--pane" => pane_id = Some(take_flag_value(args, &mut idx, "--pane")?),
             "--window" => window_label = Some(take_flag_value(args, &mut idx, "--window")?),
             "--timeout" => timeout = Some(take_flag_u64(args, &mut idx, "--timeout")?),
@@ -498,6 +584,7 @@ fn parse_ui_ask_args(args: &[String]) -> Result<ParsedOmniCliCommand, String> {
             "options": options,
             "defaultOptionId": default_id,
             "allowFreeText": free_text,
+            "contextFile": context_file,
             "paneId": pane_id,
             "windowLabel": window_label,
             "timeoutSec": timeout,
@@ -552,6 +639,8 @@ fn parse_ui_notify_args(args: &[String]) -> Result<ParsedOmniCliCommand, String>
     let mut pane_id: Option<String> = None;
     let mut window_label: Option<String> = None;
     let mut os_notify = false;
+    let mut step_current: Option<u32> = None;
+    let mut step_total: Option<u32> = None;
     let mut parts: Vec<String> = Vec::new();
     let mut idx = 0usize;
     while idx < args.len() {
@@ -561,6 +650,22 @@ fn parse_ui_notify_args(args: &[String]) -> Result<ParsedOmniCliCommand, String>
             "--pane" => pane_id = Some(take_flag_value(args, &mut idx, "--pane")?),
             "--window" => window_label = Some(take_flag_value(args, &mut idx, "--window")?),
             "--os" => os_notify = true,
+            "--step" => {
+                let raw = take_flag_value(args, &mut idx, "--step")?;
+                let (cur_raw, tot_raw) = raw
+                    .split_once('/')
+                    .ok_or_else(|| format!("Invalid --step `{raw}`; expected <cur>/<total>"))?;
+                let cur = cur_raw
+                    .trim()
+                    .parse::<u32>()
+                    .map_err(|_| format!("Invalid step current `{cur_raw}`"))?;
+                let tot = tot_raw
+                    .trim()
+                    .parse::<u32>()
+                    .map_err(|_| format!("Invalid step total `{tot_raw}`"))?;
+                step_current = Some(cur);
+                step_total = Some(tot);
+            }
             "--json" => {}
             val if val.starts_with('-') => return Err(format!("Unknown ui notify flag: {val}")),
             val => parts.push(val.to_string()),
@@ -579,6 +684,8 @@ fn parse_ui_notify_args(args: &[String]) -> Result<ParsedOmniCliCommand, String>
             "paneId": pane_id,
             "windowLabel": window_label,
             "osNotify": os_notify,
+            "stepCurrent": step_current,
+            "stepTotal": step_total,
         }),
     })
 }

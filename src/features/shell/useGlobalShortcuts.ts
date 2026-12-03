@@ -26,6 +26,7 @@ export function useGlobalShortcuts() {
       const activeTab = term.tabs.find((tab) => tab.id === term.activeTabId);
 
       if (e.key === 'Escape') {
+        if (e.isComposing || e.keyCode === 229) return;
         const activePaneSearchOpen = Boolean(
           activeTab && term.panes[activeTab.focusedPaneId]?.searchOpen,
         );
@@ -36,10 +37,13 @@ export function useGlobalShortcuts() {
           peek.isOpen &&
           (peek.presentation === 'overlay' || peek.presentation === 'expanded')
         ) {
+          const activeEl = document.activeElement as HTMLElement | null;
           if (
             activePaneSearchOpen ||
-            (document.activeElement as HTMLElement | null)?.closest('[data-pane-search="true"]') ||
-            document.querySelector('.glass-peek-panel .cm-search')
+            activeEl?.closest(
+              '[data-pane-search="true"], [data-omni-review], [data-omni-dialogue]',
+            ) ||
+            document.querySelector('.glass-peek-panel .cm-search, .cm-search')
           ) {
             return;
           }

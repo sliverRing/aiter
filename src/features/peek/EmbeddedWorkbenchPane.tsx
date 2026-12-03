@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 
 import { useI18n } from '@/core/i18n';
+import { GlassReviewBar } from '@/features/omni-ui';
 import {
   PaneSplitButtons,
   type PaneSplitChecks,
@@ -158,7 +159,7 @@ export function EmbeddedWorkbenchPane({
       data-focused={isFocused ? 'true' : 'false'}
       onMouseDownCapture={handleFocusPane}
       onFocusCapture={handleFocusPane}
-      className="panel-island flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-skin-md bg-drawer outline-none transition-colors"
+      className="panel-island relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-skin-md bg-drawer outline-none transition-colors"
     >
       <GlassPeekTabBar
         tabs={wbPane.tabs}
@@ -222,6 +223,7 @@ export function EmbeddedWorkbenchPane({
           openDbTabInPane(paneId, req);
         }}
       />
+      <GlassReviewBar activeRelPath={activeTab.relPath} />
     </div>
   );
 }

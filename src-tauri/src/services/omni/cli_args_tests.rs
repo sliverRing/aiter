@@ -34,9 +34,18 @@ fn parses_symmetric_omni_ctl_subcommands() -> Result<(), String> {
         "cargo",
         "test",
         "--no-submit",
+        "--until",
+        "pattern",
+        "--pattern",
+        "test result",
+        "--timeout",
+        "20",
     ]))?;
     assert_eq!(send.params["text"], "cargo test");
     assert_eq!(send.params["submit"], false);
+    assert_eq!(send.params["waitUntil"], "pattern");
+    assert_eq!(send.params["pattern"], "test result");
+    assert_eq!(send.params["timeoutSec"], 20);
 
     let sig = parse_omni_cli_args(&argv(&["pane", "send", "p-2", "--signal", "SIGINT"]))?;
     assert_eq!(sig.params["signal"], "SIGINT");
@@ -64,14 +73,39 @@ fn parses_symmetric_omni_ctl_subcommands() -> Result<(), String> {
         "feat/x",
         "--role",
         "reviewer",
+        "--command",
+        "echo hi",
+        "--until",
+        "pattern",
+        "--pattern",
+        "hi",
+        "--timeout",
+        "15",
+        "--no-wait-ready",
     ]))?;
     assert_eq!(spawn.action, "omni_pane_spawn");
     assert_eq!(spawn.params["worktreeBranch"], "feat/x");
     assert_eq!(spawn.params["role"], "reviewer");
+    assert_eq!(spawn.params["command"], "echo hi");
+    assert_eq!(spawn.params["waitUntil"], "pattern");
+    assert_eq!(spawn.params["pattern"], "hi");
+    assert_eq!(spawn.params["timeoutSec"], 15);
+    assert_eq!(spawn.params["waitReady"], false);
 
-    let close = parse_omni_cli_args(&argv(&["pane", "close", "p-9"]))?;
+    let close = parse_omni_cli_args(&argv(&["pane", "close", "p-9", "--remove-worktree"]))?;
     assert_eq!(close.action, "omni_pane_close");
     assert_eq!(close.params["paneId"], "p-9");
+    assert_eq!(close.params["removeWorktree"], true);
+
+    Ok(())
+}
+
+#[test]
+fn parses_glass_and_tab_ctl_subcommands() -> Result<(), String> {
+    let tab_zoom = parse_omni_cli_args(&argv(&["tab", "zoom", "p-2"]))?;
+    assert_eq!(tab_zoom.action, "omni_tab_control");
+    assert_eq!(tab_zoom.params["action"], "zoom");
+    assert_eq!(tab_zoom.params["paneId"], "p-2");
 
     let glass_open = parse_omni_cli_args(&argv(&[
         "glass",
@@ -101,16 +135,20 @@ fn parses_omni_ui_ctl_subcommands() -> Result<(), String> {
         "ask",
         "Proceed?",
         "--kind",
-        "choice",
+        "multi",
         "--option",
         "yes:Ship",
         "--option",
         "no:Abort",
+        "--context-file",
+        "src/App.tsx",
         "--timeout",
         "120",
     ]))?;
     assert_eq!(ui_ask.action, "omni_ui_ask");
     assert_eq!(ui_ask.params["title"], "Proceed?");
+    assert_eq!(ui_ask.params["kind"], "multi");
+    assert_eq!(ui_ask.params["contextFile"], "src/App.tsx");
     assert_eq!(ui_ask.params["options"][0]["id"], "yes");
     assert_eq!(ui_ask.params["options"][0]["label"], "Ship");
 
@@ -128,10 +166,112 @@ fn parses_omni_ui_ctl_subcommands() -> Result<(), String> {
     assert_eq!(ui_rev.params["diffMode"], true);
 
     let ui_notify = parse_omni_cli_args(&argv(&[
-        "ui", "notify", "Ready", "--level", "success", "--os",
+        "ui", "notify", "Ready", "--level", "progress", "--step", "2/4", "--os",
     ]))?;
     assert_eq!(ui_notify.action, "omni_ui_notify");
     assert_eq!(ui_notify.params["osNotify"], true);
+    assert_eq!(ui_notify.params["stepCurrent"], 2);
+    assert_eq!(ui_notify.params["stepTotal"], 4);
 
+    Ok(())
+}
+
+#[test]
+fn parses_omni_bus_ctl_subcommands() -> Result<(), String> {
+    assert!(is_omni_cli_subcommand("agent"));
+    assert!(is_omni_cli_subcommand("board"));
+    assert!(is_omni_cli_subcommand("lease"));
+
+    let reg = parse_omni_cli_args(&argv(&[
+        "agent",
+        "register",
+        "backend",
+        "--cap",
+        "rust",
+        "--cap",
+        "tests",
+        "--summary",
+        "API work",
+    ]))?;
+    assert_eq!(reg.action, "omni_agent_register");
+    assert_eq!(reg.params["role"], "backend");
+    assert_eq!(reg.params["capabilities"][1], "tests");
+
+    let send = parse_omni_cli_args(&argv(&[
+        "agent",
+        "send",
+        "reviewer",
+        "Please",
+        "check",
+        "--kind",
+        "review_req",
+        "--path",
+        "src/lib.rs",
+        "--wake",
+        "--wait-reply",
+        "30",
+    ]))?;
+    assert_eq!(send.action, "omni_agent_send");
+    assert_eq!(send.params["body"], "Please check");
+    assert_eq!(send.params["wakeIfIdle"], true);
+    assert_eq!(send.params["waitForReplySec"], 30);
+
+    let inbox = parse_omni_cli_args(&argv(&[
+        "agent", "inbox", "--all", "--ack", "m-1", "--wait", "10",
+    ]))?;
+    assert_eq!(inbox.action, "omni_agent_inbox");
+    assert_eq!(inbox.params["unreadOnly"], false);
+    assert_eq!(inbox.params["ackIds"][0], "m-1");
+
+    let board = parse_omni_cli_args(&argv(&[
+        "board",
+        "update",
+        "task-1",
+        "--status",
+        "done",
+        "--summary",
+        "Green",
+        "--file",
+        "src/a.rs",
+        "--version",
+        "2",
+    ]))?;
+    assert_eq!(board.action, "omni_board_task");
+    assert_eq!(board.params["taskId"], "task-1");
+    assert_eq!(board.params["expectedVersion"], 2);
+
+    let lease = parse_omni_cli_args(&argv(&[
+        "lease",
+        "acquire",
+        "src/features/omni/**",
+        "--ttl",
+        "180",
+    ]))?;
+    assert_eq!(lease.action, "omni_file_lease");
+    assert_eq!(lease.params["globs"][0], "src/features/omni/**");
+    assert_eq!(lease.params["ttlSec"], 180);
+    Ok(())
+}
+
+#[test]
+fn cli_args_round2_flags_and_double_dash() -> Result<(), String> {
+    let send = parse_omni_cli_args(&argv(&["pane", "send", "p1", "--", "-la", "--help"]))?;
+    assert_eq!(send.action, "omni_pane_send");
+    assert_eq!(send.params["paneId"], "p1");
+    assert_eq!(send.params["text"], "-la --help");
+
+    let wait = parse_omni_cli_args(&argv(&["pane", "wait", "p1", "--since", "42"]))?;
+    assert_eq!(wait.action, "omni_pane_wait");
+    assert_eq!(wait.params["paneId"], "p1");
+    assert_eq!(wait.params["sinceCursor"], 42);
+
+    let glass = parse_omni_cli_args(&argv(&[
+        "glass", "diff", "src/a.rs", "--base", "HEAD~1", "--window", "main",
+    ]))?;
+    assert_eq!(glass.action, "omni_glass_control");
+    assert_eq!(glass.params["action"], "diff");
+    assert_eq!(glass.params["path"], "src/a.rs");
+    assert_eq!(glass.params["baseRef"], "HEAD~1");
+    assert_eq!(glass.params["windowLabel"], "main");
     Ok(())
 }

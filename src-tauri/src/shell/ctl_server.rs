@@ -29,6 +29,10 @@ pub struct CtlRequest {
     #[serde(default)]
     pub caller_cwd: Option<String>,
     #[serde(default)]
+    pub caller_pids: Vec<u32>,
+    #[serde(default)]
+    pub mcp_request_id: Option<String>,
+    #[serde(default)]
     pub params: Option<serde_json::Value>,
 }
 
@@ -131,6 +135,19 @@ impl CtlServerHandle {
     }
 }
 
+pub(crate) fn constant_time_str_eq(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    let max_len = ab.len().max(bb.len());
+    let mut diff = ab.len() ^ bb.len();
+    for i in 0..max_len {
+        let x = ab.get(i).copied().unwrap_or(0);
+        let y = bb.get(i).copied().unwrap_or(0);
+        diff |= usize::from(x ^ y);
+    }
+    diff == 0
+}
+
 pub fn handle_ctl_payload<F>(raw_line: &str, expected_token: &str, dispatch: F) -> String
 where
     F: FnOnce(CtlRequest) -> Result<Option<serde_json::Value>, String>,
@@ -146,7 +163,7 @@ where
             .unwrap_or_else(|_| "{\"ok\":false,\"error\":\"invalid request\"}".to_string());
         }
     };
-    if req.token != expected_token {
+    if !constant_time_str_eq(&req.token, expected_token) {
         return "{\"ok\":false,\"error\":\"unauthorized\"}".to_string();
     }
     let resp = match dispatch(req) {
@@ -249,7 +266,14 @@ pub fn start_ctl_server(app_handle: AppHandle) -> Result<CtlServerHandle, AppErr
     use std::sync::atomic::AtomicUsize;
     use std::time::Duration;
 
-    const MAX_CONCURRENT_CTL_CLIENTS: usize = 16;
+    const MAX_CONCURRENT_CTL_CLIENTS: usize = 32;
+    const MAX_CTL_REQUEST_BYTES: usize = 256 * 1024;
+    struct ActiveWorkerGuard(Arc<AtomicUsize>);
+    impl Drop for ActiveWorkerGuard {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
 
     let candidate = std::env::temp_dir().join(format!("aiter-ctl-{}.sock", std::process::id()));
     let socket_path = if candidate.as_os_str().len() <= 96 {
@@ -283,28 +307,36 @@ pub fn start_ctl_server(app_handle: AppHandle) -> Result<CtlServerHandle, AppErr
                         let _ = stream.write_all(b"{\"ok\":false,\"error\":\"busy\"}\n");
                         continue;
                     }
+                    let worker_guard = ActiveWorkerGuard(Arc::clone(&active_workers));
                     let app_clone = thread_app.clone();
                     let tok_clone = Arc::clone(&thread_token);
-                    let workers_clone = Arc::clone(&active_workers);
-                    std::thread::spawn(move || {
-                        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-                        let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
-                        let mut line = String::new();
-                        let read_res = {
-                            let mut reader = BufReader::new(&stream);
-                            reader.read_line(&mut line)
-                        };
-                        if read_res.is_ok() && !line.trim().is_empty() {
-                            let _ = stream.set_write_timeout(Some(Duration::from_secs(610)));
-                            let out = handle_ctl_payload(&line, &tok_clone, |req| {
-                                dispatch_app_ctl(&app_clone, req)
-                            });
-                            let _ = stream.write_all(out.as_bytes());
-                            let _ = stream.write_all(b"\n");
-                            let _ = stream.flush();
-                        }
-                        workers_clone.fetch_sub(1, Ordering::AcqRel);
-                    });
+                    let _ = std::thread::Builder::new()
+                        .name("aiter-ctl-worker".to_string())
+                        .spawn(move || {
+                            use std::io::Read;
+                            let _guard = worker_guard;
+                            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                            let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+                            let mut line = String::new();
+                            let read_res = {
+                                let reader = BufReader::new(&stream);
+                                let mut limited = reader.take((MAX_CTL_REQUEST_BYTES + 1) as u64);
+                                limited.read_line(&mut line)
+                            };
+                            if read_res.is_ok() && line.len() > MAX_CTL_REQUEST_BYTES {
+                                let _ = stream
+                                    .write_all(b"{\"ok\":false,\"error\":\"payload too large\"}\n");
+                                let _ = stream.flush();
+                            } else if read_res.is_ok() && !line.trim().is_empty() {
+                                let _ = stream.set_write_timeout(Some(Duration::from_secs(610)));
+                                let out = handle_ctl_payload(&line, &tok_clone, |req| {
+                                    dispatch_app_ctl(&app_clone, req)
+                                });
+                                let _ = stream.write_all(out.as_bytes());
+                                let _ = stream.write_all(b"\n");
+                                let _ = stream.flush();
+                            }
+                        });
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(_) => break,

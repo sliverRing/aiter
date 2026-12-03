@@ -40,6 +40,7 @@ const MAX_DETECT_TAIL_BYTES: usize = 4096;
 enum ParseMode {
     Ground,
     Escape,
+    EscIntermediate,
     Csi {
         buf: String,
     },
@@ -175,6 +176,7 @@ impl TerminalStreamParser {
             let next_mode = match std::mem::replace(&mut self.mode, ParseMode::Ground) {
                 ParseMode::Ground => Self::step_ground(ch, &mut stripped, &mut ops, &mut signals),
                 ParseMode::Escape => step_escape(ch),
+                ParseMode::EscIntermediate => step_esc_intermediate(ch),
                 ParseMode::Csi { buf } => step_csi(ch, buf, &mut ops),
                 ParseMode::Osc {
                     buf,
@@ -340,7 +342,16 @@ fn step_escape(ch: char) -> ParseMode {
             saw_esc: false,
             len: 0,
         },
+        '\x20'..='\x2f' => ParseMode::EscIntermediate,
         _ => ParseMode::Ground,
+    }
+}
+
+fn step_esc_intermediate(ch: char) -> ParseMode {
+    if ('\x20'..='\x2f').contains(&ch) {
+        ParseMode::EscIntermediate
+    } else {
+        ParseMode::Ground
     }
 }
 
@@ -354,6 +365,12 @@ fn parse_first_csi_param(params: &str) -> Option<usize> {
 
 fn step_csi(ch: char, mut buf: String, ops: &mut Vec<TerminalLineOp>) -> ParseMode {
     if ('\x40'..='\x7e').contains(&ch) {
+        if buf
+            .bytes()
+            .any(|b| matches!(b, b'?' | b'>' | b'<' | b'=' | b'!'))
+        {
+            return ParseMode::Ground;
+        }
         if let Some(op) = match ch {
             'D' => Some(TerminalLineOp::CursorLeft(
                 parse_first_csi_param(&buf).unwrap_or(1).max(1),

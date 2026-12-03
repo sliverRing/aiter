@@ -127,8 +127,12 @@ fn tail_since_supports_initial_incremental_empty_and_ring_wraparound() {
     let (wrapped_lines, c4, trunc4, total4) = stream.tail_since(3, Some(c3));
     assert!(trunc4);
     assert_eq!(total4, MAX_RING_LINES);
-    assert_eq!(c4, 560);
+    assert_eq!(c4, 63);
     assert_eq!(wrapped_lines, vec!["line61", "line62", "line63"]);
+    let (next_page, c5, more5, _) = stream.tail_since(3, Some(c4));
+    assert!(more5);
+    assert_eq!(c5, 66);
+    assert_eq!(next_page, vec!["line64", "line65", "line66"]);
 }
 
 #[test]
@@ -154,4 +158,49 @@ fn apply_terminal_ops_handles_zsh_redraw_across_chunks() {
             "OMNI-PANE-OK-2026".to_string()
         ]
     );
+}
+
+#[test]
+fn next_output_chunk_returns_eof_marker_when_reader_disconnects() {
+    struct NoopOutputSink;
+    impl PtyOutputSink for NoopOutputSink {
+        fn send(&self, _: Vec<u8>) -> bool {
+            true
+        }
+    }
+    struct NoopEventSink;
+    impl PtyEventSink for NoopEventSink {
+        fn on_status(&self, _: PtyStatusEvent) {}
+        fn on_osc_cwd(&self, _: crate::contracts::PtyOscCwdEvent) {}
+        fn on_exit(&self, _: crate::contracts::PtyExitEvent) {}
+    }
+
+    let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(1);
+    drop(tx);
+    let stream_state = Arc::new(PtyStreamState::new());
+    let output_sink: Arc<dyn PtyOutputSink> = Arc::new(NoopOutputSink);
+    let event_sink: Arc<dyn PtyEventSink> = Arc::new(NoopEventSink);
+    let mut state = OutputLoopState {
+        pty_id: "pty-eof",
+        parser: crate::services::ansi::TerminalStreamParser::default(),
+        stream_state: &stream_state,
+        triggers: &[],
+        output_sink: &output_sink,
+        event_sink: &event_sink,
+        last_state: PaneStatus::Running,
+        last_cwd: None,
+        last_trigger_at: None,
+        seen_structured_protocol: false,
+    };
+    let mut waiting_emitted = false;
+    let out = next_output_chunk(
+        &rx,
+        &mut state,
+        false,
+        &mut waiting_emitted,
+        Instant::now(),
+        Instant::now(),
+    );
+    assert_eq!(out, Some(Vec::new()));
+    assert!(waiting_emitted);
 }

@@ -14,6 +14,22 @@ use crate::services::pty_runner::{
     spawn_output_pipeline, PtyEventSink, PtyOutputSink, PtyStreamState,
 };
 
+struct TempFilesGuard(Vec<PathBuf>);
+
+impl TempFilesGuard {
+    fn take(&mut self) -> Vec<PathBuf> {
+        std::mem::take(&mut self.0)
+    }
+}
+
+impl Drop for TempFilesGuard {
+    fn drop(&mut self) {
+        for path in &self.0 {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct PtyRuntimeSnapshot {
     pub pty_id: String,
@@ -198,8 +214,9 @@ impl PtyManager for PortablePtyManager {
         };
         let resolved_cwd = Self::resolve_cwd(req.cwd.as_deref());
         let pty_id = Uuid::new_v4().to_string();
-        let hooks =
-            prepare_cli_session_hooks(req, &pty_id, &resolved_env.env_map, &std::env::temp_dir());
+        let runtime_dir = crate::services::platform::resolve_app_data_dir().join("runtime");
+        let hooks = prepare_cli_session_hooks(req, &pty_id, &resolved_env.env_map, &runtime_dir);
+        let mut temp_guard = TempFilesGuard(hooks.temp_files);
         let cmd = build_spawn_command_with_hooks(
             &self.shell_integration_dir,
             &resolved_env.shell,
@@ -248,7 +265,7 @@ impl PtyManager for PortablePtyManager {
         } else {
             (SessionChild::Shell(child), None)
         };
-        let stream_state = Arc::new(PtyStreamState::new());
+        let stream_state = Arc::new(PtyStreamState::with_size(req.rows, req.cols));
         stream_state.set_live_cwd(resolved_cwd.to_string_lossy().to_string());
         let session = Arc::new(PtySession {
             window_label: req.window_label.clone(),
@@ -261,7 +278,7 @@ impl PtyManager for PortablePtyManager {
             child_pid,
             #[cfg(windows)]
             job,
-            temp_files: hooks.temp_files,
+            temp_files: temp_guard.take(),
             stream_state: Arc::clone(&stream_state),
         });
 
@@ -391,14 +408,18 @@ impl PtyManager for PortablePtyManager {
             .master
             .lock()
             .map_err(|_| AppError::new(ErrorCode::PtyResizeFailed, "PTY master lock poisoned"))?;
-        master
+        let res = master
             .resize(PtySize {
                 rows,
                 cols,
                 pixel_width,
                 pixel_height,
             })
-            .map_err(|err| AppError::new(ErrorCode::PtyResizeFailed, err.to_string()))
+            .map_err(|err| AppError::new(ErrorCode::PtyResizeFailed, err.to_string()));
+        if res.is_ok() {
+            session.stream_state.resize_screen(rows, cols);
+        }
+        res
     }
 
     fn kill(&self, pty_id: &str) -> Result<(), AppError> {
@@ -568,6 +589,14 @@ fn cleanup_session(session: &PtySession) {
     }
     for path in &session.temp_files {
         let _ = std::fs::remove_file(path);
+    }
+}
+
+impl Drop for PtySession {
+    fn drop(&mut self) {
+        for path in &self.temp_files {
+            let _ = std::fs::remove_file(path);
+        }
     }
 }
 

@@ -40,13 +40,20 @@ use super::ctl_server::{dispatch_app_ctl, handle_ctl_payload, CtlServerHandle};
 use crate::error::{AppError, ErrorCode};
 
 const PIPE_BUFFER_BYTES: u32 = 65_536;
-const MAX_REQUEST_BYTES: usize = 65_536;
+const MAX_REQUEST_BYTES: usize = 256 * 1024;
+const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PIPE_INSTANCES: u32 = 16;
 const MAX_ACTIVE_PIPE_WORKERS: usize = 15;
 const PIPE_IO_TIMEOUT: Duration = Duration::from_millis(2_000);
+const PIPE_WRITE_TIMEOUT: Duration = Duration::from_secs(610);
 const PIPE_ACCEPT_POLL_MS: u32 = 250;
 const PIPE_BUSY_WAIT_MS: u32 = 2_000;
 const PIPE_SHUTDOWN_WAIT_MS: u32 = 150;
+
+pub enum PipeRequestError {
+    Connect(String),
+    Io(String),
+}
 
 struct OwnedHandle(HANDLE);
 
@@ -253,7 +260,7 @@ fn read_line_overlapped(handle: HANDLE, timeout: Duration) -> Result<String, Str
     let mut chunk = [0u8; 4096];
     loop {
         if buf.len() >= MAX_REQUEST_BYTES {
-            break;
+            return Err("Pipe request exceeded maximum allowed size".to_string());
         }
         let wait_ms = remaining_timeout_ms(deadline)?;
         // SAFETY: `event.0` is an open manual-reset event handle.
@@ -354,15 +361,15 @@ fn write_all_overlapped(handle: HANDLE, mut bytes: &[u8], timeout: Duration) -> 
     Ok(())
 }
 
-fn read_line_from_handle(handle: HANDLE) -> Result<String, String> {
+fn read_line_from_handle(handle: HANDLE, max_bytes: usize) -> Result<String, String> {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];
     loop {
-        if buf.len() >= MAX_REQUEST_BYTES {
-            break;
+        if buf.len() >= max_bytes {
+            return Err("Pipe message exceeded maximum allowed size".to_string());
         }
         let mut read_len: u32 = 0;
-        let max_chunk = u32::try_from(chunk.len().min(MAX_REQUEST_BYTES - buf.len())).unwrap_or(0);
+        let max_chunk = u32::try_from(chunk.len().min(max_bytes - buf.len())).unwrap_or(0);
         // SAFETY: `handle` is an open pipe handle and `chunk` is valid for `max_chunk` bytes.
         let ok = unsafe {
             ReadFile(
@@ -510,21 +517,22 @@ fn accept_pipe_client(handle: HANDLE, accept_event: HANDLE, stop: &AtomicBool) -
 fn serve_connected_client(
     app_handle: AppHandle,
     token: String,
-    pipe: OwnedHandle,
     _slot: WorkerSlotGuard,
+    pipe: OwnedHandle,
 ) {
     if let Ok(line) = read_line_overlapped(pipe.0, PIPE_IO_TIMEOUT) {
         if !line.is_empty() {
             let response =
                 handle_ctl_payload(&line, &token, |req| dispatch_app_ctl(&app_handle, req));
             let payload = format!("{response}\n");
-            let _ = write_all_overlapped(pipe.0, payload.as_bytes(), PIPE_IO_TIMEOUT);
+            let _ = write_all_overlapped(pipe.0, payload.as_bytes(), PIPE_WRITE_TIMEOUT);
         }
     }
     // SAFETY: Flush client response phase by disconnecting before `OwnedHandle` closes, before `_slot` drops.
     unsafe {
         let _ = DisconnectNamedPipe(pipe.0);
     }
+    drop(pipe);
 }
 
 pub(super) fn start_windows_ctl_server(
@@ -577,17 +585,31 @@ pub(super) fn start_windows_ctl_server(
                 let spawned = thread::Builder::new()
                     .name("aiter-ctl-pipe-worker".to_string())
                     .spawn(move || {
-                        serve_connected_client(client_app, client_token, connected_pipe, slot);
+                        serve_connected_client(client_app, client_token, slot, connected_pipe);
                     });
                 if spawned.is_err() {
                     break;
                 }
-                let Ok(next_listener) =
-                    create_server_pipe_instance(&pipe_wide, &thread_pipe_name, &mut loop_sa, false)
-                else {
+                let mut next_listener = None;
+                for _ in 0..5 {
+                    if thread_stop.load(Ordering::Acquire) {
+                        break;
+                    }
+                    if let Ok(inst) = create_server_pipe_instance(
+                        &pipe_wide,
+                        &thread_pipe_name,
+                        &mut loop_sa,
+                        false,
+                    ) {
+                        next_listener = Some(inst);
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(25));
+                }
+                let Some(inst) = next_listener else {
                     break;
                 };
-                listener = next_listener;
+                listener = inst;
             }
         })
         .map_err(|err| {
@@ -645,10 +667,10 @@ fn open_pipe_client(wide: &[u16], busy_wait_ms: u32) -> Result<OwnedHandle, Stri
     }
 }
 
-pub fn send_pipe_request(pipe_path: &Path, request_line: &str) -> Result<String, String> {
+pub fn send_pipe_request(pipe_path: &Path, request_line: &str) -> Result<String, PipeRequestError> {
     let wide = to_wide_null(pipe_path.as_os_str());
-    let handle = open_pipe_client(&wide, PIPE_BUSY_WAIT_MS)?;
+    let handle = open_pipe_client(&wide, PIPE_BUSY_WAIT_MS).map_err(PipeRequestError::Connect)?;
     let line = format!("{request_line}\n");
-    write_all_to_handle(handle.0, line.as_bytes())?;
-    read_line_from_handle(handle.0)
+    write_all_to_handle(handle.0, line.as_bytes()).map_err(PipeRequestError::Io)?;
+    read_line_from_handle(handle.0, MAX_RESPONSE_BYTES).map_err(PipeRequestError::Io)
 }

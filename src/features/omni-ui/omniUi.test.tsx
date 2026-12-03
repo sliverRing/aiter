@@ -91,6 +91,7 @@ describe('omni-ui store and components', () => {
       requestId: 'req-1',
       approved: true,
       selectedOptionId: 'allow',
+      selectedOptionIds: ['allow'],
       text: null,
       grantForSession: true,
       grantScope: null,
@@ -144,7 +145,11 @@ describe('omni-ui store and components', () => {
     );
     expect(focusedL2Html).toContain('Open new window?');
     expect(focusedL2Html).toContain('data-omni-dialogue="l2-1"');
+    expect(focusedL2Html).toContain('data-l2="true"');
     expect(focusedL2Html).toContain('glass-surface');
+    expect(focusedL2Html).toContain('omni-floating-card');
+    expect(focusedL2Html).toContain('role="checkbox"');
+    expect(focusedL2Html).not.toContain('type="checkbox"');
     expect(focusedL2Html).toContain('bottom-3');
 
     useOmniStore.setState({
@@ -174,6 +179,9 @@ describe('omni-ui store and components', () => {
     expect(choiceHtml).toContain('Pick deploy target');
     expect(choiceHtml).toContain('Staging');
     expect(choiceHtml).toContain('Production');
+    expect(choiceHtml).toContain('Live');
+    expect(choiceHtml).toContain('flex min-w-0 flex-1 flex-col gap-1');
+    expect(choiceHtml).toContain('break-words text-[11.5px]');
     expect(choiceHtml).toContain('<input');
 
     useOmniStore.setState({
@@ -223,6 +231,45 @@ describe('omni-ui store and components', () => {
     );
     expect(textHtml).toContain('Enter API token label');
     expect(textHtml).toContain('<input');
+
+    useOmniStore.setState({
+      pendingDialogues: [
+        {
+          requestId: 'multi-1',
+          paneId: 'pane-2',
+          windowLabel: 'main',
+          title: 'Select crates',
+          body: '',
+          kind: 'multi',
+          options: [
+            { id: 'core', label: 'Core', description: null, destructive: false },
+            { id: 'ui', label: 'UI', description: null, destructive: false },
+          ],
+          defaultOptionId: 'core',
+          allowFreeText: true,
+          isL2Gate: false,
+          timeoutMs: 8_000,
+          receivedAtMs: Date.now(),
+        },
+      ],
+    });
+    const multiHtml = renderToString(
+      <PaneDialogueStrip paneId="pane-2" isFocused={false} knownPaneIds={['pane-1', 'pane-2']} />,
+    );
+    expect(multiHtml).toContain('Select crates');
+    expect(multiHtml).toContain('aria-pressed="true"');
+    expect(multiHtml).toContain('aria-pressed="false"');
+    expect(multiHtml).toContain('text-status-deleted');
+    expect(multiHtml).toContain('(1)');
+
+    useOmniStore.getState().setPaneStep('pane-2', { current: 2, total: 4, label: 'Verify' });
+    expect(useOmniStore.getState().paneSteps['pane-2']).toEqual({
+      current: 2,
+      total: 4,
+      label: 'Verify',
+    });
+    useOmniStore.getState().clearPaneStep('pane-2');
+    expect(useOmniStore.getState().paneSteps['pane-2']).toBeUndefined();
   });
 
   it('renders GlassReviewBar when a pending review matches or falls back', () => {
@@ -240,12 +287,76 @@ describe('omni-ui store and components', () => {
           timeoutMs: 90_000,
           receivedAtMs: Date.now(),
         },
+        {
+          requestId: 'rev-43',
+          windowLabel: 'main',
+          path: 'src/Other.tsx',
+          baseRef: 'main',
+          summary: 'Queued item',
+          diffMode: true,
+          timeoutMs: 90_000,
+          receivedAtMs: Date.now(),
+        },
       ],
     });
 
     const reviewHtml = renderToString(<GlassReviewBar activeRelPath="src/App.tsx" />);
     expect(reviewHtml).toContain('data-omni-review="rev-42"');
     expect(reviewHtml).toContain('glass-surface');
+    expect(reviewHtml).toContain('omni-floating-card');
+    expect(reviewHtml).toContain('skin-btn-danger');
+    expect(reviewHtml).toContain('+1');
     expect(reviewHtml).toContain('Check state transitions');
+    expect(reviewHtml).not.toContain('bg-elevated');
+  });
+
+  it('clears pane role, step, and targeted dialogues via clearPaneState and resetOmniUi', () => {
+    useOmniStore.setState({
+      paneRoles: { 'pane-1': 'lead', 'pane-2': 'worker' },
+      paneSteps: {
+        'pane-1': { current: 1, total: 2, label: 'Init' },
+        'pane-2': { current: 2, total: 2, label: 'Run' },
+      },
+      pendingDialogues: [
+        {
+          requestId: 'd-1',
+          paneId: 'pane-1',
+          windowLabel: 'main',
+          title: 'P1',
+          body: '',
+          kind: 'confirm',
+          options: [],
+          defaultOptionId: null,
+          allowFreeText: false,
+          isL2Gate: false,
+          timeoutMs: 60_000,
+          receivedAtMs: Date.now(),
+        },
+        {
+          requestId: 'd-2',
+          paneId: 'pane-2',
+          windowLabel: 'main',
+          title: 'P2',
+          body: '',
+          kind: 'confirm',
+          options: [],
+          defaultOptionId: null,
+          allowFreeText: false,
+          isL2Gate: false,
+          timeoutMs: 60_000,
+          receivedAtMs: Date.now(),
+        },
+      ],
+    });
+
+    useOmniStore.getState().clearPaneState('pane-2');
+    const afterPane = useOmniStore.getState();
+    expect(afterPane.paneRoles).toEqual({ 'pane-1': 'lead' });
+    expect(afterPane.paneSteps['pane-2']).toBeUndefined();
+    expect(afterPane.pendingDialogues.map((d) => d.requestId)).toEqual(['d-1']);
+
+    useOmniStore.getState().resetOmniUi();
+    expect(useOmniStore.getState().pendingDialogues).toEqual([]);
+    expect(useOmniStore.getState().paneRoles).toEqual({});
   });
 });

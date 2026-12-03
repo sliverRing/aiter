@@ -1,49 +1,197 @@
-import type { OmniActionEvent } from '@/core/contracts/generated';
+import type { CliPreset, OmniActionEvent } from '@/core/contracts/generated';
 import { formatAppError, translate } from '@/core/i18n';
 import { ptyWrite, windowOpenProject, windowOpenScratch } from '@/core/ipc';
 import { showToast } from '@/core/toast';
-import { toRelativeFsPath } from '@/core/utils';
+import { toRelativeFsPath, wrapBracketedPaste } from '@/core/utils';
+import { clearHumanPaneInput } from '@/core/workbench/humanActivity';
+import { useOmniStore } from '@/features/omni-ui';
 import { openWorkspaceFile, usePeekStore } from '@/features/peek';
 import { usePresetStore } from '@/features/presets';
 import { type SidebarViewMode, useTreeStore } from '@/features/sidebar';
-import { useTerminalStore } from '@/features/terminal';
+import {
+  collectLeafPaneIds,
+  containsPane,
+  getPaneReadiness,
+  type PaneReadinessSnapshot,
+  subscribePaneReadiness,
+  useTerminalStore,
+} from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
 
 const encoder = new TextEncoder();
-const PROMPT_WAIT_TIMEOUT_MS = 5_000;
+const PROMPT_MAX_WAIT_MS = 12_000;
+const PROMPT_NO_OUTPUT_FALLBACK_MS = 5_000;
+const PROMPT_BRACKETED_SETTLE_MS = 450;
+const PROMPT_PLAIN_SETTLE_MS = 900;
+const PLAIN_SUBMIT_DELAY_MS = 40;
 
-function deliverPromptToPty(ptyId: string, prompt: string): void {
-  const payload = `\x1b[200~${prompt}\x1b[201~`;
-  void ptyWrite(ptyId, encoder.encode(payload)).then(() => {
-    setTimeout(() => {
-      void ptyWrite(ptyId, encoder.encode('\r')).catch(() => {});
-    }, 25);
-  });
+function computePasteSubmitDelayMs(prompt: string): number {
+  return Math.min(400, 200 + Math.floor(prompt.length / 80) * 15);
+}
+
+const NATIVE_INITIAL_PROMPT_MAX_LEN = 4_000;
+
+function attachNativeInitialPrompt(
+  preset: CliPreset,
+  initialPrompt: string | undefined,
+): { launchPreset: CliPreset; deliveredViaArgs: boolean } {
+  if (
+    !initialPrompt ||
+    initialPrompt.length > NATIVE_INITIAL_PROMPT_MAX_LEN ||
+    initialPrompt.includes('\0') ||
+    initialPrompt.startsWith('-')
+  ) {
+    return { launchPreset: preset, deliveredViaArgs: false };
+  }
+  if (preset.id === 'codex' || preset.id === 'claude') {
+    return {
+      launchPreset: { ...preset, args: [...preset.args, initialPrompt] },
+      deliveredViaArgs: true,
+    };
+  }
+  if (preset.id === 'antigravity') {
+    return {
+      launchPreset: { ...preset, args: [...preset.args, '-i', initialPrompt] },
+      deliveredViaArgs: true,
+    };
+  }
+  return { launchPreset: preset, deliveredViaArgs: false };
+}
+
+function deliverPromptToPty(
+  paneId: string,
+  ptyId: string,
+  prompt: string,
+  bracketedPaste: boolean,
+): void {
+  const payload = bracketedPaste ? wrapBracketedPaste(prompt) : prompt.replace(/\r\n|\n/g, '\r');
+  const submitDelayMs = bracketedPaste ? computePasteSubmitDelayMs(prompt) : PLAIN_SUBMIT_DELAY_MS;
+  void ptyWrite(ptyId, encoder.encode(payload))
+    .then(() => {
+      setTimeout(() => {
+        if (useTerminalStore.getState().panes[paneId]?.ptyId !== ptyId) return;
+        void ptyWrite(ptyId, encoder.encode('\r')).catch(() => {});
+      }, submitDelayMs);
+    })
+    .catch(() => {});
 }
 
 function scheduleInitialPromptDelivery(paneId: string, prompt: string): void {
-  const immediate = useTerminalStore.getState().panes[paneId]?.ptyId;
-  if (immediate) {
-    deliverPromptToPty(immediate, prompt);
-    return;
-  }
-
   let settled = false;
-  let unsubscribe = () => {};
-  const timer = setTimeout(() => {
-    settled = true;
-    unsubscribe();
-  }, PROMPT_WAIT_TIMEOUT_MS);
+  let settleTimer: ReturnType<typeof setTimeout> | null = null;
+  let noOutputTimer: ReturnType<typeof setTimeout> | null = null;
+  let maxWaitTimer: ReturnType<typeof setTimeout> | null = null;
+  let unsubStore: () => void = () => {};
+  let unsubReadiness: () => void = () => {};
 
-  unsubscribe = useTerminalStore.subscribe((state) => {
-    if (settled) return;
-    const ptyId = state.panes[paneId]?.ptyId;
-    if (!ptyId) return;
+  const cleanup = () => {
     settled = true;
-    clearTimeout(timer);
-    unsubscribe();
-    deliverPromptToPty(ptyId, prompt);
+    if (settleTimer !== null) {
+      clearTimeout(settleTimer);
+      settleTimer = null;
+    }
+    if (noOutputTimer !== null) {
+      clearTimeout(noOutputTimer);
+      noOutputTimer = null;
+    }
+    if (maxWaitTimer !== null) {
+      clearTimeout(maxWaitTimer);
+      maxWaitTimer = null;
+    }
+    unsubStore();
+    unsubReadiness();
+  };
+
+  const commitDelivery = (ptyId: string, bracketedPaste: boolean) => {
+    if (settled) return;
+    const pane = useTerminalStore.getState().panes[paneId];
+    if (!pane || pane.ptyId !== ptyId || pane.status === 'exited') {
+      cleanup();
+      return;
+    }
+    cleanup();
+    deliverPromptToPty(paneId, ptyId, prompt, bracketedPaste);
+  };
+
+  const armSettleForSnapshot = (snap: PaneReadinessSnapshot) => {
+    if (settled) return;
+    if (noOutputTimer !== null) {
+      clearTimeout(noOutputTimer);
+      noOutputTimer = null;
+    }
+    if (settleTimer !== null) {
+      clearTimeout(settleTimer);
+    }
+    const settleMs = snap.bracketedPasteMode ? PROMPT_BRACKETED_SETTLE_MS : PROMPT_PLAIN_SETTLE_MS;
+    settleTimer = setTimeout(() => {
+      commitDelivery(snap.ptyId, snap.bracketedPasteMode);
+    }, settleMs);
+  };
+
+  const evaluatePaneState = () => {
+    if (settled) return;
+    const pane = useTerminalStore.getState().panes[paneId];
+    if (!pane || pane.status === 'exited') {
+      cleanup();
+      return;
+    }
+    const ptyId = pane.ptyId;
+    if (!ptyId) return;
+
+    const existingSnap = getPaneReadiness(paneId);
+    if (pane.status === 'waiting') {
+      commitDelivery(ptyId, existingSnap?.bracketedPasteMode ?? true);
+      return;
+    }
+    if (existingSnap && existingSnap.ptyId === ptyId && existingSnap.outputCount > 0) {
+      if (settleTimer === null) {
+        armSettleForSnapshot(existingSnap);
+      }
+      return;
+    }
+    if (noOutputTimer === null) {
+      noOutputTimer = setTimeout(() => {
+        const current = useTerminalStore.getState().panes[paneId];
+        if (!current?.ptyId || current.status === 'exited') {
+          cleanup();
+          return;
+        }
+        const snap = getPaneReadiness(paneId);
+        commitDelivery(
+          current.ptyId,
+          snap?.ptyId === current.ptyId ? snap.bracketedPasteMode : true,
+        );
+      }, PROMPT_NO_OUTPUT_FALLBACK_MS);
+    }
+  };
+
+  maxWaitTimer = setTimeout(() => {
+    const current = useTerminalStore.getState().panes[paneId];
+    if (current?.ptyId && current.status !== 'exited') {
+      const snap = getPaneReadiness(paneId);
+      commitDelivery(current.ptyId, snap?.ptyId === current.ptyId ? snap.bracketedPasteMode : true);
+      return;
+    }
+    cleanup();
+  }, PROMPT_MAX_WAIT_MS);
+
+  unsubReadiness = subscribePaneReadiness(paneId, (snap) => {
+    if (settled) return;
+    const current = useTerminalStore.getState().panes[paneId];
+    if (!current || current.status === 'exited') {
+      cleanup();
+      return;
+    }
+    if (!current.ptyId || snap.ptyId !== current.ptyId) return;
+    if (current.status === 'waiting') {
+      commitDelivery(current.ptyId, snap.bracketedPasteMode);
+      return;
+    }
+    armSettleForSnapshot(snap);
   });
+
+  unsubStore = useTerminalStore.subscribe(evaluatePaneState);
+  evaluatePaneState();
 }
 
 function resolveRelativePath(raw: string | null, wsRoot: string | null): string | null {
@@ -77,8 +225,9 @@ export function handleOmniAction(evt: OmniActionEvent): void {
   switch (evt.kind) {
     case 'window_sidebar': {
       if (isSidebarView(evt.sidebarTab)) {
+        ws.setActiveRailDomain(evt.sidebarTab === 'database' ? 'database' : 'project');
         useTreeStore.getState().setActiveView(evt.sidebarTab);
-        if (ws.sidebarCollapsed) {
+        if (useWorkspaceStore.getState().sidebarCollapsed) {
           ws.toggleSidebar();
         }
       }
@@ -95,8 +244,10 @@ export function handleOmniAction(evt: OmniActionEvent): void {
     }
     case 'tab_create': {
       const presetState = usePresetStore.getState();
+      const customPresets = ws.projectConfig?.customPresets ?? [];
       const preset = evt.presetId
-        ? presetState.presets.find((p) => p.id === evt.presetId)
+        ? (presetState.presets.find((p) => p.id === evt.presetId) ??
+          customPresets.find((p) => p.id === evt.presetId))
         : undefined;
       term.createTab(preset ?? null, preset ? presetState.detectMap[preset.id] : undefined, {
         tabId: evt.tabId,
@@ -104,7 +255,7 @@ export function handleOmniAction(evt: OmniActionEvent): void {
       });
       const nextTitle = evt.title?.trim();
       if (nextTitle) {
-        const createdTabId = evt.tabId ?? useTerminalStore.getState().activeTabId;
+        const createdTabId = useTerminalStore.getState().activeTabId;
         if (createdTabId) {
           useTerminalStore.getState().renameTab(createdTabId, nextTitle);
         }
@@ -126,7 +277,31 @@ export function handleOmniAction(evt: OmniActionEvent): void {
     case 'tab_close': {
       const targetTabId = evt.tabId ?? term.activeTabId;
       if (targetTabId) {
+        const closingTab = term.tabs.find((t) => t.id === targetTabId);
+        const closingPaneIds = closingTab ? collectLeafPaneIds(closingTab.root) : [];
         term.closeTabForce(targetTabId);
+        const afterPanes = useTerminalStore.getState().panes;
+        const omni = useOmniStore.getState();
+        for (const pid of closingPaneIds) {
+          if (!afterPanes[pid]) {
+            omni.clearPaneState(pid);
+            clearHumanPaneInput(pid);
+          }
+        }
+      }
+      return;
+    }
+    case 'tab_zoom': {
+      const targetTabId = evt.tabId ?? term.activeTabId;
+      const targetTab = term.tabs.find((t) => t.id === targetTabId);
+      const explicitInTab =
+        evt.paneId && targetTab && containsPane(targetTab.root, evt.paneId)
+          ? evt.paneId
+          : undefined;
+      const targetPaneId =
+        explicitInTab ?? targetTab?.focusedPaneId ?? (!evt.tabId ? evt.paneId : null);
+      if (targetPaneId) {
+        term.toggleZoomPane(targetPaneId);
       }
       return;
     }
@@ -145,33 +320,50 @@ export function handleOmniAction(evt: OmniActionEvent): void {
       }
       const after = useTerminalStore.getState();
       const afterTab = after.tabs.find((t) => t.id === after.activeTabId);
-      const newPaneId = evt.paneId ?? afterTab?.focusedPaneId;
+      const newPaneId = afterTab?.focusedPaneId;
       if (!newPaneId) return;
       const presetState = usePresetStore.getState();
+      const customPresets = ws.projectConfig?.customPresets ?? [];
       const targetPresetId = evt.presetId || 'shell';
       const preset =
         presetState.presets.find((p) => p.id === targetPresetId) ??
+        customPresets.find((p) => p.id === targetPresetId) ??
         presetState.presets.find((p) => p.id === 'shell');
-      if (preset) {
+      const initialPrompt = evt.initialPrompt?.trim();
+      const launchPlan = preset ? attachNativeInitialPrompt(preset, initialPrompt) : null;
+      if (launchPlan) {
         after.launchPanePreset(
           newPaneId,
-          preset,
+          launchPlan.launchPreset,
           false,
-          presetState.detectMap[preset.id],
+          presetState.detectMap[launchPlan.launchPreset.id],
           undefined,
           false,
           wtInfo,
         );
       }
-      const initialPrompt = evt.initialPrompt?.trim();
-      if (initialPrompt) {
+      const spawnedRole = evt.role?.trim();
+      if (spawnedRole) {
+        useOmniStore.getState().setPaneRole(newPaneId, spawnedRole);
+      }
+      if (initialPrompt && !launchPlan?.deliveredViaArgs) {
         scheduleInitialPromptDelivery(newPaneId, initialPrompt);
+      }
+      return;
+    }
+    case 'pane_role': {
+      if (evt.paneId) {
+        useOmniStore.getState().setPaneRole(evt.paneId, evt.role ?? null);
       }
       return;
     }
     case 'pane_close': {
       if (evt.paneId) {
         term.closePaneForce(evt.paneId);
+        if (!useTerminalStore.getState().panes[evt.paneId]) {
+          useOmniStore.getState().clearPaneState(evt.paneId);
+          clearHumanPaneInput(evt.paneId);
+        }
       }
       return;
     }

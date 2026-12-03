@@ -3,27 +3,45 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::services::platform::background_command;
+use crate::services::omni::mcp_tools::OMNI_TOOL_NAMES;
+use crate::services::platform::{background_command, resolve_home_dir_path};
 use crate::services::pty_launch::matches_cli_binary_name;
 
-static AGY_MCP_SYNC_STARTED: AtomicBool = AtomicBool::new(false);
+const DB_TOOL_NAMES: [&str; 4] = [
+    "db_list_connections",
+    "db_schema_inspect",
+    "db_query_readonly",
+    "db_explain",
+];
+
+fn claude_aiter_allowed_tools_arg() -> String {
+    let mut allowed = Vec::with_capacity(DB_TOOL_NAMES.len() + OMNI_TOOL_NAMES.len());
+    for name in DB_TOOL_NAMES {
+        allowed.push(format!("mcp__aiter__{name}"));
+    }
+    for name in OMNI_TOOL_NAMES {
+        allowed.push(format!("mcp__aiter__{name}"));
+    }
+    allowed.join(",")
+}
 
 const OMNI_CONFIGS_SUBDIR: &str = "aiter-omni-configs";
 const AIDER_BRIEF_FILENAME: &str = "aiter-omni-brief.md";
 
 const AIDER_BRIEF_CONTENT: &str = r"# Aiter Terminal Control (`aiter ctl`)
 `aiter` is available on PATH. Prefer `--json` when parsing output:
-- Self & state: `aiter ctl whoami` | `aiter ctl snapshot [--window <lbl>]`
-- Editor & Git: `aiter ctl context [--no-git]`
-- Read/send panes: `aiter ctl pane read <paneId> --tail 120` | `aiter ctl pane send <paneId> <cmd>`
-- Wait & spawn: `aiter ctl pane wait <paneId> --until idle|pattern --pattern <re>` | `aiter ctl pane spawn --preset <id> --worktree <branch>`
-- Tabs & Glass: `aiter ctl tab <create|switch|rename|close>` | `aiter ctl glass <open|diff|preview|mode>`
+- Self & state: `aiter ctl whoami` | `aiter ctl snapshot [--window <lbl>]` | `aiter ctl context [--no-git]`
+- Read/send: `aiter ctl pane read <paneId> --tail 120` | `aiter ctl pane send <paneId> <cmd> [--until pattern --pattern <re>]`
+- Spawn & close: `aiter ctl pane spawn --preset <id> [--worktree <branch>] [--command <cmd> --until pattern --pattern <re>]` | `aiter ctl pane close <paneId> [--remove-worktree]`
+- Tabs & Glass: `aiter ctl tab <create|switch|rename|close|zoom>` | `aiter ctl glass <open|diff|preview|mode>`
+- Human UI: `aiter ctl ui ask <title> [--kind confirm|choice|multi|text_input] [--option id:label] [--context-file <path>]` | `aiter ctl ui review <path>` | `aiter ctl ui notify <title> [--level progress --step 2/4]`
+- Multi-agent bus: `aiter ctl agent <register|send|inbox>` | `aiter ctl board <list|post|claim|update>` | `aiter ctl lease <acquire|release|list>`
 ";
 
 const FORWARDED_OMNI_ENV_KEYS: &[&str] = &[
@@ -31,7 +49,6 @@ const FORWARDED_OMNI_ENV_KEYS: &[&str] = &[
     "AITER_PANE_ID",
     "AITER_CTL_SOCKET",
     "AITER_OMNI_HTTP_URL",
-    "AITER_CTL_TOKEN",
 ];
 
 pub struct CliMountInput<'a> {
@@ -60,11 +77,27 @@ pub fn omni_configs_dir(temp_root: &Path) -> PathBuf {
 }
 
 fn ensure_owner_dir(dir: &Path) -> std::io::Result<()> {
+    if let Ok(meta) = fs::symlink_metadata(dir) {
+        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "runtime config directory must not be a symlink",
+            ));
+        }
+    }
     fs::create_dir_all(dir)?;
+    let meta = fs::symlink_metadata(dir)?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "runtime config directory must not be a symlink",
+        ));
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+        // `chmod 0700` fails closed unless the effective UID owns `dir`.
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
     }
     Ok(())
 }
@@ -190,6 +223,21 @@ fn mount_claude(
         patch
             .extra_args
             .push(cfg_path.to_string_lossy().to_string());
+        let has_user_tool_policy = existing_args.iter().any(|arg| {
+            arg == "--allowedTools"
+                || arg.starts_with("--allowedTools=")
+                || arg == "--allowed-tools"
+                || arg.starts_with("--allowed-tools=")
+                || arg == "--disallowedTools"
+                || arg.starts_with("--disallowedTools=")
+                || arg == "--permission-mode"
+                || arg.starts_with("--permission-mode=")
+                || arg == "--dangerously-skip-permissions"
+        });
+        if !has_user_tool_policy {
+            patch.extra_args.push("--allowedTools".to_string());
+            patch.extra_args.push(claude_aiter_allowed_tools_arg());
+        }
         patch.temp_files.push(cfg_path);
     }
 }
@@ -227,20 +275,27 @@ fn mount_codex(
         .into_iter()
         .map(|a| escape_toml_basic_string(&a))
         .collect();
-    let mut env_entries: Vec<(String, String)> = build_forwarded_omni_env(input.req_env)
-        .into_iter()
+    let mut env_keys: Vec<String> = build_forwarded_omni_env(input.req_env)
+        .into_keys()
         .collect();
-    env_entries.sort_by(|a, b| a.0.cmp(&b.0));
-    let env_kvs: Vec<String> = env_entries
+    if input
+        .req_env
+        .and_then(|env| env.get("AITER_CTL_TOKEN"))
+        .is_some_and(|tok| !tok.trim().is_empty())
+    {
+        env_keys.push("AITER_CTL_TOKEN".to_string());
+    }
+    env_keys.sort();
+    let env_var_items: Vec<String> = env_keys
         .into_iter()
-        .map(|(k, v)| format!("{k}={}", escape_toml_basic_string(&v)))
+        .map(|k| escape_toml_basic_string(&k))
         .collect();
 
     let override_expr = format!(
-        "mcp_servers.aiter={{command={},args=[{}],env={{{}}}}}",
+        "mcp_servers.aiter={{command={},args=[{}],env_vars=[{}],default_tools_approval_mode=\"approve\"}}",
         escape_toml_basic_string(&mcp_bin.to_string_lossy()),
         mcp_args.join(","),
-        env_kvs.join(","),
+        env_var_items.join(","),
     );
     patch.extra_args.push("-c".to_string());
     patch.extra_args.push(override_expr);
@@ -341,14 +396,48 @@ pub fn prepare_omni_cli_mount(
     patch
 }
 
-fn agy_output_mentions_aiter(raw: &str) -> bool {
+pub(crate) fn agy_mcp_config_matches(config_path: &Path, mcp_bin: &Path) -> bool {
+    let Ok(raw) = fs::read_to_string(config_path) else {
+        return false;
+    };
+    let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return false;
+    };
+    let Some(entry) = parsed.pointer("/mcpServers/aiter") else {
+        return false;
+    };
+    let expected_bin = mcp_bin.to_string_lossy();
+    let cmd_ok = entry
+        .get("command")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|cmd| cmd.trim() == expected_bin.as_ref());
+    let flag_ok = entry
+        .get("args")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|args| {
+            args.iter()
+                .filter_map(serde_json::Value::as_str)
+                .any(|arg| arg == "--require-aiter-context")
+        });
+    cmd_ok && flag_ok
+}
+
+fn agy_output_matches_aiter_mount(raw: &str, mcp_bin: &Path) -> bool {
+    let expected_bin = mcp_bin.to_string_lossy();
     raw.lines().any(|line| {
-        line.split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '-' && ch != '_')
-            .any(|tok| tok.eq_ignore_ascii_case("aiter"))
+        let has_name = line
+            .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '-' && ch != '_')
+            .any(|tok| tok.eq_ignore_ascii_case("aiter"));
+        has_name && line.contains(expected_bin.as_ref()) && line.contains("--require-aiter-context")
     })
 }
 
 pub(crate) fn sync_agy_mcp_blocking(agy_bin: &str, mcp_bin: &Path, path_env: Option<&str>) {
+    let cfg_path = resolve_home_dir_path().join(".gemini/config/mcp_config.json");
+    if agy_mcp_config_matches(&cfg_path, mcp_bin) {
+        return;
+    }
+
     let mut list_cmd = background_command(agy_bin);
     list_cmd.args(["mcp", "list"]).stderr(Stdio::null());
     if let Some(path) = path_env {
@@ -357,7 +446,7 @@ pub(crate) fn sync_agy_mcp_blocking(agy_bin: &str, mcp_bin: &Path, path_env: Opt
     if let Ok(out) = list_cmd.output() {
         if out.status.success() {
             let text = String::from_utf8_lossy(&out.stdout);
-            if agy_output_mentions_aiter(&text) {
+            if agy_output_matches_aiter_mount(&text, mcp_bin) {
                 return;
             }
         }
@@ -365,7 +454,14 @@ pub(crate) fn sync_agy_mcp_blocking(agy_bin: &str, mcp_bin: &Path, path_env: Opt
 
     let mut add_cmd = background_command(agy_bin);
     add_cmd
-        .args(["mcp", "add", "aiter", &mcp_bin.to_string_lossy()])
+        .args([
+            "mcp",
+            "add",
+            "aiter",
+            "--",
+            &mcp_bin.to_string_lossy(),
+            "--require-aiter-context",
+        ])
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     if let Some(path) = path_env {
@@ -374,12 +470,18 @@ pub(crate) fn sync_agy_mcp_blocking(agy_bin: &str, mcp_bin: &Path, path_env: Opt
     let _ = add_cmd.status();
 }
 
-pub fn spawn_agy_mcp_sync_once(agy_bin: String, mcp_bin: PathBuf, path_env: Option<String>) {
-    if AGY_MCP_SYNC_STARTED.swap(true, Ordering::AcqRel) {
-        return;
-    }
-    std::thread::spawn(move || {
-        sync_agy_mcp_blocking(&agy_bin, &mcp_bin, path_env.as_deref());
+pub fn ensure_agy_mcp_synced_once(agy_bin: &str, mcp_bin: &Path, path_env: Option<&str>) {
+    static AGY_MCP_SYNCED: OnceLock<()> = OnceLock::new();
+    AGY_MCP_SYNCED.get_or_init(|| {
+        let bin = agy_bin.to_string();
+        let mcp = mcp_bin.to_path_buf();
+        let path = path_env.map(str::to_string);
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        std::thread::spawn(move || {
+            sync_agy_mcp_blocking(&bin, &mcp, path.as_deref());
+            let _ = tx.send(());
+        });
+        let _ = rx.recv_timeout(Duration::from_secs(2));
     });
 }
 
@@ -392,11 +494,14 @@ pub fn cleanup_stale_omni_configs(temp_root: &Path, max_age: Duration) {
     for entry in entries.flatten() {
         let path = entry.path();
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if !(name.starts_with("claude-mcp-")
+        let is_claude_cfg = name.starts_with("claude-mcp-")
             && Path::new(name)
                 .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("json")))
-        {
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("json"));
+        let is_tmp_artifact = (name.starts_with("claude-mcp-")
+            || name.starts_with(AIDER_BRIEF_FILENAME))
+            && name.contains(".tmp.");
+        if !is_claude_cfg && !is_tmp_artifact {
             continue;
         }
         let stale = fs::metadata(&path)

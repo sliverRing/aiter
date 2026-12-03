@@ -12,6 +12,8 @@ struct DialogueState {
     pending_reviews: HashMap<String, mpsc::SyncSender<OmniReviewResult>>,
     request_windows: HashMap<String, String>,
     request_scopes: HashMap<String, String>,
+    external_to_internal: HashMap<String, String>,
+    internal_to_external: HashMap<String, String>,
     window_requests: HashMap<String, Vec<String>>,
     session_grants: HashSet<(String, String)>,
 }
@@ -38,6 +40,9 @@ impl DialogueState {
     fn untrack_request(&mut self, request_id: &str) -> (Option<String>, Option<String>) {
         let window_label = self.request_windows.remove(request_id);
         let scope = self.request_scopes.remove(request_id);
+        if let Some(ext) = self.internal_to_external.remove(request_id) {
+            self.external_to_internal.remove(&ext);
+        }
         if let Some(ref lbl) = window_label {
             if let Some(ids) = self.window_requests.get_mut(lbl) {
                 ids.retain(|id| id != request_id);
@@ -167,10 +172,28 @@ impl OmniDialogueBroker {
         }
         drop(guard);
 
+        let mut selected_option_ids: Vec<String> = reply
+            .selected_option_ids
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let clean_single = reply
+            .selected_option_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        if selected_option_ids.is_empty() {
+            if let Some(ref id) = clean_single {
+                selected_option_ids.push(id.clone());
+            }
+        }
+        let selected_option_id = clean_single.or_else(|| selected_option_ids.first().cloned());
+
         let _ = tx.send(OmniDialogueAskResult {
             request_id: req_id,
             approved: reply.approved,
-            selected_option_id: reply.selected_option_id,
+            selected_option_id,
+            selected_option_ids,
             text: reply.text,
             timed_out: false,
             cancelled: false,
@@ -262,12 +285,73 @@ impl OmniDialogueBroker {
         }
     }
 
+    pub fn bind_external_id(&self, external_id: &str, internal_id: &str) {
+        let ext = external_id.trim();
+        let internal = internal_id.trim();
+        if ext.is_empty() || internal.is_empty() {
+            return;
+        }
+        if let Ok(mut guard) = self.inner.lock() {
+            if guard.pending_asks.contains_key(internal)
+                || guard.pending_reviews.contains_key(internal)
+            {
+                guard
+                    .external_to_internal
+                    .insert(ext.to_string(), internal.to_string());
+                guard
+                    .internal_to_external
+                    .insert(internal.to_string(), ext.to_string());
+            }
+        }
+    }
+
+    pub fn cancel_by_external_id(&self, external_id: &str) -> bool {
+        let ext = external_id.trim();
+        if ext.is_empty() {
+            return false;
+        }
+        let Ok(mut guard) = self.inner.lock() else {
+            return false;
+        };
+        let Some(req_id) = guard.external_to_internal.remove(ext) else {
+            return false;
+        };
+        let ask_tx = guard.pending_asks.remove(&req_id);
+        let review_tx = guard.pending_reviews.remove(&req_id);
+        let _ = guard.untrack_request(&req_id);
+        drop(guard);
+
+        if let Some(tx) = ask_tx {
+            let _ = tx.send(OmniDialogueAskResult {
+                request_id: req_id,
+                cancelled: true,
+                ..Default::default()
+            });
+            return true;
+        }
+        if let Some(tx) = review_tx {
+            let _ = tx.send(OmniReviewResult {
+                request_id: req_id,
+                approved: false,
+                summary_comment: None,
+                line_comments: Vec::new(),
+                timed_out: false,
+                cancelled: true,
+            });
+            return true;
+        }
+        false
+    }
+
     /// 窗口关闭/清理时取消该窗口下所有挂起提问与审阅，并清理会话授权
     pub fn cancel_window(&self, window_label: &str) -> usize {
         let Ok(mut guard) = self.inner.lock() else {
             return 0;
         };
-        guard.session_grants.retain(|(win, _)| win != window_label);
+        let outgoing_prefix = format!("l2:cross_window:{window_label}->");
+        guard
+            .session_grants
+            .retain(|(win, scope)| win != window_label && !scope.starts_with(&outgoing_prefix));
         let Some(ids) = guard.window_requests.remove(window_label) else {
             return 0;
         };
@@ -288,12 +372,8 @@ impl OmniDialogueBroker {
         for (request_id, tx) in ask_senders {
             let _ = tx.send(OmniDialogueAskResult {
                 request_id,
-                approved: false,
-                selected_option_id: None,
-                text: None,
-                timed_out: false,
                 cancelled: true,
-                granted_for_session: false,
+                ..Default::default()
             });
         }
         for (request_id, tx) in review_senders {
@@ -317,6 +397,8 @@ impl OmniDialogueBroker {
         guard.window_requests.clear();
         guard.request_windows.clear();
         guard.request_scopes.clear();
+        guard.external_to_internal.clear();
+        guard.internal_to_external.clear();
         guard.session_grants.clear();
         let ask_senders: Vec<_> = guard.pending_asks.drain().collect();
         let review_senders: Vec<_> = guard.pending_reviews.drain().collect();
@@ -326,12 +408,8 @@ impl OmniDialogueBroker {
         for (request_id, tx) in ask_senders {
             let _ = tx.send(OmniDialogueAskResult {
                 request_id,
-                approved: false,
-                selected_option_id: None,
-                text: None,
-                timed_out: false,
                 cancelled: true,
-                granted_for_session: false,
+                ..Default::default()
             });
         }
         for (request_id, tx) in review_senders {

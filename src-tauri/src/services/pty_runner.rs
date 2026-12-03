@@ -1,6 +1,5 @@
 use std::collections::VecDeque;
 use std::io::Read;
-use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -10,6 +9,7 @@ use crate::contracts::{
 };
 use crate::services::ansi::{strip_ansi, CompiledTrigger, TerminalStreamParser};
 use crate::services::ansi_line::{TerminalLineOp, VirtualLine};
+use crate::services::pty_screen::PtyScreenState;
 use crate::services::shell_integration::shell_quote;
 
 const BURST_COALESCE_WINDOW: Duration = Duration::from_micros(2500);
@@ -124,6 +124,7 @@ struct RingBufferState {
 pub struct PtyStreamState {
     ring: Mutex<RingBufferState>,
     pub partial: Mutex<VirtualLine>,
+    screen: Mutex<PtyScreenState>,
     pub detected_ports: Mutex<Vec<u16>>,
     pub live_cwd: Mutex<Option<String>>,
     pub last_status: Mutex<PaneStatus>,
@@ -139,17 +140,34 @@ impl Default for PtyStreamState {
 
 impl PtyStreamState {
     pub fn new() -> Self {
+        Self::with_size(24, 80)
+    }
+
+    pub fn with_size(rows: u16, cols: u16) -> Self {
         Self {
             ring: Mutex::new(RingBufferState {
                 lines: VecDeque::with_capacity(MAX_RING_LINES),
                 total_lines_emitted: 0,
             }),
             partial: Mutex::new(VirtualLine::default()),
+            screen: Mutex::new(PtyScreenState::with_size(rows, cols)),
             detected_ports: Mutex::new(Vec::new()),
             live_cwd: Mutex::new(None),
             last_status: Mutex::new(PaneStatus::Running),
             last_command_exit_code: Mutex::new(None),
             flow_control: PtyFlowControl::new(),
+        }
+    }
+
+    pub fn feed_raw_bytes(&self, raw: &[u8]) {
+        if let Ok(mut guard) = self.screen.lock() {
+            guard.process_raw(raw);
+        }
+    }
+
+    pub fn resize_screen(&self, rows: u16, cols: u16) {
+        if let Ok(mut guard) = self.screen.lock() {
+            guard.resize(rows, cols);
         }
     }
 
@@ -176,7 +194,15 @@ impl PtyStreamState {
         let status = self.last_status.lock().map_or(PaneStatus::Running, |g| *g);
         let ports = snapshot_ports(&self.detected_ports);
         let exit_code = self.last_command_exit_code.lock().ok().and_then(|g| *g);
-        let cursor = self.ring.lock().map_or(0, |g| g.total_lines_emitted);
+        let cursor = self
+            .screen
+            .lock()
+            .ok()
+            .filter(|s| s.is_tui_active())
+            .map_or_else(
+                || self.ring.lock().map_or(0, |g| g.total_lines_emitted),
+                |s| s.tui_cursor(),
+            );
         (cwd, status, ports, exit_code, cursor)
     }
 
@@ -218,6 +244,11 @@ impl PtyStreamState {
     }
 
     pub fn tail(&self, count: usize) -> (Vec<String>, usize) {
+        if let Ok(screen) = self.screen.lock() {
+            if screen.is_tui_active() {
+                return screen.tail(count);
+            }
+        }
         // Lock order is always `partial` then `ring`.
         let Ok(partial) = self.partial.lock() else {
             return (Vec::new(), 0);
@@ -243,6 +274,11 @@ impl PtyStreamState {
         tail_lines: usize,
         since_cursor: Option<u64>,
     ) -> (Vec<String>, u64, bool, usize) {
+        if let Ok(screen) = self.screen.lock() {
+            if screen.is_tui_active() {
+                return screen.tail_since(tail_lines, since_cursor);
+            }
+        }
         // Lock order is always `partial` then `ring`.
         let Ok(partial) = self.partial.lock() else {
             return (Vec::new(), 0, false, 0);
@@ -277,26 +313,27 @@ impl PtyStreamState {
             );
         }
 
-        if cursor < ring_start_cursor {
-            let mut lines: Vec<String> = ring.lines.iter().take(tail_lines).cloned().collect();
-            if has_partial && lines.len() < tail_lines {
-                lines.push(partial.to_string_line());
-            }
-            return (lines, total_emitted, true, total_buffered);
-        }
-
-        let offset = usize::try_from(cursor.saturating_sub(ring_start_cursor)).unwrap_or(ring_len);
+        let truncated = cursor < ring_start_cursor;
+        let base = if truncated { ring_start_cursor } else { cursor };
+        let off = usize::try_from(base.saturating_sub(ring_start_cursor)).unwrap_or(ring_len);
         let mut lines: Vec<String> = ring
             .lines
             .iter()
-            .skip(offset)
+            .skip(off)
             .take(tail_lines)
             .cloned()
             .collect();
-        if has_partial && lines.len() < tail_lines {
+        let completed = u64::try_from(lines.len()).unwrap_or(u64::MAX);
+        let next_cursor = base.saturating_add(completed).min(total_emitted);
+        if next_cursor >= total_emitted && has_partial && lines.len() < tail_lines {
             lines.push(partial.to_string_line());
         }
-        (lines, total_emitted, false, total_buffered)
+        (
+            lines,
+            next_cursor,
+            truncated || next_cursor < total_emitted,
+            total_buffered,
+        )
     }
 }
 
@@ -447,6 +484,7 @@ impl AdaptivePacer {
 fn process_batch(state: &mut OutputLoopState<'_>, batch: Vec<u8>) -> bool {
     let parsed = state.parser.feed(&batch, state.triggers);
     state.stream_state.apply_terminal_ops(&parsed.ops);
+    state.stream_state.feed_raw_bytes(&batch);
     let signals = parsed.signals;
     let sink_alive = state.output_sink.send(batch);
 
@@ -518,35 +556,47 @@ fn process_batch(state: &mut OutputLoopState<'_>, batch: Vec<u8>) -> bool {
         });
     } else if let Some(progress) = signals.progress {
         // Pure OSC 9;4 progress updates keep current state and must never raise Attention.
-        let ports = snapshot_ports(&state.stream_state.detected_ports);
-        state.event_sink.on_status(PtyStatusEvent {
-            pty_id: state.pty_id.to_string(),
-            state: state.last_state,
-            bell: false,
-            notice: None,
-            detected_ports: ports,
-            progress: Some(progress),
-            attention_kind: None,
-            status_detail: None,
-            structured_protocol: state.seen_structured_protocol,
-        });
+        emit_simple_status(
+            state,
+            state.last_state,
+            None,
+            Some(progress),
+            state.seen_structured_protocol,
+        );
     } else if state.last_state != PaneStatus::Running {
         state.last_state = PaneStatus::Running;
         state.stream_state.set_status(PaneStatus::Running);
-        let ports = snapshot_ports(&state.stream_state.detected_ports);
-        state.event_sink.on_status(PtyStatusEvent {
-            pty_id: state.pty_id.to_string(),
-            state: PaneStatus::Running,
-            bell: false,
-            notice: None,
-            detected_ports: ports,
-            progress: None,
-            attention_kind: None,
-            status_detail: None,
-            structured_protocol: state.seen_structured_protocol,
-        });
+        emit_simple_status(
+            state,
+            PaneStatus::Running,
+            None,
+            None,
+            state.seen_structured_protocol,
+        );
     }
     sink_alive
+}
+
+fn emit_simple_status(
+    state: &OutputLoopState<'_>,
+    status: PaneStatus,
+    ports: Option<Vec<u16>>,
+    progress: Option<crate::contracts::PtyProgress>,
+    structured_protocol: bool,
+) {
+    let detected_ports =
+        ports.unwrap_or_else(|| snapshot_ports(&state.stream_state.detected_ports));
+    state.event_sink.on_status(PtyStatusEvent {
+        pty_id: state.pty_id.to_string(),
+        state: status,
+        bell: false,
+        notice: None,
+        detected_ports,
+        progress,
+        attention_kind: None,
+        status_detail: None,
+        structured_protocol,
+    });
 }
 
 pub type PtyEofCallback = Box<dyn FnOnce(bool) -> (Option<i32>, Option<String>) + Send>;
@@ -560,17 +610,13 @@ fn maybe_recheck_ports(state: &OutputLoopState<'_>, last_port_check_at: &mut Ins
     let pruned = prune_ports_with(&state.stream_state.detected_ports, probe_local_port_alive);
     *last_port_check_at = Instant::now();
     if let Some(ports) = pruned {
-        state.event_sink.on_status(PtyStatusEvent {
-            pty_id: state.pty_id.to_string(),
-            state: state.last_state,
-            bell: false,
-            notice: None,
-            detected_ports: ports,
-            progress: None,
-            attention_kind: None,
-            status_detail: None,
-            structured_protocol: state.seen_structured_protocol,
-        });
+        emit_simple_status(
+            state,
+            state.last_state,
+            Some(ports),
+            None,
+            state.seen_structured_protocol,
+        );
     }
 }
 
@@ -594,17 +640,7 @@ fn next_output_chunk(
                 *waiting_emitted = true;
                 state.last_state = PaneStatus::Waiting;
                 state.stream_state.set_status(PaneStatus::Waiting);
-                state.event_sink.on_status(PtyStatusEvent {
-                    pty_id: state.pty_id.to_string(),
-                    state: PaneStatus::Waiting,
-                    bell: false,
-                    notice: None,
-                    detected_ports: snapshot_ports(&state.stream_state.detected_ports),
-                    progress: None,
-                    attention_kind: None,
-                    status_detail: None,
-                    structured_protocol: false,
-                });
+                emit_simple_status(state, PaneStatus::Waiting, None, None, false);
                 continue;
             }
             wait_timeout = Some(SILENCE_WAITING_THRESHOLD.saturating_sub(elapsed));
@@ -613,16 +649,17 @@ fn next_output_chunk(
             let port_wait = PORT_RECHECK_INTERVAL.saturating_sub(last_port_check_at.elapsed());
             wait_timeout = Some(wait_timeout.map_or(port_wait, |w| w.min(port_wait)));
         }
-        match wait_timeout {
-            Some(timeout) => match rx.recv_timeout(timeout) {
-                Ok(chunk) => return Some(chunk),
-                Err(mpsc::RecvTimeoutError::Timeout) => return None,
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    *waiting_emitted = true;
-                    return Some(Vec::new());
-                }
-            },
-            None => return rx.recv().ok(),
+        let recv_res = match wait_timeout {
+            Some(timeout) => rx.recv_timeout(timeout),
+            None => rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected),
+        };
+        match recv_res {
+            Ok(chunk) => return Some(chunk),
+            Err(mpsc::RecvTimeoutError::Timeout) => return None,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                *waiting_emitted = true;
+                return Some(Vec::new());
+            }
         }
     }
 }
@@ -753,43 +790,7 @@ fn prune_ports_with<F: Fn(u16) -> bool>(target: &Mutex<Vec<u16>>, is_alive: F) -
     (guard.len() != before_len).then(|| guard.clone())
 }
 
-pub fn agy_log_dir(temp_root: &Path) -> PathBuf {
-    temp_root.join("aiter-agy-logs")
-}
-
-pub fn agy_log_path_for_pty(temp_root: &Path, pty_id: &str) -> Option<PathBuf> {
-    let clean = pty_id.trim();
-    if clean.is_empty()
-        || !clean
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-    {
-        return None;
-    }
-    Some(agy_log_dir(temp_root).join(format!("{clean}.log")))
-}
-
-pub fn cleanup_stale_agy_logs(temp_root: &Path, max_age: Duration) {
-    let dir = agy_log_dir(temp_root);
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return;
-    };
-    let now = std::time::SystemTime::now();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("log") {
-            continue;
-        }
-        let stale = std::fs::metadata(&path)
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|mtime| now.duration_since(mtime).ok())
-            .is_some_and(|age| age > max_age);
-        if stale {
-            let _ = std::fs::remove_file(&path);
-        }
-    }
-}
+pub use super::pty_launch::{agy_log_dir, agy_log_path_for_pty, cleanup_stale_agy_logs};
 
 #[cfg(test)]
 #[path = "pty_runner_tests.rs"]

@@ -60,6 +60,7 @@ import {
 import { attachImeInputGuard } from './imeInputGuard';
 import { PaneSearchBar } from './PaneSearchBar';
 import { createPromptTitleTracker, isSessionResetSlashCommand } from './promptTitleTracker';
+import { clearPaneReadiness, recordPaneOutput } from './ptyReadiness';
 import { useTerminalStore } from './store';
 import {
   canClosePaneInWorkspace,
@@ -77,6 +78,7 @@ import { releaseWebgl } from './webglPool';
 import { type FailedCommandBannerState, XtermPaneOverlays } from './XtermPaneOverlays';
 import {
   attachTerminalLinkProvider,
+  blurTerminalIfFocused,
   createOsc8LinkHandler,
   createPtyBackpressureWriter,
   createXtermEditHandler,
@@ -89,6 +91,7 @@ import {
   registerPaneFocusTarget,
   registerPaneTailReader,
   resolveSpawnArgsForPane,
+  shouldFocusTerminalTarget,
   shouldInterceptTuiLinkClick,
   shouldSuppressFailedExitBanner,
 } from './xtermHelpers';
@@ -468,6 +471,7 @@ export function XtermPane({
       const targetPtyId = activePtyId;
       lastPromptJumpLineRef.current = null;
       const hasEnter = input.includes('\r') || input.includes('\n');
+      recordHumanPaneInput(paneId);
       useTerminalStore.getState().markPaneUserInput(paneId);
       if (hasEnter && promptTitleTracker) {
         const pendingHint = useTerminalStore.getState().panes[paneId]?.pendingPromptHint;
@@ -681,7 +685,6 @@ export function XtermPane({
       }
       imeGuard.onTerminalData(input);
       if (!isPaneActiveForInput()) return;
-      recordHumanPaneInput(paneId);
       writeUserInput(input);
     });
 
@@ -706,6 +709,7 @@ export function XtermPane({
       setScrolledUp((prev) => (prev === locked ? prev : locked));
       setHasNewOutput((prev) => (locked ? (prev ? prev : true) : prev ? false : prev));
       syncMarkers();
+      if (activePtyId) recordPaneOutput(paneId, activePtyId, term.modes.bracketedPasteMode);
     });
 
     const onMouseUp = () => {
@@ -990,6 +994,7 @@ export function XtermPane({
       termRef.current = null;
       backpressure.dispose();
       releaseWebgl(paneId);
+      clearPaneReadiness(paneId);
       term.dispose();
       webglRef.current = null;
     };
@@ -1003,18 +1008,11 @@ export function XtermPane({
 
   useEffect(() => {
     if (!isTabVisible || !isFocused) {
-      const term = termRef.current;
-      if (
-        term?.textarea &&
-        typeof document !== 'undefined' &&
-        document.activeElement === term.textarea
-      ) {
-        term.blur();
-      }
+      blurTerminalIfFocused(termRef.current);
       return;
     }
     activateRendererRef.current?.();
-    if (!searchOpen) {
+    if (shouldFocusTerminalTarget(searchOpen)) {
       termRef.current?.focus();
     }
   }, [isTabVisible, isFocused, searchOpen]);

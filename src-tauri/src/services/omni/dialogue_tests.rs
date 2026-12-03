@@ -21,6 +21,7 @@ fn ask_roundtrip_and_session_grant_cache() -> Result<(), String> {
             text: Some("go ahead".to_string()),
             grant_for_session: true,
             grant_scope: Some("l2:cross_window".to_string()),
+            ..Default::default()
         })
         .map_err(|err| format!("{err:?}"))?;
 
@@ -29,6 +30,7 @@ fn ask_roundtrip_and_session_grant_cache() -> Result<(), String> {
         .map_err(|err| err.to_string())?;
     assert!(result.approved);
     assert_eq!(result.selected_option_id.as_deref(), Some("allow"));
+    assert_eq!(result.selected_option_ids, vec!["allow".to_string()]);
     assert_eq!(result.text.as_deref(), Some("go ahead"));
     assert!(result.granted_for_session);
     assert!(!result.cancelled);
@@ -86,6 +88,7 @@ fn cancel_window_only_cancels_target_window_and_clears_grant() -> Result<(), Str
             text: None,
             grant_for_session: true,
             grant_scope: Some("l2:destructive_pane".to_string()),
+            ..Default::default()
         })
         .map_err(|err| format!("{err:?}"))?;
     let _ = rx_grant
@@ -131,4 +134,30 @@ fn missing_request_returns_error_and_timeout_cleanup_is_safe() {
 
     broker.finish_ask_timeout("missing");
     broker.finish_review_timeout("missing");
+}
+
+#[test]
+fn ask_multi_select_normalizes_selected_option_ids() -> Result<(), String> {
+    let broker = OmniDialogueBroker::new();
+    let rx = broker
+        .register_ask("multi-1", "main")
+        .map_err(|err| format!("{err:?}"))?;
+    broker
+        .resolve_ask(OmniDialogueReplyRequest {
+            request_id: "multi-1".to_string(),
+            approved: true,
+            selected_option_id: None,
+            selected_option_ids: vec![" opt-a ".to_string(), String::new(), "opt-b".to_string()],
+            ..Default::default()
+        })
+        .map_err(|err| format!("{err:?}"))?;
+    let res = rx
+        .recv_timeout(Duration::from_secs(1))
+        .map_err(|err| err.to_string())?;
+    assert_eq!(
+        res.selected_option_ids,
+        vec!["opt-a".to_string(), "opt-b".to_string()]
+    );
+    assert_eq!(res.selected_option_id.as_deref(), Some("opt-a"));
+    Ok(())
 }

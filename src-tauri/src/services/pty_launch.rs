@@ -6,10 +6,10 @@ use uuid::Uuid;
 
 use crate::contracts::PtySpawnRequest;
 use crate::services::omni::cli_mount::{
-    prepare_omni_cli_mount, spawn_agy_mcp_sync_once, CliMountInput,
+    ensure_agy_mcp_synced_once, prepare_omni_cli_mount, CliMountInput,
 };
 use crate::services::omni::runtime_shims::{prepend_dir_to_path_pairs, resolve_sidecar_binary};
-use crate::services::pty_runner::{agy_log_path_for_pty, build_shell_argv};
+use crate::services::pty_runner::build_shell_argv;
 use crate::services::shell_integration::{
     prepare_shell_integration_with_command, PreparedShellLaunch,
 };
@@ -75,7 +75,11 @@ fn apply_omni_mount_hooks(
         },
         args,
     );
-    args.extend(patch.extra_args);
+    let mut mount_args = patch.extra_args;
+    if !mount_args.is_empty() {
+        mount_args.extend(std::mem::take(args));
+        *args = mount_args;
+    }
     extra_env.extend(patch.extra_env);
     temp_files.extend(patch.temp_files);
     if patch.trigger_agy_sync {
@@ -93,7 +97,7 @@ fn apply_omni_mount_hooks(
                 .and_then(|e| e.get("PATH"))
                 .or_else(|| base_env.get("PATH"))
                 .cloned();
-            spawn_agy_mcp_sync_once(agy_bin, mcp_path, path_env);
+            ensure_agy_mcp_synced_once(&agy_bin, &mcp_path, path_env.as_deref());
         }
     }
 }
@@ -217,6 +221,18 @@ fn apply_omni_env_pairs(
         {
             prepend_dir_to_path_pairs(env_pairs, Path::new(bin_dir));
         }
+    } else {
+        env_pairs.retain(|(k, _)| {
+            !matches!(
+                k.as_str(),
+                "AITER_CTL_SOCKET"
+                    | "AITER_CTL_TOKEN"
+                    | "AITER_OMNI_HTTP_URL"
+                    | "AITER_OMNI_BIN_DIR"
+                    | "AITER_IDE_BRIDGE_URL"
+                    | "AITER_IDE_BRIDGE_TOKEN"
+            )
+        });
     }
     env_pairs.retain(|(k, _)| k != "AITER_OMNI_AUTO_MOUNT");
 }
@@ -415,4 +431,42 @@ fn has_explicit_aider_theme(
         || env_map.contains_key("AIDER_LIGHT_MODE")
         || extra_env.contains_key("AIDER_DARK_MODE")
         || extra_env.contains_key("AIDER_LIGHT_MODE")
+}
+
+pub fn agy_log_dir(temp_root: &Path) -> PathBuf {
+    temp_root.join("aiter-agy-logs")
+}
+
+pub fn agy_log_path_for_pty(temp_root: &Path, pty_id: &str) -> Option<PathBuf> {
+    let clean = pty_id.trim();
+    if clean.is_empty()
+        || !clean
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return None;
+    }
+    Some(agy_log_dir(temp_root).join(format!("{clean}.log")))
+}
+
+pub fn cleanup_stale_agy_logs(temp_root: &Path, max_age: std::time::Duration) {
+    let dir = agy_log_dir(temp_root);
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("log") {
+            continue;
+        }
+        let stale = std::fs::metadata(&path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|mtime| now.duration_since(mtime).ok())
+            .is_some_and(|age| age > max_age);
+        if stale {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
 }

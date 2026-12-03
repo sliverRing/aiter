@@ -3,13 +3,13 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tauri::AppHandle;
 
-use super::ctl_server::{dispatch_app_ctl, handle_ctl_payload};
+use super::ctl_server::{constant_time_str_eq, dispatch_app_ctl, handle_ctl_payload};
 
-const MAX_CONCURRENT_HTTP_CLIENTS: usize = 16;
+const MAX_CONCURRENT_HTTP_CLIENTS: usize = 32;
 const MAX_HTTP_HEADER_BYTES: usize = 16 * 1024;
 const MAX_HTTP_BODY_BYTES: usize = 256 * 1024;
 const HTTP_READ_TIMEOUT: Duration = Duration::from_secs(2);
@@ -50,8 +50,20 @@ struct ParsedHttpRequest {
     leftover: Vec<u8>,
 }
 
+fn apply_remaining_read_timeout(
+    stream: &TcpStream,
+    deadline: Instant,
+) -> Result<(), (&'static str, &'static str)> {
+    let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+        return Err(("408 Request Timeout", r#"{"ok":false,"error":"timeout"}"#));
+    };
+    let _ = stream.set_read_timeout(Some(remaining.max(Duration::from_millis(1))));
+    Ok(())
+}
+
 fn parse_http_headers(
     stream: &mut TcpStream,
+    deadline: Instant,
 ) -> Result<ParsedHttpRequest, (&'static str, &'static str)> {
     let mut buf = Vec::with_capacity(2048);
     let mut chunk = [0u8; 2048];
@@ -65,7 +77,11 @@ fn parse_http_headers(
                 r#"{"ok":false,"error":"header too large"}"#,
             ));
         }
+        apply_remaining_read_timeout(stream, deadline)?;
         let Ok(n) = stream.read(&mut chunk) else {
+            if Instant::now() >= deadline {
+                return Err(("408 Request Timeout", r#"{"ok":false,"error":"timeout"}"#));
+            }
             return Err(("400 Bad Request", r#"{"ok":false,"error":"read error"}"#));
         };
         if n == 0 {
@@ -123,10 +139,15 @@ fn read_exact_body(
     stream: &mut TcpStream,
     content_len: usize,
     mut body: Vec<u8>,
+    deadline: Instant,
 ) -> Result<String, (&'static str, &'static str)> {
     while body.len() < content_len {
+        apply_remaining_read_timeout(stream, deadline)?;
         let mut chunk = vec![0u8; (content_len - body.len()).min(8192)];
         let Ok(n) = stream.read(&mut chunk) else {
+            if Instant::now() >= deadline {
+                return Err(("408 Request Timeout", r#"{"ok":false,"error":"timeout"}"#));
+            }
             return Err((
                 "400 Bad Request",
                 r#"{"ok":false,"error":"body read failed"}"#,
@@ -151,10 +172,11 @@ fn handle_http_client(
     mut stream: TcpStream,
     _guard: ActiveWorkerGuard,
 ) {
+    let deadline = Instant::now() + HTTP_READ_TIMEOUT;
     let _ = stream.set_read_timeout(Some(HTTP_READ_TIMEOUT));
     let _ = stream.set_write_timeout(Some(HTTP_READ_TIMEOUT));
 
-    let parsed = match parse_http_headers(&mut stream) {
+    let parsed = match parse_http_headers(&mut stream, deadline) {
         Ok(parsed) => parsed,
         Err((status, err_json)) => {
             write_http_response(&mut stream, status, err_json);
@@ -182,7 +204,7 @@ fn handle_http_client(
         .auth_header
         .as_deref()
         .and_then(|v| v.strip_prefix("Bearer "))
-        .is_some_and(|tok| tok == token);
+        .is_some_and(|tok| constant_time_str_eq(tok, token));
     if !bearer_ok {
         write_http_response(
             &mut stream,
@@ -192,7 +214,7 @@ fn handle_http_client(
         return;
     }
 
-    let body = match read_exact_body(&mut stream, parsed.content_len, parsed.leftover) {
+    let body = match read_exact_body(&mut stream, parsed.content_len, parsed.leftover, deadline) {
         Ok(b) => b,
         Err((status, err_json)) => {
             write_http_response(&mut stream, status, err_json);

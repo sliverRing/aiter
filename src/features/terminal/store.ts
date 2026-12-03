@@ -30,6 +30,8 @@ import {
   pathBasename,
   wrapBracketedPaste,
 } from '@/core/utils';
+import { clearHumanPaneInput } from '@/core/workbench/humanActivity';
+import { useOmniStore } from '@/features/omni-ui';
 import { useWorkspaceStore } from '@/features/workspace';
 import { useDraftStore } from './draftStore';
 import {
@@ -562,6 +564,8 @@ function closeViews(closing: TerminalTab[], recordHistory = true): void {
   if (workbenchIds.length) getWorkbenchBridge()?.removePanes(workbenchIds);
   for (const pane of Object.values(closingPanes)) {
     if (pane.ptyId) void ptyKill(pane.ptyId);
+    clearHumanPaneInput(pane.id);
+    useOmniStore.getState().clearPaneState(pane.id);
   }
 
   let placeholder: TerminalTab | undefined;
@@ -942,10 +946,13 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
   },
 
   createTab: (preset, detectResult, explicitIds) => {
+    const requestedPaneId = explicitIds?.paneId?.trim();
+    const safeExplicitPaneId =
+      requestedPaneId && !get().panes[requestedPaneId] ? requestedPaneId : undefined;
     const pane = makeEmptyPane(
       preset?.shortLabel ?? translate()('titlebar.defaultTabTitle'),
       null,
-      explicitIds?.paneId ?? undefined,
+      safeExplicitPaneId,
     );
     if (preset) {
       pane.mode = 'terminal';
@@ -954,8 +961,13 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
       pane.status = preset.command ? 'running' : 'idle';
     }
     set((state) => {
+      const requestedTabId = explicitIds?.tabId?.trim();
+      const safeTabId =
+        requestedTabId && !state.tabs.some((item) => item.id === requestedTabId)
+          ? requestedTabId
+          : nextUid('tab');
       const tab: TerminalTab = {
-        id: explicitIds?.tabId?.trim() || nextUid('tab'),
+        id: safeTabId,
         title: nextDefaultViewTitle(state.tabs),
         root: { type: 'leaf', paneId: pane.id },
         focusedPaneId: pane.id,
@@ -1872,6 +1884,8 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     if (!nextRoot) return;
     if (target.mode === 'workbench') getWorkbenchBridge()?.removePanes([paneId]);
     if (target.ptyId) void ptyKill(target.ptyId);
+    clearHumanPaneInput(paneId);
+    useOmniStore.getState().clearPaneState(paneId);
     const nextPanes = { ...panes };
     delete nextPanes[paneId];
     const remaining = collectLeafPaneIds(nextRoot);

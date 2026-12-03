@@ -81,7 +81,7 @@ fn resolve_endpoint_discovers_record_from_data_dir_and_dispatches_via_loopback_h
 
     if std::env::var_os("AITER_CTL_TOKEN").is_none() {
         let rec = OmniEndpointRecord {
-            pid: 1001,
+            pid: std::process::id(),
             socket_path: None,
             http_url: Some(http_url.clone()),
             token: "loop-tok".to_string(),
@@ -102,6 +102,7 @@ fn resolve_endpoint_discovers_record_from_data_dir_and_dispatches_via_loopback_h
         caller_window: Some("main".to_string()),
         caller_pane_id: Some("p-1".to_string()),
         caller_cwd: Some("/tmp/repo".to_string()),
+        ..Default::default()
     };
     let out = send_omni_request_with_endpoint(
         &endpoint,
@@ -126,5 +127,23 @@ fn resolve_endpoint_discovers_record_from_data_dir_and_dispatches_via_loopback_h
 
     let _ = server.join();
     let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn resolve_endpoint_skips_dead_pid_record() -> Result<(), String> {
+    let dir = std::env::temp_dir().join(format!("aiter-omni-dead-pid-{}", Uuid::new_v4()));
+    let rec = OmniEndpointRecord {
+        socket_path: Some(dir.join("dead.sock").to_string_lossy().into_owned()),
+        http_url: Some("http://127.0.0.1:49999".to_string()),
+        token: "dead-tok".to_string(),
+        pid: 999_999_999,
+        version: "0.0.2".to_string(),
+    };
+    write_endpoint_record(&dir, &rec).map_err(|e| e.to_string())?;
+    assert!(read_endpoint_record(&dir).is_some());
+    let resolved = resolve_endpoint(&dir);
+    let _ = fs::remove_dir_all(&dir);
+    assert!(resolved.is_err());
     Ok(())
 }

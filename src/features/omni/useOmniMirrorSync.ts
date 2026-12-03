@@ -3,6 +3,7 @@ import { useEffect, useRef } from 'react';
 import type { IdeDiagnosticItem } from '@/core/contracts/generated';
 import { omniMirrorSync } from '@/core/ipc';
 import { subscribeHumanActivity } from '@/core/workbench/humanActivity';
+import { useOmniStore } from '@/features/omni-ui';
 import {
   lspClient,
   useActiveWorkbenchSurface,
@@ -23,20 +24,44 @@ function mapDiagSeverity(sev: number | undefined): string {
   return 'hint';
 }
 
+function buildTopologyKey(): string {
+  const { tabs, panes } = useTerminalStore.getState();
+  const tabKey = tabs.map((t) => t.id).join(',');
+  const paneKey = Object.keys(panes)
+    .sort()
+    .map((id) => `${id}:${panes[id]?.ptyId ?? ''}`)
+    .join(',');
+  return `${tabKey}|${paneKey}`;
+}
+
 export function useOmniMirrorSync(): void {
   const activeSurface = useActiveWorkbenchSurface();
   const surfaceRef = useRef(activeSurface);
   surfaceRef.current = activeSurface;
+  const workspaceKey = useWorkspaceStore((s) => `${s.workspaceKind}:${s.projectRoot ?? ''}`);
+
+  useEffect(() => {
+    void workspaceKey;
+    useOmniStore.getState().resetOmniUi();
+  }, [workspaceKey]);
 
   const timerRef = useRef<number | null>(null);
   const lastFingerprintRef = useRef<string>('');
+  const lastTopologyKeyRef = useRef<string>('');
   const scheduleRef = useRef<() => void>(() => {});
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
+    let retryTimer: number | null = null;
+
     const flush = () => {
       timerRef.current = null;
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+      lastTopologyKeyRef.current = buildTopologyKey();
       const ws = useWorkspaceStore.getState();
       if (!ws.windowLabel) return;
       const term = useTerminalStore.getState();
@@ -92,7 +117,17 @@ export function useOmniMirrorSync(): void {
       void omniMirrorSync({
         ...basePayload,
         syncedAtMs: Date.now(),
-      }).catch(() => {});
+      }).catch(() => {
+        if (lastFingerprintRef.current === fingerprint) {
+          lastFingerprintRef.current = '';
+        }
+        if (retryTimer === null) {
+          retryTimer = window.setTimeout(() => {
+            retryTimer = null;
+            schedule();
+          }, 1_000);
+        }
+      });
     };
 
     const schedule = () => {
@@ -101,13 +136,28 @@ export function useOmniMirrorSync(): void {
     };
     scheduleRef.current = schedule;
 
+    const onTerminalChange = () => {
+      const nextTopology = buildTopologyKey();
+      if (nextTopology !== lastTopologyKeyRef.current) {
+        lastTopologyKeyRef.current = nextTopology;
+        if (timerRef.current !== null) {
+          window.clearTimeout(timerRef.current);
+          timerRef.current = null;
+        }
+        flush();
+        return;
+      }
+      schedule();
+    };
+
     const unsubs = [
       useWorkspaceStore.subscribe(schedule),
-      useTerminalStore.subscribe(schedule),
+      useTerminalStore.subscribe(onTerminalChange),
       useTreeStore.subscribe(schedule),
       usePeekStore.subscribe(schedule),
       useWorkbenchPanesStore.subscribe(schedule),
       subscribeHumanActivity(() => schedule()),
+      lspClient.subscribeAnyDiagnostics(() => schedule()),
     ];
 
     window.addEventListener('focus', schedule);
@@ -118,6 +168,10 @@ export function useOmniMirrorSync(): void {
       if (timerRef.current !== null) {
         window.clearTimeout(timerRef.current);
         timerRef.current = null;
+      }
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+        retryTimer = null;
       }
       window.removeEventListener('focus', schedule);
       window.removeEventListener('blur', schedule);

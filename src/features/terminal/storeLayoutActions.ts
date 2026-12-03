@@ -109,7 +109,8 @@ export function computeSplitPaneUpdate(
     );
     return null;
   }
-  const newPane = makeEmptyPane(undefined, initialCwd ?? null, overridePaneId);
+  const safeOverridePaneId = overridePaneId && !panes[overridePaneId] ? overridePaneId : undefined;
+  const newPane = makeEmptyPane(undefined, initialCwd ?? null, safeOverridePaneId);
   return {
     panes: { ...panes, [newPane.id]: newPane },
     tabs: tabs.map((tab) => {

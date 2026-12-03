@@ -1,7 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { ptyWriteMock, openWorkspaceFileMock } = vi.hoisted(() => ({
-  ptyWriteMock: vi.fn(() => Promise.resolve()),
+  ptyWriteMock: vi.fn((_ptyId: string, _data: Uint8Array) => Promise.resolve()),
   openWorkspaceFileMock: vi.fn(() => Promise.resolve()),
 }));
 
@@ -10,6 +10,7 @@ vi.mock('@/core/ipc', async (importOriginal) => {
   return {
     ...actual,
     ptyWrite: ptyWriteMock,
+    ptyKill: vi.fn(() => Promise.resolve()),
     projectSaveConfig: vi.fn(() => Promise.resolve()),
   };
 });
@@ -23,10 +24,11 @@ vi.mock('@/features/peek', async (importOriginal) => {
 });
 
 import type { OmniActionEvent } from '@/core/contracts/generated';
+import { useOmniStore } from '@/features/omni-ui';
 import { usePeekStore } from '@/features/peek';
 import { usePresetStore } from '@/features/presets';
 import { useTreeStore } from '@/features/sidebar';
-import { useTerminalStore } from '@/features/terminal';
+import { clearPaneReadiness, recordPaneOutput, useTerminalStore } from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
 import { handleOmniAction } from './handleOmniAction';
 
@@ -140,6 +142,7 @@ describe('handleOmniAction', () => {
         targetPaneId: rootPaneId,
         direction: 'horizontal',
         presetId: 'shell',
+        role: 'worker-a',
         worktreeRoot: '/repo/.aiter-worktrees/demo/feat-x',
         worktreeBranch: 'feat-x',
       }),
@@ -151,9 +154,286 @@ describe('handleOmniAction', () => {
     expect(spawned?.mode).toBe('terminal');
     expect(spawned?.launchSpec?.cwdOverride).toBe('/repo/.aiter-worktrees/demo/feat-x');
     expect(spawned?.launchSpec?.worktreeBranch).toBe('feat-x');
+    expect(useOmniStore.getState().paneRoles['omni-pane-deadbeef']).toBe('worker-a');
+
+    handleOmniAction(baseEvent('pane_role', { paneId: 'omni-pane-deadbeef', role: 'reviewer' }));
+    expect(useOmniStore.getState().paneRoles['omni-pane-deadbeef']).toBe('reviewer');
+
+    useOmniStore
+      .getState()
+      .setPaneStep('omni-pane-deadbeef', { current: 1, total: 3, label: 'Build' });
+    handleOmniAction(baseEvent('tab_zoom', { paneId: 'omni-pane-deadbeef' }));
+    expect(useTerminalStore.getState().tabs[0]?.zoomedPaneId).toBe('omni-pane-deadbeef');
+    handleOmniAction(baseEvent('tab_zoom', { paneId: 'omni-pane-deadbeef' }));
+    expect(useTerminalStore.getState().tabs[0]?.zoomedPaneId).toBeNull();
 
     handleOmniAction(baseEvent('pane_close', { paneId: 'omni-pane-deadbeef' }));
     expect(useTerminalStore.getState().panes['omni-pane-deadbeef']).toBeUndefined();
+    expect(useOmniStore.getState().paneRoles['omni-pane-deadbeef']).toBeUndefined();
+    expect(useOmniStore.getState().paneSteps['omni-pane-deadbeef']).toBeUndefined();
     expect(useTerminalStore.getState().panes['omni-pane-root1']).toBeDefined();
+  });
+
+  it('guards duplicate tabIds, clears pane state on tab_close, and hashes CJK virtual previews', () => {
+    useTerminalStore.getState().resetWorkspace();
+    usePeekStore.getState().reset();
+    useOmniStore.getState().resetOmniUi();
+
+    handleOmniAction(
+      baseEvent('tab_create', {
+        tabId: 'dup-tab',
+        paneId: 'dup-pane',
+        title: 'First',
+      }),
+    );
+    handleOmniAction(
+      baseEvent('tab_create', {
+        tabId: 'dup-tab',
+        paneId: 'dup-pane',
+        title: 'Second',
+      }),
+    );
+    const tabs = useTerminalStore.getState().tabs;
+    expect(tabs).toHaveLength(2);
+    expect(new Set(tabs.map((t) => t.id)).size).toBe(2);
+    const secondTab = tabs[1];
+    expect(secondTab?.title).toBe('Second');
+
+    const secondPaneId = secondTab?.focusedPaneId ?? '';
+    useOmniStore.getState().setPaneRole(secondPaneId, 'analyst');
+    useOmniStore.getState().setPaneStep(secondPaneId, { current: 1, total: 2, label: 'Step' });
+
+    if (secondTab) {
+      handleOmniAction(baseEvent('tab_close', { tabId: secondTab.id }));
+    }
+    expect(useOmniStore.getState().paneRoles[secondPaneId]).toBeUndefined();
+    expect(useOmniStore.getState().paneSteps[secondPaneId]).toBeUndefined();
+
+    handleOmniAction(baseEvent('glass_preview', { title: '架构审查', markdown: '# A' }));
+    handleOmniAction(baseEvent('glass_preview', { title: '性能报告', markdown: '# B' }));
+    const peekTabs = usePeekStore.getState().tabs;
+    expect(peekTabs).toHaveLength(2);
+    expect(peekTabs[0]?.relPath).not.toBe(peekTabs[1]?.relPath);
+    usePeekStore.getState().closeTab(peekTabs[0]?.id ?? '');
+    expect(usePeekStore.getState().closedTabs).toHaveLength(0);
+  });
+
+  describe('initialPrompt readiness & PasteBurst submission delay', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+      clearPaneReadiness('omni-pane-prompt1');
+      clearPaneReadiness('omni-pane-closed');
+      clearPaneReadiness('omni-pane-wait');
+    });
+
+    it('passes short initialPrompt via native CLI args for codex and antigravity', async () => {
+      vi.useFakeTimers();
+      useTerminalStore.getState().resetWorkspace();
+      usePresetStore.setState({
+        presets: [
+          {
+            id: 'codex',
+            name: 'Codex CLI',
+            shortLabel: 'Codex',
+            icon: 'cli-codex',
+            command: 'codex',
+            args: ['--disable', 'tui_workspace'],
+            resumeArgs: null,
+            env: null,
+            detectBin: 'codex',
+            fileRefTemplate: '@{{relPath}} ',
+            lineRefTemplate: '@{{relPath}}:{{startLine}}-{{endLine}} ',
+            newlineSequence: '\x1b\r',
+            imagePasteMode: 'template',
+            triggers: [],
+            builtin: true,
+            enabled: true,
+            order: 2,
+          },
+          {
+            id: 'antigravity',
+            name: 'Antigravity CLI',
+            shortLabel: 'Antigravity',
+            icon: 'cli-antigravity',
+            command: 'agy',
+            args: [],
+            resumeArgs: null,
+            env: null,
+            detectBin: 'agy',
+            fileRefTemplate: '@{{relPath}} ',
+            lineRefTemplate: '@{{relPath}}:{{startLine}}-{{endLine}} ',
+            newlineSequence: '\x1b[13;2u',
+            imagePasteMode: 'template',
+            triggers: [],
+            builtin: true,
+            enabled: true,
+            order: 3,
+          },
+        ],
+        detectMap: {},
+      });
+
+      handleOmniAction(baseEvent('tab_create', { tabId: 'tab-1', paneId: 'root-1' }));
+      handleOmniAction(
+        baseEvent('pane_spawn', {
+          paneId: 'omni-pane-prompt1',
+          targetPaneId: 'root-1',
+          direction: 'horizontal',
+          presetId: 'codex',
+          initialPrompt: 'Inspect repo',
+        }),
+      );
+      handleOmniAction(
+        baseEvent('pane_spawn', {
+          paneId: 'omni-pane-agy',
+          targetPaneId: 'root-1',
+          direction: 'vertical',
+          presetId: 'antigravity',
+          initialPrompt: 'Check tests',
+        }),
+      );
+
+      expect(useTerminalStore.getState().panes['omni-pane-prompt1']?.launchSpec?.args).toEqual([
+        '--disable',
+        'tui_workspace',
+        'Inspect repo',
+      ]);
+      expect(useTerminalStore.getState().panes['omni-pane-agy']?.launchSpec?.args).toEqual([
+        '-i',
+        'Check tests',
+      ]);
+      useTerminalStore
+        .getState()
+        .setPanePty('omni-pane-prompt1', 'pty-codex-1', 'Codex CLI', '/repo/demo');
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(ptyWriteMock).not.toHaveBeenCalled();
+    });
+
+    it('waits for TUI output settle and avoids premature Enter inside PasteBurst window', async () => {
+      vi.useFakeTimers();
+      useTerminalStore.getState().resetWorkspace();
+      usePresetStore.setState({
+        presets: [
+          {
+            id: 'opencode',
+            name: 'OpenCode',
+            shortLabel: 'OpenCode',
+            icon: 'cli-opencode',
+            command: 'opencode',
+            args: [],
+            resumeArgs: null,
+            env: null,
+            detectBin: 'opencode',
+            fileRefTemplate: '@{{relPath}} ',
+            lineRefTemplate: '@{{relPath}}:{{startLine}}-{{endLine}} ',
+            newlineSequence: '\x1b[13;2u',
+            imagePasteMode: 'template',
+            triggers: [],
+            builtin: true,
+            enabled: true,
+            order: 5,
+          },
+        ],
+        detectMap: {},
+      });
+
+      handleOmniAction(baseEvent('tab_create', { tabId: 'tab-1', paneId: 'root-1' }));
+      handleOmniAction(
+        baseEvent('pane_spawn', {
+          paneId: 'omni-pane-prompt1',
+          targetPaneId: 'root-1',
+          direction: 'horizontal',
+          presetId: 'opencode',
+          initialPrompt: 'Inspect repo',
+        }),
+      );
+
+      useTerminalStore
+        .getState()
+        .setPanePty('omni-pane-prompt1', 'pty-codex-1', 'OpenCode', '/repo/demo');
+      expect(ptyWriteMock).not.toHaveBeenCalled();
+
+      // Streaming startup frames push the 450ms settle window forward cleanly.
+      await vi.advanceTimersByTimeAsync(150);
+      recordPaneOutput('omni-pane-prompt1', 'pty-codex-1', true);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(ptyWriteMock).not.toHaveBeenCalled();
+      recordPaneOutput('omni-pane-prompt1', 'pty-codex-1', true);
+      await vi.advanceTimersByTimeAsync(400);
+      expect(ptyWriteMock).not.toHaveBeenCalled();
+
+      // Reaching 450ms quiet after the last frame sends the bracketed paste payload.
+      await vi.advanceTimersByTimeAsync(50);
+      expect(ptyWriteMock).toHaveBeenCalledTimes(1);
+      const firstPayload = new TextDecoder().decode(ptyWriteMock.mock.calls[0]?.[1]);
+      expect(firstPayload).toBe('\x1b[200~Inspect repo\x1b[201~');
+
+      // Enter must NOT fire at 25ms (inside Codex PasteBurst window).
+      await vi.advanceTimersByTimeAsync(50);
+      expect(ptyWriteMock).toHaveBeenCalledTimes(1);
+
+      // Fires once PasteBurst window (~200ms) elapses.
+      await vi.advanceTimersByTimeAsync(160);
+      expect(ptyWriteMock).toHaveBeenCalledTimes(2);
+      const enterPayload = new TextDecoder().decode(ptyWriteMock.mock.calls[1]?.[1]);
+      expect(enterPayload).toBe('\r');
+    });
+
+    it('cancels delayed initialPrompt when spawned pane closes before settle', async () => {
+      vi.useFakeTimers();
+      useTerminalStore.getState().resetWorkspace();
+
+      handleOmniAction(baseEvent('tab_create', { tabId: 'tab-1', paneId: 'root-1' }));
+      handleOmniAction(
+        baseEvent('pane_spawn', {
+          paneId: 'omni-pane-closed',
+          targetPaneId: 'root-1',
+          direction: 'horizontal',
+          presetId: 'shell',
+          initialPrompt: 'Should cancel',
+        }),
+      );
+      useTerminalStore.getState().setPanePty('omni-pane-closed', 'pty-closed', 'Shell', '/repo');
+      recordPaneOutput('omni-pane-closed', 'pty-closed', true);
+
+      handleOmniAction(baseEvent('pane_close', { paneId: 'omni-pane-closed' }));
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(ptyWriteMock).not.toHaveBeenCalled();
+    });
+
+    it('delivers when pane reaches waiting status and respects paste submit delay', async () => {
+      vi.useFakeTimers();
+      useTerminalStore.getState().resetWorkspace();
+
+      handleOmniAction(baseEvent('tab_create', { tabId: 'tab-1', paneId: 'root-1' }));
+      handleOmniAction(
+        baseEvent('pane_spawn', {
+          paneId: 'omni-pane-wait',
+          targetPaneId: 'root-1',
+          direction: 'horizontal',
+          presetId: 'shell',
+          initialPrompt: 'Ready now',
+        }),
+      );
+      useTerminalStore.getState().setPanePty('omni-pane-wait', 'pty-wait', 'Shell', '/repo');
+      useTerminalStore.getState().applyStatusEvent({
+        ptyId: 'pty-wait',
+        state: 'waiting',
+        bell: false,
+        notice: null,
+        detectedPorts: [],
+        progress: null,
+        attentionKind: null,
+        statusDetail: null,
+        structuredProtocol: false,
+      });
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(ptyWriteMock).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(50);
+      expect(ptyWriteMock).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(160);
+      expect(ptyWriteMock).toHaveBeenCalledTimes(2);
+    });
   });
 });

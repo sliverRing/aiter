@@ -24,6 +24,12 @@ export function forwardDbMetaToWorkbench(tabId: string, patch: Partial<DbGlassTa
   workbenchDbMetaForwarder?.(tabId, patch);
 }
 
+export const OMNI_VIRTUAL_PREVIEW_PREFIX = '__omni_preview__/';
+
+export function isVirtualMarkdownRelPath(relPath: string): boolean {
+  return relPath.startsWith(OMNI_VIRTUAL_PREVIEW_PREFIX);
+}
+
 export type DbGlassTabKind = 'db-table' | 'db-console' | 'db-redis' | 'db-designer' | 'db-er';
 
 export interface DbGlassTabMeta {
@@ -224,7 +230,12 @@ export function buildHotExitSnapshot(
   isOpen: boolean,
   dockSide: PeekDockSide = 'right',
 ): HotExitState {
-  const persistable = tabs.filter((tab) => !tab.kind.startsWith('db-') && tab.commitHash === null);
+  const persistable = tabs.filter(
+    (tab) =>
+      !tab.kind.startsWith('db-') &&
+      tab.commitHash === null &&
+      !isVirtualMarkdownRelPath(tab.relPath),
+  );
   const dbPersistable = tabs.filter((tab) => tab.kind.startsWith('db-') && tab.dbMeta);
   const rawActive = tabs.find((t) => t.id === activeTabId) ?? null;
   const dbIdx = rawActive ? dbPersistable.indexOf(rawActive) : -1;

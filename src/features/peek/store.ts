@@ -524,55 +524,64 @@ export const usePeekStore = create<PeekState>((set, get) => ({
       });
       return;
     }
-    const closedEntry: ClosedGlassTab = {
-      kind: target.kind,
-      title: target.title,
-      relPath: target.relPath,
-      viewMode: target.viewMode,
-      targetLine: target.targetLine,
-      projectRoot: target.projectRoot,
-      sftpEnvTag: target.sftpEnvTag,
-      sftpHostLabel: target.sftpHostLabel,
-      dbMeta: target.dbMeta,
-    };
-    const nextClosed = [...state.closedTabs, closedEntry].slice(-15);
-    pushClosedHistory({
-      source: 'peek',
-      restore: async () => {
-        const cur = get().closedTabs;
-        const idx = cur.lastIndexOf(closedEntry);
-        if (idx === -1) return false;
-        set({ closedTabs: [...cur.slice(0, idx), ...cur.slice(idx + 1)] });
-        if (closedEntry.kind.startsWith('db-') && closedEntry.dbMeta) {
-          get().openDbTab({
-            kind: closedEntry.kind as DbGlassTabKind,
-            title: closedEntry.title,
-            connectionId: closedEntry.dbMeta.connectionId,
-            schemaName: closedEntry.dbMeta.schemaName,
-            tableName: closedEntry.dbMeta.tableName,
-            draftSql: closedEntry.dbMeta.draftSql,
-            initialFilters: closedEntry.dbMeta.initialFilters,
-            initialSort: closedEntry.dbMeta.initialSort,
-            envTag: closedEntry.dbMeta.envTag,
+    const isVirtual = target.relPath.startsWith('__omni_preview__/');
+    let nextClosed = state.closedTabs;
+    if (!isVirtual) {
+      const closedEntry: ClosedGlassTab = {
+        kind: target.kind,
+        title: target.title,
+        relPath: target.relPath,
+        viewMode: target.viewMode,
+        targetLine: target.targetLine,
+        projectRoot: target.projectRoot,
+        sftpEnvTag: target.sftpEnvTag,
+        sftpHostLabel: target.sftpHostLabel,
+        dbMeta: target.dbMeta,
+      };
+      nextClosed = [...state.closedTabs, closedEntry].slice(-15);
+      pushClosedHistory({
+        source: 'peek',
+        restore: async () => {
+          const cur = get().closedTabs;
+          const idx = cur.lastIndexOf(closedEntry);
+          if (idx === -1) return false;
+          set({ closedTabs: [...cur.slice(0, idx), ...cur.slice(idx + 1)] });
+          if (closedEntry.kind.startsWith('db-') && closedEntry.dbMeta) {
+            get().openDbTab({
+              kind: closedEntry.kind as DbGlassTabKind,
+              title: closedEntry.title,
+              connectionId: closedEntry.dbMeta.connectionId,
+              schemaName: closedEntry.dbMeta.schemaName,
+              tableName: closedEntry.dbMeta.tableName,
+              draftSql: closedEntry.dbMeta.draftSql,
+              initialFilters: closedEntry.dbMeta.initialFilters,
+              initialSort: closedEntry.dbMeta.initialSort,
+              envTag: closedEntry.dbMeta.envTag,
+            });
+            return true;
+          }
+          await get().openFile(closedEntry.relPath, {
+            mode: closedEntry.viewMode,
+            line: closedEntry.targetLine,
+            ...(closedEntry.projectRoot !== undefined
+              ? { projectRoot: closedEntry.projectRoot }
+              : {}),
+            ...(closedEntry.sftpEnvTag !== undefined ? { sftpEnvTag: closedEntry.sftpEnvTag } : {}),
+            ...(closedEntry.sftpHostLabel !== undefined
+              ? { sftpHostLabel: closedEntry.sftpHostLabel }
+              : {}),
           });
           return true;
-        }
-        await get().openFile(closedEntry.relPath, {
-          mode: closedEntry.viewMode,
-          line: closedEntry.targetLine,
-          ...(closedEntry.projectRoot !== undefined
-            ? { projectRoot: closedEntry.projectRoot }
-            : {}),
-          ...(closedEntry.sftpEnvTag !== undefined ? { sftpEnvTag: closedEntry.sftpEnvTag } : {}),
-          ...(closedEntry.sftpHostLabel !== undefined
-            ? { sftpHostLabel: closedEntry.sftpHostLabel }
-            : {}),
-        });
-        return true;
-      },
-    });
+        },
+      });
+    }
     const remaining = state.tabs.filter((t) => t.id !== tabId);
-    if (state.projectRoot && target.commitHash === null && !target.kind.startsWith('db-')) {
+    if (
+      state.projectRoot &&
+      target.commitHash === null &&
+      !target.kind.startsWith('db-') &&
+      !isVirtual
+    ) {
       lspClient.closeDocument(target.projectRoot ?? state.projectRoot, target.relPath);
     }
     if (remaining.length === 0) {
@@ -709,11 +718,19 @@ export const usePeekStore = create<PeekState>((set, get) => ({
 
   openVirtualMarkdown: (title, markdown) => {
     const cleanTitle = title.trim() || 'Preview';
+    const asciiSlug = cleanTitle
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '');
+    let hash = 2166136261;
+    for (let i = 0; i < cleanTitle.length; i += 1) {
+      hash = Math.imul(hash ^ cleanTitle.charCodeAt(i), 16777619);
+    }
+    const shortHash = (hash >>> 0).toString(36);
     const slug =
-      cleanTitle
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-|-$/g, '') || 'doc';
+      asciiSlug && /^[a-z0-9\s\-_./]+$/i.test(cleanTitle)
+        ? asciiSlug
+        : `${asciiSlug || 'doc'}-${shortHash}`;
     const relPath = `__omni_preview__/${slug}.md`;
     const byteSize = new TextEncoder().encode(markdown).length;
     const fileData: FileReadResult = {

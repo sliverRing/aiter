@@ -1,16 +1,19 @@
 use std::time::Duration;
 
+use chrono::Utc;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::contracts::{
     OmniActionEvent, OmniDialogueAskResult, OmniDialogueKind, OmniDialogueOption,
-    OmniDialoguePromptEvent, OmniNotifyEvent, OmniReviewPromptEvent, OmniReviewResult, PaneStatus,
+    OmniDialoguePromptEvent, OmniNotifyEvent, OmniPaneSnapshot, OmniReviewPromptEvent,
+    OmniReviewResult, OmniWindowSnapshot, PaneStatus,
 };
+use crate::services::{git_ops, git_service};
 
 use super::dispatcher::{
     non_empty_arg, opt_bool_default, require_non_empty_arg, to_json_value, OmniDispatcher,
-    OmniHostBridge, OmniRequestMeta,
+    OmniHostBridge, OmniRequestMeta, HUMAN_ACTIVE_MUTEX_MS,
 };
 
 const DEFAULT_DIALOGUE_TIMEOUT_SECS: u64 = 300;
@@ -21,6 +24,7 @@ fn parse_dialogue_kind(raw: Option<&str>) -> Result<OmniDialogueKind, String> {
     match raw.unwrap_or("confirm") {
         "confirm" => Ok(OmniDialogueKind::Confirm),
         "choice" => Ok(OmniDialogueKind::Choice),
+        "multi" | "multi_choice" => Ok(OmniDialogueKind::Multi),
         "text_input" | "text" => Ok(OmniDialogueKind::TextInput),
         other => Err(format!(
             "INVALID_INPUT: Unsupported dialogue kind `{other}`"
@@ -97,7 +101,67 @@ fn timeout_ms_u32(duration: Duration) -> u32 {
     u32::try_from(duration.as_millis()).unwrap_or(600_000)
 }
 
+struct ConfirmDialogueSpec<'a> {
+    window_label: &'a str,
+    request_id: String,
+    rx: &'a std::sync::mpsc::Receiver<OmniDialogueAskResult>,
+    pane_id: Option<&'a str>,
+    title: &'a str,
+    body: &'a str,
+    allow_label: &'a str,
+    deny_label: &'a str,
+}
+
 impl OmniDispatcher {
+    fn emit_confirm_dialogue(
+        &self,
+        host: &dyn OmniHostBridge,
+        spec: &ConfirmDialogueSpec<'_>,
+    ) -> Result<bool, String> {
+        let prompt = OmniDialoguePromptEvent {
+            request_id: spec.request_id.clone(),
+            pane_id: spec.pane_id.map(str::to_string),
+            window_label: spec.window_label.to_string(),
+            title: spec.title.to_string(),
+            body: spec.body.to_string(),
+            kind: OmniDialogueKind::Confirm,
+            options: vec![
+                OmniDialogueOption {
+                    id: "allow".to_string(),
+                    label: spec.allow_label.to_string(),
+                    description: None,
+                    destructive: false,
+                },
+                OmniDialogueOption {
+                    id: "deny".to_string(),
+                    label: spec.deny_label.to_string(),
+                    description: None,
+                    destructive: true,
+                },
+            ],
+            default_option_id: Some("allow".to_string()),
+            allow_free_text: false,
+            is_l2_gate: true,
+            timeout_ms: timeout_ms_u32(self.l2_timeout),
+        };
+        if let Err(err) = host.emit_omni_dialogue(spec.window_label, prompt) {
+            self.dialogue.finish_ask_timeout(&spec.request_id);
+            return Err(err);
+        }
+        match spec.rx.recv_timeout(self.l2_timeout) {
+            Ok(res) if res.approved => Ok(true),
+            Ok(res) if res.cancelled => Err("CANCELLED: Operation cancelled by user".to_string()),
+            Ok(_) => Ok(false),
+            Err(_) => {
+                self.dialogue.finish_ask_timeout(&spec.request_id);
+                Err(format!(
+                    "L2_TIMEOUT: Confirmation timed out for {}",
+                    spec.title
+                ))
+            }
+        }
+    }
+
     pub(super) fn request_l2_confirmation(
         &self,
         host: &dyn OmniHostBridge,
@@ -115,44 +179,79 @@ impl OmniDispatcher {
             .dialogue
             .register_ask_with_scope(&request_id, window_label, Some(grant_scope))
             .map_err(|e| format!("{:?}: {}", e.code, e.message))?;
-        let prompt = OmniDialoguePromptEvent {
-            request_id: request_id.clone(),
-            pane_id: pane_id.map(str::to_string),
-            window_label: window_label.to_string(),
-            title: title.to_string(),
-            body: body.to_string(),
-            kind: OmniDialogueKind::Confirm,
-            options: vec![
-                OmniDialogueOption {
-                    id: "allow".to_string(),
-                    label: "Allow".to_string(),
-                    description: None,
-                    destructive: false,
-                },
-                OmniDialogueOption {
-                    id: "deny".to_string(),
-                    label: "Deny".to_string(),
-                    description: None,
-                    destructive: true,
-                },
-            ],
-            default_option_id: Some("allow".to_string()),
-            allow_free_text: false,
-            is_l2_gate: true,
-            timeout_ms: timeout_ms_u32(self.l2_timeout),
+        let (allow_label, deny_label) = if host.prefer_zh() {
+            ("允许", "拒绝")
+        } else {
+            ("Allow", "Deny")
         };
-        if let Err(err) = host.emit_omni_dialogue(window_label, prompt) {
-            self.dialogue.finish_ask_timeout(&request_id);
-            return Err(err);
+        let approved = self.emit_confirm_dialogue(
+            host,
+            &ConfirmDialogueSpec {
+                window_label,
+                request_id,
+                rx: &rx,
+                pane_id,
+                title,
+                body,
+                allow_label,
+                deny_label,
+            },
+        )?;
+        if approved {
+            Ok(())
+        } else {
+            Err(format!("L2_DENIED: {title} was denied by user"))
         }
-        match rx.recv_timeout(self.l2_timeout) {
-            Ok(res) if res.approved => Ok(()),
-            Ok(res) if res.cancelled => Err("CANCELLED: Operation cancelled by user".to_string()),
-            Ok(_) => Err(format!("L2_DENIED: {title} was denied by user")),
-            Err(_) => {
-                self.dialogue.finish_ask_timeout(&request_id);
-                Err(format!("L2_TIMEOUT: Confirmation timed out for {title}"))
-            }
+    }
+
+    pub(super) fn request_hop_continue_confirmation(
+        &self,
+        host: &dyn OmniHostBridge,
+        window_label: &str,
+        pane_id: Option<&str>,
+        current_hops: u32,
+    ) -> Result<(), String> {
+        let request_id = format!("hop-{}", &Uuid::new_v4().simple().to_string()[..12]);
+        let rx = self
+            .dialogue
+            .register_ask(&request_id, window_label)
+            .map_err(|e| format!("{:?}: {}", e.code, e.message))?;
+        let zh = host.prefer_zh();
+        let title = if zh {
+            format!("多 Agent 接力已达 {current_hops} 跳")
+        } else {
+            format!("Multi-agent handoff reached {current_hops} hops")
+        };
+        let body = if zh {
+            "在无人工输入的情况下，AI 自动唤醒接力已达上限。允许再继续 6 跳还是暂停？"
+        } else {
+            "Autonomous AI wake handoffs reached the limit without human input. Allow 6 more hops or pause?"
+        };
+        let (allow_label, deny_label) = if zh {
+            ("继续 (+6)", "暂停")
+        } else {
+            ("Continue (+6)", "Pause")
+        };
+        let approved = self.emit_confirm_dialogue(
+            host,
+            &ConfirmDialogueSpec {
+                window_label,
+                request_id,
+                rx: &rx,
+                pane_id,
+                title: &title,
+                body,
+                allow_label,
+                deny_label,
+            },
+        )?;
+        if approved {
+            Ok(())
+        } else {
+            Err(
+                "HOP_LIMIT_EXCEEDED: Multi-agent autonomous wake paused after reaching hop limit"
+                    .to_string(),
+            )
         }
     }
 
@@ -167,6 +266,14 @@ impl OmniDispatcher {
             non_empty_arg(params, "windowLabel").as_deref(),
             meta,
         )?;
+        let pane_id = non_empty_arg(params, "paneId").or_else(|| meta.caller_pane_id.clone());
+        self.ensure_same_window(
+            host,
+            &target,
+            meta,
+            pane_id.as_deref(),
+            "Prompting user dialogue",
+        )?;
         let title = require_non_empty_arg(params, "title")?;
         let body = params
             .get("body")
@@ -176,8 +283,22 @@ impl OmniDispatcher {
             .to_string();
         let kind = parse_dialogue_kind(non_empty_arg(params, "kind").as_deref())?;
         let options = parse_dialogue_options(params);
-        if kind == OmniDialogueKind::Choice && options.is_empty() {
-            return Err("INVALID_INPUT: `options` is required when `kind` is `choice`".to_string());
+        if matches!(kind, OmniDialogueKind::Choice | OmniDialogueKind::Multi) && options.is_empty()
+        {
+            return Err(
+                "INVALID_INPUT: `options` is required when `kind` is `choice` or `multi`"
+                    .to_string(),
+            );
+        }
+        if let Some(context_file) = non_empty_arg(params, "contextFile") {
+            let _ = host.emit_omni_action(
+                &target,
+                OmniActionEvent {
+                    kind: "glass_open".to_string(),
+                    path: Some(context_file),
+                    ..Default::default()
+                },
+            );
         }
         let secs = parse_timeout_secs(params);
         let timeout = Duration::from_secs(secs);
@@ -186,6 +307,9 @@ impl OmniDispatcher {
             .dialogue
             .register_ask(&request_id, &target)
             .map_err(|e| format!("{:?}: {}", e.code, e.message))?;
+        if let Some(ref ext) = meta.mcp_request_id {
+            self.dialogue.bind_external_id(ext, &request_id);
+        }
 
         let prompt = OmniDialoguePromptEvent {
             request_id: request_id.clone(),
@@ -229,6 +353,7 @@ impl OmniDispatcher {
             non_empty_arg(params, "windowLabel").as_deref(),
             meta,
         )?;
+        self.ensure_same_window(host, &target, meta, None, "Opening user review panel")?;
         let path = require_non_empty_arg(params, "path")?;
         let base_ref = non_empty_arg(params, "baseRef");
         let summary = non_empty_arg(params, "summary");
@@ -240,6 +365,9 @@ impl OmniDispatcher {
             .dialogue
             .register_review(&request_id, &target)
             .map_err(|e| format!("{:?}: {}", e.code, e.message))?;
+        if let Some(ref ext) = meta.mcp_request_id {
+            self.dialogue.bind_external_id(ext, &request_id);
+        }
 
         let prompt = OmniReviewPromptEvent {
             request_id: request_id.clone(),
@@ -279,6 +407,14 @@ impl OmniDispatcher {
             non_empty_arg(params, "windowLabel").as_deref(),
             meta,
         )?;
+        let pane_id = non_empty_arg(params, "paneId").or_else(|| meta.caller_pane_id.clone());
+        self.ensure_same_window(
+            host,
+            &target,
+            meta,
+            pane_id.as_deref(),
+            "Sending notification",
+        )?;
         let title = require_non_empty_arg(params, "title")?;
         let body = params
             .get("body")
@@ -287,9 +423,14 @@ impl OmniDispatcher {
             .trim()
             .to_string();
         let level = non_empty_arg(params, "level").unwrap_or_else(|| "info".to_string());
-        if !matches!(level.as_str(), "info" | "success" | "warning" | "error") {
+        if !matches!(
+            level.as_str(),
+            "info" | "success" | "warning" | "error" | "progress"
+        ) {
             return Err(format!("INVALID_INPUT: Unsupported notify level `{level}`"));
         }
+        let step_current = opt_u32_arg(params, "stepCurrent");
+        let step_total = opt_u32_arg(params, "stepTotal");
         let os_notify = opt_bool_default(params, "osNotify", false);
         let event = OmniNotifyEvent {
             window_label: target.clone(),
@@ -298,6 +439,8 @@ impl OmniDispatcher {
             body,
             level: level.clone(),
             os_notify,
+            step_current,
+            step_total,
         };
         host.emit_omni_notify(&target, event)?;
         Ok(json!({
@@ -305,6 +448,8 @@ impl OmniDispatcher {
             "notified": true,
             "level": level,
             "osNotify": os_notify,
+            "stepCurrent": step_current,
+            "stepTotal": step_total,
         }))
     }
 
@@ -362,13 +507,24 @@ impl OmniDispatcher {
                     non_empty_arg(params, "windowLabel").as_deref(),
                     meta,
                 )?;
+                let (title, body) = if host.prefer_zh() {
+                    (
+                        "打开新的工作区窗口",
+                        "Agent 请求打开一个新的工作区窗口，是否允许？",
+                    )
+                } else {
+                    (
+                        "Open new workspace window",
+                        "Agent requested permission to open a new workspace window.",
+                    )
+                };
                 self.request_l2_confirmation(
                     host,
                     &target,
                     "l2:window_open",
                     meta.caller_pane_id.as_deref(),
-                    "Open new workspace window",
-                    "Agent requested permission to open a new workspace window.",
+                    title,
+                    body,
                 )?;
                 host.emit_omni_action(
                     &target,
@@ -448,6 +604,56 @@ impl OmniDispatcher {
         Ok(json!({ "windowLabel": target, "action": action }))
     }
 
+    fn maybe_remove_pane_worktree(
+        &self,
+        host: &dyn OmniHostBridge,
+        win: &OmniWindowSnapshot,
+        pane: &OmniPaneSnapshot,
+        pane_id: &str,
+    ) -> Result<bool, String> {
+        let Some(wt_root) = pane
+            .worktree_root
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return Ok(false);
+        };
+        let project_root = host
+            .resolve_window_project_root(&win.window_label)
+            .or_else(|| win.project_root.clone())
+            .ok_or_else(|| {
+                "INVALID_INPUT: Removing a worktree requires an open local project".to_string()
+            })?;
+        let env_map = &self.env_service.get_or_probe().env_map;
+        let is_dirty = git_service::get_status_with_env(wt_root, Some(env_map))
+            .is_ok_and(|s| !s.entries.is_empty());
+        if is_dirty {
+            let (title, body) = if host.prefer_zh() {
+                (
+                    "移除有未提交更改的 Worktree",
+                    "该 Worktree 仍有未提交的修改，是否允许 Agent 强制移除？",
+                )
+            } else {
+                (
+                    "Remove dirty worktree",
+                    "Worktree has uncommitted changes. Allow agent to force-remove it?",
+                )
+            };
+            self.request_l2_confirmation(
+                host,
+                &win.window_label,
+                &format!("l2:remove_dirty_worktree:{}", win.window_label),
+                Some(pane_id),
+                title,
+                body,
+            )?;
+        }
+        git_ops::remove_worktree_with_env(&project_root, wt_root, is_dirty, Some(env_map))
+            .map_err(|e| format!("{:?}: {}", e.code, e.message))?;
+        Ok(true)
+    }
+
     pub(super) fn handle_pane_close(
         &self,
         host: &dyn OmniHostBridge,
@@ -455,6 +661,7 @@ impl OmniDispatcher {
         meta: &OmniRequestMeta,
     ) -> Result<Value, String> {
         let pane_id = require_non_empty_arg(params, "paneId")?;
+        let remove_worktree = opt_bool_default(params, "removeWorktree", false);
         let (win, pane) = self
             .find_pane_snapshot(&pane_id)
             .ok_or_else(|| format!("PANE_NOT_FOUND: Pane `{pane_id}` does not exist"))?;
@@ -468,18 +675,45 @@ impl OmniDispatcher {
             Some(&pane_id),
             "Closing pane",
         )?;
+        if self.mirror.is_human_active_in_pane(
+            &pane_id,
+            Utc::now().timestamp_millis(),
+            HUMAN_ACTIVE_MUTEX_MS,
+        ) {
+            return Err(
+                "HUMAN_ACTIVE_IN_PANE: Human recently typed in or locked this pane".to_string(),
+            );
+        }
         if pane.status == PaneStatus::Running {
+            let (title, body) = if host.prefer_zh() {
+                (
+                    "关闭运行中的终端面板",
+                    "目标面板中仍有进程正在运行，是否允许 Agent 关闭？",
+                )
+            } else {
+                (
+                    "Close active running pane",
+                    "Target pane still has a running process. Allow agent to close it?",
+                )
+            };
             self.request_l2_confirmation(
                 host,
                 &win.window_label,
                 &format!("l2:close_running_pane:{}", win.window_label),
                 Some(&pane_id),
-                "Close active running pane",
-                "Target pane still has a running process. Allow agent to close it?",
+                title,
+                body,
             )?;
         }
+        let worktree_removed = if remove_worktree {
+            self.maybe_remove_pane_worktree(host, &win, &pane, &pane_id)?
+        } else {
+            false
+        };
         self.mirror
             .unregister_ai_spawned_pane(&win.window_label, &pane_id);
+        self.mirror.set_pane_role(&pane_id, None);
+        self.bus.remove_pane(&pane_id);
         host.emit_omni_action(
             &win.window_label,
             OmniActionEvent {
@@ -492,6 +726,7 @@ impl OmniDispatcher {
             "windowLabel": win.window_label,
             "paneId": pane_id,
             "closed": true,
+            "worktreeRemoved": worktree_removed,
         }))
     }
 }

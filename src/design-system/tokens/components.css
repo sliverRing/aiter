@@ -741,6 +741,26 @@
     transform: scale(0.985);
   }
 
+  .omni-floating-card {
+    position: relative;
+    box-shadow:
+      var(--shadow-floating),
+      inset 0 2px 0 0 rgb(var(--rgb-accent) / 0.72);
+    animation: modal-reveal var(--duration-panel) var(--ease-snappy) both;
+  }
+
+  .omni-floating-card[data-l2="true"] {
+    box-shadow:
+      var(--shadow-floating),
+      inset 0 2px 0 0 rgb(var(--rgb-status-deleted) / 0.85);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .omni-floating-card {
+      animation: none;
+    }
+  }
+
   .switch-track {
     border-radius: 9999px;
     transition:

@@ -91,6 +91,17 @@ impl OmniHostBridge for TauriOmniHostBridge {
         let (_, root, _) = state.window_registry.window_remote_snapshot(window_label);
         root
     }
+
+    fn prefer_zh(&self) -> bool {
+        let state = self.app.state::<AppState>();
+        let Ok(settings) = state.config_service.get_settings() else {
+            return false;
+        };
+        matches!(
+            crate::shell::menu::resolve_native_locale(settings.locale),
+            crate::shell::menu::NativeLocale::ZhCn
+        )
+    }
 }
 
 pub(super) fn dispatch_omni_ctl(
@@ -105,12 +116,15 @@ pub(super) fn dispatch_omni_ctl(
         state.env_service.clone(),
         state.ctl_server.stop_flag(),
     )
-    .with_dialogue(std::sync::Arc::clone(&state.omni_dialogue));
+    .with_dialogue(std::sync::Arc::clone(&state.omni_dialogue))
+    .with_agent_bus(std::sync::Arc::clone(&state.omni_bus));
     let params = req.params.unwrap_or_else(|| serde_json::json!({}));
     let meta = OmniRequestMeta {
         caller_window: req.window_label,
         caller_pane_id: req.pane_id,
         caller_cwd: req.caller_cwd,
+        caller_pids: req.caller_pids,
+        mcp_request_id: req.mcp_request_id,
     };
     let host = TauriOmniHostBridge { app: app.clone() };
     dispatcher

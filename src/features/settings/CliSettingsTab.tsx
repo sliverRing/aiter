@@ -162,19 +162,40 @@ export function CliSettingsTab() {
         <h3 className="px-0.5 text-[11px] font-semibold text-muted">
           {t('settings.cli.omniSectionTitle')}
         </h3>
-        <div className="skin-card-section px-4 py-3">
+        <div className="skin-card-section px-4 py-3.5">
           <div className="flex items-center justify-between gap-3">
-            <div className="min-w-0">
-              <div className="font-medium text-primary">{t('settings.cli.omniAutoMountLabel')}</div>
-              <div className="mt-0.5 text-[11px] text-muted">
-                {t('settings.cli.omniAutoMountDesc')}
+            <div className="flex min-w-0 items-start gap-3">
+              <span className="mt-0.5 inline-flex shrink-0 items-center justify-center rounded-skin-md border border-accent/25 bg-accent/10 p-1.5 text-accent-alt">
+                <SkinIcon name="peer-link" size={16} packId={packId} />
+              </span>
+              <div className="min-w-0">
+                <div className="font-medium text-primary">
+                  {t('settings.cli.omniAutoMountLabel')}
+                </div>
+                <div className="mt-0.5 text-[11px] leading-relaxed text-muted">
+                  {t('settings.cli.omniAutoMountDesc')}
+                </div>
+                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                  {(['Claude Code', 'Codex', 'Antigravity', 'Aider', 'OpenCode'] as const).map(
+                    (cliName) => (
+                      <span
+                        key={cliName}
+                        className="rounded-skin-sm border border-subtle/70 bg-surface/65 px-1.5 py-0.5 font-mono text-[10px] text-secondary"
+                      >
+                        {cliName}
+                      </span>
+                    ),
+                  )}
+                </div>
               </div>
             </div>
-            <Switch
-              checked={omniAutoMountEnabled}
-              onCheckedChange={setOmniAutoMountEnabled}
-              label={t('settings.cli.omniAutoMountLabel')}
-            />
+            <div className="shrink-0">
+              <Switch
+                checked={omniAutoMountEnabled}
+                onCheckedChange={setOmniAutoMountEnabled}
+                label={t('settings.cli.omniAutoMountLabel')}
+              />
+            </div>
           </div>
         </div>
       </section>

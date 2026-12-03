@@ -98,13 +98,23 @@ pub fn handle_mcp_request(mgr: &DbManager, line: &str) -> Option<Value> {
     handle_mcp_request_scoped(mgr, &McpScope::Unscoped, line)
 }
 
+fn db_readonly_annotations() -> Value {
+    json!({
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+    })
+}
+
 #[must_use]
 pub fn db_tool_definitions() -> Vec<Value> {
     vec![
         json!({
             "name": "db_list_connections",
             "description": "List local or tunneled non-production database connections explicitly authorized for read-only MCP inspection.",
-            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+            "annotations": db_readonly_annotations()
         }),
         json!({
             "name": "db_schema_inspect",
@@ -116,7 +126,8 @@ pub fn db_tool_definitions() -> Vec<Value> {
                     "schema": { "type": "string" }
                 },
                 "required": ["connectionId"]
-            }
+            },
+            "annotations": db_readonly_annotations()
         }),
         json!({
             "name": "db_query_readonly",
@@ -129,7 +140,8 @@ pub fn db_tool_definitions() -> Vec<Value> {
                     "maxRows": { "type": "integer", "minimum": 1, "maximum": 200 }
                 },
                 "required": ["connectionId", "sql"]
-            }
+            },
+            "annotations": db_readonly_annotations()
         }),
         json!({
             "name": "db_explain",
@@ -141,7 +153,8 @@ pub fn db_tool_definitions() -> Vec<Value> {
                     "sql": { "type": "string" }
                 },
                 "required": ["connectionId", "sql"]
-            }
+            },
+            "annotations": db_readonly_annotations()
         }),
     ]
 }
@@ -283,7 +296,7 @@ pub fn call_db_mcp_tool(
         other => return Err((-32601, format!("Unknown read-only DB tool: {other}"))),
     };
 
-    let text = serde_json::to_string_pretty(&payload).unwrap_or_default();
+    let text = serde_json::to_string(&payload).unwrap_or_default();
     Ok(json!({
         "content": [{ "type": "text", "text": text }]
     }))

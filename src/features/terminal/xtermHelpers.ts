@@ -32,6 +32,23 @@ export interface PaneEditHandler {
   selectAll: () => void;
 }
 
+export function shouldFocusTerminalTarget(searchOpen: boolean): boolean {
+  if (searchOpen) return false;
+  if (typeof document === 'undefined') return true;
+  const activeEl = document.activeElement as HTMLElement | null;
+  return !activeEl?.closest('[data-omni-dialogue], [data-omni-review], [data-pane-search="true"]');
+}
+
+export function blurTerminalIfFocused(term: Terminal | null): void {
+  if (
+    term?.textarea &&
+    typeof document !== 'undefined' &&
+    document.activeElement === term.textarea
+  ) {
+    term.blur();
+  }
+}
+
 export function registerPaneEditHandler(paneId: string, handler: PaneEditHandler): () => void {
   paneEditHandlers.set(paneId, handler);
   return () => {

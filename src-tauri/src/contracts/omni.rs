@@ -235,6 +235,7 @@ pub struct OmniPaneSendResult {
     pub signal_sent: Option<String>,
     #[ts(type = "number")]
     pub cursor: u64,
+    pub wait: Option<OmniPaneWaitResult>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -259,10 +260,13 @@ pub struct OmniPaneWaitResult {
 pub struct OmniPaneSpawnResult {
     pub window_label: String,
     pub pane_id: String,
+    pub pty_id: Option<String>,
+    pub ready: bool,
     pub direction: String,
     pub preset_id: String,
     pub worktree_path: Option<String>,
     pub worktree_branch: Option<String>,
+    pub wait: Option<OmniPaneWaitResult>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
@@ -295,6 +299,7 @@ pub struct OmniActionEvent {
 #[ts(export)]
 pub enum OmniDialogueKind {
     Choice,
+    Multi,
     Confirm,
     TextInput,
 }
@@ -333,6 +338,8 @@ pub struct OmniDialogueReplyRequest {
     pub request_id: String,
     pub approved: bool,
     pub selected_option_id: Option<String>,
+    #[serde(default)]
+    pub selected_option_ids: Vec<String>,
     pub text: Option<String>,
     pub grant_for_session: bool,
     pub grant_scope: Option<String>,
@@ -346,6 +353,8 @@ pub struct OmniDialogueAskResult {
     pub request_id: String,
     pub approved: bool,
     pub selected_option_id: Option<String>,
+    #[serde(default)]
+    pub selected_option_ids: Vec<String>,
     pub text: Option<String>,
     pub timed_out: bool,
     pub cancelled: bool,
@@ -406,4 +415,6 @@ pub struct OmniNotifyEvent {
     pub body: String,
     pub level: String,
     pub os_notify: bool,
+    pub step_current: Option<u32>,
+    pub step_total: Option<u32>,
 }

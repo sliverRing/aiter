@@ -172,6 +172,21 @@ fn parses_osc9_progress_without_false_notice_and_parses_7501_21337() {
 }
 
 #[test]
+fn parser_ignores_esc_charset_and_private_csi_erase_and_handles_cjk_width() {
+    let render_line = |bytes: &[u8]| -> String {
+        let mut parser = TerminalStreamParser::new(None);
+        let chunk = parser.feed(bytes, &[]);
+        crate::services::ansi_line::render_ops_to_string(&chunk.ops, 4_096)
+    };
+
+    assert_eq!(render_line(b"\x1b(Bhello\x1b)0\x1b#8"), "hello");
+    assert_eq!(render_line(b"abc\x1b[?2K"), "abc");
+    assert_eq!(render_line(b"abcd\x1b[2D\x1b[1KX"), "  Xd");
+    assert_eq!(render_line(b"abcd\x1b[2D\x1b[2KX"), "  X");
+    assert_eq!(render_line("中文\x1b[2D字".as_bytes()), "中字");
+}
+
+#[test]
 fn parses_osc133_command_exit_codes() {
     let ok = scan_terminal_signals(b"\x1b]133;D;0\x07");
     assert_eq!(ok.last_command_exit_code, Some(0));
@@ -193,4 +208,11 @@ fn strip_ansi_resolves_zsh_syntax_highlight_bs_and_csi_redraws() {
 
     let cr_erase = "prompt> wrong cmd\rprompt> ok\x1b[K\n";
     assert_eq!(strip_ansi(cr_erase), "prompt> ok\n");
+}
+
+#[test]
+fn strip_ansi_clamps_huge_cursor_columns_without_oom() {
+    let cleaned = strip_ansi("\x1b[999999999G!");
+    assert!(cleaned.len() <= 4_100);
+    assert!(cleaned.trim_end_matches('\n').ends_with('!'));
 }

@@ -14,7 +14,7 @@ import { useSkinStore } from '@/skins';
 import { lspClient } from './lspClient';
 import { LARGE_FILE_CHUNK_BYTES, loadPeekPayload, toLargeFileChunkState } from './peekLoader';
 import { isBinaryImagePath } from './previewHelpers';
-import { type GlassTabState, isGlassTabProdLocked } from './tabHelpers';
+import { type GlassTabState, isGlassTabProdLocked, isVirtualMarkdownRelPath } from './tabHelpers';
 
 export type TabUpdater = Partial<GlassTabState> | ((tab: GlassTabState) => GlassTabState);
 
@@ -38,6 +38,20 @@ export async function setTabViewMode(
   const tab = adapter.getTab(tabId);
   const root = tab?.projectRoot ?? adapter.getRoot();
   if (!root || !tab) return;
+  if (isVirtualMarkdownRelPath(tab.relPath)) {
+    if (mode === 'diff') return;
+    adapter.patchTab(
+      tab.id,
+      {
+        viewMode: mode,
+        kind: mode === 'preview' ? 'preview' : 'code',
+        loading: false,
+        error: null,
+      },
+      true,
+    );
+    return;
+  }
   if (
     mode === tab.viewMode &&
     (mode === 'preview'
@@ -86,7 +100,7 @@ export async function setTabDiffScope(
 ): Promise<void> {
   const tab = adapter.getTab(tabId);
   const root = tab?.projectRoot ?? adapter.getRoot();
-  if (!root || !tab || tab.commitHash !== null) return;
+  if (!root || !tab || tab.commitHash !== null || isVirtualMarkdownRelPath(tab.relPath)) return;
 
   const seq = adapter.nextLoadSeq(tab.id);
   adapter.patchTab(
@@ -127,6 +141,7 @@ export async function saveTabDocument(
     !root ||
     !tab ||
     isGlassTabProdLocked(tab) ||
+    isVirtualMarkdownRelPath(tab.relPath) ||
     tab.fileData?.isBinary ||
     tab.fileData?.truncated
   ) {
@@ -312,7 +327,7 @@ export async function reloadTabFromDisk(
 ): Promise<void> {
   const tab = adapter.getTab(tabId);
   const root = tab?.projectRoot ?? adapter.getRoot();
-  if (!root || !tab || tab.commitHash !== null) return;
+  if (!root || !tab || tab.commitHash !== null || isVirtualMarkdownRelPath(tab.relPath)) return;
   const seq = adapter.nextLoadSeq(tab.id);
   const silent = tab.fileData !== null || tab.diffData !== null;
   adapter.patchTab(tab.id, {
@@ -347,7 +362,7 @@ export async function applyTabDiffHunk(
 ): Promise<void> {
   const tab = adapter.getTab(tabId);
   const root = tab?.projectRoot ?? adapter.getRoot();
-  if (!root || !tab || tab.commitHash !== null) return;
+  if (!root || !tab || tab.commitHash !== null || isVirtualMarkdownRelPath(tab.relPath)) return;
   await gitApplyHunk(root, tab.relPath, patch, action);
   const t = translate();
   const msgKey =
@@ -370,7 +385,7 @@ export async function discardTabChanges(
 ): Promise<void> {
   const tab = adapter.getTab(tabId);
   const root = tab?.projectRoot ?? adapter.getRoot();
-  if (!root || !tab || tab.commitHash !== null) return;
+  if (!root || !tab || tab.commitHash !== null || isVirtualMarkdownRelPath(tab.relPath)) return;
   await gitDiscardFile(root, tab.relPath);
   showToast(translate()('peek.discardSuccess', { path: tab.relPath }), 'info');
   void useTreeStore.getState().refreshGitStatus();

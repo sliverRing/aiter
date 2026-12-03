@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 
 import type { OmniReviewLineComment } from '@/core/contracts/generated';
@@ -6,6 +6,7 @@ import { useI18n } from '@/core/i18n';
 import { SkinIcon } from '@/design-system/icons';
 import { useSkinStore } from '@/skins';
 import { type TimedReviewPrompt, useOmniStore } from './store';
+import { countdownToneClass, useCountdownSeconds } from './useCountdownSeconds';
 
 export interface GlassReviewBarProps {
   activeRelPath: string | null;
@@ -37,6 +38,7 @@ export function GlassReviewBar({ activeRelPath }: GlassReviewBarProps) {
     <ActiveReviewCard
       key={matched.requestId}
       prompt={matched}
+      queuedCount={pendingReviews.length - 1}
       packId={packId}
       t={t}
       onExpire={() => removeReview(matched.requestId)}
@@ -54,6 +56,7 @@ export function GlassReviewBar({ activeRelPath }: GlassReviewBarProps) {
 
 interface ActiveReviewCardProps {
   prompt: TimedReviewPrompt;
+  queuedCount: number;
   packId: ReturnType<typeof useSkinStore.getState>['activeSkin']['icons']['packId'];
   t: ReturnType<typeof useI18n>['t'];
   onExpire: () => void;
@@ -64,36 +67,21 @@ interface ActiveReviewCardProps {
   ) => void;
 }
 
-function ActiveReviewCard({ prompt, packId, t, onExpire, onSubmit }: ActiveReviewCardProps) {
+function ActiveReviewCard({
+  prompt,
+  queuedCount,
+  packId,
+  t,
+  onExpire,
+  onSubmit,
+}: ActiveReviewCardProps) {
   const [summaryComment, setSummaryComment] = useState('');
   const [showLineForm, setShowLineForm] = useState(false);
   const [lineInput, setLineInput] = useState('');
   const [sideInput, setSideInput] = useState<'new' | 'old'>('new');
   const [lineCommentInput, setLineCommentInput] = useState('');
   const [lineComments, setLineComments] = useState<OmniReviewLineComment[]>([]);
-  const [remainingSec, setRemainingSec] = useState(() =>
-    Math.max(0, Math.ceil((prompt.receivedAtMs + prompt.timeoutMs - Date.now()) / 1000)),
-  );
-
-  useEffect(() => {
-    const compute = () =>
-      Math.max(0, Math.ceil((prompt.receivedAtMs + prompt.timeoutMs - Date.now()) / 1000));
-    const initial = compute();
-    setRemainingSec(initial);
-    if (initial <= 0) {
-      onExpire();
-      return undefined;
-    }
-    const timer = setInterval(() => {
-      const next = compute();
-      setRemainingSec(next);
-      if (next <= 0) {
-        clearInterval(timer);
-        onExpire();
-      }
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [prompt.receivedAtMs, prompt.timeoutMs, onExpire]);
+  const remainingSec = useCountdownSeconds(prompt.receivedAtMs, prompt.timeoutMs, onExpire);
 
   const addLineComment = () => {
     const parsedLine = Number.parseInt(lineInput.trim(), 10);
@@ -111,126 +99,158 @@ function ActiveReviewCard({ prompt, packId, t, onExpire, onSubmit }: ActiveRevie
         onMouseDown={(e) => e.stopPropagation()}
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => e.stopPropagation()}
-        className="pointer-events-auto glass-surface w-full max-w-[560px] rounded-skin-lg p-3 text-[11.5px]"
+        className="pointer-events-auto glass-surface omni-floating-card max-h-[calc(100%-24px)] w-full max-w-[560px] overflow-y-auto rounded-skin-lg p-4 text-[12px]"
       >
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-1.5">
-            <span className="inline-flex shrink-0 items-center gap-1 rounded-skin-sm bg-accent/12 px-1.5 py-0.5 text-[10.5px] font-medium text-accent-alt">
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            <span className="inline-flex shrink-0 items-center gap-1 rounded-skin-sm border border-accent/25 bg-accent/12 px-1.5 py-0.5 text-[10.5px] font-medium text-accent-alt">
               <SkinIcon name="view-diff" size={14} packId={packId} />
               <span>{t('omni.reviewBadge')}</span>
             </span>
-            <span className="truncate font-mono text-[11px] font-medium text-primary">
+            <span
+              data-tooltip={prompt.path}
+              className="max-w-full truncate font-mono text-[11.5px] font-medium text-primary"
+            >
               {prompt.path}
             </span>
             {prompt.baseRef ? (
-              <span className="shrink-0 rounded-skin-sm border border-subtle px-1.5 py-0.25 font-mono text-[10px] text-muted">
+              <span className="shrink-0 rounded-skin-sm border border-subtle px-1.5 py-0.5 font-mono text-[10px] leading-none text-muted">
                 {prompt.baseRef}
               </span>
             ) : null}
+            {queuedCount > 0 ? (
+              <span className="shrink-0 rounded-skin-sm border border-subtle px-1.5 py-0.5 font-mono text-[10px] leading-none text-muted tabular-nums-strict">
+                {`+${queuedCount}`}
+              </span>
+            ) : null}
           </div>
-          <span className="shrink-0 font-mono text-[10.5px] text-muted tabular-nums-strict">
+          <span
+            className={[
+              'inline-flex shrink-0 items-center rounded-skin-sm border px-1.5 py-0.5 font-mono text-[10.5px] leading-none tabular-nums-strict transition-colors',
+              countdownToneClass(remainingSec),
+            ].join(' ')}
+          >
             {remainingSec}s
           </span>
         </div>
 
         {prompt.summary ? (
-          <p className="mt-1.5 whitespace-pre-wrap text-[11.5px] leading-relaxed text-secondary">
+          <p className="mt-2 whitespace-pre-wrap text-[12px] leading-[1.55] text-secondary">
             {prompt.summary}
           </p>
         ) : null}
 
         {lineComments.length > 0 ? (
-          <div className="mt-2 flex flex-wrap gap-1">
+          <div className="mt-2.5 flex flex-col gap-1.5">
             {lineComments.map((item, idx) => (
-              <span
+              <div
                 key={`${item.side}-${item.line}-${idx}`}
-                className="inline-flex items-center gap-1 rounded-skin-sm border border-subtle bg-elevated/70 px-1.5 py-0.5 text-[10.5px] text-secondary"
+                className="flex items-start justify-between gap-2 rounded-skin-sm border border-subtle/75 bg-surface/65 px-2.5 py-1.5 text-[11px] text-secondary"
               >
-                <span className="font-mono text-accent-alt">
-                  L{item.line} ({item.side})
+                <span className="mt-0.5 shrink-0 font-mono text-[10.5px] text-accent-alt tabular-nums-strict">
+                  L{item.line} (
+                  {t(item.side === 'new' ? 'omni.reviewSideNew' : 'omni.reviewSideOld')})
                 </span>
-                <span className="max-w-[180px] truncate">{item.comment}</span>
+                <span className="min-w-0 flex-1 break-words leading-snug text-primary">
+                  {item.comment}
+                </span>
                 <button
                   type="button"
                   aria-label={t('omni.cancel')}
                   onClick={() => setLineComments((prev) => prev.filter((_, i) => i !== idx))}
-                  className="cursor-pointer text-muted hover:text-status-deleted"
+                  className="shrink-0 cursor-pointer rounded-skin-sm p-0.5 text-muted transition-colors hover:bg-hover hover:text-status-deleted"
                 >
                   <SkinIcon name="close" size={14} packId={packId} />
                 </button>
-              </span>
+              </div>
             ))}
           </div>
         ) : null}
 
         {showLineForm ? (
-          <div className="mt-2 flex flex-wrap items-center gap-1.5">
-            <input
-              type="number"
-              min={1}
-              value={lineInput}
-              onChange={(e) => setLineInput(e.target.value)}
-              placeholder={t('omni.reviewLinePlaceholder')}
-              className="skin-input w-[64px] px-2 py-1 font-mono text-[11px] text-primary placeholder:text-muted focus:outline-none"
-            />
-            <button
-              type="button"
-              onClick={() => setSideInput((prev) => (prev === 'new' ? 'old' : 'new'))}
-              className="skin-btn-secondary cursor-pointer px-2 py-1 font-mono text-[10.5px]"
-            >
-              {t(sideInput === 'new' ? 'omni.reviewSideNew' : 'omni.reviewSideOld')}
-            </button>
-            <input
-              type="text"
-              value={lineCommentInput}
-              onChange={(e) => setLineCommentInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') addLineComment();
-              }}
-              placeholder={t('omni.reviewLineCommentPlaceholder')}
-              className="skin-input min-w-[120px] flex-1 px-2.5 py-1 text-[11px] text-primary placeholder:text-muted focus:outline-none"
-            />
-            <button
-              type="button"
-              onClick={addLineComment}
-              className="skin-btn-secondary inline-flex cursor-pointer items-center gap-0.5 px-2 py-1 text-[11px]"
-            >
-              <SkinIcon name="plus" size={14} packId={packId} />
-              <span>{t('omni.reviewAddBtn')}</span>
-            </button>
+          <div className="mt-2.5 rounded-skin-md border border-subtle/75 bg-surface/55 p-2.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <input
+                type="number"
+                min={1}
+                value={lineInput}
+                onChange={(e) => setLineInput(e.target.value)}
+                placeholder={t('omni.reviewLinePlaceholder')}
+                className="skin-input h-[28px] w-[68px] px-2 font-mono text-[11px] text-primary placeholder:text-muted focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => setSideInput((prev) => (prev === 'new' ? 'old' : 'new'))}
+                className="skin-btn-secondary inline-flex h-[28px] cursor-pointer items-center px-2 font-mono text-[10.5px]"
+              >
+                {t(sideInput === 'new' ? 'omni.reviewSideNew' : 'omni.reviewSideOld')}
+              </button>
+              <input
+                type="text"
+                value={lineCommentInput}
+                onChange={(e) => setLineCommentInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                  if (e.key === 'Enter') addLineComment();
+                }}
+                placeholder={t('omni.reviewLineCommentPlaceholder')}
+                className="skin-input h-[28px] min-w-[140px] flex-1 px-2.5 text-[11px] text-primary placeholder:text-muted focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={addLineComment}
+                className="skin-btn-secondary inline-flex h-[28px] cursor-pointer items-center gap-1 px-2.5 text-[11px]"
+              >
+                <SkinIcon name="plus" size={14} packId={packId} />
+                <span>{t('omni.reviewAddBtn')}</span>
+              </button>
+            </div>
           </div>
         ) : null}
 
-        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+        <div className="mt-3 flex flex-col gap-2.5 border-t border-subtle/60 pt-3">
           <input
             type="text"
             value={summaryComment}
             onChange={(e) => setSummaryComment(e.target.value)}
             placeholder={t('omni.reviewCommentPlaceholder')}
-            className="skin-input min-w-[140px] flex-1 px-2.5 py-1.5 text-[11.5px] text-primary placeholder:text-muted focus:outline-none"
+            className="skin-input h-[30px] w-full px-2.5 text-[11.5px] text-primary placeholder:text-muted focus:outline-none"
           />
-          <button
-            type="button"
-            onClick={() => setShowLineForm((v) => !v)}
-            className="skin-btn-secondary inline-flex cursor-pointer items-center gap-1 px-2 py-1.5 text-[11px]"
-          >
-            <SkinIcon name="plus" size={14} packId={packId} />
-            <span>{t('omni.reviewAddLineComment')}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => onSubmit(false, summaryComment, lineComments)}
-            className="inline-flex cursor-pointer items-center rounded-skin-sm border border-status-deleted/40 bg-status-deleted/10 px-2.5 py-1.5 text-[11.5px] font-medium text-status-deleted transition-colors hover:bg-status-deleted/20"
-          >
-            {t('omni.reviewRequestChanges')}
-          </button>
-          <button
-            type="button"
-            onClick={() => onSubmit(true, summaryComment, lineComments)}
-            className="skin-btn-primary inline-flex cursor-pointer items-center px-3 py-1.5 text-[11.5px] font-medium"
-          >
-            {t('omni.reviewApprove')}
-          </button>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setShowLineForm((v) => !v)}
+              className={[
+                'inline-flex h-[28px] cursor-pointer items-center gap-1 rounded-skin-sm border px-2.5 text-[11px] transition-colors',
+                showLineForm
+                  ? 'border-accent/45 bg-accent/12 text-accent-alt'
+                  : 'skin-btn-secondary border-transparent',
+              ].join(' ')}
+            >
+              <SkinIcon name="plus" size={14} packId={packId} />
+              <span>
+                {lineComments.length > 0
+                  ? `${t('omni.reviewAddLineComment')} (${lineComments.length})`
+                  : t('omni.reviewAddLineComment')}
+              </span>
+            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => onSubmit(false, summaryComment, lineComments)}
+                className="skin-btn-danger inline-flex h-[28px] cursor-pointer items-center px-3 text-[11.5px] font-medium"
+              >
+                {t('omni.reviewRequestChanges')}
+              </button>
+              <button
+                type="button"
+                onClick={() => onSubmit(true, summaryComment, lineComments)}
+                className="skin-btn-primary inline-flex h-[28px] cursor-pointer items-center px-3.5 text-[11.5px] font-medium"
+              >
+                {t('omni.reviewApprove')}
+              </button>
+            </div>
+          </div>
         </div>
       </div>
     </div>

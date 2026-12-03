@@ -304,6 +304,19 @@ pub fn shell_quote(raw: &str) -> String {
     format!("'{}'", raw.replace('\'', "'\"'\"'"))
 }
 
+fn fish_quote(raw: &str) -> String {
+    if raw.is_empty() {
+        return "''".to_string();
+    }
+    if raw
+        .bytes()
+        .all(|b| matches!(b, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_' | b'-' | b'.' | b'/'))
+    {
+        return raw.to_string();
+    }
+    format!("'{}'", raw.replace('\\', "\\\\").replace('\'', "\\'"))
+}
+
 fn is_transient_rename_err(err: &std::io::Error) -> bool {
     err.kind() == std::io::ErrorKind::PermissionDenied || matches!(err.raw_os_error(), Some(5 | 32))
 }
@@ -436,12 +449,18 @@ fn prepare_posix_launch(
         }
         "fish" => {
             let fish_init = base_dir.join("init.fish");
-            let escaped = fish_init.to_string_lossy().replace('\'', "\\'");
+            let mut fish_parts = Vec::with_capacity(1 + args.len());
+            fish_parts.push(fish_quote(bin));
+            for arg in args {
+                fish_parts.push(fish_quote(arg));
+            }
+            let fish_cmd = fish_parts.join(" ");
             let init_cmd = format!(
                 "if set -q AITER_EXTRA_PATH_DIR; and test -n \"$AITER_EXTRA_PATH_DIR\"; set -gx PATH \"$AITER_EXTRA_PATH_DIR\" $PATH; end; \
                  if set -q AITER_OMNI_BIN_DIR; and test -n \"$AITER_OMNI_BIN_DIR\"; set -gx PATH \"$AITER_OMNI_BIN_DIR\" $PATH; end; \
                  if set -q AITER_COLORFGBG; and test -n \"$AITER_COLORFGBG\"; set -gx COLORFGBG \"$AITER_COLORFGBG\"; end; \
-                 {full_cmd}"
+                 {fish_cmd}; \
+                 set -e AITER_SHELL_INTEGRATION_LOADED"
             );
             launch.argv = vec![
                 "-l".to_string(),
@@ -449,7 +468,7 @@ fn prepare_posix_launch(
                 "-C".to_string(),
                 init_cmd,
                 "-C".to_string(),
-                format!("source '{escaped}'"),
+                format!("source {}", fish_quote(&fish_init.to_string_lossy())),
             ];
             Some(launch)
         }

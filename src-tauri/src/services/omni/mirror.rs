@@ -108,6 +108,19 @@ fn synthesize_pane_snapshot(
         (a, b) => a.or(b),
     };
 
+    let status = runtime.as_ref().map_or(pane.status, |rt| {
+        if rt.status != crate::contracts::PaneStatus::Exited
+            && matches!(
+                pane.status,
+                crate::contracts::PaneStatus::Attention | crate::contracts::PaneStatus::Waiting
+            )
+        {
+            pane.status
+        } else {
+            rt.status
+        }
+    });
+
     OmniPaneSnapshot {
         pane_id: pane.pane_id.clone(),
         tab_id: pane.tab_id,
@@ -115,7 +128,7 @@ fn synthesize_pane_snapshot(
         pty_id: pane.pty_id,
         title: pane.title,
         preset_id: pane.preset_id,
-        status: pane.status,
+        status,
         live_cwd,
         worktree_root: pane.worktree_root,
         worktree_branch: pane.worktree_branch,
@@ -137,7 +150,7 @@ fn synthesize_pane_snapshot(
 }
 
 impl WorkspaceMirrorRegistry {
-    pub fn sync_window(&self, mut req: OmniWindowMirrorSyncRequest) {
+    pub fn sync_window(&self, mut req: OmniWindowMirrorSyncRequest) -> Vec<String> {
         if let Some(selected) = req.glass.selected_text.take() {
             req.glass.selected_text = Some(truncate_utf8_bytes(&selected, MAX_SELECTED_TEXT_BYTES));
         }
@@ -146,10 +159,23 @@ impl WorkspaceMirrorRegistry {
         }
 
         let Ok(mut guard) = self.inner.write() else {
-            return;
+            return Vec::new();
         };
         let now_ms = Utc::now().timestamp_millis();
         let present_ids: BTreeSet<String> = req.panes.iter().map(|p| p.pane_id.clone()).collect();
+        let removed_pane_ids: Vec<String> =
+            guard.windows.get(&req.window_label).map_or_default(|prev| {
+                prev.panes
+                    .iter()
+                    .filter(|p| !present_ids.contains(&p.pane_id))
+                    .map(|p| p.pane_id.clone())
+                    .collect()
+            });
+        for pid in &removed_pane_ids {
+            guard.pane_roles.remove(pid);
+            guard.human_inputs.remove(pid);
+            guard.last_ai_send_cursors.remove(pid);
+        }
         for pane in &req.panes {
             if let Some(ts) = pane.human_last_input_at_ms {
                 let entry = guard.human_inputs.entry(pane.pane_id.clone()).or_insert(ts);
@@ -167,6 +193,7 @@ impl WorkspaceMirrorRegistry {
             }
         }
         guard.windows.insert(req.window_label.clone(), req);
+        removed_pane_ids
     }
 
     pub fn remove_window(&self, window_label: &str) {
@@ -238,6 +265,37 @@ impl WorkspaceMirrorRegistry {
             .map_or(0, HashMap::len)
     }
 
+    pub fn try_reserve_ai_spawned_pane(
+        &self,
+        window_label: &str,
+        pane_id: &str,
+        max: usize,
+    ) -> bool {
+        let Ok(mut guard) = self.inner.write() else {
+            return false;
+        };
+        let entry = guard
+            .ai_spawned_panes
+            .entry(window_label.to_string())
+            .or_default();
+        if entry.len() >= max && !entry.contains_key(pane_id) {
+            return false;
+        }
+        entry.insert(pane_id.to_string(), Utc::now().timestamp_millis());
+        true
+    }
+
+    #[must_use]
+    pub fn is_ai_spawned_pane(&self, window_label: &str, pane_id: &str) -> bool {
+        let Ok(guard) = self.inner.read() else {
+            return false;
+        };
+        guard
+            .ai_spawned_panes
+            .get(window_label)
+            .is_some_and(|map| map.contains_key(pane_id))
+    }
+
     #[must_use]
     pub fn find_pane_owner(&self, pane_id: &str) -> Option<(String, OmniPaneMirrorInput)> {
         let guard = self.inner.read().ok()?;
@@ -279,7 +337,24 @@ impl WorkspaceMirrorRegistry {
         let Some(&last_ts) = guard.human_inputs.get(pane_id) else {
             return false;
         };
-        now_ms >= last_ts && now_ms.saturating_sub(last_ts) <= window_ms
+        now_ms.saturating_sub(last_ts) <= window_ms && last_ts.saturating_sub(now_ms) <= 5_000
+    }
+
+    #[must_use]
+    pub fn latest_window_human_input_ms(&self, window_label: &str) -> Option<i64> {
+        let guard = self.inner.read().ok()?;
+        let win = guard.windows.get(window_label)?;
+        win.panes
+            .iter()
+            .filter_map(|p| {
+                let mirror_ts = p.human_last_input_at_ms;
+                let map_ts = guard.human_inputs.get(&p.pane_id).copied();
+                match (mirror_ts, map_ts) {
+                    (Some(a), Some(b)) => Some(a.max(b)),
+                    (a, b) => a.or(b),
+                }
+            })
+            .max()
     }
 
     #[must_use]
@@ -392,10 +467,28 @@ impl WorkspaceMirrorRegistry {
         caller_pane_id: Option<&str>,
         fallback_cwd: Option<&str>,
     ) -> Option<OmniWhoamiResponse> {
+        self.resolve_whoami_with_pids(
+            pty_manager,
+            caller_window,
+            caller_pane_id,
+            fallback_cwd,
+            &[],
+        )
+    }
+
+    #[must_use]
+    pub fn resolve_whoami_with_pids(
+        &self,
+        pty_manager: &dyn PtyManager,
+        caller_window: Option<&str>,
+        caller_pane_id: Option<&str>,
+        fallback_cwd: Option<&str>,
+        caller_pids: &[u32],
+    ) -> Option<OmniWhoamiResponse> {
         let snapshot = self.build_workspace_snapshot(pty_manager, None, None, true);
+        let win_filter = caller_window.map(str::trim).filter(|s| !s.is_empty());
 
         if let Some(pane_id) = caller_pane_id.map(str::trim).filter(|s| !s.is_empty()) {
-            let win_filter = caller_window.map(str::trim).filter(|s| !s.is_empty());
             for win in &snapshot.windows {
                 if win_filter.is_some_and(|w| w != win.window_label) {
                     continue;
@@ -406,19 +499,47 @@ impl WorkspaceMirrorRegistry {
             }
         }
 
+        for &pid in caller_pids {
+            for win in &snapshot.windows {
+                if win_filter.is_some_and(|w| w != win.window_label) {
+                    continue;
+                }
+                if let Some(pane) = win.panes.iter().find(|p| p.pid == Some(pid)) {
+                    return Some(to_whoami_response(win, pane));
+                }
+            }
+        }
+
         let target_cwd = fallback_cwd
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(normalize_path_key)?;
 
+        let mut exact_fallback: Option<(&OmniWindowSnapshot, &OmniPaneSnapshot)> = None;
         for win in &snapshot.windows {
+            let focused_id = win
+                .active_tab_id
+                .as_deref()
+                .and_then(|tid| win.tabs.iter().find(|t| t.id == tid))
+                .map(|t| t.focused_pane_id.as_str());
             for pane in &win.panes {
-                if let Some(cwd) = pane.live_cwd.as_deref() {
-                    if normalize_path_key(cwd) == target_cwd {
-                        return Some(to_whoami_response(win, pane));
-                    }
+                let Some(cwd) = pane.live_cwd.as_deref() else {
+                    continue;
+                };
+                if normalize_path_key(cwd) != target_cwd {
+                    continue;
+                }
+                let is_non_shell = pane.preset_id.as_deref().is_some_and(|id| id != "shell");
+                if focused_id == Some(pane.pane_id.as_str()) && is_non_shell {
+                    return Some(to_whoami_response(win, pane));
+                }
+                if exact_fallback.is_none() || is_non_shell {
+                    exact_fallback = Some((win, pane));
                 }
             }
+        }
+        if let Some((win, pane)) = exact_fallback {
+            return Some(to_whoami_response(win, pane));
         }
 
         for win in &snapshot.windows {

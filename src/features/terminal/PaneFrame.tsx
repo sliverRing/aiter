@@ -13,7 +13,7 @@ import { useToastStore } from '@/core/toast';
 import { formatRelativeCwd, resolveHomeFallback } from '@/core/utils';
 import { SkinIcon } from '@/design-system/icons';
 import { encodeTooltipKeys, StatusDot } from '@/design-system/primitives';
-import { PaneDialogueStrip } from '@/features/omni-ui';
+import { PaneDialogueStrip, useOmniStore } from '@/features/omni-ui';
 import { usePresetStore } from '@/features/presets';
 import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
@@ -50,7 +50,13 @@ export function PaneFrame({
   const [dragOver, setDragOver] = useState(false);
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
   const pane = useTerminalStore((s) => s.panes[paneId]);
-  const knownPaneIds = useTerminalStore(useShallow((s) => Object.keys(s.panes)));
+  const visiblePaneIds = useTerminalStore(
+    useShallow((s) => {
+      const activeTab = s.tabs.find((tab) => tab.id === s.activeTabId);
+      if (!activeTab) return [];
+      return activeTab.zoomedPaneId ? [activeTab.zoomedPaneId] : collectLeafPaneIds(activeTab.root);
+    }),
+  );
   const canClose = useTerminalStore((s) => canClosePaneInWorkspace(s.tabs, s.panes, paneId));
   const focusPane = useTerminalStore((s) => s.focusPane);
   const toggleZoomPane = useTerminalStore((s) => s.toggleZoomPane);
@@ -78,6 +84,8 @@ export function PaneFrame({
   const customPresets = useWorkspaceStore((s) => s.projectConfig?.customPresets);
   const requestConfirm = useWorkspaceStore((s) => s.requestConfirm);
   const getPresetById = usePresetStore((s) => s.getPresetById);
+  const paneRole = useOmniStore((s) => s.paneRoles[paneId] ?? null);
+  const paneStep = useOmniStore((s) => s.paneSteps[paneId] ?? null);
 
   if (!pane) return null;
 
@@ -340,6 +348,43 @@ export function PaneFrame({
               )}
             </span>
           ) : null}
+          {paneRole ? (
+            <span
+              data-testid="pane-role-badge"
+              data-tooltip={paneRole}
+              className="inline-flex max-w-[128px] shrink-0 items-center gap-1 rounded-skin-sm border border-accent/30 bg-accent/10 px-1.5 py-0.5 text-[10px] font-medium text-accent-alt"
+            >
+              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent-alt" />
+              <span className="truncate">{paneRole}</span>
+            </span>
+          ) : null}
+          {paneStep ? (
+            <span
+              data-testid="pane-step-badge"
+              data-tooltip={`${paneStep.current}/${paneStep.total} · ${paneStep.label}`}
+              className="inline-flex max-w-[190px] shrink-0 items-center gap-1.5 rounded-skin-sm border border-subtle bg-surface/80 px-1.5 py-0.5 text-[10px] text-muted tabular-nums-strict"
+            >
+              <span className="font-mono font-medium text-accent-alt">
+                {paneStep.current}/{paneStep.total}
+              </span>
+              <span className="h-[3px] w-6 shrink-0 overflow-hidden rounded-full bg-subtle/45">
+                <span
+                  className="block h-full rounded-full bg-accent-alt transition-[width] duration-200"
+                  style={{
+                    width: `${
+                      paneStep.total > 0
+                        ? Math.max(
+                            0,
+                            Math.min(100, Math.round((paneStep.current / paneStep.total) * 100)),
+                          )
+                        : 0
+                    }%`,
+                  }}
+                />
+              </span>
+              <span className="hidden truncate @[320px]:inline">{paneStep.label}</span>
+            </span>
+          ) : null}
           {pane.worktreeBranch ? (
             <span className="inline-flex max-w-[140px] shrink-0 items-center gap-1 rounded-[4px] border border-subtle bg-surface/80 px-1.5 py-0.5 font-mono text-[10px] text-accent-alt">
               <SkinIcon name="git-changes" size={14} packId={packId} />
@@ -448,7 +493,6 @@ export function PaneFrame({
       </div>
 
       <div className="relative min-h-0 flex-1 overflow-hidden">
-        <PaneDialogueStrip paneId={paneId} isFocused={isFocused} knownPaneIds={knownPaneIds} />
         {pane.mode === 'terminal' && pane.launchSpec ? (
           <XtermPane
             paneId={paneId}
@@ -467,6 +511,7 @@ export function PaneFrame({
         ) : (
           <QuickLauncher paneId={paneId} isFocused={isFocused} />
         )}
+        <PaneDialogueStrip paneId={paneId} isFocused={isFocused} knownPaneIds={visiblePaneIds} />
       </div>
     </div>
   );

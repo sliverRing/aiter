@@ -81,8 +81,9 @@ fn inject_local_control_env(
         let ctl_bin = crate::services::omni::runtime_shims::resolve_sidecar_binary("aiter-ctl");
         let mcp_bin = crate::services::omni::runtime_shims::resolve_sidecar_binary("aiter-mcp");
         let app_bin = std::env::current_exe().ok();
+        let runtime_dir = crate::services::platform::resolve_app_data_dir().join("runtime");
         if let Ok(bin_dir) = crate::services::omni::runtime_shims::ensure_runtime_bin_shims(
-            &std::env::temp_dir(),
+            &runtime_dir,
             ctl_bin.as_deref(),
             mcp_bin.as_deref(),
             app_bin.as_deref(),
@@ -99,6 +100,11 @@ fn inject_local_control_env(
     } else {
         env_map.remove("AITER_OMNI_BIN_DIR");
         env_map.remove("AITER_OMNI_AUTO_MOUNT");
+        env_map.remove("AITER_CTL_SOCKET");
+        env_map.remove("AITER_CTL_TOKEN");
+        env_map.remove("AITER_OMNI_HTTP_URL");
+        env_map.remove("AITER_IDE_BRIDGE_URL");
+        env_map.remove("AITER_IDE_BRIDGE_TOKEN");
     }
     env_map
         .entry("AITER_WINDOW_LABEL".to_string())

@@ -328,6 +328,7 @@ class LspClientManager {
   private pending = new Map<string, PendingRpc>();
   private diagnosticsByUri = new Map<string, LspRawDiagnostic[]>();
   private diagListeners = new Map<string, Set<(items: LspRawDiagnostic[]) => void>>();
+  private anyDiagListeners = new Set<() => void>();
   private statusListeners = new Set<(key: string, status: LspUiStatus) => void>();
   private listening = false;
   private listenPromise: Promise<void> | null = null;
@@ -393,6 +394,7 @@ class LspClientManager {
         if (listeners) {
           for (const cb of listeners) cb(items);
         }
+        for (const cb of this.anyDiagListeners) cb();
       }
     }
   }
@@ -547,6 +549,13 @@ class LspClientManager {
     cb(this.getStatus(projectRoot, relPath));
     return () => {
       this.statusListeners.delete(handler);
+    };
+  }
+
+  subscribeAnyDiagnostics(cb: () => void): () => void {
+    this.anyDiagListeners.add(cb);
+    return () => {
+      this.anyDiagListeners.delete(cb);
     };
   }
 

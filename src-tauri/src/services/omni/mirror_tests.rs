@@ -239,6 +239,96 @@ fn resolve_whoami_supports_exact_and_cwd_fallback() -> Result<(), Box<dyn std::e
 }
 
 #[test]
+fn resolve_whoami_with_pids_picks_exact_pane_among_same_cwd_peers(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::contracts::{
+        OmniGlassSnapshot, OmniPaneMirrorInput, OmniPaneMode, OmniSplitNode, OmniTabMirror,
+        OmniWindowMirrorSyncRequest, PaneStatus, WorkspaceKind,
+    };
+    use crate::services::pty_service::PtyRuntimeSnapshot;
+
+    let registry = WorkspaceMirrorRegistry::default();
+    let pty = MockPtyManager::default();
+    for (pty_id, pane_id, preset_id, pid) in [
+        ("pty-shell", "p-shell", "shell", 1001_u32),
+        ("pty-c1", "p-c1", "codex", 2002_u32),
+        ("pty-c2", "p-c2", "codex", 3003_u32),
+    ] {
+        pty.insert_runtime(PtyRuntimeSnapshot {
+            pty_id: pty_id.to_string(),
+            window_label: "main".to_string(),
+            pane_id: Some(pane_id.to_string()),
+            preset_id: Some(preset_id.to_string()),
+            ssh_host_id: None,
+            pid: Some(pid),
+            live_cwd: Some("/repo/shared".to_string()),
+            status: PaneStatus::Running,
+            detected_ports: vec![],
+            last_command_exit_code: None,
+            buffer_cursor: 0,
+        });
+    }
+    let pane_input = |pane_id: &str, pty_id: &str, preset: &str| OmniPaneMirrorInput {
+        pane_id: pane_id.to_string(),
+        tab_id: "tab-1".to_string(),
+        mode: OmniPaneMode::Terminal,
+        pty_id: Some(pty_id.to_string()),
+        title: pane_id.to_string(),
+        preset_id: Some(preset.to_string()),
+        status: PaneStatus::Running,
+        live_cwd: Some("/repo/shared".to_string()),
+        worktree_root: None,
+        worktree_branch: None,
+        ssh_host_id: None,
+        ssh_env_tag: None,
+        docker_container_id: None,
+        active_ports: vec![],
+        exit_code: None,
+        unread_attention: false,
+        attention_kind: None,
+        human_last_input_at_ms: None,
+        human_locked: false,
+    };
+    registry.sync_window(OmniWindowMirrorSyncRequest {
+        window_label: "main".to_string(),
+        workspace_kind: WorkspaceKind::LocalProject,
+        project_root: Some("/repo/shared".to_string()),
+        window_focused: true,
+        sidebar_view: "tree".to_string(),
+        sidebar_collapsed: false,
+        active_tab_id: Some("tab-1".to_string()),
+        tabs: vec![OmniTabMirror {
+            id: "tab-1".to_string(),
+            title: "Main".to_string(),
+            root: OmniSplitNode::Leaf {
+                pane_id: "p-shell".to_string(),
+            },
+            focused_pane_id: "p-shell".to_string(),
+            zoomed_pane_id: None,
+            pane_ids: vec![
+                "p-shell".to_string(),
+                "p-c1".to_string(),
+                "p-c2".to_string(),
+            ],
+        }],
+        panes: vec![
+            pane_input("p-shell", "pty-shell", "shell"),
+            pane_input("p-c1", "pty-c1", "codex"),
+            pane_input("p-c2", "pty-c2", "codex"),
+        ],
+        glass: OmniGlassSnapshot::default(),
+        synced_at_ms: 100,
+    });
+
+    let matched = registry
+        .resolve_whoami_with_pids(&pty, None, None, Some("/repo/shared"), &[9999, 3003, 100])
+        .ok_or("caller_pids should resolve p-c2")?;
+    assert_eq!(matched.pane_id, "p-c2");
+    assert_eq!(matched.pty_id.as_deref(), Some("pty-c2"));
+    Ok(())
+}
+
+#[test]
 fn human_activity_redaction_grep_and_cleanup_work() -> Result<(), Box<dyn std::error::Error>> {
     let registry = WorkspaceMirrorRegistry::default();
     let pty = MockPtyManager::default();

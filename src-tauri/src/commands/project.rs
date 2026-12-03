@@ -254,6 +254,9 @@ pub async fn window_close_cleanup(
     state.fs_watcher.unwatch_window(&window_label);
     state.window_registry.remove_window(&window_label);
     state.ide_bridge.remove_window(&window_label);
+    state.omni_dialogue.cancel_window(&window_label);
+    state.omni_mirror.remove_window(&window_label);
+    state.omni_bus.remove_window(&window_label);
     crate::sync_live_window_session(&app);
     let pty_manager = Arc::clone(&state.pty_manager);
     tauri::async_runtime::spawn_blocking(move || pty_manager.kill_by_window(&window_label))

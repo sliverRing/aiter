@@ -248,7 +248,7 @@ fn sync_default_test_windows(mirror: &WorkspaceMirrorRegistry) {
             ),
             pane(
                 "p-prod",
-                "tab-1",
+                "tab-prod",
                 Some("pty-prod"),
                 PaneStatus::Idle,
                 true,
@@ -256,7 +256,7 @@ fn sync_default_test_windows(mirror: &WorkspaceMirrorRegistry) {
             ),
             pane(
                 "p-human",
-                "tab-1",
+                "tab-human",
                 Some("pty-human"),
                 PaneStatus::Idle,
                 false,
@@ -306,7 +306,9 @@ fn setup_dispatcher() -> TestHarness {
             Arc::new(AtomicBool::new(false)),
         )
         .with_dialogue(Arc::clone(&dialogue))
-        .with_l2_timeout(Duration::from_millis(30)),
+        .with_l2_timeout(Duration::from_millis(30))
+        .with_spawn_ready_timeout(Duration::ZERO)
+        .with_submit_delay(Duration::ZERO),
     );
     sync_default_test_windows(&mirror);
     TestHarness {
@@ -329,7 +331,7 @@ fn dispatcher_enforces_prod_human_cross_window_destructive_and_spawn_limit_fuses
     let meta = OmniRequestMeta {
         caller_window: Some("main".to_string()),
         caller_pane_id: Some("p-caller".to_string()),
-        caller_cwd: None,
+        ..OmniRequestMeta::default()
     };
 
     let prod_err = dispatcher
@@ -379,7 +381,7 @@ fn dispatcher_enforces_prod_human_cross_window_destructive_and_spawn_limit_fuses
     dispatcher.dispatch(
         host.as_ref(),
         "omni_pane_send",
-        &json!({ "paneId": "p-idle", "text": "pwd" }),
+        &json!({ "paneId": "p-caller", "text": "pwd" }),
         &meta,
     )?;
     let writes = pty.take_writes();
@@ -419,7 +421,7 @@ fn dispatcher_handles_pane_wait_and_glass_and_context_inspect() -> Result<(), St
     let meta = OmniRequestMeta {
         caller_window: Some("main".to_string()),
         caller_pane_id: Some("p-caller".to_string()),
-        caller_cwd: None,
+        ..OmniRequestMeta::default()
     };
 
     pty.set_runtime(PtyRuntimeSnapshot {
@@ -484,13 +486,13 @@ fn pane_send_cursor_prevents_fast_wait_race_and_tab_create_plus_pane_close_work(
     let meta = OmniRequestMeta {
         caller_window: Some("main".to_string()),
         caller_pane_id: Some("p-caller".to_string()),
-        caller_cwd: None,
+        ..OmniRequestMeta::default()
     };
 
     pty.set_runtime(PtyRuntimeSnapshot {
-        pty_id: "pty-idle".to_string(),
+        pty_id: "pty-caller".to_string(),
         window_label: "main".to_string(),
-        pane_id: Some("p-idle".to_string()),
+        pane_id: Some("p-caller".to_string()),
         preset_id: Some("shell".to_string()),
         ssh_host_id: None,
         pid: Some(1234),
@@ -504,14 +506,14 @@ fn pane_send_cursor_prevents_fast_wait_race_and_tab_create_plus_pane_close_work(
     let send_res = dispatcher.dispatch(
         host.as_ref(),
         "omni_pane_send",
-        &json!({ "paneId": "p-idle", "text": "echo FAST" }),
+        &json!({ "paneId": "p-caller", "text": "echo FAST" }),
         &meta,
     )?;
     assert_eq!(send_res["cursor"], 5);
 
     // Simulate command finishing and mirror cursor jumping to 6 before `pane_wait` starts.
     pty.set_slice(PtyReadSlice {
-        pty_id: "pty-idle".to_string(),
+        pty_id: "pty-caller".to_string(),
         lines: vec!["FAST-DONE".to_string()],
         next_cursor: 6,
         truncated: false,
@@ -520,7 +522,7 @@ fn pane_send_cursor_prevents_fast_wait_race_and_tab_create_plus_pane_close_work(
     let wait_res = dispatcher.dispatch(
         host.as_ref(),
         "omni_pane_wait",
-        &json!({ "paneId": "p-idle", "until": "pattern", "pattern": "FAST-DONE", "timeoutSec": 1 }),
+        &json!({ "paneId": "p-caller", "until": "pattern", "pattern": "FAST-DONE", "timeoutSec": 1 }),
         &meta,
     )?;
     assert_eq!(wait_res["matched"], true);
@@ -571,7 +573,7 @@ fn ui_ask_and_notify_roundtrip() -> Result<(), String> {
     let meta = OmniRequestMeta {
         caller_window: Some("main".to_string()),
         caller_pane_id: Some("p-caller".to_string()),
-        caller_cwd: None,
+        ..OmniRequestMeta::default()
     };
 
     let d_clone = Arc::clone(&dispatcher);
@@ -610,9 +612,7 @@ fn ui_ask_and_notify_roundtrip() -> Result<(), String> {
             request_id: ask_req_id,
             approved: true,
             selected_option_id: Some("yes".to_string()),
-            text: None,
-            grant_for_session: false,
-            grant_scope: None,
+            ..Default::default()
         })
         .map_err(|e| format!("{e:?}"))?;
     let ask_res = ask_handle
@@ -642,7 +642,7 @@ fn ui_review_roundtrip() -> Result<(), String> {
     let meta = OmniRequestMeta {
         caller_window: Some("main".to_string()),
         caller_pane_id: Some("p-caller".to_string()),
-        caller_cwd: None,
+        ..OmniRequestMeta::default()
     };
 
     let rev_handle = thread::spawn({
@@ -686,5 +686,115 @@ fn ui_review_roundtrip() -> Result<(), String> {
         .map_err(|_| "rev join failed".to_string())??;
     assert_eq!(rev_res["approved"], true);
     assert_eq!(rev_res["summaryComment"], "LGTM");
+    Ok(())
+}
+
+#[test]
+fn tab_zoom_and_close_worktree_flag_work() -> Result<(), String> {
+    let TestHarness {
+        dispatcher, host, ..
+    } = setup_dispatcher();
+    let meta = OmniRequestMeta {
+        caller_window: Some("main".to_string()),
+        caller_pane_id: Some("p-caller".to_string()),
+        ..OmniRequestMeta::default()
+    };
+
+    let zoom_res = dispatcher.dispatch(
+        host.as_ref(),
+        "omni_tab_control",
+        &json!({ "action": "zoom", "paneId": "p-idle" }),
+        &meta,
+    )?;
+    assert_eq!(zoom_res["action"], "zoom");
+    assert_eq!(zoom_res["paneId"], "p-idle");
+
+    let close_res = dispatcher.dispatch(
+        host.as_ref(),
+        "omni_pane_close",
+        &json!({ "paneId": "p-idle", "removeWorktree": true }),
+        &meta,
+    )?;
+    assert_eq!(close_res["closed"], true);
+    assert_eq!(close_res["worktreeRemoved"], false);
+    Ok(())
+}
+
+#[test]
+fn ui_ask_multi_context_file_and_progress_notify_work() -> Result<(), String> {
+    let TestHarness {
+        dispatcher,
+        host,
+        dialogue,
+        ..
+    } = setup_dispatcher();
+    let meta = OmniRequestMeta {
+        caller_window: Some("main".to_string()),
+        caller_pane_id: Some("p-caller".to_string()),
+        ..OmniRequestMeta::default()
+    };
+
+    let ask_handle = thread::spawn({
+        let d_ask = Arc::clone(&dispatcher);
+        let h_ask = Arc::clone(&host);
+        let m_ask = meta.clone();
+        move || {
+            d_ask.dispatch(
+                h_ask.as_ref(),
+                "omni_ui_ask",
+                &json!({
+                    "title": "Select modules",
+                    "kind": "multi",
+                    "options": [{ "id": "a", "label": "A" }, { "id": "b", "label": "B" }],
+                    "contextFile": "src/App.tsx",
+                    "timeoutSec": 5
+                }),
+                &m_ask,
+            )
+        }
+    });
+    let ask_req_id = loop {
+        let maybe = host
+            .dialogues
+            .lock()
+            .ok()
+            .and_then(|g| g.last().map(|(_, e)| e.request_id.clone()));
+        if let Some(id) = maybe {
+            break id;
+        }
+        thread::sleep(Duration::from_millis(5));
+    };
+    dialogue
+        .resolve_ask(OmniDialogueReplyRequest {
+            request_id: ask_req_id,
+            approved: true,
+            selected_option_ids: vec!["a".to_string(), "b".to_string()],
+            ..Default::default()
+        })
+        .map_err(|e| format!("{e:?}"))?;
+    let ask_res = ask_handle
+        .join()
+        .map_err(|_| "ask join failed".to_string())??;
+    assert_eq!(ask_res["selectedOptionIds"], json!(["a", "b"]));
+
+    let emitted = host.emitted.lock().map_or_default(|g| g.clone());
+    assert!(emitted
+        .iter()
+        .any(|(_, e)| e.kind == "glass_open" && e.path.as_deref() == Some("src/App.tsx")));
+
+    let prog_res = dispatcher.dispatch(
+        host.as_ref(),
+        "omni_ui_notify",
+        &json!({
+            "title": "Running cargo test",
+            "level": "progress",
+            "paneId": "p-idle",
+            "stepCurrent": 2,
+            "stepTotal": 4
+        }),
+        &meta,
+    )?;
+    assert_eq!(prog_res["stepCurrent"], 2);
+    assert_eq!(prog_res["stepTotal"], 4);
     Ok(())
 }

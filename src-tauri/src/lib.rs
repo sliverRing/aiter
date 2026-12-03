@@ -222,6 +222,7 @@ pub struct AppState {
     pub ide_bridge: services::ide_bridge::IdeBridgeHandle,
     pub omni_mirror: Arc<services::omni::WorkspaceMirrorRegistry>,
     pub omni_dialogue: Arc<services::omni::OmniDialogueBroker>,
+    pub omni_bus: Arc<services::omni::OmniAgentBus>,
 }
 
 pub(crate) fn collect_open_workspace_windows(
@@ -327,6 +328,7 @@ fn cleanup_window_resources(window: &tauri::Window) {
     state.window_registry.remove_window(&label);
     state.omni_mirror.remove_window(&label);
     state.omni_dialogue.cancel_window(&label);
+    state.omni_bus.remove_window(&label);
     state.ide_bridge.remove_window(&label);
     state
         .ide_bridge
@@ -506,6 +508,7 @@ fn setup_app(
         ide_bridge,
         omni_mirror: Arc::new(services::omni::WorkspaceMirrorRegistry::default()),
         omni_dialogue: Arc::new(services::omni::OmniDialogueBroker::new()),
+        omni_bus: Arc::new(services::omni::OmniAgentBus::new()),
     });
     let _ = shell::tray::sync_tray(
         app.handle(),

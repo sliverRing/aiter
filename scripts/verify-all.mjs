@@ -54,7 +54,9 @@ function checkBrandHygiene() {
       }
       const lines = fs.readFileSync(file, 'utf8').split('\n');
       lines.forEach((line, idx) => {
-        if (/gemini(?!(?:\/|\\{1,4})antigravity)/i.test(line)) {
+        if (
+          /gemini(?!(?:\/|\\{1,4})(?:antigravity|config(?:\/|\\{1,4})mcp_config\.json))/i.test(line)
+        ) {
           forbiddenCliViolations.push(`${rel}:${idx + 1}: ${line.trim()}`);
         }
         if (rel.startsWith('src/core/contracts/generated/')) return;

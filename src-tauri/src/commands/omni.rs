@@ -23,7 +23,9 @@ pub async fn omni_mirror_sync(
             ),
         ));
     }
-    state.omni_mirror.sync_window(req);
+    for removed_pane_id in state.omni_mirror.sync_window(req) {
+        state.omni_bus.remove_pane(&removed_pane_id);
+    }
     Ok(())
 }
 

@@ -10,7 +10,7 @@ fn main() {
     if aiter_lib::services::ssh_askpass::has_askpass_env() {
         std::process::exit(aiter_lib::services::ssh_askpass::redeem_askpass_from_env());
     }
-    let slice = if args.first().map(String::as_str) == Some("ctl") {
+    let slice = if args.first().is_some_and(|a| a.eq_ignore_ascii_case("ctl")) {
         &args[1..]
     } else {
         &args[..]

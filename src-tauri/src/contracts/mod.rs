@@ -9,6 +9,7 @@ pub mod history;
 pub mod layout;
 pub mod lsp;
 pub mod omni;
+pub mod omni_bus;
 pub mod peek;
 pub mod peer_link;
 pub mod platform;
@@ -30,6 +31,7 @@ pub use history::*;
 pub use layout::*;
 pub use lsp::*;
 pub use omni::*;
+pub use omni_bus::*;
 pub use peek::*;
 pub use peer_link::*;
 pub use platform::*;
@@ -76,22 +78,24 @@ mod bindings {
         IdeContextSyncRequest, IdeDiagnosticItem, IdeSelectionRange, ImagePreviewResult,
         InstallRecipe, KvmCorner, KvmEdgeSide, KvmModifierProfile, LayoutCommandEvent,
         LocalePreference, LoginStartupStatus, LspDetectItem, LspRpcRecvEvent, LspServerId,
-        LspStartResult, MutationReceipt, OmniActionEvent, OmniContextInspectResult,
-        OmniDialogueAskResult, OmniDialogueKind, OmniDialogueOption, OmniDialoguePromptEvent,
-        OmniDialogueReplyRequest, OmniGlassSnapshot, OmniGlassTabSummary, OmniNotifyEvent,
-        OmniPaneMirrorInput, OmniPaneMode, OmniPaneReadResult, OmniPaneSendResult,
-        OmniPaneSnapshot, OmniPaneSpawnResult, OmniPaneWaitResult, OmniReviewLineComment,
-        OmniReviewPromptEvent, OmniReviewReplyRequest, OmniReviewResult, OmniSplitNode,
-        OmniTabMirror, OmniWhoamiResponse, OmniWindowMirrorSyncRequest, OmniWindowSnapshot,
-        OmniWorkspaceSnapshot, PairingSessionView, PaneStatus, PathRegisterPlan,
-        PathRegisterResult, PeekDetachedClosedEvent, PeekInjectEvent, PeekInjectKind,
-        PeekOpenFileEvent, PeekViewMode, PeerBeamItem, PeerBeamKind, PeerBeamSendRequest,
-        PeerCapabilityScope, PeerGrantUpdateRequest, PeerKvmStatus, PeerLatencyUpdate,
-        PeerLinkStatusSnapshot, PeerPairingDirection, PeerPairingPhase, PeerRouteKind,
-        PlatformStatus, PresetInstallRecipes, ProgressState, ProjectConfig, ProjectConfigPatch,
-        ProjectLastLayout, ProjectSummary, PromptSnippet, PtyExitEvent, PtyOscCwdEvent,
-        PtyProgress, PtySpawnRequest, PtySpawnResponse, PtyStatusEvent, PtyTailResponse,
-        QueryColumnMeta, QueryResultSet, RemoteSendToAiEvent, SavedClipboardImage,
+        LspStartResult, MutationReceipt, OmniActionEvent, OmniAgentInboxResult, OmniAgentMessage,
+        OmniAgentMessageKind, OmniAgentProfile, OmniAgentSendResult, OmniBoardTask,
+        OmniBoardTaskResult, OmniBoardTaskStatus, OmniContextInspectResult, OmniDialogueAskResult,
+        OmniDialogueKind, OmniDialogueOption, OmniDialoguePromptEvent, OmniDialogueReplyRequest,
+        OmniFileLease, OmniFileLeaseConflict, OmniFileLeaseResult, OmniGlassSnapshot,
+        OmniGlassTabSummary, OmniNotifyEvent, OmniPaneMirrorInput, OmniPaneMode,
+        OmniPaneReadResult, OmniPaneSendResult, OmniPaneSnapshot, OmniPaneSpawnResult,
+        OmniPaneWaitResult, OmniReviewLineComment, OmniReviewPromptEvent, OmniReviewReplyRequest,
+        OmniReviewResult, OmniSplitNode, OmniTabMirror, OmniWhoamiResponse,
+        OmniWindowMirrorSyncRequest, OmniWindowSnapshot, OmniWorkspaceSnapshot, PairingSessionView,
+        PaneStatus, PathRegisterPlan, PathRegisterResult, PeekDetachedClosedEvent, PeekInjectEvent,
+        PeekInjectKind, PeekOpenFileEvent, PeekViewMode, PeerBeamItem, PeerBeamKind,
+        PeerBeamSendRequest, PeerCapabilityScope, PeerGrantUpdateRequest, PeerKvmStatus,
+        PeerLatencyUpdate, PeerLinkStatusSnapshot, PeerPairingDirection, PeerPairingPhase,
+        PeerRouteKind, PlatformStatus, PresetInstallRecipes, ProgressState, ProjectConfig,
+        ProjectConfigPatch, ProjectLastLayout, ProjectSummary, PromptSnippet, PtyExitEvent,
+        PtyOscCwdEvent, PtyProgress, PtySpawnRequest, PtySpawnResponse, PtyStatusEvent,
+        PtyTailResponse, QueryColumnMeta, QueryResultSet, RemoteSendToAiEvent, SavedClipboardImage,
         SavedWindowEntry, SessionCliKind, SftpBindHostResult, SftpTransferResult, SkinDefinition,
         SplitLayoutNode, SshAuthMethod, SshConfigHostPatchRequest, SshDiscoveredHost, SshEnvTag,
         SshHostConfig, SshHostRole, SshHostSaveRequest, SshHostSource, SshHostStats,
@@ -343,6 +347,17 @@ mod bindings {
         OmniReviewReplyRequest::export_all(&cfg)?;
         OmniReviewResult::export_all(&cfg)?;
         OmniNotifyEvent::export_all(&cfg)?;
+        OmniAgentProfile::export_all(&cfg)?;
+        OmniAgentMessageKind::export_all(&cfg)?;
+        OmniAgentMessage::export_all(&cfg)?;
+        OmniAgentSendResult::export_all(&cfg)?;
+        OmniAgentInboxResult::export_all(&cfg)?;
+        OmniBoardTaskStatus::export_all(&cfg)?;
+        OmniBoardTask::export_all(&cfg)?;
+        OmniBoardTaskResult::export_all(&cfg)?;
+        OmniFileLease::export_all(&cfg)?;
+        OmniFileLeaseConflict::export_all(&cfg)?;
+        OmniFileLeaseResult::export_all(&cfg)?;
         Ok(())
     }
 }

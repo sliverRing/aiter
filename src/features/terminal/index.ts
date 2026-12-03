@@ -11,6 +11,13 @@ export { useDraftStore } from './draftStore';
 export { PaneFrame } from './PaneFrame';
 export { PaneSplitButtons, type PaneSplitChecks } from './PaneSplitButtons';
 export { createPromptTitleTracker, summarizePromptForTitle } from './promptTitleTracker';
+export {
+  clearPaneReadiness,
+  getPaneReadiness,
+  type PaneReadinessSnapshot,
+  recordPaneOutput,
+  subscribePaneReadiness,
+} from './ptyReadiness';
 export { QuickLauncher } from './QuickLauncher';
 export { QuickTerminalView } from './QuickTerminalView';
 export { SplitTreeView } from './SplitTreeView';

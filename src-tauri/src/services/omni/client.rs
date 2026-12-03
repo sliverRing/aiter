@@ -16,6 +16,9 @@ pub struct OmniCallContext {
     pub caller_window: Option<String>,
     pub caller_pane_id: Option<String>,
     pub caller_cwd: Option<String>,
+    pub caller_pids: Vec<u32>,
+    pub mcp_request_id: Option<String>,
+    pub require_aiter_context: bool,
 }
 
 fn non_empty_trimmed(val: Option<String>) -> Option<String> {
@@ -36,6 +39,9 @@ impl OmniCallContext {
             caller_cwd: std::env::current_dir()
                 .ok()
                 .map(|p| p.to_string_lossy().to_string()),
+            caller_pids: super::caller_pid::cached_ancestor_pids(),
+            mcp_request_id: None,
+            require_aiter_context: false,
         }
     }
 }
@@ -47,6 +53,44 @@ pub struct ResolvedOmniEndpoint {
     pub token: String,
 }
 
+fn is_process_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        crate::services::windows_job::is_process_alive(pid)
+    }
+    #[cfg(unix)]
+    {
+        match std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .output()
+        {
+            Ok(out) => {
+                out.status.success()
+                    || String::from_utf8_lossy(&out.stderr).contains("Operation not permitted")
+            }
+            Err(_) => false,
+        }
+    }
+    #[cfg(not(any(unix, target_os = "windows")))]
+    {
+        true
+    }
+}
+
+fn live_endpoint_record(data_dir: &Path) -> Option<super::endpoint::OmniEndpointRecord> {
+    let rec = read_endpoint_record(data_dir)?;
+    if is_process_alive(rec.pid) {
+        Some(rec)
+    } else {
+        None
+    }
+}
+
 pub fn resolve_endpoint(data_dir: &Path) -> Result<ResolvedOmniEndpoint, String> {
     let env_token = env_non_empty("AITER_CTL_TOKEN");
     let env_socket = env_non_empty("AITER_CTL_SOCKET");
@@ -54,7 +98,7 @@ pub fn resolve_endpoint(data_dir: &Path) -> Result<ResolvedOmniEndpoint, String>
 
     if let Some(token) = env_token {
         if env_http.is_none() {
-            if let Some(rec) = read_endpoint_record(data_dir) {
+            if let Some(rec) = live_endpoint_record(data_dir) {
                 if rec.token == token {
                     env_http = non_empty_trimmed(rec.http_url);
                 }
@@ -69,7 +113,7 @@ pub fn resolve_endpoint(data_dir: &Path) -> Result<ResolvedOmniEndpoint, String>
         }
     }
 
-    if let Some(rec) = read_endpoint_record(data_dir) {
+    if let Some(rec) = live_endpoint_record(data_dir) {
         let socket_path = non_empty_trimmed(rec.socket_path);
         let http_url = non_empty_trimmed(rec.http_url);
         if socket_path.is_some() || http_url.is_some() {
@@ -136,12 +180,14 @@ fn send_via_socket(sock: &str, line: &str, timeout: Duration) -> SocketOutcome {
 
 #[cfg(windows)]
 fn send_via_socket(sock: &str, line: &str, _timeout: Duration) -> SocketOutcome {
+    use crate::shell::windows_pipe::PipeRequestError;
     match crate::shell::windows_pipe::send_pipe_request(Path::new(sock), line) {
         Ok(reply) if reply.trim().is_empty() => {
             SocketOutcome::Responded(Err("empty response from Omni pipe".to_string()))
         }
         Ok(reply) => SocketOutcome::Responded(parse_ctl_envelope(&reply)),
-        Err(err) => SocketOutcome::TransportUnavailable(err.to_string()),
+        Err(PipeRequestError::Connect(err)) => SocketOutcome::TransportUnavailable(err),
+        Err(PipeRequestError::Io(err)) => SocketOutcome::Responded(Err(err)),
     }
 }
 
@@ -266,6 +312,12 @@ pub fn build_omni_payload(
     }
     if let Some(ref cwd) = ctx.caller_cwd {
         obj.insert("callerCwd".to_string(), json!(cwd));
+    }
+    if !ctx.caller_pids.is_empty() {
+        obj.insert("callerPids".to_string(), json!(ctx.caller_pids));
+    }
+    if let Some(ref req_id) = ctx.mcp_request_id {
+        obj.insert("mcpRequestId".to_string(), json!(req_id));
     }
     Value::Object(obj)
 }

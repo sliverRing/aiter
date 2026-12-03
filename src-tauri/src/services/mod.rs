@@ -32,6 +32,7 @@ pub mod platform;
 pub mod presets_builtin;
 pub(crate) mod pty_launch;
 pub mod pty_runner;
+pub mod pty_screen;
 pub mod pty_service;
 pub mod sftp_provider;
 pub mod sftp_subsystem;

@@ -42,11 +42,32 @@ pub fn runtime_bin_dir(temp_root: &Path) -> PathBuf {
 }
 
 fn ensure_owner_dir(dir: &Path) -> Result<(), AppError> {
+    if let Ok(meta) = fs::symlink_metadata(dir) {
+        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+            return Err(AppError::new(
+                ErrorCode::FsError,
+                format!(
+                    "Refusing non-directory or symlink runtime path: {}",
+                    dir.display()
+                ),
+            ));
+        }
+    }
     fs::create_dir_all(dir).map_err(|e| AppError::new(ErrorCode::FsError, e.to_string()))?;
+    let meta =
+        fs::symlink_metadata(dir).map_err(|e| AppError::new(ErrorCode::FsError, e.to_string()))?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+        return Err(AppError::new(
+            ErrorCode::FsError,
+            format!("Runtime directory must not be a symlink: {}", dir.display()),
+        ));
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+        // `chmod 0700` fails closed unless the effective UID owns `dir`.
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+            .map_err(|e| AppError::new(ErrorCode::FsError, e.to_string()))?;
     }
     Ok(())
 }
@@ -131,30 +152,36 @@ fn render_posix_aiter_shim(ctl_bin: Option<&Path>, app_bin: Option<&Path>) -> Op
         }
         (Some(ctl), None) => {
             let ctl_q = shell_quote(&ctl.to_string_lossy().replace('\\', "/"));
-            Some(format!(
-                "#!/bin/sh\nif [ \"${{1:-}}\" = \"ctl\" ]; then\n  shift\n  exec {ctl_q} \"$@\"\nfi\nprintf 'aiter: desktop binary unavailable in this context\\n' >&2\nexit 1\n"
-            ))
+            if cfg!(windows) {
+                Some(format!(
+                    "#!/bin/sh\nif [ \"${{1:-}}\" = \"ctl\" ]; then\n  shift\n  TARGET={ctl_q}\n  if command -v cygpath >/dev/null 2>&1; then TARGET=$(cygpath -u \"$TARGET\"); fi\n  exec \"$TARGET\" \"$@\"\nfi\nprintf 'aiter: desktop binary unavailable in this context\\n' >&2\nexit 1\n"
+                ))
+            } else {
+                Some(format!(
+                    "#!/bin/sh\nif [ \"${{1:-}}\" = \"ctl\" ]; then\n  shift\n  exec {ctl_q} \"$@\"\nfi\nprintf 'aiter: desktop binary unavailable in this context\\n' >&2\nexit 1\n"
+                ))
+            }
         }
         (None, Some(app)) => Some(render_posix_exec_shim(app)),
         (None, None) => None,
     }
 }
 
-#[cfg(windows)]
+#[cfg_attr(not(windows), allow(dead_code))]
 fn cmd_path_str(target: &Path) -> String {
-    target.to_string_lossy().replace('"', "")
+    target.to_string_lossy().replace('"', "").replace('%', "%%")
 }
 
 #[cfg(windows)]
 fn render_windows_aiter_cmd(ctl_bin: Option<&Path>, app_bin: Option<&Path>) -> Option<String> {
     match (ctl_bin, app_bin) {
         (Some(ctl), Some(app)) => Some(format!(
-            "@echo off\r\nif /I \"%~1\"==\"ctl\" (\r\n  \"{}\" %*\r\n  exit /b %ERRORLEVEL%\r\n)\r\n\"{}\" %*\r\nexit /b %ERRORLEVEL%\r\n",
-            cmd_path_str(ctl),
-            cmd_path_str(app)
+            "@echo off\r\nif /I \"%~1\"==\"ctl\" goto :ctl\r\n\"{}\" %*\r\nexit /b %ERRORLEVEL%\r\n:ctl\r\n\"{}\" %*\r\nexit /b %ERRORLEVEL%\r\n",
+            cmd_path_str(app),
+            cmd_path_str(ctl)
         )),
         (Some(ctl), None) => Some(format!(
-            "@echo off\r\nif /I \"%~1\"==\"ctl\" (\r\n  \"{}\" %*\r\n  exit /b %ERRORLEVEL%\r\n)\r\nexit /b 1\r\n",
+            "@echo off\r\nif /I \"%~1\"==\"ctl\" goto :ctl\r\nexit /b 1\r\n:ctl\r\n\"{}\" %*\r\nexit /b %ERRORLEVEL%\r\n",
             cmd_path_str(ctl)
         )),
         (None, Some(app)) => Some(format!(

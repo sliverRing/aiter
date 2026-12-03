@@ -26,8 +26,22 @@ export function useOmniActionListener(): void {
         openOmniReviewTarget(evt.path, evt.diffMode);
       }),
       subscribeTauriEvent(onOmniNotify, (evt) => {
-        const text = evt.body ? `${evt.title}: ${evt.body}` : evt.title;
-        showToast(text, evt.level === 'error' ? 'error' : 'info');
+        if (evt.paneId && (evt.stepTotal !== null || evt.level === 'progress')) {
+          const store = useOmniStore.getState();
+          if (evt.stepTotal === 0 || (evt.stepCurrent === 0 && evt.stepTotal === null)) {
+            store.clearPaneStep(evt.paneId);
+          } else if (evt.stepCurrent !== null && evt.stepTotal !== null && evt.stepTotal > 0) {
+            store.setPaneStep(evt.paneId, {
+              current: evt.stepCurrent,
+              total: evt.stepTotal,
+              label: evt.title,
+            });
+          }
+        }
+        if (evt.level !== 'progress') {
+          const text = evt.body ? `${evt.title}: ${evt.body}` : evt.title;
+          showToast(text, evt.level === 'error' ? 'error' : 'info');
+        }
         if (evt.osNotify) {
           void windowNotify(evt.title, evt.body).catch(() => {});
         }
