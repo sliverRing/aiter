@@ -18,7 +18,7 @@
 
 ## Aiter 是什么
 
-当你同时开着 3 个命令行 AI 工具（比如 Claude Code、Codex CLI、Aider）、2 个本地服务进程、1 条远程 SSH 会话，外加顺手查几张开发库表时，传统终端只给你黑框，重型 IDE 又塞满你不需要的插件和内置账号体系。
+当你同时开着 3 个命令行 AI 工具（比如 Claude Code、Codex CLI、OpenCode）、2 个本地服务进程、1 条远程 SSH 会话，外加顺手查几张开发库表时，传统终端只给你黑框，重型 IDE 又塞满你不需要的插件和内置账号体系。
 
 **Aiter** 是一个用 **Rust + Tauri v2** 写的桌面多屏 CLI 工作台。它把**分屏终端、代码速览与 Git 暂存、SSH/SFTP、数据库面板**收进同一个轻量窗口里，专为重度命令行工作流打造。
 
@@ -35,7 +35,7 @@
 | 模块 | 你能直接用它干什么 |
 | :--- | :--- |
 | **多屏 CLI 终端** | 自由横向/纵向分屏、面板单屏放大（`Cmd+Shift+Enter`）、多行草稿箱（`Cmd+E`，支持单面板或当前标签全部分屏广播投递）、剪贴板截图直接粘贴进 CLI、OSC 133 命令块跳转与任务等待提醒。 |
-| **CLI 预设与会话续接** | 开箱支持 **Claude Code**、**Codex CLI**、**Antigravity CLI**、**Aider**、**OpenCode** 五大 CLI 预设与本机历史会话扫描（另含系统默认 Shell 与自定义 CLI 预设），支持文件/行号注入模板、一键精准续接、星标永久归档与跨 CLI 交接。 |
+| **CLI 预设与会话续接** | 开箱支持 **Claude Code**、**Codex CLI**、**Antigravity CLI**、**OpenCode** 四大 CLI 预设与本机历史会话扫描（另含系统默认 Shell 与自定义 CLI 预设），支持文件/行号注入模板、一键精准续接、星标永久归档与跨 CLI 交接。 |
 | **Glass 代码工作面 & Git** | 四栏侧边栏（文件树 / Git 变更 / 全仓搜索 / 数据库）、模糊搜文件（`Cmd+P`）、按需唤醒本机 LSP、文件/块级 Git Stage、分支与 Worktree 切换。 |
 | **SSH 工作台与 SFTP** | 独立 **SSH 远程工作台**窗口（左侧资产与跟随目录 SFTP 树 + 右侧多屏终端）与项目级按需关联（`Cmd+Shift+S`），支持四角色自动识别（`server` / `bastion` / `sftp-only` / `git-identity` 自动降噪）、系统钥匙串凭据隔离、`PROD` 远端文件默认只读锁、本地端口转发隧道与 Docker 容器直连。 |
 | **数据库工作台** | 支持独立数据库工作台窗口与项目侧边栏面板（`Cmd+Opt+B`），原生直连 **PostgreSQL、MySQL、SQLite、Redis**（另支持按需扩展 DuckDB、ClickHouse、MongoDB、SQL Server），支持 `.env` / `docker-compose.yml` 自动发现、可视化表结构设计与 ER 图、SQL 变更预览、生产写锁保护及只读 `aiter-mcp` 服务。 |

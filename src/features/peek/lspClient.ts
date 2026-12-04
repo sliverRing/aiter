@@ -1,9 +1,11 @@
 import type { Completion } from '@codemirror/autocomplete';
-import type { Diagnostic } from '@codemirror/lint';
-import type { Text } from '@codemirror/state';
 
-import type { LspDetectItem, LspRpcRecvEvent, LspServerId } from '@/core/contracts/generated';
-import { resolveFileMetadata } from '@/core/fileRegistry';
+import type {
+  LspDetectItem,
+  LspRpcRecvEvent,
+  LspServerId,
+  OmniLspLocationItem,
+} from '@/core/contracts/generated';
 import {
   getCurrentWindowLabel,
   lspDetect,
@@ -12,285 +14,40 @@ import {
   lspStop,
   onLspRpcRecv,
 } from '@/core/ipc';
+import {
+  detectLspLanguageId,
+  detectLspServerForPath,
+  extractLspLocations,
+  formatLspHoverContent,
+  type LspCompletionItemRaw,
+  type LspRawDiagnostic,
+  type LspUiStatus,
+  mapLspCompletionItem,
+  normalizeFileUriKey,
+  toFileUri,
+} from './lspHelpers';
 
-export type LspUiStatus =
-  | { state: 'off' }
-  | { state: 'unavailable' }
-  | { state: 'starting'; serverId: LspServerId }
-  | { state: 'ready'; serverId: LspServerId; languageLabel: string };
-
-export interface LspCompletionItemRaw {
-  label?: string;
-  detail?: string;
-  kind?: number;
-  insertText?: string;
-  sortText?: string;
-}
-
-export interface LspPosition {
-  line: number;
-  character: number;
-}
-
-export interface LspRange {
-  start: LspPosition;
-  end: LspPosition;
-}
-
-export interface LspRawDiagnostic {
-  range?: LspRange;
-  severity?: number;
-  message?: string;
-  source?: string;
-}
-
-export function detectLspServerForPath(relPath: string): LspServerId | null {
-  return resolveFileMetadata(relPath)?.lspServerId ?? null;
-}
-
-export function detectLspLanguageId(relPath: string): string {
-  return resolveFileMetadata(relPath)?.lspLanguageId ?? 'plaintext';
-}
-
-function stripWindowsVerbatimPrefix(rawPath: string): string {
-  const normalized = rawPath.replace(/\\/g, '/');
-  if (/^\/\/\?\/unc\//i.test(normalized)) {
-    return `//${normalized.slice(8)}`;
-  }
-  if (/^\/\/\?\//.test(normalized)) {
-    return normalized.slice(4);
-  }
-  return normalized;
-}
-
-function trimTrailingSlashPreserveRoot(fsPath: string): string {
-  const normalized = fsPath.replace(/\\/g, '/');
-  if (/^[A-Za-z]:\/+$/.test(normalized)) {
-    return `${normalized.slice(0, 2)}/`;
-  }
-  if (/^[A-Za-z]:$/.test(normalized)) {
-    return `${normalized}/`;
-  }
-  if (normalized === '/' || normalized === '//') {
-    return normalized;
-  }
-  return normalized.replace(/\/+$/, '') || '/';
-}
-
-function normalizeProjectPathForUri(projectRoot: string, relPath: string): string {
-  const cleanRoot = stripWindowsVerbatimPrefix(projectRoot.trim());
-  const normalizedRoot = cleanRoot ? trimTrailingSlashPreserveRoot(cleanRoot) : '';
-  const normalizedRel = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
-  if (!normalizedRel) return normalizedRoot;
-  if (!normalizedRoot) return normalizedRel;
-  return normalizedRoot.endsWith('/')
-    ? `${normalizedRoot}${normalizedRel}`
-    : `${normalizedRoot}/${normalizedRel}`;
-}
-
-function decodeFileUriToPath(uri: string): string | null {
-  if (!/^file:\/\//i.test(uri)) return null;
-  let afterScheme = uri.slice('file://'.length);
-  const cleanVerbatim = stripWindowsVerbatimPrefix(afterScheme);
-  if (cleanVerbatim !== afterScheme) {
-    afterScheme = cleanVerbatim;
-  }
-  let rawPath: string;
-  if (/^localhost(?:[/?#]|$)/i.test(afterScheme)) {
-    rawPath = afterScheme.slice('localhost'.length) || '/';
-  } else if (afterScheme.startsWith('/') || /^[A-Za-z](?::|%3[Aa])/.test(afterScheme)) {
-    rawPath = afterScheme;
-  } else {
-    // UNC authority such as file://server/share/file.ts
-    rawPath = `//${afterScheme}`;
-  }
-  let decoded: string;
-  try {
-    decoded = decodeURIComponent(rawPath);
-  } catch {
-    decoded = rawPath;
-  }
-  decoded = stripWindowsVerbatimPrefix(decoded);
-  if (/^\/[A-Za-z]:(?:\/|$)/.test(decoded)) {
-    decoded = decoded.slice(1);
-  }
-  return decoded;
-}
-
-export function normalizeFileUriKey(uri: string): string {
-  const fsPath = decodeFileUriToPath(uri);
-  if (!fsPath) return uri;
-  const normalized = trimTrailingSlashPreserveRoot(fsPath);
-  const isWindows = /^[A-Za-z]:/.test(normalized) || normalized.startsWith('//');
-  const folded = isWindows ? normalized.toLowerCase() : normalized;
-  if (folded.startsWith('//')) {
-    return `file:${folded}`;
-  }
-  return folded.startsWith('/') ? `file://${folded}` : `file:///${folded}`;
-}
-
-export function toFileUri(projectRoot: string, relPath: string): string {
-  const joined = normalizeProjectPathForUri(projectRoot, relPath);
-  if (joined.startsWith('//')) {
-    const [host = '', ...rest] = joined.slice(2).split('/');
-    const encodedRest = rest.map((seg) => encodeURIComponent(seg)).join('/');
-    return `file://${host}${encodedRest ? `/${encodedRest}` : ''}`;
-  }
-  const encoded = joined
-    .split('/')
-    .map((seg, idx) => (idx === 0 && /^[A-Za-z]:$/.test(seg) ? seg : encodeURIComponent(seg)))
-    .join('/');
-  return encoded.startsWith('/') ? `file://${encoded}` : `file:///${encoded}`;
-}
-
-export function fromFileUriToRelPath(projectRoot: string, uri: string): string | null {
-  const fsPath = decodeFileUriToPath(uri);
-  if (!fsPath) return null;
-  const normalizedRoot = trimTrailingSlashPreserveRoot(
-    stripWindowsVerbatimPrefix(projectRoot.trim()),
-  );
-  const normalizedPath = trimTrailingSlashPreserveRoot(fsPath);
-  const isWindows =
-    /^[A-Za-z]:/.test(normalizedRoot) ||
-    /^[A-Za-z]:/.test(normalizedPath) ||
-    normalizedRoot.startsWith('//') ||
-    normalizedPath.startsWith('//');
-  const cmpRoot = isWindows ? normalizedRoot.toLowerCase() : normalizedRoot;
-  const cmpPath = isWindows ? normalizedPath.toLowerCase() : normalizedPath;
-  if (cmpPath === cmpRoot) return '';
-  if (cmpRoot.endsWith('/')) {
-    if (!cmpPath.startsWith(cmpRoot)) return null;
-    return normalizedPath.slice(normalizedRoot.length);
-  }
-  if (!cmpPath.startsWith(`${cmpRoot}/`)) return null;
-  return normalizedPath.slice(normalizedRoot.length + 1);
-}
-
-function mapCompletionKind(kind?: number): string {
-  switch (kind) {
-    case 2:
-    case 3:
-    case 4:
-      return 'function';
-    case 5:
-    case 10:
-      return 'property';
-    case 6:
-      return 'variable';
-    case 7:
-    case 22:
-      return 'class';
-    case 8:
-      return 'interface';
-    case 9:
-      return 'namespace';
-    case 12:
-    case 21:
-      return 'constant';
-    case 13:
-      return 'enum';
-    case 14:
-      return 'keyword';
-    case 15:
-      return 'snippet';
-    case 25:
-      return 'type';
-    default:
-      return 'text';
-  }
-}
-
-export function mapLspCompletionItem(item: LspCompletionItemRaw): Completion {
-  return {
-    label: item.label ?? '',
-    ...(item.detail !== undefined ? { detail: item.detail } : {}),
-    type: mapCompletionKind(item.kind),
-    apply: item.insertText ?? item.label ?? '',
-    boost: 10,
-  };
-}
-
-export function formatLspHoverContent(hover: unknown): string | null {
-  if (!hover || typeof hover !== 'object') return null;
-  const contents = (hover as { contents?: unknown }).contents;
-  if (!contents) return null;
-  const extract = (entry: unknown): string => {
-    if (typeof entry === 'string') return entry;
-    if (entry && typeof entry === 'object') {
-      const value = (entry as { value?: unknown }).value;
-      if (typeof value === 'string') return value;
-    }
-    return '';
-  };
-  const text = Array.isArray(contents)
-    ? contents.map(extract).filter(Boolean).join('\n\n')
-    : extract(contents);
-  const trimmed = text.trim();
-  return trimmed ? trimmed : null;
-}
-
-export function positionToOffset(doc: Text, pos: LspPosition): number {
-  const lineNumber = Math.max(1, Math.min(doc.lines, pos.line + 1));
-  const line = doc.line(lineNumber);
-  return Math.min(line.to, line.from + Math.max(0, pos.character));
-}
-
-export function offsetToPosition(doc: Text, offset: number): LspPosition {
-  const clamped = Math.max(0, Math.min(doc.length, offset));
-  const line = doc.lineAt(clamped);
-  return {
-    line: line.number - 1,
-    character: clamped - line.from,
-  };
-}
-
-export function mapLspDiagnosticsToCm(doc: Text, items: readonly LspRawDiagnostic[]): Diagnostic[] {
-  const result: Diagnostic[] = [];
-  for (const item of items) {
-    if (!item.message) continue;
-    const from = item.range ? positionToOffset(doc, item.range.start) : 0;
-    const rawTo = item.range ? positionToOffset(doc, item.range.end) : from;
-    const to = Math.max(
-      from,
-      Math.min(doc.length, rawTo > from ? rawTo : Math.min(doc.length, from + 1)),
-    );
-    const severity: Diagnostic['severity'] =
-      item.severity === 1 ? 'error' : item.severity === 2 ? 'warning' : 'info';
-    result.push({
-      from,
-      to,
-      severity,
-      ...(item.source !== undefined ? { source: item.source } : {}),
-      message: item.message,
-    });
-  }
-  return result;
-}
-
-export function extractDefinitionTarget(
-  projectRoot: string,
-  raw: unknown,
-): { relPath: string; line: number; col: number } | null {
-  const first = Array.isArray(raw) ? raw[0] : raw;
-  if (!first || typeof first !== 'object') return null;
-  const loc = first as {
-    uri?: string;
-    targetUri?: string;
-    range?: LspRange;
-    targetSelectionRange?: LspRange;
-    targetRange?: LspRange;
-  };
-  const uri = loc.targetUri ?? loc.uri;
-  const range = loc.targetSelectionRange ?? loc.targetRange ?? loc.range;
-  if (!uri || !range) return null;
-  const relPath = fromFileUriToRelPath(projectRoot, uri);
-  if (!relPath) return null;
-  return {
-    relPath,
-    line: range.start.line + 1,
-    col: range.start.character + 1,
-  };
-}
+export type {
+  LspCompletionItemRaw,
+  LspPosition,
+  LspRange,
+  LspRawDiagnostic,
+  LspUiStatus,
+} from './lspHelpers';
+export {
+  detectLspLanguageId,
+  detectLspServerForPath,
+  extractDefinitionTarget,
+  extractLspLocations,
+  formatLspHoverContent,
+  fromFileUriToRelPath,
+  mapLspCompletionItem,
+  mapLspDiagnosticsToCm,
+  normalizeFileUriKey,
+  offsetToPosition,
+  positionToOffset,
+  toFileUri,
+} from './lspHelpers';
 
 interface SessionEntry {
   sessionId: string | null;
@@ -301,6 +58,8 @@ interface SessionEntry {
   startPromise: Promise<string | null> | null;
   openDocs: Map<string, { version: number; refCount: number }>;
   changeTimers: Map<string, ReturnType<typeof setTimeout>>;
+  idleTimer: ReturnType<typeof setTimeout> | null;
+  activeHeadlessOps: number;
 }
 
 interface PendingRpc {
@@ -320,7 +79,10 @@ const SERVER_LABELS: Record<LspServerId, string> = {
   json: 'JSON',
 };
 
-class LspClientManager {
+const MAX_CACHED_DIAGNOSTIC_URIS = 500;
+export const IDLE_SESSION_SHUTDOWN_MS = 180_000;
+
+export class LspClientManager {
   private detectCache = new Map<string, Promise<LspDetectItem[]>>();
   private sessions = new Map<string, SessionEntry>();
   private desiredRefCounts = new Map<string, number>();
@@ -333,6 +95,11 @@ class LspClientManager {
   private listening = false;
   private listenPromise: Promise<void> | null = null;
   private unlistenFn: (() => void) | null = null;
+  private readonly idleShutdownMs: number;
+
+  constructor(idleShutdownMs = IDLE_SESSION_SHUTDOWN_MS) {
+    this.idleShutdownMs = idleShutdownMs;
+  }
 
   private sessionKey(projectRoot: string, serverId: LspServerId): string {
     return `${projectRoot}::${serverId}`;
@@ -340,6 +107,48 @@ class LspClientManager {
 
   private docRefKey(projectRoot: string, serverId: LspServerId, uri: string): string {
     return `${projectRoot}::${serverId}::${uri}`;
+  }
+
+  private clearIdleTimer(entry: SessionEntry): void {
+    if (entry.idleTimer !== null) {
+      clearTimeout(entry.idleTimer);
+      entry.idleTimer = null;
+    }
+  }
+
+  private scheduleIdleShutdownIfUnused(entry: SessionEntry): void {
+    this.clearIdleTimer(entry);
+    if (
+      this.idleShutdownMs <= 0 ||
+      !entry.ready ||
+      !entry.sessionId ||
+      entry.openDocs.size > 0 ||
+      entry.activeHeadlessOps > 0
+    ) {
+      return;
+    }
+    const key = this.sessionKey(entry.projectRoot, entry.serverId);
+    entry.idleTimer = setTimeout(() => {
+      entry.idleTimer = null;
+      const current = this.sessions.get(key);
+      if (
+        !current ||
+        current !== entry ||
+        current.openDocs.size > 0 ||
+        current.activeHeadlessOps > 0
+      ) {
+        return;
+      }
+      for (const timer of current.changeTimers.values()) clearTimeout(timer);
+      current.changeTimers.clear();
+      const sid = current.sessionId;
+      this.sessions.delete(key);
+      this.detectCache.delete(current.projectRoot);
+      this.notifyStatus(current.projectRoot, current.serverId, { state: 'off' });
+      if (sid) {
+        void lspStop(sid).catch(() => {});
+      }
+    }, this.idleShutdownMs);
   }
 
   private async ensureListener(): Promise<void> {
@@ -386,17 +195,38 @@ class LspClientManager {
       typeof msg.params === 'object'
     ) {
       const params = msg.params as { uri?: unknown; diagnostics?: unknown };
-      if (typeof params.uri === 'string' && Array.isArray(params.diagnostics)) {
-        const items = params.diagnostics as LspRawDiagnostic[];
-        const key = normalizeFileUriKey(params.uri);
-        this.diagnosticsByUri.set(key, items);
-        const listeners = this.diagListeners.get(key);
-        if (listeners) {
-          for (const cb of listeners) cb(items);
+      if (typeof params.uri !== 'string' || !Array.isArray(params.diagnostics)) return;
+      const items = params.diagnostics as LspRawDiagnostic[];
+      const key = normalizeFileUriKey(params.uri);
+      if (items.length === 0) {
+        this.diagnosticsByUri.delete(key);
+      } else {
+        if (
+          !this.diagnosticsByUri.has(key) &&
+          this.diagnosticsByUri.size >= MAX_CACHED_DIAGNOSTIC_URIS
+        ) {
+          const oldest = this.diagnosticsByUri.keys().next().value;
+          if (oldest !== undefined) this.diagnosticsByUri.delete(oldest);
         }
-        for (const cb of this.anyDiagListeners) cb();
+        this.diagnosticsByUri.set(key, items);
       }
+      const listeners = this.diagListeners.get(key);
+      if (listeners) for (const cb of listeners) cb(items);
+      for (const cb of this.anyDiagListeners) cb();
     }
+  }
+
+  ingestRpcMessageForTests(evt: LspRpcRecvEvent): void {
+    this.handleIncoming(evt);
+  }
+
+  getActiveSessionCountForTests(): number {
+    return this.sessions.size;
+  }
+
+  hasRunningSession(projectRoot: string, serverId: LspServerId): boolean {
+    const entry = this.sessions.get(this.sessionKey(projectRoot, serverId));
+    return Boolean(entry?.ready && entry.sessionId);
   }
 
   private notifyStatus(projectRoot: string, serverId: LspServerId, status: LspUiStatus): void {
@@ -416,12 +246,25 @@ class LspClientManager {
   private async ensureSession(
     projectRoot: string,
     serverId: LspServerId,
+    startIfStopped = true,
   ): Promise<SessionEntry | null> {
     const key = this.sessionKey(projectRoot, serverId);
+    const cached = this.sessions.get(key);
+    if (cached) {
+      this.clearIdleTimer(cached);
+      if (cached.ready && cached.sessionId) {
+        return cached;
+      }
+    }
+
     const detected = await this.detectForProject(projectRoot);
     const spec = detected.find((item) => item.serverId === serverId);
     if (!spec?.available) {
       this.notifyStatus(projectRoot, serverId, { state: 'unavailable' });
+      return null;
+    }
+
+    if (!startIfStopped && !(spec.running && spec.sessionId) && !cached?.startPromise) {
       return null;
     }
 
@@ -436,9 +279,12 @@ class LspClientManager {
         startPromise: null,
         openDocs: new Map(),
         changeTimers: new Map(),
+        idleTimer: null,
+        activeHeadlessOps: 0,
       };
       this.sessions.set(key, entry);
     }
+    this.clearIdleTimer(entry);
 
     if (entry.ready && entry.sessionId) {
       return entry;
@@ -461,6 +307,7 @@ class LspClientManager {
                   completion: { completionItem: { snippetSupport: false } },
                   hover: { contentFormat: ['markdown', 'plaintext'] },
                   definition: { linkSupport: true },
+                  references: { dynamicRegistration: false },
                   publishDiagnostics: {},
                 },
               },
@@ -486,6 +333,25 @@ class LspClientManager {
 
     const sid = await entry.startPromise;
     return sid ? entry : null;
+  }
+
+  async beginHeadlessOp(
+    projectRoot: string,
+    serverId: LspServerId,
+    startIfStopped: boolean,
+  ): Promise<boolean> {
+    const entry = await this.ensureSession(projectRoot, serverId, startIfStopped);
+    if (!entry?.ready || !entry.sessionId) return false;
+    this.clearIdleTimer(entry);
+    entry.activeHeadlessOps += 1;
+    return true;
+  }
+
+  endHeadlessOp(projectRoot: string, serverId: LspServerId): void {
+    const entry = this.sessions.get(this.sessionKey(projectRoot, serverId));
+    if (!entry) return;
+    entry.activeHeadlessOps = Math.max(0, entry.activeHeadlessOps - 1);
+    this.scheduleIdleShutdownIfUnused(entry);
   }
 
   private async sendNotificationRaw(
@@ -597,6 +463,7 @@ class LspClientManager {
     const desired = this.desiredRefCounts.get(refKey) ?? 0;
     if (!entry?.sessionId || desired <= 0) return;
 
+    this.clearIdleTimer(entry);
     const existing = entry.openDocs.get(uri);
     if (existing) {
       existing.refCount = desired;
@@ -656,6 +523,10 @@ class LspClientManager {
       this.desiredRefCounts.set(refKey, nextDesired);
     } else {
       this.desiredRefCounts.delete(refKey);
+      const normKey = normalizeFileUriKey(uri);
+      if (!this.diagListeners.has(normKey)) {
+        this.diagnosticsByUri.delete(normKey);
+      }
     }
 
     const entry = this.sessions.get(this.sessionKey(projectRoot, serverId));
@@ -666,17 +537,19 @@ class LspClientManager {
       entry.changeTimers.delete(uri);
     }
     const doc = entry.openDocs.get(uri);
-    if (!doc) return;
-    if (nextDesired > 0) {
-      doc.refCount = nextDesired;
-      return;
+    if (doc) {
+      if (nextDesired > 0) {
+        doc.refCount = nextDesired;
+        return;
+      }
+      entry.openDocs.delete(uri);
+      if (entry.sessionId && entry.ready) {
+        void this.sendNotificationRaw(entry.sessionId, 'textDocument/didClose', {
+          textDocument: { uri },
+        }).catch(() => {});
+      }
     }
-    entry.openDocs.delete(uri);
-    if (entry.sessionId && entry.ready) {
-      void this.sendNotificationRaw(entry.sessionId, 'textDocument/didClose', {
-        textDocument: { uri },
-      }).catch(() => {});
-    }
+    this.scheduleIdleShutdownIfUnused(entry);
   }
 
   async requestCompletion(
@@ -735,18 +608,51 @@ class LspClientManager {
     line: number,
     character: number,
   ): Promise<{ relPath: string; line: number; col: number } | null> {
+    const first = (await this.requestDefinitionLocations(projectRoot, relPath, line, character))[0];
+    if (!first) return null;
+    return { relPath: first.relPath, line: first.line, col: first.column };
+  }
+
+  async requestDefinitionLocations(
+    projectRoot: string,
+    relPath: string,
+    line: number,
+    character: number,
+  ): Promise<OmniLspLocationItem[]> {
     const serverId = detectLspServerForPath(relPath);
-    if (!serverId) return null;
+    if (!serverId) return [];
     const entry = this.sessions.get(this.sessionKey(projectRoot, serverId));
-    if (!entry?.ready || !entry.sessionId) return null;
+    if (!entry?.ready || !entry.sessionId) return [];
     try {
       const res = await this.sendRequestRaw(entry.sessionId, 'textDocument/definition', {
         textDocument: { uri: toFileUri(projectRoot, relPath) },
         position: { line, character },
       });
-      return extractDefinitionTarget(projectRoot, res);
+      return extractLspLocations(projectRoot, res);
     } catch {
-      return null;
+      return [];
+    }
+  }
+
+  async requestReferences(
+    projectRoot: string,
+    relPath: string,
+    line: number,
+    character: number,
+  ): Promise<OmniLspLocationItem[]> {
+    const serverId = detectLspServerForPath(relPath);
+    if (!serverId) return [];
+    const entry = this.sessions.get(this.sessionKey(projectRoot, serverId));
+    if (!entry?.ready || !entry.sessionId) return [];
+    try {
+      const res = await this.sendRequestRaw(entry.sessionId, 'textDocument/references', {
+        textDocument: { uri: toFileUri(projectRoot, relPath) },
+        position: { line, character },
+        context: { includeDeclaration: true },
+      });
+      return extractLspLocations(projectRoot, res);
+    } catch {
+      return [];
     }
   }
 
@@ -757,6 +663,7 @@ class LspClientManager {
       this.pending.delete(id);
     }
     for (const [key, entry] of this.sessions.entries()) {
+      this.clearIdleTimer(entry);
       for (const timer of entry.changeTimers.values()) clearTimeout(timer);
       entry.changeTimers.clear();
       if (entry.sessionId) {
@@ -772,6 +679,7 @@ class LspClientManager {
     this.listening = false;
     this.listenPromise = null;
     this.detectCache.clear();
+    this.diagnosticsByUri.clear();
   }
 }
 

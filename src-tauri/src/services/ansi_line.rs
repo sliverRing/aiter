@@ -11,6 +11,8 @@ pub enum TerminalLineOp {
     EraseLine,
     DeleteChars(usize),
     EraseChars(usize),
+    CommandStart { cmdline: Option<String> },
+    CommandEnd { exit_code: Option<i32> },
 }
 
 pub const MAX_VIRTUAL_LINE_COLS: usize = 4_096;
@@ -137,14 +139,14 @@ impl VirtualLine {
 
     pub fn apply_op(&mut self, op: &TerminalLineOp, max_bytes: usize) -> Option<String> {
         let col_cap = max_bytes.min(MAX_VIRTUAL_LINE_COLS);
-        match *op {
+        match op {
             TerminalLineOp::CarriageReturn => self.cursor = 0,
             TerminalLineOp::Newline => return Some(self.take_text()),
-            TerminalLineOp::CursorLeft(n) => self.cursor = self.cursor.saturating_sub(n),
+            TerminalLineOp::CursorLeft(n) => self.cursor = self.cursor.saturating_sub(*n),
             TerminalLineOp::CursorRight(n) => {
-                self.cursor = self.cursor.saturating_add(n).min(col_cap);
+                self.cursor = self.cursor.saturating_add(*n).min(col_cap);
             }
-            TerminalLineOp::CursorCol(col) => self.cursor = col.min(col_cap),
+            TerminalLineOp::CursorCol(col) => self.cursor = (*col).min(col_cap),
             TerminalLineOp::EraseToEnd => {
                 if self.cursor < self.cells.len() {
                     if self.cells[self.cursor].is_none() && self.cursor > 0 {
@@ -171,6 +173,7 @@ impl VirtualLine {
                 self.byte_len = 0;
             }
             TerminalLineOp::DeleteChars(n) => {
+                let n = *n;
                 if self.cursor < self.cells.len() && n > 0 {
                     let end = self.cursor.saturating_add(n).min(self.cells.len());
                     if self.cells[self.cursor].is_none() && self.cursor > 0 {
@@ -184,6 +187,7 @@ impl VirtualLine {
                 }
             }
             TerminalLineOp::EraseChars(n) => {
+                let n = *n;
                 if self.cursor < self.cells.len() && n > 0 {
                     let end = self.cursor.saturating_add(n).min(self.cells.len());
                     clear_wide_cell_pair(&mut self.cells, self.cursor);
@@ -196,9 +200,49 @@ impl VirtualLine {
                     self.recompute_byte_len();
                 }
             }
-            TerminalLineOp::Text(ch) => self.apply_text(ch, max_bytes),
+            TerminalLineOp::Text(ch) => self.apply_text(*ch, max_bytes),
+            TerminalLineOp::CommandStart { .. } | TerminalLineOp::CommandEnd { .. } => {}
         }
         None
+    }
+}
+
+#[must_use]
+pub fn parse_osc133_cmdline_url(osc: &str) -> Option<String> {
+    const MAX_CMDLINE_CHARS: usize = 512;
+    let raw = osc.split(';').skip(2).find_map(|part| {
+        part.strip_prefix("cmdline_url=")
+            .or_else(|| part.strip_prefix("cmdline="))
+    })?;
+    let bytes = raw.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut idx = 0usize;
+    while idx < bytes.len() {
+        if bytes[idx] == b'%' && idx + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_nibble(bytes[idx + 1]), hex_nibble(bytes[idx + 2])) {
+                decoded.push((hi << 4) | lo);
+                idx += 3;
+                continue;
+            }
+        }
+        decoded.push(bytes[idx]);
+        idx += 1;
+    }
+    let text: String = String::from_utf8_lossy(&decoded)
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(MAX_CMDLINE_CHARS)
+        .collect();
+    let clean = text.trim().to_string();
+    (!clean.is_empty()).then_some(clean)
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
     }
 }
 

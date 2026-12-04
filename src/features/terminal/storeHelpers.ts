@@ -132,7 +132,6 @@ export function resolveSessionCliKind(
   if (id === 'claude' || baseCmd === 'claude') return 'claude';
   if (id === 'codex' || baseCmd === 'codex') return 'codex';
   if (id === 'antigravity' || id === 'agy' || baseCmd === 'agy') return 'antigravity';
-  if (id === 'aider' || baseCmd === 'aider') return 'aider';
   if (id === 'opencode' || baseCmd === 'opencode') return 'opencode';
   return null;
 }
@@ -147,6 +146,38 @@ export function findPresetForSessionCli(
   const byIcon = presets.find((p) => p.icon === expectedIcon);
   if (byIcon) return byIcon;
   return presets.find((p) => resolveSessionCliKind(p.id, p.command) === kind) ?? null;
+}
+
+export interface OpenAiSessionPaneMatch {
+  tabId: string;
+  paneId: string;
+  running: boolean;
+}
+
+export function findOpenPaneByAiSession(
+  tabs: ReadonlyArray<TerminalTab>,
+  panes: Record<string, PaneModel>,
+  sessionId: string,
+  cliKind?: SessionCliKind | null,
+): OpenAiSessionPaneMatch | null {
+  const needle = sessionId.trim();
+  if (!needle) return null;
+  for (const tab of tabs) {
+    for (const paneId of collectLeafPaneIds(tab.root)) {
+      const pane = panes[paneId];
+      if (!pane || pane.aiSessionId?.trim() !== needle) continue;
+      const paneCli = resolveSessionCliKind(
+        pane.launchSpec?.presetId ?? pane.presetId,
+        pane.launchSpec?.command,
+      );
+      if (cliKind && paneCli && paneCli !== cliKind) continue;
+      const isLiveTerminal =
+        pane.mode === 'terminal' && Boolean(pane.ptyId) && pane.status !== 'exited';
+      if (!isLiveTerminal && pane.mode !== 'resume-skeleton') continue;
+      return { tabId: tab.id, paneId: pane.id, running: isLiveTerminal };
+    }
+  }
+  return null;
 }
 
 export interface CrossWindowExactLaunch {
@@ -248,10 +279,6 @@ export function createLaunchSpec(
       extraResumeArgs = forkSession
         ? ['--session', aiSessionId, '--fork']
         : ['--session', aiSessionId];
-    } else if (cliKind === 'aider') {
-      extraResumeArgs = aiSessionId?.endsWith('.md')
-        ? ['--restore-chat-history', '--chat-history-file', aiSessionId]
-        : ['--restore-chat-history'];
     } else if (preset.resumeArgs && preset.resumeArgs.length > 0) {
       extraResumeArgs = [...preset.resumeArgs];
     }

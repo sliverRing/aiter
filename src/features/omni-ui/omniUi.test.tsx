@@ -103,6 +103,9 @@ describe('omni-ui store and components', () => {
       requestId: 'rev-1',
       windowLabel: 'main',
       path: 'src/App.tsx',
+      paths: [],
+      scopeLabel: null,
+      worktreeRoot: null,
       baseRef: 'HEAD',
       summary: 'Review routing change',
       diffMode: true,
@@ -281,6 +284,9 @@ describe('omni-ui store and components', () => {
           requestId: 'rev-42',
           windowLabel: 'main',
           path: 'src/App.tsx',
+          paths: ['src/App.tsx', 'src/features/peek/lspClient.ts'],
+          scopeLabel: 'worktree:feat/omni',
+          worktreeRoot: '/repo/.aiter-worktrees/feat-omni',
           baseRef: 'main',
           summary: 'Check state transitions',
           diffMode: true,
@@ -291,6 +297,9 @@ describe('omni-ui store and components', () => {
           requestId: 'rev-43',
           windowLabel: 'main',
           path: 'src/Other.tsx',
+          paths: [],
+          scopeLabel: null,
+          worktreeRoot: null,
           baseRef: 'main',
           summary: 'Queued item',
           diffMode: true,
@@ -307,6 +316,9 @@ describe('omni-ui store and components', () => {
     expect(reviewHtml).toContain('skin-btn-danger');
     expect(reviewHtml).toContain('+1');
     expect(reviewHtml).toContain('Check state transitions');
+    expect(reviewHtml).toContain('data-review-file="src/features/peek/lspClient.ts"');
+    expect(reviewHtml).toContain('worktree:feat/omni');
+    expect(reviewHtml).toContain('2 个文件');
     expect(reviewHtml).not.toContain('bg-elevated');
   });
 

@@ -11,6 +11,7 @@ import {
 import { useWorkspaceStore } from '@/features/workspace';
 import { GlassPeekTabBar } from './GlassPeekTabBar';
 import { GlassTabContent } from './GlassTabContent';
+import { openWorkspaceFile } from './openWorkspaceFile';
 import { setActiveWorkbenchSurface } from './useActiveWorkbenchTab';
 import { useWorkbenchTabActions } from './useWorkbenchTabActions';
 import { useWorkbenchPanesStore } from './workbenchPanesStore';
@@ -223,7 +224,18 @@ export function EmbeddedWorkbenchPane({
           openDbTabInPane(paneId, req);
         }}
       />
-      <GlassReviewBar activeRelPath={activeTab.relPath} />
+      <GlassReviewBar
+        activeRelPath={activeTab.relPath}
+        onSelectFile={(file, diffMode, worktreeRoot) => {
+          const root = worktreeRoot || effectivePaneRoot;
+          if (!root) return;
+          void openWorkspaceFile(file, {
+            projectRoot: root,
+            mode: diffMode ? 'diff' : 'code',
+            line: null,
+          });
+        }}
+      />
     </div>
   );
 }

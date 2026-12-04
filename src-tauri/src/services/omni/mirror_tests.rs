@@ -7,12 +7,13 @@ use crate::contracts::{
     OmniTabMirror, PaneStatus, PtySpawnRequest, PtySpawnResponse, PtyTailResponse, WorkspaceKind,
 };
 use crate::services::pty_runner::{PtyEventSink, PtyOutputSink};
-use crate::services::pty_service::{PtyReadSlice, PtyRuntimeSnapshot};
+use crate::services::pty_service::{PtyCommandReadSlice, PtyReadSlice, PtyRuntimeSnapshot};
 
 #[derive(Default)]
 struct MockPtyManager {
     runtimes: Mutex<HashMap<String, PtyRuntimeSnapshot>>,
     slices: Mutex<HashMap<String, PtyReadSlice>>,
+    cmd_slices: Mutex<HashMap<String, PtyCommandReadSlice>>,
 }
 
 impl MockPtyManager {
@@ -24,6 +25,12 @@ impl MockPtyManager {
 
     fn insert_slice(&self, slice: PtyReadSlice) {
         if let Ok(mut guard) = self.slices.lock() {
+            guard.insert(slice.pty_id.clone(), slice);
+        }
+    }
+
+    fn insert_cmd_slice(&self, slice: PtyCommandReadSlice) {
+        if let Ok(mut guard) = self.cmd_slices.lock() {
             guard.insert(slice.pty_id.clone(), slice);
         }
     }
@@ -98,6 +105,31 @@ impl PtyManager for MockPtyManager {
             .ok_or_else(|| AppError::new(ErrorCode::PtyNotFound, "missing"))
     }
 
+    fn read_last_command(
+        &self,
+        pty_id: &str,
+        _max_lines: usize,
+    ) -> Result<Option<PtyCommandReadSlice>, AppError> {
+        Ok(self
+            .cmd_slices
+            .lock()
+            .ok()
+            .and_then(|g| g.get(pty_id).cloned()))
+    }
+
+    fn recent_commands(
+        &self,
+        pty_id: &str,
+        _limit: usize,
+    ) -> Result<Vec<OmniCommandBlock>, AppError> {
+        Ok(self
+            .cmd_slices
+            .lock()
+            .ok()
+            .and_then(|g| g.get(pty_id).map(|s| vec![s.command.clone()]))
+            .unwrap_or_default())
+    }
+
     fn kill_all(&self) {}
 }
 
@@ -142,6 +174,7 @@ fn sample_window(
             pty_id: pty_id.map(str::to_string),
             title: "Claude Code".to_string(),
             preset_id: Some("claude".to_string()),
+            ai_session_id: None,
             status: PaneStatus::Running,
             live_cwd: Some(format!("/repo/{label}")),
             worktree_root: None,
@@ -275,6 +308,7 @@ fn resolve_whoami_with_pids_picks_exact_pane_among_same_cwd_peers(
         pty_id: Some(pty_id.to_string()),
         title: pane_id.to_string(),
         preset_id: Some(preset.to_string()),
+        ai_session_id: None,
         status: PaneStatus::Running,
         live_cwd: Some("/repo/shared".to_string()),
         worktree_root: None,
@@ -371,5 +405,236 @@ fn human_activity_redaction_grep_and_cleanup_work() -> Result<(), Box<dyn std::e
     assert!(registry
         .read_pane_buffer(&pty, "pane-5", 50, None, None)
         .is_err());
+    Ok(())
+}
+
+fn make_pty_runtime(
+    pty_id: &str,
+    pane_id: &str,
+    preset_id: &str,
+    status: crate::contracts::PaneStatus,
+) -> crate::services::pty_service::PtyRuntimeSnapshot {
+    crate::services::pty_service::PtyRuntimeSnapshot {
+        pty_id: pty_id.to_string(),
+        window_label: "win-1".to_string(),
+        pane_id: Some(pane_id.to_string()),
+        preset_id: Some(preset_id.to_string()),
+        ssh_host_id: None,
+        pid: (status == crate::contracts::PaneStatus::Running).then_some(1234),
+        live_cwd: Some("/repo/a".to_string()),
+        status,
+        detected_ports: vec![],
+        last_command_exit_code: (status == crate::contracts::PaneStatus::Exited).then_some(0),
+        buffer_cursor: 0,
+    }
+}
+
+fn make_session_pane(
+    pane_id: &str,
+    mode: crate::contracts::OmniPaneMode,
+    pty_id: Option<&str>,
+    preset: &str,
+    sid: &str,
+) -> crate::contracts::OmniPaneMirrorInput {
+    crate::contracts::OmniPaneMirrorInput {
+        pane_id: pane_id.to_string(),
+        tab_id: "t-1".to_string(),
+        mode,
+        pty_id: pty_id.map(str::to_string),
+        title: pane_id.to_string(),
+        preset_id: Some(preset.to_string()),
+        ai_session_id: Some(sid.to_string()),
+        status: crate::contracts::PaneStatus::Running,
+        live_cwd: Some("/repo/a".to_string()),
+        worktree_root: None,
+        worktree_branch: None,
+        ssh_host_id: None,
+        ssh_env_tag: None,
+        docker_container_id: None,
+        active_ports: vec![],
+        exit_code: None,
+        unread_attention: false,
+        attention_kind: None,
+        human_last_input_at_ms: None,
+        human_locked: false,
+    }
+}
+
+#[test]
+fn list_active_ai_sessions_reports_live_and_skeleton_and_excludes_exited() {
+    use crate::contracts::{
+        OmniGlassSnapshot, OmniPaneMode, OmniSplitNode, OmniTabMirror, OmniWindowMirrorSyncRequest,
+        PaneStatus, SessionCliKind, WorkspaceKind,
+    };
+
+    let registry = WorkspaceMirrorRegistry::default();
+    let pty = MockPtyManager::default();
+    pty.insert_runtime(make_pty_runtime(
+        "pty-live",
+        "p-live",
+        "codex",
+        PaneStatus::Running,
+    ));
+    pty.insert_runtime(make_pty_runtime(
+        "pty-dead",
+        "p-dead",
+        "claude",
+        PaneStatus::Exited,
+    ));
+
+    registry.sync_window(OmniWindowMirrorSyncRequest {
+        window_label: "win-1".to_string(),
+        workspace_kind: WorkspaceKind::LocalProject,
+        project_root: Some("/repo/a".to_string()),
+        window_focused: true,
+        sidebar_view: "tree".to_string(),
+        sidebar_collapsed: false,
+        active_tab_id: Some("t-1".to_string()),
+        tabs: vec![OmniTabMirror {
+            id: "t-1".to_string(),
+            title: "Main".to_string(),
+            root: OmniSplitNode::Leaf {
+                pane_id: "p-live".to_string(),
+            },
+            focused_pane_id: "p-live".to_string(),
+            zoomed_pane_id: None,
+            pane_ids: vec![
+                "p-live".to_string(),
+                "p-dead".to_string(),
+                "p-skel".to_string(),
+            ],
+        }],
+        panes: vec![
+            make_session_pane(
+                "p-live",
+                OmniPaneMode::Terminal,
+                Some("pty-live"),
+                "codex",
+                "sid-live",
+            ),
+            make_session_pane(
+                "p-dead",
+                OmniPaneMode::Terminal,
+                Some("pty-dead"),
+                "claude",
+                "sid-dead",
+            ),
+            make_session_pane(
+                "p-skel",
+                OmniPaneMode::ResumeSkeleton,
+                None,
+                "antigravity",
+                "sid-skel",
+            ),
+        ],
+        glass: OmniGlassSnapshot::default(),
+        synced_at_ms: 100,
+    });
+
+    let active = registry.list_active_ai_sessions(&pty);
+    assert_eq!(active.len(), 2);
+    assert!(active
+        .iter()
+        .any(|a| a.session_id == "sid-live" && a.running));
+    assert!(active
+        .iter()
+        .any(|a| a.session_id == "sid-skel" && !a.running));
+    assert!(registry
+        .find_active_ai_session(&pty, SessionCliKind::Claude, "sid-dead")
+        .is_none());
+    assert!(registry
+        .find_active_ai_session(&pty, SessionCliKind::Codex, "sid-live")
+        .is_some());
+    assert!(registry
+        .find_active_ai_session(&pty, SessionCliKind::Claude, "sid-live")
+        .is_none());
+}
+
+#[test]
+fn read_pane_buffer_supports_grep_context_and_command_blocks() -> Result<(), AppError> {
+    let registry = WorkspaceMirrorRegistry::default();
+    let pty = MockPtyManager::default();
+    registry.sync_window(sample_window(
+        "main",
+        false,
+        "p-1",
+        Some("pty-1"),
+        None,
+        None,
+    ));
+    pty.insert_slice(PtyReadSlice {
+        pty_id: "pty-1".to_string(),
+        lines: vec![
+            "ctx-top".to_string(),
+            "ERR-1: TOKEN=secret123".to_string(),
+            "ctx-bottom-1".to_string(),
+            "unrelated-middle".to_string(),
+            "ctx-before-2".to_string(),
+            "ERR-2: second failure".to_string(),
+        ],
+        next_cursor: 6,
+        truncated: false,
+        total_buffered: 6,
+    });
+    pty.insert_cmd_slice(PtyCommandReadSlice {
+        pty_id: "pty-1".to_string(),
+        command: OmniCommandBlock {
+            cmdline: Some("AUTH_TOKEN=topsecret cargo test".to_string()),
+            exit_code: Some(101),
+            running: false,
+            start_cursor: 0,
+            end_cursor: Some(2),
+            started_at_ms: 100,
+            finished_at_ms: Some(250),
+            duration_ms: Some(150),
+        },
+        lines: vec!["compiling".to_string(), "ERR-cmd".to_string()],
+        next_cursor: 2,
+        truncated: false,
+        total_buffered: 6,
+    });
+
+    let grep_ctx = registry.read_pane_buffer_with_query(
+        &pty,
+        "p-1",
+        &PaneReadQuery {
+            tail_lines: 50,
+            since_cursor: None,
+            grep: Some("ERR-"),
+            context_lines: 1,
+            last_command: false,
+            recent_commands: 0,
+        },
+    )?;
+    assert_eq!(grep_ctx.lines[0], "ctx-top");
+    assert!(!grep_ctx.lines[1].contains("secret123"));
+    assert_eq!(grep_ctx.lines[2], "ctx-bottom-1");
+    assert_eq!(grep_ctx.lines[3], "--");
+    assert_eq!(grep_ctx.lines[4], "ctx-before-2");
+    assert_eq!(grep_ctx.lines[5], "ERR-2: second failure");
+
+    let cmd_res = registry.read_pane_buffer_with_query(
+        &pty,
+        "p-1",
+        &PaneReadQuery {
+            tail_lines: 50,
+            since_cursor: None,
+            grep: None,
+            context_lines: 0,
+            last_command: true,
+            recent_commands: 2,
+        },
+    )?;
+    let cmd = cmd_res
+        .command
+        .as_ref()
+        .ok_or_else(|| AppError::new(ErrorCode::InternalError, "missing cmd"))?;
+    assert!(!cmd.cmdline.as_deref().unwrap_or("").contains("topsecret"));
+    assert_eq!(cmd.exit_code, Some(101));
+    assert_eq!(cmd_res.recent_commands.len(), 1);
+    assert_eq!(
+        cmd_res.lines,
+        vec!["compiling".to_string(), "ERR-cmd".to_string()]
+    );
     Ok(())
 }

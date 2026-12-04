@@ -273,5 +273,80 @@ fn cli_args_round2_flags_and_double_dash() -> Result<(), String> {
     assert_eq!(glass.params["path"], "src/a.rs");
     assert_eq!(glass.params["baseRef"], "HEAD~1");
     assert_eq!(glass.params["windowLabel"], "main");
+
+    let snap_default = parse_omni_cli_args(&argv(&["snapshot"]))?;
+    assert_eq!(snap_default.params["includeAllWindows"], false);
+    let snap_all = parse_omni_cli_args(&argv(&["snapshot", "--all-windows"]))?;
+    assert_eq!(snap_all.params["includeAllWindows"], true);
+
+    let read_cmd = parse_omni_cli_args(&argv(&[
+        "pane",
+        "read",
+        "p-1",
+        "--context",
+        "3",
+        "--last-command",
+        "--recent-commands",
+        "4",
+    ]))?;
+    assert_eq!(read_cmd.params["contextLines"], 3);
+    assert_eq!(read_cmd.params["lastCommand"], true);
+    assert_eq!(read_cmd.params["recentCommands"], 4);
+
+    let presets = parse_omni_cli_args(&argv(&["presets", "--installed-only"]))?;
+    assert_eq!(presets.action, "omni_list_presets");
+    assert_eq!(presets.params["installedOnly"], true);
+
+    let shared = parse_omni_cli_args(&argv(&[
+        "shared",
+        "set",
+        "api_url",
+        "http://127.0.0.1:4000",
+        "--ttl",
+        "300",
+    ]))?;
+    assert_eq!(shared.action, "omni_shared_context");
+    assert_eq!(shared.params["action"], "set");
+    assert_eq!(shared.params["key"], "api_url");
+    assert_eq!(shared.params["value"], "http://127.0.0.1:4000");
+    assert_eq!(shared.params["ttlSec"], 300);
+
+    let hydrate = parse_omni_cli_args(&argv(&["pane", "hydrate", "p-2", "--no-wait"]))?;
+    assert_eq!(hydrate.action, "omni_pane_hydrate");
+    assert_eq!(hydrate.params["paneId"], "p-2");
+    assert_eq!(hydrate.params["waitReady"], false);
+
+    let wt_merge = parse_omni_cli_args(&argv(&[
+        "worktree",
+        "merge",
+        "feat/api",
+        "--remove-worktree",
+    ]))?;
+    assert_eq!(wt_merge.action, "omni_worktree_manage");
+    assert_eq!(wt_merge.params["action"], "merge");
+    assert_eq!(wt_merge.params["branch"], "feat/api");
+    assert_eq!(wt_merge.params["removeWorktree"], true);
+
+    let lsp_refs = parse_omni_cli_args(&argv(&[
+        "lsp",
+        "references",
+        "src/lib.rs",
+        "--line",
+        "42",
+        "--col",
+        "7",
+        "--no-start",
+    ]))?;
+    assert_eq!(lsp_refs.action, "omni_lsp_inspect");
+    assert_eq!(lsp_refs.params["action"], "references");
+    assert_eq!(lsp_refs.params["path"], "src/lib.rs");
+    assert_eq!(lsp_refs.params["line"], 42);
+    assert_eq!(lsp_refs.params["column"], 7);
+    assert_eq!(lsp_refs.params["startIfStopped"], false);
+
+    let wt_review = parse_omni_cli_args(&argv(&["ui", "review", "--worktree", "feat/ui"]))?;
+    assert_eq!(wt_review.action, "omni_ui_review");
+    assert_eq!(wt_review.params["worktreeBranch"], "feat/ui");
+    assert_eq!(wt_review.params["diffMode"], true);
     Ok(())
 }

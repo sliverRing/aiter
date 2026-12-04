@@ -32,17 +32,6 @@ fn claude_aiter_allowed_tools_arg() -> String {
 }
 
 const OMNI_CONFIGS_SUBDIR: &str = "aiter-omni-configs";
-const AIDER_BRIEF_FILENAME: &str = "aiter-omni-brief.md";
-
-const AIDER_BRIEF_CONTENT: &str = r"# Aiter Terminal Control (`aiter ctl`)
-`aiter` is available on PATH. Prefer `--json` when parsing output:
-- Self & state: `aiter ctl whoami` | `aiter ctl snapshot [--window <lbl>]` | `aiter ctl context [--no-git]`
-- Read/send: `aiter ctl pane read <paneId> --tail 120` | `aiter ctl pane send <paneId> <cmd> [--until pattern --pattern <re>]`
-- Spawn & close: `aiter ctl pane spawn --preset <id> [--worktree <branch>] [--command <cmd> --until pattern --pattern <re>]` | `aiter ctl pane close <paneId> [--remove-worktree]`
-- Tabs & Glass: `aiter ctl tab <create|switch|rename|close|zoom>` | `aiter ctl glass <open|diff|preview|mode>`
-- Human UI: `aiter ctl ui ask <title> [--kind confirm|choice|multi|text_input] [--option id:label] [--context-file <path>]` | `aiter ctl ui review <path>` | `aiter ctl ui notify <title> [--level progress --step 2/4]`
-- Multi-agent bus: `aiter ctl agent <register|send|inbox>` | `aiter ctl board <list|post|claim|update>` | `aiter ctl lease <acquire|release|list>`
-";
 
 const FORWARDED_OMNI_ENV_KEYS: &[&str] = &[
     "AITER_WINDOW_LABEL",
@@ -335,32 +324,6 @@ fn mount_opencode(input: &CliMountInput<'_>, mcp_bin: &Path, patch: &mut CliMoun
     }
 }
 
-fn mount_aider(input: &CliMountInput<'_>, existing_args: &[String], patch: &mut CliMountPatch) {
-    if existing_args
-        .iter()
-        .any(|arg| arg.contains(AIDER_BRIEF_FILENAME))
-    {
-        return;
-    }
-    let brief_path = omni_configs_dir(input.temp_root).join(AIDER_BRIEF_FILENAME);
-    let already_matches = fs::symlink_metadata(&brief_path).is_ok_and(|m| m.file_type().is_file())
-        && fs::read_to_string(&brief_path).ok().as_deref() == Some(AIDER_BRIEF_CONTENT);
-    let ready = if already_matches {
-        true
-    } else {
-        if fs::symlink_metadata(&brief_path).is_ok_and(|m| m.file_type().is_symlink()) {
-            let _ = fs::remove_file(&brief_path);
-        }
-        write_private_file_atomic(&brief_path, AIDER_BRIEF_CONTENT).is_ok()
-    };
-    if ready {
-        patch.extra_args.push("--read".to_string());
-        patch
-            .extra_args
-            .push(brief_path.to_string_lossy().to_string());
-    }
-}
-
 #[must_use]
 pub fn prepare_omni_cli_mount(
     input: &CliMountInput<'_>,
@@ -368,11 +331,6 @@ pub fn prepare_omni_cli_mount(
 ) -> CliMountPatch {
     let mut patch = CliMountPatch::default();
     let preset = input.preset_id.unwrap_or("").trim().to_ascii_lowercase();
-
-    if is_target_cli(&preset, input.command, "aider", "aider") {
-        mount_aider(input, existing_args, &mut patch);
-        return patch;
-    }
 
     if is_target_cli(&preset, input.command, "antigravity", "agy") {
         if input.mcp_bin.is_some() {
@@ -498,9 +456,7 @@ pub fn cleanup_stale_omni_configs(temp_root: &Path, max_age: Duration) {
             && Path::new(name)
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("json"));
-        let is_tmp_artifact = (name.starts_with("claude-mcp-")
-            || name.starts_with(AIDER_BRIEF_FILENAME))
-            && name.contains(".tmp.");
+        let is_tmp_artifact = name.starts_with("claude-mcp-") && name.contains(".tmp.");
         if !is_claude_cfg && !is_tmp_artifact {
             continue;
         }

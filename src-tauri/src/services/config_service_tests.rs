@@ -277,3 +277,63 @@ fn save_presets_invalidates_detect_cache_and_remove_recent_matches_variants() ->
     let _ = fs::remove_dir_all(&projects_root);
     Ok(())
 }
+
+#[test]
+fn presets_tolerant_loader_drops_retired_builtin_and_keeps_custom() -> Result<(), AppError> {
+    let cfg_dir = temp_dir("tolerant_presets");
+    let svc = ConfigService::new(cfg_dir.clone());
+    let raw = r#"[
+      {
+        "id": "retired-tool",
+        "name": "Retired Tool",
+        "shortLabel": "Retired",
+        "icon": "cli-retired",
+        "command": "retired",
+        "args": [],
+        "resumeArgs": null,
+        "env": null,
+        "detectBin": "retired",
+        "fileRefTemplate": "{{relPath}} ",
+        "lineRefTemplate": "{{relPath}}:{{startLine}}-{{endLine}} ",
+        "newlineSequence": "\\n",
+        "imagePasteMode": "path",
+        "triggers": [],
+        "builtin": true,
+        "enabled": true,
+        "order": 9
+      },
+      {
+        "id": "custom-tool",
+        "name": "Custom Tool",
+        "shortLabel": "Custom",
+        "icon": "cli-custom",
+        "command": "custom",
+        "args": [],
+        "resumeArgs": null,
+        "env": null,
+        "detectBin": "custom",
+        "fileRefTemplate": "{{relPath}} ",
+        "lineRefTemplate": "{{relPath}}:{{startLine}}-{{endLine}} ",
+        "newlineSequence": "\\n",
+        "imagePasteMode": "path",
+        "triggers": [],
+        "builtin": false,
+        "enabled": true,
+        "order": 99
+      }
+    ]"#;
+    fs::write(cfg_dir.join("presets.json"), raw)
+        .map_err(|err| AppError::new(crate::error::ErrorCode::ConfigIoError, err.to_string()))?;
+
+    let loaded = svc.list_presets()?;
+    assert!(!loaded.iter().any(|p| p.id == "retired-tool"));
+    assert!(loaded.iter().any(|p| p.id == "custom-tool"));
+    assert!(loaded.iter().any(|p| p.id == "claude"));
+    assert!(loaded.iter().any(|p| p.id == "codex"));
+    assert!(loaded.iter().any(|p| p.id == "antigravity"));
+    assert!(loaded.iter().any(|p| p.id == "opencode"));
+    assert!(loaded.iter().any(|p| p.id == "shell"));
+
+    let _ = fs::remove_dir_all(&cfg_dir);
+    Ok(())
+}

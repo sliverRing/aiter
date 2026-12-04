@@ -20,7 +20,7 @@ const LOGIN_FALLBACK_TIMEOUT: Duration = Duration::from_millis(2000);
 const MAX_PROBE_STDOUT_BYTES: u64 = 1024 * 1024;
 const PROBE_START_SENTINEL: &str = "__AITER_ENV_BEGIN__";
 const PROBE_END_SENTINEL: &str = "__AITER_ENV_END__";
-const WELL_KNOWN_CLIS: [&str; 7] = ["claude", "codex", "agy", "aider", "opencode", "git", "node"];
+const WELL_KNOWN_CLIS: [&str; 6] = ["claude", "codex", "agy", "opencode", "git", "node"];
 static LOCAL_HOSTNAME: OnceLock<Option<String>> = OnceLock::new();
 
 pub fn local_hostname() -> Option<String> {

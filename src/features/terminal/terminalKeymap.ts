@@ -91,6 +91,8 @@ export type TerminalKeyAction =
   | { type: 'xterm' }
   | { type: 'passthrough' }
   | { type: 'copy-selection' }
+  | { type: 'cut-selection' }
+  | { type: 'select-all' }
   | { type: 'paste-clipboard' }
   | { type: 'write'; data: string; clearTextarea?: boolean };
 
@@ -317,6 +319,12 @@ export function resolveTerminalKeyEvent(
       if (lower === 'v' || event.code === 'KeyV') {
         return { type: 'paste-clipboard' };
       }
+      if (event.shiftKey && (lower === 'a' || event.code === 'KeyA')) {
+        return { type: 'select-all' };
+      }
+      if (event.shiftKey && (lower === 'x' || event.code === 'KeyX')) {
+        return { type: 'cut-selection' };
+      }
     }
     if (kittyActive) {
       const kitty = encodeKittyKey(event);
@@ -396,6 +404,22 @@ export function resolveTerminalKeyEvent(
   }
   if ((key === 'c' || event.code === 'KeyC') && !event.shiftKey) {
     return { type: 'copy-selection' };
+  }
+  if (
+    options.isMac &&
+    !event.ctrlKey &&
+    !event.shiftKey &&
+    (key === 'a' || event.code === 'KeyA')
+  ) {
+    return { type: 'select-all' };
+  }
+  if (
+    options.isMac &&
+    !event.ctrlKey &&
+    !event.shiftKey &&
+    (key === 'x' || event.code === 'KeyX')
+  ) {
+    return { type: 'cut-selection' };
   }
 
   if (

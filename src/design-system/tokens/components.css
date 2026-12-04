@@ -560,10 +560,6 @@
     --cli-brand-rgb: var(--brand-antigravity-rgb);
   }
 
-  [data-cli-brand="cli-aider"] {
-    --cli-brand-rgb: var(--brand-aider-rgb);
-  }
-
   [data-cli-brand="cli-opencode"] {
     --cli-brand-rgb: var(--brand-opencode-rgb);
   }

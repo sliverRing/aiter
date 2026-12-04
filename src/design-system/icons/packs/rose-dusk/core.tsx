@@ -30,7 +30,6 @@ export const duskCoreIcons = {
   'cli-claude': makeDuskCliIcon('cli-claude'),
   'cli-codex': makeDuskCliIcon('cli-codex'),
   'cli-antigravity': makeDuskCliIcon('cli-antigravity'),
-  'cli-aider': makeDuskCliIcon('cli-aider'),
   'cli-opencode': makeDuskCliIcon('cli-opencode'),
   'cli-shell': makeDuskCliIcon('cli-shell'),
   'cli-custom': makeDuskCliIcon('cli-custom'),

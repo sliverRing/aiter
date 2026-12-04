@@ -9,6 +9,7 @@ use uuid::Uuid;
 use crate::contracts::{
     OmniAgentInboxResult, OmniAgentMessage, OmniAgentMessageKind, OmniAgentProfile, OmniBoardTask,
     OmniBoardTaskStatus, OmniFileLease, OmniFileLeaseConflict, OmniFileLeaseResult,
+    OmniSharedContextEntry,
 };
 
 pub const MAX_AUTONOMOUS_HOPS: u32 = 6;
@@ -25,7 +26,7 @@ struct HopTracker {
 }
 
 #[derive(Default)]
-struct BusState {
+pub(super) struct BusState {
     profiles: HashMap<String, OmniAgentProfile>,
     inboxes: HashMap<String, Vec<OmniAgentMessage>>,
     seen_by_inbox: HashSet<String>,
@@ -33,12 +34,13 @@ struct BusState {
     deferred_wake_tokens: HashMap<String, u64>,
     boards: HashMap<String, Vec<OmniBoardTask>>,
     leases: HashMap<String, Vec<OmniFileLease>>,
+    pub(super) shared_context: HashMap<String, Vec<OmniSharedContextEntry>>,
     hops: HashMap<String, HopTracker>,
 }
 
 #[derive(Default)]
 pub struct OmniAgentBus {
-    state: Mutex<BusState>,
+    pub(super) state: Mutex<BusState>,
     notify: Condvar,
 }
 
@@ -740,6 +742,7 @@ impl OmniAgentBus {
             }
             guard.boards.remove(window_label);
             guard.leases.remove(window_label);
+            guard.shared_context.remove(window_label);
             guard.hops.remove(window_label);
         }
     }

@@ -30,15 +30,6 @@ function toggleCodexSidepaneDisableFlag(args: readonly string[], enableDisable: 
   return enableDisable ? ['--disable', 'tui_workspace', ...cleaned] : cleaned;
 }
 
-function hasAiderWatchFilesFlag(args: readonly string[]): boolean {
-  return args.includes('--watch-files');
-}
-
-function toggleAiderWatchFilesFlag(args: readonly string[], enableWatch: boolean): string[] {
-  const cleaned = args.filter((arg) => arg !== '--watch-files');
-  return enableWatch ? ['--watch-files', ...cleaned] : cleaned;
-}
-
 function togglePresetEnvVar(
   env: Record<string, string> | null,
   key: string,
@@ -176,16 +167,14 @@ export function CliSettingsTab() {
                   {t('settings.cli.omniAutoMountDesc')}
                 </div>
                 <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                  {(['Claude Code', 'Codex', 'Antigravity', 'Aider', 'OpenCode'] as const).map(
-                    (cliName) => (
-                      <span
-                        key={cliName}
-                        className="rounded-skin-sm border border-subtle/70 bg-surface/65 px-1.5 py-0.5 font-mono text-[10px] text-secondary"
-                      >
-                        {cliName}
-                      </span>
-                    ),
-                  )}
+                  {(['Claude Code', 'Codex', 'Antigravity', 'OpenCode'] as const).map((cliName) => (
+                    <span
+                      key={cliName}
+                      className="rounded-skin-sm border border-subtle/70 bg-surface/65 px-1.5 py-0.5 font-mono text-[10px] text-secondary"
+                    >
+                      {cliName}
+                    </span>
+                  ))}
                 </div>
               </div>
             </div>
@@ -384,23 +373,6 @@ export function CliSettingsTab() {
                             })
                           }
                           label={t('settings.cli.opencodeDisableMouse')}
-                        />
-                      </div>
-                    ) : null}
-
-                    {preset.id === 'aider' ? (
-                      <div className="flex items-center justify-between gap-3">
-                        <span className="text-[11px] text-secondary">
-                          {t('settings.cli.aiderWatchFiles')}
-                        </span>
-                        <Switch
-                          checked={hasAiderWatchFilesFlag(preset.args)}
-                          onCheckedChange={(checked) =>
-                            updatePreset(preset, {
-                              args: toggleAiderWatchFilesFlag(preset.args, checked),
-                            })
-                          }
-                          label={t('settings.cli.aiderWatchFiles')}
                         />
                       </div>
                     ) : null}

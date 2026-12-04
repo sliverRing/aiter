@@ -14,10 +14,12 @@ test.describe('CLI Protocol Compatibility, Quick Open & Multi-Pane Broadcast', (
       .getByRole('button', { name: /Antigravity CLI/ })
       .click();
 
-    // Split right -> Launch Aider (Alt+CR: \x1b\r) in Pane 2
+    // Split right -> Launch Codex CLI (Alt+CR: \x1b\r) in Pane 2
     await paneRegion(1).locator('button[aria-label="向右分屏"]').click();
     await expect(paneRegion(2)).toBeVisible();
-    await paneRegion(2).getByRole('button', { name: /Aider/ }).click();
+    await paneRegion(2)
+      .getByRole('button', { name: /Codex CLI/ })
+      .click();
 
     await expect
       .poll(() => appPage.evaluate(() => window.__AITER_E2E__.getSpawnedPtys().length))
@@ -28,9 +30,9 @@ test.describe('CLI Protocol Compatibility, Quick Open & Multi-Pane Broadcast', (
     await agyTextarea.focus();
     await appPage.keyboard.press('Shift+Enter');
 
-    // Verify Shift+Enter sends Alt+CR (\x1b\r) in Aider
-    const aiderTextarea = paneRegion(2).locator('textarea.xterm-helper-textarea');
-    await aiderTextarea.focus();
+    // Verify Shift+Enter sends Alt+CR (\x1b\r) in Codex CLI
+    const codexTextarea = paneRegion(2).locator('textarea.xterm-helper-textarea');
+    await codexTextarea.focus();
     await appPage.keyboard.press('Shift+Enter');
 
     await expect
@@ -38,10 +40,10 @@ test.describe('CLI Protocol Compatibility, Quick Open & Multi-Pane Broadcast', (
         const ptys = await appPage.evaluate(() => window.__AITER_E2E__.getSpawnedPtys());
         return {
           agyHasCsiU: ptys[0]?.writtenText.includes('\x1b[13;2u') ?? false,
-          aiderHasAltCr: ptys[1]?.writtenText.includes('\x1b\r') ?? false,
+          codexHasAltCr: ptys[1]?.writtenText.includes('\x1b\r') ?? false,
         };
       })
-      .toEqual({ agyHasCsiU: true, aiderHasAltCr: true });
+      .toEqual({ agyHasCsiU: true, codexHasAltCr: true });
 
     // Open Quick Open via Cmd+P, search "batch_resolve", press Enter -> opens Glass Peek code editor
     await appPage.keyboard.press('Meta+p');

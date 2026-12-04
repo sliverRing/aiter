@@ -183,7 +183,7 @@ fn claude_auto_mount_creates_0600_mcp_config_and_respects_strict_flag() -> Resul
 }
 
 #[test]
-fn codex_opencode_and_aider_auto_mounts_are_lossless_and_idempotent() -> Result<(), String> {
+fn codex_and_opencode_auto_mounts_are_lossless_and_idempotent() -> Result<(), String> {
     let dir = std::env::temp_dir().join(format!("aiter-multi-mount-{}", Uuid::new_v4()));
     let req = base_req(Some("codex"), Some("codex"), None);
     let base_env = HashMap::new();
@@ -264,26 +264,6 @@ fn codex_opencode_and_aider_auto_mounts_are_lossless_and_idempotent() -> Result<
         &[],
     );
     assert!(oc_skip.extra_env.is_empty());
-
-    // Aider brief < 25 lines and --read flag
-    let aider_patch = prepare_omni_cli_mount(
-        &CliMountInput {
-            pty_id: "pty-aider",
-            preset_id: Some("aider"),
-            command: Some("aider"),
-            window_label: "main",
-            pane_id: Some("pane-99"),
-            req_env: req.env.as_ref(),
-            base_env: &base_env,
-            mcp_bin: None,
-            temp_root: &dir,
-        },
-        &[],
-    );
-    assert_eq!(aider_patch.extra_args.len(), 2);
-    assert_eq!(aider_patch.extra_args[0], "--read");
-    let brief_text = fs::read_to_string(&aider_patch.extra_args[1]).map_err(|e| e.to_string())?;
-    assert!(brief_text.lines().count() < 25);
 
     let _ = fs::remove_dir_all(&dir);
     Ok(())

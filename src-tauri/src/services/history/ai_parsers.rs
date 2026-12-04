@@ -504,7 +504,6 @@ pub fn parse_session_file<S: BuildHasher>(
             let empty_hints = HashMap::new();
             super::ai_parsers_extra::parse_antigravity_jsonl(path, &empty_hints)
         }
-        SessionCliKind::Aider => super::ai_parsers_extra::parse_aider_slice_file(path, ""),
         SessionCliKind::Opencode => None,
     }
 }

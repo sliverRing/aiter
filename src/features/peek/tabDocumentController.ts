@@ -2,6 +2,7 @@ import type { GitDiffScope, GitHunkAction, PeekViewMode } from '@/core/contracts
 import { formatAppError, translate } from '@/core/i18n';
 import {
   fsFormatFile,
+  fsReadExternalFileChunk,
   fsReadFileChunk,
   fsWriteFile,
   gitApplyHunk,
@@ -13,8 +14,13 @@ import { useTreeStore } from '@/features/sidebar';
 import { useSkinStore } from '@/skins';
 import { lspClient } from './lspClient';
 import { LARGE_FILE_CHUNK_BYTES, loadPeekPayload, toLargeFileChunkState } from './peekLoader';
-import { isBinaryImagePath } from './previewHelpers';
-import { type GlassTabState, isGlassTabProdLocked, isVirtualMarkdownRelPath } from './tabHelpers';
+import { isBinaryMediaPath } from './previewHelpers';
+import {
+  type GlassTabState,
+  isExternalFileRoot,
+  isGlassTabProdLocked,
+  isVirtualMarkdownRelPath,
+} from './tabHelpers';
 
 export type TabUpdater = Partial<GlassTabState> | ((tab: GlassTabState) => GlassTabState);
 
@@ -38,6 +44,7 @@ export async function setTabViewMode(
   const tab = adapter.getTab(tabId);
   const root = tab?.projectRoot ?? adapter.getRoot();
   if (!root || !tab) return;
+  if (isExternalFileRoot(root) && mode === 'diff') return;
   if (isVirtualMarkdownRelPath(tab.relPath)) {
     if (mode === 'diff') return;
     adapter.patchTab(
@@ -55,7 +62,7 @@ export async function setTabViewMode(
   if (
     mode === tab.viewMode &&
     (mode === 'preview'
-      ? isBinaryImagePath(tab.relPath) || tab.fileData !== null
+      ? isBinaryMediaPath(tab.relPath) || tab.fileData !== null
       : mode === 'code'
         ? tab.fileData !== null
         : tab.diffData !== null)
@@ -100,7 +107,15 @@ export async function setTabDiffScope(
 ): Promise<void> {
   const tab = adapter.getTab(tabId);
   const root = tab?.projectRoot ?? adapter.getRoot();
-  if (!root || !tab || tab.commitHash !== null || isVirtualMarkdownRelPath(tab.relPath)) return;
+  if (
+    !root ||
+    !tab ||
+    tab.commitHash !== null ||
+    isVirtualMarkdownRelPath(tab.relPath) ||
+    isExternalFileRoot(root)
+  ) {
+    return;
+  }
 
   const seq = adapter.nextLoadSeq(tab.id);
   adapter.patchTab(
@@ -141,6 +156,7 @@ export async function saveTabDocument(
     !root ||
     !tab ||
     isGlassTabProdLocked(tab) ||
+    isExternalFileRoot(root) ||
     isVirtualMarkdownRelPath(tab.relPath) ||
     tab.fileData?.isBinary ||
     tab.fileData?.truncated
@@ -153,7 +169,7 @@ export async function saveTabDocument(
   adapter.patchTab(tab.id, { saving: true });
 
   let contentToSave = initialDraft;
-  if (!isVirtualSftp && useSkinStore.getState().formatOnSave && !isBinaryImagePath(tab.relPath)) {
+  if (!isVirtualSftp && useSkinStore.getState().formatOnSave && !isBinaryMediaPath(tab.relPath)) {
     try {
       const formatted = await fsFormatFile(root, tab.relPath, contentToSave);
       if (formatted.changed) {
@@ -209,11 +225,12 @@ export async function formatTabDocument(
     !root ||
     !tab ||
     isGlassTabProdLocked(tab) ||
+    isExternalFileRoot(root) ||
     tab.loading ||
     adapter.isBusyFormatting() ||
     tab.fileData?.isBinary ||
     tab.fileData?.truncated ||
-    isBinaryImagePath(tab.relPath)
+    isBinaryMediaPath(tab.relPath)
   ) {
     return;
   }
@@ -258,11 +275,14 @@ export async function loadTabFileChunk(
           : undefined;
   const seq = adapter.nextLoadSeq(tab.id);
   try {
-    const chunk = await fsReadFileChunk(root, tab.relPath, {
+    const chunkOpts = {
       ...(offset !== undefined ? { offset } : {}),
       maxBytes: LARGE_FILE_CHUNK_BYTES,
       fromEnd,
-    });
+    };
+    const chunk = isExternalFileRoot(root)
+      ? await fsReadExternalFileChunk(tab.relPath, chunkOpts)
+      : await fsReadFileChunk(root, tab.relPath, chunkOpts);
     if (!adapter.isCurrentLoadSeq(tab.id, seq)) return;
     const tailLineCount = fromEnd ? Math.max(1, chunk.content.split('\n').length) : null;
     adapter.patchTab(tab.id, (curr) => ({
@@ -301,10 +321,13 @@ export async function refreshTabTail(adapter: TabControllerAdapter, tabId: strin
   const root = tab?.projectRoot ?? adapter.getRoot();
   if (!root || !tab?.chunkState?.tailFollow) return;
   try {
-    const chunk = await fsReadFileChunk(root, tab.relPath, {
+    const chunkOpts = {
       maxBytes: LARGE_FILE_CHUNK_BYTES,
       fromEnd: true,
-    });
+    };
+    const chunk = isExternalFileRoot(root)
+      ? await fsReadExternalFileChunk(tab.relPath, chunkOpts)
+      : await fsReadFileChunk(root, tab.relPath, chunkOpts);
     if (chunk.byteSize === tab.chunkState.byteSize && chunk.content === tab.draftContent) return;
     const lineCount = Math.max(1, chunk.content.split('\n').length);
     adapter.patchTab(tabId, (curr) => ({
@@ -362,7 +385,15 @@ export async function applyTabDiffHunk(
 ): Promise<void> {
   const tab = adapter.getTab(tabId);
   const root = tab?.projectRoot ?? adapter.getRoot();
-  if (!root || !tab || tab.commitHash !== null || isVirtualMarkdownRelPath(tab.relPath)) return;
+  if (
+    !root ||
+    !tab ||
+    tab.commitHash !== null ||
+    isVirtualMarkdownRelPath(tab.relPath) ||
+    isExternalFileRoot(root)
+  ) {
+    return;
+  }
   await gitApplyHunk(root, tab.relPath, patch, action);
   const t = translate();
   const msgKey =
@@ -385,7 +416,15 @@ export async function discardTabChanges(
 ): Promise<void> {
   const tab = adapter.getTab(tabId);
   const root = tab?.projectRoot ?? adapter.getRoot();
-  if (!root || !tab || tab.commitHash !== null || isVirtualMarkdownRelPath(tab.relPath)) return;
+  if (
+    !root ||
+    !tab ||
+    tab.commitHash !== null ||
+    isVirtualMarkdownRelPath(tab.relPath) ||
+    isExternalFileRoot(root)
+  ) {
+    return;
+  }
   await gitDiscardFile(root, tab.relPath);
   showToast(translate()('peek.discardSuccess', { path: tab.relPath }), 'info');
   void useTreeStore.getState().refreshGitStatus();

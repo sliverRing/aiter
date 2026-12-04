@@ -3,18 +3,14 @@ use std::sync::Arc;
 
 use tauri::{Emitter, Manager, RunEvent, WindowEvent};
 
-use crate::contracts::{
-    FsChangedEvent, GitStatusChangedEvent, IdeBridgeActionEvent, PeerBeamItem,
-    PeerLinkStatusSnapshot, SavedWindowEntry, WorkspaceKind,
-};
+use crate::contracts::{FsChangedEvent, GitStatusChangedEvent, SavedWindowEntry, WorkspaceKind};
 use crate::services::config_service::ConfigService;
 use crate::services::db::DbManager;
 use crate::services::env_probe::EnvService;
 use crate::services::fs_watcher::{FsWatchEventSink, FsWatcherManager};
 use crate::services::history::HistoryService;
-use crate::services::ide_bridge::IdeBridgeEventSink;
 use crate::services::lsp_manager::LspManager;
-use crate::services::peer_link::{PeerLinkEventSink, PeerLinkService};
+use crate::services::peer_link::PeerLinkService;
 use crate::services::platform::{
     self, secret_store::default_secret_store, OpenTarget, PlatformState,
 };
@@ -139,68 +135,6 @@ impl FsWatchEventSink for TauriFsWatchSink {
     }
 }
 
-struct TauriIdeBridgeSink {
-    app: tauri::AppHandle,
-}
-
-impl IdeBridgeEventSink for TauriIdeBridgeSink {
-    fn emit_action(&self, target_window_label: Option<&str>, event: IdeBridgeActionEvent) {
-        let resolved = target_window_label
-            .and_then(|lbl| {
-                self.app
-                    .get_webview_window(lbl)
-                    .map(|w| w.label().to_string())
-            })
-            .or_else(|| {
-                self.app
-                    .webview_windows()
-                    .values()
-                    .find(|w| w.is_focused().unwrap_or(false) && !w.label().starts_with("peek-"))
-                    .map(|w| w.label().to_string())
-            })
-            .or_else(|| {
-                self.app
-                    .get_webview_window("main")
-                    .map(|w| w.label().to_string())
-            });
-        if let Some(lbl) = resolved {
-            let _ = self.app.emit_to(&lbl, "ide-bridge-action", event);
-        }
-    }
-}
-
-struct TauriPeerLinkSink {
-    app: tauri::AppHandle,
-}
-
-impl PeerLinkEventSink for TauriPeerLinkSink {
-    fn on_snapshot(&self, snapshot: PeerLinkStatusSnapshot) {
-        let _ = self.app.emit("peer-link-updated", snapshot);
-    }
-
-    fn on_latency(&self, node_id: &str, rtt_ms: u32) {
-        let _ = self.app.emit(
-            "peer-link-latency",
-            contracts::PeerLatencyUpdate {
-                node_id: node_id.to_owned(),
-                rtt_ms,
-            },
-        );
-    }
-
-    fn on_paired(&self, window: &str, scope: contracts::PeerCapabilityScope) {
-        let _ = self.app.emit_to(window, "peer-link-paired", scope);
-    }
-
-    fn on_beam_received(&self, item: PeerBeamItem) {
-        let _ = self.app.emit("peer-beam-received", item);
-    }
-
-    fn on_beam_progress(&self, progress: &contracts::PeerBeamProgress) {
-        let _ = self.app.emit("peer-beam-progress", progress);
-    }
-}
-
 pub struct AppState {
     pub env_service: EnvService,
     pub pty_manager: Arc<dyn PtyManager>,
@@ -223,6 +157,7 @@ pub struct AppState {
     pub omni_mirror: Arc<services::omni::WorkspaceMirrorRegistry>,
     pub omni_dialogue: Arc<services::omni::OmniDialogueBroker>,
     pub omni_bus: Arc<services::omni::OmniAgentBus>,
+    pub media_preview_registry: Arc<services::fs_media::MediaPreviewRegistry>,
 }
 
 pub(crate) fn collect_open_workspace_windows(
@@ -466,9 +401,7 @@ fn setup_app(
         &data_dir,
         Arc::clone(&secret_store),
         history_service.clone(),
-        Arc::new(TauriPeerLinkSink {
-            app: app.handle().clone(),
-        }),
+        shell::app_sinks::make_peer_link_sink(app.handle()),
     );
     let login_startup = platform::login_startup::LoginStartup::new(data_dir.clone());
     let db_manager = Arc::new(
@@ -483,9 +416,9 @@ fn setup_app(
     platform::spawn_startup_temp_cleanup();
     let ctl_server = shell::ctl_server::start_ctl_server(app.handle().clone())
         .unwrap_or_else(|_| shell::ctl_server::CtlServerHandle::disabled());
-    let ide_bridge = services::ide_bridge::IdeBridgeHandle::start(Arc::new(TauriIdeBridgeSink {
-        app: app.handle().clone(),
-    }))
+    let ide_bridge = services::ide_bridge::IdeBridgeHandle::start(
+        shell::app_sinks::make_ide_bridge_sink(app.handle()),
+    )
     .unwrap_or_else(|_| services::ide_bridge::IdeBridgeHandle::disabled());
     app.manage(AppState {
         env_service,
@@ -509,6 +442,7 @@ fn setup_app(
         omni_mirror: Arc::new(services::omni::WorkspaceMirrorRegistry::default()),
         omni_dialogue: Arc::new(services::omni::OmniDialogueBroker::new()),
         omni_bus: Arc::new(services::omni::OmniAgentBus::new()),
+        media_preview_registry: Arc::new(services::fs_media::MediaPreviewRegistry::new()),
     });
     let _ = shell::tray::sync_tray(
         app.handle(),
@@ -567,7 +501,8 @@ pub fn run() {
                 })
                 .build(),
         )
-        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_opener::init());
+    let builder = shell::media_protocol::register_media_protocol(builder)
         .invoke_handler(tauri::generate_handler![
             commands::pty::pty_spawn,
             commands::pty::pty_write,
@@ -601,6 +536,11 @@ pub fn run() {
             commands::fs::fs_search_content,
             commands::fs::fs_replace_content,
             commands::fs::fs_read_image_preview,
+            commands::fs::fs_read_external_file,
+            commands::fs::fs_read_external_file_chunk,
+            commands::fs::fs_read_external_image_preview,
+            commands::fs::fs_prepare_media_preview,
+            commands::fs::fs_open_in_os,
             commands::fs::fs_format_file,
             commands::lsp::lsp_detect,
             commands::lsp::lsp_start,
@@ -647,6 +587,9 @@ pub fn run() {
             commands::history::history_ai_sessions_scan,
             commands::history::history_ai_session_read,
             commands::history::history_ai_session_toggle_pin,
+            commands::history::history_ai_sessions_active,
+            commands::history::history_ai_session_focus_active,
+            commands::history::history_ai_session_delete,
             commands::history::history_ai_session_bind_latest,
             commands::history::history_command_record,
             commands::history::history_commands_search,
@@ -678,6 +621,7 @@ pub fn run() {
             commands::omni::omni_workspace_snapshot,
             commands::omni::omni_dialogue_reply,
             commands::omni::omni_review_reply,
+            commands::omni::omni_lsp_reply,
             commands::remote::ssh_hosts_list,
             commands::remote::ssh_host_save,
             commands::remote::ssh_host_patch_prefs,

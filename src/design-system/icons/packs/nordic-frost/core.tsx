@@ -26,7 +26,6 @@ export const frostCoreIcons = {
   'cli-claude': makeFrostCliIcon('cli-claude'),
   'cli-codex': makeFrostCliIcon('cli-codex'),
   'cli-antigravity': makeFrostCliIcon('cli-antigravity'),
-  'cli-aider': makeFrostCliIcon('cli-aider'),
   'cli-opencode': makeFrostCliIcon('cli-opencode'),
   'cli-shell': makeFrostCliIcon('cli-shell'),
   'cli-custom': makeFrostCliIcon('cli-custom'),

@@ -11,10 +11,10 @@ use super::dispatcher::{OmniDispatcher, OmniHostBridge, OmniRequestMeta};
 use super::{OmniDialogueBroker, WorkspaceMirrorRegistry};
 use crate::contracts::{
     LayoutDirection, OmniActionEvent, OmniDialoguePromptEvent, OmniDialogueReplyRequest,
-    OmniGlassSnapshot, OmniNotifyEvent, OmniPaneMirrorInput, OmniPaneMode, OmniReviewLineComment,
-    OmniReviewPromptEvent, OmniReviewReplyRequest, OmniSplitNode, OmniTabMirror,
-    OmniWindowMirrorSyncRequest, PaneStatus, PtySpawnRequest, PtySpawnResponse, PtyTailResponse,
-    SshEnvTag, WorkspaceKind,
+    OmniGlassSnapshot, OmniNotifyEvent, OmniPaneMirrorInput, OmniPaneMode, OmniPresetInfo,
+    OmniReviewLineComment, OmniReviewPromptEvent, OmniReviewReplyRequest, OmniSplitNode,
+    OmniTabMirror, OmniWindowMirrorSyncRequest, PaneStatus, PtySpawnRequest, PtySpawnResponse,
+    PtyTailResponse, SshEnvTag, WorkspaceKind,
 };
 use crate::error::{AppError, ErrorCode};
 use crate::services::env_probe::EnvService;
@@ -112,6 +112,7 @@ struct MockHostBridge {
     reviews: Mutex<Vec<(String, OmniReviewPromptEvent)>>,
     notifies: Mutex<Vec<(String, OmniNotifyEvent)>>,
     focused: Mutex<Option<String>>,
+    presets: Mutex<Vec<OmniPresetInfo>>,
 }
 
 impl OmniHostBridge for MockHostBridge {
@@ -162,6 +163,9 @@ impl OmniHostBridge for MockHostBridge {
     fn resolve_window_project_root(&self, _: &str) -> Option<String> {
         None
     }
+    fn list_presets(&self) -> Vec<OmniPresetInfo> {
+        self.presets.lock().map_or_default(|g| g.clone())
+    }
 }
 
 fn pane(
@@ -179,6 +183,7 @@ fn pane(
         pty_id: pty_id.map(str::to_string),
         title: pane_id.to_string(),
         preset_id: Some("claude".to_string()),
+        ai_session_id: None,
         status,
         live_cwd: Some("/tmp/repo".to_string()),
         worktree_root: None,
@@ -675,6 +680,7 @@ fn ui_review_roundtrip() -> Result<(), String> {
             approved: true,
             summary_comment: Some("LGTM".to_string()),
             line_comments: vec![OmniReviewLineComment {
+                file_path: None,
                 line: 10,
                 side: "new".to_string(),
                 comment: "clean".to_string(),
@@ -796,5 +802,85 @@ fn ui_ask_multi_context_file_and_progress_notify_work() -> Result<(), String> {
     )?;
     assert_eq!(prog_res["stepCurrent"], 2);
     assert_eq!(prog_res["stepTotal"], 4);
+    Ok(())
+}
+
+#[test]
+fn snapshot_isolates_to_caller_window_by_default_and_exposes_presets() -> Result<(), String> {
+    let TestHarness {
+        dispatcher, host, ..
+    } = setup_dispatcher();
+    if let Ok(mut f) = host.focused.lock() {
+        *f = Some("win-2".to_string());
+    }
+
+    if let Ok(mut presets) = host.presets.lock() {
+        *presets = vec![
+            OmniPresetInfo {
+                id: "codex".to_string(),
+                name: "Codex".to_string(),
+                short_label: "Codex".to_string(),
+                command: "codex".to_string(),
+                args: vec![],
+                builtin: true,
+                enabled: true,
+                installed: true,
+                resolved_path: Some("/usr/local/bin/codex".to_string()),
+            },
+            OmniPresetInfo {
+                id: "opencode".to_string(),
+                name: "OpenCode".to_string(),
+                short_label: "OC".to_string(),
+                command: "opencode".to_string(),
+                args: vec![],
+                builtin: true,
+                enabled: true,
+                installed: false,
+                resolved_path: None,
+            },
+        ];
+    }
+
+    let caller_meta = OmniRequestMeta {
+        caller_window: Some("main".to_string()),
+        caller_pane_id: Some("p-idle".to_string()),
+        ..Default::default()
+    };
+
+    // Default snapshot must strictly isolate to caller's `main` window even though `win-2` is focused.
+    let isolated = dispatcher.dispatch(
+        host.as_ref(),
+        "omni_workspace_snapshot",
+        &json!({}),
+        &caller_meta,
+    )?;
+    let win_labels: Vec<&str> = isolated["windows"]
+        .as_array()
+        .ok_or("windows array")?
+        .iter()
+        .filter_map(|w| w["windowLabel"].as_str())
+        .collect();
+    assert_eq!(win_labels, vec!["main"]);
+
+    // Explicit `includeAllWindows: true` returns all synced windows.
+    let all = dispatcher.dispatch(
+        host.as_ref(),
+        "omni_workspace_snapshot",
+        &json!({ "includeAllWindows": true }),
+        &caller_meta,
+    )?;
+    assert_eq!(all["windows"].as_array().map(Vec::len), Some(2));
+
+    let who = dispatcher.dispatch(host.as_ref(), "omni_whoami", &json!({}), &caller_meta)?;
+    assert_eq!(who["availablePresets"], json!(["codex"]));
+
+    let presets = dispatcher.dispatch(
+        host.as_ref(),
+        "omni_list_presets",
+        &json!({ "installedOnly": true }),
+        &caller_meta,
+    )?;
+    assert_eq!(presets["presets"].as_array().map(Vec::len), Some(1));
+    assert_eq!(presets["presets"][0]["id"], "codex");
     Ok(())
 }

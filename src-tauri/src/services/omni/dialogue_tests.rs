@@ -54,6 +54,7 @@ fn review_roundtrip_carries_line_comments() -> Result<(), String> {
             approved: false,
             summary_comment: Some("needs error handling".to_string()),
             line_comments: vec![OmniReviewLineComment {
+                file_path: None,
                 line: 42,
                 side: "new".to_string(),
                 comment: "check empty input".to_string(),

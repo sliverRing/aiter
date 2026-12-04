@@ -55,6 +55,7 @@ import {
   createDockerLaunchSpec,
   createLaunchSpec,
   createSshLaunchSpec,
+  findOpenPaneByAiSession,
   findPresetForSessionCli,
   isPaneBusy,
   isRemoteSshPane,
@@ -64,6 +65,7 @@ import {
   type PaneLaunchSpec,
   type PaneModel,
   type ResumeFallbackReason,
+  resolveSessionCliKind,
   type TerminalTab,
   tryBuildAutoResumeLaunchSpec,
 } from './storeHelpers';
@@ -131,6 +133,7 @@ interface TerminalState {
     explicitIds?: { tabId?: string | null; paneId?: string | null },
   ) => void;
   selectTab: (tabId: string) => void;
+  focusTabPane: (tabId: string, paneId: string) => boolean;
   selectTabByIndex: (oneBased: number) => void;
   cycleTab: (delta: -1 | 1) => void;
   renameTab: (tabId: string, title: string) => void;
@@ -166,6 +169,7 @@ interface TerminalState {
     forkSession?: boolean,
     worktree?: { root: string; branch: string } | null,
   ) => void;
+  hydratePane: (paneId: string) => boolean;
   launchExactAiSession: (
     preset: CliPreset,
     sessionId: string,
@@ -1027,6 +1031,16 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
       focusPaneDomSync(switchedTab.focusedPaneId);
     }
   },
+  focusTabPane: (tabId, paneId) => {
+    const state = get();
+    if (!state.tabs.some((t) => t.id === tabId) || !state.panes[paneId]) {
+      return false;
+    }
+    get().selectTab(tabId);
+    get().focusPane(paneId);
+    focusPaneDomSync(paneId);
+    return true;
+  },
   selectTabByIndex: (oneBased) => {
     const tab = get().tabs[oneBased - 1];
     if (tab) get().selectTab(tab.id);
@@ -1232,8 +1246,62 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
       ),
     ),
 
+  hydratePane: (paneId) => {
+    const current = get().panes[paneId];
+    if (!current) return false;
+    if (current.mode !== 'resume-skeleton') {
+      return current.mode === 'terminal';
+    }
+    let hydrated = false;
+    set((state) => {
+      const target = state.panes[paneId];
+      if (target?.mode !== 'resume-skeleton') {
+        hydrated = target?.mode === 'terminal';
+        return state;
+      }
+      const autoSpec = tryBuildAutoResumeLaunchSpec(
+        target,
+        state.cachedPresets,
+        state.cachedDetectMap,
+      );
+      hydrated = autoSpec.ok;
+      return {
+        panes: {
+          ...state.panes,
+          [paneId]: autoSpec.ok
+            ? {
+                ...target,
+                mode: 'terminal',
+                presetId: autoSpec.presetId,
+                launchSpec: autoSpec.launchSpec,
+                resumeFallbackReason: null,
+                status: autoSpec.launchSpec.command ? 'running' : 'idle',
+                unreadAttention: false,
+              }
+            : {
+                ...target,
+                resumeFallbackReason: autoSpec.reason,
+                unreadAttention: false,
+              },
+        },
+      };
+    });
+    return hydrated;
+  },
+
   launchExactAiSession: (preset, sessionId, cwd, options) => {
     const state = get();
+    if (!options?.fork) {
+      const existing = findOpenPaneByAiSession(
+        state.tabs,
+        state.panes,
+        sessionId,
+        resolveSessionCliKind(preset.id, preset.command),
+      );
+      if (existing) {
+        return get().focusTabPane(existing.tabId, existing.paneId);
+      }
+    }
     const activeTab = state.tabs.find((t) => t.id === state.activeTabId);
     const activePaneId = activeTab?.focusedPaneId ?? null;
     const activePane = activePaneId ? state.panes[activePaneId] : undefined;
@@ -1561,7 +1629,6 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
           lower.startsWith('agy ') ||
           lower.startsWith('claude ') ||
           lower.startsWith('codex ') ||
-          lower.startsWith('aider ') ||
           lower.startsWith('opencode ') ||
           lower.startsWith('antigravity cli') ||
           lower.startsWith('claude code') ||

@@ -33,7 +33,7 @@ Aiter 的界面没有使用通用组件库套壳，而是围绕**长时间盯屏
 为了保证 13 套皮肤在所有弹窗、表格、Diff 视图与终端分屏中不出现“漏色”或看不清字的死角：
 
 - **统一走 CSS 语义变量**：所有业务组件与基础原语只消费 `src/design-system/tokens/` 暴露的语义变量（背景层级、边框强弱、正文主次对比度、状态语义色等），皮肤特有的质感细节统一收敛在 `@layer skins` 中。
-- **全皮肤 CLI 感知对比度守卫**：终端画布内置 `minimumContrastRatio` 感知对比度护栏，并按亮/暗色极性向 PTY 注入 `COLORFGBG` 与对应 CLI 主题环境变量，确保 Claude Code、Codex、Aider、OpenCode 等工具在日间纸感与深空暗色皮肤下均清晰可读。
+- **全皮肤 CLI 感知对比度守卫**：终端画布内置 `minimumContrastRatio` 感知对比度护栏，并按亮/暗色极性向 PTY 注入 `COLORFGBG` 与对应 CLI 主题环境变量，确保 Claude Code、Codex、OpenCode 等工具在日间纸感与深空暗色皮肤下均清晰可读。
 - **构建门禁强校验**：`pnpm arch:verify` 会在每次提交和 CI 时扫描整个 `src/`，一旦业务组件中出现 `#hex`、`rgb()`、`hsl()`、`oklch()` 或 `bg-slate-900` 这类绕过主题层的硬编码颜色，直接阻断构建。
 
 ---
@@ -50,7 +50,7 @@ Aiter 的界面没有使用通用组件库套壳，而是围绕**长时间盯屏
 
 不同皮肤如果共用同一套圆角线性图标会显得违和。Aiter 内置了 **12 套与皮肤气质一一对应的手绘级 SVG 图标包**（`obsidian-pro`、`titanium-field`、`ceramic-studio`、`nordic-frost`、`botanical-moss`、`rose-dusk`、`carta-eink`、`famicom-arcade`、`retro-pixel`、`cyber-neon`、`crt-hacker`、`warm-paper`）：
 
-- 全应用共定义 **73 个语义图标 ID**（覆盖工作区导航、文件类型、Git 动作、分屏停靠、CLI 品牌徽章、数据库与远程状态）。
+- 全应用共定义 **72 个语义图标 ID**（覆盖工作区导航、文件类型、Git 动作、分屏停靠、CLI 品牌徽章、数据库与远程状态）。
 - `IconPack` 类型采用 `Record<SemanticIconId, SvgIconComponent>` 约束，新增任何一个图标 ID 时，12 套图标包必须全部补齐对应画风实现，否则 `tsc --noEmit` 编译直接报错。
 - 像素风皮肤自动启用 `shapeRendering="crispEdges"` 保持边缘锐利，现代皮肤使用 `geometricPrecision` 保持抗锯齿顺滑。
 - 源码中全面禁止使用系统 Emoji 或 `lucide-react` 等第三方图标库，确保在 macOS、Windows、Linux 上的视觉一致性。

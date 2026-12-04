@@ -19,7 +19,7 @@ export interface SessionBinder {
  * Deterministically binds a running AI CLI pane to its exact local session
  * using per-PTY log/UUID hooks (`--log-file` for Antigravity, `--session-id`
  * for Claude) and strict spawn-time + sibling-exclusion + prompt matching for
- * Codex, OpenCode, and Aider so multi-split panes never cross-steal titles or IDs.
+ * Codex and OpenCode so multi-split panes never cross-steal titles or IDs.
  */
 export function createSessionBinder(
   paneId: string,

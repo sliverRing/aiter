@@ -183,7 +183,8 @@ impl PtyScreenState {
         count
     }
 
-    fn process_chunk(&mut self, raw: &[u8]) {
+    fn process_chunk(&mut self, raw: &[u8]) -> bool {
+        let was_tui = self.tui_mode;
         let was_alt = self.vt.screen().alternate_screen();
         let explicit_tui = contains_explicit_2d_tui_csi(raw);
         self.vt.process(raw);
@@ -195,11 +196,11 @@ impl PtyScreenState {
             self.tui_mode = false;
             self.last_visible_lines.clear();
             self.last_sb_tail.clear();
-            return;
+            return true;
         }
 
         if !self.tui_mode {
-            return;
+            return true;
         }
 
         let mut sb_added = 0;
@@ -213,36 +214,41 @@ impl PtyScreenState {
         }
 
         let visible = self.extract_visible_lines();
+        let mut scrolled_added = 0;
         if sb_added == 0 {
             let scrolled_off = detect_scrolled_off_lines(&self.last_visible_lines, &visible);
-            self.push_log_lines(scrolled_off);
+            scrolled_added = self.push_log_lines(scrolled_off);
         }
-        if visible != self.last_visible_lines {
+        let visible_changed = visible != self.last_visible_lines;
+        if visible_changed {
             self.last_visible_lines = visible;
             self.live_rev = self.live_rev.saturating_add(1);
         }
+        !was_tui || sb_added > 0 || scrolled_added > 0 || visible_changed
     }
 
-    pub fn process_raw(&mut self, raw: &[u8]) {
+    pub fn process_raw(&mut self, raw: &[u8]) -> bool {
         if raw.is_empty() {
-            return;
+            return false;
         }
         let max_newlines = (usize::from(self.vt.screen().size().0) / 2).max(1);
+        let mut changed = false;
         let mut start = 0;
         let mut nl_count = 0;
         for (idx, &b) in raw.iter().enumerate() {
             if b == b'\n' {
                 nl_count += 1;
                 if nl_count >= max_newlines {
-                    self.process_chunk(&raw[start..=idx]);
+                    changed |= self.process_chunk(&raw[start..=idx]);
                     start = idx + 1;
                     nl_count = 0;
                 }
             }
         }
         if start < raw.len() {
-            self.process_chunk(&raw[start..]);
+            changed |= self.process_chunk(&raw[start..]);
         }
+        changed
     }
 
     #[must_use]

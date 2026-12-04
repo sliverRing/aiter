@@ -147,6 +147,7 @@ fn pane(
         pty_id: pty_id.map(str::to_string),
         title: pane_id.to_string(),
         preset_id: Some("codex".to_string()),
+        ai_session_id: None,
         status,
         live_cwd: Some("/tmp/repo".to_string()),
         worktree_root: None,
@@ -794,5 +795,141 @@ fn deferred_wake_fires_on_waiting_cancels_on_inbox_read_and_dedups() -> Result<(
     thread::sleep(Duration::from_millis(200));
     assert_eq!(h.pty.take_writes(), Vec::new());
     assert_eq!(h.bus.check_or_reset_hops("main", None), 0);
+    Ok(())
+}
+
+#[test]
+fn deferred_wake_supports_cross_window_targets_and_brief_human_activity() -> Result<(), String> {
+    let h = setup_bus_harness();
+    h.mirror.sync_window(OmniWindowMirrorSyncRequest {
+        window_label: "win-secondary".to_string(),
+        workspace_kind: WorkspaceKind::LocalProject,
+        project_root: None,
+        window_focused: false,
+        sidebar_view: "tree".to_string(),
+        sidebar_collapsed: false,
+        active_tab_id: Some("tab-2".to_string()),
+        tabs: vec![OmniTabMirror {
+            id: "tab-2".to_string(),
+            title: "Secondary".to_string(),
+            root: OmniSplitNode::Leaf {
+                pane_id: "p-win2".to_string(),
+            },
+            focused_pane_id: "p-win2".to_string(),
+            zoomed_pane_id: None,
+            pane_ids: vec!["p-win2".to_string()],
+        }],
+        panes: vec![pane(
+            "p-win2",
+            Some("pty-win2"),
+            PaneStatus::Running,
+            false,
+            None,
+        )],
+        glass: OmniGlassSnapshot::default(),
+        synced_at_ms: 1_700_000_000_000,
+    });
+    let lead_meta = OmniRequestMeta {
+        caller_window: Some("main".to_string()),
+        caller_pane_id: Some("p-lead".to_string()),
+        ..OmniRequestMeta::default()
+    };
+    let win2_meta = OmniRequestMeta {
+        caller_window: Some("win-secondary".to_string()),
+        caller_pane_id: Some("p-win2".to_string()),
+        ..OmniRequestMeta::default()
+    };
+    h.dispatcher.dispatch(
+        h.host.as_ref(),
+        "omni_agent_register",
+        &json!({ "role": "recheck" }),
+        &win2_meta,
+    )?;
+
+    let approver = reply_next_hop_dialogue(&h, true);
+    let sent = h.dispatcher.dispatch(
+        h.host.as_ref(),
+        "omni_agent_send",
+        &json!({ "to": "recheck", "kind": "task", "body": "check across window" }),
+        &lead_meta,
+    )?;
+    let _ = approver.join();
+    assert_eq!(sent["wakePendingPanes"], json!(["p-win2"]));
+
+    // Transition cross-window pane to Idle (as Codex OSC 7501 does once idle).
+    h.mirror.sync_window(OmniWindowMirrorSyncRequest {
+        window_label: "win-secondary".to_string(),
+        workspace_kind: WorkspaceKind::LocalProject,
+        project_root: None,
+        window_focused: false,
+        sidebar_view: "tree".to_string(),
+        sidebar_collapsed: false,
+        active_tab_id: Some("tab-2".to_string()),
+        tabs: vec![OmniTabMirror {
+            id: "tab-2".to_string(),
+            title: "Secondary".to_string(),
+            root: OmniSplitNode::Leaf {
+                pane_id: "p-win2".to_string(),
+            },
+            focused_pane_id: "p-win2".to_string(),
+            zoomed_pane_id: None,
+            pane_ids: vec!["p-win2".to_string()],
+        }],
+        panes: vec![pane(
+            "p-win2",
+            Some("pty-win2"),
+            PaneStatus::Idle,
+            false,
+            None,
+        )],
+        glass: OmniGlassSnapshot::default(),
+        synced_at_ms: 1_700_000_001_000,
+    });
+
+    let mut writes = Vec::new();
+    for _ in 0..40 {
+        writes.extend(h.pty.take_writes());
+        if writes.len() >= 2 {
+            break;
+        }
+        thread::sleep(Duration::from_millis(30));
+    }
+    assert_eq!(writes.len(), 2);
+    assert_eq!(writes[0].0, "pty-win2");
+    assert_eq!(writes[1].1, b"\r");
+    Ok(())
+}
+
+#[test]
+fn dispatcher_routes_window_scoped_shared_context_set_get_list_delete() -> Result<(), String> {
+    let h = setup_bus_harness();
+    let meta = OmniRequestMeta {
+        caller_window: Some("main".to_string()),
+        caller_pane_id: Some("p-lead".to_string()),
+        ..Default::default()
+    };
+    let set = h.dispatcher.dispatch(
+        h.host.as_ref(),
+        "omni_shared_context",
+        &json!({ "action": "set", "key": "contract.addr", "value": "0xabc", "ttlSec": 120 }),
+        &meta,
+    )?;
+    assert_eq!(set["entry"]["updatedByPaneId"], "p-lead");
+
+    let list = h.dispatcher.dispatch(
+        h.host.as_ref(),
+        "omni_shared_context",
+        &json!({ "action": "list", "prefix": "contract." }),
+        &meta,
+    )?;
+    assert_eq!(list["entries"][0]["value"], "0xabc");
+
+    let del = h.dispatcher.dispatch(
+        h.host.as_ref(),
+        "omni_shared_context",
+        &json!({ "action": "delete", "key": "contract.addr" }),
+        &meta,
+    )?;
+    assert_eq!(del["deleted"], true);
     Ok(())
 }

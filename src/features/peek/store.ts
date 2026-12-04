@@ -36,7 +36,7 @@ import {
   resumeFileTabLoads,
 } from './openFileTab';
 import { LARGE_FILE_CHUNK_BYTES, loadPeekPayload, toLargeFileChunkState } from './peekLoader';
-import { isBinaryImagePath } from './previewHelpers';
+import { isBinaryMediaPath } from './previewHelpers';
 import {
   applyTabDiffHunk,
   discardTabChanges,
@@ -58,6 +58,7 @@ import {
   EMPTY_ACTIVE_MIRROR,
   forwardDbMetaToWorkbench,
   type GlassTabState,
+  isExternalFileRoot,
   type LargeFileChunkState,
   mergeGlassTabs,
   type PeekDiffLayout,
@@ -275,6 +276,8 @@ export const usePeekStore = create<PeekState>((set, get) => ({
     const ws = useWorkspaceStore.getState();
     const root = opts.projectRoot ?? state.projectRoot ?? ws.projectRoot;
     if (!root) return;
+    const external = isExternalFileRoot(root);
+    const resolvedStoreRoot = external ? (state.projectRoot ?? ws.projectRoot ?? null) : root;
     const existing = findFileTab(
       state.tabs,
       state.projectRoot,
@@ -284,6 +287,7 @@ export const usePeekStore = create<PeekState>((set, get) => ({
       state.activeTabId,
     );
     if (
+      !external &&
       state.detachedWindowLabel &&
       state.detachedSnapshot?.sourceViewId === useTerminalStore.getState().activeTabId &&
       !opts.force &&
@@ -295,7 +299,7 @@ export const usePeekStore = create<PeekState>((set, get) => ({
         existing?.viewMode ??
         (snapshot?.projectRoot === root && snapshot.relPath === relPath
           ? snapshot.viewMode
-          : isBinaryImagePath(relPath)
+          : isBinaryMediaPath(relPath)
             ? 'preview'
             : 'code');
       const line = opts.line ?? null;
@@ -320,13 +324,17 @@ export const usePeekStore = create<PeekState>((set, get) => ({
       nextId: () => `glass-tab-${++tabSeq}`,
       select: (id) => {
         get().selectTab(id);
-        set({ isOpen: true, projectRoot: root, activeSelection: null });
+        set((s) => ({
+          isOpen: true,
+          projectRoot: external ? (s.projectRoot ?? ws.projectRoot) : root,
+          activeSelection: null,
+        }));
       },
       append: (tab) =>
         set((s) => {
           const tabs = [...s.tabs, tab];
           return {
-            projectRoot: root,
+            projectRoot: external ? (s.projectRoot ?? ws.projectRoot) : resolvedStoreRoot,
             isOpen: true,
             tabs,
             activeTabId: tab.id,
@@ -1138,7 +1146,7 @@ export const usePeekStore = create<PeekState>((set, get) => ({
     const state = get();
     if (state.tabs.length === 0) return;
     const activeTab = state.tabs.find((t) => t.id === state.activeTabId) ?? state.tabs[0];
-    if (!activeTab) return;
+    if (!activeTab || isExternalFileRoot(activeTab.projectRoot)) return;
     const root = state.projectRoot ?? useWorkspaceStore.getState().projectRoot ?? '';
     const sourceWindowLabel = useWorkspaceStore.getState().windowLabel;
     const compactPres =

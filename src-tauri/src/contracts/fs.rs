@@ -139,6 +139,29 @@ pub struct ImagePreviewResult {
     pub byte_size: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum MediaPreviewKind {
+    Video,
+    Audio,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct MediaPreviewResult {
+    pub rel_path: String,
+    pub kind: MediaPreviewKind,
+    pub mime_type: String,
+    #[ts(type = "number")]
+    pub byte_size: u64,
+    #[ts(type = "number")]
+    pub max_bytes: u64,
+    pub too_large: bool,
+    pub stream_url: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]

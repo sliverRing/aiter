@@ -462,23 +462,36 @@ pub fn read_file(project_root: &str, rel_path: &str) -> Result<FileReadResult, A
         ));
     }
     let (canon_root, target) = resolve_safe_path(project_root, rel_path, true)?;
+    let norm_rel = target
+        .strip_prefix(&canon_root)
+        .unwrap_or(&target)
+        .to_string_lossy()
+        .replace('\\', "/");
+    read_file_at_path(&target, norm_rel)
+}
+
+pub(crate) fn read_file_at_path(
+    target: &Path,
+    norm_rel: String,
+) -> Result<FileReadResult, AppError> {
     if target.is_dir() {
         return Err(AppError::new(
             ErrorCode::InvalidInput,
             "Target path is a directory",
         ));
     }
-    let norm_rel = target
-        .strip_prefix(&canon_root)
-        .unwrap_or(&target)
-        .to_string_lossy()
-        .replace('\\', "/");
     let meta =
-        fs::metadata(&target).map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?;
+        fs::metadata(target).map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?;
+    if !meta.is_file() {
+        return Err(AppError::new(
+            ErrorCode::InvalidInput,
+            "Target path is not a regular file",
+        ));
+    }
     let byte_size = meta.len();
     if byte_size > MAX_PEEK_READ_BYTES {
-        let file = File::open(&target)
-            .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?;
+        let file =
+            File::open(target).map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?;
         let mut probe = Vec::with_capacity(8192);
         file.take(8192)
             .read_to_end(&mut probe)
@@ -494,7 +507,7 @@ pub fn read_file(project_root: &str, rel_path: &str) -> Result<FileReadResult, A
             truncated: true,
         });
     }
-    let (raw, byte_size, truncated) = read_bounded_file(&target)?;
+    let (raw, byte_size, truncated) = read_bounded_file(target)?;
     let (content, is_binary) = decode_text_bytes(&raw, truncated);
     let encoding = if is_binary { "binary" } else { "utf-8" }.to_string();
     Ok(FileReadResult {
@@ -521,19 +534,35 @@ pub fn read_file_chunk(
         ));
     }
     let (canon_root, target) = resolve_safe_path(project_root, rel_path, true)?;
+    let norm_rel = target
+        .strip_prefix(&canon_root)
+        .unwrap_or(&target)
+        .to_string_lossy()
+        .replace('\\', "/");
+    read_file_chunk_at_path(&target, norm_rel, offset, max_bytes, from_end)
+}
+
+pub(crate) fn read_file_chunk_at_path(
+    target: &Path,
+    norm_rel: String,
+    offset: Option<u64>,
+    max_bytes: Option<u32>,
+    from_end: bool,
+) -> Result<FileChunkReadResult, AppError> {
     if target.is_dir() {
         return Err(AppError::new(
             ErrorCode::InvalidInput,
             "Target path is a directory",
         ));
     }
-    let norm_rel = target
-        .strip_prefix(&canon_root)
-        .unwrap_or(&target)
-        .to_string_lossy()
-        .replace('\\', "/");
     let meta =
-        fs::metadata(&target).map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?;
+        fs::metadata(target).map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?;
+    if !meta.is_file() {
+        return Err(AppError::new(
+            ErrorCode::InvalidInput,
+            "Target path is not a regular file",
+        ));
+    }
     let byte_size = meta.len();
     let chunk_len = u64::from(
         max_bytes
@@ -546,7 +575,7 @@ pub fn read_file_chunk(
         offset.unwrap_or(0).min(byte_size)
     };
     let mut file =
-        File::open(&target).map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?;
+        File::open(target).map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?;
     file.seek(SeekFrom::Start(raw_start))
         .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?;
     let mut buf = Vec::new();

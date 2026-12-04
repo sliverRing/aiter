@@ -2,7 +2,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{mpsc, Mutex};
 
 use crate::contracts::{
-    OmniDialogueAskResult, OmniDialogueReplyRequest, OmniReviewReplyRequest, OmniReviewResult,
+    OmniDialogueAskResult, OmniDialogueReplyRequest, OmniLspQueryReplyRequest, OmniLspQueryResult,
+    OmniReviewReplyRequest, OmniReviewResult,
 };
 use crate::error::{AppError, ErrorCode};
 
@@ -10,6 +11,7 @@ use crate::error::{AppError, ErrorCode};
 struct DialogueState {
     pending_asks: HashMap<String, mpsc::SyncSender<OmniDialogueAskResult>>,
     pending_reviews: HashMap<String, mpsc::SyncSender<OmniReviewResult>>,
+    pending_lsp_queries: HashMap<String, mpsc::SyncSender<OmniLspQueryResult>>,
     request_windows: HashMap<String, String>,
     request_scopes: HashMap<String, String>,
     external_to_internal: HashMap<String, String>,
@@ -70,9 +72,9 @@ impl OmniDialogueBroker {
     #[cfg(test)]
     #[must_use]
     pub fn pending_count(&self) -> usize {
-        self.inner
-            .lock()
-            .map_or(0, |g| g.pending_asks.len() + g.pending_reviews.len())
+        self.inner.lock().map_or(0, |g| {
+            g.pending_asks.len() + g.pending_reviews.len() + g.pending_lsp_queries.len()
+        })
     }
 
     #[must_use]
@@ -285,6 +287,89 @@ impl OmniDialogueBroker {
         }
     }
 
+    /// 注册一条 `omni_lsp_inspect` 请求，并返回单次唤醒通道接收端
+    ///
+    /// # Errors
+    /// 当请求 ID 为空或冲突时返回 `invalid_input`
+    pub fn register_lsp_query(
+        &self,
+        request_id: &str,
+        window_label: &str,
+    ) -> Result<mpsc::Receiver<OmniLspQueryResult>, AppError> {
+        let req_id = request_id.trim();
+        if req_id.is_empty() {
+            return Err(AppError::new(
+                ErrorCode::InvalidInput,
+                "lsp query request_id must not be empty",
+            ));
+        }
+        let mut guard = self.inner.lock().map_err(|_| {
+            AppError::new(
+                ErrorCode::InternalError,
+                "omni dialogue broker lock poisoned",
+            )
+        })?;
+        if guard.pending_asks.contains_key(req_id)
+            || guard.pending_reviews.contains_key(req_id)
+            || guard.pending_lsp_queries.contains_key(req_id)
+        {
+            return Err(AppError::new(
+                ErrorCode::InvalidInput,
+                "duplicate lsp query request_id",
+            ));
+        }
+        let (tx, rx) = mpsc::sync_channel(1);
+        guard.pending_lsp_queries.insert(req_id.to_string(), tx);
+        guard.track_window_request(req_id, window_label, None);
+        Ok(rx)
+    }
+
+    /// 唤醒并完成等待中的 `omni_lsp_inspect` 请求
+    ///
+    /// # Errors
+    /// 请求不存在或已过期时返回 `InvalidInput`
+    pub fn resolve_lsp_query(&self, reply: OmniLspQueryReplyRequest) -> Result<(), AppError> {
+        let req_id = reply.request_id.trim().to_string();
+        if req_id.is_empty() {
+            return Err(AppError::new(
+                ErrorCode::InvalidInput,
+                "requestId must not be empty",
+            ));
+        }
+        let mut guard = self.inner.lock().map_err(|_| {
+            AppError::new(
+                ErrorCode::InternalError,
+                "omni dialogue broker lock poisoned",
+            )
+        })?;
+        let tx = guard.pending_lsp_queries.remove(&req_id).ok_or_else(|| {
+            AppError::new(
+                ErrorCode::InvalidInput,
+                "pending lsp query request not found",
+            )
+        })?;
+        let _ = guard.untrack_request(&req_id);
+        drop(guard);
+
+        let _ = tx.send(OmniLspQueryResult {
+            request_id: req_id,
+            diagnostics: reply.diagnostics,
+            locations: reply.locations,
+            queried_paths: reply.queried_paths,
+            unavailable_paths: reply.unavailable_paths,
+            error: reply.error,
+            timed_out: false,
+        });
+        Ok(())
+    }
+
+    pub fn finish_lsp_query_timeout(&self, request_id: &str) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.pending_lsp_queries.remove(request_id);
+            guard.untrack_request(request_id);
+        }
+    }
+
     pub fn bind_external_id(&self, external_id: &str, internal_id: &str) {
         let ext = external_id.trim();
         let internal = internal_id.trim();
@@ -294,6 +379,7 @@ impl OmniDialogueBroker {
         if let Ok(mut guard) = self.inner.lock() {
             if guard.pending_asks.contains_key(internal)
                 || guard.pending_reviews.contains_key(internal)
+                || guard.pending_lsp_queries.contains_key(internal)
             {
                 guard
                     .external_to_internal
@@ -318,6 +404,7 @@ impl OmniDialogueBroker {
         };
         let ask_tx = guard.pending_asks.remove(&req_id);
         let review_tx = guard.pending_reviews.remove(&req_id);
+        let lsp_tx = guard.pending_lsp_queries.remove(&req_id);
         let _ = guard.untrack_request(&req_id);
         drop(guard);
 
@@ -340,6 +427,14 @@ impl OmniDialogueBroker {
             });
             return true;
         }
+        if let Some(tx) = lsp_tx {
+            let _ = tx.send(OmniLspQueryResult {
+                request_id: req_id,
+                error: Some("CANCELLED: LSP query cancelled".to_string()),
+                ..Default::default()
+            });
+            return true;
+        }
         false
     }
 
@@ -357,6 +452,7 @@ impl OmniDialogueBroker {
         };
         let mut ask_senders = Vec::new();
         let mut review_senders = Vec::new();
+        let mut lsp_senders = Vec::new();
         for id in ids {
             guard.request_windows.remove(&id);
             guard.request_scopes.remove(&id);
@@ -364,11 +460,13 @@ impl OmniDialogueBroker {
                 ask_senders.push((id, tx));
             } else if let Some(tx) = guard.pending_reviews.remove(&id) {
                 review_senders.push((id, tx));
+            } else if let Some(tx) = guard.pending_lsp_queries.remove(&id) {
+                lsp_senders.push((id, tx));
             }
         }
         drop(guard);
 
-        let cancelled_count = ask_senders.len() + review_senders.len();
+        let cancelled_count = ask_senders.len() + review_senders.len() + lsp_senders.len();
         for (request_id, tx) in ask_senders {
             let _ = tx.send(OmniDialogueAskResult {
                 request_id,
@@ -384,6 +482,13 @@ impl OmniDialogueBroker {
                 line_comments: Vec::new(),
                 timed_out: false,
                 cancelled: true,
+            });
+        }
+        for (request_id, tx) in lsp_senders {
+            let _ = tx.send(OmniLspQueryResult {
+                request_id,
+                error: Some("CANCELLED: Window closed".to_string()),
+                ..Default::default()
             });
         }
         cancelled_count
@@ -402,9 +507,10 @@ impl OmniDialogueBroker {
         guard.session_grants.clear();
         let ask_senders: Vec<_> = guard.pending_asks.drain().collect();
         let review_senders: Vec<_> = guard.pending_reviews.drain().collect();
+        let lsp_senders: Vec<_> = guard.pending_lsp_queries.drain().collect();
         drop(guard);
 
-        let cancelled_count = ask_senders.len() + review_senders.len();
+        let cancelled_count = ask_senders.len() + review_senders.len() + lsp_senders.len();
         for (request_id, tx) in ask_senders {
             let _ = tx.send(OmniDialogueAskResult {
                 request_id,
@@ -420,6 +526,13 @@ impl OmniDialogueBroker {
                 line_comments: Vec::new(),
                 timed_out: false,
                 cancelled: true,
+            });
+        }
+        for (request_id, tx) in lsp_senders {
+            let _ = tx.send(OmniLspQueryResult {
+                request_id,
+                error: Some("CANCELLED: Omni broker shut down".to_string()),
+                ..Default::default()
             });
         }
         cancelled_count

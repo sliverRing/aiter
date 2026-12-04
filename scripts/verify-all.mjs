@@ -55,7 +55,10 @@ function checkBrandHygiene() {
       const lines = fs.readFileSync(file, 'utf8').split('\n');
       lines.forEach((line, idx) => {
         if (
-          /gemini(?!(?:\/|\\{1,4})(?:antigravity|config(?:\/|\\{1,4})mcp_config\.json))/i.test(line)
+          /gemini(?!(?:\/|\\{1,4})(?:antigravity|config(?:\/|\\{1,4})mcp_config\.json))/i.test(
+            line,
+          ) ||
+          /\baider\b|cli-aider/i.test(line)
         ) {
           forbiddenCliViolations.push(`${rel}:${idx + 1}: ${line.trim()}`);
         }
@@ -71,11 +74,11 @@ function checkBrandHygiene() {
     process.exit(1);
   }
   if (forbiddenCliViolations.length > 0) {
-    console.error('Forbidden integration check failed (unexpected gemini references):');
+    console.error('Forbidden integration check failed (unexpected gemini/aider references):');
     for (const v of forbiddenCliViolations) console.error(`  - ${v}`);
     process.exit(1);
   }
-  console.log('[1/10] Brand & forbidden-CLI hygiene verified (zero aicli/gemini leftovers).');
+  console.log('[1/10] Brand & forbidden-CLI hygiene verified (zero aicli/gemini/aider leftovers).');
 }
 
 function matchesWindowPattern(pattern, label) {

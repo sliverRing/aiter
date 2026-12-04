@@ -73,6 +73,8 @@ pub struct OmniPaneMirrorInput {
     pub pty_id: Option<String>,
     pub title: String,
     pub preset_id: Option<String>,
+    #[serde(default)]
+    pub ai_session_id: Option<String>,
     pub status: PaneStatus,
     pub live_cwd: Option<String>,
     pub worktree_root: Option<String>,
@@ -129,6 +131,8 @@ pub struct OmniPaneSnapshot {
     pub pty_id: Option<String>,
     pub title: String,
     pub preset_id: Option<String>,
+    #[serde(default)]
+    pub ai_session_id: Option<String>,
     pub status: PaneStatus,
     pub live_cwd: Option<String>,
     pub worktree_root: Option<String>,
@@ -182,6 +186,28 @@ pub struct OmniWorkspaceSnapshot {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
+pub struct OmniPresetInfo {
+    pub id: String,
+    pub name: String,
+    pub short_label: String,
+    pub command: String,
+    pub args: Vec<String>,
+    pub builtin: bool,
+    pub enabled: bool,
+    pub installed: bool,
+    pub resolved_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct OmniListPresetsResult {
+    pub presets: Vec<OmniPresetInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
 pub struct OmniWhoamiResponse {
     pub window_label: String,
     pub workspace_kind: WorkspaceKind,
@@ -194,6 +220,27 @@ pub struct OmniWhoamiResponse {
     pub worktree_branch: Option<String>,
     pub role: Option<String>,
     pub held_leases: Vec<String>,
+    #[serde(default)]
+    pub available_presets: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct OmniCommandBlock {
+    pub cmdline: Option<String>,
+    pub exit_code: Option<i32>,
+    pub running: bool,
+    #[ts(type = "number")]
+    pub start_cursor: u64,
+    #[ts(type = "number | null")]
+    pub end_cursor: Option<u64>,
+    #[ts(type = "number")]
+    pub started_at_ms: i64,
+    #[ts(type = "number | null")]
+    pub finished_at_ms: Option<i64>,
+    #[ts(type = "number | null")]
+    pub duration_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -207,6 +254,10 @@ pub struct OmniPaneReadResult {
     pub next_cursor: u64,
     pub truncated: bool,
     pub total_buffered: usize,
+    #[serde(default)]
+    pub command: Option<OmniCommandBlock>,
+    #[serde(default)]
+    pub recent_commands: Vec<OmniCommandBlock>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -365,6 +416,8 @@ pub struct OmniDialogueAskResult {
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct OmniReviewLineComment {
+    #[serde(default)]
+    pub file_path: Option<String>,
     pub line: u32,
     pub side: String,
     pub comment: String,
@@ -377,6 +430,12 @@ pub struct OmniReviewPromptEvent {
     pub request_id: String,
     pub window_label: String,
     pub path: String,
+    #[serde(default)]
+    pub paths: Vec<String>,
+    #[serde(default)]
+    pub scope_label: Option<String>,
+    #[serde(default)]
+    pub worktree_root: Option<String>,
     pub base_ref: Option<String>,
     pub summary: Option<String>,
     pub diff_mode: bool,

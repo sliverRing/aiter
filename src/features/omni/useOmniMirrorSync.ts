@@ -29,7 +29,7 @@ function buildTopologyKey(): string {
   const tabKey = tabs.map((t) => t.id).join(',');
   const paneKey = Object.keys(panes)
     .sort()
-    .map((id) => `${id}:${panes[id]?.ptyId ?? ''}`)
+    .map((id) => `${id}:${panes[id]?.ptyId ?? ''}:${panes[id]?.aiSessionId ?? ''}`)
     .join(',');
   return `${tabKey}|${paneKey}`;
 }

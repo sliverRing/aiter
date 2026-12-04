@@ -204,3 +204,200 @@ fn next_output_chunk_returns_eof_marker_when_reader_disconnects() {
     assert_eq!(out, Some(Vec::new()));
     assert!(waiting_emitted);
 }
+
+#[test]
+fn structured_osc7501_idle_status_survives_redraws_and_resets_on_shell_prompt() {
+    struct NoopOutputSink;
+    impl PtyOutputSink for NoopOutputSink {
+        fn send(&self, _: Vec<u8>) -> bool {
+            true
+        }
+    }
+    struct CollectEventSink(Mutex<Vec<PaneStatus>>);
+    impl PtyEventSink for CollectEventSink {
+        fn on_status(&self, ev: PtyStatusEvent) {
+            if let Ok(mut g) = self.0.lock() {
+                g.push(ev.state);
+            }
+        }
+        fn on_osc_cwd(&self, _: crate::contracts::PtyOscCwdEvent) {}
+        fn on_exit(&self, _: crate::contracts::PtyExitEvent) {}
+    }
+
+    let stream_state = Arc::new(PtyStreamState::new());
+    let output_sink: Arc<dyn PtyOutputSink> = Arc::new(NoopOutputSink);
+    let collector = Arc::new(CollectEventSink(Mutex::new(Vec::new())));
+    let event_sink: Arc<dyn PtyEventSink> = collector.clone();
+    let mut state = OutputLoopState {
+        pty_id: "pty-codex",
+        parser: crate::services::ansi::TerminalStreamParser::default(),
+        stream_state: &stream_state,
+        triggers: &[],
+        output_sink: &output_sink,
+        event_sink: &event_sink,
+        last_state: PaneStatus::Running,
+        last_cwd: None,
+        last_trigger_at: None,
+        seen_structured_protocol: false,
+    };
+
+    // 1. Codex reports working -> Running
+    let o1 = process_batch(&mut state, b"\x1b]7501;state=working\x1b\\".to_vec());
+    assert!(o1.sink_alive);
+    assert!(state.seen_structured_protocol);
+    assert_eq!(state.last_state, PaneStatus::Running);
+    assert_eq!(stream_state.snapshot_stream_meta().1, PaneStatus::Running);
+
+    // 2. Codex reports idle -> Idle, then draws prompt/TUI redraw chunk without OSC 7501
+    let _ = process_batch(&mut state, b"\x1b]7501;state=idle\x1b\\".to_vec());
+    assert_eq!(state.last_state, PaneStatus::Idle);
+    assert_eq!(stream_state.snapshot_stream_meta().1, PaneStatus::Idle);
+
+    let _ = process_batch(
+        &mut state,
+        b"\x1b[?1049h\x1b[1;1H> Ask Codex to do anything\x1b[?25h".to_vec(),
+    );
+    assert_eq!(state.last_state, PaneStatus::Idle);
+    assert_eq!(stream_state.snapshot_stream_meta().1, PaneStatus::Idle);
+
+    // 3. Codex transitions back to working via OSC 7501, then done -> Idle
+    let _ = process_batch(&mut state, b"\x1b]7501;state=working\x1b\\".to_vec());
+    assert_eq!(state.last_state, PaneStatus::Running);
+    let _ = process_batch(&mut state, b"\x1b]7501;state=done\x1b\\".to_vec());
+    assert_eq!(state.last_state, PaneStatus::Idle);
+
+    // 4. Child CLI exits back to shell prompt (OSC 133;A) -> structured protocol resets
+    let _ = process_batch(&mut state, b"\x1b[?1049l\x1b]133;A\x07$ ".to_vec());
+    assert!(!state.seen_structured_protocol);
+    assert_eq!(state.last_state, PaneStatus::Running);
+
+    let recorded = collector.0.lock().map_or_default(|g| g.clone());
+    assert_eq!(
+        recorded,
+        vec![
+            PaneStatus::Running,
+            PaneStatus::Idle,
+            PaneStatus::Running,
+            PaneStatus::Idle,
+            PaneStatus::Running
+        ]
+    );
+}
+
+#[test]
+fn non_structured_tui_ignores_visual_noop_frames_while_waiting() {
+    struct NoopOutputSink;
+    impl PtyOutputSink for NoopOutputSink {
+        fn send(&self, _: Vec<u8>) -> bool {
+            true
+        }
+    }
+    struct CollectEventSink(Mutex<Vec<PaneStatus>>);
+    impl PtyEventSink for CollectEventSink {
+        fn on_status(&self, ev: PtyStatusEvent) {
+            if let Ok(mut g) = self.0.lock() {
+                g.push(ev.state);
+            }
+        }
+        fn on_osc_cwd(&self, _: crate::contracts::PtyOscCwdEvent) {}
+        fn on_exit(&self, _: crate::contracts::PtyExitEvent) {}
+    }
+
+    let stream_state = Arc::new(PtyStreamState::with_size(24, 80));
+    let output_sink: Arc<dyn PtyOutputSink> = Arc::new(NoopOutputSink);
+    let collector = Arc::new(CollectEventSink(Mutex::new(Vec::new())));
+    let event_sink: Arc<dyn PtyEventSink> = collector.clone();
+    let mut state = OutputLoopState {
+        pty_id: "pty-tui",
+        parser: crate::services::ansi::TerminalStreamParser::default(),
+        stream_state: &stream_state,
+        triggers: &[],
+        output_sink: &output_sink,
+        event_sink: &event_sink,
+        last_state: PaneStatus::Waiting,
+        last_cwd: None,
+        last_trigger_at: None,
+        seen_structured_protocol: false,
+    };
+
+    // Enter TUI and render initial visible content -> activity_seen = true
+    let first = process_batch(&mut state, b"\x1b[?1049h\x1b[1;1H> Prompt".to_vec());
+    assert!(first.activity_seen);
+    assert_eq!(state.last_state, PaneStatus::Running);
+
+    // Silence timer moves it to Waiting
+    state.last_state = PaneStatus::Waiting;
+    stream_state.set_status(PaneStatus::Waiting);
+
+    // Cursor blink / no-op redraw produces zero visible screen change -> stays Waiting
+    let blink = process_batch(&mut state, b"\x1b[?25l\x1b[1;9H\x1b[?25h".to_vec());
+    assert!(!blink.activity_seen);
+    assert_eq!(state.last_state, PaneStatus::Waiting);
+    assert_eq!(stream_state.snapshot_stream_meta().1, PaneStatus::Waiting);
+}
+
+#[test]
+fn tracks_osc133_command_blocks_across_completed_partial_and_running_batches() -> Result<(), String>
+{
+    struct NoopOutputSink;
+    impl PtyOutputSink for NoopOutputSink {
+        fn send(&self, _: Vec<u8>) -> bool {
+            true
+        }
+    }
+    struct NoopSink;
+    impl PtyEventSink for NoopSink {
+        fn on_status(&self, _: PtyStatusEvent) {}
+        fn on_osc_cwd(&self, _: crate::contracts::PtyOscCwdEvent) {}
+        fn on_exit(&self, _: crate::contracts::PtyExitEvent) {}
+    }
+
+    let stream_state = Arc::new(PtyStreamState::with_size(24, 80));
+    let output_sink: Arc<dyn PtyOutputSink> = Arc::new(NoopOutputSink);
+    let event_sink: Arc<dyn PtyEventSink> = Arc::new(NoopSink);
+    let mut state = OutputLoopState {
+        pty_id: "pty-cmd",
+        parser: crate::services::ansi::TerminalStreamParser::default(),
+        stream_state: &stream_state,
+        triggers: &[],
+        output_sink: &output_sink,
+        event_sink: &event_sink,
+        last_state: PaneStatus::Running,
+        last_cwd: None,
+        last_trigger_at: None,
+        seen_structured_protocol: false,
+    };
+
+    let _ = process_batch(
+        &mut state,
+        b"prompt% echo one\n\x1b]133;C;cmdline_url=echo%20one\x07line-1\nno-eol\x1b]133;D;0\x07\nprompt% "
+            .to_vec(),
+    );
+    let first = stream_state
+        .read_last_command(50)
+        .ok_or("missing completed command block")?;
+    assert_eq!(first.0.cmdline.as_deref(), Some("echo one"));
+    assert_eq!(first.0.exit_code, Some(0));
+    assert!(!first.0.running);
+    assert_eq!(first.1, vec!["line-1".to_string(), "no-eol".to_string()]);
+
+    let _ = process_batch(
+        &mut state,
+        b"cargo build\n\x1b]133;C;cmdline_url=cargo%20build\x07compiling\nwarning: x".to_vec(),
+    );
+    let live = stream_state
+        .read_last_command(50)
+        .ok_or("missing running command block")?;
+    assert!(live.0.running);
+    assert_eq!(live.0.cmdline.as_deref(), Some("cargo build"));
+    assert_eq!(
+        live.1,
+        vec!["compiling".to_string(), "warning: x".to_string()]
+    );
+
+    let recent = stream_state.recent_commands(5);
+    assert_eq!(recent.len(), 2);
+    assert_eq!(recent[0].cmdline.as_deref(), Some("echo one"));
+    assert_eq!(recent[1].cmdline.as_deref(), Some("cargo build"));
+    Ok(())
+}

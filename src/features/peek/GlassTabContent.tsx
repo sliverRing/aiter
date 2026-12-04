@@ -1,9 +1,13 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 
 import type { GitDiffScope, GitHunkAction, PeekViewMode } from '@/core/contracts/generated';
-import { translate } from '@/core/i18n';
+import { formatAppError, translate } from '@/core/i18n';
+import { fsOpenInOs, fsRevealInOs, normalizeIpcError } from '@/core/ipc';
+import { showToast } from '@/core/toast';
 import { WorkbenchTabContext } from '@/core/workbench/tabRuntime';
+import { SkinIcon } from '@/design-system/icons';
 import { DatabaseGlassTabView } from '@/features/database';
+import { useSkinStore } from '@/skins';
 import { GlassPeekBody } from './GlassPeekBody';
 import { GlassPeekHeader } from './GlassPeekHeader';
 import type { FeedTargetPane } from './SelectionFeedCapsule';
@@ -11,6 +15,7 @@ import type { PeekSelection } from './store';
 import {
   type DbGlassTabKind,
   type GlassTabState,
+  isExternalFileRoot,
   isGlassTabProdLocked,
   type PeekDiffLayout,
 } from './tabHelpers';
@@ -157,6 +162,7 @@ function TabContent({
   onOpenDbTab,
   onToggleProdUnlock,
 }: GlassTabContentProps) {
+  const packId = useSkinStore((s) => s.activeSkin.icons.packId);
   if (tab.kind.startsWith('db-') && tab.dbMeta) {
     return (
       <div key={tab.id} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
@@ -175,11 +181,12 @@ function TabContent({
 
   const effectiveRoot = tab.projectRoot || projectRoot;
   const effectiveRemoteSftp = isRemoteSftp || Boolean(tab.projectRoot?.startsWith('sftp://'));
+  const isExternalFile = isExternalFileRoot(effectiveRoot);
   const prodLocked = isGlassTabProdLocked(tab);
   const tabIsBinary =
     tab.viewMode === 'diff' ? Boolean(tab.diffData?.isBinary) : Boolean(tab.fileData?.isBinary);
-  const tabCanSave = !tabIsBinary && !tab.fileData?.truncated && !prodLocked;
-  const tabHasGitChange = Boolean(gitEntries[tab.relPath]);
+  const tabCanSave = !tabIsBinary && !tab.fileData?.truncated && !prodLocked && !isExternalFile;
+  const tabHasGitChange = !isExternalFile && Boolean(gitEntries[tab.relPath]);
   const t = translate();
   const prodLockBanner =
     tab.sftpEnvTag === 'prod' ? (
@@ -200,6 +207,48 @@ function TabContent({
       </div>
     ) : undefined;
 
+  const externalFileBanner = isExternalFile ? (
+    <div
+      data-external-file-banner="true"
+      className="flex shrink-0 items-center justify-between gap-2 border-b border-subtle bg-sidebar/45 px-3 py-1 text-[11px] text-secondary select-none"
+    >
+      <span className="shrink-0 rounded-[4px] bg-active/70 px-1.5 py-0.5 text-[10px] font-medium text-accent-alt">
+        {t('peek.externalReadOnlyBadge')}
+      </span>
+      <span
+        className="min-w-0 flex-1 truncate font-mono text-[10.5px] text-muted"
+        data-tooltip={tab.relPath}
+      >
+        {tab.relPath}
+      </span>
+      <div className="flex shrink-0 items-center gap-1.5">
+        <button
+          type="button"
+          onClick={() =>
+            void fsOpenInOs(effectiveRoot, tab.relPath).catch((err: unknown) =>
+              showToast(formatAppError(normalizeIpcError(err), translate()), 'error'),
+            )
+          }
+          className="cursor-pointer rounded-[4px] bg-surface px-2 py-0.5 text-[10.5px] font-medium text-secondary hover:bg-hover hover:text-primary"
+        >
+          {t('peek.openInOsBtn')}
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            void fsRevealInOs(effectiveRoot, tab.relPath).catch((err: unknown) =>
+              showToast(formatAppError(normalizeIpcError(err), translate()), 'error'),
+            )
+          }
+          className="inline-flex cursor-pointer items-center gap-1 rounded-[4px] bg-surface px-2 py-0.5 text-[10.5px] font-medium text-secondary hover:bg-hover hover:text-primary"
+        >
+          <SkinIcon name="reveal-os" size={14} packId={packId} />
+          <span>{t('peek.revealInOsBtn')}</span>
+        </button>
+      </div>
+    </div>
+  ) : undefined;
+
   return (
     <div key={tab.id} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
       <GlassPeekHeader
@@ -207,8 +256,9 @@ function TabContent({
         isDirty={tab.isDirty}
         canSave={tabCanSave}
         saving={tab.saving}
-        hasGitChange={!effectiveRemoteSftp && tabHasGitChange}
+        hasGitChange={!effectiveRemoteSftp && !isExternalFile && tabHasGitChange}
         isRemoteSftp={effectiveRemoteSftp}
+        isExternalFile={isExternalFile}
         viewMode={tab.viewMode}
         diffLayout={tab.diffLayout}
         diffScope={tab.diffScope}
@@ -226,7 +276,7 @@ function TabContent({
         onSetDiffScope={onSetDiffScope}
         onSave={onSave}
         onDiscard={onDiscard}
-        onSendToRivalReview={!isSecondary ? onSendToRivalReview : undefined}
+        onSendToRivalReview={!isSecondary && !isExternalFile ? onSendToRivalReview : undefined}
       />
       <GlassPeekBody
         projectRoot={effectiveRoot}
@@ -237,9 +287,11 @@ function TabContent({
         commitShortHash={tab.commitShortHash}
         markdownSplit={!isSecondary ? markdownSplit : false}
         chunkState={tab.chunkState}
-        disableLsp={effectiveRemoteSftp}
-        forceReadOnly={prodLocked}
+        isRemoteSftp={effectiveRemoteSftp}
+        disableLsp={effectiveRemoteSftp || isExternalFile}
+        forceReadOnly={prodLocked || isExternalFile}
         prodLockBanner={prodLockBanner}
+        externalFileBanner={externalFileBanner}
         wordWrap={wordWrap}
         formatting={formatting}
         loading={tab.loading}

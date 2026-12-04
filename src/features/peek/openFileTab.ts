@@ -11,7 +11,7 @@ import { isSameFsPath } from '@/core/utils';
 import { useRemoteStore } from '@/features/remote';
 import { useWorkspaceStore } from '@/features/workspace';
 import { loadPeekPayload } from './peekLoader';
-import { isBinaryImagePath } from './previewHelpers';
+import { isBinaryMediaPath } from './previewHelpers';
 import {
   setTabDiffScope,
   setTabViewMode,
@@ -182,7 +182,7 @@ export async function openFileTab(
 ) {
   const mode = options.revision
     ? 'diff'
-    : (options.mode ?? existing?.viewMode ?? (isBinaryImagePath(relPath) ? 'preview' : 'code'));
+    : (options.mode ?? existing?.viewMode ?? (isBinaryMediaPath(relPath) ? 'preview' : 'code'));
   const line = options.line ?? null;
   if (existing) {
     surface.select(existing.id);

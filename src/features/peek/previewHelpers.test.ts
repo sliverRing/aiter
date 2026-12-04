@@ -4,6 +4,7 @@ import { detectIndentationLabel, detectLanguageLabel } from './cmLanguages';
 import {
   formatByteSize,
   isBinaryImagePath,
+  isBinaryMediaPath,
   parseDelimitedTable,
   resolvePreviewKind,
 } from './previewHelpers';
@@ -14,6 +15,10 @@ describe('M6-C previewHelpers & language detection', () => {
     expect(resolvePreviewKind('docs/guide.mdx')).toBe('markdown');
     expect(resolvePreviewKind('assets/logo.PNG')).toBe('image');
     expect(resolvePreviewKind('icons/mark.svg')).toBe('svg');
+    expect(resolvePreviewKind('recordings/demo.mp4')).toBe('video');
+    expect(resolvePreviewKind('recordings/demo.mov')).toBe('video');
+    expect(resolvePreviewKind('audio/voice.mp3')).toBe('audio');
+    expect(resolvePreviewKind('audio/clip.m4a')).toBe('audio');
     expect(resolvePreviewKind('data/users.csv')).toBe('csv');
     expect(resolvePreviewKind('data/users.tsv')).toBe('csv');
     expect(resolvePreviewKind('package.json')).toBe('json');
@@ -21,6 +26,10 @@ describe('M6-C previewHelpers & language detection', () => {
 
     expect(isBinaryImagePath('assets/logo.webp')).toBe(true);
     expect(isBinaryImagePath('icons/mark.svg')).toBe(false);
+    expect(isBinaryMediaPath('assets/logo.webp')).toBe(true);
+    expect(isBinaryMediaPath('recordings/demo.mp4')).toBe(true);
+    expect(isBinaryMediaPath('audio/clip.flac')).toBe(true);
+    expect(isBinaryMediaPath('icons/mark.svg')).toBe(false);
     expect(formatByteSize(512)).toBe('512 B');
     expect(formatByteSize(2048)).toBe('2.0 KB');
     expect(formatByteSize(2 * 1024 * 1024)).toBe('2.00 MB');

@@ -13,6 +13,7 @@ interface XtermContrastCacheLike {
   setCss(bg: number, fg: number, value: string | null): void;
   getColor(bg: number, fg: number): XtermResolvedColor | null | undefined;
   setColor(bg: number, fg: number, value: XtermResolvedColor | null): void;
+  getEntryCounts?: () => { colors: number; css: number };
 }
 
 interface XtermColorSetLike {
@@ -31,6 +32,7 @@ const RGB_MASK = 0x00ffffff;
 const PCOLOR_MASK = 0xff;
 const FG_INVERSE = 0x04000000;
 const FG_BOLD = 0x08000000;
+export const MAX_CONTRAST_CACHE_ENTRIES = 4_096;
 
 /** WCAG crossover where contrast(L, #000000) === contrast(L, #ffffff). */
 const LUMINANCE_POLARITY_CROSSOVER = 0.17913;
@@ -223,16 +225,26 @@ function createSmartContrastCache(
 ): XtermContrastCacheLike {
   const colorMap = new Map<number, Map<number, XtermResolvedColor | null>>();
   const cssMap = new Map<number, Map<number, string | null>>();
+  let colorEntries = 0;
+  let cssEntries = 0;
 
   const lookupCached = (bg: number, fg: number): XtermResolvedColor | null | undefined =>
     colorMap.get(bg)?.get(fg);
 
   const storeCached = (bg: number, fg: number, val: XtermResolvedColor | null): void => {
     let inner = colorMap.get(bg);
-    if (!inner) {
-      inner = new Map();
-      colorMap.set(bg, inner);
+    if (!inner || (!inner.has(fg) && colorEntries >= MAX_CONTRAST_CACHE_ENTRIES)) {
+      if (colorEntries >= MAX_CONTRAST_CACHE_ENTRIES) {
+        colorMap.clear();
+        colorEntries = 0;
+        inner = undefined;
+      }
+      if (!inner) {
+        inner = new Map();
+        colorMap.set(bg, inner);
+      }
     }
+    if (!inner.has(fg)) colorEntries += 1;
     inner.set(fg, val);
   };
 
@@ -240,17 +252,28 @@ function createSmartContrastCache(
     clear() {
       colorMap.clear();
       cssMap.clear();
+      colorEntries = 0;
+      cssEntries = 0;
     },
+    getEntryCounts: () => ({ colors: colorEntries, css: cssEntries }),
     getCss(bg, fg) {
       const hit = cssMap.get(bg)?.get(fg);
       return hit === null ? undefined : hit;
     },
     setCss(bg, fg, value) {
       let inner = cssMap.get(bg);
-      if (!inner) {
-        inner = new Map();
-        cssMap.set(bg, inner);
+      if (!inner || (!inner.has(fg) && cssEntries >= MAX_CONTRAST_CACHE_ENTRIES)) {
+        if (cssEntries >= MAX_CONTRAST_CACHE_ENTRIES) {
+          cssMap.clear();
+          cssEntries = 0;
+          inner = undefined;
+        }
+        if (!inner) {
+          inner = new Map();
+          cssMap.set(bg, inner);
+        }
       }
+      if (!inner.has(fg)) cssEntries += 1;
       inner.set(fg, value);
     },
     setColor(bg, fg, value) {

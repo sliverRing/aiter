@@ -244,12 +244,13 @@ fn resolves_native_titles_flags_injected_messages_and_returns_not_found_for_miss
 }
 
 #[test]
-fn scans_antigravity_aider_and_opencode_with_full_message_details() {
-    let base = std::env::temp_dir().join(format!("aiter-ai-5cli-{}", Uuid::new_v4()));
+fn scans_antigravity_and_opencode_with_full_message_details() {
+    let base = std::env::temp_dir().join(format!("aiter-ai-4cli-{}", Uuid::new_v4()));
     let home = base.join("home");
     let data = base.join("data");
     let repo = base.join("repo");
     let repo_str = repo.to_string_lossy().to_string();
+    assert!(fs::create_dir_all(&repo).is_ok());
 
     // 1. Antigravity transcript + history.jsonl workspace hint
     let agy_logs = home.join(".gemini/antigravity-cli/brain/conv-agy-1/.system_generated/logs");
@@ -265,20 +266,7 @@ fn scans_antigravity_aider_and_opencode_with_full_message_details() {
     );
     assert!(fs::write(agy_logs.join("transcript.jsonl"), agy_transcript).is_ok());
 
-    // 2. Aider multi-session .aider.chat.history.md inside repo
-    assert!(fs::create_dir_all(&repo).is_ok());
-    let aider_md = concat!(
-        "# aider chat started at 2026-11-26 09:00:00\n\n",
-        "#### Fix parser edge case\n\n",
-        "> Added src/parser.rs to the chat\n\n",
-        "Updated parser boundary checks.\n\n",
-        "# aider chat started at 2026-11-26 11:00:00\n\n",
-        "#### Add SQL line numbers\n\n",
-        "Enabled CodeMirror lineNumbers.\n"
-    );
-    assert!(fs::write(repo.join(".aider.chat.history.md"), aider_md).is_ok());
-
-    // 3. OpenCode SQLite session + message + part tables
+    // 2. OpenCode SQLite session + message + part tables
     let oc_dir = home.join(".local/share/opencode");
     assert!(fs::create_dir_all(&oc_dir).is_ok());
     let oc_db_path = oc_dir.join("opencode.db");
@@ -329,8 +317,8 @@ fn scans_antigravity_aider_and_opencode_with_full_message_details() {
         })
         .unwrap_or_default();
 
-    // 1 Antigravity + 2 Aider blocks + 1 OpenCode = 4 sessions in this project
-    assert_eq!(sessions.len(), 4);
+    // 1 Antigravity + 1 OpenCode = 2 sessions in this project
+    assert_eq!(sessions.len(), 2);
 
     let agy_detail = svc.read_ai_session_detail("antigravity:conv-agy-1");
     assert!(agy_detail.as_ref().is_ok_and(|d| {
@@ -343,17 +331,6 @@ fn scans_antigravity_aider_and_opencode_with_full_message_details() {
     assert!(oc_detail.as_ref().is_ok_and(|d| {
         d.messages.len() == 2 && d.messages[1].content.contains("composite index")
     }));
-
-    let aider_latest = sessions
-        .iter()
-        .find(|s| s.cli_type == SessionCliKind::Aider && s.session_id.starts_with("latest:"));
-    assert!(aider_latest.is_some());
-    if let Some(a) = aider_latest {
-        let aider_detail = svc.read_ai_session_detail(&a.id);
-        assert!(aider_detail.as_ref().is_ok_and(|d| {
-            d.messages.len() == 2 && d.messages[0].content == "Add SQL line numbers"
-        }));
-    }
 
     let _ = fs::remove_dir_all(&base);
 }
@@ -651,21 +628,206 @@ fn handles_windows_history_association_and_empty_cwd_rescan() {
 
     let conn = svc.lock_conn().ok();
     if let Some(conn) = conn {
-        let roots = super::ai_parsers_extra::discover_known_project_roots(
-            &conn,
-            &data,
-            &[r"D:\work\repo".to_string(), r"d:/work/repo/".to_string()],
-        );
-        assert_eq!(roots, vec!["D:/work/repo".to_string()]);
-
         let _ = conn.execute(
             "INSERT INTO ai_sessions (id, cli_type, session_id, cwd, git_branch, title, preview, message_count, source_path, archived_path, pinned, updated_at, source_mtime)
              VALUES ('agy:empty-cwd', 'antigravity', 'empty-cwd', '', NULL, 't', 'p', 1, '/tmp/empty.jsonl', NULL, 0, '2026-12-01T00:00:00Z', 123)",
             [],
         );
-        let snap = super::ai_scanner::load_scan_snapshot(&conn, &data, &[]);
+        let snap = super::ai_scanner::load_scan_snapshot(&conn);
         assert!(!snap.known_mtimes.contains_key("/tmp/empty.jsonl"));
     }
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn deletes_sessions_across_all_4_clis_with_path_guard_and_tombstone() {
+    use crate::contracts::AiSessionDeleteOutcome;
+
+    let base = std::env::temp_dir().join(format!("aiter-ai-delete-{}", Uuid::new_v4()));
+    let home = base.join("home");
+    let data = base.join("data");
+    let repo = base.join("repo");
+    let repo_str = repo.to_string_lossy().to_string();
+    assert!(fs::create_dir_all(&repo).is_ok());
+
+    // Claude session inside ~/.claude/projects/<proj>/claude-1.jsonl
+    let claude_dir = home.join(".claude/projects/demo");
+    let _ = fs::create_dir_all(&claude_dir);
+    let claude_file = claude_dir.join("claude-1.jsonl");
+    let _ = fs::write(
+        &claude_file,
+        format!("{{\"sessionId\":\"claude-1\",\"cwd\":\"{repo_str}\",\"type\":\"user\",\"message\":{{\"content\":\"hello claude\"}},\"timestamp\":\"2026-12-03T10:00:00Z\"}}\n"),
+    );
+
+    // Antigravity conversation dir inside ~/.gemini/antigravity-cli/brain/conv-del-1
+    let agy_conv = home.join(".gemini/antigravity-cli/brain/conv-del-1");
+    let agy_logs = agy_conv.join(".system_generated/logs");
+    let _ = fs::create_dir_all(&agy_logs);
+    let _ = fs::write(
+        home.join(".gemini/antigravity-cli/history.jsonl"),
+        format!("{{\"conversationId\":\"conv-del-1\",\"workspace\":\"{repo_str}\",\"title\":\"Delete Me Agy\"}}\n"),
+    );
+    let _ = fs::write(
+        agy_logs.join("transcript.jsonl"),
+        "{\"step_index\":0,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"status\":\"DONE\",\"created_at\":\"2026-12-03T10:01:00Z\",\"content\":\"<USER_REQUEST>\\nAgy task\\n</USER_REQUEST>\"}\n",
+    );
+
+    // OpenCode SQLite session
+    let oc_dir = home.join(".local/share/opencode");
+    let _ = fs::create_dir_all(&oc_dir);
+    let oc_db = oc_dir.join("opencode.db");
+    if let Ok(oc_conn) = rusqlite::Connection::open(&oc_db) {
+        let _ = oc_conn.execute_batch(
+            "CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT, title TEXT, time_updated INTEGER);
+             CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT);
+             CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT, time_created INTEGER, data TEXT);",
+        );
+        let _ = oc_conn.execute(
+            "INSERT INTO session VALUES ('oc-cli', ?1, 'OC CLI Delete', 1764154800000)",
+            rusqlite::params![repo_str],
+        );
+        let _ = oc_conn.execute(
+            "INSERT INTO message VALUES ('m1', 'oc-cli', 1764154800000, '{\"role\":\"user\"}')",
+            [],
+        );
+        let _ = oc_conn.execute(
+            "INSERT INTO part VALUES ('p1', 'm1', 'oc-cli', 1764154800000, '{\"type\":\"text\",\"text\":\"cli delete\"}')",
+            [],
+        );
+        let _ = oc_conn.execute(
+            "INSERT INTO session VALUES ('oc-tomb', ?1, 'OC Tombstone', 1764154900000)",
+            rusqlite::params![repo_str],
+        );
+        let _ = oc_conn.execute(
+            "INSERT INTO message VALUES ('m2', 'oc-tomb', 1764154900000, '{\"role\":\"user\"}')",
+            [],
+        );
+        let _ = oc_conn.execute(
+            "INSERT INTO part VALUES ('p2', 'm2', 'oc-tomb', 1764154900000, '{\"type\":\"text\",\"text\":\"hide me\"}')",
+            [],
+        );
+    }
+
+    let Ok(svc) = HistoryService::new(data.clone()) else {
+        return;
+    };
+    let before = svc
+        .scan_and_list_ai_sessions(&AiSessionQuery {
+            home_dir: &home,
+            scope: HistoryScope::Project,
+            project_root: Some(&repo_str),
+            path_env: None,
+            cli_filter: None,
+            query: "",
+            limit: 20,
+        })
+        .unwrap_or_default();
+    assert_eq!(before.len(), 4);
+
+    // Out-of-bounds Codex row must be rejected before trashing
+    let outside_file = base.join("outside.jsonl");
+    let _ = fs::write(&outside_file, "{}");
+    if let Ok(mut conn) = svc.lock_conn() {
+        let _ = conn.execute(
+            "INSERT INTO ai_sessions (id, cli_type, session_id, cwd, git_branch, title, preview, message_count, source_path, archived_path, pinned, updated_at, source_mtime)
+             VALUES ('codex:evil', 'codex', 'evil', ?1, NULL, 'Evil', 'Evil', 1, ?2, NULL, 0, '2026-12-03T10:02:00Z', 1)",
+            rusqlite::params![repo_str, outside_file.to_string_lossy().to_string()],
+        );
+        let oob = super::ai_delete::delete_ai_session_with_ops(
+            &mut conn,
+            &home,
+            &data,
+            None,
+            "codex:evil",
+            |_| Ok(()),
+            |_, _| AiSessionDeleteOutcome::DeletedViaCli,
+        );
+        assert!(oob.is_err());
+        assert!(outside_file.is_file());
+
+        let mut trashed: Vec<std::path::PathBuf> = Vec::new();
+        let claude_res = super::ai_delete::delete_ai_session_with_ops(
+            &mut conn,
+            &home,
+            &data,
+            None,
+            "claude:claude-1",
+            |p| {
+                trashed.push(p.to_path_buf());
+                fs::remove_file(p).map_err(|e| {
+                    crate::error::AppError::new(crate::error::ErrorCode::FsError, e.to_string())
+                })
+            },
+            |_, _| AiSessionDeleteOutcome::DeletedViaCli,
+        );
+        assert!(claude_res.is_ok_and(|r| r.outcome == AiSessionDeleteOutcome::TrashedSource));
+        assert!(!claude_file.exists());
+
+        let agy_res = super::ai_delete::delete_ai_session_with_ops(
+            &mut conn,
+            &home,
+            &data,
+            None,
+            "antigravity:conv-del-1",
+            |p| {
+                trashed.push(p.to_path_buf());
+                fs::remove_dir_all(p).map_err(|e| {
+                    crate::error::AppError::new(crate::error::ErrorCode::FsError, e.to_string())
+                })
+            },
+            |_, _| AiSessionDeleteOutcome::DeletedViaCli,
+        );
+        assert!(agy_res.is_ok_and(|r| r.outcome == AiSessionDeleteOutcome::TrashedSource));
+        assert_eq!(trashed.len(), 2);
+        assert!(!agy_conv.exists());
+
+        let oc_cli_res = super::ai_delete::delete_ai_session_with_ops(
+            &mut conn,
+            &home,
+            &data,
+            None,
+            "opencode:oc-cli",
+            |_| Ok(()),
+            |sid, _| {
+                assert_eq!(sid, "oc-cli");
+                AiSessionDeleteOutcome::DeletedViaCli
+            },
+        );
+        assert!(oc_cli_res.is_ok_and(|r| r.outcome == AiSessionDeleteOutcome::DeletedViaCli));
+
+        let oc_tomb_res = super::ai_delete::delete_ai_session_with_ops(
+            &mut conn,
+            &home,
+            &data,
+            None,
+            "opencode:oc-tomb",
+            |_| Ok(()),
+            |_, _| AiSessionDeleteOutcome::HiddenLocally,
+        );
+        assert!(oc_tomb_res.is_ok_and(|r| r.outcome == AiSessionDeleteOutcome::HiddenLocally));
+    }
+
+    // Remove oc-cli from SQLite as OpenCode CLI would, leave oc-tomb in SQLite to verify tombstone blocks rescan
+    if let Ok(oc_conn) = rusqlite::Connection::open(&oc_db) {
+        let _ = oc_conn.execute("DELETE FROM session WHERE id = 'oc-cli'", []);
+    }
+    let after = svc
+        .scan_and_list_ai_sessions(&AiSessionQuery {
+            home_dir: &home,
+            scope: HistoryScope::Project,
+            project_root: Some(&repo_str),
+            path_env: None,
+            cli_filter: None,
+            query: "",
+            limit: 20,
+        })
+        .unwrap_or_default();
+    assert!(!after.iter().any(|s| s.id == "claude:claude-1"));
+    assert!(!after.iter().any(|s| s.id == "antigravity:conv-del-1"));
+    assert!(!after.iter().any(|s| s.id == "opencode:oc-cli"));
+    assert!(!after.iter().any(|s| s.id == "opencode:oc-tomb"));
 
     let _ = fs::remove_dir_all(&base);
 }

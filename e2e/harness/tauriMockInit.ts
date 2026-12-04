@@ -275,7 +275,6 @@ export function installTauriHarness(seed: MockHarnessSeed): void {
     if (probe.includes('antigravity') || probe.includes('agy')) return 'antigravity';
     if (probe.includes('claude')) return 'claude';
     if (probe.includes('codex')) return 'codex';
-    if (probe.includes('aider')) return 'aider';
     if (probe.includes('opencode')) return 'opencode';
     return null;
   };
@@ -486,7 +485,7 @@ export function installTauriHarness(seed: MockHarnessSeed): void {
           source: 'loginShell',
           durationMs: 4,
           hasNode: true,
-          detectedBins: ['claude', 'codex', 'agy', 'aider', 'opencode', 'git'],
+          detectedBins: ['claude', 'codex', 'agy', 'opencode', 'git'],
           hostname: 'macbook-pro.local',
         };
       case 'platform_get_status':
@@ -884,6 +883,15 @@ export function installTauriHarness(seed: MockHarnessSeed): void {
         return { statements: ['UPDATE items SET name = ...'] };
       case 'history_ai_sessions_scan':
         return structuredClone(state.aiSessions);
+      case 'history_ai_sessions_active':
+        return [];
+      case 'history_ai_session_focus_active':
+        return true;
+      case 'history_ai_session_delete': {
+        const targetId = String(rec.id ?? '');
+        state.aiSessions = state.aiSessions.filter((s) => s.id !== targetId);
+        return { id: targetId, outcome: 'trashedSource' };
+      }
       case 'history_ai_session_bind_latest':
         return bindAiSession(rec.req as AiSessionBindRequest);
       case 'history_hot_exit_load':

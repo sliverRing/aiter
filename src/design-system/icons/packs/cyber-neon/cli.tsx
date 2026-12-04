@@ -31,7 +31,6 @@ export const cliIcons = {
   'cli-claude': makeNeonCliIcon('cli-claude'),
   'cli-codex': makeNeonCliIcon('cli-codex'),
   'cli-antigravity': makeNeonCliIcon('cli-antigravity'),
-  'cli-aider': makeNeonCliIcon('cli-aider'),
   'cli-opencode': makeNeonCliIcon('cli-opencode'),
   'cli-shell': makeNeonCliIcon('cli-shell'),
   'cli-custom': makeNeonCliIcon('cli-custom'),

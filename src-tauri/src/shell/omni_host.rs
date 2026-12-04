@@ -2,7 +2,8 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use super::ctl_server::CtlRequest;
 use crate::contracts::{
-    OmniActionEvent, OmniDialoguePromptEvent, OmniNotifyEvent, OmniReviewPromptEvent,
+    OmniActionEvent, OmniDialoguePromptEvent, OmniLspQueryEvent, OmniNotifyEvent, OmniPresetInfo,
+    OmniReviewPromptEvent,
 };
 use crate::services::omni::dispatcher::{OmniDispatcher, OmniHostBridge, OmniRequestMeta};
 use crate::shell::quick_terminal::QUICK_TERMINAL_LABEL;
@@ -82,6 +83,14 @@ impl OmniHostBridge for TauriOmniHostBridge {
         self.emit_to_existing_window(window_label, "omni-review-prompt", event)
     }
 
+    fn emit_omni_lsp_query(
+        &self,
+        window_label: &str,
+        event: OmniLspQueryEvent,
+    ) -> Result<(), String> {
+        self.emit_to_existing_window(window_label, "omni-lsp-query", event)
+    }
+
     fn emit_omni_notify(&self, window_label: &str, event: OmniNotifyEvent) -> Result<(), String> {
         self.emit_to_existing_window(window_label, "omni-notify", event)
     }
@@ -101,6 +110,36 @@ impl OmniHostBridge for TauriOmniHostBridge {
             crate::shell::menu::resolve_native_locale(settings.locale),
             crate::shell::menu::NativeLocale::ZhCn
         )
+    }
+
+    fn list_presets(&self) -> Vec<OmniPresetInfo> {
+        let state = self.app.state::<AppState>();
+        let mut presets = state.config_service.list_presets().unwrap_or_default();
+        presets.sort_by_key(|p| p.order);
+        let detect_map = state
+            .config_service
+            .detect_presets(&state.env_service, false)
+            .unwrap_or_default();
+        presets
+            .into_iter()
+            .map(|p| {
+                let det = detect_map.get(&p.id);
+                let installed = p.id == "shell"
+                    || p.command.trim().is_empty()
+                    || det.is_some_and(|d| d.installed);
+                OmniPresetInfo {
+                    id: p.id,
+                    name: p.name,
+                    short_label: p.short_label,
+                    command: p.command,
+                    args: p.args,
+                    builtin: p.builtin,
+                    enabled: p.enabled,
+                    installed,
+                    resolved_path: det.and_then(|d| d.bin_path.clone()),
+                }
+            })
+            .collect()
     }
 }
 

@@ -38,4 +38,22 @@ describe('SegmentedControl', () => {
     expect(html).not.toContain('<span class="truncate"><span class="inline-flex');
     expect(html).toContain('data-testid="jsx-label"');
   });
+
+  it('applies 30px height, 12px font, and px-3 padding when size is md', () => {
+    const html = renderToStaticMarkup(
+      <SegmentedControl
+        size="md"
+        value="project"
+        onChange={vi.fn()}
+        ariaLabel="scope"
+        options={[
+          { id: 'project', label: '仅当前项目' },
+          { id: 'global', label: '全部项目' },
+        ]}
+      />,
+    );
+
+    expect(html).toContain('h-[30px] text-[12px]');
+    expect(html).toContain('px-3');
+  });
 });

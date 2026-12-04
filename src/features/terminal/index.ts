@@ -44,19 +44,23 @@ export {
   consumeCrossWindowExactLaunch,
   createDockerLaunchSpec,
   createSshLaunchSpec,
+  findOpenPaneByAiSession,
   findPresetForSessionCli,
   isRemoteSshPane,
   listAttentionPanes,
   nextDefaultViewTitle,
+  type OpenAiSessionPaneMatch,
   resolveSessionCliKind,
   writeCrossWindowExactLaunch,
 } from './storeHelpers';
+export {
+  type PaneEditHandler,
+  registerPaneEditHandler,
+  runPaneEditAction,
+} from './terminalSmartEdit';
 export { XtermPane } from './XtermPane';
 export {
   focusPaneDomSync,
-  type PaneEditHandler,
-  registerPaneEditHandler,
   registerPaneFocusTarget,
-  runPaneEditAction,
   tryInjectDroppedFiles,
 } from './xtermHelpers';

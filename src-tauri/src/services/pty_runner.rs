@@ -5,18 +5,18 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::contracts::{
-    AgentAttentionKind, AgentStatusState, PaneStatus, PtyExitEvent, PtyOscCwdEvent, PtyStatusEvent,
+    AgentAttentionKind, AgentStatusState, OmniCommandBlock, PaneStatus, PtyExitEvent,
+    PtyOscCwdEvent, PtyStatusEvent,
 };
 use crate::services::ansi::{strip_ansi, CompiledTrigger, TerminalStreamParser};
 use crate::services::ansi_line::{TerminalLineOp, VirtualLine};
+#[path = "pty_pacer.rs"]
+mod pty_pacer;
+use crate::services::pty_command_blocks::CommandBlockTracker;
 use crate::services::pty_screen::PtyScreenState;
 use crate::services::shell_integration::shell_quote;
+use pty_pacer::AdaptivePacer;
 
-const BURST_COALESCE_WINDOW: Duration = Duration::from_micros(2500);
-const INTERACTIVE_IDLE_RESET: Duration = Duration::from_millis(8);
-const INTERACTIVE_FAST_MAX_BYTES: usize = 4 * 1024;
-const BURST_ENTER_THRESHOLD_BYTES: usize = 8 * 1024;
-const COALESCE_MAX_BYTES: usize = 64 * 1024;
 const READ_BUF_BYTES: usize = 16 * 1024;
 const SILENCE_WAITING_THRESHOLD: Duration = Duration::from_millis(3000);
 const TRIGGER_COOLDOWN: Duration = Duration::from_secs(3);
@@ -102,9 +102,6 @@ impl PtyFlowControl {
     }
 }
 
-const DEC2026_BEGIN: &[u8] = b"\x1b[?2026h";
-const DEC2026_END: &[u8] = b"\x1b[?2026l";
-
 pub trait PtyOutputSink: Send + Sync + 'static {
     fn send(&self, chunk: Vec<u8>) -> bool;
 }
@@ -119,6 +116,7 @@ pub trait PtyEventSink: Send + Sync + 'static {
 struct RingBufferState {
     lines: VecDeque<String>,
     total_lines_emitted: u64,
+    commands: CommandBlockTracker,
 }
 
 pub struct PtyStreamState {
@@ -148,6 +146,7 @@ impl PtyStreamState {
             ring: Mutex::new(RingBufferState {
                 lines: VecDeque::with_capacity(MAX_RING_LINES),
                 total_lines_emitted: 0,
+                commands: CommandBlockTracker::default(),
             }),
             partial: Mutex::new(VirtualLine::default()),
             screen: Mutex::new(PtyScreenState::with_size(rows, cols)),
@@ -159,10 +158,14 @@ impl PtyStreamState {
         }
     }
 
-    pub fn feed_raw_bytes(&self, raw: &[u8]) {
-        if let Ok(mut guard) = self.screen.lock() {
-            guard.process_raw(raw);
-        }
+    pub fn feed_raw_bytes(&self, raw: &[u8]) -> bool {
+        self.screen
+            .lock()
+            .map_or(true, |mut guard| guard.process_raw(raw))
+    }
+
+    pub fn is_tui_active(&self) -> bool {
+        self.screen.lock().is_ok_and(|guard| guard.is_tui_active())
     }
 
     pub fn resize_screen(&self, rows: u16, cols: u16) {
@@ -220,14 +223,57 @@ impl PtyStreamState {
             return;
         };
         for op in ops {
-            if let Some(line) = partial.apply_op(op, MAX_PARTIAL_LINE_BYTES) {
-                if ring.lines.len() >= MAX_RING_LINES {
-                    ring.lines.pop_front();
+            match op {
+                TerminalLineOp::CommandStart { cmdline } => {
+                    let cursor = ring.total_lines_emitted;
+                    ring.commands.on_command_start(
+                        cmdline.clone(),
+                        cursor,
+                        chrono::Utc::now().timestamp_millis(),
+                    );
                 }
-                ring.lines.push_back(line);
-                ring.total_lines_emitted = ring.total_lines_emitted.saturating_add(1);
+                TerminalLineOp::CommandEnd { exit_code } => {
+                    let cursor = ring.total_lines_emitted;
+                    let trailing = (!partial.is_empty()).then(|| partial.to_string_line());
+                    ring.commands.on_command_end(
+                        *exit_code,
+                        cursor,
+                        trailing,
+                        chrono::Utc::now().timestamp_millis(),
+                    );
+                }
+                _ => {
+                    if let Some(line) = partial.apply_op(op, MAX_PARTIAL_LINE_BYTES) {
+                        if ring.lines.len() >= MAX_RING_LINES {
+                            ring.lines.pop_front();
+                        }
+                        ring.lines.push_back(line);
+                        ring.total_lines_emitted = ring.total_lines_emitted.saturating_add(1);
+                    }
+                }
             }
         }
+    }
+
+    pub fn read_last_command(
+        &self,
+        max_lines: usize,
+    ) -> Option<(OmniCommandBlock, Vec<String>, u64, bool, usize)> {
+        let partial = self.partial.lock().ok()?;
+        let ring = self.ring.lock().ok()?;
+        let live_partial = (!partial.is_empty()).then(|| partial.to_string_line());
+        ring.commands.slice_latest_command(
+            &ring.lines,
+            ring.total_lines_emitted,
+            live_partial.as_deref(),
+            max_lines,
+        )
+    }
+
+    pub fn recent_commands(&self, limit: usize) -> Vec<OmniCommandBlock> {
+        self.ring
+            .lock()
+            .map_or_else(|_| Vec::new(), |ring| ring.commands.recent_blocks(limit))
     }
 
     pub fn append_clean_text(&self, clean: &str) {
@@ -383,112 +429,20 @@ fn map_agent_state_to_pane_status(state: AgentStatusState) -> PaneStatus {
     }
 }
 
-fn rfind_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() || haystack.len() < needle.len() {
-        return None;
-    }
-    haystack
-        .windows(needle.len())
-        .rposition(|window| window == needle)
+struct BatchOutcome {
+    sink_alive: bool,
+    activity_seen: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Dec2026BatchBoundary {
-    None,
-    OpenFrame,
-    ClosedFrame,
-}
-
-fn inspect_dec2026_boundary(buf: &[u8]) -> Dec2026BatchBoundary {
-    let last_begin = rfind_subslice(buf, DEC2026_BEGIN);
-    let last_end = rfind_subslice(buf, DEC2026_END);
-    match (last_begin, last_end) {
-        (Some(b), Some(e)) if b > e => Dec2026BatchBoundary::OpenFrame,
-        (Some(_), None) => Dec2026BatchBoundary::OpenFrame,
-        (_, Some(_)) => Dec2026BatchBoundary::ClosedFrame,
-        (None, None) => Dec2026BatchBoundary::None,
-    }
-}
-
-pub(crate) struct AdaptivePacer {
-    burst_window_bytes: usize,
-    last_flush_at: Option<Instant>,
-}
-
-impl AdaptivePacer {
-    pub(crate) fn new() -> Self {
-        Self {
-            burst_window_bytes: 0,
-            last_flush_at: None,
-        }
-    }
-
-    pub(crate) fn coalesce_chunk(
-        &mut self,
-        rx: &mpsc::Receiver<Vec<u8>>,
-        first: Vec<u8>,
-        now: Instant,
-    ) -> Vec<u8> {
-        let mut batch = first;
-        while batch.len() < COALESCE_MAX_BYTES {
-            match rx.try_recv() {
-                Ok(more) => batch.extend_from_slice(&more),
-                Err(_) => break,
-            }
-        }
-
-        if self
-            .last_flush_at
-            .is_none_or(|prev| now.saturating_duration_since(prev) >= INTERACTIVE_IDLE_RESET)
-        {
-            self.burst_window_bytes = 0;
-        }
-        self.burst_window_bytes = self.burst_window_bytes.saturating_add(batch.len());
-
-        let boundary = inspect_dec2026_boundary(&batch);
-        let should_coalesce = match boundary {
-            Dec2026BatchBoundary::ClosedFrame => false,
-            Dec2026BatchBoundary::OpenFrame => batch.len() < COALESCE_MAX_BYTES,
-            Dec2026BatchBoundary::None => {
-                batch.len() > INTERACTIVE_FAST_MAX_BYTES
-                    || self.burst_window_bytes > BURST_ENTER_THRESHOLD_BYTES
-            }
-        };
-
-        if should_coalesce {
-            let deadline = Instant::now() + BURST_COALESCE_WINDOW;
-            while batch.len() < COALESCE_MAX_BYTES {
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                if remaining.is_zero() {
-                    break;
-                }
-                match rx.recv_timeout(remaining) {
-                    Ok(more) => {
-                        self.burst_window_bytes =
-                            self.burst_window_bytes.saturating_add(more.len());
-                        batch.extend_from_slice(&more);
-                        if inspect_dec2026_boundary(&batch) == Dec2026BatchBoundary::ClosedFrame {
-                            break;
-                        }
-                    }
-                    Err(_) => break,
-                }
-            }
-        }
-
-        self.last_flush_at = Some(Instant::now());
-        batch
-    }
-}
-
-fn process_batch(state: &mut OutputLoopState<'_>, batch: Vec<u8>) -> bool {
+fn process_batch(state: &mut OutputLoopState<'_>, batch: Vec<u8>) -> BatchOutcome {
     let parsed = state.parser.feed(&batch, state.triggers);
     state.stream_state.apply_terminal_ops(&parsed.ops);
-    state.stream_state.feed_raw_bytes(&batch);
-    let signals = parsed.signals;
+    let visual_changed = state.stream_state.feed_raw_bytes(&batch);
+    let is_tui = state.stream_state.is_tui_active();
+    let mut signals = parsed.signals;
     let sink_alive = state.output_sink.send(batch);
 
-    if let Some(next_cwd) = signals.cwd {
+    if let Some(next_cwd) = signals.cwd.clone() {
         state.stream_state.set_live_cwd(next_cwd.clone());
         if state.last_cwd.as_deref() != Some(next_cwd.as_str()) {
             state.last_cwd = Some(next_cwd.clone());
@@ -502,10 +456,14 @@ fn process_batch(state: &mut OutputLoopState<'_>, batch: Vec<u8>) -> bool {
         state.stream_state.set_last_command_exit_code(code);
     }
 
+    if signals.prompt_started && signals.agent_state.is_none() && state.seen_structured_protocol {
+        state.seen_structured_protocol = false;
+    }
+
     let throttled_trigger = if state.seen_structured_protocol || signals.agent_state.is_some() {
         None
     } else {
-        signals.trigger_notice.filter(|_| {
+        signals.trigger_notice.take().filter(|_| {
             let allow = state
                 .last_trigger_at
                 .is_none_or(|prev| prev.elapsed() >= TRIGGER_COOLDOWN);
@@ -515,8 +473,30 @@ fn process_batch(state: &mut OutputLoopState<'_>, batch: Vec<u8>) -> bool {
             allow
         })
     };
-    let notice = signals.notice.or(throttled_trigger);
+    let notice = signals.notice.take().or(throttled_trigger);
+    let has_meaningful_signals = signals.agent_state.is_some()
+        || signals.bell
+        || notice.is_some()
+        || !signals.detected_ports.is_empty()
+        || signals.progress.is_some()
+        || signals.cwd.is_some()
+        || signals.last_command_exit_code.is_some()
+        || signals.prompt_started;
 
+    dispatch_status_signals(state, signals, notice, is_tui, visual_changed);
+    BatchOutcome {
+        sink_alive,
+        activity_seen: !is_tui || visual_changed || has_meaningful_signals,
+    }
+}
+
+fn dispatch_status_signals(
+    state: &mut OutputLoopState<'_>,
+    signals: crate::services::ansi::ScanSignals,
+    notice: Option<String>,
+    is_tui: bool,
+    visual_changed: bool,
+) {
     if let Some(agent_state) = signals.agent_state {
         state.seen_structured_protocol = true;
         let ports = merge_ports(&state.stream_state.detected_ports, &signals.detected_ports);
@@ -538,6 +518,8 @@ fn process_batch(state: &mut OutputLoopState<'_>, batch: Vec<u8>) -> bool {
         let ports = merge_ports(&state.stream_state.detected_ports, &signals.detected_ports);
         let next_state = if notice.is_some() || signals.bell {
             PaneStatus::Attention
+        } else if state.seen_structured_protocol {
+            state.last_state
         } else {
             PaneStatus::Running
         };
@@ -563,7 +545,10 @@ fn process_batch(state: &mut OutputLoopState<'_>, batch: Vec<u8>) -> bool {
             Some(progress),
             state.seen_structured_protocol,
         );
-    } else if state.last_state != PaneStatus::Running {
+    } else if !state.seen_structured_protocol
+        && (!is_tui || visual_changed)
+        && state.last_state != PaneStatus::Running
+    {
         state.last_state = PaneStatus::Running;
         state.stream_state.set_status(PaneStatus::Running);
         emit_simple_status(
@@ -574,7 +559,6 @@ fn process_batch(state: &mut OutputLoopState<'_>, batch: Vec<u8>) -> bool {
             state.seen_structured_protocol,
         );
     }
-    sink_alive
 }
 
 fn emit_simple_status(
@@ -726,12 +710,15 @@ pub fn spawn_output_pipeline(
 
             let batch = pacer.coalesce_chunk(&rx, first, Instant::now());
             let batch_len = batch.len();
-            has_output = true;
-            waiting_emitted = false;
-            last_output_at = Instant::now();
-            if !process_batch(&mut state, batch) {
+            let outcome = process_batch(&mut state, batch);
+            if !outcome.sink_alive {
                 sink_alive = false;
                 break;
+            }
+            if outcome.activity_seen || !has_output {
+                has_output = true;
+                waiting_emitted = false;
+                last_output_at = Instant::now();
             }
             state.stream_state.flow_control.record_sent(batch_len);
         }

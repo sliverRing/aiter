@@ -1,9 +1,9 @@
 import type { IBufferLine, IBufferRange, IDisposable, ILinkHandler, Terminal } from '@xterm/xterm';
 
+import type { DetectResult, PtySpawnRequest } from '@/core/contracts/generated';
 import {
   clipboardReadText,
   clipboardSaveImage,
-  clipboardWriteText,
   ptyAck,
   ptyWrite,
   sftpUploadTempImage,
@@ -15,7 +15,6 @@ import {
   type ResolvedTerminalLinkTarget,
   type TerminalLinkContext,
   toRelativeFsPath,
-  trimSelectionTrailingSpaces,
   wrapBracketedPaste,
 } from '@/core/utils';
 import type { PaneLaunchSpec } from './storeHelpers';
@@ -24,13 +23,6 @@ import type { TerminalHoverPopup } from './terminalHoverPopup';
 const encoder = new TextEncoder();
 const paneTailReaders = new Map<string, (maxLines: number) => string[]>();
 const paneFocusTargets = new Map<string, () => void>();
-const paneEditHandlers = new Map<string, PaneEditHandler>();
-
-export interface PaneEditHandler {
-  copySelection: () => boolean;
-  pasteClipboard: () => void;
-  selectAll: () => void;
-}
 
 export function shouldFocusTerminalTarget(searchOpen: boolean): boolean {
   if (searchOpen) return false;
@@ -47,70 +39,6 @@ export function blurTerminalIfFocused(term: Terminal | null): void {
   ) {
     term.blur();
   }
-}
-
-export function registerPaneEditHandler(paneId: string, handler: PaneEditHandler): () => void {
-  paneEditHandlers.set(paneId, handler);
-  return () => {
-    if (paneEditHandlers.get(paneId) === handler) {
-      paneEditHandlers.delete(paneId);
-    }
-  };
-}
-
-export function runPaneEditAction(
-  paneId: string,
-  action: 'copy' | 'paste' | 'select-all',
-): boolean {
-  const handler = paneEditHandlers.get(paneId);
-  if (!handler) return false;
-  if (action === 'copy') return handler.copySelection();
-  if (action === 'paste') {
-    handler.pasteClipboard();
-    return true;
-  }
-  handler.selectAll();
-  return true;
-}
-
-export function createXtermEditHandler(opts: {
-  term: Terminal;
-  getProjectRoot: () => string;
-  getPtyId: () => string | null;
-  launchSpec: PaneLaunchSpec;
-  writeText: (payload: string) => void;
-  onCopied: (chars: number) => void;
-  onImagePasted: (fileName: string) => void;
-  onError: (err: unknown) => void;
-  onCopyFailed: () => void;
-}): PaneEditHandler {
-  return {
-    copySelection: () => {
-      if (!opts.term.hasSelection()) return false;
-      const selected = trimSelectionTrailingSpaces(opts.term.getSelection());
-      opts.term.clearSelection();
-      void clipboardWriteText(selected).then(
-        () => opts.onCopied(selected.length),
-        opts.onCopyFailed,
-      );
-      return true;
-    },
-    pasteClipboard: () => {
-      void pasteClipboardIntoTerminal({
-        projectRoot: opts.getProjectRoot(),
-        term: opts.term,
-        getPtyId: opts.getPtyId,
-        launchSpec: opts.launchSpec,
-        writeText: opts.writeText,
-        onImagePasted: opts.onImagePasted,
-        onError: opts.onError,
-      });
-    },
-    selectAll: () => {
-      opts.term.selectAll();
-      opts.term.focus();
-    },
-  };
 }
 
 export function registerPaneFocusTarget(paneId: string, focusFn: () => void): () => void {
@@ -398,6 +326,7 @@ export function handleTerminalImagePaste(
   onPasted: (fileName: string) => void,
   onError: (err: unknown) => void,
   onFallbackText?: (text: string) => void,
+  consumeClearPrefix?: () => string | null,
 ): void {
   const hasImage = clipboardEventHasImage(event.clipboardData);
   const plain = event.clipboardData?.getData('text/plain') ?? '';
@@ -423,7 +352,8 @@ export function handleTerminalImagePaste(
         launchSpec.fileRefTemplate,
         targetPath,
       );
-      void ptyWrite(livePty, encoder.encode(refText));
+      const prefix = consumeClearPrefix?.() ?? '';
+      void ptyWrite(livePty, encoder.encode(prefix + refText));
       onPasted(saved.fileName);
     })
     .catch((err: unknown) => onError(err));
@@ -481,6 +411,7 @@ export async function pasteClipboardIntoTerminal(opts: {
   getPtyId: () => string | null;
   launchSpec: PaneLaunchSpec;
   writeText: (payload: string) => void;
+  consumeClearPrefix?: (() => string | null) | undefined;
   onImagePasted: (fileName: string) => void;
   onError: (err: unknown) => void;
 }): Promise<void> {
@@ -497,7 +428,8 @@ export async function pasteClipboardIntoTerminal(opts: {
         opts.launchSpec.fileRefTemplate,
         targetPath,
       );
-      void ptyWrite(livePty, encoder.encode(refText));
+      const prefix = opts.consumeClearPrefix?.() ?? '';
+      void ptyWrite(livePty, encoder.encode(prefix + refText));
       opts.onImagePasted(saved.fileName);
       return;
     }
@@ -680,6 +612,67 @@ export function resolveSpawnArgsForPane(
     return [...launchSpec.args, '--hide-header'];
   }
   return launchSpec.args.length > 0 ? launchSpec.args : null;
+}
+
+export function buildPtySpawnRequest(opts: {
+  windowLabel: string;
+  paneId: string;
+  cwd: string | null;
+  installRecipeId?: string | undefined;
+  launchSpec: PaneLaunchSpec;
+  cols: number;
+  rows: number;
+  pixelWidth: number;
+  pixelHeight: number;
+  colorFgBg: string;
+}): PtySpawnRequest {
+  return {
+    windowLabel: opts.windowLabel,
+    paneId: opts.paneId,
+    cwd: opts.cwd,
+    ...(opts.installRecipeId ? { installRecipeId: opts.installRecipeId } : {}),
+    presetId: opts.launchSpec.presetId,
+    command: opts.launchSpec.command,
+    args: resolveSpawnArgsForPane(opts.launchSpec, opts.cols),
+    env: { COLORFGBG: opts.colorFgBg, ...(opts.launchSpec.env ?? {}) },
+    triggers: opts.launchSpec.triggers.length > 0 ? opts.launchSpec.triggers : null,
+    sshHostId: opts.launchSpec.sshHostId ?? null,
+    sshRemoteDir: opts.launchSpec.sshRemoteDir ?? null,
+    cols: opts.cols,
+    rows: opts.rows,
+    pixelWidth: opts.pixelWidth,
+    pixelHeight: opts.pixelHeight,
+  };
+}
+
+export type InstallOutcomeToastKey =
+  | 'installModal.failedToast'
+  | 'installModal.installedReadyToast'
+  | 'installModal.notDetectedToast';
+
+export type InstallOutcomeAction =
+  | { kind: 'register-path'; dir: string }
+  | { kind: 'toast'; key: InstallOutcomeToastKey; level: 'info' | 'error' }
+  | { kind: 'none' };
+
+export function resolveInstallOutcomeAction(
+  exitCode: number | null,
+  result: DetectResult | undefined,
+  error: string | null,
+  autoRegisterPath: boolean,
+): InstallOutcomeAction {
+  if (exitCode !== 0) {
+    return { kind: 'toast', key: 'installModal.failedToast', level: 'error' };
+  }
+  if (error) return { kind: 'none' };
+  if (result?.status === 'foundOutsidePath' && autoRegisterPath && result.missingPathDir) {
+    return { kind: 'register-path', dir: result.missingPathDir };
+  }
+  return {
+    kind: 'toast',
+    key: result?.installed ? 'installModal.installedReadyToast' : 'installModal.notDetectedToast',
+    level: result?.installed ? 'info' : 'error',
+  };
 }
 
 export function formatShellCdCommand(dirPath: string, shellHint?: string | null): string {

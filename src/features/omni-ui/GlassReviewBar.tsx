@@ -10,9 +10,17 @@ import { countdownToneClass, useCountdownSeconds } from './useCountdownSeconds';
 
 export interface GlassReviewBarProps {
   activeRelPath: string | null;
+  onSelectFile?:
+    | ((path: string, diffMode: boolean, worktreeRoot?: string | null) => void)
+    | undefined;
 }
 
-export function GlassReviewBar({ activeRelPath }: GlassReviewBarProps) {
+function matchesReviewPath(activeRelPath: string | null, candidate: string): boolean {
+  if (!activeRelPath) return false;
+  return candidate === activeRelPath || candidate.endsWith(`/${activeRelPath}`);
+}
+
+export function GlassReviewBar({ activeRelPath, onSelectFile }: GlassReviewBarProps) {
   const { t } = useI18n();
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
   const { pendingReviews, removeReview, submitReview } = useOmniStore(
@@ -25,7 +33,9 @@ export function GlassReviewBar({ activeRelPath }: GlassReviewBarProps) {
 
   const matched =
     pendingReviews.find(
-      (r) => activeRelPath && (r.path === activeRelPath || r.path.endsWith(`/${activeRelPath}`)),
+      (r) =>
+        matchesReviewPath(activeRelPath, r.path) ||
+        r.paths.some((p) => matchesReviewPath(activeRelPath, p)),
     ) ??
     pendingReviews[0] ??
     null;
@@ -38,9 +48,11 @@ export function GlassReviewBar({ activeRelPath }: GlassReviewBarProps) {
     <ActiveReviewCard
       key={matched.requestId}
       prompt={matched}
+      activeRelPath={activeRelPath}
       queuedCount={pendingReviews.length - 1}
       packId={packId}
       t={t}
+      onSelectFile={onSelectFile}
       onExpire={() => removeReview(matched.requestId)}
       onSubmit={(approved, summaryComment, lineComments) =>
         void submitReview({
@@ -56,9 +68,13 @@ export function GlassReviewBar({ activeRelPath }: GlassReviewBarProps) {
 
 interface ActiveReviewCardProps {
   prompt: TimedReviewPrompt;
+  activeRelPath: string | null;
   queuedCount: number;
   packId: ReturnType<typeof useSkinStore.getState>['activeSkin']['icons']['packId'];
   t: ReturnType<typeof useI18n>['t'];
+  onSelectFile?:
+    | ((path: string, diffMode: boolean, worktreeRoot?: string | null) => void)
+    | undefined;
   onExpire: () => void;
   onSubmit: (
     approved: boolean,
@@ -67,11 +83,18 @@ interface ActiveReviewCardProps {
   ) => void;
 }
 
+function fileBasename(relPath: string): string {
+  const idx = relPath.lastIndexOf('/');
+  return idx >= 0 ? relPath.slice(idx + 1) : relPath;
+}
+
 function ActiveReviewCard({
   prompt,
+  activeRelPath,
   queuedCount,
   packId,
   t,
+  onSelectFile,
   onExpire,
   onSubmit,
 }: ActiveReviewCardProps) {
@@ -81,13 +104,22 @@ function ActiveReviewCard({
   const [sideInput, setSideInput] = useState<'new' | 'old'>('new');
   const [lineCommentInput, setLineCommentInput] = useState('');
   const [lineComments, setLineComments] = useState<OmniReviewLineComment[]>([]);
+  const [selectedFile, setSelectedFile] = useState<string>(prompt.paths[0] ?? prompt.path);
   const remainingSec = useCountdownSeconds(prompt.receivedAtMs, prompt.timeoutMs, onExpire);
+
+  const reviewFiles = prompt.paths.length > 0 ? prompt.paths : [prompt.path];
+  const matchedActiveFile = reviewFiles.find((file) => matchesReviewPath(activeRelPath, file));
+  const currentFile = matchedActiveFile ?? selectedFile ?? reviewFiles[0] ?? prompt.path;
+  const isMultiFile = reviewFiles.length > 1;
 
   const addLineComment = () => {
     const parsedLine = Number.parseInt(lineInput.trim(), 10);
     const trimmed = lineCommentInput.trim();
     if (!Number.isFinite(parsedLine) || parsedLine <= 0 || !trimmed) return;
-    setLineComments((prev) => [...prev, { line: parsedLine, side: sideInput, comment: trimmed }]);
+    setLineComments((prev) => [
+      ...prev,
+      { filePath: currentFile, line: parsedLine, side: sideInput, comment: trimmed },
+    ]);
     setLineInput('');
     setLineCommentInput('');
   };
@@ -108,11 +140,21 @@ function ActiveReviewCard({
               <span>{t('omni.reviewBadge')}</span>
             </span>
             <span
-              data-tooltip={prompt.path}
+              data-tooltip={currentFile}
               className="max-w-full truncate font-mono text-[11.5px] font-medium text-primary"
             >
-              {prompt.path}
+              {currentFile}
             </span>
+            {isMultiFile ? (
+              <span className="shrink-0 rounded-skin-sm border border-accent/30 bg-accent/10 px-1.5 py-0.5 text-[10px] font-medium text-accent-alt tabular-nums-strict">
+                {t('omni.reviewFilesCount', { count: reviewFiles.length })}
+              </span>
+            ) : null}
+            {prompt.scopeLabel ? (
+              <span className="shrink-0 rounded-skin-sm border border-subtle px-1.5 py-0.5 font-mono text-[10px] leading-none text-muted">
+                {prompt.scopeLabel}
+              </span>
+            ) : null}
             {prompt.baseRef ? (
               <span className="shrink-0 rounded-skin-sm border border-subtle px-1.5 py-0.5 font-mono text-[10px] leading-none text-muted">
                 {prompt.baseRef}
@@ -134,6 +176,40 @@ function ActiveReviewCard({
           </span>
         </div>
 
+        {isMultiFile ? (
+          <div className="mt-2.5 flex items-center gap-1 overflow-x-auto pb-1">
+            {reviewFiles.map((file) => {
+              const active = file === currentFile;
+              const commentCount = lineComments.filter((c) => c.filePath === file).length;
+              return (
+                <button
+                  key={file}
+                  type="button"
+                  data-tooltip={file}
+                  data-review-file={file}
+                  onClick={() => {
+                    setSelectedFile(file);
+                    onSelectFile?.(file, prompt.diffMode, prompt.worktreeRoot);
+                  }}
+                  className={[
+                    'inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-skin-sm border px-2 py-1 font-mono text-[10.5px] transition-colors',
+                    active
+                      ? 'border-accent/45 bg-active text-primary'
+                      : 'border-subtle/75 bg-surface/45 text-secondary hover:border-strong hover:text-primary',
+                  ].join(' ')}
+                >
+                  <span className="max-w-[160px] truncate">{fileBasename(file)}</span>
+                  {commentCount > 0 ? (
+                    <span className="rounded-full bg-accent/20 px-1 font-mono text-[9.5px] text-accent-alt tabular-nums-strict">
+                      {commentCount}
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
+
         {prompt.summary ? (
           <p className="mt-2 whitespace-pre-wrap text-[12px] leading-[1.55] text-secondary">
             {prompt.summary}
@@ -144,11 +220,12 @@ function ActiveReviewCard({
           <div className="mt-2.5 flex flex-col gap-1.5">
             {lineComments.map((item, idx) => (
               <div
-                key={`${item.side}-${item.line}-${idx}`}
+                key={`${item.filePath ?? ''}-${item.side}-${item.line}-${idx}`}
                 className="flex items-start justify-between gap-2 rounded-skin-sm border border-subtle/75 bg-surface/65 px-2.5 py-1.5 text-[11px] text-secondary"
               >
                 <span className="mt-0.5 shrink-0 font-mono text-[10.5px] text-accent-alt tabular-nums-strict">
-                  L{item.line} (
+                  {isMultiFile && item.filePath ? `${fileBasename(item.filePath)}:` : ''}L
+                  {item.line} (
                   {t(item.side === 'new' ? 'omni.reviewSideNew' : 'omni.reviewSideOld')})
                 </span>
                 <span className="min-w-0 flex-1 break-words leading-snug text-primary">

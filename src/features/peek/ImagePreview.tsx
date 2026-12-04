@@ -2,13 +2,24 @@ import { useEffect, useState } from 'react';
 
 import type { ImagePreviewResult } from '@/core/contracts/generated';
 import { formatAppError, useI18n } from '@/core/i18n';
-import { fsReadImagePreview, normalizeIpcError } from '@/core/ipc';
+import {
+  fsOpenInOs,
+  fsReadExternalImagePreview,
+  fsReadImagePreview,
+  fsRevealInOs,
+  normalizeIpcError,
+} from '@/core/ipc';
+import { showToast } from '@/core/toast';
+import { SkinIcon } from '@/design-system/icons';
+import { useSkinStore } from '@/skins';
 import { formatByteSize } from './previewHelpers';
+import { isExternalFileRoot } from './tabHelpers';
 
 export interface ImagePreviewProps {
   projectRoot: string;
   relPath: string;
   kind: 'image' | 'svg';
+  isRemoteSftp?: boolean | undefined;
   svgContent?: string | undefined;
   svgByteSize?: number | undefined;
 }
@@ -19,10 +30,12 @@ export function ImagePreview({
   projectRoot,
   relPath,
   kind,
+  isRemoteSftp = false,
   svgContent,
   svgByteSize = 0,
 }: ImagePreviewProps) {
   const { t } = useI18n();
+  const packId = useSkinStore((s) => s.activeSkin.icons.packId);
   const [checkerboard, setCheckerboard] = useState(true);
   const [zoom, setZoom] = useState<ZoomLevel>('fit');
   const [dims, setDims] = useState<{ w: number; h: number } | null>(null);
@@ -42,7 +55,10 @@ export function ImagePreview({
     let cancelled = false;
     setLoading(true);
     setError(null);
-    void fsReadImagePreview(projectRoot, relPath).then(
+    const loader = isExternalFileRoot(projectRoot)
+      ? fsReadExternalImagePreview(relPath)
+      : fsReadImagePreview(projectRoot, relPath);
+    void loader.then(
       (res) => {
         if (cancelled) return;
         setImageData(res);
@@ -131,7 +147,36 @@ export function ImagePreview({
         {loading ? (
           <div className="text-[12px] text-muted">{t('peek.loading')}</div>
         ) : error ? (
-          <div className="text-center text-[12px] text-status-deleted">{error}</div>
+          <div className="flex max-w-md flex-col items-center gap-3 text-center">
+            <div className="text-[12px] text-status-deleted">{error}</div>
+            {!isRemoteSftp ? (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    void fsOpenInOs(projectRoot, relPath).catch((err: unknown) =>
+                      showToast(formatAppError(normalizeIpcError(err), t), 'error'),
+                    )
+                  }
+                  className="glass-pill inline-flex h-[22px] cursor-pointer items-center gap-1 rounded-skin-sm px-2 text-[10.5px] font-medium text-secondary hover:border-strong hover:text-primary"
+                >
+                  <span>{t('peek.openInOsBtn')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void fsRevealInOs(projectRoot, relPath).catch((err: unknown) =>
+                      showToast(formatAppError(normalizeIpcError(err), t), 'error'),
+                    )
+                  }
+                  className="glass-pill inline-flex h-[22px] cursor-pointer items-center gap-1 rounded-skin-sm px-2 text-[10.5px] font-medium text-secondary hover:border-strong hover:text-primary"
+                >
+                  <SkinIcon name="reveal-os" size={14} packId={packId} />
+                  <span>{t('peek.revealInOsBtn')}</span>
+                </button>
+              </div>
+            ) : null}
+          </div>
         ) : srcUrl ? (
           <img
             src={srcUrl}

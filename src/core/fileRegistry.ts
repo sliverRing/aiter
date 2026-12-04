@@ -1,7 +1,7 @@
 import type { LspServerId } from '@/core/contracts/generated';
 import { pathBasename } from '@/core/utils';
 
-export type RichPreviewKind = 'markdown' | 'image' | 'svg' | 'csv' | 'json';
+export type RichPreviewKind = 'markdown' | 'image' | 'svg' | 'video' | 'audio' | 'csv' | 'json';
 
 export interface FileMetadataEntry {
   languageLabel: string;
@@ -81,6 +81,17 @@ const FILE_METADATA_BY_EXT: Record<string, FileMetadataEntry> = {
   bmp: { languageLabel: 'Image', previewKind: 'image' },
   ico: { languageLabel: 'Image', previewKind: 'image' },
   avif: { languageLabel: 'Image', previewKind: 'image' },
+  mp4: { languageLabel: 'Video', previewKind: 'video' },
+  m4v: { languageLabel: 'Video', previewKind: 'video' },
+  webm: { languageLabel: 'Video', previewKind: 'video' },
+  mov: { languageLabel: 'Video', previewKind: 'video' },
+  ogv: { languageLabel: 'Video', previewKind: 'video' },
+  mp3: { languageLabel: 'Audio', previewKind: 'audio' },
+  wav: { languageLabel: 'Audio', previewKind: 'audio' },
+  ogg: { languageLabel: 'Audio', previewKind: 'audio' },
+  m4a: { languageLabel: 'Audio', previewKind: 'audio' },
+  flac: { languageLabel: 'Audio', previewKind: 'audio' },
+  aac: { languageLabel: 'Audio', previewKind: 'audio' },
   sqlite: { languageLabel: 'SQLite', localDbEngine: 'sqlite' },
   sqlite3: { languageLabel: 'SQLite', localDbEngine: 'sqlite' },
   db: { languageLabel: 'SQLite', localDbEngine: 'sqlite' },

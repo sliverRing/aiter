@@ -15,8 +15,10 @@ import { useWorkspaceStore } from '@/features/workspace';
 import { clampFloatingRect, type DropZone, detectDropZone } from './floatingLayout';
 import { GlassPeekTabBar } from './GlassPeekTabBar';
 import { GlassTabContent } from './GlassTabContent';
+import { openWorkspaceFile } from './openWorkspaceFile';
 import { computeSmartDodgePlacement } from './smartDodge';
 import { type FloatingRect, usePeekStore } from './store';
+import { isExternalFileRoot } from './tabHelpers';
 import { setActiveWorkbenchSurface } from './useActiveWorkbenchTab';
 import { useWorkbenchTabActions } from './useWorkbenchTabActions';
 import { useWorkbenchPanesStore } from './workbenchPanesStore';
@@ -420,6 +422,7 @@ export function GlassPeekPanel({ standaloneCanvas = false }: GlassPeekPanelProps
   };
 
   const primaryIsVirtualSftp = Boolean(primaryTab?.projectRoot?.startsWith('sftp://'));
+  const primaryIsExternal = isExternalFileRoot(primaryTab?.projectRoot);
   const panelInner = (
     <div
       data-focus-scope="editor"
@@ -446,7 +449,7 @@ export function GlassPeekPanel({ standaloneCanvas = false }: GlassPeekPanelProps
         }
         onResetFloating={standaloneCanvas ? undefined : () => setFloatingRect(null)}
         onDetach={
-          standaloneCanvas || isRemoteSftp || primaryIsVirtualSftp
+          standaloneCanvas || isRemoteSftp || primaryIsVirtualSftp || primaryIsExternal
             ? undefined
             : () => void detachToWindow()
         }
@@ -463,7 +466,18 @@ export function GlassPeekPanel({ standaloneCanvas = false }: GlassPeekPanelProps
             renderPaneColumn(primaryTab, false)
           )
         ) : null}
-        <GlassReviewBar activeRelPath={primaryTab?.relPath ?? null} />
+        <GlassReviewBar
+          activeRelPath={primaryTab?.relPath ?? null}
+          onSelectFile={(file, diffMode, worktreeRoot) => {
+            const root = worktreeRoot || projectRoot;
+            if (!root) return;
+            void openWorkspaceFile(file, {
+              projectRoot: root,
+              mode: diffMode ? 'diff' : 'code',
+              line: null,
+            });
+          }}
+        />
       </div>
     </div>
   );

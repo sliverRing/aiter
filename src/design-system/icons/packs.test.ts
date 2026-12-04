@@ -28,7 +28,7 @@ describe('bespoke skin icon packs', () => {
   });
 
   it('implements every semantic icon ID across all registered packs', () => {
-    expect(SEMANTIC_ICON_IDS).toHaveLength(73);
+    expect(SEMANTIC_ICON_IDS).toHaveLength(72);
     for (const packId of EXPECTED_PACK_IDS) {
       const pack = ICON_PACKS[packId];
       expect(pack).toBeDefined();

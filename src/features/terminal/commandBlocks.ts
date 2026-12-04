@@ -11,7 +11,16 @@ export interface TerminalLineLike {
 
 export interface TerminalBufferLike {
   readonly length: number;
+  readonly cursorX?: number;
+  readonly cursorY?: number;
+  readonly baseY?: number;
   getLine(index: number): TerminalLineLike | undefined;
+}
+
+export interface PromptInputAnchor {
+  promptLine: number;
+  inputStartLine: number;
+  inputStartCol: number | null;
 }
 
 export interface TerminalLikeForBlocks {
@@ -105,6 +114,8 @@ export function resolveNextPromptJump(
 
 interface PendingBlock {
   promptMarker: TerminalMarkerLike | null;
+  inputStartMarker: TerminalMarkerLike | null;
+  inputStartCol: number | null;
   outputStartMarker: TerminalMarkerLike | null;
   command: string;
   startedAt: number | null;
@@ -168,6 +179,8 @@ export class CommandBlockTracker {
     if (!this.pending) {
       this.pending = {
         promptMarker: this.safeMarker(),
+        inputStartMarker: null,
+        inputStartCol: null,
         outputStartMarker: null,
         command: '',
         startedAt: null,
@@ -182,10 +195,16 @@ export class CommandBlockTracker {
 
     if (signal.kind === 'A') {
       if (this.pending) {
-        disposeMarkers([this.pending.promptMarker, this.pending.outputStartMarker]);
+        disposeMarkers([
+          this.pending.promptMarker,
+          this.pending.inputStartMarker,
+          this.pending.outputStartMarker,
+        ]);
       }
       this.pending = {
         promptMarker: this.safeMarker(),
+        inputStartMarker: null,
+        inputStartCol: null,
         outputStartMarker: null,
         command: '',
         startedAt: null,
@@ -194,7 +213,13 @@ export class CommandBlockTracker {
     }
 
     if (signal.kind === 'B') {
-      this.ensurePending();
+      const current = this.ensurePending();
+      disposeMarkers([current.inputStartMarker]);
+      current.inputStartMarker = this.safeMarker();
+      current.inputStartCol =
+        typeof this.term.buffer.active.cursorX === 'number'
+          ? this.term.buffer.active.cursorX
+          : null;
       return null;
     }
 
@@ -211,11 +236,13 @@ export class CommandBlockTracker {
     const current = this.pending;
     if (!current || current.startedAt === null) {
       if (current) {
-        disposeMarkers([current.promptMarker, current.outputStartMarker]);
+        disposeMarkers([current.promptMarker, current.inputStartMarker, current.outputStartMarker]);
         this.pending = null;
       }
       return null;
     }
+
+    disposeMarkers([current.inputStartMarker]);
 
     const endMarker = this.safeMarker();
     const promptLine = current.promptMarker?.line ?? -1;
@@ -317,9 +344,28 @@ export class CommandBlockTracker {
     };
   }
 
+  getActivePromptInputAnchor(): PromptInputAnchor | null {
+    if (!this.pending || this.pending.startedAt !== null) return null;
+    const promptLine = this.pending.promptMarker?.line ?? -1;
+    const inputStartLine = this.pending.inputStartMarker?.line ?? promptLine;
+    if (inputStartLine < 0) return null;
+    return {
+      promptLine: promptLine >= 0 ? promptLine : inputStartLine,
+      inputStartLine,
+      inputStartCol:
+        this.pending.inputStartMarker && this.pending.inputStartMarker.line >= 0
+          ? this.pending.inputStartCol
+          : null,
+    };
+  }
+
   clear(): void {
     if (this.pending) {
-      disposeMarkers([this.pending.promptMarker, this.pending.outputStartMarker]);
+      disposeMarkers([
+        this.pending.promptMarker,
+        this.pending.inputStartMarker,
+        this.pending.outputStartMarker,
+      ]);
       this.pending = null;
     }
     for (const block of this.blocks) {

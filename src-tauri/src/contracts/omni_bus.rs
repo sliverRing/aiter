@@ -150,3 +150,28 @@ pub struct OmniFileLeaseResult {
     pub leases: Vec<OmniFileLease>,
     pub conflicts: Vec<OmniFileLeaseConflict>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct OmniSharedContextEntry {
+    pub key: String,
+    pub value: String,
+    pub updated_by_pane_id: String,
+    pub updated_by_role: Option<String>,
+    #[ts(type = "number")]
+    pub updated_at_ms: i64,
+    #[ts(type = "number | null")]
+    pub expires_at_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct OmniSharedContextResult {
+    pub window_label: String,
+    pub action: String,
+    pub entry: Option<OmniSharedContextEntry>,
+    pub entries: Vec<OmniSharedContextEntry>,
+    pub deleted: bool,
+}

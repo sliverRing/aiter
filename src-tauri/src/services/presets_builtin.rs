@@ -91,22 +91,6 @@ const DEFS: &[BuiltinDef<'_>] = &[
         order: 3,
     },
     BuiltinDef {
-        id: "aider",
-        name: "Aider",
-        short_label: "Aider",
-        icon: CliIconId::CliAider,
-        command: "aider",
-        args: &[],
-        resume_args: Some(&["--restore-chat-history"]),
-        detect_bin: Some("aider"),
-        file_ref: "/add {{relPath}}\n",
-        line_ref: "{{relPath}}:{{startLine}}-{{endLine}} ",
-        newline_seq: "\x1b\r",
-        paste_mode: ImagePasteMode::Template,
-        triggers: &["Waiting for approval"],
-        order: 4,
-    },
-    BuiltinDef {
         id: "opencode",
         name: "OpenCode",
         short_label: "OpenCode",
@@ -120,7 +104,7 @@ const DEFS: &[BuiltinDef<'_>] = &[
         newline_seq: "\x1b[13;2u",
         paste_mode: ImagePasteMode::Template,
         triggers: &["Waiting for approval"],
-        order: 5,
+        order: 4,
     },
     BuiltinDef {
         id: "shell",
@@ -136,7 +120,7 @@ const DEFS: &[BuiltinDef<'_>] = &[
         newline_seq: "\n",
         paste_mode: ImagePasteMode::Path,
         triggers: &[],
-        order: 6,
+        order: 5,
     },
 ];
 
@@ -153,7 +137,7 @@ mod tests {
     #[test]
     fn builtin_presets_have_unique_ids_monotonic_order_and_valid_templates() {
         let presets = builtin_presets();
-        assert_eq!(presets.len(), 6);
+        assert_eq!(presets.len(), 5);
         let mut seen_ids = HashSet::new();
         let mut last_order = 0_u32;
 
@@ -178,7 +162,7 @@ mod tests {
                 && p.resume_args == Some(vec!["resume".to_string(), "--last".to_string()])
         }));
 
-        let aider = presets.iter().find(|p| p.id == "aider");
-        assert!(aider.is_some_and(|p| p.image_paste_mode == ImagePasteMode::Template));
+        let opencode = presets.iter().find(|p| p.id == "opencode");
+        assert!(opencode.is_some_and(|p| p.image_paste_mode == ImagePasteMode::Template));
     }
 }

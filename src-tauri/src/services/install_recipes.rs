@@ -199,48 +199,6 @@ const PRESETS: &[Preset] = &[
         ],
     },
     Preset {
-        id: "aider",
-        docs: "https://aider.chat/docs/install.html",
-        recipes: &[
-            recipe(
-                "aider-powershell",
-                "PowerShell",
-                Windows,
-                PowerShell("https://aider.chat/install.ps1"),
-            ),
-            recipe(
-                "aider-uv",
-                "uv",
-                All,
-                Tool(
-                    "uv",
-                    &[
-                        "tool",
-                        "install",
-                        "--force",
-                        "--python",
-                        "python3.12",
-                        "--with",
-                        "pip",
-                        "aider-chat@latest",
-                    ],
-                ),
-            ),
-            recipe(
-                "aider-pipx",
-                "pipx",
-                All,
-                Tool("pipx", &["install", "aider-chat"]),
-            ),
-            recipe(
-                "aider-brew",
-                "Homebrew",
-                Unix,
-                Tool("brew", &["install", "aider"]),
-            ),
-        ],
-    },
-    Preset {
         id: "opencode",
         docs: "https://github.com/anomalyco/opencode/blob/v1.19.6/README.md#installation",
         recipes: &[
@@ -356,7 +314,7 @@ mod tests {
         }
         let path = dir.path().to_string_lossy();
         let all = recipes_for("windows", &path);
-        assert_eq!(all.len(), 5);
+        assert_eq!(all.len(), 4);
         for preset in &all {
             let selected: Vec<_> = preset.recipes.iter().filter(|r| r.recommended).collect();
             assert_eq!(selected.len(), 1, "{}", preset.preset_id);

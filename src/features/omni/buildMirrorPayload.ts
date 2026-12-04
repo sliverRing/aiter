@@ -187,6 +187,7 @@ export function buildOmniWindowMirrorPayload(
         ptyId: pane.ptyId,
         title: pane.title,
         presetId: pane.launchSpec?.presetId ?? pane.presetId ?? null,
+        aiSessionId: pane.aiSessionId ?? null,
         status: pane.status,
         liveCwd: pane.liveCwd ?? pane.initialCwd ?? null,
         worktreeRoot: pane.worktreeRoot ?? null,

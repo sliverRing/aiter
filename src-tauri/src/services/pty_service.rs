@@ -6,7 +6,9 @@ use std::sync::{Arc, Mutex};
 use portable_pty::{native_pty_system, Child, ChildKiller, ExitStatus, MasterPty, PtySize};
 use uuid::Uuid;
 
-use crate::contracts::{PaneStatus, PtySpawnRequest, PtySpawnResponse, PtyTailResponse};
+use crate::contracts::{
+    OmniCommandBlock, PaneStatus, PtySpawnRequest, PtySpawnResponse, PtyTailResponse,
+};
 use crate::error::{AppError, ErrorCode};
 use crate::services::ansi::compile_triggers;
 use crate::services::env_probe::EnvService;
@@ -54,6 +56,16 @@ pub struct PtyReadSlice {
     pub total_buffered: usize,
 }
 
+#[derive(Debug, Clone)]
+pub struct PtyCommandReadSlice {
+    pub pty_id: String,
+    pub command: OmniCommandBlock,
+    pub lines: Vec<String>,
+    pub next_cursor: u64,
+    pub truncated: bool,
+    pub total_buffered: usize,
+}
+
 pub trait PtyManager: Send + Sync {
     #[allow(clippy::too_many_lines)]
     fn spawn(
@@ -86,6 +98,20 @@ pub trait PtyManager: Send + Sync {
         tail_lines: usize,
         since_cursor: Option<u64>,
     ) -> Result<PtyReadSlice, AppError>;
+    fn read_last_command(
+        &self,
+        _pty_id: &str,
+        _max_lines: usize,
+    ) -> Result<Option<PtyCommandReadSlice>, AppError> {
+        Ok(None)
+    }
+    fn recent_commands(
+        &self,
+        _pty_id: &str,
+        _limit: usize,
+    ) -> Result<Vec<OmniCommandBlock>, AppError> {
+        Ok(Vec::new())
+    }
     fn kill_all(&self);
 }
 
@@ -535,6 +561,36 @@ impl PtyManager for PortablePtyManager {
             truncated,
             total_buffered,
         })
+    }
+
+    fn read_last_command(
+        &self,
+        pty_id: &str,
+        max_lines: usize,
+    ) -> Result<Option<PtyCommandReadSlice>, AppError> {
+        let session = self.get_session(pty_id)?;
+        let Some((command, lines, next_cursor, truncated, total_buffered)) =
+            session.stream_state.read_last_command(max_lines)
+        else {
+            return Ok(None);
+        };
+        Ok(Some(PtyCommandReadSlice {
+            pty_id: pty_id.to_string(),
+            command,
+            lines,
+            next_cursor,
+            truncated,
+            total_buffered,
+        }))
+    }
+
+    fn recent_commands(
+        &self,
+        pty_id: &str,
+        limit: usize,
+    ) -> Result<Vec<OmniCommandBlock>, AppError> {
+        let session = self.get_session(pty_id)?;
+        Ok(session.stream_state.recent_commands(limit))
     }
 
     fn kill_all(&self) {

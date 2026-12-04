@@ -13,6 +13,7 @@ import type {
   LspRpcRecvEvent,
   OmniActionEvent,
   OmniDialoguePromptEvent,
+  OmniLspQueryEvent,
   OmniNotifyEvent,
   OmniReviewPromptEvent,
   PeekDetachedClosedEvent,
@@ -171,6 +172,12 @@ export async function onOmniReviewPrompt(
   return getCurrentWindow().listen<OmniReviewPromptEvent>('omni-review-prompt', (e) =>
     handler(e.payload),
   );
+}
+
+export async function onOmniLspQuery(
+  handler: (event: OmniLspQueryEvent) => void,
+): Promise<UnlistenFn> {
+  return getCurrentWindow().listen<OmniLspQueryEvent>('omni-lsp-query', (e) => handler(e.payload));
 }
 
 export async function onOmniNotify(handler: (event: OmniNotifyEvent) => void): Promise<UnlistenFn> {

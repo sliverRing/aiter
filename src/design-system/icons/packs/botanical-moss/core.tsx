@@ -30,7 +30,6 @@ export const mossCoreIcons = {
   'cli-claude': makeMossCliIcon('cli-claude'),
   'cli-codex': makeMossCliIcon('cli-codex'),
   'cli-antigravity': makeMossCliIcon('cli-antigravity'),
-  'cli-aider': makeMossCliIcon('cli-aider'),
   'cli-opencode': makeMossCliIcon('cli-opencode'),
   'cli-shell': makeMossCliIcon('cli-shell'),
   'cli-custom': makeMossCliIcon('cli-custom'),

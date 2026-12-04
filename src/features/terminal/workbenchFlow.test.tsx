@@ -169,6 +169,44 @@ vi.mock('@/core/ipc', () => ({
   fsReadImagePreview: vi.fn(() =>
     Promise.resolve({ relPath: 'logo.png', mimeType: 'image/png', dataUrl: '', byteSize: 0 }),
   ),
+  fsReadExternalFile: vi.fn(() =>
+    Promise.resolve({
+      relPath: '/tmp/ext.txt',
+      content: '',
+      encoding: 'utf-8',
+      isBinary: false,
+      byteSize: 0,
+      truncated: false,
+    }),
+  ),
+  fsReadExternalFileChunk: vi.fn(() =>
+    Promise.resolve({
+      relPath: '',
+      content: '',
+      encoding: 'utf-8',
+      isBinary: false,
+      byteSize: 0,
+      startOffset: 0,
+      endOffset: 0,
+      hasPrev: false,
+      hasNext: false,
+    }),
+  ),
+  fsReadExternalImagePreview: vi.fn(() =>
+    Promise.resolve({ relPath: '/tmp/ext.png', mimeType: 'image/png', dataUrl: '', byteSize: 0 }),
+  ),
+  fsPrepareMediaPreview: vi.fn(() =>
+    Promise.resolve({
+      relPath: 'clip.mp4',
+      kind: 'video' as const,
+      mimeType: 'video/mp4',
+      byteSize: 0,
+      maxBytes: 200 * 1024 * 1024,
+      tooLarge: false,
+      streamUrl: null,
+    }),
+  ),
+  fsOpenInOs: vi.fn(() => Promise.resolve()),
   fsFormatFile: vi.fn(() => Promise.resolve({ formatted: '', formatter: 'biome', changed: false })),
   fsReadFileChunk: vi.fn(() =>
     Promise.resolve({
@@ -677,10 +715,32 @@ describe('workbench tab switching and toast render flows', () => {
     const sessionsHtml = renderToString(<HistoryCenterModal />);
     expect(sessionsHtml).toContain('Fix terminal history restore');
     expect(sessionsHtml).toContain('已永久归档');
+    expect(sessionsHtml).toContain('精准续接');
+    expect(sessionsHtml).toContain('删除会话');
+    expect(sessionsHtml).not.toContain('跳转到分屏');
     expect(sessionsHtml).toContain('AGENTS.md 项目规范');
     expect(sessionsHtml).toContain('展开');
     expect(sessionsHtml).not.toContain('SECRET_RULE_HIDDEN_BY_DEFAULT');
     expect(sessionsHtml).toContain('Verified sqlite WAL index');
+
+    useHistoryStore.setState({
+      activeSessions: [
+        {
+          cliType: 'claude',
+          sessionId: 'sess-1',
+          windowLabel: 'win-2',
+          tabId: 'tab-9',
+          paneId: 'pane-9',
+          running: true,
+        },
+      ],
+    });
+    const activeSessionHtml = renderToString(<HistoryCenterModal />);
+    expect(activeSessionHtml).toContain('运行中');
+    expect(activeSessionHtml).toContain('跳转到分屏');
+    expect(activeSessionHtml).toContain('删除会话');
+    expect(activeSessionHtml).not.toContain('精准续接');
+    expect(activeSessionHtml).not.toContain('分屏续接');
 
     useHistoryStore.setState({ activeTab: 'commands' });
     const commandsHtml = renderToString(<HistoryCenterModal />);
@@ -694,14 +754,14 @@ describe('workbench tab switching and toast render flows', () => {
   });
 
   it('separates installed and uninstalled CLIs cleanly in Settings CLI tab', () => {
-    const aiderPreset: CliPreset = {
+    const opencodePreset: CliPreset = {
       ...CODEX_PRESET,
-      id: 'aider',
-      name: 'Aider',
-      shortLabel: 'Aider',
-      icon: 'cli-aider',
-      command: 'aider',
-      detectBin: 'aider',
+      id: 'opencode',
+      name: 'OpenCode',
+      shortLabel: 'OpenCode',
+      icon: 'cli-opencode',
+      command: 'opencode',
+      detectBin: 'opencode',
       order: 2,
     };
     const shellPreset: CliPreset = {
@@ -716,7 +776,7 @@ describe('workbench tab switching and toast render flows', () => {
     };
 
     usePresetStore.setState({
-      presets: [CODEX_PRESET, aiderPreset, shellPreset],
+      presets: [CODEX_PRESET, opencodePreset, shellPreset],
       detectMap: {
         codex: {
           installed: true,
@@ -724,7 +784,7 @@ describe('workbench tab switching and toast render flows', () => {
           status: 'inPath',
           missingPathDir: null,
         },
-        aider: {
+        opencode: {
           installed: false,
           binPath: null,
           status: 'notInstalled',
@@ -745,7 +805,7 @@ describe('workbench tab switching and toast render flows', () => {
     expect(html).not.toContain('触发提醒');
 
     const uninstalledSlice = html.split('未安装 (1)')[1]?.split('文本片段')[0] ?? '';
-    expect(uninstalledSlice).toContain('Aider');
+    expect(uninstalledSlice).toContain('OpenCode');
     expect(uninstalledSlice).toContain('一键安装');
     expect(uninstalledSlice).not.toContain('role="switch"');
     expect(uninstalledSlice).not.toContain('<select');

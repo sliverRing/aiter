@@ -2,9 +2,12 @@ use serde_json::{json, Value};
 
 pub const OMNI_MCP_INSTRUCTIONS: &str = "\
 You are running inside an Aiter multi-pane terminal workbench (`aiter-mcp`).
-- Start with `omni_whoami` to learn your own `windowLabel`, `paneId`, `projectRoot`, `worktreeBranch`, and registered role.
-- Use `omni_workspace_snapshot` (omit `includeAllWindows` unless cross-window inspection is needed) to inspect sibling panes, Glass state, and listening ports.
-- For multi-agent work: call `omni_agent_register` with a role name, communicate via `omni_agent_send` + `omni_agent_inbox`, coordinate shared work on `omni_board_task`, and claim directories with `omni_file_lease` before parallel edits.
+- Start with `omni_whoami` to learn your own `windowLabel`, `paneId`, `projectRoot`, `worktreeBranch`, `availablePresets`, and registered role.
+- Use `omni_workspace_snapshot` (defaults strictly to your own window unless `includeAllWindows: true`) to inspect sibling panes, Glass state, and listening ports.
+- If a pane is in `resume-skeleton` mode, call `omni_pane_hydrate` (or direct `omni_pane_send` / `omni_agent_send`) to wake only that pane cleanly without disturbing other tabs.
+- Use `omni_pane_read` with `lastCommand: true` or `grep` + `contextLines` to inspect structured OSC 133 command blocks cleanly without truncation.
+- Use `omni_lsp_inspect` (or `omni_context_inspect` with `paths`) for headless LSP diagnostics, definitions, and references without opening Glass, and `omni_worktree_manage` + `omni_ui_review` for worktree preflight/merge and multi-file human review.
+- For multi-agent work: call `omni_list_presets` to discover launchable CLIs, `omni_agent_register` with a role name, `omni_agent_send` + `omni_agent_inbox`, `omni_board_task`, `omni_shared_context` for shared KV notes, and `omni_file_lease` before parallel edits.
 - Prefer composite blocking calls (`waitUntil`/`pattern` on `omni_pane_send`/`omni_pane_spawn`, `waitForReplySec` on `omni_agent_send`) over tight polling loops.
 - Respect Aiter L2 approvals, production locks (`PROD_LOCKED`), and human-active pane locks (`HUMAN_ACTIVE_IN_PANE`).";
 
@@ -13,12 +16,16 @@ pub const OMNI_TOOL_NAMES: &[&str] = &[
     "omni_workspace_snapshot",
     "omni_pane_read",
     "omni_context_inspect",
+    "omni_lsp_inspect",
+    "omni_list_presets",
     "omni_window_control",
     "omni_tab_control",
     "omni_pane_spawn",
+    "omni_pane_hydrate",
     "omni_pane_close",
     "omni_pane_send",
     "omni_pane_wait",
+    "omni_worktree_manage",
     "omni_glass_control",
     "omni_ui_ask",
     "omni_ui_review",
@@ -28,6 +35,7 @@ pub const OMNI_TOOL_NAMES: &[&str] = &[
     "omni_agent_inbox",
     "omni_board_task",
     "omni_file_lease",
+    "omni_shared_context",
 ];
 
 fn tool_annotations(read_only: bool, destructive: bool, idempotent: bool) -> Value {
@@ -49,7 +57,7 @@ fn omni_observe_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "omni_workspace_snapshot",
-            "description": "Inspect open Aiter windows, tabs, split layouts, panes, PIDs, live cwds, exit codes, listening ports, and right-hand Glass panel state.",
+            "description": "Inspect open Aiter windows, tabs, split layouts, panes, PIDs, live cwds, exit codes, listening ports, and right-hand Glass panel state. Defaults strictly to the caller's own window unless `includeAllWindows: true` or `windowLabel` is passed.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -61,14 +69,17 @@ fn omni_observe_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "omni_pane_read",
-            "description": "Read clean ANSI-stripped or 2D TUI screen output lines from a terminal pane with incremental cursor pagination and optional grep filter.",
+            "description": "Read clean ANSI-stripped or 2D TUI screen output lines from a terminal pane with incremental cursor pagination, optional `grep` + `contextLines`, or OSC 133 `lastCommand` / `recentCommands` command block extraction.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "paneId": { "type": "string" },
                     "tailLines": { "type": "integer", "minimum": 1, "maximum": 500 },
                     "sinceCursor": { "type": "integer", "minimum": 0 },
-                    "grep": { "type": "string" }
+                    "grep": { "type": "string" },
+                    "contextLines": { "type": "integer", "minimum": 0, "maximum": 20 },
+                    "lastCommand": { "type": "boolean" },
+                    "recentCommands": { "type": "integer", "minimum": 0, "maximum": 20 }
                 },
                 "required": ["paneId"]
             },
@@ -76,13 +87,46 @@ fn omni_observe_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "omni_context_inspect",
-            "description": "Inspect active Glass file, editor selection, LSP diagnostics, and Git repository status summary for a workspace window.",
+            "description": "Inspect active Glass file, editor selection, LSP diagnostics (including headless diagnostics for `paths` even when Glass is closed), and Git repository status summary for a workspace window.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "windowLabel": { "type": "string" },
+                    "paths": { "type": "array", "items": { "type": "string" } },
                     "includeDiagnostics": { "type": "boolean" },
-                    "includeGit": { "type": "boolean" }
+                    "includeGit": { "type": "boolean" },
+                    "startIfStopped": { "type": "boolean" },
+                    "timeoutSec": { "type": "integer", "minimum": 3, "maximum": 30 }
+                }
+            },
+            "annotations": tool_annotations(true, false, true)
+        }),
+        json!({
+            "name": "omni_lsp_inspect",
+            "description": "Query headless LSP diagnostics across `paths` (or workspace git changes), go-to-definition, or references without opening Glass; idle temporary LSP sessions auto-shutdown after 3 minutes.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["diagnostics", "definition", "references"] },
+                    "windowLabel": { "type": "string" },
+                    "paths": { "type": "array", "items": { "type": "string" } },
+                    "path": { "type": "string" },
+                    "line": { "type": "integer", "minimum": 1 },
+                    "column": { "type": "integer", "minimum": 1 },
+                    "startIfStopped": { "type": "boolean" },
+                    "timeoutSec": { "type": "integer", "minimum": 3, "maximum": 30 }
+                }
+            },
+            "annotations": tool_annotations(true, false, true)
+        }),
+        json!({
+            "name": "omni_list_presets",
+            "description": "List configured terminal and CLI presets (Claude, Codex, Antigravity, OpenCode, Shell, custom) along with installation status and resolved binary path.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "installedOnly": { "type": "boolean" },
+                    "enabledOnly": { "type": "boolean" }
                 }
             },
             "annotations": tool_annotations(true, false, true)
@@ -117,6 +161,20 @@ fn omni_pane_lifecycle_tool_definitions() -> Vec<Value> {
             "annotations": tool_annotations(false, false, false)
         }),
         json!({
+            "name": "omni_pane_hydrate",
+            "description": "Wake and hydrate a single suspended `resume-skeleton` pane (restoring its PTY and prior AI CLI session) without disturbing other inactive tabs.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "paneId": { "type": "string" },
+                    "waitReady": { "type": "boolean" },
+                    "timeoutSec": { "type": "integer", "minimum": 1, "maximum": 60 }
+                },
+                "required": ["paneId"]
+            },
+            "annotations": tool_annotations(false, false, true)
+        }),
+        json!({
             "name": "omni_pane_close",
             "description": "Close a terminal pane (and reclaim its slot when its shell/process has exited, optionally removing an isolated git worktree via `removeWorktree`). Closing an active running pane or dirty worktree triggers interactive L2 confirmation; prod panes are blocked.",
             "inputSchema": {
@@ -126,6 +184,22 @@ fn omni_pane_lifecycle_tool_definitions() -> Vec<Value> {
                     "removeWorktree": { "type": "boolean" }
                 },
                 "required": ["paneId"]
+            },
+            "annotations": tool_annotations(false, true, false)
+        }),
+        json!({
+            "name": "omni_worktree_manage",
+            "description": "List active git worktrees (with ahead/behind commits, dirty count, and attached pane IDs), run conflict-free `git merge-tree` dry-run checks (`check_merge`), or merge cleanly into the main branch after L2 human approval (`merge`).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "check_merge", "merge"] },
+                    "windowLabel": { "type": "string" },
+                    "branch": { "type": "string" },
+                    "baseBranch": { "type": "string" },
+                    "removeWorktree": { "type": "boolean" }
+                },
+                "required": ["action"]
             },
             "annotations": tool_annotations(false, true, false)
         }),
@@ -271,18 +345,20 @@ fn omni_ui_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "omni_ui_review",
-            "description": "Open a file or diff in the right-hand Glass panel for structured human review (approve / request changes + line comments) and block until submitted.",
+            "description": "Open a single file, multi-file list (`paths`), uncommitted workspace diff (`scope: \"uncommitted\"`), or `worktreeBranch` changeset in the right-hand Glass panel for structured human review and block until submitted.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "path": { "type": "string" },
+                    "paths": { "type": "array", "items": { "type": "string" } },
+                    "scope": { "type": "string", "enum": ["files", "uncommitted", "worktree"] },
+                    "worktreeBranch": { "type": "string" },
                     "baseRef": { "type": "string" },
                     "summary": { "type": "string" },
                     "diffMode": { "type": "boolean" },
                     "windowLabel": { "type": "string" },
                     "timeoutSec": { "type": "integer", "minimum": 5, "maximum": 600 }
-                },
-                "required": ["path"]
+                }
             },
             "annotations": tool_annotations(false, false, false)
         }),
@@ -397,11 +473,32 @@ fn omni_bus_tool_definitions() -> Vec<Value> {
     ]
 }
 
+fn omni_shared_context_tool_definition() -> Value {
+    json!({
+        "name": "omni_shared_context",
+        "description": "Read or write window-scoped key-value shared context (API contracts, test ports, addresses, shared credentials) across panes without mailbox copy-paste.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": { "type": "string", "enum": ["list", "get", "set", "delete"] },
+                "windowLabel": { "type": "string" },
+                "key": { "type": "string" },
+                "value": { "type": "string" },
+                "prefix": { "type": "string" },
+                "ttlSec": { "type": "integer", "minimum": 1, "maximum": 86400 }
+            },
+            "required": ["action"]
+        },
+        "annotations": tool_annotations(false, false, false)
+    })
+}
+
 #[must_use]
 pub fn omni_tool_definitions() -> Vec<Value> {
     let mut tools = omni_observe_tool_definitions();
     tools.extend(omni_act_tool_definitions());
     tools.extend(omni_ui_tool_definitions());
     tools.extend(omni_bus_tool_definitions());
+    tools.push(omni_shared_context_tool_definition());
     tools
 }

@@ -25,9 +25,14 @@ export function forwardDbMetaToWorkbench(tabId: string, patch: Partial<DbGlassTa
 }
 
 export const OMNI_VIRTUAL_PREVIEW_PREFIX = '__omni_preview__/';
+export const EXTERNAL_FILE_ROOT = '__aiter_external__';
 
 export function isVirtualMarkdownRelPath(relPath: string): boolean {
   return relPath.startsWith(OMNI_VIRTUAL_PREVIEW_PREFIX);
+}
+
+export function isExternalFileRoot(root: string | null | undefined): boolean {
+  return root === EXTERNAL_FILE_ROOT;
 }
 
 export type DbGlassTabKind = 'db-table' | 'db-console' | 'db-redis' | 'db-designer' | 'db-er';
@@ -234,7 +239,8 @@ export function buildHotExitSnapshot(
     (tab) =>
       !tab.kind.startsWith('db-') &&
       tab.commitHash === null &&
-      !isVirtualMarkdownRelPath(tab.relPath),
+      !isVirtualMarkdownRelPath(tab.relPath) &&
+      !isExternalFileRoot(tab.projectRoot),
   );
   const dbPersistable = tabs.filter((tab) => tab.kind.startsWith('db-') && tab.dbMeta);
   const rawActive = tabs.find((t) => t.id === activeTabId) ?? null;

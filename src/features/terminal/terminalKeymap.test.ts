@@ -138,6 +138,15 @@ describe('resolveTerminalKeyEvent', () => {
       resolveTerminalKeyEvent(makeEvent({ key: 'c', code: 'KeyC', metaKey: true }), MAC_OPTS),
     ).toEqual({ type: 'copy-selection' });
     expect(
+      resolveTerminalKeyEvent(makeEvent({ key: 'a', code: 'KeyA', metaKey: true }), MAC_OPTS),
+    ).toEqual({ type: 'select-all' });
+    expect(
+      resolveTerminalKeyEvent(makeEvent({ key: 'x', code: 'KeyX', metaKey: true }), MAC_OPTS),
+    ).toEqual({ type: 'cut-selection' });
+    expect(
+      resolveTerminalKeyEvent(makeEvent({ key: 'a', code: 'KeyA', ctrlKey: true }), MAC_OPTS),
+    ).toEqual({ type: 'xterm' });
+    expect(
       resolveTerminalKeyEvent(
         makeEvent({ key: 'C', code: 'KeyC', ctrlKey: true, shiftKey: true }),
         LINUX_OPTS,
@@ -372,6 +381,21 @@ describe('resolveTerminalKeyEvent', () => {
         LINUX_OPTS,
       ),
     ).toEqual({ type: 'paste-clipboard' });
+    expect(
+      resolveTerminalKeyEvent(
+        makeEvent({ key: 'A', code: 'KeyA', ctrlKey: true, shiftKey: true }),
+        LINUX_OPTS,
+      ),
+    ).toEqual({ type: 'select-all' });
+    expect(
+      resolveTerminalKeyEvent(
+        makeEvent({ key: 'X', code: 'KeyX', ctrlKey: true, shiftKey: true }),
+        LINUX_OPTS,
+      ),
+    ).toEqual({ type: 'cut-selection' });
+    expect(
+      resolveTerminalKeyEvent(makeEvent({ key: 'a', code: 'KeyA', ctrlKey: true }), LINUX_OPTS),
+    ).toEqual({ type: 'xterm' });
   });
 
   it('preserves Windows/Linux AltGr printable symbols under Kitty and modifyOtherKeys', () => {

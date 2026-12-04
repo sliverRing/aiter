@@ -2,7 +2,8 @@ export interface DisposableWebglLike {
   dispose(): void;
 }
 
-export const MAX_ACTIVE_WEBGL_CONTEXTS = 6;
+export const MAX_ACTIVE_WEBGL_CONTEXTS = 4;
+export const HIDDEN_WEBGL_RELEASE_MS = 10_000;
 export const MAX_WEBGL_LOSS_RETRIES = 2;
 export const WEBGL_LOSS_COOLDOWN_MS = 10_000;
 
@@ -21,6 +22,7 @@ interface LossRecord {
 
 const activeEntries = new Map<string, PoolEntry>();
 const lossRecords = new Map<string, LossRecord>();
+const hiddenReleaseTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const patchedPrototypes = new WeakSet<object>();
 let accessSeq = 0;
 
@@ -93,7 +95,49 @@ export function isWebglBlocked(paneId: string, nowMs = Date.now()): boolean {
   return record !== undefined && nowMs < record.retryAfterMs;
 }
 
+export function cancelHiddenWebglRelease(paneId: string): void {
+  const timer = hiddenReleaseTimers.get(paneId);
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    hiddenReleaseTimers.delete(paneId);
+  }
+}
+
+export function scheduleHiddenWebglRelease(
+  paneId: string,
+  onReleased: () => void,
+  delayMs = HIDDEN_WEBGL_RELEASE_MS,
+): () => void {
+  cancelHiddenWebglRelease(paneId);
+  if (!activeEntries.has(paneId)) {
+    return () => cancelHiddenWebglRelease(paneId);
+  }
+  const timer = setTimeout(() => {
+    hiddenReleaseTimers.delete(paneId);
+    if (!activeEntries.has(paneId)) return;
+    releaseWebgl(paneId, false);
+    onReleased();
+  }, delayMs);
+  hiddenReleaseTimers.set(paneId, timer);
+  return () => cancelHiddenWebglRelease(paneId);
+}
+
+export function syncPaneWebglVisibility(
+  paneId: string,
+  isTabVisible: boolean,
+  onVisible: () => void,
+  onReleased: () => void,
+): (() => void) | undefined {
+  if (!isTabVisible) {
+    return scheduleHiddenWebglRelease(paneId, onReleased);
+  }
+  cancelHiddenWebglRelease(paneId);
+  onVisible();
+  return undefined;
+}
+
 export function touchWebgl(paneId: string): void {
+  cancelHiddenWebglRelease(paneId);
   const entry = activeEntries.get(paneId);
   if (!entry) return;
   accessSeq += 1;
@@ -107,6 +151,7 @@ export function acquireWebgl<T extends DisposableWebglLike>(
   isVisible: () => boolean = () => true,
   nowMs = Date.now(),
 ): T | null {
+  cancelHiddenWebglRelease(paneId);
   if (isWebglBlocked(paneId, nowMs)) return null;
   const existing = activeEntries.get(paneId);
   if (existing) {
@@ -150,7 +195,11 @@ export function acquireWebgl<T extends DisposableWebglLike>(
   return addon;
 }
 
-export function releaseWebgl(paneId: string): void {
+export function releaseWebgl(paneId: string, clearLoss = true): void {
+  cancelHiddenWebglRelease(paneId);
+  if (clearLoss) {
+    lossRecords.delete(paneId);
+  }
   const entry = activeEntries.get(paneId);
   if (!entry) return;
   activeEntries.delete(paneId);
@@ -162,6 +211,7 @@ export function releaseWebgl(paneId: string): void {
 }
 
 export function markWebglContextLost(paneId: string, nowMs = Date.now()): void {
+  cancelHiddenWebglRelease(paneId);
   const count = (lossRecords.get(paneId)?.count ?? 0) + 1;
   const retryAfterMs =
     count > MAX_WEBGL_LOSS_RETRIES ? Number.POSITIVE_INFINITY : nowMs + WEBGL_LOSS_COOLDOWN_MS;
@@ -182,6 +232,10 @@ export function getActiveWebglPaneIds(): string[] {
 }
 
 export function resetWebglPoolForTests(): void {
+  for (const timer of hiddenReleaseTimers.values()) {
+    clearTimeout(timer);
+  }
+  hiddenReleaseTimers.clear();
   activeEntries.clear();
   lossRecords.clear();
   accessSeq = 0;

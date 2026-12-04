@@ -1,10 +1,11 @@
 #![allow(clippy::needless_pass_by_value)]
 
-use tauri::State;
+use tauri::{Emitter, Manager, State};
 
 use crate::contracts::{
-    AiSessionBindRequest, AiSessionDetail, AiSessionSummary, CommandHistoryEntry,
-    DraftHistoryEntry, HistoryScope, HotExitState, SessionCliKind, WindowRestorePlan,
+    ActiveAiSessionLocation, AiSessionBindRequest, AiSessionDeleteResult, AiSessionDetail,
+    AiSessionSummary, CommandHistoryEntry, DraftHistoryEntry, HistoryScope, HotExitState,
+    OmniActionEvent, SessionCliKind, WindowRestorePlan,
 };
 use crate::error::{AppError, ErrorCode};
 use crate::services::history::AiSessionQuery;
@@ -111,6 +112,74 @@ pub async fn history_ai_session_toggle_pin(
     tauri::async_runtime::spawn_blocking(move || svc.toggle_pin_ai_session(&id))
         .await
         .map_err(|err| AppError::new(ErrorCode::ConfigIoError, err.to_string()))?
+}
+
+#[tauri::command]
+pub async fn history_ai_sessions_active(
+    state: State<'_, AppState>,
+) -> Result<Vec<ActiveAiSessionLocation>, AppError> {
+    Ok(state
+        .omni_mirror
+        .list_active_ai_sessions(state.pty_manager.as_ref()))
+}
+
+#[tauri::command]
+pub async fn history_ai_session_focus_active(
+    app: tauri::AppHandle,
+    window_label: String,
+    tab_id: String,
+    pane_id: String,
+) -> Result<bool, AppError> {
+    let Some(win) = app.get_webview_window(&window_label) else {
+        return Ok(false);
+    };
+    let _ = win.unminimize();
+    let _ = win.show();
+    let _ = win.set_focus();
+    let event = OmniActionEvent {
+        kind: "tab_switch".to_string(),
+        tab_id: Some(tab_id),
+        pane_id: Some(pane_id),
+        ..OmniActionEvent::default()
+    };
+    app.emit_to(&window_label, "omni-action", event)
+        .map_err(|err| AppError::new(ErrorCode::InternalError, err.to_string()))?;
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn history_ai_session_delete(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<AiSessionDeleteResult, AppError> {
+    let svc = state.history_service.clone();
+    let (cli_type, session_id) = {
+        let lookup_svc = svc.clone();
+        let lookup_id = id.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            lookup_svc.lookup_ai_session_identity(&lookup_id)
+        })
+        .await
+        .map_err(|err| AppError::new(ErrorCode::ConfigIoError, err.to_string()))??
+    };
+    if state
+        .omni_mirror
+        .find_active_ai_session(state.pty_manager.as_ref(), cli_type, &session_id)
+        .is_some()
+    {
+        return Err(AppError::new(
+            ErrorCode::InvalidInput,
+            "Session is currently open in an active pane",
+        ));
+    }
+    let env_service = state.env_service.clone();
+    let home = resolve_home_dir();
+    tauri::async_runtime::spawn_blocking(move || {
+        let path_env = env_service.get_or_probe().env_map.get("PATH").cloned();
+        svc.delete_ai_session(std::path::Path::new(&home), path_env.as_deref(), &id)
+    })
+    .await
+    .map_err(|err| AppError::new(ErrorCode::ConfigIoError, err.to_string()))?
 }
 
 #[tauri::command]

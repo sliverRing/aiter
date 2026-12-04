@@ -1,5 +1,7 @@
+pub(crate) mod app_sinks;
 pub mod ctl_server;
 pub mod hotkey;
+pub mod media_protocol;
 pub mod menu;
 pub mod omni_host;
 pub mod omni_http;

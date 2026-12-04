@@ -35,6 +35,8 @@ export function HistoryCenterModal() {
   const cliFilter = useHistoryStore((s) => s.cliFilter);
   const failedOnly = useHistoryStore((s) => s.failedOnly);
   const aiSessions = useHistoryStore((s) => s.aiSessions);
+  const activeSessions = useHistoryStore((s) => s.activeSessions);
+  const deletingSessionId = useHistoryStore((s) => s.deletingSessionId);
   const selectedSessionId = useHistoryStore((s) => s.selectedSessionId);
   const selectedSessionDetail = useHistoryStore((s) => s.selectedSessionDetail);
   const detailLoading = useHistoryStore((s) => s.detailLoading);
@@ -49,8 +51,10 @@ export function HistoryCenterModal() {
   const setCliFilter = useHistoryStore((s) => s.setCliFilter);
   const setFailedOnly = useHistoryStore((s) => s.setFailedOnly);
   const loadSessions = useHistoryStore((s) => s.loadSessions);
+  const loadActiveSessions = useHistoryStore((s) => s.loadActiveSessions);
   const selectSession = useHistoryStore((s) => s.selectSession);
   const togglePinSession = useHistoryStore((s) => s.togglePinSession);
+  const deleteSession = useHistoryStore((s) => s.deleteSession);
   const loadCommands = useHistoryStore((s) => s.loadCommands);
   const deleteCommand = useHistoryStore((s) => s.deleteCommand);
   const loadDrafts = useHistoryStore((s) => s.loadDrafts);
@@ -172,6 +176,8 @@ export function HistoryCenterModal() {
               scope={effectiveScope}
               cliFilter={cliFilter}
               sessions={aiSessions}
+              activeSessions={activeSessions}
+              deletingSessionId={deletingSessionId}
               selectedId={selectedSessionId}
               detail={selectedSessionDetail}
               loading={loading}
@@ -182,6 +188,8 @@ export function HistoryCenterModal() {
               onChangeCli={setCliFilter}
               onSelectSession={(id) => void selectSession(id)}
               onTogglePin={(id) => void togglePinSession(id)}
+              onRefreshActive={() => void loadActiveSessions()}
+              onDeleteSession={(id) => deleteSession(id)}
               onRetryList={triggerReload}
               onRetryDetail={() => void selectSession(selectedSessionId)}
               onCloseModal={() => setOpen(false)}

@@ -5,12 +5,14 @@ use chrono::Utc;
 use regex::Regex;
 
 use crate::contracts::{
-    OmniPaneMirrorInput, OmniPaneReadResult, OmniPaneSnapshot, OmniWhoamiResponse,
-    OmniWindowMirrorSyncRequest, OmniWindowSnapshot, OmniWorkspaceSnapshot, SshEnvTag,
+    ActiveAiSessionLocation, OmniCommandBlock, OmniPaneMirrorInput, OmniPaneMode,
+    OmniPaneReadResult, OmniPaneSnapshot, OmniWhoamiResponse, OmniWindowMirrorSyncRequest,
+    OmniWindowSnapshot, OmniWorkspaceSnapshot, PaneStatus, SessionCliKind, SshEnvTag,
 };
 use crate::error::{AppError, ErrorCode};
 use crate::services::history::redact::redact_secrets;
 use crate::services::platform::normalize_path_key;
+use crate::services::pty_command_blocks::filter_grep_with_context;
 use crate::services::pty_service::{PtyManager, PtyRuntimeSnapshot};
 use crate::services::ssh_service::SshHostService;
 
@@ -128,6 +130,7 @@ fn synthesize_pane_snapshot(
         pty_id: pane.pty_id,
         title: pane.title,
         preset_id: pane.preset_id,
+        ai_session_id: pane.ai_session_id,
         status,
         live_cwd,
         worktree_root: pane.worktree_root,
@@ -578,6 +581,26 @@ impl WorkspaceMirrorRegistry {
         since_cursor: Option<u64>,
         grep: Option<&str>,
     ) -> Result<OmniPaneReadResult, AppError> {
+        self.read_pane_buffer_with_query(
+            pty_manager,
+            pane_id,
+            &PaneReadQuery {
+                tail_lines,
+                since_cursor,
+                grep,
+                context_lines: 0,
+                last_command: false,
+                recent_commands: 0,
+            },
+        )
+    }
+
+    pub fn read_pane_buffer_with_query(
+        &self,
+        pty_manager: &dyn PtyManager,
+        pane_id: &str,
+        query: &PaneReadQuery<'_>,
+    ) -> Result<OmniPaneReadResult, AppError> {
         let pty_id = {
             let guard = self
                 .inner
@@ -597,14 +620,44 @@ impl WorkspaceMirrorRegistry {
             )
         })?;
 
-        let slice = pty_manager.read_lines_since(&pty_id, tail_lines, since_cursor)?;
-        let grep_needle = grep.map(str::trim).filter(|s| !s.is_empty());
-        let lines = slice
+        let recent_commands: Vec<OmniCommandBlock> = if query.recent_commands > 0 {
+            pty_manager
+                .recent_commands(&pty_id, query.recent_commands)?
+                .into_iter()
+                .map(redact_command_block)
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        if query.last_command {
+            if let Some(cmd_slice) = pty_manager.read_last_command(&pty_id, query.tail_lines)? {
+                let redacted: Vec<String> = cmd_slice
+                    .lines
+                    .into_iter()
+                    .map(|line| redact_pane_line(&line))
+                    .collect();
+                let lines = filter_grep_with_context(redacted, query.grep, query.context_lines);
+                return Ok(OmniPaneReadResult {
+                    pane_id: pane_id.to_string(),
+                    pty_id: cmd_slice.pty_id,
+                    lines,
+                    next_cursor: cmd_slice.next_cursor,
+                    truncated: cmd_slice.truncated,
+                    total_buffered: cmd_slice.total_buffered,
+                    command: Some(redact_command_block(cmd_slice.command)),
+                    recent_commands,
+                });
+            }
+        }
+
+        let slice = pty_manager.read_lines_since(&pty_id, query.tail_lines, query.since_cursor)?;
+        let redacted: Vec<String> = slice
             .lines
             .into_iter()
             .map(|line| redact_pane_line(&line))
-            .filter(|line| grep_needle.is_none_or(|needle| line.contains(needle)))
             .collect();
+        let lines = filter_grep_with_context(redacted, query.grep, query.context_lines);
 
         Ok(OmniPaneReadResult {
             pane_id: pane_id.to_string(),
@@ -613,8 +666,103 @@ impl WorkspaceMirrorRegistry {
             next_cursor: slice.next_cursor,
             truncated: slice.truncated,
             total_buffered: slice.total_buffered,
+            command: None,
+            recent_commands,
         })
     }
+
+    #[must_use]
+    pub fn list_active_ai_sessions(
+        &self,
+        pty_manager: &dyn PtyManager,
+    ) -> Vec<ActiveAiSessionLocation> {
+        let Ok(guard) = self.inner.read() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (window_label, win) in &guard.windows {
+            for pane in &win.panes {
+                let Some(sid) = pane
+                    .ai_session_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                let running = match pane.mode {
+                    OmniPaneMode::Terminal => {
+                        let Some(pty_id) = pane.pty_id.as_deref() else {
+                            continue;
+                        };
+                        let live = pty_manager
+                            .inspect_runtime(pty_id)
+                            .map_or(pane.status != PaneStatus::Exited, |rt| {
+                                rt.status != PaneStatus::Exited
+                            });
+                        if !live {
+                            continue;
+                        }
+                        true
+                    }
+                    OmniPaneMode::ResumeSkeleton => false,
+                    OmniPaneMode::Launcher | OmniPaneMode::Workbench => continue,
+                };
+                out.push(ActiveAiSessionLocation {
+                    cli_type: preset_id_to_cli_kind(pane.preset_id.as_deref()),
+                    session_id: sid.to_string(),
+                    window_label: window_label.clone(),
+                    tab_id: pane.tab_id.clone(),
+                    pane_id: pane.pane_id.clone(),
+                    running,
+                });
+            }
+        }
+        out
+    }
+
+    #[must_use]
+    pub fn find_active_ai_session(
+        &self,
+        pty_manager: &dyn PtyManager,
+        cli_type: SessionCliKind,
+        session_id: &str,
+    ) -> Option<ActiveAiSessionLocation> {
+        let needle = session_id.trim();
+        if needle.is_empty() {
+            return None;
+        }
+        self.list_active_ai_sessions(pty_manager)
+            .into_iter()
+            .find(|loc| {
+                loc.session_id == needle && loc.cli_type.is_none_or(|kind| kind == cli_type)
+            })
+    }
+}
+
+fn preset_id_to_cli_kind(preset_id: Option<&str>) -> Option<SessionCliKind> {
+    match preset_id?.trim().to_ascii_lowercase().as_str() {
+        "claude" => Some(SessionCliKind::Claude),
+        "codex" => Some(SessionCliKind::Codex),
+        "antigravity" | "agy" => Some(SessionCliKind::Antigravity),
+        "opencode" => Some(SessionCliKind::Opencode),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PaneReadQuery<'a> {
+    pub tail_lines: usize,
+    pub since_cursor: Option<u64>,
+    pub grep: Option<&'a str>,
+    pub context_lines: usize,
+    pub last_command: bool,
+    pub recent_commands: usize,
+}
+
+fn redact_command_block(mut block: OmniCommandBlock) -> OmniCommandBlock {
+    block.cmdline = block.cmdline.map(|c| redact_pane_line(&c));
+    block
 }
 
 fn to_whoami_response(win: &OmniWindowSnapshot, pane: &OmniPaneSnapshot) -> OmniWhoamiResponse {
@@ -630,6 +778,7 @@ fn to_whoami_response(win: &OmniWindowSnapshot, pane: &OmniPaneSnapshot) -> Omni
         worktree_branch: pane.worktree_branch.clone(),
         role: pane.role.clone(),
         held_leases: Vec::new(),
+        available_presets: Vec::new(),
     }
 }
 

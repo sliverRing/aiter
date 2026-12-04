@@ -42,10 +42,10 @@ aiter ctl notify --title "CI" "Pass" # Send a desktop/in-app notification from a
 
 ### CLI Presets & Local Session Resume
 
-Every new pane can launch **Claude Code**, **Codex CLI**, **Antigravity CLI**, **Aider**, **OpenCode**, **Default Shell**, or your own custom CLI preset:
+Every new pane can launch **Claude Code**, **Codex CLI**, **Antigravity CLI**, **OpenCode**, **Default Shell**, or your own custom CLI preset:
 
 - Each preset defines its own binary, launch arguments, file-reference template (e.g., `@{{relPath}}`), line-range template (e.g., `@{{relPath}}:{{startLine}}-{{endLine}}`), and newline escape sequence.
-- Open `History Center (Cmd+Shift+H)` to scan local **Claude Code, Codex CLI, OpenCode, Aider, and Antigravity** conversation histories on disk, with one-click resume, read-only transcript view, pin-archiving, and cross-project window launch.
+- Open `History Center (Cmd+Shift+H)` to scan local **Claude Code, Codex CLI, OpenCode, and Antigravity** conversation histories on disk, with one-click resume, read-only transcript view, pin-archiving, and cross-project window launch.
 
 ---
 

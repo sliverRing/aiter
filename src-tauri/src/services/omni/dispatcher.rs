@@ -8,11 +8,10 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::contracts::{
-    OmniActionEvent, OmniContextInspectResult, OmniDialoguePromptEvent, OmniNotifyEvent,
-    OmniPaneSnapshot, OmniReviewPromptEvent, OmniWindowSnapshot, PaneStatus,
+    OmniActionEvent, OmniDialoguePromptEvent, OmniLspQueryEvent, OmniNotifyEvent, OmniPaneSnapshot,
+    OmniPresetInfo, OmniReviewPromptEvent, OmniWindowSnapshot, PaneStatus,
 };
 use crate::services::env_probe::EnvService;
-use crate::services::git_service;
 use crate::services::omni::{OmniAgentBus, OmniDialogueBroker, WorkspaceMirrorRegistry};
 use crate::services::pty_service::PtyManager;
 use crate::services::ssh_service::SshHostService;
@@ -25,8 +24,7 @@ pub(super) const MAX_WAIT_SECS: u64 = 120;
 pub(super) const WAIT_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const DEFAULT_L2_CONFIRM_TIMEOUT: Duration = Duration::from_secs(120);
 const DEFAULT_SPAWN_READY_TIMEOUT: Duration = Duration::from_millis(2_000);
-pub(super) const DEFAULT_DEFERRED_WAKE_TIMEOUT: Duration = Duration::from_secs(15);
-const MAX_GIT_PATHS: usize = 200;
+pub(super) const DEFAULT_DEFERRED_WAKE_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub const DEFAULT_MAX_AI_SPAWNED_PANES: usize = 4;
 
@@ -45,10 +43,20 @@ pub trait OmniHostBridge: Send + Sync {
         window_label: &str,
         event: OmniReviewPromptEvent,
     ) -> Result<(), String>;
+    fn emit_omni_lsp_query(
+        &self,
+        _window_label: &str,
+        _event: OmniLspQueryEvent,
+    ) -> Result<(), String> {
+        Err("UNSUPPORTED: LSP query bridge not available".to_string())
+    }
     fn emit_omni_notify(&self, window_label: &str, event: OmniNotifyEvent) -> Result<(), String>;
     fn resolve_window_project_root(&self, window_label: &str) -> Option<String>;
     fn prefer_zh(&self) -> bool {
         false
+    }
+    fn list_presets(&self) -> Vec<OmniPresetInfo> {
+        Vec::new()
     }
 }
 
@@ -267,12 +275,17 @@ impl OmniDispatcher {
         meta: &OmniRequestMeta,
     ) -> Result<Value, String> {
         match action {
-            "omni_whoami" => self.handle_whoami(params, meta),
-            "omni_workspace_snapshot" => self.handle_workspace_snapshot(params),
+            "omni_whoami" => self.handle_whoami(host, params, meta),
+            "omni_workspace_snapshot" => self.handle_workspace_snapshot(host, params, meta),
             "omni_pane_read" => self.handle_pane_read(params),
             "omni_context_inspect" => self.handle_context_inspect(host, params, meta),
+            "omni_lsp_inspect" => self.handle_lsp_inspect(host, params, meta),
+            "omni_list_presets" => Self::handle_list_presets(host, params),
+            "omni_shared_context" => self.handle_shared_context(host, params, meta),
+            "omni_pane_hydrate" => self.handle_pane_hydrate(host, params, meta),
             "omni_pane_send" => self.handle_pane_send(host, params, meta),
             "omni_pane_wait" => self.handle_pane_wait(params, meta),
+            "omni_worktree_manage" => self.handle_worktree_manage(host, params, meta),
             "omni_window_control" => self.handle_window_control(host, params, meta),
             "omni_tab_control" => self.handle_tab_control(host, params, meta),
             "omni_pane_spawn" => self.handle_pane_spawn(host, params, meta),
@@ -458,7 +471,12 @@ impl OmniDispatcher {
         None
     }
 
-    fn handle_whoami(&self, params: &Value, meta: &OmniRequestMeta) -> Result<Value, String> {
+    fn handle_whoami(
+        &self,
+        host: &dyn OmniHostBridge,
+        params: &Value,
+        meta: &OmniRequestMeta,
+    ) -> Result<Value, String> {
         let strict = opt_bool_default(params, "strictCallerMatch", false);
         let fallback_cwd = (!strict).then_some(meta.caller_cwd.as_deref()).flatten();
         let mut resp = self
@@ -474,12 +492,31 @@ impl OmniDispatcher {
                 "PANE_NOT_FOUND: Could not map caller to any active Aiter pane".to_string()
             })?;
         resp.held_leases = self.bus.list_pane_lease_globs(&resp.pane_id);
+        resp.available_presets = host
+            .list_presets()
+            .into_iter()
+            .filter(|p| p.enabled && p.installed)
+            .map(|p| p.id)
+            .collect();
         to_json_value(&resp)
     }
 
-    fn handle_workspace_snapshot(&self, params: &Value) -> Result<Value, String> {
-        let window_filter = non_empty_arg(params, "windowLabel");
-        let include_all = opt_bool_default(params, "includeAllWindows", true);
+    fn handle_workspace_snapshot(
+        &self,
+        host: &dyn OmniHostBridge,
+        params: &Value,
+        meta: &OmniRequestMeta,
+    ) -> Result<Value, String> {
+        let explicit_window = non_empty_arg(params, "windowLabel");
+        let include_all = opt_bool_default(params, "includeAllWindows", false);
+        let window_filter = if explicit_window.is_some() {
+            explicit_window
+        } else if !include_all {
+            self.resolve_caller_window(meta)
+                .or_else(|| host.focused_window_label())
+        } else {
+            None
+        };
         let snap = self.mirror.build_workspace_snapshot(
             self.pty_manager.as_ref(),
             Some(self.ssh_service.as_ref()),
@@ -498,85 +535,29 @@ impl OmniDispatcher {
             .map_or(DEFAULT_TAIL_LINES, |n| n.clamp(1, MAX_TAIL_LINES));
         let since_cursor = params.get("sinceCursor").and_then(Value::as_u64);
         let grep = non_empty_arg(params, "grep");
+        let context_lines = params
+            .get("contextLines")
+            .and_then(Value::as_u64)
+            .and_then(|n| usize::try_from(n).ok())
+            .map_or(0, |n| n.min(20));
+        let last_command = opt_bool_default(params, "lastCommand", false);
+        let recent_commands = params
+            .get("recentCommands")
+            .and_then(Value::as_u64)
+            .and_then(|n| usize::try_from(n).ok())
+            .map_or(0, |n| n.min(20));
+        let query = crate::services::omni::mirror::PaneReadQuery {
+            tail_lines,
+            since_cursor,
+            grep: grep.as_deref(),
+            context_lines,
+            last_command,
+            recent_commands,
+        };
         let result = self
             .mirror
-            .read_pane_buffer(
-                self.pty_manager.as_ref(),
-                &pane_id,
-                tail_lines,
-                since_cursor,
-                grep.as_deref(),
-            )
+            .read_pane_buffer_with_query(self.pty_manager.as_ref(), &pane_id, &query)
             .map_err(|e| format!("{:?}: {}", e.code, e.message))?;
-        to_json_value(&result)
-    }
-
-    fn handle_context_inspect(
-        &self,
-        host: &dyn OmniHostBridge,
-        params: &Value,
-        meta: &OmniRequestMeta,
-    ) -> Result<Value, String> {
-        let target_label = self.resolve_target_window(
-            host,
-            non_empty_arg(params, "windowLabel").as_deref(),
-            meta,
-        )?;
-        let include_diag = opt_bool_default(params, "includeDiagnostics", true);
-        let include_git = opt_bool_default(params, "includeGit", true);
-
-        let snap = self.mirror.build_workspace_snapshot(
-            self.pty_manager.as_ref(),
-            None,
-            Some(&target_label),
-            false,
-        );
-        let win = snap.windows.into_iter().next();
-        let project_root = win
-            .as_ref()
-            .and_then(|w| w.project_root.clone())
-            .or_else(|| host.resolve_window_project_root(&target_label));
-        let glass = win.map_or_default(|w| w.glass);
-
-        let (git_branch, git_staged_count, git_unstaged_count, git_changed_paths) = if include_git {
-            if let Some(ref root) = project_root {
-                let env_map = &self.env_service.get_or_probe().env_map;
-                if let Ok(git) = git_service::get_status_with_env(root, Some(env_map)) {
-                    let mut paths: Vec<String> = git.entries.keys().cloned().collect();
-                    paths.sort();
-                    paths.truncate(MAX_GIT_PATHS);
-                    (
-                        git.branch,
-                        git.staged_entries.len(),
-                        git.unstaged_entries.len(),
-                        paths,
-                    )
-                } else {
-                    (None, 0, 0, Vec::new())
-                }
-            } else {
-                (None, 0, 0, Vec::new())
-            }
-        } else {
-            (None, 0, 0, Vec::new())
-        };
-
-        let result = OmniContextInspectResult {
-            window_label: target_label,
-            project_root,
-            active_file: glass.active_file,
-            selection: glass.selection,
-            selected_text: glass.selected_text,
-            diagnostics: if include_diag {
-                glass.diagnostics
-            } else {
-                Vec::new()
-            },
-            git_branch,
-            git_staged_count,
-            git_unstaged_count,
-            git_changed_paths,
-        };
         to_json_value(&result)
     }
 

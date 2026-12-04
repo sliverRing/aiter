@@ -10,6 +10,11 @@ export function isBinaryImagePath(relPath: string): boolean {
   return resolvePreviewKind(relPath) === 'image';
 }
 
+export function isBinaryMediaPath(relPath: string): boolean {
+  const kind = resolvePreviewKind(relPath);
+  return kind === 'image' || kind === 'video' || kind === 'audio';
+}
+
 export function resolveDelimiterForPath(relPath: string): ',' | '\t' {
   return relPath.toLowerCase().endsWith('.tsv') ? '\t' : ',';
 }

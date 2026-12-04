@@ -1,6 +1,9 @@
 use serde_json::{json, Value};
 
-use super::cli_args_bus::{parse_agent_args, parse_board_args, parse_lease_args};
+use super::cli_args_bus::{
+    parse_agent_args, parse_board_args, parse_lease_args, parse_lsp_args, parse_presets_args,
+    parse_shared_context_args, parse_worktree_args,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedOmniCliCommand {
@@ -51,6 +54,10 @@ pub fn is_omni_cli_subcommand(sub: &str) -> bool {
             | "agent"
             | "board"
             | "lease"
+            | "presets"
+            | "shared"
+            | "worktree"
+            | "lsp"
     )
 }
 
@@ -69,6 +76,10 @@ pub fn parse_omni_cli_args(args: &[String]) -> Result<ParsedOmniCliCommand, Stri
         "agent" => parse_agent_args(rest),
         "board" => parse_board_args(rest),
         "lease" => parse_lease_args(rest),
+        "presets" => parse_presets_args(rest),
+        "shared" => parse_shared_context_args(rest),
+        "worktree" => parse_worktree_args(rest),
+        "lsp" => parse_lsp_args(rest),
         other => Err(format!("Unknown ctl subcommand: {other}")),
     }
 }
@@ -87,12 +98,13 @@ fn parse_whoami_args(args: &[String]) -> Result<ParsedOmniCliCommand, String> {
 
 fn parse_snapshot_args(args: &[String]) -> Result<ParsedOmniCliCommand, String> {
     let mut window_label: Option<String> = None;
-    let mut include_all = true;
+    let mut include_all = false;
     let mut idx = 0usize;
     while idx < args.len() {
         match args[idx].as_str() {
             "--window" => window_label = Some(take_flag_value(args, &mut idx, "--window")?),
             "--focused-only" => include_all = false,
+            "--all-windows" => include_all = true,
             "--json" => {}
             other => return Err(format!("Unknown snapshot flag: {other}")),
         }
@@ -111,12 +123,16 @@ fn parse_context_args(args: &[String]) -> Result<ParsedOmniCliCommand, String> {
     let mut window_label: Option<String> = None;
     let mut include_git = true;
     let mut include_diag = true;
+    let mut start_if_stopped = true;
+    let mut paths: Vec<String> = Vec::new();
     let mut idx = 0usize;
     while idx < args.len() {
         match args[idx].as_str() {
             "--window" => window_label = Some(take_flag_value(args, &mut idx, "--window")?),
+            "--path" => paths.push(take_flag_value(args, &mut idx, "--path")?),
             "--no-git" => include_git = false,
             "--no-diagnostics" => include_diag = false,
+            "--no-start" => start_if_stopped = false,
             "--json" => {}
             other => return Err(format!("Unknown context flag: {other}")),
         }
@@ -126,8 +142,10 @@ fn parse_context_args(args: &[String]) -> Result<ParsedOmniCliCommand, String> {
         action: "omni_context_inspect".to_string(),
         params: json!({
             "windowLabel": window_label,
+            "paths": paths,
             "includeGit": include_git,
             "includeDiagnostics": include_diag,
+            "startIfStopped": start_if_stopped,
         }),
     })
 }
@@ -140,9 +158,44 @@ fn parse_pane_args(args: &[String]) -> Result<ParsedOmniCliCommand, String> {
         "send" => parse_pane_send(rest),
         "wait" => parse_pane_wait(rest),
         "spawn" => parse_pane_spawn(rest),
+        "hydrate" => parse_pane_hydrate(rest),
         "close" => parse_pane_close(rest),
         other => Err(format!("Unknown `ctl pane` subcommand: {other}")),
     }
+}
+
+fn parse_pane_hydrate(args: &[String]) -> Result<ParsedOmniCliCommand, String> {
+    let mut pane_id: Option<String> = None;
+    let mut wait_ready = true;
+    let mut timeout: Option<u64> = None;
+    let mut idx = 0usize;
+    while idx < args.len() {
+        match args[idx].as_str() {
+            "--no-wait" => wait_ready = false,
+            "--timeout" => timeout = Some(take_flag_u64(args, &mut idx, "--timeout")?),
+            "--json" => {}
+            val if val.starts_with('-') => return Err(format!("Unknown pane hydrate flag: {val}")),
+            val => {
+                if pane_id.is_none() {
+                    pane_id = Some(val.to_string());
+                } else {
+                    return Err(format!(
+                        "Unexpected argument `{val}` for `ctl pane hydrate`"
+                    ));
+                }
+            }
+        }
+        idx += 1;
+    }
+    let pane_id = pane_id.ok_or_else(|| "Missing <paneId> for `ctl pane hydrate`".to_string())?;
+    Ok(ParsedOmniCliCommand {
+        action: "omni_pane_hydrate".to_string(),
+        params: json!({
+            "paneId": pane_id,
+            "waitReady": wait_ready,
+            "timeoutSec": timeout,
+        }),
+    })
 }
 
 fn parse_pane_close(args: &[String]) -> Result<ParsedOmniCliCommand, String> {
@@ -180,12 +233,20 @@ fn parse_pane_read(args: &[String]) -> Result<ParsedOmniCliCommand, String> {
     let mut tail: Option<u64> = None;
     let mut since: Option<u64> = None;
     let mut grep: Option<String> = None;
+    let mut context_lines: Option<u64> = None;
+    let mut last_command = false;
+    let mut recent_commands: Option<u64> = None;
     let mut idx = 0usize;
     while idx < args.len() {
         match args[idx].as_str() {
             "--tail" => tail = Some(take_flag_u64(args, &mut idx, "--tail")?),
             "--since" => since = Some(take_flag_u64(args, &mut idx, "--since")?),
             "--grep" => grep = Some(take_flag_value(args, &mut idx, "--grep")?),
+            "--context" => context_lines = Some(take_flag_u64(args, &mut idx, "--context")?),
+            "--last-command" => last_command = true,
+            "--recent-commands" => {
+                recent_commands = Some(take_flag_u64(args, &mut idx, "--recent-commands")?);
+            }
             "--json" => {}
             val if val.starts_with('-') => return Err(format!("Unknown pane read flag: {val}")),
             val => {
@@ -206,6 +267,9 @@ fn parse_pane_read(args: &[String]) -> Result<ParsedOmniCliCommand, String> {
             "tailLines": tail,
             "sinceCursor": since,
             "grep": grep,
+            "contextLines": context_lines,
+            "lastCommand": last_command,
+            "recentCommands": recent_commands,
         }),
     })
 }
@@ -593,40 +657,45 @@ fn parse_ui_ask_args(args: &[String]) -> Result<ParsedOmniCliCommand, String> {
 }
 
 fn parse_ui_review_args(args: &[String]) -> Result<ParsedOmniCliCommand, String> {
-    let mut path: Option<String> = None;
+    let mut paths: Vec<String> = Vec::new();
+    let mut scope: Option<String> = None;
+    let mut worktree_branch: Option<String> = None;
     let mut base_ref: Option<String> = None;
     let mut summary: Option<String> = None;
-    let mut diff_mode = false;
+    let mut diff_mode: Option<bool> = None;
     let mut window_label: Option<String> = None;
     let mut timeout: Option<u64> = None;
     let mut idx = 0usize;
     while idx < args.len() {
         match args[idx].as_str() {
+            "--scope" => scope = Some(take_flag_value(args, &mut idx, "--scope")?),
+            "--worktree" => {
+                worktree_branch = Some(take_flag_value(args, &mut idx, "--worktree")?);
+            }
             "--base" => base_ref = Some(take_flag_value(args, &mut idx, "--base")?),
             "--summary" => summary = Some(take_flag_value(args, &mut idx, "--summary")?),
-            "--diff" => diff_mode = true,
+            "--diff" => diff_mode = Some(true),
             "--window" => window_label = Some(take_flag_value(args, &mut idx, "--window")?),
             "--timeout" => timeout = Some(take_flag_u64(args, &mut idx, "--timeout")?),
             "--json" => {}
             val if val.starts_with('-') => return Err(format!("Unknown ui review flag: {val}")),
-            val => {
-                if path.is_none() {
-                    path = Some(val.to_string());
-                } else {
-                    return Err(format!("Unexpected argument `{val}` for `ctl ui review`"));
-                }
-            }
+            val => paths.push(val.to_string()),
         }
         idx += 1;
     }
-    let path = path.ok_or_else(|| "Missing <path> for `ctl ui review`".to_string())?;
+    if paths.is_empty() && scope.is_none() && worktree_branch.is_none() {
+        return Err("Missing <path>, --scope, or --worktree for `ctl ui review`".to_string());
+    }
     Ok(ParsedOmniCliCommand {
         action: "omni_ui_review".to_string(),
         params: json!({
-            "path": path,
+            "path": paths.first().cloned(),
+            "paths": paths,
+            "scope": scope,
+            "worktreeBranch": worktree_branch,
             "baseRef": base_ref,
             "summary": summary,
-            "diffMode": diff_mode || base_ref.is_some(),
+            "diffMode": diff_mode.unwrap_or(base_ref.is_some() || worktree_branch.is_some() || scope.is_some()),
             "windowLabel": window_label,
             "timeoutSec": timeout,
         }),

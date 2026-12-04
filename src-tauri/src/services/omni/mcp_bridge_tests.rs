@@ -43,7 +43,7 @@ fn unified_mcp_lists_fourteen_tools_and_routes_omni_vs_db_calls() -> Result<(), 
     let tools = list_resp["result"]["tools"]
         .as_array()
         .ok_or("tools must be array")?;
-    assert_eq!(tools.len(), 23);
+    assert_eq!(tools.len(), 28);
     let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
     assert!(names.contains(&"omni_pane_close"));
     assert!(names.contains(&"omni_ui_ask"));
@@ -159,6 +159,7 @@ fn initialize_annotations_and_compact_json_work() -> Result<(), String> {
         .as_str()
         .unwrap_or_default();
     assert!(instructions.contains("omni_whoami"));
+    assert!(init_resp["result"]["capabilities"]["resources"].is_object());
 
     let list_resp = handle_unified_mcp_request(
         &mgr,
@@ -171,7 +172,12 @@ fn initialize_annotations_and_compact_json_work() -> Result<(), String> {
     let tools = list_resp["result"]["tools"]
         .as_array()
         .ok_or("tools must be array")?;
-    assert_eq!(tools.len(), 23);
+    assert_eq!(tools.len(), 28);
+    assert!(tools.iter().any(|t| t["name"] == "omni_list_presets"));
+    assert!(tools.iter().any(|t| t["name"] == "omni_shared_context"));
+    assert!(tools.iter().any(|t| t["name"] == "omni_pane_hydrate"));
+    assert!(tools.iter().any(|t| t["name"] == "omni_worktree_manage"));
+    assert!(tools.iter().any(|t| t["name"] == "omni_lsp_inspect"));
     for tool in tools {
         let name = tool["name"].as_str().unwrap_or("");
         assert!(
@@ -348,8 +354,70 @@ fn require_aiter_context_hides_tools_outside_aiter_and_allows_inside() -> Result
     .ok_or("missing list in")?;
     assert_eq!(
         list_in["result"]["tools"].as_array().map(Vec::len),
-        Some(23)
+        Some(28)
     );
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn mcp_resources_list_read_and_reject_unknown_uri() -> Result<(), String> {
+    let dir = std::env::temp_dir().join(format!("aiter-mcp-res-{}", Uuid::new_v4()));
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let secrets: Arc<dyn SecretStore> = Arc::new(InMemorySecretStore::default());
+    let ssh = Arc::new(SshHostService::new(dir.clone(), Arc::clone(&secrets)));
+    let tunnels = Arc::new(SshTunnelManager::new(ssh));
+    let mgr = DbManager::new(dir.clone(), secrets, tunnels);
+    let scope = McpScope::Workbench;
+    let ctx = OmniCallContext::default();
+
+    let res_list = handle_unified_mcp_request(
+        &mgr,
+        &scope,
+        &ctx,
+        |_, _, _| Ok(json!({})),
+        r#"{"jsonrpc":"2.0","id":5,"method":"resources/list"}"#,
+    )
+    .ok_or("missing resources/list")?;
+    let res_items = res_list["result"]["resources"]
+        .as_array()
+        .ok_or("resources must be array")?;
+    assert_eq!(res_items.len(), 5);
+    assert!(res_items
+        .iter()
+        .any(|r| r["uri"] == "aiter://self/identity"));
+    assert!(res_items
+        .iter()
+        .any(|r| r["uri"] == "aiter://window/shared-context"));
+
+    let res_read = handle_unified_mcp_request(
+        &mgr,
+        &scope,
+        &ctx,
+        |action, args, _| {
+            assert_eq!(action, "omni_workspace_snapshot");
+            assert_eq!(args["includeAllWindows"], false);
+            Ok(json!({ "focusedWindowLabel": null, "windows": [{ "windowLabel": "main", "activePorts": [] }] }))
+        },
+        r#"{"jsonrpc":"2.0","id":6,"method":"resources/read","params":{"uri":"aiter://window/snapshot"}}"#,
+    )
+    .ok_or("missing resources/read")?;
+    let content_text = res_read["result"]["contents"][0]["text"]
+        .as_str()
+        .ok_or("missing resource text")?;
+    assert!(content_text.contains("\"main\""));
+    assert!(!content_text.contains("focusedWindowLabel"));
+
+    let bad_res = handle_unified_mcp_request(
+        &mgr,
+        &scope,
+        &ctx,
+        |_, _, _| Ok(json!({})),
+        r#"{"jsonrpc":"2.0","id":7,"method":"resources/read","params":{"uri":"aiter://unknown/foo"}}"#,
+    )
+    .ok_or("missing unknown resource error")?;
+    assert_eq!(bad_res["error"]["code"], -32602);
 
     let _ = fs::remove_dir_all(&dir);
     Ok(())

@@ -37,10 +37,9 @@ import {
   type TerminalLinkContext,
   type TerminalProtocolController,
   trimSelectionTrailingSpaces,
-  wrapBracketedPaste,
 } from '@/core/utils';
 import { recordHumanPaneInput } from '@/core/workbench/humanActivity';
-import { openWorkspaceFile } from '@/features/peek';
+import { EXTERNAL_FILE_ROOT, openWorkspaceFile } from '@/features/peek';
 import { usePresetStore } from '@/features/presets';
 import { useWorkspaceStore } from '@/features/workspace';
 import {
@@ -74,23 +73,26 @@ import {
 } from './TerminalContextMenu';
 import { createTerminalHoverPopup } from './terminalHoverPopup';
 import { resolveTerminalKeyEvent } from './terminalKeymap';
-import { releaseWebgl } from './webglPool';
+import {
+  createSmartEditBridge,
+  createXtermEditHandler,
+  type PaneEditHandler,
+  registerPaneEditHandler,
+} from './terminalSmartEdit';
+import { releaseWebgl, syncPaneWebglVisibility } from './webglPool';
 import { type FailedCommandBannerState, XtermPaneOverlays } from './XtermPaneOverlays';
 import {
   attachTerminalLinkProvider,
   blurTerminalIfFocused,
+  buildPtySpawnRequest,
   createOsc8LinkHandler,
   createPtyBackpressureWriter,
-  createXtermEditHandler,
   extractXtermBufferTail,
   type HoveredLinkState,
-  handleTerminalImagePaste,
   isMetaKeyUp,
-  pasteClipboardIntoTerminal,
-  registerPaneEditHandler,
   registerPaneFocusTarget,
   registerPaneTailReader,
-  resolveSpawnArgsForPane,
+  resolveInstallOutcomeAction,
   shouldFocusTerminalTarget,
   shouldInterceptTuiLinkClick,
   shouldSuppressFailedExitBanner,
@@ -147,6 +149,7 @@ export function XtermPane({
   const webglRef = useRef<WebglAddon | null>(null);
   const contrastGuardRef = useRef<ReturnType<typeof installTerminalContrastGuard> | null>(null);
   const blockTrackerRef = useRef<CommandBlockTracker | null>(null);
+  const editHandlerRef = useRef<PaneEditHandler | null>(null);
   const resizeRef = useRef<ResizeSettleController | null>(null);
   const writeUserInputRef = useRef<((input: string) => void) | null>(null);
   const protocolControllerRef = useRef<TerminalProtocolController | null>(null);
@@ -222,6 +225,7 @@ export function XtermPane({
 
     let disposed = false;
     let activePtyId: string | null = null;
+    let detachPtyChannel: (() => void) | null = null;
     const cliKind = resolveSessionCliKind(launchSpec.presetId, launchSpec.command);
     const sessionBinder = createSessionBinder(
       paneId,
@@ -313,17 +317,18 @@ export function XtermPane({
         void platformQuickTerminalPromote(parentDir).catch(() => {});
         return;
       }
-      if (target.kind === 'file') {
-        const peekRoot = getLinkContext().projectRoot;
+      if (target.kind === 'file' || target.kind === 'external-file') {
+        const peekRoot =
+          target.kind === 'external-file' ? EXTERNAL_FILE_ROOT : getLinkContext().projectRoot;
         if (!peekRoot) return;
-        void openWorkspaceFile(target.relPath, {
+        const targetPath = target.kind === 'external-file' ? target.absPath : target.relPath;
+        void openWorkspaceFile(targetPath, {
           mode: target.line ? 'code' : undefined,
           line: target.line ?? null,
           projectRoot: peekRoot,
         });
         return;
       }
-      showGlobalToast(translate()('terminal.linkOutsideProject', { path: target.absPath }), 'info');
     };
 
     const linkRoutingOpts = {
@@ -466,11 +471,14 @@ export function XtermPane({
         )
       : null;
 
+    let smartEdit: ReturnType<typeof createSmartEditBridge> | null = null;
     const writeUserInput = (input: string) => {
       if (!isLivePty() || !activePtyId) return;
       const targetPtyId = activePtyId;
+      const prefix = smartEdit?.consumePendingPrefix();
+      const payload = prefix ? `${prefix}${input}` : input;
       lastPromptJumpLineRef.current = null;
-      const hasEnter = input.includes('\r') || input.includes('\n');
+      const hasEnter = payload.includes('\r') || payload.includes('\n');
       recordHumanPaneInput(paneId);
       useTerminalStore.getState().markPaneUserInput(paneId);
       if (hasEnter && promptTitleTracker) {
@@ -479,7 +487,7 @@ export function XtermPane({
           promptTitleTracker.seedPendingText(pendingHint);
         }
       }
-      promptTitleTracker?.feed(input);
+      promptTitleTracker?.feed(payload);
       if (cliKind !== null && hasEnter) {
         sessionBinder.schedule([600, 1_800, 4_500, 10_000], true);
       }
@@ -488,7 +496,7 @@ export function XtermPane({
         setScrolledUp(false);
         setHasNewOutput(false);
       }
-      void ptyWrite(targetPtyId, encoder.encode(input)).catch((err: unknown) => {
+      void ptyWrite(targetPtyId, encoder.encode(payload)).catch((err: unknown) => {
         if (disposed) return;
         const appErr = normalizeIpcError(err);
         if (appErr.code === 'PTY_NOT_FOUND') {
@@ -503,20 +511,40 @@ export function XtermPane({
       });
     };
     writeUserInputRef.current = writeUserInput;
+    const getPaneProjectRoot = () =>
+      useTerminalStore.getState().panes[paneId]?.worktreeRoot || projectRootRef.current;
+    const onImagePasted = (name: string) =>
+      showGlobalToast(translate()('toast.imagePasted', { name }), 'info');
+    const onClipboardError = (err: unknown) =>
+      showGlobalToast(formatAppError(normalizeIpcError(err), translate()), 'error');
     const editHandler = createXtermEditHandler({
       term,
-      getProjectRoot: () =>
-        useTerminalStore.getState().panes[paneId]?.worktreeRoot || projectRootRef.current,
+      getProjectRoot: getPaneProjectRoot,
       getPtyId: () => activePtyId,
+      getPromptAnchor: () => blockTracker.getActivePromptInputAnchor(),
       launchSpec,
       writeText: writeUserInput,
       onCopied: (chars) => showGlobalToast(translate()('toast.copiedSelection', { chars }), 'info'),
-      onImagePasted: (name) => showGlobalToast(translate()('toast.imagePasted', { name }), 'info'),
-      onError: (err) =>
-        showGlobalToast(formatAppError(normalizeIpcError(err), translate()), 'error'),
+      onImagePasted,
+      onError: onClipboardError,
       onCopyFailed: () => showGlobalToast(translate()('toast.clipboardFailed'), 'error'),
     });
+    editHandlerRef.current = editHandler;
     const unregisterEditHandler = registerPaneEditHandler(paneId, editHandler);
+    smartEdit = createSmartEditBridge({
+      term,
+      host,
+      editHandler,
+      getProjectRoot: getPaneProjectRoot,
+      getPtyId: () => activePtyId,
+      launchSpec,
+      isActive: isPaneActiveForInput,
+      isDisposed: () => disposed,
+      writeUserInput,
+      onImagePasted,
+      onError: onClipboardError,
+    });
+    const disposeSmartEdit = smartEdit.attachDomListeners();
     let pendingProtocolReplies: string[] = [];
     const dispatchProtocolReply = (targetPtyId: string, reply: string) => {
       void ptyWrite(targetPtyId, encoder.encode(reply)).catch((err: unknown) => {
@@ -642,13 +670,7 @@ export function XtermPane({
     });
 
     term.attachCustomKeyEventHandler((event) => {
-      if (event.defaultPrevented) {
-        return false;
-      }
-      if (!isPaneActiveForInput()) {
-        return false;
-      }
-      if (isMetaKeyUp(event)) {
+      if (event.defaultPrevented || !isPaneActiveForInput() || isMetaKeyUp(event)) {
         return false;
       }
       const action = resolveTerminalKeyEvent(event, {
@@ -659,6 +681,8 @@ export function XtermPane({
         macOptionIsMeta: useSkinStore.getState().macOptionIsMeta,
         hasSelection: term.hasSelection(),
       });
+      const smartHandled = smartEdit?.handleKeyEvent(event, action, isMac);
+      if (smartHandled !== null && smartHandled !== undefined) return smartHandled;
       if (action.type === 'xterm') return true;
       if (action.type === 'passthrough') return false;
       if (action.type === 'write') {
@@ -725,6 +749,10 @@ export function XtermPane({
     host.addEventListener('mouseup', onMouseUp);
 
     const onMouseDownCapture = (evt: MouseEvent) => {
+      if (evt.button === 0) {
+        smartEdit?.clearPendingPrefix();
+        editHandler.clearInputSelectionState();
+      }
       if (shouldInterceptTuiLinkClick(term.modes.mouseTrackingMode, evt, isMac) && hoveredLink) {
         interceptedTuiLink = hoveredLink.resolved;
         evt.preventDefault();
@@ -750,22 +778,6 @@ export function XtermPane({
 
     const linkDisp = attachTerminalLinkProvider(term, linkRoutingOpts);
 
-    const onPasteCapture = (evt: ClipboardEvent) => {
-      const root =
-        useTerminalStore.getState().panes[paneId]?.worktreeRoot || projectRootRef.current;
-      const tFn = translate();
-      handleTerminalImagePaste(
-        evt,
-        root,
-        () => activePtyId,
-        launchSpec,
-        (name) => showGlobalToast(tFn('toast.imagePasted', { name }), 'info'),
-        (err) => showGlobalToast(formatAppError(normalizeIpcError(err), tFn), 'error'),
-        (txt) => writeUserInput(term.modes.bracketedPasteMode ? wrapBracketedPaste(txt) : txt),
-      );
-    };
-    host.addEventListener('paste', onPasteCapture, true);
-
     const resizeController = createResizeSettleController({
       term,
       fitAddon,
@@ -790,6 +802,8 @@ export function XtermPane({
       const myGen = ++spawnGen;
       pendingProtocolReplies = [];
       if (isReconnect) {
+        detachPtyChannel?.();
+        detachPtyChannel = null;
         if (activePtyId) {
           void ptyKill(activePtyId);
           activePtyId = null;
@@ -801,10 +815,6 @@ export function XtermPane({
       }
       const livePolarity = useSkinStore.getState().activeSkin.meta.mode;
       setSpawnPolarity(livePolarity);
-      const spawnEnv: Record<string, string> = {
-        COLORFGBG: resolveColorFgBg(livePolarity),
-        ...(launchSpec.env ?? {}),
-      };
       const { pixelWidth, pixelHeight } = measureTerminalPixels(term, host);
       const initialCols = Math.max(10, term.cols || 80);
       const initialRows = Math.max(4, term.rows || 24);
@@ -822,28 +832,28 @@ export function XtermPane({
         useTerminalStore.getState().finishPaneInstall(paneId, launchSpec);
         spawnSession();
       };
+      const spawnReq = buildPtySpawnRequest({
+        windowLabel,
+        paneId,
+        cwd: launchSpec.cwdOverride || initialCwdRef.current || projectRootRef.current,
+        installRecipeId: install?.recipeId,
+        launchSpec,
+        cols: initialCols,
+        rows: initialRows,
+        pixelWidth,
+        pixelHeight,
+        colorFgBg: resolveColorFgBg(livePolarity),
+      });
       void ptySpawn(
-        {
-          windowLabel,
-          paneId,
-          cwd: launchSpec.cwdOverride || initialCwdRef.current || projectRootRef.current,
-          ...(install ? { installRecipeId: install.recipeId } : {}),
-          presetId: launchSpec.presetId,
-          command: launchSpec.command,
-          args: resolveSpawnArgsForPane(launchSpec, initialCols),
-          env: spawnEnv,
-          triggers: launchSpec.triggers.length > 0 ? launchSpec.triggers : null,
-          sshHostId: launchSpec.sshHostId ?? null,
-          sshRemoteDir: launchSpec.sshRemoteDir ?? null,
-          cols: initialCols,
-          rows: initialRows,
-          pixelWidth,
-          pixelHeight,
-        },
+        spawnReq,
         (chunk) => {
           if (isCurrent()) backpressure.write(chunk);
         },
         onInstallExit,
+        (detach) => {
+          if (isCurrent()) detachPtyChannel = detach;
+          else detach();
+        },
       ).then(
         (resp) => {
           if (disposed || myGen !== spawnGen) {
@@ -875,29 +885,20 @@ export function XtermPane({
               if (event.exitCode === 0) {
                 await usePresetStore.getState().rescanPresets();
                 if (!isCurrent()) return;
-                const { detectMap, error, openPathRegisterModal } = usePresetStore.getState();
-                const result = detectMap[install.presetId];
-                if (!error) {
-                  if (
-                    result?.status === 'foundOutsidePath' &&
-                    install.autoRegisterPath &&
-                    result.missingPathDir
-                  ) {
-                    openPathRegisterModal(result.missingPathDir);
-                  } else {
-                    const key = result?.installed
-                      ? 'installModal.installedReadyToast'
-                      : 'installModal.notDetectedToast';
-                    showGlobalToast(
-                      translate()(key, { name: install.presetName }),
-                      result?.installed ? 'info' : 'error',
-                    );
-                  }
-                }
-              } else {
+              }
+              const { detectMap, error, openPathRegisterModal } = usePresetStore.getState();
+              const outcome = resolveInstallOutcomeAction(
+                event.exitCode,
+                detectMap[install.presetId],
+                error,
+                install.autoRegisterPath,
+              );
+              if (outcome.kind === 'register-path') {
+                openPathRegisterModal(outcome.dir);
+              } else if (outcome.kind === 'toast') {
                 showGlobalToast(
-                  translate()('installModal.failedToast', { name: install.presetName }),
-                  'error',
+                  translate()(outcome.key, { name: install.presetName }),
+                  outcome.level,
                 );
               }
               returnToShell();
@@ -953,7 +954,6 @@ export function XtermPane({
       spawnPtyRef.current = null;
       resizeController.dispose();
       sessionBinder.dispose();
-      host.removeEventListener('paste', onPasteCapture, true);
       host.removeEventListener('mousedown', onMouseDownCapture, true);
       host.removeEventListener('mouseup', onMouseUpCapture, true);
       host.removeEventListener('mouseleave', onMouseLeave);
@@ -961,6 +961,7 @@ export function XtermPane({
       observer.disconnect();
       scrollDisp.dispose();
       writeParsedDisp.dispose();
+      disposeSmartEdit();
       linkDisp.dispose();
       hoverPopup.dispose();
       imeGuard.dispose();
@@ -982,6 +983,7 @@ export function XtermPane({
       searchAddonRef.current = null;
       blockTrackerRef.current = null;
       term.textarea?.removeEventListener('focus', onTextareaFocus);
+      editHandlerRef.current = null;
       unregisterEditHandler();
       unregisterFocusTarget();
       bufferResizeDisp.dispose();
@@ -993,6 +995,8 @@ export function XtermPane({
       contrastGuard.dispose();
       termRef.current = null;
       backpressure.dispose();
+      detachPtyChannel?.();
+      detachPtyChannel = null;
       releaseWebgl(paneId);
       clearPaneReadiness(paneId);
       term.dispose();
@@ -1000,11 +1004,21 @@ export function XtermPane({
     };
   }, [paneId, windowLabel, launchSpec]);
 
-  useEffect(() => {
-    if (!isTabVisible) return;
-    activateRendererRef.current?.();
-    resizeRef.current?.flushNow();
-  }, [isTabVisible]);
+  useEffect(
+    () =>
+      syncPaneWebglVisibility(
+        paneId,
+        isTabVisible,
+        () => {
+          activateRendererRef.current?.();
+          resizeRef.current?.flushNow();
+        },
+        () => {
+          webglRef.current = null;
+        },
+      ),
+    [isTabVisible, paneId],
+  );
 
   useEffect(() => {
     if (!isTabVisible || !isFocused) {
@@ -1213,28 +1227,14 @@ export function XtermPane({
     const termState = useTerminalStore.getState();
     switch (action) {
       case 'copy':
-        if (term?.hasSelection()) {
-          const selected = trimSelectionTrailingSpaces(term.getSelection());
-          void clipboardWriteText(selected).then(
-            () => showToast(t('toast.copiedSelection', { chars: selected.length }), 'info'),
-            () => showToast(t('toast.clipboardFailed'), 'error'),
-          );
-        }
+        editHandlerRef.current?.copySelection();
         break;
       case 'paste':
         termState.focusPane(paneId);
-        void pasteClipboardIntoTerminal({
-          projectRoot: termState.panes[paneId]?.worktreeRoot || projectRootRef.current,
-          term,
-          getPtyId: () => useTerminalStore.getState().panes[paneId]?.ptyId ?? null,
-          launchSpec,
-          writeText: (payload) => writeUserInputRef.current?.(payload),
-          onImagePasted: (name) => showToast(t('toast.imagePasted', { name }), 'info'),
-          onError: () => showToast(t('toast.clipboardFailed'), 'error'),
-        });
+        editHandlerRef.current?.pasteClipboard();
         break;
       case 'select-all':
-        term?.selectAll();
+        editHandlerRef.current?.selectAll();
         break;
       case 'find':
         setPaneSearchOpen(paneId, true);

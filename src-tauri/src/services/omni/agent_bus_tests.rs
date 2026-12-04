@@ -249,3 +249,55 @@ fn agent_bus_regression_guards_work() -> Result<(), String> {
     assert!(inbox.messages.is_empty());
     Ok(())
 }
+
+#[test]
+fn shared_context_supports_kv_crud_prefix_caps_and_window_cleanup() -> Result<(), String> {
+    let bus = OmniAgentBus::new();
+    let set_res = bus.shared_context_set(
+        "main",
+        "api.baseUrl",
+        "http://127.0.0.1:8787".to_string(),
+        "p-1",
+        Some("backend".to_string()),
+        Some(60),
+    )?;
+    assert_eq!(
+        set_res.entry.as_ref().map(|e| e.value.as_str()),
+        Some("http://127.0.0.1:8787")
+    );
+    let _ = bus.shared_context_set("main", "db.schema", "public".to_string(), "p-1", None, None)?;
+    let _ = bus.shared_context_set(
+        "win-2",
+        "api.baseUrl",
+        "http://other".to_string(),
+        "p-2",
+        None,
+        None,
+    )?;
+
+    let got = bus.shared_context_get("main", "api.baseUrl")?;
+    assert_eq!(
+        got.entry.as_ref().map(|e| e.value.as_str()),
+        Some("http://127.0.0.1:8787")
+    );
+
+    let filtered = bus.shared_context_list("main", Some("api."))?;
+    assert_eq!(filtered.entries.len(), 1);
+    assert_eq!(filtered.entries[0].key, "api.baseUrl");
+
+    assert!(bus
+        .shared_context_set("main", "bad\nkey", "x".to_string(), "p-1", None, None)
+        .is_err());
+
+    let del = bus.shared_context_delete("main", "api.baseUrl")?;
+    assert!(del.deleted);
+    assert!(bus
+        .shared_context_get("main", "api.baseUrl")?
+        .entry
+        .is_none());
+
+    bus.remove_window("main");
+    assert!(bus.shared_context_list("main", None)?.entries.is_empty());
+    assert_eq!(bus.shared_context_list("win-2", None)?.entries.len(), 1);
+    Ok(())
+}

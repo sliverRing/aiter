@@ -8,7 +8,6 @@ const CLI_ICON_IDS: readonly CliIconId[] = [
   'cli-claude',
   'cli-codex',
   'cli-antigravity',
-  'cli-aider',
   'cli-opencode',
   'cli-shell',
   'cli-custom',

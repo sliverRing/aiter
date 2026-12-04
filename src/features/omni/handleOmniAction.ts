@@ -201,8 +201,12 @@ function resolveRelativePath(raw: string | null, wsRoot: string | null): string 
   return toRelativeFsPath(clean, wsRoot);
 }
 
-export function openOmniReviewTarget(path: string, diffMode: boolean): void {
-  const wsRoot = useWorkspaceStore.getState().projectRoot;
+export function openOmniReviewTarget(
+  path: string,
+  diffMode: boolean,
+  worktreeRoot?: string | null,
+): void {
+  const wsRoot = worktreeRoot?.trim() || useWorkspaceStore.getState().projectRoot;
   const rel = resolveRelativePath(path, wsRoot);
   if (!rel || !wsRoot) {
     return;
@@ -263,7 +267,14 @@ export function handleOmniAction(evt: OmniActionEvent): void {
       return;
     }
     case 'tab_switch': {
-      if (evt.tabId) term.selectTab(evt.tabId);
+      if (ws.workspaceKind === 'database-workbench' && !ws.dbTerminalOpen) {
+        ws.setDbTerminalOpen(true);
+      }
+      if (evt.tabId && evt.paneId) {
+        term.focusTabPane(evt.tabId, evt.paneId);
+      } else if (evt.tabId) {
+        term.selectTab(evt.tabId);
+      }
       return;
     }
     case 'tab_rename': {
@@ -354,6 +365,12 @@ export function handleOmniAction(evt: OmniActionEvent): void {
     case 'pane_role': {
       if (evt.paneId) {
         useOmniStore.getState().setPaneRole(evt.paneId, evt.role ?? null);
+      }
+      return;
+    }
+    case 'pane_hydrate': {
+      if (evt.paneId) {
+        term.hydratePane(evt.paneId);
       }
       return;
     }

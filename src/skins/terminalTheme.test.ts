@@ -9,6 +9,8 @@ import { warmPaperSkin } from './presets/warm-paper';
 import {
   contrastRatioRgb,
   ensureReadableTerminalRgb,
+  installTerminalContrastGuard,
+  MAX_CONTRAST_CACHE_ENTRIES,
   type RgbChannels,
   relativeLuminanceRgb,
   resolveDimTerminalRgb,
@@ -110,16 +112,16 @@ describe('buildXtermTheme', () => {
     expect(resolveEffectiveMinContrast(obsidianDaySkin.meta.mode, 4.5)).toBe(7);
   });
 
-  it('guarantees readable normal & SGR-2 dim contrast for all 5 CLIs across all 12 skins', () => {
+  it('guarantees readable normal & SGR-2 dim contrast for all 4 CLIs across all 12 skins', () => {
     const cliForegroundSamples: RgbChannels[] = [
       [153, 153, 153], // Claude Code subtle gray
       [136, 136, 136], // Ink mid-gray
       [215, 215, 215], // Claude / Codex dark-theme primary on light switch
       [215, 119, 87], // Claude terracotta accent
       [177, 185, 249], // Claude lavender accent
-      [0, 255, 255], // Aider --dark-mode cyan
-      [50, 255, 50], // Aider --dark-mode lime
-      [0, 0, 255], // Aider default blue on dark skins
+      [0, 255, 255], // ANSI bright cyan sample
+      [50, 255, 50], // ANSI bright green sample
+      [0, 0, 255], // ANSI pure blue sample on dark skins
       [68, 68, 68], // zsh-autosuggestions / ANSI 238 dark gray
       [26, 24, 22], // Light-theme dark ink on dark switch
     ];
@@ -160,5 +162,34 @@ describe('buildXtermTheme', () => {
         expect(contrastRatioRgb(bgRgb, dimOut)).toBeGreaterThanOrEqual(expectedDimFloor - 0.05);
       }
     }
+  });
+
+  it('bounds TrueColor contrast cache entries across long-running 24-bit color streams', () => {
+    const colorSet = {
+      foreground: { css: '#ffffff', rgba: 0xffffffff },
+      background: { css: '#000000', rgba: 0x000000ff },
+      ansi: [],
+      contrastCache: null as unknown,
+      halfContrastCache: null as unknown,
+    };
+    const fakeTerm = {
+      options: { minimumContrastRatio: 4.5, drawBoldTextInBrightColors: false },
+      _core: { _themeService: { colors: colorSet } },
+    };
+    const guard = installTerminalContrastGuard(fakeTerm as never);
+    const cache = colorSet.contrastCache as {
+      getColor: (bg: number, fg: number) => { rgba: number } | null | undefined;
+      setCss: (bg: number, fg: number, value: string | null) => void;
+      getEntryCounts: () => { colors: number; css: number };
+    };
+    const cmRgb = 0x03000000;
+    for (let i = 0; i < MAX_CONTRAST_CACHE_ENTRIES + 250; i += 1) {
+      cache.getColor(cmRgb | 0x101010, cmRgb | (i & 0xffffff));
+      cache.setCss(cmRgb | 0x101010, cmRgb | (i & 0xffffff), '#eeeeee');
+    }
+    const counts = cache.getEntryCounts();
+    expect(counts.colors).toBeLessThanOrEqual(MAX_CONTRAST_CACHE_ENTRIES);
+    expect(counts.css).toBeLessThanOrEqual(MAX_CONTRAST_CACHE_ENTRIES);
+    guard.dispose();
   });
 });

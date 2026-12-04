@@ -1,7 +1,7 @@
 use regex::{Regex, RegexBuilder};
 
 use crate::contracts::{AgentAttentionKind, AgentStatusState, ProgressState, PtyProgress};
-use crate::services::ansi_line::{render_ops_to_string, TerminalLineOp};
+use crate::services::ansi_line::{parse_osc133_cmdline_url, render_ops_to_string, TerminalLineOp};
 use crate::services::ansi_osc7501::Osc7501Tracker;
 
 #[derive(Debug, Clone)]
@@ -22,6 +22,7 @@ pub struct ScanSignals {
     pub attention_kind: Option<AgentAttentionKind>,
     pub status_detail: Option<String>,
     pub last_command_exit_code: Option<i32>,
+    pub prompt_started: bool,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -182,7 +183,7 @@ impl TerminalStreamParser {
                     buf,
                     saw_esc,
                     overflow,
-                } => self.step_osc(ch, buf, saw_esc, overflow, &mut signals),
+                } => self.step_osc(ch, buf, saw_esc, overflow, &mut ops, &mut signals),
                 ParseMode::StringSeq { saw_esc, len } => step_string_seq(ch, saw_esc, len),
             };
             self.mode = next_mode;
@@ -236,6 +237,7 @@ impl TerminalStreamParser {
         mut buf: String,
         saw_esc: bool,
         mut overflow: bool,
+        ops: &mut Vec<TerminalLineOp>,
         signals: &mut ScanSignals,
     ) -> ParseMode {
         if saw_esc {
@@ -245,6 +247,7 @@ impl TerminalStreamParser {
                         &buf,
                         self.local_hostname.as_deref(),
                         &mut self.osc7501,
+                        ops,
                         signals,
                     );
                 }
@@ -258,6 +261,7 @@ impl TerminalStreamParser {
                     &buf,
                     self.local_hostname.as_deref(),
                     &mut self.osc7501,
+                    ops,
                     signals,
                 );
             }
@@ -443,16 +447,29 @@ fn apply_osc_payload(
     osc: &str,
     local_hostname: Option<&str>,
     osc7501: &mut Osc7501Tracker,
+    ops: &mut Vec<TerminalLineOp>,
     signals: &mut ScanSignals,
 ) {
-    if let Some(rest) = osc.strip_prefix("133;D;") {
-        let first = rest.split(';').next().unwrap_or("").trim();
-        if let Ok(code) = first.parse::<i32>() {
+    if osc == "133;C" || osc.starts_with("133;C;") {
+        ops.push(TerminalLineOp::CommandStart {
+            cmdline: parse_osc133_cmdline_url(osc),
+        });
+        return;
+    }
+    if osc == "133;D" || osc.starts_with("133;D;") {
+        let code = osc
+            .strip_prefix("133;D;")
+            .and_then(|rest| rest.split(';').next())
+            .map(str::trim)
+            .and_then(|s| s.parse::<i32>().ok());
+        if let Some(code) = code {
             signals.last_command_exit_code = Some(code);
         }
+        ops.push(TerminalLineOp::CommandEnd { exit_code: code });
         return;
     }
     if osc == "133;A" || osc.starts_with("133;A;") {
+        signals.prompt_started = true;
         if let Some(agg) = osc7501.on_prompt_start() {
             signals.agent_state = Some(agg.state);
             signals.attention_kind = agg.attention_kind;

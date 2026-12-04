@@ -100,7 +100,7 @@ export function SegmentedControl<T extends string = string>({
       : size === 'sm'
         ? 'h-[26px] text-[11px]'
         : 'h-[30px] text-[12px]';
-  const padClass = size === 'xs' ? 'px-2' : 'px-2.5';
+  const padClass = size === 'xs' ? 'px-2' : size === 'sm' ? 'px-2.5' : 'px-3';
 
   return (
     <div

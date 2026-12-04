@@ -1,8 +1,8 @@
 use tauri::State;
 
 use crate::contracts::{
-    OmniDialogueReplyRequest, OmniReviewReplyRequest, OmniWindowMirrorSyncRequest,
-    OmniWorkspaceSnapshot,
+    OmniDialogueReplyRequest, OmniLspQueryReplyRequest, OmniReviewReplyRequest,
+    OmniWindowMirrorSyncRequest, OmniWorkspaceSnapshot,
 };
 use crate::error::{AppError, ErrorCode};
 use crate::AppState;
@@ -57,4 +57,12 @@ pub async fn omni_review_reply(
     reply: OmniReviewReplyRequest,
 ) -> Result<(), AppError> {
     state.omni_dialogue.resolve_review(reply)
+}
+
+#[tauri::command]
+pub async fn omni_lsp_reply(
+    state: State<'_, AppState>,
+    reply: OmniLspQueryReplyRequest,
+) -> Result<(), AppError> {
+    state.omni_dialogue.resolve_lsp_query(reply)
 }

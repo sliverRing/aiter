@@ -1,5 +1,6 @@
 import type {
   OmniDialogueReplyRequest,
+  OmniLspQueryReplyRequest,
   OmniReviewReplyRequest,
   OmniWindowMirrorSyncRequest,
   OmniWorkspaceSnapshot,
@@ -26,4 +27,8 @@ export async function omniDialogueReply(reply: OmniDialogueReplyRequest): Promis
 
 export async function omniReviewReply(reply: OmniReviewReplyRequest): Promise<void> {
   return invokeCommand<void>('omni_review_reply', { reply });
+}
+
+export async function omniLspReply(reply: OmniLspQueryReplyRequest): Promise<void> {
+  return invokeCommand<void>('omni_lsp_reply', { reply });
 }

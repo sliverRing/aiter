@@ -10,6 +10,7 @@ import {
 function createMockTerminal() {
   const lines: string[] = [];
   let cursorAbsLine = 0;
+  let cursorX = 0;
   const markers: Array<{ line: number; disposed: boolean; dispose: () => void }> = [];
 
   const term: TerminalLikeForBlocks = {
@@ -17,6 +18,9 @@ function createMockTerminal() {
       active: {
         get length() {
           return lines.length;
+        },
+        get cursorX() {
+          return cursorX;
         },
         getLine(index: number) {
           const val = lines[index];
@@ -43,11 +47,13 @@ function createMockTerminal() {
     pushLine(text: string) {
       lines.push(text);
       cursorAbsLine = lines.length - 1;
+      cursorX = text.length;
     },
-    advanceToLine(line: number, text: string) {
+    advanceToLine(line: number, text: string, nextCursorX = text.length) {
       while (lines.length <= line) lines.push('');
       lines[line] = text;
       cursorAbsLine = line;
+      cursorX = nextCursorX;
     },
   };
 }
@@ -213,5 +219,52 @@ describe('CommandBlockTracker', () => {
       1,
     );
     expect(downEnd).toEqual({ targetLine: null, nextLastJumpLine: null, scrollToBottom: true });
+  });
+
+  it('tracks active OSC 133;B prompt input anchor across A -> B -> C -> D -> A lifecycle', () => {
+    const mock = createMockTerminal();
+    const tracker = new CommandBlockTracker(mock.term);
+
+    expect(tracker.getActivePromptInputAnchor()).toBeNull();
+
+    mock.advanceToLine(0, '╭─ ~/repo (main)', 16);
+    tracker.handleOsc133('A');
+    expect(tracker.getActivePromptInputAnchor()).toEqual({
+      promptLine: 0,
+      inputStartLine: 0,
+      inputStartCol: null,
+    });
+
+    mock.advanceToLine(1, '╰─❯ ', 4);
+    tracker.handleOsc133('B');
+    expect(tracker.getActivePromptInputAnchor()).toEqual({
+      promptLine: 0,
+      inputStartLine: 1,
+      inputStartCol: 4,
+    });
+
+    mock.advanceToLine(1, '╰─❯ git status', 14);
+    expect(tracker.getActivePromptInputAnchor()).toEqual({
+      promptLine: 0,
+      inputStartLine: 1,
+      inputStartCol: 4,
+    });
+
+    mock.advanceToLine(2, '');
+    tracker.handleOsc133('C;cmdline_url=git%20status');
+    expect(tracker.getActivePromptInputAnchor()).toBeNull();
+
+    mock.advanceToLine(3, '');
+    tracker.handleOsc133('D;0');
+    expect(tracker.getActivePromptInputAnchor()).toBeNull();
+
+    mock.advanceToLine(4, '$ ', 2);
+    tracker.handleOsc133('A');
+    tracker.handleOsc133('B');
+    expect(tracker.getActivePromptInputAnchor()).toEqual({
+      promptLine: 4,
+      inputStartLine: 4,
+      inputStartCol: 2,
+    });
   });
 });

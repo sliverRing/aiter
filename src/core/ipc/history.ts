@@ -1,5 +1,7 @@
 import type {
+  ActiveAiSessionLocation,
   AiSessionBindRequest,
+  AiSessionDeleteResult,
   AiSessionDetail,
   AiSessionSummary,
   CommandHistoryEntry,
@@ -41,6 +43,26 @@ export async function historyAiSessionRead(id: string): Promise<AiSessionDetail>
 
 export async function historyAiSessionTogglePin(id: string): Promise<AiSessionSummary> {
   return invokeCommand<AiSessionSummary>('history_ai_session_toggle_pin', { id });
+}
+
+export async function historyAiSessionsActive(): Promise<ActiveAiSessionLocation[]> {
+  return invokeCommand<ActiveAiSessionLocation[]>('history_ai_sessions_active');
+}
+
+export async function historyAiSessionFocusActive(
+  windowLabel: string,
+  tabId: string,
+  paneId: string,
+): Promise<boolean> {
+  return invokeCommand<boolean>('history_ai_session_focus_active', {
+    windowLabel,
+    tabId,
+    paneId,
+  });
+}
+
+export async function historyAiSessionDelete(id: string): Promise<AiSessionDeleteResult> {
+  return invokeCommand<AiSessionDeleteResult>('history_ai_session_delete', { id });
 }
 
 export async function historyAiSessionBindLatest(

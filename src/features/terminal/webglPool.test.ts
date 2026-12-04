@@ -2,13 +2,16 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   acquireWebgl,
+  cancelHiddenWebglRelease,
   getActiveWebglPaneIds,
   installWebgl2PrecisionPatch,
   isWebglBlocked,
   MAX_ACTIVE_WEBGL_CONTEXTS,
   MAX_WEBGL_LOSS_RETRIES,
   markWebglContextLost,
+  releaseWebgl,
   resetWebglPoolForTests,
+  scheduleHiddenWebglRelease,
   touchWebgl,
   upgradeWebgl2FragmentPrecision,
   WEBGL_LOSS_COOLDOWN_MS,
@@ -109,7 +112,8 @@ describe('webglPool', () => {
 
   it('keeps the least recently used visible renderer when a hidden one can be recycled', () => {
     const evict = vi.fn();
-    const visible = new Set(['p0', 'p1', 'p2', 'p3', 'p4']);
+    const hiddenIdx = MAX_ACTIVE_WEBGL_CONTEXTS - 1;
+    const visible = new Set(Array.from({ length: hiddenIdx }, (_, i) => `p${i}`));
     for (let index = 0; index < MAX_ACTIVE_WEBGL_CONTEXTS; index++) {
       const id = `p${index}`;
       acquireWebgl(
@@ -124,8 +128,47 @@ describe('webglPool', () => {
       () => ({ dispose: vi.fn() }),
       () => {},
     );
-    expect(evict).toHaveBeenCalledWith('p5');
+    expect(evict).toHaveBeenCalledWith(`p${hiddenIdx}`);
     expect(getActiveWebglPaneIds()).toContain('p0');
+  });
+
+  it('defers hidden WebGL release cleanly and clears loss cooldown on permanent close', () => {
+    vi.useFakeTimers();
+    try {
+      const dispose = vi.fn();
+      const onReleased = vi.fn();
+      acquireWebgl(
+        'pane-bg',
+        () => ({ dispose }),
+        () => {},
+      );
+
+      const cancel = scheduleHiddenWebglRelease('pane-bg', onReleased, 5_000);
+      vi.advanceTimersByTime(2_000);
+      expect(getActiveWebglPaneIds()).toContain('pane-bg');
+
+      // Cancelling (e.g. rapid tab return) keeps WebGL alive without recompile
+      cancel();
+      vi.advanceTimersByTime(10_000);
+      expect(dispose).not.toHaveBeenCalled();
+      expect(onReleased).not.toHaveBeenCalled();
+
+      // Re-schedule and let timer expire -> releases WebGL addon without tearing down cooldown record
+      scheduleHiddenWebglRelease('pane-bg', onReleased, 5_000);
+      vi.advanceTimersByTime(5_000);
+      expect(dispose).toHaveBeenCalledTimes(1);
+      expect(onReleased).toHaveBeenCalledTimes(1);
+      expect(getActiveWebglPaneIds()).not.toContain('pane-bg');
+
+      // Permanent close clears loss cooldown records too
+      markWebglContextLost('pane-lost', 1_000);
+      expect(isWebglBlocked('pane-lost', 1_100)).toBe(true);
+      releaseWebgl('pane-lost');
+      expect(isWebglBlocked('pane-lost', 1_100)).toBe(false);
+    } finally {
+      cancelHiddenWebglRelease('pane-bg');
+      vi.useRealTimers();
+    }
   });
 
   it('upgrades WebGL2 fragment shader lowp float precision to highp and locks LINEAR atlas filtering', () => {

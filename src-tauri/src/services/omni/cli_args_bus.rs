@@ -223,3 +223,162 @@ pub(super) fn parse_lease_args(args: &[String]) -> Result<ParsedOmniCliCommand, 
         }),
     })
 }
+
+pub(super) fn parse_presets_args(args: &[String]) -> Result<ParsedOmniCliCommand, String> {
+    let mut installed_only = false;
+    let mut all_enabled = false;
+    for arg in args {
+        match arg.as_str() {
+            "--installed-only" => installed_only = true,
+            "--include-disabled" => all_enabled = true,
+            "--json" => {}
+            other => return Err(format!("Unknown presets flag: {other}")),
+        }
+    }
+    Ok(ParsedOmniCliCommand {
+        action: "omni_list_presets".to_string(),
+        params: json!({
+            "installedOnly": installed_only,
+            "enabledOnly": !all_enabled,
+        }),
+    })
+}
+
+pub(super) fn parse_shared_context_args(args: &[String]) -> Result<ParsedOmniCliCommand, String> {
+    let verb = args.first().map_or("", String::as_str);
+    if !matches!(verb, "list" | "get" | "set" | "delete") {
+        return Err(format!("Unknown `ctl shared` subcommand: {verb}"));
+    }
+    let rest = args.get(1..).unwrap_or(&[]);
+    let mut window_label: Option<String> = None;
+    let mut prefix: Option<String> = None;
+    let mut ttl: Option<u64> = None;
+    let mut pos: Vec<String> = Vec::new();
+    let mut idx = 0usize;
+    while idx < rest.len() {
+        match rest[idx].as_str() {
+            "--window" => window_label = Some(take_flag_value(rest, &mut idx, "--window")?),
+            "--prefix" => prefix = Some(take_flag_value(rest, &mut idx, "--prefix")?),
+            "--ttl" => ttl = Some(take_flag_u64(rest, &mut idx, "--ttl")?),
+            "--json" => {}
+            val if val.starts_with('-') => return Err(format!("Unknown shared flag: {val}")),
+            val => pos.push(val.to_string()),
+        }
+        idx += 1;
+    }
+    let key = pos.first().cloned();
+    let value = (verb == "set" && pos.len() > 1).then(|| pos[1..].join(" "));
+    if matches!(verb, "get" | "set" | "delete") && key.is_none() {
+        return Err(format!("Missing <key> for `ctl shared {verb}`"));
+    }
+    if verb == "set" && value.is_none() {
+        return Err("Missing <value> for `ctl shared set`".to_string());
+    }
+    Ok(ParsedOmniCliCommand {
+        action: "omni_shared_context".to_string(),
+        params: json!({
+            "action": verb,
+            "windowLabel": window_label,
+            "key": key,
+            "value": value,
+            "prefix": prefix,
+            "ttlSec": ttl,
+        }),
+    })
+}
+
+pub(super) fn parse_worktree_args(args: &[String]) -> Result<ParsedOmniCliCommand, String> {
+    let verb = args.first().map_or("", String::as_str);
+    if !matches!(verb, "list" | "check-merge" | "check_merge" | "merge") {
+        return Err(format!("Unknown `ctl worktree` subcommand: {verb}"));
+    }
+    let action = if verb == "check-merge" {
+        "check_merge"
+    } else {
+        verb
+    };
+    let rest = args.get(1..).unwrap_or(&[]);
+    let mut window_label: Option<String> = None;
+    let mut base_branch: Option<String> = None;
+    let mut remove_worktree = false;
+    let mut branch: Option<String> = None;
+    let mut idx = 0usize;
+    while idx < rest.len() {
+        match rest[idx].as_str() {
+            "--window" => window_label = Some(take_flag_value(rest, &mut idx, "--window")?),
+            "--base" => base_branch = Some(take_flag_value(rest, &mut idx, "--base")?),
+            "--remove-worktree" => remove_worktree = true,
+            "--json" => {}
+            val if val.starts_with('-') => return Err(format!("Unknown worktree flag: {val}")),
+            val => {
+                if branch.is_none() {
+                    branch = Some(val.to_string());
+                } else {
+                    return Err(format!("Unexpected argument `{val}` for `ctl worktree`"));
+                }
+            }
+        }
+        idx += 1;
+    }
+    if matches!(action, "check_merge" | "merge") && branch.is_none() {
+        return Err(format!("Missing <branch> for `ctl worktree {verb}`"));
+    }
+    Ok(ParsedOmniCliCommand {
+        action: "omni_worktree_manage".to_string(),
+        params: json!({
+            "action": action,
+            "windowLabel": window_label,
+            "branch": branch,
+            "baseBranch": base_branch,
+            "removeWorktree": remove_worktree,
+        }),
+    })
+}
+
+pub(super) fn parse_lsp_args(args: &[String]) -> Result<ParsedOmniCliCommand, String> {
+    let verb = args.first().map_or("", String::as_str);
+    if !matches!(verb, "diagnostics" | "definition" | "references") {
+        return Err(format!("Unknown `ctl lsp` subcommand: {verb}"));
+    }
+    let rest = args.get(1..).unwrap_or(&[]);
+    let mut window_label: Option<String> = None;
+    let mut start_if_stopped = true;
+    let mut line: Option<u64> = None;
+    let mut column: Option<u64> = None;
+    let mut timeout: Option<u64> = None;
+    let mut paths: Vec<String> = Vec::new();
+    let mut idx = 0usize;
+    while idx < rest.len() {
+        match rest[idx].as_str() {
+            "--window" => window_label = Some(take_flag_value(rest, &mut idx, "--window")?),
+            "--no-start" => start_if_stopped = false,
+            "--line" => line = Some(take_flag_u64(rest, &mut idx, "--line")?),
+            "--col" | "--column" => column = Some(take_flag_u64(rest, &mut idx, "--col")?),
+            "--timeout" => timeout = Some(take_flag_u64(rest, &mut idx, "--timeout")?),
+            "--json" => {}
+            val if val.starts_with('-') => return Err(format!("Unknown lsp flag: {val}")),
+            val => paths.push(val.to_string()),
+        }
+        idx += 1;
+    }
+    if matches!(verb, "definition" | "references")
+        && (paths.is_empty() || line.is_none() || column.is_none())
+    {
+        return Err(format!(
+            "`ctl lsp {verb}` requires <path>, --line <n>, and --col <n>"
+        ));
+    }
+    Ok(ParsedOmniCliCommand {
+        action: "omni_lsp_inspect".to_string(),
+        params: json!({
+            "action": verb,
+            "windowLabel": window_label,
+            "paths": paths,
+            "path": paths.first().cloned(),
+            "line": line,
+            "column": column,
+            "startIfStopped": start_if_stopped,
+            "timeoutSec": timeout,
+        }),
+    })
+}

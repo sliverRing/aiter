@@ -1,13 +1,40 @@
 import { EditorState } from '@codemirror/state';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const ipcMocks = vi.hoisted(() => ({
+  lspDetect: vi.fn(async () => [
+    {
+      serverId: 'typescript',
+      languageLabel: 'TS/JS',
+      available: true,
+      running: false,
+      sessionId: null,
+    },
+  ]),
+  lspStart: vi.fn(async () => ({ sessionId: 'lsp-sess-1', reused: true })),
+  lspStop: vi.fn(async () => {}),
+  lspRpcSend: vi.fn(async () => {}),
+  onLspRpcRecv: vi.fn(async () => () => {}),
+}));
+
+vi.mock('@/core/ipc', () => ({
+  getCurrentWindowLabel: () => 'main',
+  lspDetect: ipcMocks.lspDetect,
+  lspStart: ipcMocks.lspStart,
+  lspStop: ipcMocks.lspStop,
+  lspRpcSend: ipcMocks.lspRpcSend,
+  onLspRpcRecv: ipcMocks.onLspRpcRecv,
+}));
 
 import { collectLexicalCompletions } from './cmAutocomplete';
 import {
   detectLspLanguageId,
   detectLspServerForPath,
   extractDefinitionTarget,
+  extractLspLocations,
   formatLspHoverContent,
   fromFileUriToRelPath,
+  LspClientManager,
   mapLspCompletionItem,
   mapLspDiagnosticsToCm,
   normalizeFileUriKey,
@@ -129,6 +156,96 @@ describe('cmAutocomplete and lspClient helpers', () => {
     ]);
     expect(defLink).toEqual({ relPath: 'src/other.ts', line: 4, col: 1 });
   });
+
+  it('prunes empty diagnostics and releases cached entries when closing documents', () => {
+    const client = new LspClientManager();
+    const diagPayload = {
+      uri: 'file:///repo/aiter/src/main.ts',
+      diagnostics: [
+        {
+          range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } },
+          severity: 1,
+          message: 'Syntax error',
+        },
+      ],
+    };
+    client.ingestRpcMessageForTests({
+      sessionId: 'sess-1',
+      serverId: 'typescript',
+      projectRoot: '/repo/aiter',
+      message: JSON.stringify({ method: 'textDocument/publishDiagnostics', params: diagPayload }),
+    });
+    expect(client.getCachedDiagnostics('/repo/aiter', 'src/main.ts')).toHaveLength(1);
+
+    // Empty diagnostics deletes cached entry immediately
+    client.ingestRpcMessageForTests({
+      sessionId: 'sess-1',
+      serverId: 'typescript',
+      projectRoot: '/repo/aiter',
+      message: JSON.stringify({
+        method: 'textDocument/publishDiagnostics',
+        params: { uri: 'file:///repo/aiter/src/main.ts', diagnostics: [] },
+      }),
+    });
+    expect(client.getCachedDiagnostics('/repo/aiter', 'src/main.ts')).toEqual([]);
+
+    // Closing document clears any remaining cached diagnostics when no listeners remain
+    client.ingestRpcMessageForTests({
+      sessionId: 'sess-1',
+      serverId: 'typescript',
+      projectRoot: '/repo/aiter',
+      message: JSON.stringify({ method: 'textDocument/publishDiagnostics', params: diagPayload }),
+    });
+    expect(client.getCachedDiagnostics('/repo/aiter', 'src/main.ts')).toHaveLength(1);
+    client.closeDocument('/repo/aiter', 'src/main.ts');
+    expect(client.getCachedDiagnostics('/repo/aiter', 'src/main.ts')).toEqual([]);
+  });
+
+  it('extracts multi-target LSP locations and auto-shuts down idle LSP sessions', async () => {
+    vi.useFakeTimers();
+    ipcMocks.lspStop.mockClear();
+
+    const locs = extractLspLocations('/repo/aiter', [
+      {
+        uri: 'file:///repo/aiter/src/a.ts',
+        range: { start: { line: 4, character: 2 }, end: { line: 4, character: 8 } },
+      },
+      {
+        uri: 'file:///repo/aiter/src/a.ts',
+        range: { start: { line: 4, character: 2 }, end: { line: 4, character: 8 } },
+      },
+      {
+        targetUri: 'file:///repo/aiter/src/b.ts',
+        targetSelectionRange: { start: { line: 9, character: 0 }, end: { line: 9, character: 5 } },
+      },
+    ]);
+    expect(locs).toEqual([
+      { relPath: 'src/a.ts', line: 5, column: 3, endLine: 5, endColumn: 9 },
+      { relPath: 'src/b.ts', line: 10, column: 1, endLine: 10, endColumn: 6 },
+    ]);
+
+    const client = new LspClientManager(1_000);
+    await client.openDocument('/repo/aiter', 'src/a.ts', 'export const a = 1;');
+    expect(client.hasRunningSession('/repo/aiter', 'typescript')).toBe(true);
+    expect(client.getActiveSessionCountForTests()).toBe(1);
+
+    // Closing the temporary doc arms idle timer without shutting down prematurely
+    client.closeDocument('/repo/aiter', 'src/a.ts');
+    await vi.advanceTimersByTimeAsync(900);
+    expect(ipcMocks.lspStop).not.toHaveBeenCalled();
+
+    // Advancing past idleShutdownMs tears down unused background LSP process
+    await vi.advanceTimersByTimeAsync(200);
+    expect(ipcMocks.lspStop).toHaveBeenCalledWith('lsp-sess-1');
+    expect(client.getActiveSessionCountForTests()).toBe(0);
+
+    client.shutdownAll();
+    vi.useRealTimers();
+  });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 function TextDocFixture(text: string) {

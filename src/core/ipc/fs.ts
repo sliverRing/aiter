@@ -10,6 +10,7 @@ import type {
   FsEntryKind,
   FuzzyFileMatch,
   ImagePreviewResult,
+  MediaPreviewResult,
 } from '@/core/contracts/generated';
 import { invokeCommand } from './client';
 
@@ -110,6 +111,37 @@ export async function fsReadImagePreview(
   relPath: string,
 ): Promise<ImagePreviewResult> {
   return invokeCommand<ImagePreviewResult>('fs_read_image_preview', { projectRoot, relPath });
+}
+
+export async function fsReadExternalFile(absPath: string): Promise<FileReadResult> {
+  return invokeCommand<FileReadResult>('fs_read_external_file', { absPath });
+}
+
+export async function fsReadExternalFileChunk(
+  absPath: string,
+  opts?: { offset?: number; maxBytes?: number; fromEnd?: boolean },
+): Promise<FileChunkReadResult> {
+  return invokeCommand<FileChunkReadResult>('fs_read_external_file_chunk', {
+    absPath,
+    offset: opts?.offset ?? null,
+    maxBytes: opts?.maxBytes ?? null,
+    fromEnd: opts?.fromEnd ?? false,
+  });
+}
+
+export async function fsReadExternalImagePreview(absPath: string): Promise<ImagePreviewResult> {
+  return invokeCommand<ImagePreviewResult>('fs_read_external_image_preview', { absPath });
+}
+
+export async function fsPrepareMediaPreview(
+  projectRoot: string,
+  relPath: string,
+): Promise<MediaPreviewResult> {
+  return invokeCommand<MediaPreviewResult>('fs_prepare_media_preview', { projectRoot, relPath });
+}
+
+export async function fsOpenInOs(projectRoot: string, relPath: string): Promise<void> {
+  await invokeCommand<void>('fs_open_in_os', { projectRoot, relPath });
 }
 
 export async function fsFormatFile(

@@ -67,7 +67,7 @@ export function CommandHistoryPane({
           type="button"
           onClick={() => onToggleFailedOnly(!failedOnly)}
           className={[
-            'glass-pill cursor-pointer rounded-skin-sm px-2.5 py-1 text-[11px] transition-colors',
+            'glass-pill inline-flex h-[30px] cursor-pointer items-center rounded-skin-sm px-3 text-[12px] transition-colors',
             failedOnly
               ? 'bg-active font-medium text-status-deleted'
               : 'text-secondary hover:text-primary',

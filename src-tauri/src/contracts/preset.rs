@@ -21,8 +21,6 @@ pub enum CliIconId {
     CliCodex,
     #[serde(rename = "cli-antigravity")]
     CliAntigravity,
-    #[serde(rename = "cli-aider")]
-    CliAider,
     #[serde(rename = "cli-opencode")]
     CliOpencode,
     #[serde(rename = "cli-shell")]

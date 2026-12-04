@@ -5,9 +5,16 @@ import type {
   GitDiffScope,
   PeekViewMode,
 } from '@/core/contracts/generated';
-import { fsReadFile, fsReadFileChunk, gitCommitDiff, gitDiffFile } from '@/core/ipc';
-import { isBinaryImagePath } from './previewHelpers';
-import type { LargeFileChunkState } from './tabHelpers';
+import {
+  fsReadExternalFile,
+  fsReadExternalFileChunk,
+  fsReadFile,
+  fsReadFileChunk,
+  gitCommitDiff,
+  gitDiffFile,
+} from '@/core/ipc';
+import { isBinaryMediaPath } from './previewHelpers';
+import { isExternalFileRoot, type LargeFileChunkState } from './tabHelpers';
 
 export const LARGE_FILE_CHUNK_BYTES = 262_144;
 
@@ -39,7 +46,8 @@ export async function loadPeekPayload(
   diffScope: GitDiffScope = 'head',
   commitHash: string | null = null,
 ): Promise<LoadedPeekPayload> {
-  if (mode === 'diff') {
+  const external = isExternalFileRoot(projectRoot);
+  if (mode === 'diff' && !external) {
     const diffData = commitHash
       ? await gitCommitDiff(projectRoot, commitHash, relPath)
       : await gitDiffFile(projectRoot, relPath, diffScope);
@@ -50,7 +58,7 @@ export async function loadPeekPayload(
       content: diffData.modifiedContent,
     };
   }
-  if (mode === 'preview' && isBinaryImagePath(relPath)) {
+  if (mode === 'preview' && isBinaryMediaPath(relPath)) {
     return {
       fileData: null,
       diffData: null,
@@ -58,13 +66,21 @@ export async function loadPeekPayload(
       content: '',
     };
   }
-  const fileData = await fsReadFile(projectRoot, relPath);
+  const fileData = external
+    ? await fsReadExternalFile(relPath)
+    : await fsReadFile(projectRoot, relPath);
   if (fileData.truncated && !fileData.isBinary) {
-    const chunk = await fsReadFileChunk(projectRoot, relPath, {
-      offset: 0,
-      maxBytes: LARGE_FILE_CHUNK_BYTES,
-      fromEnd: false,
-    });
+    const chunk = external
+      ? await fsReadExternalFileChunk(relPath, {
+          offset: 0,
+          maxBytes: LARGE_FILE_CHUNK_BYTES,
+          fromEnd: false,
+        })
+      : await fsReadFileChunk(projectRoot, relPath, {
+          offset: 0,
+          maxBytes: LARGE_FILE_CHUNK_BYTES,
+          fromEnd: false,
+        });
     return {
       fileData,
       diffData: null,

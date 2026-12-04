@@ -32,6 +32,16 @@ pub struct ConfigService {
     detect_cache: Arc<RwLock<Option<HashMap<String, DetectResult>>>>,
 }
 
+fn read_presets_tolerant(path: &Path) -> Result<Vec<CliPreset>, AppError> {
+    let raw_items: Vec<serde_json::Value> = read_json_or_default(path)?;
+    let builtin_ids: HashSet<String> = builtin_presets().into_iter().map(|p| p.id).collect();
+    Ok(raw_items
+        .into_iter()
+        .filter_map(|val| serde_json::from_value::<CliPreset>(val).ok())
+        .filter(|preset| !preset.builtin || builtin_ids.contains(&preset.id))
+        .collect())
+}
+
 impl ConfigService {
     pub fn new(config_dir: PathBuf) -> Self {
         Self {
@@ -149,11 +159,7 @@ impl ConfigService {
             .io_lock
             .lock()
             .map_err(|_| AppError::new(ErrorCode::InternalError, "Config lock poisoned"))?;
-        let mut merged: Vec<CliPreset> = if self.presets_path().exists() {
-            read_json_or_default(&self.presets_path())?
-        } else {
-            Vec::new()
-        };
+        let mut merged: Vec<CliPreset> = read_presets_tolerant(&self.presets_path())?;
         let seen: HashSet<String> = merged.iter().map(|p| p.id.clone()).collect();
         for builtin in builtin_presets() {
             if !seen.contains(&builtin.id) {
@@ -196,11 +202,7 @@ impl ConfigService {
             .io_lock
             .lock()
             .map_err(|_| AppError::new(ErrorCode::InternalError, "Config lock poisoned"))?;
-        let existing: Vec<CliPreset> = if self.presets_path().exists() {
-            read_json_or_default(&self.presets_path())?
-        } else {
-            Vec::new()
-        };
+        let existing: Vec<CliPreset> = read_presets_tolerant(&self.presets_path())?;
         let mut merged = builtin_presets();
         let builtin_ids: HashSet<String> = merged.iter().map(|p| p.id.clone()).collect();
         for item in existing {

@@ -33,7 +33,6 @@ export const cliIcons = {
   'cli-claude': makeCeramicCliIcon('cli-claude'),
   'cli-codex': makeCeramicCliIcon('cli-codex'),
   'cli-antigravity': makeCeramicCliIcon('cli-antigravity'),
-  'cli-aider': makeCeramicCliIcon('cli-aider'),
   'cli-opencode': makeCeramicCliIcon('cli-opencode'),
   'cli-shell': makeCeramicCliIcon('cli-shell'),
   'cli-custom': makeCeramicCliIcon('cli-custom'),

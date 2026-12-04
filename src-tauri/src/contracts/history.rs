@@ -40,7 +40,6 @@ pub enum SessionCliKind {
     Claude,
     Codex,
     Antigravity,
-    Aider,
     Opencode,
 }
 
@@ -108,6 +107,35 @@ pub struct AiSessionBindRequest {
 pub struct AiSessionDetail {
     pub summary: AiSessionSummary,
     pub messages: Vec<AiSessionMessage>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ActiveAiSessionLocation {
+    pub cli_type: Option<SessionCliKind>,
+    pub session_id: String,
+    pub window_label: String,
+    pub tab_id: String,
+    pub pane_id: String,
+    pub running: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum AiSessionDeleteOutcome {
+    TrashedSource,
+    DeletedViaCli,
+    HiddenLocally,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct AiSessionDeleteResult {
+    pub id: String,
+    pub outcome: AiSessionDeleteOutcome,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

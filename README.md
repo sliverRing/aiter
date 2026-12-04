@@ -18,7 +18,7 @@
 
 ## What is Aiter
 
-When you run three CLI coding agents side by side (Claude Code, Codex CLI, Aider), two local dev servers, an SSH session, and a couple of database queries, plain terminal emulators leave you juggling blind windows while full IDEs bury you in heavy plugins and forced cloud accounts.
+When you run three CLI coding agents side by side (Claude Code, Codex CLI, OpenCode), two local dev servers, an SSH session, and a couple of database queries, plain terminal emulators leave you juggling blind windows while full IDEs bury you in heavy plugins and forced cloud accounts.
 
 **Aiter** is a native desktop multi-pane CLI workbench built with **Rust + Tauri v2**. It puts **split terminals, quick code inspection & Git staging, SSH/SFTP, and a database client** inside one fast window designed around command-line workflows.
 
@@ -35,7 +35,7 @@ When you run three CLI coding agents side by side (Claude Code, Codex CLI, Aider
 | Module | What You Can Do Out of the Box |
 | :--- | :--- |
 | **Multi-Pane Terminal** | Free horizontal/vertical splits, single-pane zoom (`Cmd+Shift+Enter`), multi-line draft composer (`Cmd+E`) with single-pane or active-tab broadcast dispatch, direct clipboard screenshot paste into CLIs, OSC 133 command-block jumps, and idle/approval attention alerts. |
-| **CLI Presets & Session Resume** | First-class presets and local session history scanning for **Claude Code**, **Codex CLI**, **Antigravity CLI**, **Aider**, and **OpenCode** (plus default shell and custom CLI presets with per-tool file/line injection templates), with one-click session resume, pin-archiving, and cross-CLI handoff. |
+| **CLI Presets & Session Resume** | First-class presets and local session history scanning for **Claude Code**, **Codex CLI**, **Antigravity CLI**, and **OpenCode** (plus default shell and custom CLI presets with per-tool file/line injection templates), with one-click session resume, pin-archiving, and cross-CLI handoff. |
 | **Glass Code Peek & Git** | 4-tab sidebar (File Tree, Git Changes, Project Search, Database), fuzzy file open (`Cmd+P`), workspace search & replace (`Cmd+Shift+F`), on-demand local LSP attach, file/hunk Git staging, and branch & worktree switching. |
 | **SSH Workbench & SFTP** | Standalone **SSH Workbench** window (asset tree + live CWD-following SFTP + multi-pane SSH terminals) and project-scoped host binding (`Cmd+Shift+S`), 4-role auto-classification (`server` / `bastion` / `sftp-only` / `git-identity`), OS Keychain secret storage, `PROD` remote read-only locks, SSH port tunnels, and one-click local Docker container shells. |
 | **Database Workbench** | Standalone Database Workbench window or project sidebar panel (`Cmd+Opt+B`) with native drivers for **PostgreSQL, MySQL, SQLite, and Redis** (plus optional sidecar drivers for DuckDB, ClickHouse, MongoDB, and SQL Server), `.env` / `docker-compose.yml` discovery, visual table designer & ER diagrams, SQL mutation preview, production write locks, and read-only non-prod `aiter-mcp`. |

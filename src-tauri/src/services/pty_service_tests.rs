@@ -380,7 +380,7 @@ fn pty_stream_state_caps_partial_line_overwrites_cr_and_includes_tail() {
 }
 
 #[test]
-fn build_spawn_command_injects_aider_polarity_env_and_preserves_colorfgbg() -> std::io::Result<()> {
+fn build_spawn_command_preserves_colorfgbg_and_sets_aiter_colorfgbg() -> std::io::Result<()> {
     use std::ffi::OsStr;
 
     let integration = tempfile::tempdir()?;
@@ -390,8 +390,8 @@ fn build_spawn_command_injects_aider_polarity_env_and_preserves_colorfgbg() -> s
         window_label: "main".to_string(),
         pane_id: None,
         cwd: None,
-        preset_id: Some("aider".to_string()),
-        command: Some("aider".to_string()),
+        preset_id: Some("codex".to_string()),
+        command: Some("codex".to_string()),
         args: None,
         env: Some(HashMap::from([(
             "COLORFGBG".to_string(),
@@ -418,18 +418,13 @@ fn build_spawn_command_injects_aider_polarity_env_and_preserves_colorfgbg() -> s
         light_cmd.get_env("AITER_COLORFGBG"),
         Some(OsStr::new("0;15"))
     );
-    assert_eq!(
-        light_cmd.get_env("AIDER_LIGHT_MODE"),
-        Some(OsStr::new("true"))
-    );
-    assert_eq!(light_cmd.get_env("AIDER_DARK_MODE"), None);
 
     let dark_req = PtySpawnRequest {
         env: Some(HashMap::from([(
             "COLORFGBG".to_string(),
             "15;0".to_string(),
         )])),
-        ..light_req.clone()
+        ..light_req
     };
     let dark_cmd = super::build_spawn_command(
         integration.path(),
@@ -439,26 +434,11 @@ fn build_spawn_command_injects_aider_polarity_env_and_preserves_colorfgbg() -> s
         Path::new("/tmp"),
         &[],
     )?;
+    assert_eq!(dark_cmd.get_env("COLORFGBG"), Some(OsStr::new("15;0")));
     assert_eq!(
-        dark_cmd.get_env("AIDER_DARK_MODE"),
-        Some(OsStr::new("true"))
+        dark_cmd.get_env("AITER_COLORFGBG"),
+        Some(OsStr::new("15;0"))
     );
-    assert_eq!(dark_cmd.get_env("AIDER_LIGHT_MODE"), None);
-
-    let explicit_req = PtySpawnRequest {
-        args: Some(vec!["--dark-mode".to_string()]),
-        ..light_req
-    };
-    let explicit_cmd = super::build_spawn_command(
-        integration.path(),
-        "/bin/zsh",
-        &env_map,
-        &explicit_req,
-        Path::new("/tmp"),
-        &["--dark-mode".to_string()],
-    )?;
-    assert_eq!(explicit_cmd.get_env("AIDER_LIGHT_MODE"), None);
-    assert_eq!(explicit_cmd.get_env("AIDER_DARK_MODE"), None);
     Ok(())
 }
 
@@ -475,8 +455,8 @@ fn matches_windows_cmd_bat_and_exe_cli_wrappers_for_hooks_and_theme() {
         "agy"
     ));
     assert!(matches_cli_binary_name(
-        Some(r"D:\Tools\aider.exe"),
-        "aider"
+        Some(r"D:\Tools\opencode.exe"),
+        "opencode"
     ));
     assert!(!matches_cli_binary_name(
         Some(r"D:\Tools\claude.txt"),

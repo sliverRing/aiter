@@ -8,8 +8,8 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::contracts::{
-    GitWorktreeCreateRequest, OmniActionEvent, OmniPaneSendResult, OmniPaneSpawnResult,
-    OmniPaneWaitResult, PaneStatus,
+    GitWorktreeCreateRequest, OmniActionEvent, OmniPaneMode, OmniPaneSendResult,
+    OmniPaneSpawnResult, OmniPaneWaitResult, PaneStatus,
 };
 use crate::services::git_ops;
 
@@ -70,7 +70,6 @@ fn is_builtin_ai_cli_preset(preset_id: Option<&str>) -> bool {
         p.eq_ignore_ascii_case("claude")
             || p.eq_ignore_ascii_case("codex")
             || p.eq_ignore_ascii_case("antigravity")
-            || p.eq_ignore_ascii_case("aider")
             || p.eq_ignore_ascii_case("opencode")
     })
 }
@@ -242,7 +241,7 @@ impl OmniDispatcher {
                 ("waiting", Some(p)) => {
                     matches!(p.status, PaneStatus::Waiting | PaneStatus::Attention)
                 }
-                ("idle", Some(p)) => p.status == PaneStatus::Idle,
+                ("idle", Some(p)) => matches!(p.status, PaneStatus::Idle | PaneStatus::Waiting),
                 _ => false,
             };
 
@@ -303,6 +302,32 @@ impl OmniDispatcher {
             cancel_guard.flag(),
         )?;
         to_json_value(&result)
+    }
+
+    fn resolve_or_hydrate_pane_pty(
+        &self,
+        host: &dyn OmniHostBridge,
+        window_label: &str,
+        pane_id: &str,
+        pane: &crate::contracts::OmniPaneSnapshot,
+    ) -> Result<String, String> {
+        if let Some(id) = pane.pty_id.as_deref().filter(|id| !id.trim().is_empty()) {
+            return Ok(id.to_string());
+        }
+        if pane.mode != OmniPaneMode::ResumeSkeleton {
+            return Err(format!("PANE_NO_PTY: Pane `{pane_id}` has no active PTY"));
+        }
+        let wait_timeout = self
+            .spawn_ready_timeout
+            .saturating_mul(3)
+            .max(Duration::from_millis(10));
+        let (ready, hydrated_pty) =
+            self.hydrate_skeleton_pane(host, window_label, pane_id, wait_timeout)?;
+        hydrated_pty.filter(|_| ready).ok_or_else(|| {
+            format!(
+                "PANE_HYDRATE_FAILED: Suspended pane `{pane_id}` could not restore an active PTY"
+            )
+        })
     }
 
     pub(super) fn handle_pane_send(
@@ -379,10 +404,7 @@ impl OmniDispatcher {
             }
         }
 
-        let pty_id = pane
-            .pty_id
-            .filter(|id| !id.trim().is_empty())
-            .ok_or_else(|| format!("PANE_NO_PTY: Pane `{pane_id}` has no active PTY"))?;
+        let pty_id = self.resolve_or_hydrate_pane_pty(host, &win.window_label, &pane_id, &pane)?;
         let before_cursor = self
             .pty_manager
             .inspect_runtime(&pty_id)

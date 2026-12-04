@@ -354,10 +354,8 @@ impl OmniDispatcher {
             meta,
         )?;
         self.ensure_same_window(host, &target, meta, None, "Opening user review panel")?;
-        let path = require_non_empty_arg(params, "path")?;
-        let base_ref = non_empty_arg(params, "baseRef");
+        let spec = self.resolve_review_targets(host, &target, params)?;
         let summary = non_empty_arg(params, "summary");
-        let diff_mode = opt_bool_default(params, "diffMode", base_ref.is_some());
         let secs = parse_timeout_secs(params);
         let timeout = Duration::from_secs(secs);
         let request_id = format!("rev-{}", &Uuid::new_v4().simple().to_string()[..12]);
@@ -372,10 +370,13 @@ impl OmniDispatcher {
         let prompt = OmniReviewPromptEvent {
             request_id: request_id.clone(),
             window_label: target.clone(),
-            path,
-            base_ref,
+            path: spec.primary_path,
+            paths: spec.paths,
+            scope_label: spec.scope_label,
+            worktree_root: spec.worktree_root,
+            base_ref: spec.base_ref,
             summary,
-            diff_mode,
+            diff_mode: spec.diff_mode,
             timeout_ms: timeout_ms_u32(timeout),
         };
         if let Err(err) = host.emit_omni_review(&target, prompt) {

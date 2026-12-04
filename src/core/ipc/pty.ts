@@ -21,9 +21,22 @@ export async function ptySpawn(
   req: PtySpawnRequest,
   onOutput: (chunk: Uint8Array) => void,
   onInstallExit?: (event: PtyExitEvent) => void,
+  onDetachReady?: (detach: () => void) => void,
 ): Promise<PtySpawnResponse> {
   const channel = new Channel<RawBinaryPayload | PtyExitEvent>();
+  let detached = false;
+  const detach = () => {
+    if (detached) return;
+    detached = true;
+    channel.onmessage = () => {};
+    try {
+      (channel as unknown as { cleanupCallback?: () => void }).cleanupCallback?.();
+    } catch {
+      // Ignore cleanup races when Rust side already ended the channel
+    }
+  };
   channel.onmessage = (payload) => {
+    if (detached) return;
     // The exit and all preceding output share Tauri's ordering, including large binary chunks.
     if ('ptyId' in payload) {
       onInstallExit?.(payload);
@@ -34,6 +47,7 @@ export async function ptySpawn(
       onOutput(bytes);
     }
   };
+  onDetachReady?.(detach);
   return invokeCommand<PtySpawnResponse>('pty_spawn', { req, onOutput: channel });
 }
 

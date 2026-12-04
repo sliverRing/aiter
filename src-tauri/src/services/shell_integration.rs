@@ -108,6 +108,9 @@ if [[ -z "${AITER_SHELL_INTEGRATION_LOADED:-}" && -o interactive ]]; then
     __aiter_urlencode "$PWD"
     printf '\e]7;file://%s%s\a' "${HOST:-localhost}" "$REPLY"
     printf '\e]133;A\a'
+    if [[ "${PROMPT:-}" != *'133;B'* ]]; then
+      PROMPT="${PROMPT:-}"$'%{\e]133;B\a%}'
+    fi
   }
 
   __aiter_preexec() {
@@ -218,6 +221,10 @@ if [ -z "${AITER_SHELL_INTEGRATION_LOADED:-}" ]; then
     __aiter_urlencode "$__aiter_cwd"
     printf '\e]7;file://%s%s\a' "${HOSTNAME:-localhost}" "$__AITER_ENC"
     printf '\e]133;A\a'
+    case "${PS1:-}" in
+      *'133;B'*) ;;
+      *) PS1="${PS1:-}\[\e]133;B\a\]" ;;
+    esac
     __aiter_in_prompt=0
     return "$__aiter_rc"
   }
@@ -623,6 +630,7 @@ mod tests {
             assert!(zsh_dir.join(".zprofile").is_file());
             let zshrc = fs::read_to_string(zsh_dir.join(".zshrc")).unwrap_or_default();
             assert!(zshrc.contains("133;D"));
+            assert!(zshrc.contains("133;B"));
             assert!(zshrc.contains("7;file://"));
             assert!(zshrc.contains("133;C;cmdline_url="));
         }
@@ -634,6 +642,7 @@ mod tests {
             let init = fs::read_to_string(&launch.argv[1]).unwrap_or_default();
             assert!(init.contains("PROMPT_COMMAND"));
             assert!(init.contains("133;D"));
+            assert!(init.contains("133;B"));
         }
 
         let fish_res = prepare_shell_integration(&si_root, "/opt/homebrew/bin/fish", None);

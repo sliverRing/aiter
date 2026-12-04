@@ -435,5 +435,121 @@ describe('handleOmniAction', () => {
       await vi.advanceTimersByTimeAsync(160);
       expect(ptyWriteMock).toHaveBeenCalledTimes(2);
     });
+
+    it('hydrates a single suspended resume-skeleton pane on pane_hydrate action', () => {
+      vi.useRealTimers();
+      useTerminalStore.getState().resetWorkspace();
+      useWorkspaceStore.setState({ projectRoot: '/repo' });
+      const shellPreset = {
+        id: 'shell',
+        name: 'Shell',
+        shortLabel: 'Shell',
+        command: '/bin/zsh',
+        args: [],
+        env: {},
+        icon: 'cli-shell' as const,
+        enabled: true,
+        builtin: true,
+        order: 0,
+        newlineSequence: '\n',
+        resumeArgs: [],
+        detectBin: null,
+        triggers: [],
+        fileRefTemplate: '@{{relPath}} ',
+        lineRefTemplate: '@{{relPath}}:{{startLine}}-{{endLine}} ',
+        imagePasteMode: 'template' as const,
+      };
+      useTerminalStore.setState({
+        cachedPresets: [shellPreset],
+        tabs: [
+          {
+            id: 't-active',
+            title: 'Active',
+            customTitle: false,
+            root: { type: 'leaf', paneId: 'p-active' },
+            focusedPaneId: 'p-active',
+            zoomedPaneId: null,
+          },
+          {
+            id: 't-bg',
+            title: 'Background',
+            customTitle: false,
+            root: { type: 'leaf', paneId: 'p-skel' },
+            focusedPaneId: 'p-skel',
+            zoomedPaneId: null,
+          },
+        ],
+        activeTabId: 't-active',
+        panes: {
+          'p-active': {
+            id: 'p-active',
+            mode: 'launcher',
+            ptyId: null,
+            title: 'Active',
+            customTitle: false,
+            presetId: null,
+            resumePresetId: null,
+            resumeFallbackReason: null,
+            launchSpec: null,
+            status: 'idle',
+            initialCwd: '/repo',
+            liveCwd: '/repo',
+            worktreeRoot: null,
+            worktreeBranch: null,
+            aiSessionId: null,
+            ghostTailLines: [],
+            activePorts: [],
+            exitInfo: null,
+            ptySpawnedAtMs: null,
+            unreadAttention: false,
+            lastNotice: null,
+            progress: null,
+            attentionKind: null,
+            attentionSinceMs: null,
+            oscTitle: null,
+            clearNonce: 0,
+            searchOpen: false,
+            searchFocusNonce: 0,
+          },
+          'p-skel': {
+            id: 'p-skel',
+            mode: 'resume-skeleton',
+            ptyId: null,
+            title: 'Shell',
+            customTitle: false,
+            presetId: 'shell',
+            resumePresetId: 'shell',
+            resumeFallbackReason: 'pending-tab',
+            launchSpec: null,
+            status: 'idle',
+            initialCwd: '/repo',
+            liveCwd: '/repo',
+            worktreeRoot: null,
+            worktreeBranch: null,
+            aiSessionId: null,
+            ghostTailLines: [],
+            activePorts: [],
+            exitInfo: null,
+            ptySpawnedAtMs: null,
+            unreadAttention: false,
+            lastNotice: null,
+            progress: null,
+            attentionKind: null,
+            attentionSinceMs: null,
+            oscTitle: null,
+            clearNonce: 0,
+            searchOpen: false,
+            searchFocusNonce: 0,
+          },
+        },
+      });
+
+      handleOmniAction(baseEvent('pane_hydrate', { paneId: 'p-skel' }));
+      const state = useTerminalStore.getState();
+      expect(state.activeTabId).toBe('t-active');
+      expect(state.panes['p-skel']?.mode).toBe('terminal');
+      expect(state.panes['p-skel']?.launchSpec?.command).toBe('/bin/zsh');
+      expect(state.panes['p-active']?.mode).toBe('launcher');
+    });
   });
 });

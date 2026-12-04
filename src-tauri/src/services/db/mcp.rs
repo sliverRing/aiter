@@ -4,7 +4,9 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-use crate::contracts::{DbConnectionConfig, DbEngine, DbEnvTag, ExecOptions};
+use crate::contracts::{
+    DbConnectionConfig, DbEngine, DbEnvTag, DbSchemaTree, DbTableMeta, ExecOptions,
+};
 use crate::error::{AppError, ErrorCode};
 use crate::services::db::guard::{is_redis_write_command, is_write_sql_for_engine};
 use crate::services::db::DbManager;
@@ -118,12 +120,15 @@ pub fn db_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "db_schema_inspect",
-            "description": "Inspect tables, columns, foreign keys and indexes for an authorized non-prod connection.",
+            "description": "Inspect tables, columns, foreign keys and indexes for an authorized non-prod connection. Supports filtering via `tables` / `tablePattern` and compact `summaryOnly` mode for large schemas.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "connectionId": { "type": "string" },
-                    "schema": { "type": "string" }
+                    "schema": { "type": "string" },
+                    "tables": { "type": "array", "items": { "type": "string" } },
+                    "tablePattern": { "type": "string" },
+                    "summaryOnly": { "type": "boolean" }
                 },
                 "required": ["connectionId"]
             },
@@ -231,21 +236,7 @@ pub fn call_db_mcp_tool(
                 .collect();
             json!(safe)
         }
-        "db_schema_inspect" => {
-            let conn_id = args
-                .get("connectionId")
-                .and_then(Value::as_str)
-                .ok_or((-32602, "connectionId is required".to_string()))?;
-            let conn = mgr
-                .get_connection(conn_id)
-                .map_err(|e| (-32000, e.message))?;
-            authorize_mcp_connection_scoped(&conn, scope).map_err(|e| (-32001, e.message))?;
-            let target = args.get("schema").and_then(Value::as_str);
-            let tree = mgr
-                .inspect_schema(conn_id, target, None)
-                .map_err(|e| (-32000, e.message))?;
-            serde_json::to_value(tree).map_err(|e| (-32000, e.to_string()))?
-        }
+        "db_schema_inspect" => execute_db_schema_inspect(mgr, scope, args)?,
         "db_query_readonly" | "db_explain" => {
             let conn_id = args
                 .get("connectionId")
@@ -299,6 +290,178 @@ pub fn call_db_mcp_tool(
     let text = serde_json::to_string(&payload).unwrap_or_default();
     Ok(json!({
         "content": [{ "type": "text", "text": text }]
+    }))
+}
+
+fn execute_db_schema_inspect(
+    mgr: &DbManager,
+    scope: &McpScope,
+    args: &Value,
+) -> Result<Value, (i32, String)> {
+    let conn_id = args
+        .get("connectionId")
+        .and_then(Value::as_str)
+        .ok_or((-32602, "connectionId is required".to_string()))?;
+    let conn = mgr
+        .get_connection(conn_id)
+        .map_err(|e| (-32000, e.message))?;
+    authorize_mcp_connection_scoped(&conn, scope).map_err(|e| (-32001, e.message))?;
+    let target = args.get("schema").and_then(Value::as_str);
+    let tables: Vec<String> =
+        args.get("tables")
+            .and_then(Value::as_array)
+            .map_or_default(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            });
+    let pattern = args
+        .get("tablePattern")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let summary_only = args
+        .get("summaryOnly")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let tree = mgr
+        .inspect_schema(conn_id, target, None)
+        .map_err(|e| (-32000, e.message))?;
+    format_schema_inspect_payload(tree, &tables, pattern, summary_only)
+}
+
+fn glob_match_ci(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.to_ascii_lowercase().chars().collect();
+    let t: Vec<char> = text.to_ascii_lowercase().chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let (mut star_pi, mut match_ti) = (None, 0usize);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_pi = Some(pi);
+            match_ti = ti;
+            pi += 1;
+        } else if let Some(sp) = star_pi {
+            pi = sp + 1;
+            match_ti += 1;
+            ti = match_ti;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+fn matches_table_pattern(schema: &str, name: &str, pattern: &str) -> bool {
+    let clean = pattern.trim();
+    if clean.is_empty() {
+        return true;
+    }
+    let qualified = format!("{schema}.{name}");
+    let target = if clean.contains('.') {
+        qualified.as_str()
+    } else {
+        name
+    };
+    if clean.contains('*') || clean.contains('?') {
+        glob_match_ci(clean, target)
+    } else {
+        target
+            .to_ascii_lowercase()
+            .contains(&clean.to_ascii_lowercase())
+    }
+}
+
+fn matches_table_filter(
+    schema: &str,
+    name: &str,
+    tables: &[String],
+    pattern: Option<&str>,
+) -> bool {
+    if tables.is_empty() && pattern.is_none() {
+        return true;
+    }
+    let exact_hit = tables.iter().any(|entry| {
+        let e = entry.trim();
+        if e.contains('.') {
+            format!("{schema}.{name}").eq_ignore_ascii_case(e)
+        } else {
+            name.eq_ignore_ascii_case(e)
+        }
+    });
+    exact_hit || pattern.is_some_and(|pat| matches_table_pattern(schema, name, pat))
+}
+
+fn summarize_table_meta(t: &DbTableMeta) -> Value {
+    json!({
+        "schema": t.schema,
+        "name": t.name,
+        "kind": t.kind,
+        "estimatedRows": t.estimated_rows,
+        "columnCount": t.columns.len(),
+        "indexCount": t.indexes.len(),
+        "foreignKeyCount": t.foreign_keys.len(),
+    })
+}
+
+fn format_schema_inspect_payload(
+    mut tree: DbSchemaTree,
+    tables: &[String],
+    pattern: Option<&str>,
+    summary_only: bool,
+) -> Result<Value, (i32, String)> {
+    let has_filter = !tables.is_empty() || pattern.is_some();
+    if has_filter {
+        for schema in &mut tree.schemas {
+            schema
+                .tables
+                .retain(|t| matches_table_filter(&t.schema, &t.name, tables, pattern));
+            schema
+                .views
+                .retain(|v| matches_table_filter(&v.schema, &v.name, tables, pattern));
+            schema.routines.clear();
+        }
+        tree.schemas
+            .retain(|s| !s.tables.is_empty() || !s.views.is_empty());
+    }
+    if !summary_only {
+        return serde_json::to_value(tree).map_err(|e| (-32000, e.to_string()));
+    }
+    let schemas: Vec<Value> = tree
+        .schemas
+        .iter()
+        .map(|s| {
+            let tbls: Vec<Value> = s.tables.iter().map(summarize_table_meta).collect();
+            let views: Vec<Value> = s.views.iter().map(summarize_table_meta).collect();
+            let routines: Vec<Value> = s
+                .routines
+                .iter()
+                .map(|r| json!({ "name": r.name, "kind": r.kind }))
+                .collect();
+            json!({
+                "schemaName": s.schema_name,
+                "tables": tbls,
+                "views": views,
+                "routines": routines,
+            })
+        })
+        .collect();
+    Ok(json!({
+        "connectionId": tree.connection_id,
+        "engine": tree.engine,
+        "databaseName": tree.database_name,
+        "fetchedAtEpoch": tree.fetched_at_epoch,
+        "summaryOnly": true,
+        "schemas": schemas,
     }))
 }
 
@@ -438,6 +601,82 @@ mod tests {
             .as_str()
             .unwrap_or("");
         assert!(ok_text.contains("\"ok\""));
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn db_schema_inspect_filters_tables_and_supports_summary_only() -> Result<(), AppError> {
+        let dir = std::env::temp_dir().join(format!("aiter-mcp-schema-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).map_err(|e| AppError::new(ErrorCode::FsError, e.to_string()))?;
+        let db_path = dir.join("dev.sqlite");
+        let conn = Connection::open(&db_path)
+            .map_err(|e| AppError::new(ErrorCode::DbError, e.to_string()))?;
+        conn.execute_batch(
+            "CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT);
+             CREATE TABLE order_items (id INTEGER PRIMARY KEY, order_id INTEGER);
+             CREATE TABLE audit_logs (id INTEGER PRIMARY KEY, body TEXT);",
+        )
+        .map_err(|e| AppError::new(ErrorCode::DbError, e.to_string()))?;
+
+        let secrets: Arc<dyn SecretStore> = Arc::new(InMemorySecretStore::default());
+        let ssh = Arc::new(SshHostService::new(dir.clone(), Arc::clone(&secrets)));
+        let tunnels = Arc::new(SshTunnelManager::new(ssh));
+        let mgr = DbManager::new(dir.clone(), secrets, tunnels);
+        mgr.save_connection(crate::contracts::DbConnectionSaveRequest {
+            config: DbConnectionConfig {
+                id: "dev-sql".to_string(),
+                name: "dev-sql".to_string(),
+                engine: DbEngine::Sqlite,
+                env_tag: DbEnvTag::Dev,
+                host: None,
+                port: None,
+                database: None,
+                username: None,
+                file_path: Some(db_path.to_string_lossy().to_string()),
+                ssl_mode: DbSslMode::Disable,
+                ca_cert_path: None,
+                ssh_host_id: None,
+                secret_ref_id: None,
+                tls_secret_ref_id: None,
+                read_only: false,
+                mcp_readonly_allowed: true,
+                pinned_project_roots: vec![],
+                workbench_visible: false,
+                redis_db: None,
+                extra_params: HashMap::new(),
+            },
+            password: None,
+            clear_password: false,
+            tls_passphrase: None,
+            clear_tls_passphrase: false,
+            discovered_source_id: None,
+        })?;
+
+        let filtered = handle_mcp_request(
+            &mgr,
+            r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"db_schema_inspect","arguments":{"connectionId":"dev-sql","tablePattern":"order_*","summaryOnly":true}}}"#,
+        )
+        .ok_or_else(|| AppError::new(ErrorCode::InternalError, "missing schema resp"))?;
+        let text = filtered["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or("");
+        assert!(text.contains("\"order_items\""));
+        assert!(!text.contains("\"users\""));
+        assert!(!text.contains("\"audit_logs\""));
+        assert!(text.contains("\"columnCount\":2"));
+        assert!(!text.contains("\"columns\":["));
+
+        let exact = handle_mcp_request(
+            &mgr,
+            r#"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"db_schema_inspect","arguments":{"connectionId":"dev-sql","tables":["users"]}}}"#,
+        )
+        .ok_or_else(|| AppError::new(ErrorCode::InternalError, "missing exact resp"))?;
+        let exact_text = exact["result"]["content"][0]["text"].as_str().unwrap_or("");
+        assert!(exact_text.contains("\"users\""));
+        assert!(exact_text.contains("\"email\""));
+        assert!(!exact_text.contains("\"order_items\""));
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())

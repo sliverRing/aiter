@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use crate::contracts::{
     OmniActionEvent, OmniAgentMessage, OmniAgentMessageKind, OmniAgentSendResult,
-    OmniBoardTaskResult, OmniBoardTaskStatus, OmniPaneSnapshot, OmniWhoamiResponse,
+    OmniBoardTaskResult, OmniBoardTaskStatus, OmniPaneMode, OmniPaneSnapshot, OmniWhoamiResponse,
 };
 use crate::services::omni::agent_bus::DEFAULT_LEASE_TTL_SECS;
 
@@ -302,6 +302,52 @@ impl OmniDispatcher {
         (messages, message_ids, delivered_panes)
     }
 
+    fn hydrate_direct_wake_targets(
+        &self,
+        host: &dyn OmniHostBridge,
+        targets: &mut [(String, OmniPaneSnapshot)],
+    ) {
+        let hydrate_timeout = self
+            .spawn_ready_timeout
+            .saturating_mul(2)
+            .max(Duration::from_millis(10));
+        for (win_label, pane) in targets {
+            if pane.mode == OmniPaneMode::ResumeSkeleton
+                && pane.pty_id.as_deref().is_none_or(|id| id.trim().is_empty())
+                && !pane.is_prod_locked
+                && self
+                    .hydrate_skeleton_pane(host, win_label, &pane.pane_id, hydrate_timeout)
+                    .is_ok()
+            {
+                if let Some((_, fresh)) = self.find_pane_snapshot(&pane.pane_id) {
+                    *pane = fresh;
+                }
+            }
+        }
+    }
+
+    fn dispatch_wake_plan(
+        &self,
+        hop_window: &str,
+        sender_label: &str,
+        kind_label: &str,
+        wake_plan: Option<super::dispatcher_bus_wake::WakePlan>,
+    ) -> (Vec<String>, Vec<String>, u32) {
+        if let Some(plan) = wake_plan {
+            let payload = format_wake_payload(sender_label, kind_label);
+            let (woken, hops) =
+                self.deliver_wake_notices(hop_window, &payload, plan.immediate, plan.current_hops);
+            let pending = self.spawn_deferred_wake_watchers(hop_window, &payload, plan.deferred);
+            return (woken, pending, hops);
+        }
+        let latest_human = self.mirror.latest_window_human_input_ms(hop_window);
+        (
+            Vec::new(),
+            Vec::new(),
+            self.bus.check_or_reset_hops(hop_window, latest_human),
+        )
+    }
+
     pub(super) fn handle_agent_send(
         &self,
         host: &dyn OmniHostBridge,
@@ -338,8 +384,11 @@ impl OmniDispatcher {
             .get_profile(&sender.pane_id)
             .map(|p| p.role)
             .or(sender.role);
-        let targets =
+        let mut targets =
             self.resolve_agent_targets(host, &to, &sender.window_label, &sender.pane_id, meta)?;
+        if !is_broadcast && wake_if_idle {
+            self.hydrate_direct_wake_targets(host, &mut targets);
+        }
 
         let sent_ms = Utc::now().timestamp_millis();
         let envelope = SendEnvelope {
@@ -369,21 +418,9 @@ impl OmniDispatcher {
         };
         self.bus.post_messages(messages);
 
-        let (woken_panes, wake_pending_panes, hop_count) = if let Some(plan) = wake_plan {
-            let sender_label = from_role.as_deref().unwrap_or(&sender.pane_id);
-            let payload = format_wake_payload(sender_label, kind_label);
-            let (woken, hops) =
-                self.deliver_wake_notices(&hop_window, &payload, plan.immediate, plan.current_hops);
-            let pending = self.spawn_deferred_wake_watchers(&hop_window, &payload, plan.deferred);
-            (woken, pending, hops)
-        } else {
-            let latest_human = self.mirror.latest_window_human_input_ms(&hop_window);
-            (
-                Vec::new(),
-                Vec::new(),
-                self.bus.check_or_reset_hops(&hop_window, latest_human),
-            )
-        };
+        let sender_label = from_role.as_deref().unwrap_or(&sender.pane_id);
+        let (woken_panes, wake_pending_panes, hop_count) =
+            self.dispatch_wake_plan(&hop_window, sender_label, kind_label, wake_plan);
 
         let reply = if let Some(secs) = wait_reply_secs {
             let cancel_guard = self.register_request_cancel(meta.mcp_request_id.as_deref());

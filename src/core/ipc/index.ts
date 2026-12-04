@@ -73,6 +73,7 @@ export {
   onMenuShortcutsModal,
   onOmniAction,
   onOmniDialoguePrompt,
+  onOmniLspQuery,
   onOmniNotify,
   onOmniReviewPrompt,
   onOpenProjectPath,
@@ -99,7 +100,12 @@ export {
   fsCreateEntry,
   fsFormatFile,
   fsFuzzySearch,
+  fsOpenInOs,
+  fsPrepareMediaPreview,
   fsReadDir,
+  fsReadExternalFile,
+  fsReadExternalFileChunk,
+  fsReadExternalImagePreview,
   fsReadFile,
   fsReadFileChunk,
   fsReadImagePreview,
@@ -130,7 +136,10 @@ export {
 } from './git';
 export {
   historyAiSessionBindLatest,
+  historyAiSessionDelete,
+  historyAiSessionFocusActive,
   historyAiSessionRead,
+  historyAiSessionsActive,
   historyAiSessionsScan,
   historyAiSessionTogglePin,
   historyCommandDelete,
@@ -148,6 +157,7 @@ export {
 export { lspDetect, lspRpcSend, lspStart, lspStop } from './lsp';
 export {
   omniDialogueReply,
+  omniLspReply,
   omniMirrorSync,
   omniReviewReply,
   omniWorkspaceSnapshot,

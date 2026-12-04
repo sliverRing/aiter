@@ -5,10 +5,10 @@ use tauri::{State, Window};
 use crate::contracts::{
     ContentReplaceRequest, ContentReplaceResult, ContentSearchRequest, ContentSearchResult,
     DirEntryNode, FileChunkReadResult, FileReadResult, FormatFileResult, FsEntryKind,
-    FuzzyFileMatch, ImagePreviewResult,
+    FuzzyFileMatch, ImagePreviewResult, MediaPreviewResult,
 };
 use crate::error::{AppError, ErrorCode};
-use crate::services::fs_format;
+use crate::services::{fs_format, fs_media};
 use crate::AppState;
 
 #[tauri::command]
@@ -99,12 +99,49 @@ pub async fn fs_reveal_in_os(
     project_root: String,
     rel_path: String,
 ) -> Result<(), AppError> {
+    if project_root == fs_media::EXTERNAL_FILE_ROOT {
+        return tauri::async_runtime::spawn_blocking(move || {
+            let target = fs_media::resolve_external_read_path(&rel_path)?;
+            tauri_plugin_opener::reveal_item_in_dir(&target)
+                .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))
+        })
+        .await
+        .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?;
+    }
     let provider = state
         .window_registry
         .resolve_fs_provider(Some(window.label()), &project_root)?;
     tauri::async_runtime::spawn_blocking(move || {
         let target = provider.resolve_local_path(&rel_path, true)?;
         tauri_plugin_opener::reveal_item_in_dir(&target)
+            .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))
+    })
+    .await
+    .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?
+}
+
+#[tauri::command]
+pub async fn fs_open_in_os(
+    window: Window,
+    state: State<'_, AppState>,
+    project_root: String,
+    rel_path: String,
+) -> Result<(), AppError> {
+    if project_root == fs_media::EXTERNAL_FILE_ROOT {
+        return tauri::async_runtime::spawn_blocking(move || {
+            let target = fs_media::resolve_external_read_path(&rel_path)?;
+            tauri_plugin_opener::open_path(&target, None::<&str>)
+                .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))
+        })
+        .await
+        .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?;
+    }
+    let provider = state
+        .window_registry
+        .resolve_fs_provider(Some(window.label()), &project_root)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let target = provider.resolve_local_path(&rel_path, true)?;
+        tauri_plugin_opener::open_path(&target, None::<&str>)
             .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))
     })
     .await
@@ -205,6 +242,74 @@ pub async fn fs_read_image_preview(
     tauri::async_runtime::spawn_blocking(move || provider.read_image_preview(&rel_path))
         .await
         .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?
+}
+
+#[tauri::command]
+pub async fn fs_read_external_file(abs_path: String) -> Result<FileReadResult, AppError> {
+    tauri::async_runtime::spawn_blocking(move || fs_media::read_external_file(&abs_path))
+        .await
+        .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?
+}
+
+#[tauri::command]
+pub async fn fs_read_external_file_chunk(
+    abs_path: String,
+    offset: Option<u64>,
+    max_bytes: Option<u32>,
+    from_end: bool,
+) -> Result<FileChunkReadResult, AppError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        fs_media::read_external_file_chunk(&abs_path, offset, max_bytes, from_end)
+    })
+    .await
+    .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?
+}
+
+#[tauri::command]
+pub async fn fs_read_external_image_preview(
+    abs_path: String,
+) -> Result<ImagePreviewResult, AppError> {
+    tauri::async_runtime::spawn_blocking(move || fs_media::read_external_image_preview(&abs_path))
+        .await
+        .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?
+}
+
+#[tauri::command]
+pub async fn fs_prepare_media_preview(
+    window: Window,
+    state: State<'_, AppState>,
+    project_root: String,
+    rel_path: String,
+) -> Result<MediaPreviewResult, AppError> {
+    let registry = std::sync::Arc::clone(&state.media_preview_registry);
+    if project_root == fs_media::EXTERNAL_FILE_ROOT {
+        return tauri::async_runtime::spawn_blocking(move || {
+            let target = fs_media::resolve_external_read_path(&rel_path)?;
+            let display_path = target.to_string_lossy().replace('\\', "/");
+            fs_media::prepare_media_preview_at_path(
+                &registry,
+                target,
+                display_path,
+                fs_media::MAX_MEDIA_PREVIEW_BYTES,
+            )
+        })
+        .await
+        .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?;
+    }
+    let provider = state
+        .window_registry
+        .resolve_fs_provider(Some(window.label()), &project_root)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let target = provider.resolve_local_path(&rel_path, true)?;
+        fs_media::prepare_media_preview_at_path(
+            &registry,
+            target,
+            rel_path,
+            fs_media::MAX_MEDIA_PREVIEW_BYTES,
+        )
+    })
+    .await
+    .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?
 }
 
 #[tauri::command]

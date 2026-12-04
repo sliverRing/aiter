@@ -42,10 +42,10 @@ aiter ctl notify --title "CI" "通过"  # 向 Aiter 发送任务完成通知
 
 ### CLI 预设与历史会话续接
 
-新建面板时可直接选择内置预设：**Claude Code**、**Codex CLI**、**Antigravity CLI**、**Aider**、**OpenCode** 或 **Default Shell**，也可以在设置中添加自定义 CLI：
+新建面板时可直接选择内置预设：**Claude Code**、**Codex CLI**、**Antigravity CLI**、**OpenCode** 或 **Default Shell**，也可以在设置中添加自定义 CLI：
 
 - 每个预设可单独配置启动参数、文件引用模板（如 `@{{relPath}}`）、行号区间模板（如 `@{{relPath}}:{{startLine}}-{{endLine}}`）以及换行转义序列。
-- 打开 `历史中心 (Cmd+Shift+H)`，Aiter 会只读扫描本机 **Claude Code、Codex CLI、OpenCode、Aider 与 Antigravity** 的历史对话记录，支持一键续接、只读回看、星标归档或跨项目新窗口恢复。
+- 打开 `历史中心 (Cmd+Shift+H)`，Aiter 会只读扫描本机 **Claude Code、Codex CLI、OpenCode 与 Antigravity** 的历史对话记录，支持一键续接、只读回看、星标归档或跨项目新窗口恢复。
 
 ---
 

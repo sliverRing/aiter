@@ -3,6 +3,7 @@ import { useEffect } from 'react';
 import {
   onOmniAction,
   onOmniDialoguePrompt,
+  onOmniLspQuery,
   onOmniNotify,
   onOmniReviewPrompt,
   subscribeTauriEvent,
@@ -10,6 +11,7 @@ import {
 } from '@/core/ipc';
 import { showToast } from '@/core/toast';
 import { useOmniStore } from '@/features/omni-ui';
+import { handleOmniLspQuery } from '@/features/peek';
 import { handleOmniAction, openOmniReviewTarget } from './handleOmniAction';
 
 export function useOmniActionListener(): void {
@@ -23,7 +25,10 @@ export function useOmniActionListener(): void {
       }),
       subscribeTauriEvent(onOmniReviewPrompt, (evt) => {
         useOmniStore.getState().pushReview(evt);
-        openOmniReviewTarget(evt.path, evt.diffMode);
+        openOmniReviewTarget(evt.path, evt.diffMode, evt.worktreeRoot);
+      }),
+      subscribeTauriEvent(onOmniLspQuery, (evt) => {
+        void handleOmniLspQuery(evt);
       }),
       subscribeTauriEvent(onOmniNotify, (evt) => {
         if (evt.paneId && (evt.stepTotal !== null || evt.level === 'progress')) {

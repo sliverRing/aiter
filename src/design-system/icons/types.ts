@@ -65,11 +65,10 @@ export const SEMANTIC_ICON_IDS = [
   'dock-right',
   'dock-bottom',
   'dock-float',
-  // CLI Presets (7)
+  // CLI Presets (6)
   'cli-claude',
   'cli-codex',
   'cli-antigravity',
-  'cli-aider',
   'cli-opencode',
   'cli-shell',
   'cli-custom',

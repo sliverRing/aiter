@@ -158,6 +158,7 @@ fn make_pane(pane_id: &str, tab_id: &str, pty_id: Option<&str>) -> OmniPaneMirro
         pty_id: pty_id.map(str::to_string),
         title: pane_id.to_string(),
         preset_id: pty_id.map(|_| "shell".to_string()),
+        ai_session_id: None,
         status: PaneStatus::Idle,
         live_cwd: Some("/tmp/repo".to_string()),
         worktree_root: None,
@@ -786,4 +787,47 @@ fn cancel_request_aborts_pane_wait_and_agent_inbox_promptly() {
             "{action}: {err} ({elapsed:?})"
         );
     }
+}
+
+#[test]
+fn pane_wait_treats_idle_and_waiting_compatibly() -> Result<(), String> {
+    let (mirror, pty, host, dispatcher) = make_harness(Duration::ZERO);
+    for (pty_id, pane_id, status) in [
+        ("pty-idle", "p-idle", PaneStatus::Idle),
+        ("pty-wait", "p-wait", PaneStatus::Waiting),
+    ] {
+        pty.set_runtime(PtyRuntimeSnapshot {
+            pty_id: pty_id.to_string(),
+            window_label: "main".to_string(),
+            pane_id: Some(pane_id.to_string()),
+            preset_id: Some("codex".to_string()),
+            ssh_host_id: None,
+            pid: Some(100),
+            live_cwd: Some("/tmp".to_string()),
+            status,
+            detected_ports: vec![],
+            last_command_exit_code: None,
+            buffer_cursor: 1,
+        });
+    }
+    let mut p_idle = make_pane("p-idle", "tab-1", Some("pty-idle"));
+    p_idle.status = PaneStatus::Idle;
+    let mut p_wait = make_pane("p-wait", "tab-1", Some("pty-wait"));
+    p_wait.status = PaneStatus::Waiting;
+    sync_main_window(&mirror, vec![p_idle, p_wait], 1_700_000_000_000);
+
+    for (pane_id, until) in [
+        ("p-idle", "idle"),
+        ("p-wait", "idle"),
+        ("p-wait", "waiting"),
+    ] {
+        let res = dispatcher.dispatch(
+            host.as_ref(),
+            "omni_pane_wait",
+            &json!({ "paneId": pane_id, "until": until, "timeoutSec": 1 }),
+            &OmniRequestMeta::default(),
+        )?;
+        assert_eq!(res["matched"], true, "{pane_id} -> {until}");
+    }
+    Ok(())
 }

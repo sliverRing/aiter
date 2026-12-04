@@ -7,8 +7,11 @@ import type {
   GitHunkAction,
   PeekViewMode,
 } from '@/core/contracts/generated';
-import { useI18n } from '@/core/i18n';
+import { formatAppError, useI18n } from '@/core/i18n';
+import { fsOpenInOs, fsRevealInOs, normalizeIpcError } from '@/core/ipc';
 import { getShortcutKeycaps } from '@/core/shortcuts/registry';
+import { showToast } from '@/core/toast';
+import { FileTypeIcon, SkinIcon } from '@/design-system/icons';
 import { encodeTooltipKeys } from '@/design-system/primitives';
 import { useSkinStore } from '@/skins';
 import type { EditorCursorInfo } from './CodeMirrorEditor';
@@ -17,11 +20,12 @@ import { parseUnifiedPatchHunks } from './diffHunks';
 import { ImagePreview } from './ImagePreview';
 import type { LspUiStatus } from './lspClient';
 import { MarkdownPreview } from './MarkdownPreview';
+import { MediaPreview } from './MediaPreview';
 import { resolvePreviewKind } from './previewHelpers';
 import { type FeedTargetPane, SelectionFeedCapsule } from './SelectionFeedCapsule';
 import { StructuredPreview } from './StructuredPreview';
 import type { PeekDiffLayout, PeekSelection } from './store';
-import type { LargeFileChunkState } from './tabHelpers';
+import { basenameOfPath, type LargeFileChunkState } from './tabHelpers';
 
 const LazyCodeMirrorEditor = lazy(() => import('./CodeMirrorEditor'));
 const LazyCodeMirrorDiffView = lazy(() => import('./CodeMirrorDiffView'));
@@ -41,9 +45,11 @@ export interface GlassPeekBodyProps {
   commitShortHash?: string | null | undefined;
   markdownSplit?: boolean | undefined;
   chunkState?: LargeFileChunkState | null | undefined;
+  isRemoteSftp?: boolean | undefined;
   disableLsp?: boolean | undefined;
   forceReadOnly?: boolean | undefined;
   prodLockBanner?: ReactNode | undefined;
+  externalFileBanner?: ReactNode | undefined;
   wordWrap: boolean;
   formatting: boolean;
   loading: boolean;
@@ -85,9 +91,11 @@ export function GlassPeekBody({
   commitShortHash = null,
   markdownSplit = false,
   chunkState = null,
+  isRemoteSftp = false,
   disableLsp = false,
   forceReadOnly = false,
   prodLockBanner,
+  externalFileBanner,
   wordWrap,
   formatting,
   loading,
@@ -118,6 +126,7 @@ export function GlassPeekBody({
   onOpenRelPath,
 }: GlassPeekBodyProps) {
   const { t } = useI18n();
+  const packId = useSkinStore((s) => s.activeSkin.icons.packId);
   const vimMode = useSkinStore((s) => s.editorVimMode);
   const lspEnabled = useSkinStore((s) => s.lspEnabled) && !disableLsp;
   const [lspStatus, setLspStatus] = useState<LspUiStatus>({ state: 'off' });
@@ -180,6 +189,7 @@ export function GlassPeekBody({
   return (
     <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
       {prodLockBanner}
+      {externalFileBanner}
       {diskChangedWhileDirty ? (
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-subtle bg-active/45 px-3 py-1.5 text-[11px] text-primary">
           <span>{t('peek.diskConflictBanner')}</span>
@@ -369,8 +379,47 @@ export function GlassPeekBody({
             {error}
           </div>
         ) : isBinary ? (
-          <div className="flex h-full items-center justify-center px-6 text-center text-[12px] text-muted">
-            {t('peek.binaryUnsupported')}
+          <div className="flex h-full items-center justify-center p-6">
+            <div className="flex max-w-md flex-col items-center gap-3 rounded-skin-md border border-subtle bg-sidebar/40 px-6 py-5 text-center">
+              <div className="flex h-10 w-10 items-center justify-center rounded-skin-md bg-active/50">
+                <FileTypeIcon fileName={basenameOfPath(relPath)} size={16} />
+              </div>
+              <div className="max-w-full truncate font-mono text-[12px] font-medium text-primary">
+                {basenameOfPath(relPath)}
+              </div>
+              <div className="flex items-center gap-2 font-mono text-[10.5px] text-muted">
+                <span>{langLabel}</span>
+                {fileData?.byteSize ? <span>{formatByteLabel(fileData.byteSize)}</span> : null}
+              </div>
+              <div className="text-[11.5px] text-secondary">{t('peek.binaryFallbackHint')}</div>
+              {!isRemoteSftp ? (
+                <div className="flex items-center gap-1.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void fsOpenInOs(projectRoot, relPath).catch((err: unknown) =>
+                        showToast(formatAppError(normalizeIpcError(err), t), 'error'),
+                      )
+                    }
+                    className="glass-pill inline-flex h-[24px] cursor-pointer items-center gap-1 rounded-skin-sm px-2.5 text-[11px] font-medium text-secondary hover:border-strong hover:text-primary"
+                  >
+                    <span>{t('peek.openInOsBtn')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void fsRevealInOs(projectRoot, relPath).catch((err: unknown) =>
+                        showToast(formatAppError(normalizeIpcError(err), t), 'error'),
+                      )
+                    }
+                    className="glass-pill inline-flex h-[24px] cursor-pointer items-center gap-1 rounded-skin-sm px-2.5 text-[11px] font-medium text-secondary hover:border-strong hover:text-primary"
+                  >
+                    <SkinIcon name="reveal-os" size={14} packId={packId} />
+                    <span>{t('peek.revealInOsBtn')}</span>
+                  </button>
+                </div>
+              ) : null}
+            </div>
           </div>
         ) : (
           <Suspense
@@ -438,8 +487,16 @@ export function GlassPeekBody({
                   projectRoot={projectRoot}
                   relPath={relPath}
                   kind={previewKind}
+                  isRemoteSftp={isRemoteSftp}
                   svgContent={draftContent}
                   svgByteSize={fileData?.byteSize}
+                />
+              ) : isRichPreview && (previewKind === 'video' || previewKind === 'audio') ? (
+                <MediaPreview
+                  projectRoot={projectRoot}
+                  relPath={relPath}
+                  kind={previewKind}
+                  isRemoteSftp={isRemoteSftp}
                 />
               ) : isRichPreview && (previewKind === 'csv' || previewKind === 'json') ? (
                 <StructuredPreview kind={previewKind} relPath={relPath} content={draftContent} />

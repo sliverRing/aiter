@@ -7,6 +7,7 @@ export type { DropZone, SplitSnapSide } from './floatingLayout';
 export { clampFloatingRect, detectDropZone } from './floatingLayout';
 export { GlassPeekPanel } from './GlassPeekPanel';
 export { lspClient } from './lspClient';
+export { handleOmniLspQuery } from './lspOmniInspect';
 export { MarkdownPreview } from './MarkdownPreview';
 export { openWorkspaceFile } from './openWorkspaceFile';
 export { StructuredPreview } from './StructuredPreview';
@@ -15,6 +16,7 @@ export { usePeekStore } from './store';
 export type { DocumentSymbol, DocumentSymbolKind } from './symbolOutline';
 export { extractDocumentSymbols } from './symbolOutline';
 export type { DbGlassTabKind, DbGlassTabMeta, GlassTabState } from './tabHelpers';
+export { EXTERNAL_FILE_ROOT, isExternalFileRoot } from './tabHelpers';
 export type { WorkbenchSurfaceKind } from './useActiveWorkbenchTab';
 export {
   setActiveWorkbenchSurface,

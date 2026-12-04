@@ -11,7 +11,7 @@ use crate::services::env_probe::{
 use crate::services::fs_service;
 use crate::services::platform::background_command;
 
-const MAX_IMAGE_PREVIEW_BYTES: u64 = 8 * 1024 * 1024;
+pub const MAX_IMAGE_PREVIEW_BYTES: u64 = 20 * 1024 * 1024;
 const BASE64_ALPHABET: &[u8; 64] =
     b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -72,6 +72,19 @@ pub fn read_image_preview(
         )
     })?;
     let (canon_root, target) = fs_service::resolve_safe_path(project_root, rel_path, true)?;
+    let norm_rel = target
+        .strip_prefix(&canon_root)
+        .unwrap_or(&target)
+        .to_string_lossy()
+        .replace('\\', "/");
+    read_image_preview_at_path(&target, norm_rel, mime)
+}
+
+pub(crate) fn read_image_preview_at_path(
+    target: &Path,
+    norm_rel: String,
+    mime: &str,
+) -> Result<ImagePreviewResult, AppError> {
     if !target.is_file() {
         return Err(AppError::new(
             ErrorCode::InvalidInput,
@@ -79,21 +92,16 @@ pub fn read_image_preview(
         ));
     }
     let meta =
-        fs::metadata(&target).map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?;
+        fs::metadata(target).map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?;
     let byte_size = meta.len();
     if byte_size > MAX_IMAGE_PREVIEW_BYTES {
         return Err(AppError::new(
             ErrorCode::InvalidInput,
-            "Image exceeds 8MB preview limit",
+            "Image exceeds 20MB preview limit",
         ));
     }
     let bytes =
-        fs::read(&target).map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?;
-    let norm_rel = target
-        .strip_prefix(&canon_root)
-        .unwrap_or(&target)
-        .to_string_lossy()
-        .replace('\\', "/");
+        fs::read(target).map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?;
     let data_url = format!("data:{mime};base64,{}", encode_base64(&bytes));
     Ok(ImagePreviewResult {
         rel_path: norm_rel,

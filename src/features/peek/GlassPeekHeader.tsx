@@ -9,7 +9,7 @@ import {
   useHorizontalTabStrip,
 } from '@/design-system/primitives';
 import { useSkinStore } from '@/skins';
-import { isBinaryImagePath, resolvePreviewKind } from './previewHelpers';
+import { isBinaryMediaPath, resolvePreviewKind } from './previewHelpers';
 import type { PeekDiffLayout } from './store';
 
 export interface GlassPeekHeaderProps {
@@ -19,6 +19,7 @@ export interface GlassPeekHeaderProps {
   saving: boolean;
   hasGitChange: boolean;
   isRemoteSftp?: boolean | undefined;
+  isExternalFile?: boolean | undefined;
   viewMode: PeekViewMode;
   diffLayout: PeekDiffLayout;
   diffScope?: GitDiffScope | undefined;
@@ -46,6 +47,7 @@ export function GlassPeekHeader({
   saving,
   hasGitChange,
   isRemoteSftp = false,
+  isExternalFile = false,
   viewMode,
   diffLayout,
   diffScope = 'head',
@@ -68,7 +70,7 @@ export function GlassPeekHeader({
   const { t } = useI18n();
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
   const previewKind = resolvePreviewKind(relPath);
-  const hideCodeTab = isBinaryImagePath(relPath);
+  const hideCodeTab = isBinaryMediaPath(relPath);
   const headerStrip = useHorizontalTabStrip({
     activeId: viewMode,
     itemCount: secondaryTabOptions?.length ?? 0,
@@ -119,7 +121,7 @@ export function GlassPeekHeader({
                     },
                   ]
                 : []),
-              ...(!isRemoteSftp
+              ...(!isRemoteSftp && !isExternalFile
                 ? [
                     {
                       id: 'diff' as const,

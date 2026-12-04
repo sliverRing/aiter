@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -18,9 +18,8 @@ use crate::services::pty_service::agy_log_path_for_pty;
 
 use super::ai_parsers::{clean_single_line, cwd_matches_root, parse_session_file, truncate_chars};
 use super::ai_parsers_extra::{
-    discover_known_project_roots, extract_active_agy_conversation_from_log, load_antigravity_hints,
-    parse_aider_slice_file, parse_antigravity_jsonl, read_opencode_session_messages,
-    split_aider_history_sessions, summarize_opencode_messages,
+    extract_active_agy_conversation_from_log, load_antigravity_hints, parse_antigravity_jsonl,
+    read_opencode_session_messages, summarize_opencode_messages,
 };
 use super::db::{build_fts_query, map_sqlite_err};
 
@@ -31,7 +30,6 @@ pub fn cli_kind_str(kind: SessionCliKind) -> &'static str {
         SessionCliKind::Claude => "claude",
         SessionCliKind::Codex => "codex",
         SessionCliKind::Antigravity => "antigravity",
-        SessionCliKind::Aider => "aider",
         SessionCliKind::Opencode => "opencode",
     }
 }
@@ -40,7 +38,6 @@ pub fn parse_cli_kind(raw: &str) -> SessionCliKind {
     match raw {
         "codex" => SessionCliKind::Codex,
         "antigravity" => SessionCliKind::Antigravity,
-        "aider" => SessionCliKind::Aider,
         "opencode" => SessionCliKind::Opencode,
         _ => SessionCliKind::Claude,
     }
@@ -251,15 +248,10 @@ pub struct StagedAiSessionUpsert {
 
 pub struct AiScanSnapshot {
     pub known_mtimes: HashMap<String, i64>,
-    pub aider_mtimes: HashMap<String, i64>,
-    pub known_roots: Vec<String>,
+    pub deleted_keys: HashSet<(String, String)>,
 }
 
-pub fn load_scan_snapshot(
-    conn: &Connection,
-    data_dir: &Path,
-    extra_roots: &[String],
-) -> AiScanSnapshot {
+pub fn load_scan_snapshot(conn: &Connection) -> AiScanSnapshot {
     let mut known_mtimes = HashMap::new();
     if let Ok(mut stmt) =
         conn.prepare("SELECT source_path, source_mtime FROM ai_sessions WHERE cwd != ''")
@@ -271,28 +263,24 @@ pub fn load_scan_snapshot(
             }
         }
     }
-    let mut aider_mtimes = HashMap::new();
-    if let Ok(mut stmt) = conn.prepare(
-        "SELECT cwd, MAX(source_mtime) FROM ai_sessions WHERE cli_type = 'aider' GROUP BY cwd",
-    ) {
-        if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+    let mut deleted_keys = HashSet::new();
+    if let Ok(mut stmt) = conn.prepare("SELECT cli_type, session_id FROM deleted_ai_sessions") {
+        if let Ok(rows) =
+            stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
         {
-            for (cwd, mt) in rows.flatten() {
-                aider_mtimes.insert(cwd, mt);
+            for (cli, sid) in rows.flatten() {
+                deleted_keys.insert((cli, sid));
             }
         }
     }
-    let known_roots = discover_known_project_roots(conn, data_dir, extra_roots);
     AiScanSnapshot {
         known_mtimes,
-        aider_mtimes,
-        known_roots,
+        deleted_keys,
     }
 }
 
 pub fn collect_changed_ai_sessions(
     home_dir: &Path,
-    data_dir: &Path,
     snap: &AiScanSnapshot,
 ) -> Vec<StagedAiSessionUpsert> {
     let mut out = Vec::new();
@@ -335,6 +323,12 @@ pub fn collect_changed_ai_sessions(
             continue;
         };
         let cli_str = cli_kind_str(parsed.cli_type).to_string();
+        if snap
+            .deleted_keys
+            .contains(&(cli_str.clone(), parsed.session_id.clone()))
+        {
+            continue;
+        }
         let row_id = format!("{cli_str}:{}", parsed.session_id);
         out.push(StagedAiSessionUpsert {
             row_id,
@@ -351,34 +345,12 @@ pub fn collect_changed_ai_sessions(
         });
     }
 
-    let slices_dir = data_dir.join("aider-slices");
-    for repo in &snap.known_roots {
-        let hist_path = Path::new(repo).join(".aider.chat.history.md");
-        if !hist_path.is_file() {
-            continue;
-        }
-        let mtime = file_mtime_secs(&hist_path);
-        if snap.aider_mtimes.get(repo) == Some(&mtime) {
-            continue;
-        }
-        for (slice_path, parsed) in split_aider_history_sessions(&hist_path, repo, &slices_dir) {
-            out.push(StagedAiSessionUpsert {
-                row_id: format!("aider:{}", parsed.session_id),
-                cli_str: "aider".to_string(),
-                session_id: parsed.session_id,
-                cwd: parsed.cwd,
-                git_branch: None,
-                title: parsed.title,
-                preview: parsed.preview,
-                message_count: i64::from(parsed.message_count),
-                source_path: slice_path.to_string_lossy().to_string(),
-                updated_at: parsed.updated_at,
-                source_mtime: mtime,
-            });
-        }
-    }
-
     collect_opencode_upserts(home_dir, &mut out);
+    out.retain(|item| {
+        !snap
+            .deleted_keys
+            .contains(&(item.cli_str.clone(), item.session_id.clone()))
+    });
     out
 }
 
@@ -392,6 +364,16 @@ pub fn apply_staged_ai_sessions(
     let tx = conn.transaction().map_err(|err| map_sqlite_err(&err))?;
     let mut updated_count = 0u32;
     for item in upserts {
+        let is_deleted: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM deleted_ai_sessions WHERE cli_type = ?1 AND session_id = ?2)",
+                params![item.cli_str, item.session_id],
+                |r| r.get(0),
+            )
+            .map_err(|err| map_sqlite_err(&err))?;
+        if is_deleted {
+            continue;
+        }
         tx.execute(
             "INSERT INTO ai_sessions (id, cli_type, session_id, cwd, git_branch, title, preview, message_count, source_path, archived_path, pinned, updated_at, source_mtime)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, 0, ?10, ?11)
@@ -435,14 +417,9 @@ pub fn apply_staged_ai_sessions(
     Ok(updated_count)
 }
 
-pub fn scan_ai_sessions(
-    conn: &mut Connection,
-    home_dir: &Path,
-    data_dir: &Path,
-    extra_roots: &[String],
-) -> Result<u32, AppError> {
-    let snap = load_scan_snapshot(conn, data_dir, extra_roots);
-    let staged = collect_changed_ai_sessions(home_dir, data_dir, &snap);
+pub fn scan_ai_sessions(conn: &mut Connection, home_dir: &Path) -> Result<u32, AppError> {
+    let snap = load_scan_snapshot(conn);
+    let staged = collect_changed_ai_sessions(home_dir, &snap);
     apply_staged_ai_sessions(conn, &staged)
 }
 
@@ -539,7 +516,8 @@ pub fn query_ai_sessions(
                 "SELECT s.id, s.cli_type, s.session_id, s.cwd, s.git_branch, s.title, s.preview, s.message_count, s.archived_path, s.pinned, s.updated_at
                  FROM ai_sessions s
                  JOIN ai_sessions_fts f ON f.id = s.id
-                 WHERE ai_sessions_fts MATCH ?1 AND s.cli_type IN ('claude', 'codex', 'antigravity', 'aider', 'opencode') AND (?2 IS NULL OR s.cli_type = ?2)
+                 WHERE ai_sessions_fts MATCH ?1 AND s.cli_type IN ('claude', 'codex', 'antigravity', 'opencode') AND (?2 IS NULL OR s.cli_type = ?2)
+                   AND NOT EXISTS (SELECT 1 FROM deleted_ai_sessions d WHERE d.cli_type = s.cli_type AND d.session_id = s.session_id)
                  ORDER BY s.pinned DESC, s.updated_at DESC
                  LIMIT 300",
             )
@@ -554,7 +532,8 @@ pub fn query_ai_sessions(
             .prepare(
                 "SELECT id, cli_type, session_id, cwd, git_branch, title, preview, message_count, archived_path, pinned, updated_at
                  FROM ai_sessions
-                 WHERE cli_type IN ('claude', 'codex', 'antigravity', 'aider', 'opencode') AND (?1 IS NULL OR cli_type = ?1)
+                 WHERE cli_type IN ('claude', 'codex', 'antigravity', 'opencode') AND (?1 IS NULL OR cli_type = ?1)
+                   AND NOT EXISTS (SELECT 1 FROM deleted_ai_sessions d WHERE d.cli_type = ai_sessions.cli_type AND d.session_id = ai_sessions.session_id)
                  ORDER BY pinned DESC, updated_at DESC
                  LIMIT 300",
             )
@@ -633,9 +612,6 @@ pub fn read_ai_session_detail(
         SessionCliKind::Antigravity => {
             let hints = load_antigravity_hints(home_dir);
             parse_antigravity_jsonl(&target, &hints).map_or_else(Vec::new, |p| p.messages)
-        }
-        SessionCliKind::Aider => {
-            parse_aider_slice_file(&target, &summary.cwd).map_or_else(Vec::new, |p| p.messages)
         }
         SessionCliKind::Claude | SessionCliKind::Codex => {
             let codex_titles = load_codex_title_map(home_dir);
@@ -766,12 +742,10 @@ fn normalize_prompt_match_key(raw: &str) -> String {
 pub fn bind_pane_ai_session(
     conn: &mut Connection,
     home_dir: &Path,
-    data_dir: &Path,
     temp_root: &Path,
     req: &AiSessionBindRequest,
 ) -> Result<Option<AiSessionSummary>, AppError> {
-    let extra = [req.cwd.clone()];
-    let _ = scan_ai_sessions(conn, home_dir, data_dir, &extra);
+    let _ = scan_ai_sessions(conn, home_dir);
 
     // 1. Authoritative per-PTY Antigravity `--log-file` conversation tracking.
     if req.cli_type == SessionCliKind::Antigravity {

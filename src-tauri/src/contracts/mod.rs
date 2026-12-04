@@ -10,6 +10,7 @@ pub mod layout;
 pub mod lsp;
 pub mod omni;
 pub mod omni_bus;
+pub mod omni_ops;
 pub mod peek;
 pub mod peer_link;
 pub mod platform;
@@ -32,6 +33,7 @@ pub use layout::*;
 pub use lsp::*;
 pub use omni::*;
 pub use omni_bus::*;
+pub use omni_ops::*;
 pub use peek::*;
 pub use peer_link::*;
 pub use platform::*;
@@ -49,10 +51,11 @@ mod bindings {
     use crate::error::{AppErrorPayload, ErrorCode};
 
     use super::{
-        AgentAttentionKind, AgentStatusState, AiSessionBindRequest, AiSessionDetail,
-        AiSessionMessage, AiSessionSummary, AppSettings, BackgroundCoverage, BackgroundFit,
-        BackgroundMediaKind, BackgroundMediaMeta, CellMutation, CliIconId, CliInstallStatus,
-        CliPreset, CommandHistoryEntry, ContentReplaceFileSummary, ContentReplaceRequest,
+        ActiveAiSessionLocation, AgentAttentionKind, AgentStatusState, AiSessionBindRequest,
+        AiSessionDeleteOutcome, AiSessionDeleteResult, AiSessionDetail, AiSessionMessage,
+        AiSessionSummary, AppSettings, BackgroundCoverage, BackgroundFit, BackgroundMediaKind,
+        BackgroundMediaMeta, CellMutation, CliIconId, CliInstallStatus, CliPreset,
+        CommandHistoryEntry, ContentReplaceFileSummary, ContentReplaceRequest,
         ContentReplaceResult, ContentSearchFileGroup, ContentSearchMatch, ContentSearchRequest,
         ContentSearchResult, CtlCommandEvent, DbCellType, DbCellValue, DbColumnMeta,
         DbCompetitorApp, DbConnectionConfig, DbConnectionSaveRequest, DbConnectionTestResult,
@@ -78,24 +81,29 @@ mod bindings {
         IdeContextSyncRequest, IdeDiagnosticItem, IdeSelectionRange, ImagePreviewResult,
         InstallRecipe, KvmCorner, KvmEdgeSide, KvmModifierProfile, LayoutCommandEvent,
         LocalePreference, LoginStartupStatus, LspDetectItem, LspRpcRecvEvent, LspServerId,
-        LspStartResult, MutationReceipt, OmniActionEvent, OmniAgentInboxResult, OmniAgentMessage,
-        OmniAgentMessageKind, OmniAgentProfile, OmniAgentSendResult, OmniBoardTask,
-        OmniBoardTaskResult, OmniBoardTaskStatus, OmniContextInspectResult, OmniDialogueAskResult,
-        OmniDialogueKind, OmniDialogueOption, OmniDialoguePromptEvent, OmniDialogueReplyRequest,
-        OmniFileLease, OmniFileLeaseConflict, OmniFileLeaseResult, OmniGlassSnapshot,
-        OmniGlassTabSummary, OmniNotifyEvent, OmniPaneMirrorInput, OmniPaneMode,
-        OmniPaneReadResult, OmniPaneSendResult, OmniPaneSnapshot, OmniPaneSpawnResult,
-        OmniPaneWaitResult, OmniReviewLineComment, OmniReviewPromptEvent, OmniReviewReplyRequest,
-        OmniReviewResult, OmniSplitNode, OmniTabMirror, OmniWhoamiResponse,
-        OmniWindowMirrorSyncRequest, OmniWindowSnapshot, OmniWorkspaceSnapshot, PairingSessionView,
-        PaneStatus, PathRegisterPlan, PathRegisterResult, PeekDetachedClosedEvent, PeekInjectEvent,
-        PeekInjectKind, PeekOpenFileEvent, PeekViewMode, PeerBeamItem, PeerBeamKind,
-        PeerBeamSendRequest, PeerCapabilityScope, PeerGrantUpdateRequest, PeerKvmStatus,
-        PeerLatencyUpdate, PeerLinkStatusSnapshot, PeerPairingDirection, PeerPairingPhase,
-        PeerRouteKind, PlatformStatus, PresetInstallRecipes, ProgressState, ProjectConfig,
-        ProjectConfigPatch, ProjectLastLayout, ProjectSummary, PromptSnippet, PtyExitEvent,
-        PtyOscCwdEvent, PtyProgress, PtySpawnRequest, PtySpawnResponse, PtyStatusEvent,
-        PtyTailResponse, QueryColumnMeta, QueryResultSet, RemoteSendToAiEvent, SavedClipboardImage,
+        LspStartResult, MediaPreviewKind, MediaPreviewResult, MutationReceipt, OmniActionEvent,
+        OmniAgentInboxResult, OmniAgentMessage, OmniAgentMessageKind, OmniAgentProfile,
+        OmniAgentSendResult, OmniBoardTask, OmniBoardTaskResult, OmniBoardTaskStatus,
+        OmniCommandBlock, OmniContextInspectResult, OmniDialogueAskResult, OmniDialogueKind,
+        OmniDialogueOption, OmniDialoguePromptEvent, OmniDialogueReplyRequest, OmniFileLease,
+        OmniFileLeaseConflict, OmniFileLeaseResult, OmniGlassSnapshot, OmniGlassTabSummary,
+        OmniListPresetsResult, OmniLspLocationItem, OmniLspQueryEvent, OmniLspQueryKind,
+        OmniLspQueryReplyRequest, OmniLspQueryResult, OmniNotifyEvent, OmniPaneHydrateResult,
+        OmniPaneMirrorInput, OmniPaneMode, OmniPaneReadResult, OmniPaneSendResult,
+        OmniPaneSnapshot, OmniPaneSpawnResult, OmniPaneWaitResult, OmniPresetInfo,
+        OmniReviewLineComment, OmniReviewPromptEvent, OmniReviewReplyRequest, OmniReviewResult,
+        OmniSharedContextEntry, OmniSharedContextResult, OmniSplitNode, OmniTabMirror,
+        OmniWhoamiResponse, OmniWindowMirrorSyncRequest, OmniWindowSnapshot, OmniWorkspaceSnapshot,
+        OmniWorktreeEntry, OmniWorktreeListResult, OmniWorktreeMergeCheckResult,
+        OmniWorktreeMergeResult, PairingSessionView, PaneStatus, PathRegisterPlan,
+        PathRegisterResult, PeekDetachedClosedEvent, PeekInjectEvent, PeekInjectKind,
+        PeekOpenFileEvent, PeekViewMode, PeerBeamItem, PeerBeamKind, PeerBeamSendRequest,
+        PeerCapabilityScope, PeerGrantUpdateRequest, PeerKvmStatus, PeerLatencyUpdate,
+        PeerLinkStatusSnapshot, PeerPairingDirection, PeerPairingPhase, PeerRouteKind,
+        PlatformStatus, PresetInstallRecipes, ProgressState, ProjectConfig, ProjectConfigPatch,
+        ProjectLastLayout, ProjectSummary, PromptSnippet, PtyExitEvent, PtyOscCwdEvent,
+        PtyProgress, PtySpawnRequest, PtySpawnResponse, PtyStatusEvent, PtyTailResponse,
+        QueryColumnMeta, QueryResultSet, RemoteSendToAiEvent, SavedClipboardImage,
         SavedWindowEntry, SessionCliKind, SftpBindHostResult, SftpTransferResult, SkinDefinition,
         SplitLayoutNode, SshAuthMethod, SshConfigHostPatchRequest, SshDiscoveredHost, SshEnvTag,
         SshHostConfig, SshHostRole, SshHostSaveRequest, SshHostSource, SshHostStats,
@@ -141,6 +149,8 @@ mod bindings {
         ContentReplaceFileSummary::export_all(&cfg)?;
         ContentReplaceResult::export_all(&cfg)?;
         ImagePreviewResult::export_all(&cfg)?;
+        MediaPreviewKind::export_all(&cfg)?;
+        MediaPreviewResult::export_all(&cfg)?;
         FormatFileResult::export_all(&cfg)?;
         LayoutCommandEvent::export_all(&cfg)?;
         LocalePreference::export_all(&cfg)?;
@@ -182,6 +192,9 @@ mod bindings {
         AiSessionBindRequest::export_all(&cfg)?;
         AiSessionMessage::export_all(&cfg)?;
         AiSessionDetail::export_all(&cfg)?;
+        ActiveAiSessionLocation::export_all(&cfg)?;
+        AiSessionDeleteOutcome::export_all(&cfg)?;
+        AiSessionDeleteResult::export_all(&cfg)?;
         CommandHistoryEntry::export_all(&cfg)?;
         DraftHistoryEntry::export_all(&cfg)?;
         HotExitTabEntry::export_all(&cfg)?;
@@ -331,6 +344,9 @@ mod bindings {
         OmniWindowSnapshot::export_all(&cfg)?;
         OmniWorkspaceSnapshot::export_all(&cfg)?;
         OmniWhoamiResponse::export_all(&cfg)?;
+        OmniPresetInfo::export_all(&cfg)?;
+        OmniListPresetsResult::export_all(&cfg)?;
+        OmniCommandBlock::export_all(&cfg)?;
         OmniPaneReadResult::export_all(&cfg)?;
         OmniContextInspectResult::export_all(&cfg)?;
         OmniPaneSendResult::export_all(&cfg)?;
@@ -358,6 +374,18 @@ mod bindings {
         OmniFileLease::export_all(&cfg)?;
         OmniFileLeaseConflict::export_all(&cfg)?;
         OmniFileLeaseResult::export_all(&cfg)?;
+        OmniSharedContextEntry::export_all(&cfg)?;
+        OmniSharedContextResult::export_all(&cfg)?;
+        OmniPaneHydrateResult::export_all(&cfg)?;
+        OmniWorktreeEntry::export_all(&cfg)?;
+        OmniWorktreeListResult::export_all(&cfg)?;
+        OmniWorktreeMergeCheckResult::export_all(&cfg)?;
+        OmniWorktreeMergeResult::export_all(&cfg)?;
+        OmniLspQueryKind::export_all(&cfg)?;
+        OmniLspLocationItem::export_all(&cfg)?;
+        OmniLspQueryEvent::export_all(&cfg)?;
+        OmniLspQueryReplyRequest::export_all(&cfg)?;
+        OmniLspQueryResult::export_all(&cfg)?;
         Ok(())
     }
 }

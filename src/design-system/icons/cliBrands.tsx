@@ -7,7 +7,6 @@ export const CLI_BRAND_LABELS: Record<CliIconId, string> = {
   'cli-claude': 'Claude Code',
   'cli-codex': 'Codex CLI',
   'cli-antigravity': 'Antigravity CLI',
-  'cli-aider': 'Aider',
   'cli-opencode': 'OpenCode',
   'cli-shell': 'Shell',
   'cli-custom': 'Custom CLI',
@@ -35,13 +34,6 @@ export function renderCliBrandPaths(icon: CliIconId): ReactNode {
     case 'cli-antigravity':
       return (
         <path d="M19.94 20.59c1.09.82 2.73.27 1.23-1.23C16.67 15 17.62 3 12.03 3S7.39 15 2.89 19.36c-1.64 1.64.14 2.05 1.23 1.23c4.23-2.86 3.95-7.91 7.91-7.91s3.68 5.05 7.91 7.91Z" />
-      );
-    case 'cli-aider':
-      return (
-        <>
-          <path d="M10.8 3.6h2.4l6.7 16.8h-3.1L12 7.9 7.2 20.4H4.1L10.8 3.6Z" />
-          <rect x="8.6" y="14.6" width="6.8" height="2.5" rx="0.7" opacity={0.68} />
-        </>
       );
     case 'cli-opencode':
       return (

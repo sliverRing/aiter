@@ -620,15 +620,6 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
       args: [],
       resumeArgs: ['--continue'],
     };
-    const aiderPreset: CliPreset = {
-      ...CODEX_PRESET,
-      id: 'aider',
-      name: 'Aider',
-      shortLabel: 'Aider',
-      command: 'aider',
-      args: [],
-      resumeArgs: ['--restore-chat-history'],
-    };
     const opencodePreset: CliPreset = {
       ...CODEX_PRESET,
       id: 'opencode',
@@ -642,12 +633,6 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
       '--resume',
       'conv-agy-1',
     ]);
-    expect(createLaunchSpec(aiderPreset, true, undefined, 'latest:abc', false).args).toEqual([
-      '--restore-chat-history',
-    ]);
-    expect(
-      createLaunchSpec(aiderPreset, true, undefined, '/tmp/aider-slice-0.md', false).args,
-    ).toEqual(['--restore-chat-history', '--chat-history-file', '/tmp/aider-slice-0.md']);
     expect(createLaunchSpec(opencodePreset, true, undefined, 'ses_1', false).args).toEqual([
       '--session',
       'ses_1',
@@ -722,6 +707,63 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
     const newPane = useTerminalStore.getState().panes[secondTab.focusedPaneId];
     expect(newPane?.launchSpec?.command).toBeNull();
     expect(newPane?.launchSpec?.installTarget?.recipeId).toBe('codex-npm');
+  });
+
+  it('prevents double-opening an already open AI session unless forked or exited', () => {
+    const store = useTerminalStore.getState();
+    store.initForProject(makeConfig([], null), [CODEX_PRESET]);
+
+    expect(
+      store.launchExactAiSession(CODEX_PRESET, 'sess-open-1', '/repo/aiter', {
+        title: 'Open Codex Session',
+      }),
+    ).toBe(true);
+    expect(useTerminalStore.getState().tabs).toHaveLength(1);
+    const firstTab = useTerminalStore.getState().tabs[0];
+    expect(firstTab).toBeDefined();
+    if (!firstTab) return;
+    const firstPaneId = firstTab.focusedPaneId;
+
+    // Bind a live PTY and switch to a new empty tab so tab 0 is inactive in background
+    useTerminalStore.getState().setPanePty(firstPaneId, 'pty-open-1', 'Codex', '/repo/aiter');
+    useTerminalStore.getState().createTab(null);
+    const secondTabId = useTerminalStore.getState().tabs[1]?.id ?? '';
+    expect(secondTabId).not.toBe('');
+    expect(useTerminalStore.getState().activeTabId).toBe(secondTabId);
+    expect(useTerminalStore.getState().tabs).toHaveLength(2);
+
+    // Trying to exact-resume the same sessionId must focus the existing pane instead of double-opening
+    expect(
+      useTerminalStore.getState().launchExactAiSession(CODEX_PRESET, 'sess-open-1', '/repo/aiter', {
+        split: true,
+      }),
+    ).toBe(true);
+    expect(useTerminalStore.getState().tabs).toHaveLength(2);
+    expect(useTerminalStore.getState().activeTabId).toBe(firstTab.id);
+    expect(useTerminalStore.getState().tabs[0]?.focusedPaneId).toBe(firstPaneId);
+
+    // Forking an open session creates a separate new pane with aiSessionId=null
+    expect(
+      useTerminalStore.getState().launchExactAiSession(CODEX_PRESET, 'sess-open-1', '/repo/aiter', {
+        split: true,
+        fork: true,
+      }),
+    ).toBe(true);
+    const panesAfterFork = Object.values(useTerminalStore.getState().panes);
+    expect(panesAfterFork.filter((p) => p.aiSessionId === 'sess-open-1')).toHaveLength(1);
+    expect(panesAfterFork.some((p) => p.launchSpec?.args.includes('fork'))).toBe(true);
+
+    // Exited panes no longer block resuming into a new pane/tab
+    useTerminalStore.getState().applyExitEvent({
+      ptyId: 'pty-open-1',
+      exitCode: 0,
+      signal: null,
+    });
+    useTerminalStore.getState().selectTab(secondTabId);
+    expect(
+      useTerminalStore.getState().launchExactAiSession(CODEX_PRESET, 'sess-open-1', '/repo/aiter'),
+    ).toBe(true);
+    expect(useTerminalStore.getState().activeTabId).toBe(secondTabId);
   });
 
   it('auto-resumes active exact-session AI panes, lazy-loads inactive tabs, and falls back safely without ID or on early exit', () => {
@@ -858,6 +900,17 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
     expect(bgPaneBefore?.resumeFallbackReason).toBe('pending-tab');
     expect(shellPaneBefore?.mode).toBe('resume-skeleton');
     expect(shellPaneBefore?.resumeFallbackReason).toBe('pending-tab');
+
+    // Hydrating a single background resume-skeleton pane wakes ONLY that pane without changing activeTabId
+    expect(store.hydratePane(bgTab.focusedPaneId)).toBe(true);
+    const afterSingleHydrate = useTerminalStore.getState();
+    expect(afterSingleHydrate.activeTabId).toBe(activeTab.id);
+    expect(afterSingleHydrate.panes[bgTab.focusedPaneId]?.mode).toBe('terminal');
+    expect(afterSingleHydrate.panes[bgTab.focusedPaneId]?.launchSpec?.args).toEqual([
+      'resume',
+      'sess-codex-88',
+    ]);
+    expect(afterSingleHydrate.panes[shellTab.focusedPaneId]?.mode).toBe('resume-skeleton');
 
     // 2. Selecting lazy background tab promotes exact AI pane immediately
     store.selectTab(bgTab.id);

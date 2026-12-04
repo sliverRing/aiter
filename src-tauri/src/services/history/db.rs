@@ -66,6 +66,13 @@ CREATE VIRTUAL TABLE IF NOT EXISTS ai_sessions_fts USING fts5(
   cwd
 );
 
+CREATE TABLE IF NOT EXISTS deleted_ai_sessions (
+  cli_type TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  deleted_at TEXT NOT NULL,
+  PRIMARY KEY (cli_type, session_id)
+);
+
 CREATE TABLE IF NOT EXISTS db_query_history (
   id TEXT PRIMARY KEY,
   connection_id TEXT NOT NULL,

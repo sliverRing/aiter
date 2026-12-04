@@ -37,14 +37,6 @@ export const cliIcons = {
       <rect x="7" y="9" width="2" height="2" fill="var(--accent)" />
     </PixelFrame>
   ),
-  'cli-aider': (p) => (
-    <PixelFrame {...p}>
-      <rect x="6" y="2" width="4" height="2" />
-      <rect x="4" y="4" width="2" height="9" />
-      <rect x="10" y="4" width="2" height="9" />
-      <rect x="6" y="9" width="4" height="2" fill="var(--accent-alt)" />
-    </PixelFrame>
-  ),
   'cli-opencode': (p) => (
     <PixelFrame {...p}>
       <rect x="2" y="2" width="12" height="2" />

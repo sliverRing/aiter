@@ -1,6 +1,8 @@
 import { create } from 'zustand';
 
 import type {
+  ActiveAiSessionLocation,
+  AiSessionDeleteResult,
   AiSessionDetail,
   AiSessionSummary,
   CommandHistoryEntry,
@@ -10,7 +12,9 @@ import type {
 } from '@/core/contracts/generated';
 import { formatAppError, translate } from '@/core/i18n';
 import {
+  historyAiSessionDelete,
   historyAiSessionRead,
+  historyAiSessionsActive,
   historyAiSessionsScan,
   historyAiSessionTogglePin,
   historyCommandDelete,
@@ -30,6 +34,8 @@ interface HistoryState {
   cliFilter: SessionCliKind | null;
   failedOnly: boolean;
   aiSessions: AiSessionSummary[];
+  activeSessions: ActiveAiSessionLocation[];
+  deletingSessionId: string | null;
   selectedSessionId: string | null;
   selectedSessionDetail: AiSessionDetail | null;
   detailLoading: boolean;
@@ -49,8 +55,10 @@ interface HistoryState {
     scopeOverride?: HistoryScope,
     cliOverride?: SessionCliKind | null,
   ) => Promise<void>;
+  loadActiveSessions: () => Promise<void>;
   selectSession: (id: string | null) => Promise<void>;
   togglePinSession: (id: string) => Promise<void>;
+  deleteSession: (id: string) => Promise<AiSessionDeleteResult>;
   loadCommands: (
     projectRoot: string | null,
     query?: string,
@@ -71,6 +79,8 @@ export const useHistoryStore = create<HistoryState>((set, get) => ({
   cliFilter: null,
   failedOnly: false,
   aiSessions: [],
+  activeSessions: [],
+  deletingSessionId: null,
   selectedSessionId: null,
   selectedSessionDetail: null,
   detailLoading: false,
@@ -98,18 +108,21 @@ export const useHistoryStore = create<HistoryState>((set, get) => ({
       const cliFilter = cliOverride !== undefined ? cliOverride : state.cliFilter;
       const { selectedSessionId } = state;
       const effectiveScope: HistoryScope = !projectRoot ? 'global' : scope;
-      const aiSessions = await historyAiSessionsScan(
-        effectiveScope,
-        projectRoot,
-        cliFilter,
-        query ?? '',
-        50,
-      );
+      const [aiSessions, activeSessions] = await Promise.all([
+        historyAiSessionsScan(effectiveScope, projectRoot, cliFilter, query ?? '', 50),
+        historyAiSessionsActive().catch(() => [] as ActiveAiSessionLocation[]),
+      ]);
       if (seq !== listRequestSeq) return;
       const nextSelectedId = aiSessions.some((s) => s.id === selectedSessionId)
         ? selectedSessionId
         : (aiSessions[0]?.id ?? null);
-      set({ aiSessions, selectedSessionId: nextSelectedId, loading: false, error: null });
+      set({
+        aiSessions,
+        activeSessions,
+        selectedSessionId: nextSelectedId,
+        loading: false,
+        error: null,
+      });
       if (nextSelectedId) {
         await get().selectSession(nextSelectedId);
       } else {
@@ -158,6 +171,38 @@ export const useHistoryStore = create<HistoryState>((set, get) => ({
           ? { ...state.selectedSessionDetail, summary: updated }
           : state.selectedSessionDetail,
     }));
+  },
+  loadActiveSessions: async () => {
+    try {
+      const activeSessions = await historyAiSessionsActive();
+      set({ activeSessions });
+    } catch {
+      // ignore active-session refresh failures
+    }
+  },
+  deleteSession: async (id) => {
+    set({ deletingSessionId: id });
+    try {
+      const result = await historyAiSessionDelete(id);
+      const { aiSessions, selectedSessionId } = get();
+      const idx = aiSessions.findIndex((s) => s.id === id);
+      const remaining = aiSessions.filter((s) => s.id !== id);
+      const fallbackIdx = idx >= 0 ? Math.min(idx, remaining.length - 1) : 0;
+      const nextSelectedId =
+        selectedSessionId === id ? (remaining[fallbackIdx]?.id ?? null) : selectedSessionId;
+      const nextDetail = nextSelectedId === selectedSessionId ? get().selectedSessionDetail : null;
+      set({
+        aiSessions: remaining,
+        selectedSessionId: nextSelectedId,
+        selectedSessionDetail: nextDetail,
+      });
+      if (selectedSessionId === id && nextSelectedId) {
+        await get().selectSession(nextSelectedId);
+      }
+      return result;
+    } finally {
+      set({ deletingSessionId: null });
+    }
   },
   loadCommands: async (projectRoot, query, failedOnlyOverride) => {
     const seq = ++listRequestSeq;

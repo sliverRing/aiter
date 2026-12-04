@@ -26,7 +26,6 @@ export const einkCoreIcons = {
   'cli-claude': makeEinkCliIcon('cli-claude'),
   'cli-codex': makeEinkCliIcon('cli-codex'),
   'cli-antigravity': makeEinkCliIcon('cli-antigravity'),
-  'cli-aider': makeEinkCliIcon('cli-aider'),
   'cli-opencode': makeEinkCliIcon('cli-opencode'),
   'cli-shell': makeEinkCliIcon('cli-shell'),
   'cli-custom': makeEinkCliIcon('cli-custom'),

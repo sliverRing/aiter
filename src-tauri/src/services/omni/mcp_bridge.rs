@@ -73,6 +73,8 @@ fn is_prunable_empty_array_key(key: Option<&str>) -> bool {
                 | "paths"
                 | "globs"
                 | "lineComments"
+                | "recentCommands"
+                | "availablePresets"
         )
     )
 }
@@ -158,6 +160,72 @@ where
     .is_ok()
 }
 
+fn omni_resource_definitions() -> Vec<Value> {
+    vec![
+        json!({
+            "uri": "aiter://self/identity",
+            "name": "Caller Identity",
+            "description": "Current Aiter window, pane, workspace root, preset, role, held leases, and available presets.",
+            "mimeType": "application/json"
+        }),
+        json!({
+            "uri": "aiter://window/snapshot",
+            "name": "Current Window Snapshot",
+            "description": "Live snapshot of tabs, split panes, PIDs, listening ports, and Glass state for the caller's window.",
+            "mimeType": "application/json"
+        }),
+        json!({
+            "uri": "aiter://window/board",
+            "name": "Window Task Board",
+            "description": "Shared multi-agent task board entries for the current workspace window.",
+            "mimeType": "application/json"
+        }),
+        json!({
+            "uri": "aiter://window/shared-context",
+            "name": "Window Shared Context",
+            "description": "Key-value shared blackboard entries scoped to the current workspace window.",
+            "mimeType": "application/json"
+        }),
+        json!({
+            "uri": "aiter://window/presets",
+            "name": "Available CLI Presets",
+            "description": "Configured and installed terminal/CLI presets available in Aiter.",
+            "mimeType": "application/json"
+        }),
+    ]
+}
+
+fn read_aiter_resource<F>(
+    uri: &str,
+    call_ctx: &OmniCallContext,
+    omni_caller: &F,
+) -> Result<Value, (i32, String)>
+where
+    F: Fn(&str, Value, &OmniCallContext) -> Result<Value, String>,
+{
+    let (action, args) = match uri {
+        "aiter://self/identity" => ("omni_whoami", json!({})),
+        "aiter://window/snapshot" => (
+            "omni_workspace_snapshot",
+            json!({ "includeAllWindows": false }),
+        ),
+        "aiter://window/board" => ("omni_board_task", json!({ "action": "list" })),
+        "aiter://window/shared-context" => ("omni_shared_context", json!({ "action": "list" })),
+        "aiter://window/presets" => ("omni_list_presets", json!({})),
+        other => return Err((-32602, format!("Unknown resource URI: {other}"))),
+    };
+    let mut val = omni_caller(action, args, call_ctx).map_err(|e| (-32000, e))?;
+    let _ = compact_json_value(&mut val, None);
+    let text = serde_json::to_string(&val).unwrap_or_default();
+    Ok(json!({
+        "contents": [{
+            "uri": uri,
+            "mimeType": "application/json",
+            "text": text
+        }]
+    }))
+}
+
 fn execute_mcp_method<F>(
     mgr: &DbManager,
     scope: &McpScope,
@@ -173,8 +241,15 @@ where
     if method == "ping" {
         return Ok(json!({}));
     }
-    if matches!(method, "initialize" | "tools/list" | "tools/call")
-        && !is_aiter_context_active(call_ctx, &omni_caller)
+    if matches!(
+        method,
+        "initialize"
+            | "tools/list"
+            | "tools/call"
+            | "resources/list"
+            | "resources/read"
+            | "resources/templates/list"
+    ) && !is_aiter_context_active(call_ctx, &omni_caller)
     {
         return match method {
             "initialize" => Ok(json!({
@@ -183,6 +258,8 @@ where
                 "serverInfo": { "name": "aiter-mcp", "version": env!("CARGO_PKG_VERSION") }
             })),
             "tools/list" => Ok(json!({ "tools": [] })),
+            "resources/list" => Ok(json!({ "resources": [] })),
+            "resources/templates/list" => Ok(json!({ "resourceTemplates": [] })),
             _ => Ok(json!({
                 "isError": true,
                 "content": [{
@@ -196,7 +273,7 @@ where
     match method {
         "initialize" => Ok(json!({
             "protocolVersion": negotiate_protocol_version(params),
-            "capabilities": { "tools": {} },
+            "capabilities": { "tools": {}, "resources": {} },
             "serverInfo": { "name": "aiter-mcp", "version": env!("CARGO_PKG_VERSION") },
             "instructions": OMNI_MCP_INSTRUCTIONS
         })),
@@ -204,6 +281,17 @@ where
             let mut tools = db_tool_definitions();
             tools.extend(omni_tool_definitions());
             Ok(json!({ "tools": tools }))
+        }
+        "resources/list" => Ok(json!({ "resources": omni_resource_definitions() })),
+        "resources/templates/list" => Ok(json!({ "resourceTemplates": [] })),
+        "resources/read" => {
+            let uri = params
+                .get("uri")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| (-32602, "uri is required".to_string()))?;
+            read_aiter_resource(uri, call_ctx, &omni_caller)
         }
         "tools/call" => {
             let tool_name = params.get("name").and_then(Value::as_str).unwrap_or("");

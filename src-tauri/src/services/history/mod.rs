@@ -6,12 +6,13 @@ use chrono::Utc;
 use rusqlite::Connection;
 
 use crate::contracts::{
-    AiSessionBindRequest, AiSessionDetail, AiSessionSummary, CommandHistoryEntry, DbEngine,
-    DbQueryHistoryEntry, DraftHistoryEntry, HistoryScope, HotExitState, SavedWindowEntry,
-    SessionCliKind, WindowRestorePlan,
+    AiSessionBindRequest, AiSessionDeleteResult, AiSessionDetail, AiSessionSummary,
+    CommandHistoryEntry, DbEngine, DbQueryHistoryEntry, DraftHistoryEntry, HistoryScope,
+    HotExitState, SavedWindowEntry, SessionCliKind, WindowRestorePlan,
 };
 use crate::error::{AppError, ErrorCode};
 
+pub mod ai_delete;
 pub mod ai_parsers;
 pub mod ai_parsers_extra;
 pub mod ai_scanner;
@@ -144,18 +145,11 @@ impl HistoryService {
         } else {
             Vec::new()
         };
-        let mut scan_roots = worktree_roots.clone();
-        if let Some(root) = req.project_root.filter(|r| !r.trim().is_empty()) {
-            let root_s = root.to_string();
-            if !scan_roots.contains(&root_s) {
-                scan_roots.push(root_s);
-            }
-        }
         let snap = {
             let conn = self.lock_conn()?;
-            ai_scanner::load_scan_snapshot(&conn, &self.data_dir, &scan_roots)
+            ai_scanner::load_scan_snapshot(&conn)
         };
-        let staged = ai_scanner::collect_changed_ai_sessions(req.home_dir, &self.data_dir, &snap);
+        let staged = ai_scanner::collect_changed_ai_sessions(req.home_dir, &snap);
         let mut conn = self.lock_conn()?;
         let _ = ai_scanner::apply_staged_ai_sessions(&mut conn, &staged)?;
         ai_scanner::query_ai_sessions(
@@ -180,6 +174,24 @@ impl HistoryService {
         ai_scanner::toggle_pin_ai_session(&conn, &self.data_dir, id)
     }
 
+    pub fn lookup_ai_session_identity(
+        &self,
+        id: &str,
+    ) -> Result<(SessionCliKind, String), AppError> {
+        let conn = self.lock_conn()?;
+        ai_delete::lookup_ai_session_identity(&conn, id)
+    }
+
+    pub fn delete_ai_session(
+        &self,
+        home_dir: &Path,
+        path_env: Option<&str>,
+        id: &str,
+    ) -> Result<AiSessionDeleteResult, AppError> {
+        let mut conn = self.lock_conn()?;
+        ai_delete::delete_ai_session(&mut conn, home_dir, &self.data_dir, path_env, id)
+    }
+
     pub fn bind_latest_ai_session(
         &self,
         home_dir: &Path,
@@ -187,7 +199,7 @@ impl HistoryService {
         req: &AiSessionBindRequest,
     ) -> Result<Option<AiSessionSummary>, AppError> {
         let mut conn = self.lock_conn()?;
-        ai_scanner::bind_pane_ai_session(&mut conn, home_dir, &self.data_dir, temp_root, req)
+        ai_scanner::bind_pane_ai_session(&mut conn, home_dir, temp_root, req)
     }
 
     pub fn record_command(

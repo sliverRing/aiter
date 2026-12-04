@@ -216,3 +216,25 @@ fn strip_ansi_clamps_huge_cursor_columns_without_oom() {
     assert!(cleaned.len() <= 4_100);
     assert!(cleaned.trim_end_matches('\n').ends_with('!'));
 }
+
+#[test]
+fn parses_osc133_command_start_and_end_inline_ops() {
+    let mut parser = TerminalStreamParser::default();
+    let parsed = parser.feed(
+        b"\x1b]133;C;cmdline_url=cargo%20test%20--all%20%E4%B8%AD%E6%96%87\x07out\n\x1b]133;D;42\x07",
+        &[],
+    );
+    assert_eq!(parsed.signals.last_command_exit_code, Some(42));
+    assert!(parsed.ops.iter().any(|op| {
+        matches!(
+            op,
+            crate::services::ansi_line::TerminalLineOp::CommandStart { cmdline: Some(cmd) } if cmd == "cargo test --all 中文"
+        )
+    }));
+    assert!(parsed.ops.iter().any(|op| matches!(
+        op,
+        crate::services::ansi_line::TerminalLineOp::CommandEnd {
+            exit_code: Some(42)
+        }
+    )));
+}

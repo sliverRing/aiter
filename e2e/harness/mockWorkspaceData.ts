@@ -90,25 +90,6 @@ export function createDefaultMockSeed(overrides?: Partial<MockHarnessSeed>): Moc
       order: 3,
     },
     {
-      id: 'aider',
-      name: 'Aider',
-      shortLabel: 'Aider',
-      icon: 'cli-aider',
-      command: 'aider',
-      args: [],
-      resumeArgs: ['--restore-chat-history'],
-      env: null,
-      detectBin: 'aider',
-      fileRefTemplate: '/add {{relPath}}\n',
-      lineRefTemplate: '{{relPath}}:{{startLine}}-{{endLine}} ',
-      newlineSequence: '\x1b\r',
-      imagePasteMode: 'path',
-      triggers: ['Waiting for approval'],
-      builtin: true,
-      enabled: true,
-      order: 4,
-    },
-    {
       id: 'opencode',
       name: 'OpenCode',
       shortLabel: 'OpenCode',
@@ -125,7 +106,7 @@ export function createDefaultMockSeed(overrides?: Partial<MockHarnessSeed>): Moc
       triggers: ['Waiting for approval'],
       builtin: true,
       enabled: true,
-      order: 5,
+      order: 4,
     },
     {
       id: 'shell',
@@ -144,7 +125,7 @@ export function createDefaultMockSeed(overrides?: Partial<MockHarnessSeed>): Moc
       triggers: [],
       builtin: true,
       enabled: true,
-      order: 6,
+      order: 5,
     },
   ];
 
@@ -165,12 +146,6 @@ export function createDefaultMockSeed(overrides?: Partial<MockHarnessSeed>): Moc
       installed: true,
       status: 'inPath',
       binPath: '/usr/local/bin/agy',
-      missingPathDir: null,
-    },
-    aider: {
-      installed: true,
-      status: 'inPath',
-      binPath: '/usr/local/bin/aider',
       missingPathDir: null,
     },
     opencode: {

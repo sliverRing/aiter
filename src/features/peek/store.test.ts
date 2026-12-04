@@ -3,6 +3,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const ipcMocks = vi.hoisted(() => ({
   fsReadFile: vi.fn(),
   fsReadFileChunk: vi.fn(),
+  fsReadExternalFile: vi.fn(),
+  fsReadExternalFileChunk: vi.fn(),
+  fsReadExternalImagePreview: vi.fn(),
+  fsPrepareMediaPreview: vi.fn(),
+  fsOpenInOs: vi.fn(),
   fsFormatFile: vi.fn(),
   fsWriteFile: vi.fn(),
   gitApplyHunk: vi.fn(),
@@ -29,6 +34,11 @@ vi.mock('@/core/ipc', () => ({
   getCurrentWindowLabel: () => 'main',
   fsReadFile: ipcMocks.fsReadFile,
   fsReadFileChunk: ipcMocks.fsReadFileChunk,
+  fsReadExternalFile: ipcMocks.fsReadExternalFile,
+  fsReadExternalFileChunk: ipcMocks.fsReadExternalFileChunk,
+  fsReadExternalImagePreview: ipcMocks.fsReadExternalImagePreview,
+  fsPrepareMediaPreview: ipcMocks.fsPrepareMediaPreview,
+  fsOpenInOs: ipcMocks.fsOpenInOs,
   fsFormatFile: ipcMocks.fsFormatFile,
   fsWriteFile: ipcMocks.fsWriteFile,
   sftpBindWindowHost: ipcMocks.sftpBindWindowHost,
@@ -585,5 +595,39 @@ describe('usePeekStore', () => {
     expect(ipcMocks.sftpBindWindowHost).toHaveBeenCalledWith('host-b', '/etc/nginx');
     expect(hydrated[0]?.sftpEnvTag).toBe('prod');
     expect(hydrated[0]?.prodUnlocked).toBe(false);
+  });
+
+  it('opens external files read-only without overwriting store root or persisting HotExit', async () => {
+    usePeekStore.setState({ projectRoot: '/repo/demo' });
+    ipcMocks.fsReadExternalFile.mockResolvedValueOnce({
+      relPath: '/tmp/clip-note.txt',
+      content: 'external log\n',
+      encoding: 'utf-8',
+      isBinary: false,
+      byteSize: 13,
+      truncated: false,
+    });
+
+    await usePeekStore.getState().openFile('/tmp/clip-note.txt', {
+      projectRoot: '__aiter_external__',
+    });
+
+    const state = usePeekStore.getState();
+    expect(ipcMocks.fsReadExternalFile).toHaveBeenCalledWith('/tmp/clip-note.txt');
+    expect(state.projectRoot).toBe('/repo/demo');
+    expect(state.isOpen).toBe(true);
+    expect(state.tabs).toHaveLength(1);
+    expect(state.tabs[0]?.projectRoot).toBe('__aiter_external__');
+    expect(state.tabs[0]?.draftContent).toBe('external log\n');
+
+    usePeekStore.getState().updateDraft('mutated');
+    const extTabId = state.tabs[0]?.id ?? '';
+    expect(extTabId).not.toBe('');
+    const saved = await usePeekStore.getState().saveTabById(extTabId);
+    expect(saved).toBe(false);
+    expect(ipcMocks.fsWriteFile).not.toHaveBeenCalled();
+
+    const snapshot = usePeekStore.getState().buildHotExitState();
+    expect(snapshot.tabs).toHaveLength(0);
   });
 });

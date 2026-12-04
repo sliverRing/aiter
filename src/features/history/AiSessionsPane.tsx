@@ -1,6 +1,8 @@
 import { useState } from 'react';
 
 import type {
+  ActiveAiSessionLocation,
+  AiSessionDeleteResult,
   AiSessionDetail,
   AiSessionSummary,
   CliIconId,
@@ -9,13 +11,14 @@ import type {
   SkinDefinition,
 } from '@/core/contracts/generated';
 import { formatAppError, useI18n } from '@/core/i18n';
-import { normalizeIpcError } from '@/core/ipc';
+import { historyAiSessionFocusActive, normalizeIpcError } from '@/core/ipc';
 import { useToastStore } from '@/core/toast';
 import { isSameOrSubPath, normalizeLocalFsPath, resolveHomeFallback } from '@/core/utils';
 import { CliBrandEmblem, SkinIcon } from '@/design-system/icons';
 import { SegmentedControl } from '@/design-system/primitives';
 import { usePresetStore } from '@/features/presets';
 import {
+  findOpenPaneByAiSession,
   findPresetForSessionCli,
   useTerminalStore,
   writeCrossWindowExactLaunch,
@@ -34,7 +37,6 @@ const CLI_ICON_MAP: Record<SessionCliKind, CliIconId> = {
   claude: 'cli-claude',
   codex: 'cli-codex',
   antigravity: 'cli-antigravity',
-  aider: 'cli-aider',
   opencode: 'cli-opencode',
 };
 
@@ -56,6 +58,8 @@ export interface AiSessionsPaneProps {
   scope: HistoryScope;
   cliFilter: SessionCliKind | null;
   sessions: AiSessionSummary[];
+  activeSessions?: ActiveAiSessionLocation[] | undefined;
+  deletingSessionId?: string | null | undefined;
   selectedId: string | null;
   detail: AiSessionDetail | null;
   loading: boolean;
@@ -66,6 +70,8 @@ export interface AiSessionsPaneProps {
   onChangeCli: (cli: SessionCliKind | null) => void;
   onSelectSession: (id: string) => void;
   onTogglePin: (id: string) => void;
+  onRefreshActive?: (() => void) | undefined;
+  onDeleteSession?: ((id: string) => Promise<AiSessionDeleteResult>) | undefined;
   onRetryList: () => void;
   onRetryDetail: () => void;
   onCloseModal: () => void;
@@ -78,6 +84,8 @@ export function AiSessionsPane({
   scope,
   cliFilter,
   sessions,
+  activeSessions = [],
+  deletingSessionId = null,
   selectedId,
   detail,
   loading,
@@ -88,6 +96,8 @@ export function AiSessionsPane({
   onChangeCli,
   onSelectSession,
   onTogglePin,
+  onRefreshActive,
+  onDeleteSession,
   onRetryList,
   onRetryDetail,
   onCloseModal,
@@ -103,6 +113,10 @@ export function AiSessionsPane({
   const homeDir = useWorkspaceStore((s) => s.homeDir);
   const projectRoot = useWorkspaceStore((s) => s.projectRoot);
   const openProjectWindow = useWorkspaceStore((s) => s.openProjectWindow);
+  const requestConfirm = useWorkspaceStore((s) => s.requestConfirm);
+  const tabs = useTerminalStore((s) => s.tabs);
+  const panes = useTerminalStore((s) => s.panes);
+  const focusTabPane = useTerminalStore((s) => s.focusTabPane);
   const launchExactAiSession = useTerminalStore((s) => s.launchExactAiSession);
   const initForScratch = useTerminalStore((s) => s.initForScratch);
   const terminalTabCount = useTerminalStore((s) => s.tabs.length);
@@ -174,7 +188,100 @@ export function AiSessionsPane({
       });
   };
 
+  const findActiveLocation = (summary: AiSessionSummary) => {
+    const localMatch = findOpenPaneByAiSession(tabs, panes, summary.sessionId, summary.cliType);
+    if (localMatch) {
+      return {
+        isLocal: true,
+        windowLabel,
+        tabId: localMatch.tabId,
+        paneId: localMatch.paneId,
+        running: localMatch.running,
+      };
+    }
+    const remote = activeSessions.find(
+      (entry) =>
+        entry.sessionId === summary.sessionId &&
+        (entry.cliType === null || entry.cliType === summary.cliType),
+    );
+    if (!remote) return null;
+    return {
+      isLocal: remote.windowLabel === windowLabel,
+      windowLabel: remote.windowLabel,
+      tabId: remote.tabId,
+      paneId: remote.paneId,
+      running: remote.running,
+    };
+  };
+
+  const jumpToActiveSession = async (loc: NonNullable<ReturnType<typeof findActiveLocation>>) => {
+    if (loc.isLocal) {
+      if (workspaceKind === 'database-workbench' && !dbTerminalOpen) {
+        setDbTerminalOpen(true);
+      }
+      if (focusTabPane(loc.tabId, loc.paneId)) {
+        onCloseModal();
+        showToast(t('history.jumpedToActiveToast'), 'info');
+        return;
+      }
+      onRefreshActive?.();
+      return;
+    }
+    try {
+      const focused = await historyAiSessionFocusActive(loc.windowLabel, loc.tabId, loc.paneId);
+      if (focused) {
+        onCloseModal();
+        showToast(t('history.jumpedToActiveToast'), 'info');
+      } else {
+        onRefreshActive?.();
+      }
+    } catch (err: unknown) {
+      onRefreshActive?.();
+      showToast(formatAppError(normalizeIpcError(err)), 'error');
+    }
+  };
+
+  const confirmDeleteSession = (summary: AiSessionSummary) => {
+    if (!onDeleteSession || deletingSessionId === summary.id) return;
+    if (findActiveLocation(summary)) {
+      showToast(t('history.deleteActiveBlockedHint'), 'error');
+      return;
+    }
+    requestConfirm({
+      title: t('history.deleteSessionConfirmTitle'),
+      body: t(
+        summary.cliType === 'opencode'
+          ? 'history.deleteOpencodeConfirmBody'
+          : 'history.deleteSessionConfirmBody',
+        { title: summary.title },
+      ),
+      confirmLabel: t('history.deleteSessionConfirmBtn'),
+      onConfirm: async () => {
+        try {
+          const res = await onDeleteSession(summary.id);
+          const toastKey =
+            res.outcome === 'trashedSource'
+              ? 'history.sessionDeletedTrashToast'
+              : res.outcome === 'deletedViaCli'
+                ? 'history.sessionDeletedToast'
+                : 'history.sessionHiddenToast';
+          showToast(t(toastKey, { title: summary.title }), 'info');
+        } catch (err: unknown) {
+          onRefreshActive?.();
+          showToast(formatAppError(normalizeIpcError(err)), 'error');
+        }
+      },
+    });
+  };
+
   const launchSession = (summary: AiSessionSummary, opts: { split?: boolean; fork?: boolean }) => {
+    if (!opts.fork) {
+      const activeLoc = findActiveLocation(summary);
+      if (activeLoc) {
+        void jumpToActiveSession(activeLoc);
+        return;
+      }
+    }
     const isWinProject = /^[A-Za-z]:[\\/]/.test(projectRoot ?? '');
     const normalizedCwd = normalizeLocalFsPath(summary.cwd, isWinProject || undefined);
     if (isWelcomeMode) {
@@ -227,11 +334,11 @@ export function AiSessionsPane({
     { id: 'claude', label: 'Claude' },
     { id: 'codex', label: 'Codex' },
     { id: 'antigravity', label: 'Antigravity' },
-    { id: 'aider', label: 'Aider' },
     { id: 'opencode', label: 'OpenCode' },
   ];
 
   const activeSummary = detail?.summary ?? sessions.find((s) => s.id === selectedId) ?? null;
+  const activeSummaryLoc = activeSummary ? findActiveLocation(activeSummary) : null;
   const canFork =
     activeSummary?.cliType === 'claude' ||
     activeSummary?.cliType === 'codex' ||
@@ -251,20 +358,20 @@ export function AiSessionsPane({
         <div className="flex items-center">
           {hasProject ? (
             <SegmentedControl
-              size="xs"
+              size="md"
               value={scope}
               onChange={onChangeScope}
               ariaLabel={t('history.scopeAllProjects')}
               options={scopeOptions}
             />
           ) : (
-            <span className="glass-pill rounded-skin-sm bg-active px-2 py-0.5 text-[11px] font-medium text-primary">
+            <span className="glass-pill inline-flex h-[30px] items-center rounded-skin-sm bg-active px-3 text-[12px] font-medium text-primary">
               {t('history.scopeAllProjects')}
             </span>
           )}
         </div>
         <SegmentedControl
-          size="xs"
+          size="md"
           value={cliFilter ?? '__all__'}
           onChange={(val) => onChangeCli(val === '__all__' ? null : (val as SessionCliKind))}
           ariaLabel={t('settings.tabCli')}
@@ -291,6 +398,7 @@ export function AiSessionsPane({
             <div className={loading ? 'space-y-1 opacity-65 transition-opacity' : 'space-y-1'}>
               {sessions.map((item) => {
                 const active = item.id === activeSummary?.id;
+                const itemActiveLoc = findActiveLocation(item);
                 return (
                   <button
                     key={item.id}
@@ -308,6 +416,12 @@ export function AiSessionsPane({
                         <span className="truncate font-display text-[12px] font-medium text-primary">
                           {item.title}
                         </span>
+                        {itemActiveLoc ? (
+                          <span className="inline-flex shrink-0 items-center gap-1 rounded-[4px] border border-status-running/35 bg-status-running/15 px-1.5 py-0.5 text-[10px] font-medium text-status-running">
+                            <span className="h-1.5 w-1.5 rounded-full bg-status-running" />
+                            {t('history.activeBadge')}
+                          </span>
+                        ) : null}
                         {item.pinned ? (
                           <SkinIcon
                             name="pin"
@@ -352,6 +466,12 @@ export function AiSessionsPane({
                     <span className="truncate font-display text-[12px] font-semibold text-primary">
                       {activeSummary.title}
                     </span>
+                    {activeSummaryLoc ? (
+                      <span className="inline-flex shrink-0 items-center gap-1 rounded-[4px] border border-status-running/35 bg-status-running/15 px-1.5 py-0.5 text-[10px] font-medium text-status-running">
+                        <span className="h-1.5 w-1.5 rounded-full bg-status-running" />
+                        {t('history.activeBadge')}
+                      </span>
+                    ) : null}
                     {activeSummary.archived ? (
                       <span className="shrink-0 rounded-[4px] bg-active px-1.5 py-0.5 text-[10px] text-accent-alt">
                         {t('history.archivedBadge')}
@@ -387,20 +507,52 @@ export function AiSessionsPane({
                   </button>
                   <button
                     type="button"
-                    onClick={() => launchSession(activeSummary, {})}
-                    className="skin-btn-primary cursor-pointer px-2.5 py-1 text-[11px] font-medium"
+                    aria-label={t('history.deleteSessionAria')}
+                    aria-disabled={Boolean(activeSummaryLoc)}
+                    data-tooltip={t(
+                      activeSummaryLoc
+                        ? 'history.deleteActiveBlockedHint'
+                        : 'history.deleteSessionAria',
+                    )}
+                    disabled={deletingSessionId === activeSummary.id}
+                    onClick={() => confirmDeleteSession(activeSummary)}
+                    className={[
+                      'cursor-pointer rounded-skin-sm p-1 transition-colors',
+                      activeSummaryLoc
+                        ? 'text-muted opacity-45 hover:bg-hover'
+                        : 'text-muted hover:bg-hover hover:text-status-deleted',
+                    ].join(' ')}
                   >
-                    {t(isWelcomeMode ? 'history.openAndResumeBtn' : 'history.resumeExactBtn')}
+                    <SkinIcon name="trash" size={14} packId={packId} />
                   </button>
-                  {!isWelcomeMode ? (
+                  {activeSummaryLoc ? (
                     <button
                       type="button"
-                      onClick={() => launchSession(activeSummary, { split: true })}
-                      className="skin-btn-secondary cursor-pointer px-2 py-1 text-[11px]"
+                      onClick={() => void jumpToActiveSession(activeSummaryLoc)}
+                      className="skin-btn-primary cursor-pointer px-2.5 py-1 text-[11px] font-medium"
                     >
-                      {t('history.resumeSplitBtn')}
+                      {t('history.jumpToActiveBtn')}
                     </button>
-                  ) : null}
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => launchSession(activeSummary, {})}
+                        className="skin-btn-primary cursor-pointer px-2.5 py-1 text-[11px] font-medium"
+                      >
+                        {t(isWelcomeMode ? 'history.openAndResumeBtn' : 'history.resumeExactBtn')}
+                      </button>
+                      {!isWelcomeMode ? (
+                        <button
+                          type="button"
+                          onClick={() => launchSession(activeSummary, { split: true })}
+                          className="skin-btn-secondary cursor-pointer px-2 py-1 text-[11px]"
+                        >
+                          {t('history.resumeSplitBtn')}
+                        </button>
+                      ) : null}
+                    </>
+                  )}
                   {canFork ? (
                     <button
                       type="button"
