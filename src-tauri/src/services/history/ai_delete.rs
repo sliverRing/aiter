@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -13,6 +14,9 @@ use crate::services::platform::{background_command, canonicalize_clean};
 use super::ai_scanner::{cli_kind_str, parse_cli_kind};
 use super::db::map_sqlite_err;
 
+const OPENCODE_DELETE_TIMEOUT: Duration = Duration::from_secs(5);
+const OPENCODE_POLL_INTERVAL: Duration = Duration::from_millis(50);
+
 fn is_valid_opencode_session_id(session_id: &str) -> bool {
     let trimmed = session_id.trim();
     !trimmed.is_empty()
@@ -21,7 +25,7 @@ fn is_valid_opencode_session_id(session_id: &str) -> bool {
         && !trimmed.chars().any(char::is_whitespace)
 }
 
-fn normalize_lexical(path: &Path) -> Option<Vec<String>> {
+fn normalize_lexical(path: &Path, case_insensitive: bool) -> Option<Vec<String>> {
     let mut stack = Vec::new();
     for comp in path.components() {
         match comp {
@@ -29,18 +33,35 @@ fn normalize_lexical(path: &Path) -> Option<Vec<String>> {
                 stack.pop()?;
             }
             Component::CurDir => {}
-            other => stack.push(other.as_os_str().to_string_lossy().into_owned()),
+            other => {
+                let seg = other.as_os_str().to_string_lossy().into_owned();
+                stack.push(if case_insensitive {
+                    seg.to_ascii_lowercase()
+                } else {
+                    seg
+                });
+            }
         }
     }
     Some(stack)
 }
 
-fn is_lexical_strict_descendant(path: &Path, root: &Path) -> bool {
-    let (Some(path_parts), Some(root_parts)) = (normalize_lexical(path), normalize_lexical(root))
-    else {
+fn is_lexical_strict_descendant_with_case(
+    path: &Path,
+    root: &Path,
+    case_insensitive: bool,
+) -> bool {
+    let (Some(path_parts), Some(root_parts)) = (
+        normalize_lexical(path, case_insensitive),
+        normalize_lexical(root, case_insensitive),
+    ) else {
         return false;
     };
     path_parts.len() > root_parts.len() && path_parts.starts_with(&root_parts)
+}
+
+fn is_lexical_strict_descendant(path: &Path, root: &Path) -> bool {
+    is_lexical_strict_descendant_with_case(path, root, cfg!(windows))
 }
 
 fn verify_strict_descendant(target: &Path, allowed_roots: &[PathBuf]) -> Result<(), AppError> {
@@ -123,8 +144,9 @@ fn resolve_antigravity_conv_dir(source: &Path, brain_dir: &Path) -> Result<PathB
     }
 
     if conv_dir.parent().is_some_and(|parent| {
-        normalize_lexical(parent).is_some()
-            && normalize_lexical(parent) == normalize_lexical(brain_dir)
+        normalize_lexical(parent, cfg!(windows)).is_some()
+            && normalize_lexical(parent, cfg!(windows))
+                == normalize_lexical(brain_dir, cfg!(windows))
     }) {
         return Ok(conv_dir.to_path_buf());
     }
@@ -166,16 +188,39 @@ fn try_delete_opencode_via_cli(session_id: &str, path_env: Option<&str>) -> AiSe
     let Some(opencode_bin) = find_executable_in_path("opencode", &merged_path) else {
         return AiSessionDeleteOutcome::HiddenLocally;
     };
-    let status = background_command(&opencode_bin)
+    let Ok(mut child) = background_command(&opencode_bin)
         .args(["session", "delete", session_id.trim()])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status();
-    if status.is_ok_and(|exit| exit.success()) {
-        AiSessionDeleteOutcome::DeletedViaCli
-    } else {
-        AiSessionDeleteOutcome::HiddenLocally
+        .spawn()
+    else {
+        return AiSessionDeleteOutcome::HiddenLocally;
+    };
+    let deadline = Instant::now() + OPENCODE_DELETE_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(exit)) => {
+                return if exit.success() {
+                    AiSessionDeleteOutcome::DeletedViaCli
+                } else {
+                    AiSessionDeleteOutcome::HiddenLocally
+                };
+            }
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return AiSessionDeleteOutcome::HiddenLocally;
+                }
+                std::thread::sleep(OPENCODE_POLL_INTERVAL);
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return AiSessionDeleteOutcome::HiddenLocally;
+            }
+        }
     }
 }
 
@@ -312,4 +357,19 @@ pub fn delete_ai_session(
         },
         try_delete_opencode_via_cli,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::is_lexical_strict_descendant_with_case;
+
+    #[test]
+    fn lexical_descendant_supports_case_insensitive_mode_for_windows() {
+        let root = Path::new("/Users/Alice/.claude/projects");
+        let mixed = Path::new("/users/alice/.CLAUDE/projects/demo/chat.jsonl");
+        assert!(!is_lexical_strict_descendant_with_case(mixed, root, false));
+        assert!(is_lexical_strict_descendant_with_case(mixed, root, true));
+    }
 }

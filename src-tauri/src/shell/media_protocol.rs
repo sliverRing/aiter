@@ -80,10 +80,8 @@ pub fn serve_media_request(
                     .unwrap_or_else(|_| empty_status_response(StatusCode::RANGE_NOT_SATISFIABLE));
             }
         }
-    } else if total <= MAX_RANGE_CHUNK_BYTES {
-        (StatusCode::OK, 0, total - 1)
     } else {
-        (StatusCode::PARTIAL_CONTENT, 0, MAX_RANGE_CHUNK_BYTES - 1)
+        (StatusCode::OK, 0, total - 1)
     };
 
     let len = usize::try_from(end.saturating_sub(start).saturating_add(1)).unwrap_or(0);
@@ -219,6 +217,28 @@ mod tests {
             .map_err(|e| e.message)?;
         assert!(large_prep.too_large);
         assert!(large_prep.stream_url.is_none());
+
+        // Large file (> MAX_RANGE_CHUNK_BYTES) without Range header must return 200 OK with full bytes (RFC 9110)
+        let big_video = dir.path().join("big.mp4");
+        let big_len = usize::try_from(MAX_RANGE_CHUNK_BYTES).unwrap_or(0) + 128;
+        fs::write(&big_video, vec![b'x'; big_len]).map_err(|e| e.to_string())?;
+        let big_prep = prepare_media_preview_at_path(
+            &registry,
+            big_video,
+            "big.mp4".to_string(),
+            MAX_MEDIA_PREVIEW_BYTES,
+        )
+        .map_err(|e| e.message)?;
+        let big_url = big_prep.stream_url.ok_or("missing big stream url")?;
+        let big_tok = big_url.rsplit('/').next().ok_or("missing big token")?;
+        let full_req = Request::builder()
+            .method(Method::GET)
+            .uri(format!("aiter-media://localhost/{big_tok}"))
+            .body(Vec::new())
+            .map_err(|e| e.to_string())?;
+        let full_resp = serve_media_request(&registry, &full_req);
+        assert_eq!(full_resp.status(), StatusCode::OK);
+        assert_eq!(full_resp.body().len(), big_len);
         Ok(())
     }
 }

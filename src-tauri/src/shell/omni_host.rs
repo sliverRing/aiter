@@ -1,9 +1,9 @@
 use tauri::{AppHandle, Emitter, Manager};
 
-use super::ctl_server::CtlRequest;
+use super::ctl_server::{CtlAuthIdentity, CtlRequest};
 use crate::contracts::{
-    OmniActionEvent, OmniDialoguePromptEvent, OmniLspQueryEvent, OmniNotifyEvent, OmniPresetInfo,
-    OmniReviewPromptEvent,
+    OmniActionEvent, OmniDialogueDismissEvent, OmniDialoguePromptEvent, OmniLspQueryEvent,
+    OmniNotifyEvent, OmniPresetInfo, OmniReviewPromptEvent,
 };
 use crate::services::omni::dispatcher::{OmniDispatcher, OmniHostBridge, OmniRequestMeta};
 use crate::shell::quick_terminal::QUICK_TERMINAL_LABEL;
@@ -73,6 +73,14 @@ impl OmniHostBridge for TauriOmniHostBridge {
         event: OmniDialoguePromptEvent,
     ) -> Result<(), String> {
         self.emit_to_existing_window(window_label, "omni-dialogue-prompt", event)
+    }
+
+    fn emit_omni_dialogue_dismissed(
+        &self,
+        window_label: &str,
+        event: OmniDialogueDismissEvent,
+    ) -> Result<(), String> {
+        self.emit_to_existing_window(window_label, "omni-dialogue-dismissed", event)
     }
 
     fn emit_omni_review(
@@ -146,6 +154,7 @@ impl OmniHostBridge for TauriOmniHostBridge {
 pub(super) fn dispatch_omni_ctl(
     app: &AppHandle,
     req: CtlRequest,
+    auth: CtlAuthIdentity,
 ) -> Result<Option<serde_json::Value>, String> {
     let state = app.state::<AppState>();
     let dispatcher = OmniDispatcher::new(
@@ -156,14 +165,23 @@ pub(super) fn dispatch_omni_ctl(
         state.ctl_server.stop_flag(),
     )
     .with_dialogue(std::sync::Arc::clone(&state.omni_dialogue))
-    .with_agent_bus(std::sync::Arc::clone(&state.omni_bus));
+    .with_agent_bus(std::sync::Arc::clone(&state.omni_bus))
+    .with_cancels(std::sync::Arc::clone(&state.omni_cancels));
     let params = req.params.unwrap_or_else(|| serde_json::json!({}));
+    let (caller_window, caller_pane_id, is_external_token) = match auth {
+        CtlAuthIdentity::Pane {
+            window_label,
+            pane_id,
+        } => (Some(window_label), Some(pane_id), false),
+        CtlAuthIdentity::External => (None, None, true),
+    };
     let meta = OmniRequestMeta {
-        caller_window: req.window_label,
-        caller_pane_id: req.pane_id,
+        caller_window,
+        caller_pane_id,
         caller_cwd: req.caller_cwd,
         caller_pids: req.caller_pids,
         mcp_request_id: req.mcp_request_id,
+        is_external_token,
     };
     let host = TauriOmniHostBridge { app: app.clone() };
     dispatcher

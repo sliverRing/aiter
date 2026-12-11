@@ -137,7 +137,7 @@ async fn receive_manual(
     mut reporter: Option<&mut ProgressReporter>,
 ) -> Result<MaterializedInbound, AppError> {
     let total = header.total();
-    if total > MAX_BEAM_BYTES {
+    if header.source != BeamSource::File && total > MAX_BEAM_BYTES {
         return Err(too_large());
     }
 

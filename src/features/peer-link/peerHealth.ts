@@ -106,6 +106,11 @@ const CAPTURE_ISSUE_LABEL: Record<KvmCaptureIssue, NoParamMessageKey> = {
   'event-tap-unavailable': 'peerLink.captureIssue.eventTap',
   'input-hook-unavailable': 'peerLink.captureIssue.inputHook',
   'secure-input-active': 'peerLink.captureIssue.secureInput',
+  'elevated-window-blocked': 'peerLink.captureIssue.elevatedWindow',
+  'input-monitoring-missing': 'peerLink.captureIssue.inputMonitoring',
+  'post-event-missing': 'peerLink.captureIssue.postEvent',
+  'daemon-crashed': 'peerLink.captureIssue.daemonCrashed',
+  'wayland-portal-unavailable': 'peerLink.captureIssue.waylandPortal',
 };
 
 export function captureIssueLabel(issue: KvmCaptureIssue, t: TranslateFn): string {

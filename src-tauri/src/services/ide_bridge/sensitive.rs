@@ -23,6 +23,8 @@ pub fn is_sensitive_path(raw: &str) -> bool {
         || norm.ends_with("/.git/config")
         || norm.contains("/.ssh/")
         || norm.starts_with(".ssh/")
+        || norm.contains("/.gnupg/")
+        || norm.starts_with(".gnupg/")
     {
         return true;
     }

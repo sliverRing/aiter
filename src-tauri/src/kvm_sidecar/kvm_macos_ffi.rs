@@ -72,6 +72,7 @@ pub const K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT: u32 = 0xFFFF_FFFE;
 pub const K_CG_EVENT_TAP_DISABLED_BY_USER: u32 = 0xFFFF_FFFF;
 
 pub const FIELD_MOUSE_EVENT_CLICK_STATE: u32 = 1;
+pub const FIELD_MOUSE_EVENT_BUTTON_NUMBER: u32 = 3;
 pub const FIELD_MOUSE_DELTA_X: u32 = 4;
 pub const FIELD_MOUSE_DELTA_Y: u32 = 5;
 pub const FIELD_KEYBOARD_AUTOREPEAT: u32 = 8;
@@ -93,6 +94,11 @@ pub const FLAG_SHIFT: u64 = 0x0002_0000;
 pub const FLAG_CTRL: u64 = 0x0004_0000;
 pub const FLAG_ALT: u64 = 0x0008_0000;
 pub const FLAG_CMD: u64 = 0x0010_0000;
+pub const FLAG_NUMERIC_PAD: u64 = 0x0020_0000;
+pub const FLAG_SECONDARY_FN: u64 = 0x0080_0000;
+
+const DEVICE_MASKS: [u64; 8] = [0x01, 0x02, 0x20, 0x08, 0x2000, 0x04, 0x40, 0x10];
+const AGGREGATE_FLAGS: [u64; 4] = [FLAG_CTRL, FLAG_SHIFT, FLAG_ALT, FLAG_CMD];
 
 pub const SELF_INJECTED_TAG: i64 = 0x4149_5452;
 
@@ -125,6 +131,7 @@ extern "C" {
         key_callbacks: *const c_void,
         value_callbacks: *const c_void,
     ) -> CFDictionaryRef;
+    pub fn CFDictionaryGetValue(the_dict: CFDictionaryRef, key: CFTypeRef) -> CFTypeRef;
     pub fn CFRelease(cf: CFTypeRef);
     pub fn CFMachPortCreateRunLoopSource(
         allocator: CFTypeRef,
@@ -152,11 +159,19 @@ extern "C" {
         display_count: *mut u32,
     ) -> i32;
     pub fn CGDisplayBounds(display: CGDirectDisplayID) -> CGRect;
+    pub fn CGDisplayRegisterReconfigurationCallback(
+        callback: extern "C" fn(CGDirectDisplayID, u32, *mut c_void),
+        user_info: *mut c_void,
+    ) -> i32;
+    pub fn CGSessionCopyCurrentDictionary() -> CFDictionaryRef;
+    pub fn CGPreflightListenEventAccess() -> bool;
+    pub fn CGPreflightPostEventAccess() -> bool;
     pub fn CGDisplayHideCursor(display: CGDirectDisplayID) -> i32;
     pub fn CGDisplayShowCursor(display: CGDirectDisplayID) -> i32;
     pub fn CGAssociateMouseAndMouseCursorPosition(connected: bool) -> i32;
     pub fn CGWarpMouseCursorPosition(new_cursor_position: CGPoint) -> i32;
     pub fn CGEventSourceCreate(state_id: i32) -> CGEventSourceRef;
+    pub fn CGEventSourceFlagsState(state_id: i32) -> u64;
     pub fn CGEventSourceSetLocalEventsSuppressionInterval(source: CGEventSourceRef, seconds: f64);
     pub fn CGEventTapCreate(
         tap: u32,
@@ -167,6 +182,7 @@ extern "C" {
         user_info: *mut c_void,
     ) -> CFMachPortRef;
     pub fn CGEventTapEnable(tap: CFMachPortRef, enable: bool);
+    pub fn CGEventSetType(event: CGEventRef, event_type: u32);
     pub fn CGEventSetLocation(event: CGEventRef, location: CGPoint);
     fn CGEventCreate(source: CGEventSourceRef) -> CGEventRef;
     pub fn CGEventGetLocation(event: CGEventRef) -> CGPoint;
@@ -240,8 +256,6 @@ pub fn held_modifiers(flags: u64) -> ModifierKeys {
 }
 
 fn modifier_key_down(hid: u16, flags: u64) -> bool {
-    // The Quartz event's NX_DEVICE*KEYMASK bits describe each physical side at event time.
-    const DEVICE_MASKS: [u64; 8] = [0x01, 0x02, 0x20, 0x08, 0x2000, 0x04, 0x40, 0x10];
     let Some(index) = hid.checked_sub(0xe0).map(usize::from).filter(|i| *i < 8) else {
         return false;
     };
@@ -249,31 +263,138 @@ fn modifier_key_down(hid: u16, flags: u64) -> bool {
     if flags & (DEVICE_MASKS[group] | DEVICE_MASKS[group + 4]) != 0 {
         return flags & DEVICE_MASKS[index] != 0;
     }
-    let aggregate = [FLAG_CTRL, FLAG_SHIFT, FLAG_ALT, FLAG_CMD][group];
-    flags & aggregate != 0
+    flags & AGGREGATE_FLAGS[group] != 0
         && hid_to_macos_keycode(hid).is_some_and(|kc| unsafe {
             CGEventSourceKeyState(K_CG_EVENT_SOURCE_STATE_HID_SYSTEM_STATE, kc)
         })
 }
 
-pub const fn mod_bitmap_to_cg_flags(mods: u8) -> u64 {
-    let mut out = 0_u64;
-    if (mods & MOD_LEFT_CTRL) != 0 {
-        out |= FLAG_CTRL;
+pub const fn is_modifier_keycode(kc: u16) -> bool {
+    matches!(kc, 54..=63)
+}
+
+pub const fn extra_key_flags(kc: u16) -> u64 {
+    match kc {
+        // Arrow keys carry both NumericPad and SecondaryFn on macOS.
+        123..=126 => FLAG_NUMERIC_PAD | FLAG_SECONDARY_FN,
+        // Numeric keypad keys.
+        65 | 67 | 69 | 71 | 75 | 76 | 78 | 81..=89 | 91 | 92 => FLAG_NUMERIC_PAD,
+        // Navigation cluster & function keys.
+        96..=101 | 103 | 105..=107 | 109 | 111 | 113..=122 => FLAG_SECONDARY_FN,
+        _ => 0,
     }
-    if (mods & MOD_LEFT_SHIFT) != 0 {
-        out |= FLAG_SHIFT;
+}
+
+pub const fn compute_slave_cg_flags(held_modifiers: u8, caps_lock: bool, kc: u16) -> u64 {
+    let mut flags = extra_key_flags(kc);
+    if caps_lock {
+        flags |= FLAG_CAPS;
     }
-    if (mods & MOD_LEFT_ALT) != 0 {
-        out |= FLAG_ALT;
+    let mut index = 0;
+    while index < 8 {
+        if (held_modifiers & (1_u8 << index)) != 0 {
+            flags |= DEVICE_MASKS[index] | AGGREGATE_FLAGS[index % 4];
+        }
+        index += 1;
     }
-    if (mods & MOD_LEFT_META) != 0 {
-        out |= FLAG_CMD;
+    flags
+}
+
+pub fn query_macos_caps_lock() -> bool {
+    // SAFETY: Queries current HID system modifier flags for CapsLock state.
+    unsafe { (CGEventSourceFlagsState(K_CG_EVENT_SOURCE_STATE_HID_SYSTEM_STATE) & FLAG_CAPS) != 0 }
+}
+
+#[link(name = "IOKit", kind = "framework")]
+extern "C" {
+    fn IOServiceMatching(name: *const std::ffi::c_char) -> CFDictionaryRef;
+    fn IOServiceGetMatchingService(main_port: u32, matching: CFDictionaryRef) -> u32;
+    fn IOServiceOpen(service: u32, owning_task: u32, conn_type: u32, connect: *mut u32) -> i32;
+    fn IOHIDSetModifierLockState(handle: u32, selector: i32, state: bool) -> i32;
+    fn IOServiceClose(connect: u32) -> i32;
+    fn IOObjectRelease(object: u32) -> i32;
+}
+
+extern "C" {
+    static mach_task_self_: u32;
+}
+
+const K_IOHID_PARAM_CONNECT_TYPE: u32 = 1;
+const K_IOHID_CAPS_LOCK_STATE: i32 = 1;
+
+pub fn set_macos_caps_lock(enabled: bool) -> bool {
+    // SAFETY: Opens transient IOHIDSystem user-client connection to update CapsLock HID state.
+    unsafe {
+        let matching = IOServiceMatching(c"IOHIDSystem".as_ptr());
+        if matching.is_null() {
+            return false;
+        }
+        let service = IOServiceGetMatchingService(0, matching);
+        if service == 0 {
+            return false;
+        }
+        let mut connect: u32 = 0;
+        let opened = IOServiceOpen(
+            service,
+            mach_task_self_,
+            K_IOHID_PARAM_CONNECT_TYPE,
+            &raw mut connect,
+        );
+        let ok = if opened == 0 && connect != 0 {
+            let res = IOHIDSetModifierLockState(connect, K_IOHID_CAPS_LOCK_STATE, enabled) == 0;
+            let _ = IOServiceClose(connect);
+            res
+        } else {
+            false
+        };
+        let _ = IOObjectRelease(service);
+        ok
     }
-    if (mods & MOD_CAPS_LOCK) != 0 {
-        out |= FLAG_CAPS;
+}
+
+pub fn is_secure_input_active() -> bool {
+    // SAFETY: IsSecureEventInputEnabled takes no parameters and reads system secure-input state.
+    unsafe { IsSecureEventInputEnabled() }
+}
+
+pub fn is_session_locked() -> bool {
+    // SAFETY: Queries Quartz session dictionary and checks CGSSessionScreenIsLocked boolean key.
+    unsafe {
+        let dict = CGSessionCopyCurrentDictionary();
+        if dict.is_null() {
+            return false;
+        }
+        let key = CFStringCreateWithCString(
+            ptr::null(),
+            c"CGSSessionScreenIsLocked".as_ptr(),
+            K_CF_STRING_ENCODING_UTF8,
+        );
+        let locked =
+            !key.is_null() && CFDictionaryGetValue(dict, key as CFTypeRef) == kCFBooleanTrue;
+        if !key.is_null() {
+            CFRelease(key as CFTypeRef);
+        }
+        CFRelease(dict);
+        locked
     }
-    out
+}
+
+pub fn probe_permissions(prompt: bool) -> (bool, bool, bool) {
+    let ax = probe_accessibility(prompt);
+    // SAFETY: Preflights TCC Input Monitoring (listen) and PostEvent permissions without prompting.
+    let (listen, post) = unsafe { (CGPreflightListenEventAccess(), CGPreflightPostEventAccess()) };
+    (ax, listen, post)
+}
+
+pub fn begin_no_app_nap_activity() {
+    use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString};
+    let info = NSProcessInfo::processInfo();
+    let reason = NSString::from_str("Aiter Peer Link KVM sidecar");
+    let token = info.beginActivityWithOptions_reason(
+        NSActivityOptions::UserInitiatedAllowingIdleSystemSleep,
+        &reason,
+    );
+    std::mem::forget(token);
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -330,11 +451,14 @@ pub fn screen_layout() -> (
         .take(count as usize)
         .map(|id| unsafe { CGDisplayBounds(*id) })
         .filter(|r| r.size.width > 0.0 && r.size.height > 0.0)
-        .map(|r| DisplayRect {
-            left: r.origin.x.round() as i32,
-            top: r.origin.y.round() as i32,
-            right: (r.origin.x + r.size.width).round() as i32,
-            bottom: (r.origin.y + r.size.height).round() as i32,
+        .map(|r| {
+            DisplayRect::with_scale(
+                r.origin.x.round() as i32,
+                r.origin.y.round() as i32,
+                (r.origin.x + r.size.width).round() as i32,
+                (r.origin.y + r.size.height).round() as i32,
+                1000,
+            )
         })
         .collect();
     let left = displays.iter().map(|r| r.left).min().unwrap_or(0);
@@ -349,7 +473,15 @@ pub fn screen_layout() -> (
     };
     let mut screen = Screen::new(right - left, bottom - top, vec![]);
     screen.scale_milli = 1000;
-    if displays.len() > 1 {
+    if displays.is_empty() {
+        screen.displays.push(DisplayRect::with_scale(
+            0,
+            0,
+            (right - left).max(1),
+            (bottom - top).max(1),
+            1000,
+        ));
+    } else {
         for r in &mut displays {
             r.left -= left;
             r.right -= left;
@@ -421,6 +553,14 @@ pub fn post_tagged_mouse(
     unsafe {
         let ev = CGEventCreateMouseEvent(src, ev_type, pt, btn);
         if !ev.is_null() {
+            if matches!(
+                ev_type,
+                K_CG_EVENT_OTHER_MOUSE_DOWN
+                    | K_CG_EVENT_OTHER_MOUSE_UP
+                    | K_CG_EVENT_OTHER_MOUSE_DRAGGED
+            ) {
+                CGEventSetIntegerValueField(ev, FIELD_MOUSE_EVENT_BUTTON_NUMBER, i64::from(btn));
+            }
             CGEventSetFlags(ev, flags);
             if delta_x != 0.0 {
                 CGEventSetDoubleValueField(ev, FIELD_MOUSE_DELTA_X, delta_x);
@@ -449,6 +589,9 @@ pub fn post_tagged_key(
     unsafe {
         let ev = CGEventCreateKeyboardEvent(src, kc, down);
         if !ev.is_null() {
+            if is_modifier_keycode(kc) {
+                CGEventSetType(ev, K_CG_EVENT_FLAGS_CHANGED);
+            }
             if let Some(f) = flags {
                 CGEventSetFlags(ev, f);
             }

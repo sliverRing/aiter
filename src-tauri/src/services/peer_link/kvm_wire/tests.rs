@@ -236,3 +236,37 @@ fn pushing_control_resets_motion_pacing_for_next_pointer() {
         "first pointer sample after a control frame must not wait for pacing"
     );
 }
+
+#[test]
+fn control_payload_auto_discriminates_compact_binary_and_legacy_json() -> std::io::Result<()> {
+    let mut bin = Vec::new();
+    let ptr_frame = KvmControlFrame::Pointer {
+        pointer: sample(12),
+    };
+    encode_control_payload(&ptr_frame, &mut bin)?;
+    assert_eq!(bin.len(), 21);
+    assert!(matches!(
+        decode_control_payload(&bin)?,
+        KvmControlFrame::Pointer { pointer } if pointer == sample(12)
+    ));
+
+    let raw_json = serde_json::to_vec(&ptr_frame).map_err(std::io::Error::other)?;
+    assert_eq!(raw_json.first().copied(), Some(b'{'));
+    assert!(matches!(
+        decode_control_payload(&raw_json)?,
+        KvmControlFrame::Pointer { pointer } if pointer == sample(12)
+    ));
+
+    let leave = KvmControlFrame::ScreenLeave {
+        returned_capture: Some(42),
+    };
+    encode_control_payload(&leave, &mut bin)?;
+    assert_eq!(bin.first().copied(), Some(b'{'));
+    assert!(matches!(
+        decode_control_payload(&bin)?,
+        KvmControlFrame::ScreenLeave {
+            returned_capture: Some(42)
+        }
+    ));
+    Ok(())
+}

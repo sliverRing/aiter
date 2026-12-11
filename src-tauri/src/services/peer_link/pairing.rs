@@ -280,6 +280,13 @@ pub fn normalize_pin_digits(raw: &str) -> Result<String, AppError> {
 }
 
 pub const fn is_lan_or_mesh_ip(ip: IpAddr) -> bool {
+    let ip = match ip {
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => IpAddr::V6(v6),
+        },
+        v4 @ IpAddr::V4(_) => v4,
+    };
     match ip {
         IpAddr::V4(v4) => {
             let o = v4.octets();

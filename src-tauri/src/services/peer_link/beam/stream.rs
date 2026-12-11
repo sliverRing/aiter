@@ -90,7 +90,7 @@ async fn drive(
         }
         BeamBody::File(path) => stream_file(send, path, start, total, progress).await?,
     }
-    await_receipt(send, recv, total - start).await
+    await_receipt(send, recv, total - start, total).await
 }
 
 async fn stream_file(

@@ -446,16 +446,22 @@ export function getShortcutKeycaps(id: ActionId): string[] {
 }
 
 /** Inline (non-global) key hints shown inside the Peer Link modal. */
-export type PeerInlineKeyId = 'beamSendText' | 'dismissModal';
+export type PeerInlineKeyId = 'beamSendText' | 'dismissModal' | 'kvmEscapeChord';
 
 const PEER_INLINE_KEYCAPS: Record<PeerInlineKeyId, { mac: string[]; win: string[] }> = {
   beamSendText: { mac: ['Cmd', 'Enter'], win: ['Ctrl', 'Enter'] },
   dismissModal: { mac: ['Esc'], win: ['Esc'] },
+  kvmEscapeChord: { mac: ['Ctrl', 'Opt', 'Cmd', 'Esc'], win: ['Ctrl', 'Alt', 'Shift', 'Esc'] },
 };
 
 export function getPeerInlineKeycaps(id: PeerInlineKeyId): string[] {
   const entry = PEER_INLINE_KEYCAPS[id];
   return isMacPlatform() ? entry.mac : entry.win;
+}
+
+/** Inline option keycaps (`Opt+1..4` on macOS, `Alt+1..4` elsewhere) for `PaneDialogueStrip`. */
+export function getOmniDialogueOptionKeycaps(index: number): string[] {
+  return [isMacPlatform() ? 'Opt' : 'Alt', String(index + 1)];
 }
 
 /** `Cmd+Enter` on macOS, `Ctrl+Enter` elsewhere — matches {@link getPeerInlineKeycaps}. */

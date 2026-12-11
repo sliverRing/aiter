@@ -149,7 +149,21 @@ pub async fn pty_spawn(
     let env_service = state.env_service.clone();
     let ctl_socket = state.ctl_server.socket_path().map(str::to_string);
     let ctl_http_url = state.ctl_server.http_url().map(str::to_string);
-    let ctl_token = state.ctl_server.token().map(str::to_string);
+    let ssh_host_id_present = req
+        .ssh_host_id
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty());
+    let local_shell = !ssh_host_id_present && req.install_recipe_id.is_none();
+    let ctl_token = if local_shell {
+        req.pane_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|pid| !pid.is_empty())
+            .map(|pid| state.omni_pane_tokens.issue_token(&caller_label, pid))
+            .or_else(|| state.ctl_server.token().map(str::to_string))
+    } else {
+        None
+    };
     let omni_auto_mount = state.platform.omni_auto_mount_enabled();
     let bridge_url = state.ide_bridge.base_url();
     let bridge_token = state.ide_bridge.token().map(str::to_string);

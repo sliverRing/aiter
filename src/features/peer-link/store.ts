@@ -2,11 +2,13 @@ import { create } from 'zustand';
 
 import type {
   KvmCorner,
+  KvmPreferencesUpdate,
   PairingSessionView,
   PeerBeamProgress,
   PeerBeamSendRequest,
   PeerCapabilityScope,
   PeerGrantUpdateRequest,
+  PeerKvmStatus,
   PeerLatencyUpdate,
   PeerLinkStatusSnapshot,
   TrustedPeerInfo,
@@ -19,6 +21,7 @@ import {
   peerLinkConnectAndPair,
   peerLinkConnectPeer,
   peerLinkGetStatus,
+  peerLinkOpenInputMonitoringSettings,
   peerLinkOpenPin,
   peerLinkPanicDisconnect,
   peerLinkRespondBeam,
@@ -29,12 +32,13 @@ import {
   peerLinkSetProtectedCorner,
   peerLinkToggleKvmLock,
   peerLinkUpdateGrant,
+  peerLinkUpdateKvmPrefs,
   platformTakeLoginStartupOffer,
 } from '@/core/ipc';
 import { useLoginStartupStore } from '@/core/platform/loginStartup';
 import { showToast } from '@/core/toast';
 
-export type PeerLinkTabId = 'devices' | 'kvm' | 'beam';
+export type PeerLinkTabId = 'devices' | 'kvm' | 'beam' | 'controls';
 
 /** Per-device in-flight operation; replaces the old global `busy` for device actions. */
 export type PeerPendingOp = 'connect' | 'revoke' | 'grant';
@@ -88,7 +92,9 @@ interface PeerLinkState {
   waitingForAccessibility: boolean;
   requestedAccessibility: boolean;
   checkingAccessibility: boolean;
-  checkAccessibility: (request?: boolean) => Promise<void>;
+  checkAccessibility: (request?: boolean, forceOpenSettings?: boolean) => Promise<void>;
+  openInputMonitoringSettings: () => Promise<void>;
+  updateKvmPrefs: (patch: Partial<KvmPreferencesUpdate>) => Promise<void>;
   toggleKvmLock: () => Promise<void>;
   setProtectedCorner: (corner: KvmCorner, enabled: boolean) => Promise<void>;
   panicDisconnect: () => Promise<void>;
@@ -167,17 +173,75 @@ function clearPending(set: PeerLinkSet, key: string): void {
   set((s) => ({ pending: withoutKey(s.pending, key) }));
 }
 
-/** In-flight grant edits, re-applied on top of snapshots that race the IPC round-trip. */
+/** In-flight grant and KVM pref edits, re-applied on top of snapshots that race the IPC round-trip. */
 const pendingGrants = new Map<string, PeerGrantUpdateRequest>();
+type KvmPrefKey = keyof KvmPreferencesUpdate;
+type KvmPrefValue = boolean | number;
+const pendingKvmFields = new Map<KvmPrefKey, { seq: number; value: KvmPrefValue }>();
+let kvmPrefsSeq = 0;
 const transferTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
+function applyKvmPrefsPatch(
+  kvm: PeerKvmStatus,
+  fields: Map<KvmPrefKey, { seq: number; value: KvmPrefValue }>,
+): PeerKvmStatus {
+  if (fields.size === 0) return kvm;
+  const next = { ...kvm };
+  const edgeDwell = fields.get('edgeDwellMs');
+  if (typeof edgeDwell?.value === 'number') next.edgeDwellMs = edgeDwell.value;
+  const highLatency = fields.get('highLatencyMode');
+  if (typeof highLatency?.value === 'boolean') next.highLatencyMode = highLatency.value;
+  const autoClip = fields.get('autoClipboardSync');
+  if (typeof autoClip?.value === 'boolean') next.autoClipboardSync = autoClip.value;
+  const clipImg = fields.get('clipboardIncludeImage');
+  if (typeof clipImg?.value === 'boolean') next.clipboardIncludeImage = clipImg.value;
+  const scrollRev = fields.get('scrollReverse');
+  if (typeof scrollRev?.value === 'boolean') next.scrollReverse = scrollRev.value;
+  const scrollScale = fields.get('scrollScalePercent');
+  if (typeof scrollScale?.value === 'number') next.scrollScalePercent = scrollScale.value;
+  return next;
+}
+
+function restoreKvmFields(
+  target: PeerKvmStatus,
+  prev: PeerKvmStatus,
+  keys: readonly KvmPrefKey[],
+): PeerKvmStatus {
+  const next = { ...target };
+  for (const k of keys) {
+    if (pendingKvmFields.has(k)) continue;
+    switch (k) {
+      case 'edgeDwellMs':
+        next.edgeDwellMs = prev.edgeDwellMs;
+        break;
+      case 'highLatencyMode':
+        next.highLatencyMode = prev.highLatencyMode;
+        break;
+      case 'autoClipboardSync':
+        next.autoClipboardSync = prev.autoClipboardSync;
+        break;
+      case 'clipboardIncludeImage':
+        next.clipboardIncludeImage = prev.clipboardIncludeImage;
+        break;
+      case 'scrollReverse':
+        next.scrollReverse = prev.scrollReverse;
+        break;
+      case 'scrollScalePercent':
+        next.scrollScalePercent = prev.scrollScalePercent;
+        break;
+    }
+  }
+  return applyKvmPrefsPatch(next, pendingKvmFields);
+}
+
 function overlayPendingGrants(snapshot: PeerLinkStatusSnapshot): PeerLinkStatusSnapshot {
-  if (pendingGrants.size === 0) return snapshot;
+  if (pendingGrants.size === 0 && pendingKvmFields.size === 0) return snapshot;
   let trustedPeers = snapshot.trustedPeers;
   for (const request of pendingGrants.values()) {
     trustedPeers = applyGrantToPeers(trustedPeers, request);
   }
-  return { ...snapshot, trustedPeers };
+  const kvm = applyKvmPrefsPatch(snapshot.kvm, pendingKvmFields);
+  return { ...snapshot, trustedPeers, kvm };
 }
 
 function scheduleTransferCleanup(
@@ -551,17 +615,19 @@ export const usePeerLinkStore = create<PeerLinkState>((set, get) => ({
   requestedAccessibility: false,
   waitingForAccessibility: false,
   checkingAccessibility: false,
-  checkAccessibility: async (request = false) => {
+  checkAccessibility: async (request = false, forceOpenSettings) => {
     if (get().checkingAccessibility) return;
-    const openSettings = request && get().requestedAccessibility;
+    const openSettings = forceOpenSettings ?? (request && get().requestedAccessibility);
     set({ checkingAccessibility: true });
     try {
-      const kvm = await peerLinkCheckAccessibility(request, openSettings);
+      const rawKvm = await peerLinkCheckAccessibility(request, openSettings);
+      const kvm = applyKvmPrefsPatch(rawKvm, pendingKvmFields);
+      const accessReady = kvm.accessibilityGranted && kvm.postEventGranted;
       set((s) => ({
         snapshot: s.snapshot ? { ...s.snapshot, kvm } : null,
-        requestedAccessibility: !kvm.accessibilityGranted && (request || s.requestedAccessibility),
+        requestedAccessibility: !accessReady && (request || s.requestedAccessibility),
         waitingForAccessibility:
-          s.modalOpen && !kvm.accessibilityGranted && (request || s.waitingForAccessibility),
+          s.modalOpen && !accessReady && (request || s.waitingForAccessibility),
       }));
     } catch (err: unknown) {
       if (request) toastIpcErr(err);
@@ -576,6 +642,60 @@ export const usePeerLinkStore = create<PeerLinkState>((set, get) => ({
       const kvm = await peerLinkSetProtectedCorner(corner, enabled);
       if (previous && get().snapshot === previous) set({ snapshot: { ...previous, kvm } });
     } catch (err: unknown) {
+      toastIpcErr(err);
+    }
+  },
+
+  openInputMonitoringSettings: async () => {
+    try {
+      await peerLinkOpenInputMonitoringSettings();
+    } catch (err: unknown) {
+      toastIpcErr(err);
+    }
+  },
+
+  updateKvmPrefs: async (patch) => {
+    const entries: [KvmPrefKey, KvmPrefValue][] = [];
+    for (const [k, v] of Object.entries(patch) as [KvmPrefKey, KvmPrefValue | null | undefined][]) {
+      if (v !== null && v !== undefined) entries.push([k, v]);
+    }
+    if (entries.length === 0) return;
+    const seq = ++kvmPrefsSeq;
+    const prevKvm = get().snapshot?.kvm ?? null;
+    for (const [k, value] of entries) {
+      pendingKvmFields.set(k, { seq, value });
+    }
+    set((s) => (s.snapshot ? { snapshot: overlayPendingGrants(s.snapshot) } : {}));
+    try {
+      const snap = await peerLinkUpdateKvmPrefs({
+        edgeDwellMs: patch.edgeDwellMs ?? null,
+        highLatencyMode: patch.highLatencyMode ?? null,
+        autoClipboardSync: patch.autoClipboardSync ?? null,
+        clipboardIncludeImage: patch.clipboardIncludeImage ?? null,
+        scrollReverse: patch.scrollReverse ?? null,
+        scrollScalePercent: patch.scrollScalePercent ?? null,
+      });
+      for (const [k] of entries) {
+        if (pendingKvmFields.get(k)?.seq === seq) pendingKvmFields.delete(k);
+      }
+      set({ snapshot: overlayPendingGrants(snap) });
+    } catch (err: unknown) {
+      const touchedKeys = entries.map(([k]) => k);
+      for (const k of touchedKeys) {
+        if (pendingKvmFields.get(k)?.seq === seq) pendingKvmFields.delete(k);
+      }
+      if (prevKvm) {
+        set((s) =>
+          s.snapshot
+            ? {
+                snapshot: {
+                  ...s.snapshot,
+                  kvm: restoreKvmFields(s.snapshot.kvm, prevKvm, touchedKeys),
+                },
+              }
+            : {},
+        );
+      }
       toastIpcErr(err);
     }
   },

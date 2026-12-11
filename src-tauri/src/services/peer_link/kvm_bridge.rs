@@ -7,19 +7,17 @@ use quinn::Connection;
 use tokio::sync::oneshot;
 
 use crate::contracts::{
-    KvmEdgeSide, PairingSessionView, PeerBeamItem, PeerCapabilityScope, PeerKvmStatus,
-    PeerPairingDirection, PeerPairingPhase,
+    KvmEdgeSide, KvmPreferencesUpdate, PairingSessionView, PeerBeamItem, PeerCapabilityScope,
+    PeerKvmStatus, PeerLinkStatusSnapshot, PeerPairingDirection, PeerPairingPhase,
 };
 use crate::error::{AppError, ErrorCode};
 
-use super::beam::{capture_edge_clipboard, CaptureOptions, StoredBeam};
+use super::beam::StoredBeam;
 use super::clipboard_sync::ClipboardSync;
 use super::discovery::decode_quick_connect_target;
 use super::identity::format_short_node_id;
-use super::kvm_coordinator::{InputPeer, KvmOutboundSink};
-use super::kvm_wire::{
-    map_hid_for_profile, map_modifiers_for_profile, KvmControlFrame, KvmEdgeTarget, PointerSample,
-};
+use super::kvm_coordinator::InputPeer;
+use super::kvm_wire::{KvmControlFrame, KvmEdgeTarget};
 use super::link_health::{new_connection_wins, KvmHysteresis, CLOSE_DUPLICATE};
 use super::session_loops::activate_trusted_session;
 use super::{
@@ -49,6 +47,81 @@ impl PeerLinkService {
         self.broadcast_kvm_screen();
         self.notify_state_changed();
         Ok(self.kvm.status())
+    }
+
+    pub fn update_kvm_prefs(
+        &self,
+        update: KvmPreferencesUpdate,
+    ) -> Result<PeerLinkStatusSnapshot, AppError> {
+        let clamped = KvmPreferencesUpdate {
+            edge_dwell_ms: update.edge_dwell_ms.map(|ms| ms.min(300)),
+            high_latency_mode: update.high_latency_mode,
+            auto_clipboard_sync: update.auto_clipboard_sync,
+            clipboard_include_image: update.clipboard_include_image,
+            scroll_reverse: update.scroll_reverse,
+            scroll_scale_percent: update.scroll_scale_percent.map(|pct| pct.clamp(25, 300)),
+        };
+        let guard = self
+            .pending_restore
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::InternalError, "peer preferences lock"))?;
+        let mut prefs: PeerLinkPrefs = read_json_or_default(&self.prefs_path)?;
+        if let Some(ms) = clamped.edge_dwell_ms {
+            prefs.edge_dwell_ms = ms;
+        }
+        if let Some(v) = clamped.high_latency_mode {
+            prefs.high_latency_mode = v;
+        }
+        if let Some(v) = clamped.auto_clipboard_sync {
+            prefs.auto_clipboard_sync = v;
+        }
+        if let Some(v) = clamped.clipboard_include_image {
+            prefs.clipboard_include_image = v;
+        }
+        if let Some(v) = clamped.scroll_reverse {
+            prefs.scroll_reverse = v;
+        }
+        if let Some(pct) = clamped.scroll_scale_percent {
+            prefs.scroll_scale_percent = pct;
+        }
+        write_json_atomic(&self.prefs_path, &prefs)?;
+        self.kvm.apply_preferences(&clamped);
+        drop(guard);
+
+        if clamped.high_latency_mode.is_some() {
+            let high_latency_mode = self.kvm.high_latency_mode();
+            if let Ok(mut live) = self.live_peers.write() {
+                for (peer_id, peer) in &mut *live {
+                    if let Some(rtt) = peer.rtt_ms {
+                        let active = self.kvm.is_active_with(peer_id);
+                        let _ = peer
+                            .kvm_gate
+                            .observe_with_mode(rtt, active, high_latency_mode);
+                    }
+                }
+            }
+        }
+
+        self.request_kvm_refresh();
+        self.notify_state_changed();
+        Ok(self.snapshot())
+    }
+
+    pub fn open_input_monitoring_settings(&self) -> Result<(), AppError> {
+        #[cfg(target_os = "macos")]
+        {
+            let status = std::process::Command::new("/usr/bin/open")
+                .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent")
+                .status()
+                .map_err(|e| AppError::new(ErrorCode::KvmAccessCheckFailed, e.to_string()))?;
+            if !status.success() {
+                return Err(AppError::new(
+                    ErrorCode::KvmAccessCheckFailed,
+                    "Cannot open Input Monitoring settings",
+                ));
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn change_input_grant(&self, id: &str, allowed: bool) {
@@ -83,7 +156,7 @@ impl PeerLinkService {
         let previous = self.kvm.status().accessibility_granted;
         let granted = self.kvm.refresh_probe(prompt && !open_settings)?;
         #[cfg(target_os = "macos")]
-        if open_settings && !granted {
+        if open_settings {
             let status = std::process::Command::new("/usr/bin/open")
                 .arg(
                     "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
@@ -278,6 +351,12 @@ impl PeerLinkService {
     /// withdrawn while a KVM session with this peer is active (LINK-01 / KVM-01).
     pub(crate) fn update_live_rtt(&self, peer_id: &str, connection_id: usize, rtt_ms: u32) {
         let kvm_active = self.kvm.is_active_with(peer_id);
+        let high_latency_mode = self.kvm.high_latency_mode();
+        let any_fallback = self
+            .live_peers
+            .read()
+            .is_ok_and(|m| m.values().any(|p| p.input.datagram_fallback_active()));
+        self.kvm.set_datagram_fallback_active(any_fallback);
         let (previous, flipped) = {
             let Ok(mut map) = self.live_peers.write() else {
                 return;
@@ -288,7 +367,9 @@ impl PeerLinkService {
             if peer.conn.stable_id() != connection_id {
                 return;
             }
-            let flipped = peer.kvm_gate.observe(rtt_ms, kvm_active);
+            let flipped = peer
+                .kvm_gate
+                .observe_with_mode(rtt_ms, kvm_active, high_latency_mode);
             (peer.rtt_ms.replace(rtt_ms), flipped)
         };
         if let Some(intent) = self
@@ -581,136 +662,4 @@ impl PeerLinkService {
             "Enter a valid IP:Port, Quick-Connect code, or select a discovered peer",
         ))
     }
-}
-
-impl KvmOutboundSink for PeerLinkService {
-    fn input_peer(&self, node_id: &str) -> Option<Arc<InputPeer>> {
-        self.live_peers
-            .read()
-            .ok()?
-            .get(node_id)
-            .map(|p| p.input_peer.clone())
-    }
-    fn on_master_datagram(&self, peer: &InputPeer, pointer: PointerSample) {
-        if let Ok(live) = self.live_peers.read() {
-            if let Some(p) = live.get(&peer.node_id) {
-                if std::ptr::eq(p.input_peer.as_ref(), peer) && peer.allowed() {
-                    p.input.motion(&p.conn, pointer);
-                }
-            }
-        }
-    }
-    fn on_master_control(&self, peer: &InputPeer, frame: KvmControlFrame) {
-        if let KvmControlFrame::CaptureRejected { .. } = frame {
-            if let Ok(live) = self.live_peers.read() {
-                if let Some(p) = live.get(&peer.node_id) {
-                    if std::ptr::eq(p.input_peer.as_ref(), peer) {
-                        p.input.control(&p.conn, frame);
-                    }
-                }
-            }
-            return;
-        }
-        let Some(rec) = self.trust_store.verified_record(&peer.node_id) else {
-            return;
-        };
-        if rec.scope != PeerCapabilityScope::OwnDevice {
-            return;
-        }
-        let mapped_frame = match frame {
-            KvmControlFrame::KeyHid {
-                hid_usage,
-                down,
-                modifiers,
-            } => KvmControlFrame::KeyHid {
-                hid_usage: map_hid_for_profile(hid_usage, rec.kvm_modifier_profile),
-                down,
-                modifiers: map_modifiers_for_profile(modifiers, rec.kvm_modifier_profile),
-            },
-            KvmControlFrame::MouseButton {
-                button,
-                down,
-                modifiers,
-                pointer,
-            } => KvmControlFrame::MouseButton {
-                button,
-                down,
-                pointer,
-                modifiers: map_modifiers_for_profile(modifiers, rec.kvm_modifier_profile),
-            },
-            KvmControlFrame::ScreenEnter {
-                target_node_id,
-                pointer,
-                modifiers,
-            } => KvmControlFrame::ScreenEnter {
-                target_node_id,
-                pointer,
-                modifiers: map_modifiers_for_profile(modifiers, rec.kvm_modifier_profile),
-            },
-            other => other,
-        };
-
-        if let Ok(live) = self.live_peers.read() {
-            if let Some(p) = live.get(&peer.node_id) {
-                if std::ptr::eq(p.input_peer.as_ref(), peer) && peer.allowed() {
-                    p.input.control(&p.conn, mapped_frame);
-                }
-            }
-        }
-    }
-    fn on_clipboard_departure(&self, peer: &InputPeer) {
-        let Ok(live) = self.live_peers.read() else {
-            return;
-        };
-        let Some(p) = live
-            .get(&peer.node_id)
-            .filter(|p| std::ptr::eq(p.input_peer.as_ref(), peer) && peer.allowed())
-        else {
-            return;
-        };
-        let clipboard = p.clipboard.clone();
-        let grant = p.input_peer.clone();
-        let conn = p.conn.clone();
-        drop(live);
-        let revision = clipboard.departure();
-        if let Ok(rt) = peer_rt() {
-            rt.spawn(async move {
-                let _ = clipboard
-                    .send(&conn, &grant, revision, move |last_token| {
-                        capture_edge_clipboard(last_token, CaptureOptions::default())
-                    })
-                    .await;
-            });
-        }
-    }
-    fn on_screen_changed(&self) {
-        self.broadcast_kvm_screen();
-    }
-    fn on_state_changed(&self) {
-        // The input reader must drain the next movement even while a UI snapshot is being built.
-        self.schedule_snapshot();
-    }
-}
-
-pub(crate) fn resolve_machine_name() -> String {
-    for var in ["COMPUTERNAME", "HOSTNAME"] {
-        if let Ok(val) = std::env::var(var) {
-            if !val.trim().is_empty() {
-                return val.trim().to_string();
-            }
-        }
-    }
-    let mut cmd = std::process::Command::new("hostname");
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
-    if let Ok(out) = cmd.output() {
-        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if !s.is_empty() {
-            return s.trim_end_matches(".local").to_string();
-        }
-    }
-    format!("Aiter-{}", std::env::consts::OS)
 }

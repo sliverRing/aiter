@@ -39,8 +39,12 @@ const status: PeerLinkStatusSnapshot = {
   kvm: {
     supported: true,
     accessibilityGranted: false,
+    listenEventGranted: true,
+    postEventGranted: true,
     enabled: false,
     daemonRunning: false,
+    backendKind: 'macos',
+    datagramFallbackActive: false,
     activeTargetNodeId: null,
     activeTargetName: null,
     cursorLocked: false,
@@ -48,6 +52,12 @@ const status: PeerLinkStatusSnapshot = {
     localScreenWidth: 1920,
     localScreenHeight: 1080,
     captureIssue: null,
+    edgeDwellMs: 40,
+    highLatencyMode: false,
+    autoClipboardSync: true,
+    clipboardIncludeImage: true,
+    scrollReverse: false,
+    scrollScalePercent: 100,
   },
 };
 
@@ -184,6 +194,8 @@ test('each local corner can be protected independently inside Peer Link', async 
   await appPage.getByRole('button', { name: /1 台互联.*8 ms/ }).click();
   const dialog = appPage.getByRole('dialog');
   const group = dialog.getByRole('group', { name: '禁止从本机这些角落跨屏' });
+  await expect(group).toHaveCount(0);
+  await dialog.getByRole('button', { name: '控制设置' }).click();
   await expect(group.getByRole('switch', { checked: false })).toHaveCount(4);
   const left = group.getByRole('switch', { name: '左下角' });
   await left.click();

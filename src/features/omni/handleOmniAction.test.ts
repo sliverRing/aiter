@@ -25,12 +25,12 @@ vi.mock('@/features/peek', async (importOriginal) => {
 
 import type { OmniActionEvent } from '@/core/contracts/generated';
 import { useOmniStore } from '@/features/omni-ui';
-import { usePeekStore } from '@/features/peek';
+import { EXTERNAL_FILE_ROOT, usePeekStore } from '@/features/peek';
 import { usePresetStore } from '@/features/presets';
 import { useTreeStore } from '@/features/sidebar';
 import { clearPaneReadiness, recordPaneOutput, useTerminalStore } from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
-import { handleOmniAction } from './handleOmniAction';
+import { handleOmniAction, openOmniReviewTarget } from './handleOmniAction';
 
 function baseEvent(kind: string, patch: Partial<OmniActionEvent> = {}): OmniActionEvent {
   return {
@@ -550,6 +550,140 @@ describe('handleOmniAction', () => {
       expect(state.panes['p-skel']?.mode).toBe('terminal');
       expect(state.panes['p-skel']?.launchSpec?.command).toBe('/bin/zsh');
       expect(state.panes['p-active']?.mode).toBe('launcher');
+    });
+
+    it('spawns background tab pane without hijacking active tab focused pane (UX-01)', () => {
+      vi.useRealTimers();
+      useTerminalStore.getState().resetWorkspace();
+      useWorkspaceStore.setState({ projectRoot: '/repo' });
+      const shellPreset = {
+        id: 'shell',
+        name: 'Shell',
+        shortLabel: 'Shell',
+        command: '/bin/zsh',
+        args: [],
+        env: {},
+        icon: 'cli-shell' as const,
+        enabled: true,
+        builtin: true,
+        order: 0,
+        newlineSequence: '\n',
+        resumeArgs: [],
+        detectBin: null,
+        triggers: [],
+        fileRefTemplate: '@{{relPath}} ',
+        lineRefTemplate: '@{{relPath}}:{{startLine}}-{{endLine}} ',
+        imagePasteMode: 'template' as const,
+      };
+      usePresetStore.setState({
+        presets: [shellPreset],
+        detectMap: {
+          shell: {
+            installed: true,
+            status: 'inPath',
+            binPath: '/bin/zsh',
+            missingPathDir: null,
+          },
+        },
+      });
+      const makeTermPane = (id: string, ptyId: string) => ({
+        id,
+        mode: 'terminal' as const,
+        ptyId,
+        title: id,
+        customTitle: false,
+        presetId: 'shell',
+        resumePresetId: null,
+        resumeFallbackReason: null,
+        launchSpec: {
+          command: '/bin/zsh',
+          args: [],
+          env: {},
+          title: id,
+          presetId: 'shell',
+          fileRefTemplate: '@{{relPath}} ',
+          lineRefTemplate: '@{{relPath}}:{{startLine}}-{{endLine}} ',
+          newlineSequence: '\n',
+          imagePasteMode: 'template' as const,
+          triggers: [],
+          aiSessionId: null,
+        },
+        status: 'running' as const,
+        initialCwd: '/repo',
+        liveCwd: '/repo',
+        worktreeRoot: null,
+        worktreeBranch: null,
+        aiSessionId: null,
+        ghostTailLines: [],
+        activePorts: [],
+        exitInfo: null,
+        ptySpawnedAtMs: 1,
+        unreadAttention: false,
+        lastNotice: null,
+        progress: null,
+        attentionKind: null,
+        attentionSinceMs: null,
+        oscTitle: null,
+        clearNonce: 0,
+        searchOpen: false,
+        searchFocusNonce: 0,
+      });
+
+      useTerminalStore.setState({
+        cachedPresets: [shellPreset],
+        viewportSize: { width: 1200, height: 800 },
+        tabs: [
+          {
+            id: 'tab-1',
+            title: 'BgTab',
+            customTitle: false,
+            root: { type: 'leaf', paneId: 'pane-1' },
+            focusedPaneId: 'pane-1',
+            zoomedPaneId: null,
+          },
+          {
+            id: 'tab-2',
+            title: 'FgTab',
+            customTitle: false,
+            root: { type: 'leaf', paneId: 'pane-99' },
+            focusedPaneId: 'pane-99',
+            zoomedPaneId: null,
+          },
+        ],
+        activeTabId: 'tab-2',
+        panes: {
+          'pane-1': makeTermPane('pane-1', 'pty-1'),
+          'pane-99': makeTermPane('pane-99', 'pty-99'),
+        },
+      });
+
+      handleOmniAction(
+        baseEvent('pane_spawn', {
+          paneId: 'omni-pane-7',
+          targetPaneId: 'pane-1',
+          presetId: 'shell',
+          direction: 'horizontal',
+          role: 'worker',
+        }),
+      );
+
+      const state = useTerminalStore.getState();
+      expect(state.activeTabId).toBe('tab-2');
+      expect(state.panes['pane-99']?.ptyId).toBe('pty-99');
+      expect(state.panes['pane-99']?.title).toBe('pane-99');
+      expect(state.panes['omni-pane-7']).toBeDefined();
+      expect(state.panes['omni-pane-7']?.launchSpec?.command).toBe('/bin/zsh');
+      expect(useOmniStore.getState().paneRoles['omni-pane-7']).toBe('worker');
+    });
+
+    it('falls back to EXTERNAL_FILE_ROOT when reviewing absolute paths without projectRoot (UX-04)', () => {
+      useWorkspaceStore.setState({ projectRoot: null });
+      openOmniReviewTarget('/tmp/scratch-output/report.ts', true, null);
+      expect(openWorkspaceFileMock).toHaveBeenCalledWith('/tmp/scratch-output/report.ts', {
+        projectRoot: EXTERNAL_FILE_ROOT,
+        mode: 'code',
+        line: null,
+      });
     });
   });
 });

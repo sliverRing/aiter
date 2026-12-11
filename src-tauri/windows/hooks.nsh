@@ -92,7 +92,7 @@ aiter_rt_cleanup:
 aiter_rt_done:
   nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="Aiter Peer Link"'
   Pop $0
-  nsExec::ExecToLog 'netsh advfirewall firewall add rule name="Aiter Peer Link" dir=in action=allow program="$INSTDIR\Aiter.exe" protocol=UDP localport=47500-47501 profile=private,domain,public enable=yes'
+  nsExec::ExecToLog 'netsh advfirewall firewall add rule name="Aiter Peer Link" dir=in action=allow program="$INSTDIR\Aiter.exe" protocol=UDP profile=private,domain,public enable=yes'
   Pop $0
 !macroend
 

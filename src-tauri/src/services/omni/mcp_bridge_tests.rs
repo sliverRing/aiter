@@ -159,6 +159,11 @@ fn initialize_annotations_and_compact_json_work() -> Result<(), String> {
         .as_str()
         .unwrap_or_default();
     assert!(instructions.contains("omni_whoami"));
+    assert!(
+        instructions.len() <= 350,
+        "instructions too long ({}): {instructions}",
+        instructions.len()
+    );
     assert!(init_resp["result"]["capabilities"]["resources"].is_object());
 
     let list_resp = handle_unified_mcp_request(
@@ -178,8 +183,23 @@ fn initialize_annotations_and_compact_json_work() -> Result<(), String> {
     assert!(tools.iter().any(|t| t["name"] == "omni_pane_hydrate"));
     assert!(tools.iter().any(|t| t["name"] == "omni_worktree_manage"));
     assert!(tools.iter().any(|t| t["name"] == "omni_lsp_inspect"));
+    let wait_tool = tools
+        .iter()
+        .find(|t| t["name"] == "omni_pane_wait")
+        .ok_or("missing omni_pane_wait")?;
+    assert!(wait_tool["inputSchema"]["properties"]["commandId"].is_object());
+    let read_tool = tools
+        .iter()
+        .find(|t| t["name"] == "omni_pane_read")
+        .ok_or("missing omni_pane_read")?;
+    assert!(read_tool["inputSchema"]["properties"]["commandId"].is_object());
     for tool in tools {
         let name = tool["name"].as_str().unwrap_or("");
+        let desc = tool["description"].as_str().unwrap_or("");
+        assert!(
+            !desc.contains(instructions),
+            "tool description for {name} must not duplicate server instructions"
+        );
         assert!(
             tool["annotations"]["readOnlyHint"].is_boolean(),
             "missing readOnlyHint on {name}"

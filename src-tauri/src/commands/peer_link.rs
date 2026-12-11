@@ -3,8 +3,8 @@ use std::sync::Arc;
 use tauri::State;
 
 use crate::contracts::{
-    PairingSessionView, PeerBeamSendRequest, PeerCapabilityScope, PeerGrantUpdateRequest,
-    PeerKvmStatus, PeerLinkStatusSnapshot,
+    KvmPreferencesUpdate, PairingSessionView, PeerBeamSendRequest, PeerCapabilityScope,
+    PeerGrantUpdateRequest, PeerKvmStatus, PeerLinkStatusSnapshot,
 };
 use crate::error::{AppError, ErrorCode};
 use crate::AppState;
@@ -145,6 +145,27 @@ pub async fn peer_link_toggle_kvm_lock(
     state: State<'_, AppState>,
 ) -> Result<PeerKvmStatus, AppError> {
     Ok(state.peer_link.toggle_kvm_cursor_lock())
+}
+
+#[tauri::command]
+pub async fn peer_link_update_kvm_prefs(
+    state: State<'_, AppState>,
+    update: KvmPreferencesUpdate,
+) -> Result<PeerLinkStatusSnapshot, AppError> {
+    let svc = Arc::clone(&state.peer_link);
+    tauri::async_runtime::spawn_blocking(move || svc.update_kvm_prefs(update))
+        .await
+        .map_err(|e| AppError::new(ErrorCode::InternalError, e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn peer_link_open_input_monitoring_settings(
+    state: State<'_, AppState>,
+) -> Result<(), AppError> {
+    let svc = Arc::clone(&state.peer_link);
+    tauri::async_runtime::spawn_blocking(move || svc.open_input_monitoring_settings())
+        .await
+        .map_err(|e| AppError::new(ErrorCode::InternalError, e.to_string()))?
 }
 
 #[tauri::command]

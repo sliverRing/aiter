@@ -123,6 +123,7 @@ fn offline_peer_list_and_revocation_use_no_secrets() -> Result<(), Box<dyn std::
             protected_corners: vec![],
             enabled: false,
             node_id: Some(public_id.clone()),
+            ..PeerLinkPrefs::default()
         },
     )?;
     secrets.denied.store(true, Ordering::SeqCst);
@@ -152,6 +153,7 @@ async fn saved_enabled_listener_retries_only_on_request_after_access_denied(
             protected_corners: vec![],
             enabled: true,
             node_id: None,
+            ..PeerLinkPrefs::default()
         },
     )?;
     let secrets = Arc::new(MemSecretStore::default());
@@ -450,6 +452,7 @@ fn corner_preferences_survive_offline_restart_without_reading_secrets(
             enabled: false,
             node_id: Some(public_id.clone()),
             protected_corners: vec![],
+            ..PeerLinkPrefs::default()
         },
     )?;
     let secrets = Arc::new(MemSecretStore::default());
@@ -467,8 +470,24 @@ fn corner_preferences_survive_offline_restart_without_reading_secrets(
     service.set_protected_corner(TopLeft, true)?;
     service.set_protected_corner(BottomRight, true)?;
     service.set_protected_corner(TopLeft, false)?;
+    service.update_kvm_prefs(crate::contracts::KvmPreferencesUpdate {
+        edge_dwell_ms: Some(120),
+        high_latency_mode: Some(true),
+        auto_clipboard_sync: Some(false),
+        clipboard_include_image: Some(false),
+        scroll_reverse: Some(true),
+        scroll_scale_percent: Some(500),
+    })?;
     drop(service);
-    assert_eq!(load()?.snapshot().kvm.protected_corners, [BottomRight]);
+    let reloaded = load()?;
+    let kvm = reloaded.snapshot().kvm;
+    assert_eq!(kvm.protected_corners, [BottomRight]);
+    assert_eq!(kvm.edge_dwell_ms, 120);
+    assert!(kvm.high_latency_mode);
+    assert!(!kvm.auto_clipboard_sync);
+    assert!(!kvm.clipboard_include_image);
+    assert!(kvm.scroll_reverse);
+    assert_eq!(kvm.scroll_scale_percent, 300);
     let saved: PeerLinkPrefs = super::read_json_or_default(&file)?;
     assert!(!saved.enabled);
     assert_eq!(saved.node_id, Some(public_id));
@@ -490,10 +509,17 @@ async fn ordered_handoffs_and_final_position_cross_real_quic(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use super::kvm_channel::KvmChannel;
     use super::kvm_pointer::Point;
+    use super::kvm_wire::decode_control_payload;
     use super::transport::{
-        build_quic_client_config, build_quic_server_config, read_json_frame, STREAM_TAG_KVM_CTRL,
+        build_quic_client_config, build_quic_server_config, read_frame_bytes, STREAM_TAG_KVM_CTRL,
     };
     use tokio::io::AsyncReadExt;
+    async fn read_ctrl_frame(
+        wire: &mut quinn::RecvStream,
+    ) -> Result<KvmControlFrame, Box<dyn std::error::Error>> {
+        let bytes = read_frame_bytes(wire, 65_536).await?;
+        Ok(decode_control_payload(&bytes)?)
+    }
     let exchange = async {
         let a = NodeIdentity::from_seed([5; 32])?;
         let b = NodeIdentity::from_seed([6; 32])?;
@@ -530,7 +556,7 @@ async fn ordered_handoffs_and_final_position_cross_real_quic(
         let mut wire = incoming.accept_uni().await?;
         assert_eq!(wire.read_u8().await?, STREAM_TAG_KVM_CTRL);
         assert!(
-            matches!(read_json_frame(&mut wire).await?, KvmControlFrame::ScreenEnter { pointer, .. } if pointer == first)
+            matches!(read_ctrl_frame(&mut wire).await?, KvmControlFrame::ScreenEnter { pointer, .. } if pointer == first)
         );
         let first_move = PointerSample {
             seq: 1,
@@ -547,7 +573,7 @@ async fn ordered_handoffs_and_final_position_cross_real_quic(
         // The first move and the stationary tail must both survive loss of all motion datagrams.
         for expected in [first_move, last] {
             assert!(
-                matches!(read_json_frame(&mut wire).await?, KvmControlFrame::Pointer { pointer } if pointer == expected)
+                matches!(read_ctrl_frame(&mut wire).await?, KvmControlFrame::Pointer { pointer } if pointer == expected)
             );
         }
         let mut datagrams = Vec::new();
@@ -568,7 +594,14 @@ async fn assert_immediate_returns(
     enter: impl Fn(PointerSample) -> KvmControlFrame,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use super::kvm_pointer::Point;
-    use super::transport::read_json_frame;
+    use super::kvm_wire::decode_control_payload;
+    use super::transport::read_frame_bytes;
+    async fn read_ctrl_frame(
+        wire: &mut quinn::RecvStream,
+    ) -> Result<KvmControlFrame, Box<dyn std::error::Error>> {
+        let bytes = read_frame_bytes(wire, 65_536).await?;
+        Ok(decode_control_payload(&bytes)?)
+    }
 
     let next = PointerSample {
         capture: 24,
@@ -582,11 +615,11 @@ async fn assert_immediate_returns(
     );
     channel.control(sender, enter(next));
     assert!(matches!(
-        read_json_frame(receiver).await?,
+        read_ctrl_frame(receiver).await?,
         KvmControlFrame::ScreenLeave { returned_capture: Some(id) } if id == first.capture
     ));
     assert!(
-        matches!(read_json_frame(receiver).await?, KvmControlFrame::ScreenEnter { pointer, .. } if pointer == next)
+        matches!(read_ctrl_frame(receiver).await?, KvmControlFrame::ScreenEnter { pointer, .. } if pointer == next)
     );
     // Ignore the motion datagram, as if it arrived before the receiver accepted entry.
     // Even a quick move and return must deliver its first step before leaving.
@@ -603,13 +636,13 @@ async fn assert_immediate_returns(
         },
     );
     assert!(
-        matches!(read_json_frame(receiver).await?, KvmControlFrame::Pointer { pointer } if pointer == step)
+        matches!(read_ctrl_frame(receiver).await?, KvmControlFrame::Pointer { pointer } if pointer == step)
     );
     assert!(matches!(
-        read_json_frame(receiver).await?,
+        read_ctrl_frame(receiver).await?,
         KvmControlFrame::ScreenLeave { returned_capture: Some(id) } if id == next.capture
     ));
-    // Both captures finish before the 24 ms tail timer. Neither tail may cross its leave.
+    // Both captures finish before the 16 ms tail timer. Neither tail may cross its leave.
     for capture in [25, 26] {
         let entry = PointerSample { capture, ..first };
         channel.control(sender, enter(entry));
@@ -625,18 +658,18 @@ async fn assert_immediate_returns(
     }
     for capture in [25, 26] {
         assert!(matches!(
-            read_json_frame(receiver).await?,
+            read_ctrl_frame(receiver).await?,
             KvmControlFrame::ScreenEnter { pointer, .. } if pointer.capture == capture
         ));
         for seq in [1, 3] {
-            let frame = read_json_frame(receiver).await?;
+            let frame = read_ctrl_frame(receiver).await?;
             assert!(
                 matches!(frame, KvmControlFrame::Pointer { pointer } if pointer.capture == capture && pointer.seq == seq),
                 "expected capture {capture} position {seq} before leave, received {frame:?}"
             );
         }
         assert!(matches!(
-            read_json_frame(receiver).await?,
+            read_ctrl_frame(receiver).await?,
             KvmControlFrame::ScreenLeave { returned_capture: Some(id) } if id == capture
         ));
     }
@@ -1002,5 +1035,23 @@ async fn panic_disconnect_immediately_closes_live_connection_and_revokes_input(
         reason,
         quinn::ConnectionError::ApplicationClosed(app) if app.error_code == 99_u32.into()
     ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn ipv4_mapped_ipv6_classification_and_dial_normalization_work(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use super::pairing::is_lan_or_mesh_ip;
+    use super::transport::normalize_dial_addr;
+
+    assert!(is_lan_or_mesh_ip("::ffff:192.168.1.25".parse()?));
+    assert!(is_lan_or_mesh_ip("::ffff:100.80.1.9".parse()?));
+    assert!(!is_lan_or_mesh_ip("::ffff:8.8.8.8".parse()?));
+
+    let v4_ep = quinn::Endpoint::client("127.0.0.1:0".parse()?)?;
+    assert_eq!(
+        normalize_dial_addr(&v4_ep, "[::ffff:192.168.1.25]:48080".parse()?),
+        "192.168.1.25:48080".parse()?
+    );
     Ok(())
 }

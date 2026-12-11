@@ -17,12 +17,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[path = "kvm_macos_inject.rs"]
 mod inject;
-use inject::{crossing_step, forward_macos_wheel, handle_stdin_frame, mouse_delta_precise};
+use inject::{
+    crossing_step, forward_macos_wheel, handle_stdin_frame, mouse_delta_precise,
+    reconcile_capture_issue, release_slave_keys, update_secure_input,
+};
 
 use aiter_lib::contracts::KvmCaptureIssue;
-use aiter_lib::services::peer_link::kvm_pointer::{
-    Capture, EdgeDwell, Motion, Point, Screen, KVM_EDGE_DWELL_MS,
-};
+use aiter_lib::services::peer_link::kvm_pointer::{Capture, EdgeDwell, Motion, Point, Screen};
 use aiter_lib::services::peer_link::kvm_wire::{
     queue_sidecar_frame, read_sidecar_frame, write_sidecar_frame_buf, KvmControlFrame,
     KvmEdgeTarget, PointerSample, SidecarIpcFrame, SidecarOutbox, CONTROL_QUEUE_CAPACITY,
@@ -30,13 +31,14 @@ use aiter_lib::services::peer_link::kvm_wire::{
 };
 
 use crate::kvm_macos_ffi::{
-    cg_flags_to_mod_bitmap, enable_background_cursor_control, event_keycode, held_modifiers,
-    kCFRunLoopCommonModes, key_transition, post_tagged_key, post_tagged_mouse, AXIsProcessTrusted,
-    CFMachPortCreateRunLoopSource, CFRunLoopAddSource, CFRunLoopGetCurrent, CFRunLoopRun,
-    CGAssociateMouseAndMouseCursorPosition, CGDisplayHideCursor, CGDisplayShowCursor,
+    begin_no_app_nap_activity, cg_flags_to_mod_bitmap, enable_background_cursor_control,
+    event_keycode, held_modifiers, is_session_locked, kCFRunLoopCommonModes, key_transition,
+    probe_permissions, CFMachPortCreateRunLoopSource, CFRelease, CFRunLoopAddSource,
+    CFRunLoopGetCurrent, CFRunLoopRun, CGAssociateMouseAndMouseCursorPosition, CGDirectDisplayID,
+    CGDisplayHideCursor, CGDisplayRegisterReconfigurationCallback, CGDisplayShowCursor,
     CGEventGetFlags, CGEventGetIntegerValueField, CGEventGetLocation, CGEventRef, CGEventTapCreate,
-    CGEventTapEnable, CGEventTapProxy, CGPoint, CGWarpMouseCursorPosition, DesktopBounds,
-    IsSecureEventInputEnabled, FIELD_EVENT_SOURCE_USER_DATA, FLAG_ALT, FLAG_CAPS, FLAG_CMD,
+    CGEventTapEnable, CGEventTapProxy, CGWarpMouseCursorPosition, DesktopBounds,
+    FIELD_EVENT_SOURCE_USER_DATA, FIELD_MOUSE_EVENT_BUTTON_NUMBER, FLAG_ALT, FLAG_CAPS, FLAG_CMD,
     FLAG_CTRL, K_CG_EVENT_FLAGS_CHANGED, K_CG_EVENT_KEY_DOWN, K_CG_EVENT_KEY_UP,
     K_CG_EVENT_LEFT_MOUSE_DOWN, K_CG_EVENT_LEFT_MOUSE_DRAGGED, K_CG_EVENT_LEFT_MOUSE_UP,
     K_CG_EVENT_MOUSE_MOVED, K_CG_EVENT_OTHER_MOUSE_DOWN, K_CG_EVENT_OTHER_MOUSE_DRAGGED,
@@ -47,6 +49,7 @@ use crate::kvm_macos_ffi::{
 };
 
 const OUTBOUND_MOTION_COALESCE: Duration = Duration::from_millis(4);
+const WATCHDOG_TIMEOUT_MS: i64 = 3000;
 
 struct DaemonState {
     targets: Vec<KvmEdgeTarget>,
@@ -54,18 +57,19 @@ struct DaemonState {
     active_remote: Option<Capture>,
     last_local_point: Option<Point>,
     edge_dwell: EdgeDwell,
+    edge_dwell_ms: i64,
     master_caps_lock: bool,
     local_held_keys: HashSet<u16>,
     pre_entry_held_keys: HashSet<u16>,
     screen: Screen,
     bounds: DesktopBounds,
     slave_modifiers: u8,
+    slave_held_modifiers: u8,
+    slave_caps_lock: bool,
     slave_pointer: Option<PointerSample>,
     slave_x: f64,
     slave_y: f64,
-    slave_left_down: bool,
-    slave_right_down: bool,
-    slave_other_down: bool,
+    slave_held_buttons: u8,
     click_count: i64,
     last_click_ms: i64,
     last_click_btn: u8,
@@ -84,10 +88,24 @@ struct Globals {
     inbox: Arc<SidecarOutbox>,
     last_hb_ms: AtomicI64,
     last_display_check: AtomicI64,
+    display_dirty: AtomicBool,
     stdin_alive: AtomicBool,
     secure_input_active: AtomicBool,
+    tap_unavailable: AtomicBool,
+    last_permissions: Mutex<(bool, bool, bool)>,
+    last_issue: Mutex<Option<KvmCaptureIssue>>,
     tap_port: AtomicPtr<c_void>,
     event_source: AtomicPtr<c_void>,
+}
+
+extern "C" fn display_reconfig_callback(
+    _display: CGDirectDisplayID,
+    _flags: u32,
+    _user_info: *mut c_void,
+) {
+    if let Some(g) = GLOBALS.get() {
+        g.display_dirty.store(true, Ordering::Release);
+    }
 }
 
 static GLOBALS: OnceLock<Globals> = OnceLock::new();
@@ -104,20 +122,6 @@ fn emit_frame(g: &Globals, frame: SidecarIpcFrame) -> bool {
         g.stdin_alive.store(false, Ordering::Release);
     }
     queued
-}
-
-fn update_secure_input(g: &Globals) -> bool {
-    // SAFETY: IsSecureEventInputEnabled takes no parameters and reads system secure-input state.
-    let active = unsafe { IsSecureEventInputEnabled() };
-    let prev = g.secure_input_active.swap(active, Ordering::AcqRel);
-    if active != prev {
-        let issue = active.then_some(KvmCaptureIssue::SecureInputActive);
-        emit_frame(
-            g,
-            SidecarIpcFrame::Control(KvmControlFrame::CaptureIssue { issue }),
-        );
-    }
-    active
 }
 
 fn hide_cursor_if_needed(st: &mut DaemonState) {
@@ -160,33 +164,10 @@ fn restore_capture(st: &mut DaemonState) -> bool {
     true
 }
 
-fn release_slave_keys(src: *const c_void, st: &mut DaemonState) {
-    let pt = CGPoint {
-        x: st.slave_x,
-        y: st.slave_y,
-    };
-    if st.slave_left_down {
-        st.slave_left_down = false;
-        post_tagged_mouse(src, K_CG_EVENT_LEFT_MOUSE_UP, pt, 0, 1, 0, (0.0, 0.0));
-    }
-    if st.slave_right_down {
-        st.slave_right_down = false;
-        post_tagged_mouse(src, K_CG_EVENT_RIGHT_MOUSE_UP, pt, 1, 1, 0, (0.0, 0.0));
-    }
-    if st.slave_other_down {
-        st.slave_other_down = false;
-        post_tagged_mouse(src, K_CG_EVENT_OTHER_MOUSE_UP, pt, 2, 1, 0, (0.0, 0.0));
-    }
-    st.slave_modifiers = 0;
-    for kc in st.slave_held_keys.drain() {
-        post_tagged_key(src, kc, false, None, false);
-    }
-}
-
 pub fn run_daemon() {
     let ev_src = enable_background_cursor_control();
-    // SAFETY: AXIsProcessTrusted reads current process accessibility trust status.
-    let granted = unsafe { AXIsProcessTrusted() };
+    begin_no_app_nap_activity();
+    let (granted, listen_granted, post_granted) = probe_permissions(false);
     let (bounds, screen) = crate::kvm_macos_ffi::screen_layout();
     let outbox = Arc::new(SidecarOutbox::new(
         CONTROL_QUEUE_CAPACITY,
@@ -200,6 +181,7 @@ pub fn run_daemon() {
             active_remote: None,
             last_local_point: bounds.current_cursor_point(),
             edge_dwell: EdgeDwell::default(),
+            edge_dwell_ms: 0,
             master_caps_lock: false,
             local_held_keys: HashSet::new(),
             pre_entry_held_keys: HashSet::new(),
@@ -207,11 +189,11 @@ pub fn run_daemon() {
             screen: screen.clone(),
             bounds,
             slave_modifiers: 0,
+            slave_held_modifiers: 0,
+            slave_caps_lock: false,
             slave_x: bounds.min_x,
             slave_y: bounds.min_y,
-            slave_left_down: false,
-            slave_right_down: false,
-            slave_other_down: false,
+            slave_held_buttons: 0,
             click_count: 1,
             last_click_ms: 0,
             last_click_btn: 0,
@@ -227,8 +209,12 @@ pub fn run_daemon() {
         inbox,
         last_hb_ms: AtomicI64::new(now_ms()),
         last_display_check: AtomicI64::new(now_ms()),
+        display_dirty: AtomicBool::new(false),
         stdin_alive: AtomicBool::new(true),
         secure_input_active: AtomicBool::new(false),
+        tap_unavailable: AtomicBool::new(false),
+        last_permissions: Mutex::new((granted, listen_granted, post_granted)),
+        last_issue: Mutex::new(None),
         tap_port: AtomicPtr::new(ptr::null_mut()),
         event_source: AtomicPtr::new(ev_src),
     });
@@ -258,16 +244,51 @@ pub fn run_daemon() {
         SidecarIpcFrame::Control(KvmControlFrame::LocalScreenInfo {
             screen,
             accessibility_granted: granted,
+            listen_event_granted: listen_granted,
+            post_event_granted: post_granted,
         }),
     );
+    reconcile_capture_issue(globals);
+
+    // SAFETY: Registers display hotplug callback driving dirty layout refresh flag.
+    unsafe {
+        let _ =
+            CGDisplayRegisterReconfigurationCallback(display_reconfig_callback, ptr::null_mut());
+    }
 
     // 200ms watchdog thread: guarantees local cursor restoration on crash/EOF/permission loss.
     std::thread::spawn(|| loop {
         std::thread::sleep(Duration::from_millis(200));
         let Some(g) = GLOBALS.get() else { continue };
-        let hb_expired = now_ms().saturating_sub(g.last_hb_ms.load(Ordering::Relaxed)) > 900;
-        // SAFETY: AXIsProcessTrusted reads current process accessibility trust status.
-        let ax_ok = unsafe { AXIsProcessTrusted() };
+        let hb_expired =
+            now_ms().saturating_sub(g.last_hb_ms.load(Ordering::Relaxed)) > WATCHDOG_TIMEOUT_MS;
+        let (ax_ok, listen_ok, post_ok) = probe_permissions(false);
+        let perms_changed = g.last_permissions.lock().is_ok_and(|mut prev| {
+            let next = (ax_ok, listen_ok, post_ok);
+            if *prev == next {
+                false
+            } else {
+                *prev = next;
+                true
+            }
+        });
+        if perms_changed {
+            let screen = g
+                .state
+                .lock()
+                .ok()
+                .map_or_else(|| Screen::new(0, 0, vec![]), |st| st.screen.clone());
+            emit_frame(
+                g,
+                SidecarIpcFrame::Control(KvmControlFrame::LocalScreenInfo {
+                    screen,
+                    accessibility_granted: ax_ok,
+                    listen_event_granted: listen_ok,
+                    post_event_granted: post_ok,
+                }),
+            );
+            reconcile_capture_issue(g);
+        }
         if !g.stdin_alive.load(Ordering::Relaxed) || hb_expired || !ax_ok {
             let src = g.event_source.load(Ordering::Relaxed).cast_const();
             if let Ok(mut st) = g.state.lock() {
@@ -280,10 +301,51 @@ pub fn run_daemon() {
                     let _ = CGDisplayShowCursor(K_CG_NULL_DIRECT_DISPLAY);
                 }
             }
+            if perms_changed {
+                std::thread::sleep(Duration::from_millis(40));
+            }
             std::process::exit(0);
         }
-        let _ = update_secure_input(g);
-        if let Ok(mut st) = g.state.try_lock() {
+        let locked = is_session_locked();
+        if locked || g.display_dirty.swap(false, Ordering::AcqRel) {
+            if let Ok(mut st) = g.state.lock() {
+                if locked {
+                    let src = g.event_source.load(Ordering::Relaxed).cast_const();
+                    let was_slave = st.slave_pointer.take().is_some();
+                    if was_slave {
+                        release_slave_keys(src, &mut st);
+                    }
+                    if restore_capture(&mut st) {
+                        drop(st);
+                        emit_frame(g, SidecarIpcFrame::Control(KvmControlFrame::ReleaseAllKeys));
+                        emit_frame(
+                            g,
+                            SidecarIpcFrame::Control(KvmControlFrame::ScreenLeave {
+                                returned_capture: None,
+                            }),
+                        );
+                    }
+                } else {
+                    inject::refresh_screen_layout_locked(g, st);
+                }
+            }
+        }
+        let secure = update_secure_input(g);
+        if secure {
+            if let Ok(mut st) = g.state.try_lock() {
+                if st.active_remote.is_some() {
+                    let _ = restore_capture(&mut st);
+                    drop(st);
+                    emit_frame(g, SidecarIpcFrame::Control(KvmControlFrame::ReleaseAllKeys));
+                    emit_frame(
+                        g,
+                        SidecarIpcFrame::Control(KvmControlFrame::ScreenLeave {
+                            returned_capture: None,
+                        }),
+                    );
+                }
+            }
+        } else if let Ok(mut st) = g.state.try_lock() {
             if st.active_remote.is_none() && st.cursor_detached {
                 release_master_capture_visuals(&mut st);
             }
@@ -342,29 +404,41 @@ pub fn run_daemon() {
             | (1 << K_CG_EVENT_KEY_UP)
             | (1 << K_CG_EVENT_FLAGS_CHANGED);
 
-        let tap = CGEventTapCreate(
-            K_CG_HID_EVENT_TAP,
-            K_CG_HEAD_INSERT_EVENT_TAP,
-            K_CG_EVENT_TAP_OPTION_DEFAULT,
-            mask,
-            event_tap_callback,
-            ptr::null_mut(),
-        );
-        if tap.is_null() {
-            emit_frame(
-                globals,
-                SidecarIpcFrame::Control(KvmControlFrame::CaptureIssue {
-                    issue: Some(KvmCaptureIssue::EventTapUnavailable),
-                }),
+        let tap = loop {
+            let tap = CGEventTapCreate(
+                K_CG_HID_EVENT_TAP,
+                K_CG_HEAD_INSERT_EVENT_TAP,
+                K_CG_EVENT_TAP_OPTION_DEFAULT,
+                mask,
+                event_tap_callback,
+                ptr::null_mut(),
             );
+            if !tap.is_null() {
+                globals.tap_unavailable.store(false, Ordering::Release);
+                reconcile_capture_issue(globals);
+                break tap;
+            }
+            globals.tap_unavailable.store(true, Ordering::Release);
+            reconcile_capture_issue(globals);
+            if !globals.stdin_alive.load(Ordering::Relaxed) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        };
+        globals.tap_port.store(tap, Ordering::SeqCst);
+        let src = CFMachPortCreateRunLoopSource(ptr::null(), tap, 0);
+        if src.is_null() {
+            CFRelease(tap.cast_const());
+            globals.tap_port.store(ptr::null_mut(), Ordering::SeqCst);
+            globals.tap_unavailable.store(true, Ordering::Release);
+            reconcile_capture_issue(globals);
             while globals.stdin_alive.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(250));
             }
             return;
         }
-        globals.tap_port.store(tap, Ordering::SeqCst);
-        let src = CFMachPortCreateRunLoopSource(ptr::null(), tap, 0);
         CFRunLoopAddSource(CFRunLoopGetCurrent(), src, kCFRunLoopCommonModes);
+        CFRelease(src.cast_const());
         CGEventTapEnable(tap, true);
         CFRunLoopRun();
     }
@@ -480,7 +554,13 @@ extern "C" fn event_tap_callback(
                 Some((1, event_type == K_CG_EVENT_RIGHT_MOUSE_DOWN))
             }
             K_CG_EVENT_OTHER_MOUSE_DOWN | K_CG_EVENT_OTHER_MOUSE_UP => {
-                Some((2, event_type == K_CG_EVENT_OTHER_MOUSE_DOWN))
+                // SAFETY: Reading kCGMouseEventButtonNumber on a valid non-null CGEventRef.
+                let btn_num =
+                    unsafe { CGEventGetIntegerValueField(event, FIELD_MOUSE_EVENT_BUTTON_NUMBER) };
+                u8::try_from(btn_num)
+                    .ok()
+                    .filter(|b| (2..=4).contains(b))
+                    .map(|b| (b, event_type == K_CG_EVENT_OTHER_MOUSE_DOWN))
             }
             _ => None,
         };
@@ -508,7 +588,20 @@ extern "C" fn event_tap_callback(
             K_CG_EVENT_KEY_DOWN | K_CG_EVENT_KEY_UP | K_CG_EVENT_FLAGS_CHANGED
         ) {
             if update_secure_input(g) {
-                return event;
+                let _ = restore_capture(&mut st);
+                drop(st);
+                emit_frame(g, SidecarIpcFrame::Control(KvmControlFrame::ReleaseAllKeys));
+                emit_frame(
+                    g,
+                    SidecarIpcFrame::Control(KvmControlFrame::ScreenLeave {
+                        returned_capture: None,
+                    }),
+                );
+                return if event_type == K_CG_EVENT_KEY_DOWN {
+                    ptr::null_mut()
+                } else {
+                    event
+                };
             }
             let kc = event_keycode(event);
             if event_type == K_CG_EVENT_FLAGS_CHANGED && kc == 57 {
@@ -603,10 +696,12 @@ extern "C" fn event_tap_callback(
     // SAFETY: CGEventGetLocation reads the cursor coordinate from a non-null CGEventRef.
     let point = st.bounds.local_point(unsafe { CGEventGetLocation(event) });
     let previous = st.last_local_point.replace(point);
+    let dwell_ms = st.edge_dwell_ms;
     if !st.cursor_locked
         && !st.cursor_detached
         && !st.targets.is_empty()
         && event_type == K_CG_EVENT_MOUSE_MOVED
+        && !is_session_locked()
     {
         let (dx, dy) = mouse_delta_precise(event);
         let delta = Point::new(crossing_step(dx), crossing_step(dy));
@@ -614,15 +709,25 @@ extern "C" fn event_tap_callback(
             .targets
             .iter()
             .find_map(|target| Capture::enter(&st.screen, target, point, delta, previous));
-        if st
-            .edge_dwell
-            .admit(now_ms(), candidate.is_some(), KVM_EDGE_DWELL_MS)
-        {
+        if st.edge_dwell.admit(now_ms(), candidate.is_some(), dwell_ms) {
             if let Some(capture) = candidate {
-                // Detaching preserves the native delta without moving the cursor to a parking point.
+                // Detach cursor, park away from hot corners/Dock, then hide cleanly (macOS Sequoia).
                 // SAFETY: Detaches cursor from mouse motion during active remote capture.
                 if unsafe { CGAssociateMouseAndMouseCursorPosition(false) } != 0 {
                     return event;
+                }
+                let safe_park = st.screen.displays.first().map_or(
+                    Point::new(st.screen.width / 2, st.screen.height / 2),
+                    |r| {
+                        Point::new(
+                            i32::midpoint(r.left, r.right),
+                            i32::midpoint(r.top, r.bottom),
+                        )
+                    },
+                );
+                // SAFETY: Warps detached cursor to safe interior coordinate away from Dock/corners.
+                unsafe {
+                    let _ = CGWarpMouseCursorPosition(st.bounds.global_point(safe_park));
                 }
                 st.cursor_detached = true;
                 hide_cursor_if_needed(&mut st);

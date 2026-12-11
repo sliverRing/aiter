@@ -107,7 +107,7 @@ pub(crate) fn materialize_inbound_file(
     let meta =
         fs::metadata(part_path).map_err(|e| AppError::new(ErrorCode::FsError, e.to_string()))?;
     let byte_len = meta.len();
-    if byte_len > MAX_BEAM_BYTES {
+    if header.source != BeamSource::File && byte_len > MAX_BEAM_BYTES {
         let _ = fs::remove_file(part_path);
         return Err(too_large());
     }
@@ -138,7 +138,10 @@ pub(crate) fn materialize_inbound_file(
     if scope == PeerCapabilityScope::OwnDevice {
         let default_ext = default_ext_for_mime(sniffed.as_deref(), "bin");
         let dest = move_part_to_downloads(part_path, &header.title, default_ext)?;
-        if options.auto_write_received_images && kind == PeerBeamKind::ImagePng {
+        if options.auto_write_received_images
+            && kind == PeerBeamKind::ImagePng
+            && byte_len <= MAX_CLIPBOARD_BYTES
+        {
             if let Ok(bytes) = fs::read(&dest) {
                 if let Ok(img) = decode_clipboard_png(&bytes) {
                     let _ = write_system_clipboard(ClipboardContent::Image(img));
@@ -217,8 +220,10 @@ fn materialize_text_file(
     set_private_perms(&staged);
 
     if scope == PeerCapabilityScope::OwnDevice {
-        if let Ok(full) = fs::read_to_string(&staged) {
-            let _ = write_system_clipboard(ClipboardContent::Text(&full));
+        if byte_len <= MAX_BEAM_BYTES {
+            if let Ok(full) = fs::read_to_string(&staged) {
+                let _ = write_system_clipboard(ClipboardContent::Text(&full));
+            }
         }
         let full_text = truncated.then(|| StoredBeam::TempFile {
             path: staged.clone(),
@@ -621,7 +626,10 @@ pub(crate) fn accept_stored_beam(
                 Ok(p) => p,
                 Err(e) => return Err(Box::new((e, stored))),
             };
-            if options.auto_write_received_images && item.kind == PeerBeamKind::ImagePng {
+            if options.auto_write_received_images
+                && item.kind == PeerBeamKind::ImagePng
+                && item.byte_len <= MAX_CLIPBOARD_BYTES
+            {
                 if let Ok(bytes) = fs::read(&dest) {
                     if let Ok(img) = decode_clipboard_png(&bytes) {
                         let _ = write_system_clipboard(ClipboardContent::Image(img));

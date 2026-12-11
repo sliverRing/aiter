@@ -70,6 +70,12 @@ struct SendEnvelope<'a> {
 
 impl OmniDispatcher {
     fn resolve_caller_pane(&self, meta: &OmniRequestMeta) -> Result<OmniWhoamiResponse, String> {
+        if meta.is_external_token {
+            return Err(
+                "INVALID_INPUT: External token caller must specify an explicit `paneId`"
+                    .to_string(),
+            );
+        }
         self.mirror
             .resolve_whoami_with_pids(
                 self.pty_manager.as_ref(),
@@ -106,6 +112,7 @@ impl OmniDispatcher {
         host: &dyn OmniHostBridge,
         from_window: &str,
         from_pane_id: &str,
+        external_id: Option<&str>,
     ) -> Result<Vec<(String, OmniPaneSnapshot)>, String> {
         let snap = self.mirror.build_workspace_snapshot(
             self.pty_manager.as_ref(),
@@ -147,6 +154,7 @@ impl OmniDispatcher {
             Some(from_pane_id),
             title,
             body,
+            external_id,
         )?;
         Ok(list)
     }
@@ -160,7 +168,12 @@ impl OmniDispatcher {
         meta: &OmniRequestMeta,
     ) -> Result<Vec<(String, OmniPaneSnapshot)>, String> {
         if to.eq_ignore_ascii_case("broadcast") || to.eq_ignore_ascii_case("all") {
-            return self.resolve_broadcast_targets(host, from_window, from_pane_id);
+            return self.resolve_broadcast_targets(
+                host,
+                from_window,
+                from_pane_id,
+                meta.mcp_request_id.as_deref(),
+            );
         }
 
         if let Some((win, pane)) = self.find_pane_snapshot(to) {
@@ -412,6 +425,7 @@ impl OmniDispatcher {
                 &sender.pane_id,
                 &targets,
                 &message_ids,
+                meta.mcp_request_id.as_deref(),
             )?)
         } else {
             None
@@ -423,6 +437,7 @@ impl OmniDispatcher {
             self.dispatch_wake_plan(&hop_window, sender_label, kind_label, wake_plan);
 
         let reply = if let Some(secs) = wait_reply_secs {
+            let _wait_guard = self.acquire_blocking_wait()?;
             let cancel_guard = self.register_request_cancel(meta.mcp_request_id.as_deref());
             let found = self.bus.wait_for_reply(
                 &sender.pane_id,
@@ -469,7 +484,15 @@ impl OmniDispatcher {
             )?;
             explicit
         } else {
-            self.resolve_caller_pane(meta)?.pane_id
+            let caller = self.resolve_caller_pane(meta)?;
+            self.ensure_same_window(
+                host,
+                &caller.window_label,
+                meta,
+                Some(&caller.pane_id),
+                "Reading agent inbox",
+            )?;
+            caller.pane_id
         };
         let unread_only = opt_bool_default(params, "unreadOnly", true);
         let ack_ids = parse_string_array(params, "ackIds");
@@ -477,6 +500,11 @@ impl OmniDispatcher {
             .get("waitTimeoutSec")
             .and_then(Value::as_u64)
             .map_or(0, |s| s.min(MAX_WAIT_SECS));
+        let _wait_guard = if wait_secs > 0 {
+            Some(self.acquire_blocking_wait()?)
+        } else {
+            None
+        };
         let cancel_guard = self.register_request_cancel(meta.mcp_request_id.as_deref());
         let res = self.bus.read_inbox(
             &pane_id,
@@ -509,15 +537,17 @@ impl OmniDispatcher {
             .or_else(|| self.resolve_caller_pane(meta).ok().map(|w| w.pane_id))
             .unwrap_or_else(|| "external".to_string());
 
-        if action != "list" {
-            self.ensure_same_window(
-                host,
-                &window_label,
-                meta,
-                Some(&caller_pane),
-                "Updating task board",
-            )?;
-        }
+        self.ensure_same_window(
+            host,
+            &window_label,
+            meta,
+            Some(&caller_pane),
+            if action == "list" {
+                "Reading task board"
+            } else {
+                "Updating task board"
+            },
+        )?;
 
         let res = match action.as_str() {
             "list" => {
@@ -612,6 +642,13 @@ impl OmniDispatcher {
             meta,
         )?;
         if action == "list" {
+            self.ensure_same_window(
+                host,
+                &window_label,
+                meta,
+                meta.caller_pane_id.as_deref(),
+                "Listing file write leases",
+            )?;
             let leases = self.bus.list_leases(&window_label);
             return to_json_value(&crate::contracts::OmniFileLeaseResult {
                 window_label,

@@ -1,17 +1,20 @@
-use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use std::time::Duration;
 
 use chrono::Utc;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::contracts::{
-    OmniActionEvent, OmniDialoguePromptEvent, OmniLspQueryEvent, OmniNotifyEvent, OmniPaneSnapshot,
-    OmniPresetInfo, OmniReviewPromptEvent, OmniWindowSnapshot, PaneStatus,
+    OmniActionEvent, OmniDialogueDismissEvent, OmniDialoguePromptEvent, OmniLspQueryEvent,
+    OmniNotifyEvent, OmniPaneSnapshot, OmniPresetInfo, OmniReviewPromptEvent, OmniWindowSnapshot,
+    PaneStatus,
 };
 use crate::services::env_probe::EnvService;
+use crate::services::omni::dialogue::{
+    new_cancel_registry, BlockingWaitGuard, CancelRegistry, OmniCancelRegistry, RequestCancelGuard,
+};
 use crate::services::omni::{OmniAgentBus, OmniDialogueBroker, WorkspaceMirrorRegistry};
 use crate::services::pty_service::PtyManager;
 use crate::services::ssh_service::SshHostService;
@@ -27,6 +30,7 @@ const DEFAULT_SPAWN_READY_TIMEOUT: Duration = Duration::from_millis(2_000);
 pub(super) const DEFAULT_DEFERRED_WAKE_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub const DEFAULT_MAX_AI_SPAWNED_PANES: usize = 4;
+pub(super) const MAX_BLOCKING_WAITS: usize = 24;
 
 pub trait OmniHostBridge: Send + Sync {
     fn list_window_labels(&self) -> Vec<String>;
@@ -38,6 +42,13 @@ pub trait OmniHostBridge: Send + Sync {
         window_label: &str,
         event: OmniDialoguePromptEvent,
     ) -> Result<(), String>;
+    fn emit_omni_dialogue_dismissed(
+        &self,
+        _window_label: &str,
+        _event: OmniDialogueDismissEvent,
+    ) -> Result<(), String> {
+        Ok(())
+    }
     fn emit_omni_review(
         &self,
         window_label: &str,
@@ -86,52 +97,7 @@ pub struct OmniRequestMeta {
     pub caller_cwd: Option<String>,
     pub caller_pids: Vec<u32>,
     pub mcp_request_id: Option<String>,
-}
-
-const CANCEL_RECENT_TTL: Duration = Duration::from_secs(10);
-const CANCEL_RECENT_CAP: usize = 64;
-
-#[derive(Default)]
-struct CancelRegistry {
-    active: HashMap<String, Arc<AtomicBool>>,
-    recently_cancelled: VecDeque<(String, Instant)>,
-}
-
-impl CancelRegistry {
-    fn prune_recent(&mut self, now: Instant) {
-        while self
-            .recently_cancelled
-            .front()
-            .is_some_and(|(_, ts)| now.saturating_duration_since(*ts) > CANCEL_RECENT_TTL)
-        {
-            self.recently_cancelled.pop_front();
-        }
-        while self.recently_cancelled.len() > CANCEL_RECENT_CAP {
-            self.recently_cancelled.pop_front();
-        }
-    }
-}
-
-pub(super) struct RequestCancelGuard {
-    registry: Arc<Mutex<CancelRegistry>>,
-    ext_id: Option<String>,
-    flag: Arc<AtomicBool>,
-}
-
-impl RequestCancelGuard {
-    pub(super) fn flag(&self) -> &AtomicBool {
-        &self.flag
-    }
-}
-
-impl Drop for RequestCancelGuard {
-    fn drop(&mut self) {
-        if let Some(ref ext) = self.ext_id {
-            if let Ok(mut guard) = self.registry.lock() {
-                guard.active.remove(ext);
-            }
-        }
-    }
+    pub is_external_token: bool,
 }
 
 pub struct OmniDispatcher {
@@ -142,7 +108,7 @@ pub struct OmniDispatcher {
     pub(super) stop: Arc<AtomicBool>,
     pub(super) dialogue: Arc<OmniDialogueBroker>,
     pub(super) bus: Arc<OmniAgentBus>,
-    active_cancels: Arc<Mutex<CancelRegistry>>,
+    active_cancels: OmniCancelRegistry,
     pub(super) l2_timeout: Duration,
     pub(super) spawn_ready_timeout: Duration,
     pub(super) deferred_wake_timeout: Duration,
@@ -211,7 +177,7 @@ impl OmniDispatcher {
             stop,
             dialogue: Arc::new(OmniDialogueBroker::new()),
             bus: Arc::new(OmniAgentBus::new()),
-            active_cancels: Arc::new(Mutex::new(CancelRegistry::default())),
+            active_cancels: new_cancel_registry(),
             l2_timeout: DEFAULT_L2_CONFIRM_TIMEOUT,
             spawn_ready_timeout: DEFAULT_SPAWN_READY_TIMEOUT,
             deferred_wake_timeout: DEFAULT_DEFERRED_WAKE_TIMEOUT,
@@ -229,6 +195,12 @@ impl OmniDispatcher {
     #[must_use]
     pub fn with_agent_bus(mut self, bus: Arc<OmniAgentBus>) -> Self {
         self.bus = bus;
+        self
+    }
+
+    #[must_use]
+    pub fn with_cancels(mut self, cancels: OmniCancelRegistry) -> Self {
+        self.active_cancels = cancels;
         self
     }
 
@@ -277,14 +249,14 @@ impl OmniDispatcher {
         match action {
             "omni_whoami" => self.handle_whoami(host, params, meta),
             "omni_workspace_snapshot" => self.handle_workspace_snapshot(host, params, meta),
-            "omni_pane_read" => self.handle_pane_read(params),
+            "omni_pane_read" => self.handle_pane_read(host, params, meta),
             "omni_context_inspect" => self.handle_context_inspect(host, params, meta),
             "omni_lsp_inspect" => self.handle_lsp_inspect(host, params, meta),
             "omni_list_presets" => Self::handle_list_presets(host, params),
             "omni_shared_context" => self.handle_shared_context(host, params, meta),
             "omni_pane_hydrate" => self.handle_pane_hydrate(host, params, meta),
             "omni_pane_send" => self.handle_pane_send(host, params, meta),
-            "omni_pane_wait" => self.handle_pane_wait(params, meta),
+            "omni_pane_wait" => self.handle_pane_wait(host, params, meta),
             "omni_worktree_manage" => self.handle_worktree_manage(host, params, meta),
             "omni_window_control" => self.handle_window_control(host, params, meta),
             "omni_tab_control" => self.handle_tab_control(host, params, meta),
@@ -301,7 +273,20 @@ impl OmniDispatcher {
             "omni_file_lease" => self.handle_file_lease(host, params, meta),
             "omni_cancel_request" => {
                 let ext = require_non_empty_arg(params, "externalRequestId")?;
-                let dlg_cancelled = self.dialogue.cancel_by_external_id(&ext);
+                let dlg_cancelled = self
+                    .dialogue
+                    .cancel_by_external_id_with_target(&ext)
+                    .map(|(win_opt, req_id, is_ui)| {
+                        if is_ui {
+                            if let Some(win) = win_opt {
+                                let _ = host.emit_omni_dialogue_dismissed(
+                                    &win,
+                                    OmniDialogueDismissEvent { request_id: req_id },
+                                );
+                            }
+                        }
+                    })
+                    .is_some();
                 let req_cancelled = self.cancel_active_request(&ext);
                 Ok(json!({ "cancelled": dlg_cancelled || req_cancelled }))
             }
@@ -309,53 +294,28 @@ impl OmniDispatcher {
         }
     }
 
+    pub(super) fn acquire_blocking_wait(&self) -> Result<BlockingWaitGuard, String> {
+        self.dialogue
+            .try_acquire_blocking_wait(MAX_BLOCKING_WAITS)
+            .ok_or_else(|| {
+                "BUSY: Too many concurrent blocking Omni waits; retry shortly".to_string()
+            })
+    }
+
     pub(super) fn register_request_cancel(&self, external_id: Option<&str>) -> RequestCancelGuard {
-        let Some(ext) = external_id.map(str::trim).filter(|s| !s.is_empty()) else {
-            return RequestCancelGuard {
-                registry: Arc::clone(&self.active_cancels),
-                ext_id: None,
-                flag: Arc::new(AtomicBool::new(false)),
-            };
-        };
-        let now = Instant::now();
-        let flag = Arc::new(AtomicBool::new(false));
-        if let Ok(mut guard) = self.active_cancels.lock() {
-            guard.prune_recent(now);
-            if guard.recently_cancelled.iter().any(|(id, _)| id == ext) {
-                flag.store(true, Ordering::Release);
-            } else {
-                guard.active.insert(ext.to_string(), Arc::clone(&flag));
-            }
-        }
-        RequestCancelGuard {
-            registry: Arc::clone(&self.active_cancels),
-            ext_id: Some(ext.to_string()),
-            flag,
-        }
+        CancelRegistry::register(&self.active_cancels, external_id)
     }
 
     fn cancel_active_request(&self, external_id: &str) -> bool {
-        let hit = if let Ok(mut guard) = self.active_cancels.lock() {
-            let now = Instant::now();
-            guard.prune_recent(now);
-            guard
-                .recently_cancelled
-                .push_back((external_id.to_string(), now));
-            guard.prune_recent(now);
-            if let Some(flag) = guard.active.get(external_id) {
-                flag.store(true, Ordering::Release);
-                true
-            } else {
-                false
-            }
-        } else {
-            false
-        };
+        let hit = CancelRegistry::cancel(&self.active_cancels, external_id);
         self.bus.notify_waiters();
         hit
     }
 
     pub(super) fn resolve_caller_window(&self, meta: &OmniRequestMeta) -> Option<String> {
+        if meta.is_external_token {
+            return None;
+        }
         if let Some(ref win) = meta.caller_window {
             let trimmed = win.trim();
             if !trimmed.is_empty() {
@@ -429,7 +389,15 @@ impl OmniDispatcher {
                         ),
                     )
                 };
-                self.request_l2_confirmation(host, target_window, &scope, pane_id, &title, &body)
+                self.request_l2_confirmation(
+                    host,
+                    target_window,
+                    &scope,
+                    pane_id,
+                    &title,
+                    &body,
+                    meta.mcp_request_id.as_deref(),
+                )
             }
             None => {
                 let scope = format!("l2:external_window:{target_window}");
@@ -448,7 +416,15 @@ impl OmniDispatcher {
                         ),
                     )
                 };
-                self.request_l2_confirmation(host, target_window, &scope, pane_id, &title, &body)
+                self.request_l2_confirmation(
+                    host,
+                    target_window,
+                    &scope,
+                    pane_id,
+                    &title,
+                    &body,
+                    meta.mcp_request_id.as_deref(),
+                )
             }
         }
     }
@@ -526,8 +502,22 @@ impl OmniDispatcher {
         to_json_value(&snap)
     }
 
-    fn handle_pane_read(&self, params: &Value) -> Result<Value, String> {
+    fn handle_pane_read(
+        &self,
+        host: &dyn OmniHostBridge,
+        params: &Value,
+        meta: &OmniRequestMeta,
+    ) -> Result<Value, String> {
         let pane_id = require_non_empty_arg(params, "paneId")?;
+        let (win, pane) = self
+            .find_pane_snapshot(&pane_id)
+            .ok_or_else(|| format!("PANE_NOT_FOUND: Pane `{pane_id}` does not exist"))?;
+        if pane.is_prod_locked {
+            return Err(
+                "PROD_PANE_LOCKED: Production pane screen cannot be read by AI".to_string(),
+            );
+        }
+        self.ensure_same_window(host, &win.window_label, meta, Some(&pane_id), "read pane")?;
         let tail_lines = params
             .get("tailLines")
             .and_then(Value::as_u64)
@@ -546,6 +536,7 @@ impl OmniDispatcher {
             .and_then(Value::as_u64)
             .and_then(|n| usize::try_from(n).ok())
             .map_or(0, |n| n.min(20));
+        let command_id = non_empty_arg(params, "commandId");
         let query = crate::services::omni::mirror::PaneReadQuery {
             tail_lines,
             since_cursor,
@@ -553,6 +544,7 @@ impl OmniDispatcher {
             context_lines,
             last_command,
             recent_commands,
+            command_id: command_id.as_deref(),
         };
         let result = self
             .mirror
@@ -724,6 +716,7 @@ impl OmniDispatcher {
                 meta.caller_pane_id.as_deref(),
                 title,
                 body,
+                meta.mcp_request_id.as_deref(),
             )?;
         }
         Ok(tab_panes.into_iter().map(|p| p.pane_id.clone()).collect())

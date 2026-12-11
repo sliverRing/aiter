@@ -16,7 +16,6 @@ import {
   Select,
   type SelectOption,
   StatusDot,
-  Switch,
 } from '@/design-system/primitives';
 import { useSkinStore } from '@/skins';
 import { formatPeerPlatform, KvmDisplayStage } from './KvmDisplayStage';
@@ -46,11 +45,11 @@ export function KvmTopologyCard({ snapshot }: KvmTopologyCardProps) {
   const connectAndPair = usePeerLinkStore((s) => s.connectAndPair);
   const connectPeer = usePeerLinkStore((s) => s.connectPeer);
   const checkAccessibility = usePeerLinkStore((s) => s.checkAccessibility);
+  const openInputMonitoringSettings = usePeerLinkStore((s) => s.openInputMonitoringSettings);
   const waitingForAccessibility = usePeerLinkStore((s) => s.waitingForAccessibility);
   const requestedAccessibility = usePeerLinkStore((s) => s.requestedAccessibility);
   const checkingAccessibility = usePeerLinkStore((s) => s.checkingAccessibility);
   const toggleKvmLock = usePeerLinkStore((s) => s.toggleKvmLock);
-  const setProtectedCorner = usePeerLinkStore((s) => s.setProtectedCorner);
   const updateGrant = usePeerLinkStore((s) => s.updateGrant);
   const revokePeer = usePeerLinkStore((s) => s.revokePeer);
   const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
@@ -74,7 +73,8 @@ export function KvmTopologyCard({ snapshot }: KvmTopologyCardProps) {
     });
   };
 
-  const showAccessBanner = isMac && !kvm.accessibilityGranted;
+  const accessReady = kvm.accessibilityGranted && kvm.postEventGranted;
+  const showAccessBanner = isMac && !accessReady;
 
   return (
     <div className="space-y-4 text-[12px]">
@@ -91,22 +91,34 @@ export function KvmTopologyCard({ snapshot }: KvmTopologyCardProps) {
               {captureIssueLabel(kvm.captureIssue, t)}
             </span>
           </div>
-          {isMac && kvm.captureIssue === 'event-tap-unavailable' ? (
+          {isMac &&
+          (kvm.captureIssue === 'event-tap-unavailable' ||
+            kvm.captureIssue === 'post-event-missing') ? (
             <button
               type="button"
               disabled={checkingAccessibility}
-              onClick={() => void checkAccessibility(true)}
+              onClick={() => void checkAccessibility(true, true)}
               className="skin-btn-primary h-[26px] shrink-0 cursor-pointer px-3 text-[11px] font-medium disabled:opacity-45"
             >
               {t(
                 requestedAccessibility ? 'peerLink.kvmOpenSettings' : 'peerLink.kvmGrantAccessBtn',
               )}
             </button>
+          ) : isMac && kvm.captureIssue === 'input-monitoring-missing' ? (
+            <button
+              type="button"
+              onClick={() => void openInputMonitoringSettings()}
+              className="skin-btn-primary h-[26px] shrink-0 cursor-pointer px-3 text-[11px] font-medium"
+            >
+              {t('peerLink.kvmOpenInputMonitoringBtn')}
+            </button>
           ) : null}
         </div>
       ) : null}
 
-      {showAccessBanner && kvm.captureIssue !== 'event-tap-unavailable' ? (
+      {showAccessBanner &&
+      kvm.captureIssue !== 'event-tap-unavailable' &&
+      kvm.captureIssue !== 'post-event-missing' ? (
         <div className="skin-card-section flex flex-wrap items-center justify-between gap-3 border-strong px-4 py-2.5">
           <div className="flex min-w-0 items-center gap-2.5">
             <SkinIcon
@@ -333,29 +345,6 @@ export function KvmTopologyCard({ snapshot }: KvmTopologyCardProps) {
             })}
           </div>
         </section>
-      ) : null}
-
-      {kvm.supported ? (
-        <fieldset
-          className="skin-card-section min-w-0 px-4 py-3 text-[12px]"
-          aria-label={t('peerLink.protectedCorners')}
-        >
-          <div className="text-[11.5px] font-medium text-secondary">
-            {t('peerLink.protectedCorners')}
-          </div>
-          <div className="mt-2.5 grid grid-cols-2 gap-x-6 gap-y-2.5">
-            {(['top-left', 'top-right', 'bottom-left', 'bottom-right'] as const).map((corner) => (
-              <div key={corner} className="flex items-center justify-between gap-2 text-secondary">
-                <span>{t(`peerLink.corner.${corner}`)}</span>
-                <Switch
-                  label={t(`peerLink.corner.${corner}`)}
-                  checked={kvm.protectedCorners.includes(corner)}
-                  onCheckedChange={(enabled) => void setProtectedCorner(corner, enabled)}
-                />
-              </div>
-            ))}
-          </div>
-        </fieldset>
       ) : null}
     </div>
   );

@@ -3,4 +3,4 @@
 /**
  * Why the native KVM helper cannot capture or inject input right now.
  */
-export type KvmCaptureIssue = "event-tap-unavailable" | "input-hook-unavailable" | "secure-input-active";
+export type KvmCaptureIssue = "event-tap-unavailable" | "input-hook-unavailable" | "secure-input-active" | "elevated-window-blocked" | "input-monitoring-missing" | "post-event-missing" | "daemon-crashed" | "wayland-portal-unavailable";

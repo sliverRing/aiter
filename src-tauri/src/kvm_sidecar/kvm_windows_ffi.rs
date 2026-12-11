@@ -4,19 +4,37 @@
     clippy::cast_sign_loss
 )]
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::ptr;
+use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::POINT;
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GetLastError, ERROR_ACCESS_DENIED, HANDLE, HWND, POINT,
+};
+use windows_sys::Win32::Security::{
+    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenIntegrityLevel,
+    TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
+};
+use windows_sys::Win32::System::RemoteDesktop::{
+    WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION,
+};
+use windows_sys::Win32::System::StationsAndDesktops::{
+    CloseDesktop, OpenInputDesktop, DESKTOP_READOBJECTS,
+};
+use windows_sys::Win32::System::Threading::{
+    OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CAPITAL};
 use windows_sys::Win32::UI::Input::{
     GetRawInputData, RegisterRawInputDevices, HRAWINPUT, MOUSE_MOVE_ABSOLUTE, RAWINPUT,
     RAWINPUTDEVICE, RAWINPUTHEADER, RIDEV_INPUTSINK, RID_INPUT, RIM_TYPEMOUSE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetCursor, GetCursorInfo, GetSystemMetrics, LoadCursorW, CURSORINFO, HCURSOR, IDC_ARROW,
-    SM_CXSCREEN, SM_CYSCREEN,
+    GetCursor, GetCursorInfo, GetForegroundWindow, GetSystemMetrics, GetWindowThreadProcessId,
+    LoadCursorW, SystemParametersInfoW, CURSORINFO, HCURSOR, IDC_ARROW, SM_CXSCREEN, SM_CYSCREEN,
+    SPI_GETMOUSESPEED,
 };
 
 const SM_XVIRTUALSCREEN_ID: i32 = 76;
@@ -38,12 +56,22 @@ const WM_SETCURSOR_MSG: u32 = 0x0020;
 const WM_MOUSEACTIVATE_MSG: u32 = 0x0021;
 const MA_NOACTIVATE_RET: isize = 3;
 const WM_INPUT_MSG: u32 = 0x00FF;
+const WM_DISPLAYCHANGE_MSG: u32 = 0x007E;
+const WM_POWERBROADCAST_MSG: u32 = 0x0218;
+const WM_WTSSESSION_CHANGE_MSG: u32 = 0x02B1;
+const WM_DPICHANGED_MSG: u32 = 0x02E0;
+const WTS_SESSION_LOCK_PARAM: usize = 0x7;
+const WTS_SESSION_UNLOCK_PARAM: usize = 0x8;
+const SECURITY_MANDATORY_HIGH_RID: u32 = 0x3000;
+const ELEVATION_CACHE_TTL: Duration = Duration::from_millis(200);
 pub const WM_APP_KVM_INPUT: u32 = 0x8000 + 1;
 pub const WM_APP_KVM_RELEASE_HIDER: u32 = 0x8000 + 2;
+pub const WM_APP_KVM_ENGAGE_ANCHOR: u32 = 0x8000 + 3;
 
 // Only the GUI thread owns the hider. Some Windows hosts have no physical mouse to refresh it.
 thread_local! {
     static CURSOR_BEFORE_HIDE: Cell<Option<HCURSOR>> = const { Cell::new(None) };
+    static ELEVATION_CACHE: RefCell<Option<(HWND, Instant, bool)>> = const { RefCell::new(None) };
 }
 
 #[repr(C)]
@@ -153,16 +181,31 @@ pub fn screen_layout() -> (
         EnumDisplayMonitors, MonitorFromPoint, HDC, HMONITOR, MONITOR_DEFAULTTOPRIMARY,
     };
     use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForSystem, MDT_EFFECTIVE_DPI};
-    unsafe extern "system" fn collect(_: HMONITOR, _: HDC, rect: *mut RECT, data: isize) -> i32 {
+    unsafe extern "system" fn collect(mon: HMONITOR, _: HDC, rect: *mut RECT, data: isize) -> i32 {
         // SAFETY: EnumDisplayMonitors invokes `collect` synchronously with valid RECT and Vec pointer.
         let rect = unsafe { *rect };
+        let (mut dx, mut dy) = (0_u32, 0_u32);
+        let dpi = if !mon.is_null()
+            && unsafe { GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &raw mut dx, &raw mut dy) } == 0
+            && dx > 0
+        {
+            dx
+        } else {
+            unsafe { GetDpiForSystem() }
+        };
+        let scale_milli = if dpi > 0 {
+            (dpi.saturating_mul(1000) / 96).clamp(100, 16_000)
+        } else {
+            1000
+        };
         let list = unsafe { &mut *(data as *mut Vec<DisplayRect>) };
-        list.push(DisplayRect {
-            left: rect.left,
-            top: rect.top,
-            right: rect.right,
-            bottom: rect.bottom,
-        });
+        list.push(DisplayRect::with_scale(
+            rect.left,
+            rect.top,
+            rect.right,
+            rect.bottom,
+            scale_milli,
+        ));
         1
     }
     let b = desktop_bounds();
@@ -176,7 +219,7 @@ pub fn screen_layout() -> (
             &raw mut screen.displays as isize,
         );
     }
-    let dpi = unsafe {
+    let primary_dpi = unsafe {
         // SAFETY: Queries effective DPI of primary monitor, falling back to system DPI.
         let mon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
         let (mut dx, mut dy) = (0_u32, 0_u32);
@@ -189,11 +232,22 @@ pub fn screen_layout() -> (
             GetDpiForSystem()
         }
     };
-    if dpi > 0 {
-        screen.scale_milli = (dpi.saturating_mul(1000) / 96).clamp(100, 16_000);
+    if primary_dpi > 0 {
+        screen.scale_milli = (primary_dpi.saturating_mul(1000) / 96).clamp(100, 16_000);
     }
-    if screen.displays.len() <= 1 {
-        screen.displays.clear();
+    if screen.displays.is_empty() {
+        let fallback_scale = if screen.scale_milli > 0 {
+            screen.scale_milli.clamp(100, 16_000)
+        } else {
+            1000
+        };
+        screen.displays.push(DisplayRect::with_scale(
+            0,
+            0,
+            b.width().max(1),
+            b.height().max(1),
+            fallback_scale,
+        ));
     } else {
         for r in &mut screen.displays {
             r.left -= b.min_x;
@@ -260,6 +314,152 @@ pub fn disable_eco_qos_and_boost_hook_thread() {
     }
 }
 
+pub fn query_mouse_speed_factor() -> f64 {
+    let mut speed: u32 = 10;
+    // SAFETY: Queries Windows pointer sensitivity setting (1..=20, default 10).
+    let ok = unsafe {
+        SystemParametersInfoW(SPI_GETMOUSESPEED, 0, (&raw mut speed).cast::<c_void>(), 0)
+    };
+    if ok == 0 {
+        return 1.0;
+    }
+    match speed.clamp(1, 20) {
+        1 => 0.0625,
+        2 => 0.125,
+        3 => 0.25,
+        4 => 0.375,
+        5 => 0.5,
+        6 => 0.625,
+        7 => 0.75,
+        8 => 0.875,
+        9 => 0.9375,
+        10 => 1.0,
+        n => 1.0 + f64::from(n - 10) * 0.25,
+    }
+}
+
+pub fn live_caps_lock_on() -> bool {
+    // SAFETY: Queries toggle bit of VK_CAPITAL on the current thread/system input state.
+    unsafe { (GetKeyState(i32::from(VK_CAPITAL)) & 1) != 0 }
+}
+
+pub fn is_foreground_elevated_or_secure_desktop(force_refresh: bool) -> bool {
+    // SAFETY: Checks input desktop accessibility and queries token integrity level of foreground HWND.
+    unsafe {
+        let fg = GetForegroundWindow();
+        let now = Instant::now();
+        if !force_refresh {
+            let cached = ELEVATION_CACHE.with(|cell| {
+                cell.borrow()
+                    .filter(|(cached_hwnd, ts, _)| {
+                        *cached_hwnd == fg
+                            && now.saturating_duration_since(*ts) < ELEVATION_CACHE_TTL
+                    })
+                    .map(|(_, _, elevated)| elevated)
+            });
+            if let Some(elevated) = cached {
+                return elevated;
+            }
+        }
+        let desk = OpenInputDesktop(0, 0, DESKTOP_READOBJECTS);
+        let elevated = if desk.is_null() {
+            true
+        } else {
+            let _ = CloseDesktop(desk);
+            if fg.is_null() {
+                false
+            } else {
+                probe_hwnd_elevated(fg)
+            }
+        };
+        ELEVATION_CACHE.with(|cell| {
+            *cell.borrow_mut() = Some((fg, now, elevated));
+        });
+        elevated
+    }
+}
+
+unsafe fn probe_hwnd_elevated(hwnd: HWND) -> bool {
+    let mut pid: u32 = 0;
+    let _ = unsafe { GetWindowThreadProcessId(hwnd, &raw mut pid) };
+    if pid == 0 {
+        return false;
+    }
+    let proc_handle: HANDLE = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if proc_handle.is_null() {
+        return unsafe { GetLastError() } == ERROR_ACCESS_DENIED;
+    }
+    let mut token: HANDLE = ptr::null_mut();
+    if unsafe { OpenProcessToken(proc_handle, TOKEN_QUERY, &raw mut token) } == 0 {
+        let denied = unsafe { GetLastError() } == ERROR_ACCESS_DENIED;
+        let _ = unsafe { CloseHandle(proc_handle) };
+        return denied;
+    }
+    let mut needed: u32 = 0;
+    let _ = unsafe {
+        GetTokenInformation(
+            token,
+            TokenIntegrityLevel,
+            ptr::null_mut(),
+            0,
+            &raw mut needed,
+        )
+    };
+    let elevated = if needed as usize >= size_of::<TOKEN_MANDATORY_LABEL>() && needed <= 1024 {
+        let mut buf = vec![0_u8; needed as usize];
+        if unsafe {
+            GetTokenInformation(
+                token,
+                TokenIntegrityLevel,
+                buf.as_mut_ptr().cast::<c_void>(),
+                needed,
+                &raw mut needed,
+            )
+        } != 0
+        {
+            // SAFETY: Buffer is at least size_of::<TOKEN_MANDATORY_LABEL>() bytes as verified above.
+            let tml =
+                unsafe { std::ptr::read_unaligned(buf.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()) };
+            let sid = tml.Label.Sid;
+            if sid.is_null() {
+                false
+            } else {
+                let count_ptr = unsafe { GetSidSubAuthorityCount(sid) };
+                if count_ptr.is_null() || unsafe { *count_ptr } == 0 {
+                    false
+                } else {
+                    let count = u32::from(unsafe { *count_ptr });
+                    let rid_ptr = unsafe { GetSidSubAuthority(sid, count - 1) };
+                    !rid_ptr.is_null() && unsafe { *rid_ptr } >= SECURITY_MANDATORY_HIGH_RID
+                }
+            }
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+    let _ = unsafe { CloseHandle(token) };
+    let _ = unsafe { CloseHandle(proc_handle) };
+    elevated
+}
+
+pub fn reregister_raw_input(hwnd: *mut c_void) {
+    if hwnd.is_null() {
+        return;
+    }
+    let rid = RAWINPUTDEVICE {
+        usUsagePage: 0x01,
+        usUsage: 0x02,
+        dwFlags: RIDEV_INPUTSINK,
+        hwndTarget: hwnd,
+    };
+    // SAFETY: Registers mouse raw input sink on the hider window after session unlock or init.
+    unsafe {
+        let _ = RegisterRawInputDevices(&raw const rid, 1, size_of::<RAWINPUTDEVICE>() as u32);
+    }
+}
+
 pub fn hide_hider_window_any_thread(hwnd: *mut c_void) {
     if !hwnd.is_null() {
         // SAFETY: Posts async cursor release + non-blocking hide to avoid GUI/lock ABBA deadlocks.
@@ -294,7 +494,7 @@ unsafe fn read_raw_mouse_delta(lparam: isize) -> Option<(i32, i32)> {
         return None;
     }
     let mouse = unsafe { raw.data.mouse };
-    if (mouse.usFlags & MOUSE_MOVE_ABSOLUTE as u16) != 0 {
+    if (mouse.usFlags & MOUSE_MOVE_ABSOLUTE) != 0 {
         return None;
     }
     if mouse.lLastX == 0 && mouse.lLastY == 0 {
@@ -332,6 +532,22 @@ unsafe extern "system" fn hider_wnd_proc(
         WM_APP_KVM_RELEASE_HIDER => {
             release_hider_on_gui_thread(hwnd);
             0
+        }
+        WM_APP_KVM_ENGAGE_ANCHOR => {
+            crate::kvm_windows::engage_anchor_on_gui_thread(hwnd);
+            0
+        }
+        WM_WTSSESSION_CHANGE_MSG => {
+            match wparam {
+                WTS_SESSION_LOCK_PARAM => crate::kvm_windows::on_session_locked(),
+                WTS_SESSION_UNLOCK_PARAM => crate::kvm_windows::on_session_unlocked(hwnd),
+                _ => {}
+            }
+            0
+        }
+        WM_DISPLAYCHANGE_MSG | WM_DPICHANGED_MSG | WM_POWERBROADCAST_MSG => {
+            crate::kvm_windows::on_display_or_power_event();
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         WM_TIMER => {
             crate::kvm_windows::check_hooks_timer();
@@ -392,13 +608,8 @@ pub fn create_cursor_hider_window() -> *mut c_void {
         );
         if !hwnd.is_null() {
             let _ = SetLayeredWindowAttributes(hwnd, 0, 1, LWA_ALPHA_FLAG);
-            let rid = RAWINPUTDEVICE {
-                usUsagePage: 0x01,
-                usUsage: 0x02,
-                dwFlags: RIDEV_INPUTSINK,
-                hwndTarget: hwnd,
-            };
-            let _ = RegisterRawInputDevices(&raw const rid, 1, size_of::<RAWINPUTDEVICE>() as u32);
+            reregister_raw_input(hwnd);
+            let _ = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
         }
         hwnd
     }

@@ -9,8 +9,8 @@ mod outbox;
 mod tests;
 
 pub use codec::{
-    decode_sidecar_payload, encode_sidecar_frame, read_sidecar_frame, write_sidecar_frame,
-    write_sidecar_frame_buf,
+    decode_control_payload, decode_sidecar_payload, encode_control_payload, encode_sidecar_frame,
+    read_sidecar_frame, write_sidecar_frame, write_sidecar_frame_buf,
 };
 pub use outbox::{FrameOutbox, Outgoing, CONTROL_QUEUE_CAPACITY};
 
@@ -108,6 +108,8 @@ pub enum KvmControlFrame {
         targets: Vec<KvmEdgeTarget>,
         cursor_locked: bool,
         corners: Vec<KvmCorner>,
+        #[serde(default)]
+        edge_dwell_ms: u16,
     },
     ForceReleaseMaster,
     CaptureRejected {
@@ -160,6 +162,10 @@ pub enum KvmControlFrame {
     LocalScreenInfo {
         screen: Screen,
         accessibility_granted: bool,
+        #[serde(default = "default_true")]
+        listen_event_granted: bool,
+        #[serde(default = "default_true")]
+        post_event_granted: bool,
     },
     EscapeTriggered,
     ScreenUnavailable,
@@ -179,6 +185,10 @@ pub enum KvmControlFrame {
     CaptureIssue {
         issue: Option<KvmCaptureIssue>,
     },
+}
+
+const fn default_true() -> bool {
+    true
 }
 
 /// One frame on the pipe between the main process and the native helper. The helper has at most

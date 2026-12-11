@@ -4,26 +4,30 @@ use std::sync::MutexGuard;
 
 use windows_sys::Win32::Foundation::{LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
+    GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON, VK_XBUTTON1, VK_XBUTTON2,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetCursorPos, KBDLLHOOKSTRUCT, LLKHF_EXTENDED, MSLLHOOKSTRUCT, WM_KEYDOWN,
     WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL,
     WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    WM_XBUTTONDOWN, WM_XBUTTONUP,
 };
 
-use aiter_lib::services::peer_link::kvm_pointer::{Capture, Motion, Point, KVM_EDGE_DWELL_MS};
+use aiter_lib::services::peer_link::kvm_pointer::{Capture, Motion, Point};
 use aiter_lib::services::peer_link::kvm_wire::{
     KvmControlFrame, SidecarIpcFrame, MOD_CAPS_LOCK, MOD_LEFT_ALT, MOD_LEFT_CTRL, MOD_LEFT_SHIFT,
 };
 
 use super::{
-    apply_restore_capture, desktop_bounds, emit_frame, engage_hider_on_gui_thread, move_pointer,
-    now_ms, release_hider_on_gui_thread, take_restore_capture, WinDaemonState, WinGlobals,
-    LLKHF_INJECTED, LLMHF_INJECTED, SELF_EXTRA_INFO, WIN_GLOBALS,
+    apply_restore_capture, emit_frame, move_pointer, now_ms, take_restore_capture, WinDaemonState,
+    WinGlobals, SELF_EXTRA_INFO, WIN_GLOBALS,
 };
 use crate::kvm_keymap::{
     hid_to_win_vk, is_win_altgr_synthetic_lctrl, win_hook_key_to_hid, ModifierKeys,
+};
+use crate::kvm_windows_ffi::{
+    capture_anchor, hide_hider_window_any_thread, live_caps_lock_on, query_mouse_speed_factor,
+    PostMessageW, WM_APP_KVM_ENGAGE_ANCHOR,
 };
 
 fn try_edge_entry_locked(
@@ -38,7 +42,7 @@ fn try_edge_entry_locked(
         || st.slave_pointer.is_some()
         || st.cursor_locked
         || st.targets.is_empty()
-        || [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON]
+        || [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2]
             .iter()
             .any(|key| unsafe { GetAsyncKeyState(i32::from(*key)) } < 0)
     {
@@ -47,14 +51,12 @@ fn try_edge_entry_locked(
     let b = st.bounds;
     let at = Point::new(pt.x - b.min_x, pt.y - b.min_y);
     let previous = Point::new(cur.x - b.min_x, cur.y - b.min_y);
+    let dwell_ms = st.edge_dwell_ms;
     let candidate = st
         .targets
         .iter()
         .find_map(|t| Capture::enter(&st.screen, t, at, delta, Some(previous)));
-    if !st
-        .edge_dwell
-        .admit(now_ms(), candidate.is_some(), KVM_EDGE_DWELL_MS)
-    {
+    if !st.edge_dwell.admit(now_ms(), candidate.is_some(), dwell_ms) {
         return false;
     }
     let Some(capture) = candidate else {
@@ -67,7 +69,7 @@ fn try_edge_entry_locked(
         }
         hid_to_win_vk(hid).is_some_and(|vk| unsafe { GetAsyncKeyState(i32::from(vk)) < 0 })
     });
-    let caps_toggles = if g.caps_lock_on.load(Ordering::Acquire) {
+    let caps_toggles = if live_caps_lock_on() {
         MOD_CAPS_LOCK
     } else {
         0
@@ -75,23 +77,20 @@ fn try_edge_entry_locked(
     let mut entry = held.entry_frames(capture.target.clone(), capture.sample(), caps_toggles);
     st.master_modifiers = held;
     st.pre_entry_held_hids = std::mem::take(&mut st.local_held_hids);
-    let anchor = crate::kvm_windows_ffi::capture_anchor(pt, b);
+    let anchor = capture_anchor(pt, b);
     st.cursor_hidden = true;
+    st.pending_anchor_warp = true;
     st.capture_anchor = Some(anchor);
     st.active_remote = Some(capture);
+    g.raw_delta_x.store(0, Ordering::Release);
+    g.raw_delta_y.store(0, Ordering::Release);
     drop(st);
     let hwnd = g.hider_hwnd.load(Ordering::Relaxed);
-    engage_hider_on_gui_thread(hwnd, anchor.x, anchor.y);
-    if !move_pointer(b, Point::new(anchor.x - b.min_x, anchor.y - b.min_y)) {
-        if let Ok(mut guard) = g.state.lock() {
-            let st = &mut *guard;
-            st.active_remote = None;
-            st.capture_anchor = None;
-            st.cursor_hidden = false;
-            st.local_held_hids.extend(st.pre_entry_held_hids.drain());
+    if !hwnd.is_null() {
+        // SAFETY: Requests GUI thread to asynchronously raise hider and warp cursor to anchor.
+        unsafe {
+            let _ = PostMessageW(hwnd, WM_APP_KVM_ENGAGE_ANCHOR, 0, 0);
         }
-        release_hider_on_gui_thread(hwnd);
-        return false;
     }
     if entry.all(|frame| emit_frame(g, SidecarIpcFrame::Control(frame))) {
         return true;
@@ -106,6 +105,16 @@ fn try_edge_entry_locked(
 }
 
 pub(super) fn try_raw_edge_entry(g: &WinGlobals) {
+    let Ok(st) = g.state.lock() else {
+        return;
+    };
+    if st.active_remote.is_some()
+        || st.slave_pointer.is_some()
+        || st.cursor_locked
+        || st.targets.is_empty()
+    {
+        return;
+    }
     let mut cur = POINT { x: 0, y: 0 };
     if unsafe { GetCursorPos(&raw mut cur) } == 0 {
         return;
@@ -117,9 +126,7 @@ pub(super) fn try_raw_edge_entry(g: &WinGlobals) {
     if delta == Point::new(0, 0) {
         return;
     }
-    if let Ok(st) = g.state.lock() {
-        let _ = try_edge_entry_locked(g, st, cur, cur, delta);
-    }
+    let _ = try_edge_entry_locked(g, st, cur, cur, delta);
 }
 
 pub(super) unsafe extern "system" fn mouse_ll_proc(
@@ -133,7 +140,7 @@ pub(super) unsafe extern "system" fn mouse_ll_proc(
     }
     // SAFETY: Windows passes a valid MSLLHOOKSTRUCT pointer when code >= 0.
     let info = unsafe { &*(lparam as *const MSLLHOOKSTRUCT) };
-    if (info.flags & LLMHF_INJECTED) != 0 || info.dwExtraInfo == SELF_EXTRA_INFO {
+    if info.dwExtraInfo == SELF_EXTRA_INFO {
         return unsafe { CallNextHookEx(ptr::null_mut(), code, wparam, lparam) };
     }
     let Some(g) = WIN_GLOBALS.get() else {
@@ -156,32 +163,53 @@ pub(super) unsafe extern "system" fn mouse_ll_proc(
         info.pt.x.saturating_sub(cur.x),
         info.pt.y.saturating_sub(cur.y),
     );
+    let pending_warp = st.pending_anchor_warp;
     if let Some(capture) = st.active_remote.as_mut() {
         if msg == WM_MOUSEMOVE {
-            if let Some(motion) = capture.advance_precise(f64::from(delta.x), f64::from(delta.y)) {
-                match motion {
-                    Motion::Remote(pointer) => {
-                        drop(st);
-                        emit_frame(g, SidecarIpcFrame::Datagram { pointer });
-                    }
-                    Motion::Local(point) => {
-                        let returned_capture = Some(capture.sample().capture);
-                        {
-                            let st = &mut *st;
-                            st.active_remote = None;
-                            st.capture_anchor = None;
-                            st.cursor_hidden = false;
-                            st.local_held_hids.extend(st.pre_entry_held_hids.drain());
+            let (eff_dx, eff_dy) = if !pending_warp && (delta.x != 0 || delta.y != 0) {
+                g.raw_delta_x.store(0, Ordering::Release);
+                g.raw_delta_y.store(0, Ordering::Release);
+                (f64::from(delta.x), f64::from(delta.y))
+            } else if now_ms().saturating_sub(g.raw_delta_ms.load(Ordering::Acquire)) <= 80 {
+                let rx = g.raw_delta_x.swap(0, Ordering::AcqRel);
+                let ry = g.raw_delta_y.swap(0, Ordering::AcqRel);
+                if rx != 0 || ry != 0 {
+                    let factor = query_mouse_speed_factor();
+                    (f64::from(rx) * factor, f64::from(ry) * factor)
+                } else {
+                    (0.0, 0.0)
+                }
+            } else {
+                (0.0, 0.0)
+            };
+            if eff_dx != 0.0 || eff_dy != 0.0 {
+                if let Some(motion) = capture.advance_precise(eff_dx, eff_dy) {
+                    match motion {
+                        Motion::Remote(pointer) => {
+                            drop(st);
+                            emit_frame(g, SidecarIpcFrame::Datagram { pointer });
                         }
-                        drop(st);
-                        release_hider_on_gui_thread(g.hider_hwnd.load(Ordering::Relaxed));
-                        move_pointer(desktop_bounds(), point);
-                        emit_frame(
-                            g,
-                            SidecarIpcFrame::Control(KvmControlFrame::ScreenLeave {
-                                returned_capture,
-                            }),
-                        );
+                        Motion::Local(point) => {
+                            let returned_capture = Some(capture.sample().capture);
+                            let bounds = st.bounds;
+                            {
+                                let st = &mut *st;
+                                st.active_remote = None;
+                                st.capture_anchor = None;
+                                st.pending_anchor_warp = false;
+                                st.cursor_hidden = false;
+                                st.local_held_hids.extend(st.pre_entry_held_hids.drain());
+                            }
+                            drop(st);
+                            hide_hider_window_any_thread(g.hider_hwnd.load(Ordering::Relaxed));
+                            move_pointer(bounds, point);
+                            emit_frame(
+                                g,
+                                SidecarIpcFrame::Control(KvmControlFrame::ScreenLeave {
+                                    returned_capture,
+                                }),
+                            );
+                        }
                     }
                 }
             }
@@ -192,6 +220,11 @@ pub(super) unsafe extern "system" fn mouse_ll_proc(
             WM_LBUTTONDOWN | WM_LBUTTONUP => Some((0, msg == WM_LBUTTONDOWN)),
             WM_RBUTTONDOWN | WM_RBUTTONUP => Some((1, msg == WM_RBUTTONDOWN)),
             WM_MBUTTONDOWN | WM_MBUTTONUP => Some((2, msg == WM_MBUTTONDOWN)),
+            WM_XBUTTONDOWN | WM_XBUTTONUP => match info.mouseData >> 16 {
+                1 => Some((3, msg == WM_XBUTTONDOWN)),
+                2 => Some((4, msg == WM_XBUTTONDOWN)),
+                _ => None,
+            },
             _ => None,
         };
         if let Some((button, down)) = button {
@@ -236,28 +269,42 @@ pub(super) unsafe extern "system" fn mouse_ll_proc(
         }
         return 1;
     }
+    let mut release_hider = false;
     if st.slave_pointer.is_none() && st.cursor_hidden {
         st.cursor_hidden = false;
-        release_hider_on_gui_thread(g.hider_hwnd.load(Ordering::Relaxed));
+        release_hider = true;
     }
     if msg == WM_MOUSEMOVE {
         let effective_delta = if delta == Point::new(0, 0)
             && now_ms().saturating_sub(g.raw_delta_ms.load(Ordering::Acquire)) <= 50
         {
-            Point::new(
-                g.raw_delta_x.swap(0, Ordering::AcqRel),
-                g.raw_delta_y.swap(0, Ordering::AcqRel),
-            )
+            let rx = g.raw_delta_x.swap(0, Ordering::AcqRel);
+            let ry = g.raw_delta_y.swap(0, Ordering::AcqRel);
+            if rx != 0 || ry != 0 {
+                let factor = query_mouse_speed_factor();
+                Point::new(
+                    (f64::from(rx) * factor).round() as i32,
+                    (f64::from(ry) * factor).round() as i32,
+                )
+            } else {
+                Point::new(0, 0)
+            }
         } else {
             g.raw_delta_x.store(0, Ordering::Release);
             g.raw_delta_y.store(0, Ordering::Release);
             delta
         };
+        if release_hider {
+            hide_hider_window_any_thread(g.hider_hwnd.load(Ordering::Relaxed));
+        }
         if try_edge_entry_locked(g, st, info.pt, cur, effective_delta) {
             return 1;
         }
     } else {
         drop(st);
+        if release_hider {
+            hide_hider_window_any_thread(g.hider_hwnd.load(Ordering::Relaxed));
+        }
     }
 
     unsafe { CallNextHookEx(ptr::null_mut(), code, wparam, lparam) }
@@ -273,7 +320,7 @@ pub(super) unsafe extern "system" fn keyboard_ll_proc(
     }
     // SAFETY: Windows passes a valid KBDLLHOOKSTRUCT pointer when code >= 0.
     let info = unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) };
-    if (info.flags & LLKHF_INJECTED) != 0 || info.dwExtraInfo == SELF_EXTRA_INFO {
+    if info.dwExtraInfo == SELF_EXTRA_INFO {
         return unsafe { CallNextHookEx(ptr::null_mut(), code, wparam, lparam) };
     }
     let Some(g) = WIN_GLOBALS.get() else {
@@ -289,14 +336,6 @@ pub(super) unsafe extern "system" fn keyboard_ll_proc(
     let Ok(mut st) = g.state.lock() else {
         return unsafe { CallNextHookEx(ptr::null_mut(), code, wparam, lparam) };
     };
-    if hid == Some(0x39) {
-        if down && !st.caps_key_down {
-            st.caps_key_down = true;
-            g.caps_lock_on.fetch_xor(true, Ordering::AcqRel);
-        } else if up {
-            st.caps_key_down = false;
-        }
-    }
     if st.active_remote.is_none() {
         if let Some(hid) = hid.filter(|h| (down || up) && *h != 0x39) {
             if down {

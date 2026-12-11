@@ -19,13 +19,24 @@ fn parses_symmetric_omni_ctl_subcommands() -> Result<(), String> {
     assert_eq!(snap.params["includeAllWindows"], false);
 
     let read = parse_omni_cli_args(&argv(&[
-        "pane", "read", "p-1", "--tail", "80", "--since", "12", "--grep", "ERR",
+        "pane",
+        "read",
+        "p-1",
+        "--tail",
+        "80",
+        "--since",
+        "12",
+        "--grep",
+        "ERR",
+        "--command-id",
+        "cmd-42",
     ]))?;
     assert_eq!(read.action, "omni_pane_read");
     assert_eq!(read.params["paneId"], "p-1");
     assert_eq!(read.params["tailLines"], 80);
     assert_eq!(read.params["sinceCursor"], 12);
     assert_eq!(read.params["grep"], "ERR");
+    assert_eq!(read.params["commandId"], "cmd-42");
 
     let send = parse_omni_cli_args(&argv(&[
         "pane",
@@ -55,13 +66,14 @@ fn parses_symmetric_omni_ctl_subcommands() -> Result<(), String> {
         "wait",
         "p-2",
         "--until",
-        "pattern",
-        "--pattern",
-        "ready",
+        "command",
+        "--command-id",
+        "cmd-77",
         "--timeout",
         "45",
     ]))?;
-    assert_eq!(wait.params["until"], "pattern");
+    assert_eq!(wait.params["until"], "command");
+    assert_eq!(wait.params["commandId"], "cmd-77");
     assert_eq!(wait.params["timeoutSec"], 45);
 
     let spawn = parse_omni_cli_args(&argv(&[

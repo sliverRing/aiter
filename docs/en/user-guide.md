@@ -36,7 +36,7 @@ aiter ctl notify --title "CI" "Pass" # Send a desktop/in-app notification from a
 
 ### Splits, Multi-Pane Dispatch & Draft Composer
 
-- **Splits, Zoom & Cheat Sheet**: Press `Cmd+D` to split right, `Cmd+Shift+D` to split down, drag dividers to resize, press `Cmd+Shift+Enter` to zoom the focused pane full-window, and press `Cmd+/` (`Ctrl+/`) anytime for the context-aware Shortcuts Sheet.
+- **Splits, Zoom & Cheat Sheet**: Press `Cmd+D` to split right, `Cmd+Shift+D` to split down, drag dividers to resize, press `Cmd+Shift+Enter` to zoom the focused pane full-window, and press `Cmd+/` (`Ctrl+Shift+/`) anytime for the context-aware Shortcuts Sheet.
 - **Multi-Line Draft Box & Broadcast (`Cmd+E`)**: Compose multi-line prompts or shell commands without an accidental `Enter` firing prematurely. Target either the **focused pane** or **all running panes in the active tab**, press `Cmd+Enter` to dispatch, and retrieve past drafts in `History Center (Cmd+Shift+H)`.
 - **Direct Screenshot Paste**: When an image is on your system clipboard, pasting into a terminal pane saves a temporary image file and inserts the path formatted for the active CLI preset.
 
@@ -54,7 +54,7 @@ Every new pane can launch **Claude Code**, **Codex CLI**, **Antigravity CLI**, *
 ### Fast Code Inspection & Context Injection
 
 - Toggle the left sidebar (`Cmd+B`) across its **4 views: File Tree, Git Changes, Project Search (`Cmd+Shift+F`), and Database (`Cmd+Opt+B`)**; press `Cmd+P` for fuzzy file jump.
-- The Glass Peek editor (CodeMirror 6) can dock left, right, bottom, float, or detach into a secondary monitor window (`Opt+Z` / `Alt+Z` toggles word wrap). If language servers (`typescript-language-server`, `rust-analyzer`, `pyright`, `gopls`, `clangd`, etc.) are installed on your machine, Aiter attaches them on demand and stops idle servers automatically.
+- The Glass Peek editor (CodeMirror 6) can dock left, right, bottom, float, or detach into a secondary monitor window (`Opt+Z` / `Alt+Z` toggles word wrap). Clicking external absolute file paths opens a read-only preview outside the workspace root, and audio/video files stream with HTTP range support via `aiter-media://`. If language servers (`typescript-language-server`, `rust-analyzer`, `pyright`, `gopls`, `clangd`, etc.) are installed on your machine, Aiter attaches them on demand and stops idle servers automatically.
 - Select lines in Glass Peek and send context directly to terminals:
   - `Cmd+L` (`Ctrl+L`): Inserts a formatted file + line-range reference (`@path/to/file:10-25`).
   - `Cmd+Shift+L` (`Ctrl+Shift+L`): Inserts the selected code snippet itself (or pick any specific pane / all CLI panes from the selection capsule).
@@ -84,7 +84,7 @@ Launch the **standalone Database Workbench window** directly from the Welcome sc
 - **Zero-Setup Auto-Discovery**: Automatically detects database credentials and local DB files from project `.env` files, `docker-compose.yml`, and `.sqlite`/`.db` files; also supports URI parsing and SSH tunnel routing.
 - **Safe Editing & Transfers**: Inspect table schemas, paginate and filter rows, preview generated `INSERT`/`UPDATE`/`DELETE` SQL statements before applying mutations, diff schemas, and import/export SQL, CSV, or JSONL.
 - **Production Write Lock**: Connections tagged `Prod` block mutating queries by default until explicitly unlocked for the current session.
-- **Read-Only `aiter-mcp` Server**: Ships a standalone `aiter-mcp` stdio binary for external MCP-compatible tools. `Prod` connections are hard-blocked in code; explicitly opted-in non-prod connections are restricted to schema inspection, `EXPLAIN`, and read-only queries capped at 200 rows and a 10-second timeout.
+- **`aiter-mcp` Database & Omni Workbench Server**: Ships a standalone `aiter-mcp` stdio binary. Database tools hard-block `Prod` connections in code and restrict opted-in non-prod connections to schema inspection, `EXPLAIN`, and read-only queries capped at 200 rows and a 10-second timeout. Omni workbench tools (`omni_*`) let terminal AI CLIs inspect snapshots, orchestrate panes/tabs and Git worktrees, run headless LSP queries, coordinate via the multi-agent task board, file write leases, and shared KV context, and trigger native L2 approval cards and the multi-file review bar.
 
 ---
 

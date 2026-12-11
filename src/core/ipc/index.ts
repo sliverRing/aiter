@@ -72,6 +72,7 @@ export {
   onMenuSettings,
   onMenuShortcutsModal,
   onOmniAction,
+  onOmniDialogueDismissed,
   onOmniDialoguePrompt,
   onOmniLspQuery,
   onOmniNotify,
@@ -169,6 +170,7 @@ export {
   peerLinkConnectPeer,
   peerLinkGetBeamText,
   peerLinkGetStatus,
+  peerLinkOpenInputMonitoringSettings,
   peerLinkOpenPin,
   peerLinkPanicDisconnect,
   peerLinkRespondBeam,
@@ -180,6 +182,7 @@ export {
   peerLinkSetProtectedCorner,
   peerLinkToggleKvmLock,
   peerLinkUpdateGrant,
+  peerLinkUpdateKvmPrefs,
 } from './peerLink';
 export {
   ideBridgeSyncContext,

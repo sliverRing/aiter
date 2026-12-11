@@ -3,7 +3,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use serde_json::json;
@@ -38,6 +38,7 @@ const FORWARDED_OMNI_ENV_KEYS: &[&str] = &[
     "AITER_PANE_ID",
     "AITER_CTL_SOCKET",
     "AITER_OMNI_HTTP_URL",
+    "AITER_CTL_TOKEN",
 ];
 
 pub struct CliMountInput<'a> {
@@ -267,13 +268,6 @@ fn mount_codex(
     let mut env_keys: Vec<String> = build_forwarded_omni_env(input.req_env)
         .into_keys()
         .collect();
-    if input
-        .req_env
-        .and_then(|env| env.get("AITER_CTL_TOKEN"))
-        .is_some_and(|tok| !tok.trim().is_empty())
-    {
-        env_keys.push("AITER_CTL_TOKEN".to_string());
-    }
     env_keys.sort();
     let env_var_items: Vec<String> = env_keys
         .into_iter()
@@ -390,10 +384,10 @@ fn agy_output_matches_aiter_mount(raw: &str, mcp_bin: &Path) -> bool {
     })
 }
 
-pub(crate) fn sync_agy_mcp_blocking(agy_bin: &str, mcp_bin: &Path, path_env: Option<&str>) {
+pub(crate) fn sync_agy_mcp_blocking(agy_bin: &str, mcp_bin: &Path, path_env: Option<&str>) -> bool {
     let cfg_path = resolve_home_dir_path().join(".gemini/config/mcp_config.json");
     if agy_mcp_config_matches(&cfg_path, mcp_bin) {
-        return;
+        return true;
     }
 
     let mut list_cmd = background_command(agy_bin);
@@ -405,7 +399,7 @@ pub(crate) fn sync_agy_mcp_blocking(agy_bin: &str, mcp_bin: &Path, path_env: Opt
         if out.status.success() {
             let text = String::from_utf8_lossy(&out.stdout);
             if agy_output_matches_aiter_mount(&text, mcp_bin) {
-                return;
+                return true;
             }
         }
     }
@@ -425,22 +419,34 @@ pub(crate) fn sync_agy_mcp_blocking(agy_bin: &str, mcp_bin: &Path, path_env: Opt
     if let Some(path) = path_env {
         add_cmd.env("PATH", path);
     }
-    let _ = add_cmd.status();
+    add_cmd.status().is_ok_and(|s| s.success())
 }
 
 pub fn ensure_agy_mcp_synced_once(agy_bin: &str, mcp_bin: &Path, path_env: Option<&str>) {
-    static AGY_MCP_SYNCED: OnceLock<()> = OnceLock::new();
-    AGY_MCP_SYNCED.get_or_init(|| {
-        let bin = agy_bin.to_string();
-        let mcp = mcp_bin.to_path_buf();
-        let path = path_env.map(str::to_string);
-        let (tx, rx) = std::sync::mpsc::sync_channel(1);
-        std::thread::spawn(move || {
-            sync_agy_mcp_blocking(&bin, &mcp, path.as_deref());
-            let _ = tx.send(());
-        });
-        let _ = rx.recv_timeout(Duration::from_secs(2));
+    static AGY_MCP_SYNCED: AtomicBool = AtomicBool::new(false);
+    static AGY_MCP_SYNCING: AtomicBool = AtomicBool::new(false);
+    if AGY_MCP_SYNCED.load(Ordering::Acquire) {
+        return;
+    }
+    if AGY_MCP_SYNCING
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    let bin = agy_bin.to_string();
+    let mcp = mcp_bin.to_path_buf();
+    let path = path_env.map(str::to_string);
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let ok = sync_agy_mcp_blocking(&bin, &mcp, path.as_deref());
+        if ok {
+            AGY_MCP_SYNCED.store(true, Ordering::Release);
+        }
+        AGY_MCP_SYNCING.store(false, Ordering::Release);
+        let _ = tx.send(ok);
     });
+    let _ = rx.recv_timeout(Duration::from_secs(2));
 }
 
 pub fn cleanup_stale_omni_configs(temp_root: &Path, max_age: Duration) {

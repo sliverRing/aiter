@@ -3,9 +3,11 @@ use std::sync::{Arc, Mutex};
 
 use super::*;
 use crate::contracts::{
-    LayoutDirection, OmniGlassSnapshot, OmniPaneMirrorInput, OmniPaneMode, OmniSplitNode,
-    OmniTabMirror, PaneStatus, PtySpawnRequest, PtySpawnResponse, PtyTailResponse, WorkspaceKind,
+    LayoutDirection, OmniCommandBlock, OmniGlassSnapshot, OmniPaneMirrorInput, OmniPaneMode,
+    OmniSplitNode, OmniTabMirror, PaneStatus, PtySpawnRequest, PtySpawnResponse, PtyTailResponse,
+    WorkspaceKind,
 };
+use crate::error::{AppError, ErrorCode};
 use crate::services::pty_runner::{PtyEventSink, PtyOutputSink};
 use crate::services::pty_service::{PtyCommandReadSlice, PtyReadSlice, PtyRuntimeSnapshot};
 
@@ -128,6 +130,19 @@ impl PtyManager for MockPtyManager {
             .ok()
             .and_then(|g| g.get(pty_id).map(|s| vec![s.command.clone()]))
             .unwrap_or_default())
+    }
+
+    fn read_command_by_id(
+        &self,
+        pty_id: &str,
+        command_id: &str,
+        _max_lines: usize,
+    ) -> Result<Option<PtyCommandReadSlice>, AppError> {
+        Ok(self.cmd_slices.lock().ok().and_then(|g| {
+            g.get(pty_id)
+                .filter(|s| s.command.command_id.as_deref() == Some(command_id))
+                .cloned()
+        }))
     }
 
     fn kill_all(&self) {}
@@ -579,6 +594,7 @@ fn read_pane_buffer_supports_grep_context_and_command_blocks() -> Result<(), App
     pty.insert_cmd_slice(PtyCommandReadSlice {
         pty_id: "pty-1".to_string(),
         command: OmniCommandBlock {
+            command_id: Some("cmd-99".to_string()),
             cmdline: Some("AUTH_TOKEN=topsecret cargo test".to_string()),
             exit_code: Some(101),
             running: false,
@@ -604,6 +620,7 @@ fn read_pane_buffer_supports_grep_context_and_command_blocks() -> Result<(), App
             context_lines: 1,
             last_command: false,
             recent_commands: 0,
+            command_id: None,
         },
     )?;
     assert_eq!(grep_ctx.lines[0], "ctx-top");
@@ -623,6 +640,7 @@ fn read_pane_buffer_supports_grep_context_and_command_blocks() -> Result<(), App
             context_lines: 0,
             last_command: true,
             recent_commands: 2,
+            command_id: None,
         },
     )?;
     let cmd = cmd_res
@@ -636,5 +654,34 @@ fn read_pane_buffer_supports_grep_context_and_command_blocks() -> Result<(), App
         cmd_res.lines,
         vec!["compiling".to_string(), "ERR-cmd".to_string()]
     );
+
+    let by_id = registry.read_pane_buffer_with_query(
+        &pty,
+        "p-1",
+        &PaneReadQuery {
+            tail_lines: 50,
+            command_id: Some("cmd-99"),
+            ..Default::default()
+        },
+    )?;
+    assert_eq!(
+        by_id.command.as_ref().and_then(|c| c.command_id.as_deref()),
+        Some("cmd-99")
+    );
     Ok(())
+}
+
+#[test]
+fn stale_mirror_sync_does_not_overwrite_newer_pane_topology() {
+    let registry = WorkspaceMirrorRegistry::default();
+    let mut newer = sample_window("main", true, "p-new", Some("pty-new"), None, None);
+    newer.synced_at_ms = 200;
+    assert_eq!(registry.sync_window(newer), Vec::<String>::new());
+
+    let mut stale = sample_window("main", true, "p-old", Some("pty-old"), None, None);
+    stale.synced_at_ms = 150;
+    let removed = registry.sync_window(stale);
+    assert_eq!(removed, Vec::<String>::new());
+    assert!(registry.find_pane_owner("p-new").is_some());
+    assert!(registry.find_pane_owner("p-old").is_none());
 }

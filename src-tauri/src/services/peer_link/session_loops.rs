@@ -8,7 +8,7 @@ use tokio::time::MissedTickBehavior;
 use crate::contracts::PeerCapabilityScope;
 
 use super::kvm_coordinator::KvmOutboundSink;
-use super::kvm_wire::{opposite_edge, KvmControlFrame};
+use super::kvm_wire::{decode_control_payload, opposite_edge, KvmControlFrame};
 use super::link_health::{duration_to_rtt_ms, PingBudget, CLOSE_DUPLICATE, CLOSE_PING_TIMEOUT};
 use super::pairing::{
     finish_spake2_and_sas, is_lan_or_mesh_ip, sign_pairing_proof, start_spake2_symmetric,
@@ -16,9 +16,9 @@ use super::pairing::{
     DIRECT_KNOCK_PIN,
 };
 use super::transport::{
-    canonical_remote, extract_peer_node_id, open_tagged_bi, open_tagged_uni, read_json_frame,
-    write_json_frame, PresenceHelloWire, STREAM_TAG_BEAM, STREAM_TAG_KVM_CTRL, STREAM_TAG_PAIRING,
-    STREAM_TAG_PING, STREAM_TAG_PRESENCE,
+    canonical_remote, extract_peer_node_id, open_tagged_bi, open_tagged_uni, read_frame_bytes,
+    read_json_frame, write_json_frame, PresenceHelloWire, STREAM_TAG_BEAM, STREAM_TAG_KVM_CTRL,
+    STREAM_TAG_PAIRING, STREAM_TAG_PING, STREAM_TAG_PRESENCE,
 };
 use super::PeerLinkService;
 
@@ -72,7 +72,7 @@ async fn handle_inbound_pairing_stream(
     mut send: SendStream,
     mut recv: RecvStream,
 ) {
-    let remote_addr = conn.remote_address();
+    let remote_addr = canonical_remote(&conn);
     let Ok(identity) = svc.identity.signer() else {
         return;
     };
@@ -409,7 +409,10 @@ async fn handle_inbound_uni_stream(
         }
         STREAM_TAG_KVM_CTRL => {
             let weak_sink = svc.as_kvm_weak_sink();
-            while let Ok(frame) = read_json_frame::<KvmControlFrame>(&mut recv).await {
+            while let Ok(bytes) = read_frame_bytes(&mut recv, 256 * 1024).await {
+                let Ok(frame) = decode_control_payload(&bytes) else {
+                    break;
+                };
                 let Some(input) = svc.input_peer(&peer_id).filter(|p| p.connection == conn_id)
                 else {
                     return;

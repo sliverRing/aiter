@@ -8,7 +8,7 @@ use super::dialogue::OmniDialogueBroker;
 fn ask_roundtrip_and_session_grant_cache() -> Result<(), String> {
     let broker = OmniDialogueBroker::new();
     let rx = broker
-        .register_ask("req-1", "main")
+        .register_ask_with_scope("req-1", "main", Some("l2:cross_window"))
         .map_err(|err| format!("{err:?}"))?;
 
     assert_eq!(broker.pending_count(), 1);
@@ -79,7 +79,7 @@ fn review_roundtrip_carries_line_comments() -> Result<(), String> {
 fn cancel_window_only_cancels_target_window_and_clears_grant() -> Result<(), String> {
     let broker = OmniDialogueBroker::new();
     let rx_grant = broker
-        .register_ask("grant-1", "main")
+        .register_ask_with_scope("grant-1", "main", Some("l2:destructive_pane"))
         .map_err(|err| format!("{err:?}"))?;
     broker
         .resolve_ask(OmniDialogueReplyRequest {
@@ -160,5 +160,96 @@ fn ask_multi_select_normalizes_selected_option_ids() -> Result<(), String> {
         vec!["opt-a".to_string(), "opt-b".to_string()]
     );
     assert_eq!(res.selected_option_id.as_deref(), Some("opt-a"));
+    Ok(())
+}
+
+#[test]
+fn forged_grant_scope_and_wrong_window_reply_are_rejected() -> Result<(), String> {
+    let broker = OmniDialogueBroker::new();
+    let rx = broker
+        .register_ask_with_scope("gate-1", "main", Some("l2:git_worktree_create"))
+        .map_err(|err| format!("{err:?}"))?;
+
+    let wrong_win = broker.resolve_ask_from_window(
+        "other-win",
+        OmniDialogueReplyRequest {
+            request_id: "gate-1".to_string(),
+            approved: true,
+            grant_for_session: true,
+            grant_scope: Some("l2:shell_exec".to_string()),
+            ..Default::default()
+        },
+    );
+    assert!(wrong_win.is_err());
+    assert_eq!(broker.pending_count(), 1);
+
+    broker
+        .resolve_ask_from_window(
+            "main",
+            OmniDialogueReplyRequest {
+                request_id: "gate-1".to_string(),
+                approved: true,
+                grant_for_session: true,
+                grant_scope: Some("l2:shell_exec".to_string()),
+                ..Default::default()
+            },
+        )
+        .map_err(|err| format!("{err:?}"))?;
+    let res = rx
+        .recv_timeout(Duration::from_secs(1))
+        .map_err(|err| err.to_string())?;
+    assert!(res.granted_for_session);
+    assert!(!broker.has_session_grant("main", "l2:shell_exec"));
+    assert!(broker.has_session_grant("main", "l2:git_worktree_create"));
+
+    let rx_l0 = broker
+        .register_ask("ask-l0", "main")
+        .map_err(|err| format!("{err:?}"))?;
+    broker
+        .resolve_ask_from_window(
+            "main",
+            OmniDialogueReplyRequest {
+                request_id: "ask-l0".to_string(),
+                approved: true,
+                grant_for_session: true,
+                grant_scope: Some("l2:shell_exec".to_string()),
+                ..Default::default()
+            },
+        )
+        .map_err(|err| format!("{err:?}"))?;
+    let l0_res = rx_l0
+        .recv_timeout(Duration::from_secs(1))
+        .map_err(|err| err.to_string())?;
+    assert!(!l0_res.granted_for_session);
+    assert!(!broker.has_session_grant("main", "l2:shell_exec"));
+    Ok(())
+}
+
+#[test]
+fn cancel_window_clears_external_id_mappings_and_cancel_returns_window() -> Result<(), String> {
+    let broker = OmniDialogueBroker::new();
+    let _rx = broker
+        .register_ask("ask-ext-1", "main")
+        .map_err(|err| format!("{err:?}"))?;
+    broker.bind_external_id("mcp:ext:1", "ask-ext-1");
+    assert_eq!(broker.cancel_window("main"), 1);
+    assert_eq!(
+        broker.cancel_by_external_id_with_target("mcp:ext:1"),
+        None,
+        "cancel_window must purge external_to_internal mappings"
+    );
+
+    let rx2 = broker
+        .register_review("rev-ext-2", "proj-b")
+        .map_err(|err| format!("{err:?}"))?;
+    broker.bind_external_id("mcp:ext:2", "rev-ext-2");
+    assert_eq!(
+        broker.cancel_by_external_id_with_target("mcp:ext:2"),
+        Some((Some("proj-b".to_string()), "rev-ext-2".to_string(), true))
+    );
+    let rev = rx2
+        .recv_timeout(Duration::from_secs(1))
+        .map_err(|err| err.to_string())?;
+    assert!(rev.cancelled);
     Ok(())
 }

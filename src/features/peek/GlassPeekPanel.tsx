@@ -2,6 +2,7 @@ import { type MouseEvent as ReactMouseEvent, useEffect, useMemo, useRef, useStat
 
 import { useI18n } from '@/core/i18n';
 import { useToastStore } from '@/core/toast';
+import { isAbsoluteFsPath } from '@/core/utils';
 import { usePresence, useResizeDrag } from '@/design-system/primitives';
 import { DatabaseEmptyStage } from '@/features/database';
 import { GlassReviewBar } from '@/features/omni-ui';
@@ -18,7 +19,7 @@ import { GlassTabContent } from './GlassTabContent';
 import { openWorkspaceFile } from './openWorkspaceFile';
 import { computeSmartDodgePlacement } from './smartDodge';
 import { type FloatingRect, usePeekStore } from './store';
-import { isExternalFileRoot } from './tabHelpers';
+import { EXTERNAL_FILE_ROOT, isExternalFileRoot } from './tabHelpers';
 import { setActiveWorkbenchSurface } from './useActiveWorkbenchTab';
 import { useWorkbenchTabActions } from './useWorkbenchTabActions';
 import { useWorkbenchPanesStore } from './workbenchPanesStore';
@@ -470,7 +471,15 @@ export function GlassPeekPanel({ standaloneCanvas = false }: GlassPeekPanelProps
           activeRelPath={primaryTab?.relPath ?? null}
           onSelectFile={(file, diffMode, worktreeRoot) => {
             const root = worktreeRoot || projectRoot;
-            if (!root) return;
+            if (!root) {
+              if (!isAbsoluteFsPath(file)) return;
+              void openWorkspaceFile(file, {
+                projectRoot: EXTERNAL_FILE_ROOT,
+                mode: 'code',
+                line: null,
+              });
+              return;
+            }
             void openWorkspaceFile(file, {
               projectRoot: root,
               mode: diffMode ? 'diff' : 'code',

@@ -22,6 +22,8 @@ use serde::Serialize;
 #[serde(rename_all = "camelCase")]
 struct ProbeJson {
     accessibility_granted: bool,
+    listen_event_granted: bool,
+    post_event_granted: bool,
     width: u32,
     height: u32,
     displays: Vec<aiter_lib::services::peer_link::kvm_pointer::DisplayRect>,
@@ -49,21 +51,24 @@ fn main() {
 
 fn print_probe(prompt: bool) {
     #[cfg(target_os = "macos")]
-    let (accessibility_granted, screen) = (
-        kvm_macos_ffi::probe_accessibility(prompt),
+    let ((accessibility_granted, listen_event_granted, post_event_granted), screen) = (
+        kvm_macos_ffi::probe_permissions(prompt),
         kvm_macos_ffi::screen_layout().1,
     );
     #[cfg(not(target_os = "macos"))]
     let _ = prompt;
     #[cfg(target_os = "windows")]
-    let (accessibility_granted, screen) = (true, kvm_windows_ffi::screen_layout().1);
+    let ((accessibility_granted, listen_event_granted, post_event_granted), screen) =
+        ((true, true, true), kvm_windows_ffi::screen_layout().1);
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let (accessibility_granted, screen) = (
-        false,
+    let ((accessibility_granted, listen_event_granted, post_event_granted), screen) = (
+        (false, false, false),
         aiter_lib::services::peer_link::kvm_pointer::Screen::new(0, 0, vec![]),
     );
     if let Ok(json) = serde_json::to_string(&ProbeJson {
         accessibility_granted,
+        listen_event_granted,
+        post_event_granted,
         width: screen.width.unsigned_abs(),
         height: screen.height.unsigned_abs(),
         displays: screen.displays,
@@ -94,6 +99,8 @@ fn run_stdio_daemon() {
             &SidecarIpcFrame::Control(KvmControlFrame::LocalScreenInfo {
                 screen: aiter_lib::services::peer_link::kvm_pointer::Screen::new(0, 0, vec![]),
                 accessibility_granted: false,
+                listen_event_granted: false,
+                post_event_granted: false,
             }),
         );
         let mut reader = BufReader::new(std::io::stdin());

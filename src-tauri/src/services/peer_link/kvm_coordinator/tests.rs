@@ -383,16 +383,18 @@ fn silent_receiver_restores_capture_after_ack_timeout() -> Result<(), Box<dyn st
     assert!(coord.is_active_with("peer"));
     assert!(!coord.is_active_with("other"));
 
-    // Receiving an ack refreshes the 500ms deadline.
+    // Receiving an ack refreshes the 1800ms deadline.
     coord.tick_active_session(entered + Duration::from_millis(600), &sink);
     assert!(coord.is_active_with("peer"));
     coord.handle_remote_control(&peer, KvmControlFrame::Ack { capture: 91 }, &sink);
     let acked_at = Instant::now();
     coord.tick_active_session(acked_at + Duration::from_millis(400), &sink);
     assert!(coord.is_active_with("peer"));
+    coord.tick_active_session(acked_at + Duration::from_millis(1500), &sink);
+    assert!(coord.is_active_with("peer"));
 
-    // Silence >500ms after an ack restores the local pointer.
-    coord.tick_active_session(acked_at + Duration::from_millis(550), &sink);
+    // Silence >1800ms after an ack restores the local pointer.
+    coord.tick_active_session(acked_at + Duration::from_millis(1850), &sink);
     assert!(!coord.is_active_with("peer"));
     assert!(matches!(
         pop_frame(&frames),
@@ -443,4 +445,47 @@ fn capture_issue_propagates_to_status_and_clears_on_stop() {
 
     coord.stop_all(&sink);
     assert_eq!(coord.status().capture_issue, None);
+}
+
+#[test]
+fn crash_breaker_survives_screen_info_and_trips_on_fourth_crash_until_stable() {
+    let coord = Arc::new(KvmCoordinator::new());
+    let peer = Arc::new(InputPeer::new("peer", 1, true));
+    let (link, _) = recording_sink(&peer);
+    let sink = Arc::downgrade(&link);
+
+    assert!(!coord.record_unexpected_exit());
+    assert!(!coord.record_unexpected_exit());
+    assert!(!coord.record_unexpected_exit());
+    coord.dispatch_sidecar_control(
+        KvmControlFrame::LocalScreenInfo {
+            screen: Screen::new(1920, 1080, vec![]),
+            accessibility_granted: true,
+            listen_event_granted: true,
+            post_event_granted: true,
+        },
+        &sink,
+    );
+    assert!(
+        coord.record_unexpected_exit(),
+        "4th crash must trip breaker even after LocalScreenInfo"
+    );
+
+    let launched = Instant::now();
+    if let Ok(mut started) = coord.daemon_started_at.lock() {
+        *started = Some(launched);
+    }
+    coord.maybe_reset_stable_respawn_budget(launched + Duration::from_secs(10));
+    assert!(
+        coord.record_unexpected_exit(),
+        "10s uptime must not reset prior crash history"
+    );
+    if let Ok(mut started) = coord.daemon_started_at.lock() {
+        *started = Some(launched);
+    }
+    coord.maybe_reset_stable_respawn_budget(launched + super::RESPAWN_WINDOW);
+    assert!(
+        !coord.record_unexpected_exit(),
+        "30s stable uptime must clear prior crash history"
+    );
 }

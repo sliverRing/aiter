@@ -157,6 +157,8 @@ pub struct AppState {
     pub omni_mirror: Arc<services::omni::WorkspaceMirrorRegistry>,
     pub omni_dialogue: Arc<services::omni::OmniDialogueBroker>,
     pub omni_bus: Arc<services::omni::OmniAgentBus>,
+    pub omni_cancels: services::omni::OmniCancelRegistry,
+    pub omni_pane_tokens: Arc<services::omni::OmniPaneTokenRegistry>,
     pub media_preview_registry: Arc<services::fs_media::MediaPreviewRegistry>,
 }
 
@@ -264,6 +266,8 @@ fn cleanup_window_resources(window: &tauri::Window) {
     state.omni_mirror.remove_window(&label);
     state.omni_dialogue.cancel_window(&label);
     state.omni_bus.remove_window(&label);
+    state.omni_pane_tokens.revoke_window(&label);
+    state.media_preview_registry.remove_window(&label);
     state.ide_bridge.remove_window(&label);
     state
         .ide_bridge
@@ -442,6 +446,8 @@ fn setup_app(
         omni_mirror: Arc::new(services::omni::WorkspaceMirrorRegistry::default()),
         omni_dialogue: Arc::new(services::omni::OmniDialogueBroker::new()),
         omni_bus: Arc::new(services::omni::OmniAgentBus::new()),
+        omni_cancels: services::omni::new_cancel_registry(),
+        omni_pane_tokens: Arc::new(services::omni::OmniPaneTokenRegistry::new()),
         media_preview_registry: Arc::new(services::fs_media::MediaPreviewRegistry::new()),
     });
     let _ = shell::tray::sync_tray(
@@ -689,7 +695,9 @@ pub fn run() {
             commands::platform::platform_take_login_startup_offer,
             commands::platform::platform_open_login_settings,
             commands::peer_link::peer_link_check_accessibility,
+            commands::peer_link::peer_link_open_input_monitoring_settings,
             commands::peer_link::peer_link_toggle_kvm_lock,
+            commands::peer_link::peer_link_update_kvm_prefs,
             commands::peer_link::peer_link_set_protected_corner,
             commands::peer_link::peer_link_panic_disconnect,
             commands::peer_link::peer_link_reveal_beam,

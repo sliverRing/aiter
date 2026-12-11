@@ -201,9 +201,6 @@ fn plan_file_outbound(id: String, path: &Path) -> Result<Outbound, AppError> {
         return Err(read_failed("Selected path is not a regular file"));
     }
     let len = meta.len();
-    if len > MAX_BEAM_BYTES {
-        return Err(too_large());
-    }
     let title = sanitize_filename(&path.to_string_lossy());
     let mut head = [0_u8; 64];
     let head_len = File::open(path)

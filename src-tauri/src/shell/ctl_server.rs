@@ -148,9 +148,37 @@ pub(crate) fn constant_time_str_eq(a: &str, b: &str) -> bool {
     diff == 0
 }
 
-pub fn handle_ctl_payload<F>(raw_line: &str, expected_token: &str, dispatch: F) -> String
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CtlAuthIdentity {
+    External,
+    Pane {
+        window_label: String,
+        pane_id: String,
+    },
+}
+
+pub(super) fn authenticate_ctl_token(
+    app: &AppHandle,
+    expected_external_token: &str,
+    provided_token: &str,
+) -> Option<CtlAuthIdentity> {
+    if constant_time_str_eq(provided_token, expected_external_token) {
+        return Some(CtlAuthIdentity::External);
+    }
+    let state = app.state::<AppState>();
+    state
+        .omni_pane_tokens
+        .resolve(provided_token)
+        .map(|(window_label, pane_id)| CtlAuthIdentity::Pane {
+            window_label,
+            pane_id,
+        })
+}
+
+pub fn handle_ctl_payload_with_auth<A, F>(raw_line: &str, authenticate: A, dispatch: F) -> String
 where
-    F: FnOnce(CtlRequest) -> Result<Option<serde_json::Value>, String>,
+    A: FnOnce(&str) -> Option<CtlAuthIdentity>,
+    F: FnOnce(CtlRequest, CtlAuthIdentity) -> Result<Option<serde_json::Value>, String>,
 {
     let req: CtlRequest = match serde_json::from_str(raw_line.trim()) {
         Ok(r) => r,
@@ -163,10 +191,10 @@ where
             .unwrap_or_else(|_| "{\"ok\":false,\"error\":\"invalid request\"}".to_string());
         }
     };
-    if !constant_time_str_eq(&req.token, expected_token) {
+    let Some(identity) = authenticate(&req.token) else {
         return "{\"ok\":false,\"error\":\"unauthorized\"}".to_string();
-    }
-    let resp = match dispatch(req) {
+    };
+    let resp = match dispatch(req, identity) {
         Ok(data) => CtlResponse {
             ok: true,
             data,
@@ -180,6 +208,17 @@ where
     };
     serde_json::to_string(&resp)
         .unwrap_or_else(|_| "{\"ok\":false,\"error\":\"encode error\"}".to_string())
+}
+
+pub fn handle_ctl_payload<F>(raw_line: &str, expected_token: &str, dispatch: F) -> String
+where
+    F: FnOnce(CtlRequest) -> Result<Option<serde_json::Value>, String>,
+{
+    handle_ctl_payload_with_auth(
+        raw_line,
+        |tok| constant_time_str_eq(tok, expected_token).then_some(CtlAuthIdentity::External),
+        |req, _| dispatch(req),
+    )
 }
 
 fn resolve_target_window(app: &AppHandle, requested: Option<&str>) -> Option<String> {
@@ -207,7 +246,8 @@ fn resolve_target_window(app: &AppHandle, requested: Option<&str>) -> Option<Str
 
 pub(super) fn dispatch_app_ctl(
     app: &AppHandle,
-    req: CtlRequest,
+    mut req: CtlRequest,
+    auth: CtlAuthIdentity,
 ) -> Result<Option<serde_json::Value>, String> {
     match req.action.as_str() {
         "status" => {
@@ -236,6 +276,16 @@ pub(super) fn dispatch_app_ctl(
             Ok(Some(serde_json::json!({ "windows": windows })))
         }
         "peek" | "diff" | "split" | "notify" => {
+            if let CtlAuthIdentity::Pane {
+                window_label,
+                pane_id,
+            } = auth
+            {
+                req.window_label = Some(window_label);
+                if req.pane_id.as_deref().is_none_or(|s| s.trim().is_empty()) {
+                    req.pane_id = Some(pane_id);
+                }
+            }
             let target = resolve_target_window(app, req.window_label.as_deref())
                 .ok_or_else(|| "no open workspace window".to_string())?;
             let event = CtlCommandEvent {
@@ -253,7 +303,7 @@ pub(super) fn dispatch_app_ctl(
                 .map_err(|e| e.to_string())?;
             Ok(Some(serde_json::json!({ "windowLabel": target })))
         }
-        other if other.starts_with("omni_") => super::omni_host::dispatch_omni_ctl(app, req),
+        other if other.starts_with("omni_") => super::omni_host::dispatch_omni_ctl(app, req, auth),
         other => Err(format!("unsupported ctl action: {other}")),
     }
 }
@@ -266,7 +316,7 @@ pub fn start_ctl_server(app_handle: AppHandle) -> Result<CtlServerHandle, AppErr
     use std::sync::atomic::AtomicUsize;
     use std::time::Duration;
 
-    const MAX_CONCURRENT_CTL_CLIENTS: usize = 32;
+    const MAX_CONCURRENT_CTL_CLIENTS: usize = 64;
     const MAX_CTL_REQUEST_BYTES: usize = 256 * 1024;
     struct ActiveWorkerGuard(Arc<AtomicUsize>);
     impl Drop for ActiveWorkerGuard {
@@ -329,9 +379,11 @@ pub fn start_ctl_server(app_handle: AppHandle) -> Result<CtlServerHandle, AppErr
                                 let _ = stream.flush();
                             } else if read_res.is_ok() && !line.trim().is_empty() {
                                 let _ = stream.set_write_timeout(Some(Duration::from_secs(610)));
-                                let out = handle_ctl_payload(&line, &tok_clone, |req| {
-                                    dispatch_app_ctl(&app_clone, req)
-                                });
+                                let out = handle_ctl_payload_with_auth(
+                                    &line,
+                                    |tok| authenticate_ctl_token(&app_clone, &tok_clone, tok),
+                                    |req, auth| dispatch_app_ctl(&app_clone, req, auth),
+                                );
                                 let _ = stream.write_all(out.as_bytes());
                                 let _ = stream.write_all(b"\n");
                                 let _ = stream.flush();

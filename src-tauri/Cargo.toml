@@ -1,6 +1,6 @@
 [package]
 name = "aiter"
-version = "0.0.2"
+version = "0.0.3"
 description = "Lightweight multi-CLI terminal workbench"
 authors = ["Aiter Contributors"]
 license-file = "../LICENSE"
@@ -62,6 +62,7 @@ arboard = "3"
 base64 = "0.23"
 ed25519-dalek = { version = "3", features = ["alloc", "pkcs8"] }
 if-addrs = "0.15"
+socket2 = "0.6"
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring", "pem"] }
 ring = "0.17"
@@ -81,7 +82,7 @@ plist = "1"
 security-framework = "3"
 window-vibrancy = "0.8"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSPasteboard"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSArray", "NSData"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSArray", "NSData", "NSProcessInfo"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 tokio = { version = "1", features = ["signal"] }
@@ -94,9 +95,12 @@ windows-sys = { version = "0.61", features = [
   "Win32_Security_Authorization",
   "Win32_Security_Cryptography",
   "Win32_Storage_FileSystem",
+  "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_IO",
   "Win32_System_JobObjects",
   "Win32_System_Pipes",
+  "Win32_System_RemoteDesktop",
+  "Win32_System_StationsAndDesktops",
   "Win32_System_Threading",
   "Win32_UI_Input",
   "Win32_UI_Input_KeyboardAndMouse",

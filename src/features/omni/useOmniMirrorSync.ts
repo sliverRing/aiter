@@ -48,18 +48,27 @@ export function useOmniMirrorSync(): void {
   const timerRef = useRef<number | null>(null);
   const lastFingerprintRef = useRef<string>('');
   const lastTopologyKeyRef = useRef<string>('');
+  const lastSyncedAtMsRef = useRef<number>(0);
   const scheduleRef = useRef<() => void>(() => {});
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
     let retryTimer: number | null = null;
+    let inFlight = false;
+    let pendingFlush = false;
+    let disposed = false;
 
     const flush = () => {
+      if (disposed) return;
       timerRef.current = null;
       if (retryTimer !== null) {
         window.clearTimeout(retryTimer);
         retryTimer = null;
+      }
+      if (inFlight) {
+        pendingFlush = true;
+        return;
       }
       lastTopologyKeyRef.current = buildTopologyKey();
       const ws = useWorkspaceStore.getState();
@@ -114,20 +123,32 @@ export function useOmniMirrorSync(): void {
       if (fingerprint === lastFingerprintRef.current) return;
       lastFingerprintRef.current = fingerprint;
 
+      const syncedAtMs = Math.max(Date.now(), lastSyncedAtMsRef.current + 1);
+      lastSyncedAtMsRef.current = syncedAtMs;
+      inFlight = true;
+
       void omniMirrorSync({
         ...basePayload,
-        syncedAtMs: Date.now(),
-      }).catch(() => {
-        if (lastFingerprintRef.current === fingerprint) {
-          lastFingerprintRef.current = '';
-        }
-        if (retryTimer === null) {
-          retryTimer = window.setTimeout(() => {
-            retryTimer = null;
-            schedule();
-          }, 1_000);
-        }
-      });
+        syncedAtMs,
+      })
+        .catch(() => {
+          if (lastFingerprintRef.current === fingerprint) {
+            lastFingerprintRef.current = '';
+          }
+          if (!disposed && retryTimer === null) {
+            retryTimer = window.setTimeout(() => {
+              retryTimer = null;
+              schedule();
+            }, 1_000);
+          }
+        })
+        .finally(() => {
+          inFlight = false;
+          if (!disposed && pendingFlush) {
+            pendingFlush = false;
+            flush();
+          }
+        });
     };
 
     const schedule = () => {
@@ -165,6 +186,7 @@ export function useOmniMirrorSync(): void {
     schedule();
 
     return () => {
+      disposed = true;
       if (timerRef.current !== null) {
         window.clearTimeout(timerRef.current);
         timerRef.current = null;

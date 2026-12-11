@@ -399,5 +399,70 @@ fn tracks_osc133_command_blocks_across_completed_partial_and_running_batches() -
     assert_eq!(recent.len(), 2);
     assert_eq!(recent[0].cmdline.as_deref(), Some("echo one"));
     assert_eq!(recent[1].cmdline.as_deref(), Some("cargo build"));
+
+    // Explicit commandId correlation: human command interleaved before queued cmd-custom must not steal it
+    stream_state.enqueue_command_id("cmd-target".to_string(), Some("echo target".to_string()));
+    assert!(stream_state.has_pending_command_id("cmd-target"));
+    let _ = process_batch(
+        &mut state,
+        b"echo noise\n\x1b]133;C;cmdline_url=echo%20noise\x07noise\x1b]133;D;0\x07\n".to_vec(),
+    );
+    assert!(stream_state.has_pending_command_id("cmd-target"));
+    let _ = process_batch(
+        &mut state,
+        b"echo target\n\x1b]133;C;cmdline_url=echo%20target\x07hit-line\x1b]133;D;7\x07\n".to_vec(),
+    );
+    assert!(!stream_state.has_pending_command_id("cmd-target"));
+    let by_id = stream_state
+        .read_command_by_id("cmd-target", 50)
+        .ok_or("missing correlated command block")?;
+    assert_eq!(by_id.0.command_id.as_deref(), Some("cmd-target"));
+    assert_eq!(by_id.0.exit_code, Some(7));
+    assert_eq!(by_id.1, vec!["hit-line".to_string()]);
     Ok(())
+}
+
+#[test]
+fn command_id_matches_crlf_compound_bash_and_truncated_lines_atomically() {
+    use crate::services::ansi_line::TerminalLineOp;
+    use crate::services::pty_command_blocks::CommandBlockLookup;
+
+    let stream_state = PtyStreamState::with_size(24, 80);
+
+    stream_state.enqueue_command_id(
+        "cmd-compound".to_string(),
+        Some("  cd /tmp &&\r\n echo compound ".to_string()),
+    );
+    assert!(matches!(
+        stream_state.lookup_command_by_id("cmd-compound", 20),
+        CommandBlockLookup::Pending
+    ));
+    stream_state.apply_terminal_ops(&[
+        TerminalLineOp::CommandStart {
+            cmdline: Some("cd /tmp".to_string()),
+        },
+        TerminalLineOp::CommandEnd { exit_code: Some(0) },
+    ]);
+    assert!(matches!(
+        stream_state.lookup_command_by_id("cmd-compound", 20),
+        CommandBlockLookup::Found { ref command, .. } if command.command_id.as_deref() == Some("cmd-compound")
+    ));
+
+    let long_cmd = format!("echo {}", "a".repeat(600));
+    let trunc = long_cmd[..512].to_string();
+    stream_state.enqueue_command_id("cmd-long".to_string(), Some(long_cmd));
+    stream_state.apply_terminal_ops(&[
+        TerminalLineOp::CommandStart {
+            cmdline: Some(trunc),
+        },
+        TerminalLineOp::CommandEnd { exit_code: Some(0) },
+    ]);
+    assert!(matches!(
+        stream_state.lookup_command_by_id("cmd-long", 20),
+        CommandBlockLookup::Found { ref command, .. } if command.command_id.as_deref() == Some("cmd-long")
+    ));
+    assert!(matches!(
+        stream_state.lookup_command_by_id("cmd-missing", 20),
+        CommandBlockLookup::NotFound
+    ));
 }

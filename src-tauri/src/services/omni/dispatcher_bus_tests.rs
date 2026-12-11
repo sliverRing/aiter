@@ -544,7 +544,7 @@ fn zh_host_localizes_l2_and_hop_guard_dialogues() {
     let hop_denier = reply_next_hop_dialogue(&h, false);
     let hop_err = h
         .dispatcher
-        .request_hop_continue_confirmation(h.host.as_ref(), "main", Some("p-rev"), 6)
+        .request_hop_continue_confirmation(h.host.as_ref(), "main", Some("p-rev"), 6, None)
         .err()
         .unwrap_or_default();
     let _ = hop_denier.join();
@@ -931,5 +931,142 @@ fn dispatcher_routes_window_scoped_shared_context_set_get_list_delete() -> Resul
         &meta,
     )?;
     assert_eq!(del["deleted"], true);
+
+    // Cross-window shared_context access must trigger L2 confirmation
+    let cross_err = h
+        .dispatcher
+        .dispatch(
+            h.host.as_ref(),
+            "omni_shared_context",
+            &json!({ "action": "set", "windowLabel": "win-2", "key": "k", "value": "v" }),
+            &meta,
+        )
+        .err()
+        .unwrap_or_default();
+    assert!(cross_err.contains("L2_TIMEOUT"), "got: {cross_err}");
+    Ok(())
+}
+
+#[test]
+fn external_tokens_and_cross_window_reads_are_isolated_and_cancels_share_registry() {
+    let h = setup_bus_harness();
+    let ext_meta = OmniRequestMeta {
+        caller_window: None,
+        caller_pane_id: None,
+        is_external_token: true,
+        mcp_request_id: Some("req-ext-1".to_string()),
+        ..Default::default()
+    };
+
+    // External token cannot impersonate a focused pane in inbox without explicit paneId
+    let ext_inbox_err = h
+        .dispatcher
+        .dispatch(h.host.as_ref(), "omni_agent_inbox", &json!({}), &ext_meta)
+        .err()
+        .unwrap_or_default();
+    assert!(
+        ext_inbox_err.contains("explicit `paneId`"),
+        "got: {ext_inbox_err}"
+    );
+
+    // Cross-window board list & lease list must require L2 confirmation
+    let other_meta = OmniRequestMeta {
+        caller_window: Some("win-2".to_string()),
+        caller_pane_id: Some("p-other".to_string()),
+        ..Default::default()
+    };
+    let board_err = h
+        .dispatcher
+        .dispatch(
+            h.host.as_ref(),
+            "omni_board_task",
+            &json!({ "action": "list", "windowLabel": "main" }),
+            &other_meta,
+        )
+        .err()
+        .unwrap_or_default();
+    assert!(board_err.contains("L2_TIMEOUT"), "got: {board_err}");
+
+    let lease_err = h
+        .dispatcher
+        .dispatch(
+            h.host.as_ref(),
+            "omni_file_lease",
+            &json!({ "action": "list", "windowLabel": "main" }),
+            &other_meta,
+        )
+        .err()
+        .unwrap_or_default();
+    assert!(lease_err.contains("L2_TIMEOUT"), "got: {lease_err}");
+
+    let inspect_err = h
+        .dispatcher
+        .dispatch(
+            h.host.as_ref(),
+            "omni_context_inspect",
+            &json!({ "windowLabel": "main", "includeGit": false, "includeDiagnostics": false }),
+            &other_meta,
+        )
+        .err()
+        .unwrap_or_default();
+    assert!(inspect_err.contains("L2_TIMEOUT"), "got: {inspect_err}");
+}
+
+#[test]
+fn cancels_share_registry_across_dispatchers() -> Result<(), String> {
+    let h = setup_bus_harness();
+    let cancels = crate::services::omni::new_cancel_registry();
+    let d1 = Arc::new(
+        OmniDispatcher::new(
+            Arc::clone(&h.mirror),
+            Arc::clone(&h.pty) as Arc<dyn PtyManager>,
+            Arc::clone(&h.dispatcher.ssh_service),
+            h.dispatcher.env_service.clone(),
+            Arc::clone(&h.dispatcher.stop),
+        )
+        .with_dialogue(Arc::clone(&h.dialogue))
+        .with_agent_bus(Arc::clone(&h.bus))
+        .with_cancels(Arc::clone(&cancels)),
+    );
+    let d2 = Arc::new(
+        OmniDispatcher::new(
+            Arc::clone(&h.mirror),
+            Arc::clone(&h.pty) as Arc<dyn PtyManager>,
+            Arc::clone(&h.dispatcher.ssh_service),
+            h.dispatcher.env_service.clone(),
+            Arc::clone(&h.dispatcher.stop),
+        )
+        .with_dialogue(Arc::clone(&h.dialogue))
+        .with_agent_bus(Arc::clone(&h.bus))
+        .with_cancels(Arc::clone(&cancels)),
+    );
+    let cancel_host = Arc::clone(&h.host);
+    let waiter = std::thread::spawn(move || {
+        let m = OmniRequestMeta {
+            caller_window: Some("main".to_string()),
+            caller_pane_id: Some("p-lead".to_string()),
+            mcp_request_id: Some("req-shared-99".to_string()),
+            ..Default::default()
+        };
+        d1.dispatch(
+            cancel_host.as_ref(),
+            "omni_agent_inbox",
+            &json!({ "paneId": "p-lead", "waitTimeoutSec": 5 }),
+            &m,
+        )
+    });
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    let cancelled = d2.dispatch(
+        h.host.as_ref(),
+        "omni_cancel_request",
+        &json!({ "externalRequestId": "req-shared-99" }),
+        &OmniRequestMeta::default(),
+    )?;
+    assert_eq!(cancelled["cancelled"], true);
+    let wait_res = waiter.join().map_err(|_| "join failed")?;
+    assert!(
+        wait_res.err().is_some_and(|e| e.contains("CANCELLED")),
+        "shared CancelRegistry must cancel wait on peer dispatcher"
+    );
     Ok(())
 }

@@ -1284,6 +1284,29 @@ export const enUS = {
   'peerLink.tabBeam': 'Beam Drop',
   'peerLink.tabBeamSub':
     'Send clipboard items, lossless screenshots, snippets, and files directly to peers',
+  'peerLink.tabControls': 'Control Settings',
+  'peerLink.tabControlsSub':
+    'Configure local edge-crossing corners, cursor lock, shortcuts, and permissions',
+  'peerLink.controlsBehaviorTitle': 'Crossing, Scroll & Shortcuts',
+  'peerLink.controlsEdgeDwellLabel': 'Edge Dwell Delay',
+  'peerLink.controlsEdgeDwellInstant': '0ms',
+  'peerLink.controlsHighLatencyLabel': 'High-latency / Mesh tolerance (up to 250ms)',
+  'peerLink.controlsScrollReverseLabel': 'Reverse remote scroll direction',
+  'peerLink.controlsScrollScaleLabel': 'Scroll speed',
+  'peerLink.controlsClipboardTitle': 'Clipboard Sync',
+  'peerLink.controlsAutoClipboardLabel': 'Auto-sync clipboard on edge crossing',
+  'peerLink.controlsClipboardImageLabel': 'Include lossless images & screenshots',
+  'peerLink.controlsDiagTitle': 'Link Diagnostics',
+  'peerLink.controlsBackendLabel': 'Input backend',
+  'peerLink.controlsDatagramOk': 'UDP Datagram active',
+  'peerLink.controlsDatagramFallback': 'Reliable stream fallback active',
+  'peerLink.controlsPermissionTitle': 'System Permission',
+  'peerLink.kvmAccessGranted': 'macOS Accessibility permission granted',
+  'peerLink.kvmInputMonitoringGranted': 'macOS Input Monitoring permission granted',
+  'peerLink.kvmInputMonitoringMissing':
+    'macOS Input Monitoring permission missing, capture may be restricted',
+  'peerLink.kvmOpenInputMonitoringBtn': 'Open Input Monitoring',
+  'peerLink.controlsUnsupported': 'Seamless KVM controls are not supported on this platform',
   'peerLink.enableSwitch': 'Peer Link',
   'peerLink.listenerOffLabel': 'Peer Link Off',
   'peerLink.listenerOnBtn': 'Enable Peer Link',
@@ -1402,6 +1425,16 @@ export const enUS = {
     'The system blocked input capture. Re-grant Accessibility in Privacy & Security.',
   'peerLink.captureIssue.inputHook': 'Input hook failed to install. Restart Aiter and try again.',
   'peerLink.captureIssue.secureInput': 'Secure input is active. KVM is paused.',
+  'peerLink.captureIssue.elevatedWindow':
+    'Focus is on an elevated or UAC window on the remote PC. Input resumes once focus returns to a standard app.',
+  'peerLink.captureIssue.inputMonitoring':
+    'macOS Input Monitoring is missing. Enable it in Privacy & Security.',
+  'peerLink.captureIssue.postEvent':
+    'macOS event posting permission was denied. Re-enable Accessibility.',
+  'peerLink.captureIssue.daemonCrashed':
+    'The KVM input helper exited repeatedly and was paused. Check permissions or toggle Peer Link.',
+  'peerLink.captureIssue.waylandPortal':
+    'Wayland InputCapture portal is unavailable in this desktop session.',
   'peerLink.beamTransfersTitle': 'Transfers',
   'peerLink.beamCancelBtn': 'Cancel',
   'peerLink.beamCompletedLabel': 'Done',
@@ -1415,7 +1448,7 @@ export const enUS = {
   'peerLink.beamFilesSentToast': 'Sent {count} files to "{name}"',
   'peerLink.errorGeneric': 'Peer Link action failed. Try again.',
   'peerLink.reason.peerOffline': 'The device is offline',
-  'peerLink.reason.beamTooLarge': 'File exceeds the transfer limit',
+  'peerLink.reason.beamTooLarge': 'Content exceeds the transfer limit',
   'peerLink.reason.beamAckTimeout': 'The device did not confirm receipt. Try again.',
   'peerLink.reason.beamCancelled': 'Transfer cancelled',
   'peerLink.reason.beamReadFailed': 'Could not read the content to send',

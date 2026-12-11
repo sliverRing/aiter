@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use uuid::Uuid;
@@ -10,7 +10,8 @@ use crate::contracts::{
     FileChunkReadResult, FileReadResult, ImagePreviewResult, MediaPreviewKind, MediaPreviewResult,
 };
 use crate::error::{AppError, ErrorCode};
-use crate::services::platform::canonicalize_clean;
+use crate::services::ide_bridge::sensitive;
+use crate::services::platform::{canonicalize_clean, resolve_home_dir_path};
 use crate::services::{fs_format, fs_service};
 
 pub const EXTERNAL_FILE_ROOT: &str = "__aiter_external__";
@@ -23,6 +24,7 @@ pub struct RegisteredMedia {
     pub path: PathBuf,
     pub mime: &'static str,
     pub byte_size: u64,
+    pub window_label: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -37,7 +39,21 @@ impl MediaPreviewRegistry {
     }
 
     pub fn register(&self, path: PathBuf, mime: &'static str, byte_size: u64) -> String {
+        self.register_for_window(None, path, mime, byte_size)
+    }
+
+    pub fn register_for_window(
+        &self,
+        window_label: Option<&str>,
+        path: PathBuf,
+        mime: &'static str,
+        byte_size: u64,
+    ) -> String {
         let token = Uuid::new_v4().to_string();
+        let owner = window_label
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
         if let Ok(mut guard) = self.entries.lock() {
             if guard.len() >= MAX_REGISTERED_MEDIA_TOKENS {
                 guard.pop_front();
@@ -48,6 +64,7 @@ impl MediaPreviewRegistry {
                     path,
                     mime,
                     byte_size,
+                    window_label: owner,
                 },
             ));
         }
@@ -63,16 +80,21 @@ impl MediaPreviewRegistry {
             .find(|(id, _)| id == token)
             .map(|(_, entry)| entry.clone())
     }
+
+    pub fn remove_window(&self, window_label: &str) {
+        if let Ok(mut guard) = self.entries.lock() {
+            guard.retain(|(_, entry)| entry.window_label.as_deref() != Some(window_label));
+        }
+    }
 }
 
 fn expand_home_prefix(raw: &str) -> Option<PathBuf> {
     let rest = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\"))?;
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
-    Some(PathBuf::from(home).join(rest))
+    Some(resolve_home_dir_path().join(rest))
 }
 
 /// Validates and canonicalizes a user-clicked local file path outside `project_root`.
-/// Only regular files without `..` traversal segments are allowed.
+/// Only non-sensitive regular files are allowed.
 pub fn resolve_external_read_path(raw_path: &str) -> Result<PathBuf, AppError> {
     let trimmed = raw_path.trim();
     if trimmed.is_empty() || trimmed.contains('\0') {
@@ -82,9 +104,7 @@ pub fn resolve_external_read_path(raw_path: &str) -> Result<PathBuf, AppError> {
         ));
     }
     let candidate = if trimmed == "~" {
-        std::env::var_os("HOME")
-            .or_else(|| std::env::var_os("USERPROFILE"))
-            .map_or_else(|| PathBuf::from(trimmed), PathBuf::from)
+        resolve_home_dir_path()
     } else {
         expand_home_prefix(trimmed).unwrap_or_else(|| PathBuf::from(trimmed))
     };
@@ -94,17 +114,14 @@ pub fn resolve_external_read_path(raw_path: &str) -> Result<PathBuf, AppError> {
             "External preview path must be absolute",
         ));
     }
-    if candidate
-        .components()
-        .any(|c| matches!(c, Component::ParentDir))
-    {
-        return Err(AppError::new(
-            ErrorCode::PathOutOfBounds,
-            "External preview path cannot contain parent traversal segments",
-        ));
-    }
     let canon = canonicalize_clean(&candidate)
         .map_err(|err| AppError::new(ErrorCode::FsError, format!("Path does not exist: {err}")))?;
+    if sensitive::is_sensitive_path(&canon.to_string_lossy()) {
+        return Err(AppError::new(
+            ErrorCode::PathOutOfBounds,
+            "Access to sensitive credential file is restricted",
+        ));
+    }
     let meta =
         fs::metadata(&canon).map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))?;
     if !meta.is_file() {
@@ -187,6 +204,16 @@ pub fn prepare_media_preview_at_path(
     display_path: String,
     max_bytes: u64,
 ) -> Result<MediaPreviewResult, AppError> {
+    prepare_media_preview_for_window(registry, None, target, display_path, max_bytes)
+}
+
+pub fn prepare_media_preview_for_window(
+    registry: &MediaPreviewRegistry,
+    window_label: Option<&str>,
+    target: PathBuf,
+    display_path: String,
+    max_bytes: u64,
+) -> Result<MediaPreviewResult, AppError> {
     let (kind, mime) = media_kind_and_mime_for_path(&display_path).ok_or_else(|| {
         AppError::new(
             ErrorCode::InvalidInput,
@@ -213,7 +240,7 @@ pub fn prepare_media_preview_at_path(
             stream_url: None,
         });
     }
-    let token = registry.register(target, mime, byte_size);
+    let token = registry.register_for_window(window_label, target, mime, byte_size);
     Ok(MediaPreviewResult {
         rel_path: display_path,
         kind,
@@ -355,6 +382,29 @@ mod tests {
             .map_err(|e| e.message)?;
         assert!(large_prep.too_large);
         assert!(large_prep.stream_url.is_none());
+
+        // Legitimate `..` segments pointing to an existing regular file resolve cleanly
+        let nested = dir.path().join("sub");
+        fs::create_dir_all(&nested).map_err(|e| e.to_string())?;
+        let via_parent = nested.join("..").join("note.txt");
+        fs::write(dir.path().join("note.txt"), "ok").map_err(|e| e.to_string())?;
+        assert!(resolve_external_read_path(&via_parent.to_string_lossy()).is_ok());
+
+        // Sensitive credential files are rejected even when canonicalized
+        let secret_key = dir.path().join("id_ed25519");
+        fs::write(&secret_key, "PRIVATE").map_err(|e| e.to_string())?;
+        assert!(resolve_external_read_path(&secret_key.to_string_lossy()).is_err());
+
+        // Window cleanup removes owned media tokens while keeping others
+        let win_a = dir.path().join("a.mp4");
+        let win_b = dir.path().join("b.mp4");
+        fs::write(&win_a, b"aaaa").map_err(|e| e.to_string())?;
+        fs::write(&win_b, b"bbbb").map_err(|e| e.to_string())?;
+        let tok_a = registry.register_for_window(Some("win-a"), win_a, "video/mp4", 4);
+        let tok_b = registry.register_for_window(Some("win-b"), win_b, "video/mp4", 4);
+        registry.remove_window("win-a");
+        assert!(registry.get(&tok_a).is_none());
+        assert!(registry.get(&tok_b).is_some());
         Ok(())
     }
 }

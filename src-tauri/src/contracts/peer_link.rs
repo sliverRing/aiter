@@ -134,6 +134,11 @@ pub enum KvmCaptureIssue {
     EventTapUnavailable,
     InputHookUnavailable,
     SecureInputActive,
+    ElevatedWindowBlocked,
+    InputMonitoringMissing,
+    PostEventMissing,
+    DaemonCrashed,
+    WaylandPortalUnavailable,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -221,8 +226,12 @@ pub struct PeerBeamItem {
 pub struct PeerKvmStatus {
     pub supported: bool,
     pub accessibility_granted: bool,
+    pub listen_event_granted: bool,
+    pub post_event_granted: bool,
     pub enabled: bool,
     pub daemon_running: bool,
+    pub backend_kind: String,
+    pub datagram_fallback_active: bool,
     pub active_target_node_id: Option<String>,
     pub active_target_name: Option<String>,
     pub cursor_locked: bool,
@@ -230,6 +239,30 @@ pub struct PeerKvmStatus {
     pub local_screen_width: u32,
     pub local_screen_height: u32,
     pub capture_issue: Option<KvmCaptureIssue>,
+    pub edge_dwell_ms: u16,
+    pub high_latency_mode: bool,
+    pub auto_clipboard_sync: bool,
+    pub clipboard_include_image: bool,
+    pub scroll_reverse: bool,
+    pub scroll_scale_percent: u16,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct KvmPreferencesUpdate {
+    #[serde(default)]
+    pub edge_dwell_ms: Option<u16>,
+    #[serde(default)]
+    pub high_latency_mode: Option<bool>,
+    #[serde(default)]
+    pub auto_clipboard_sync: Option<bool>,
+    #[serde(default)]
+    pub clipboard_include_image: Option<bool>,
+    #[serde(default)]
+    pub scroll_reverse: Option<bool>,
+    #[serde(default)]
+    pub scroll_scale_percent: Option<u16>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

@@ -36,9 +36,10 @@ When you run three CLI coding agents side by side (Claude Code, Codex CLI, OpenC
 | :--- | :--- |
 | **Multi-Pane Terminal** | Free horizontal/vertical splits, single-pane zoom (`Cmd+Shift+Enter`), multi-line draft composer (`Cmd+E`) with single-pane or active-tab broadcast dispatch, direct clipboard screenshot paste into CLIs, OSC 133 command-block jumps, and idle/approval attention alerts. |
 | **CLI Presets & Session Resume** | First-class presets and local session history scanning for **Claude Code**, **Codex CLI**, **Antigravity CLI**, and **OpenCode** (plus default shell and custom CLI presets with per-tool file/line injection templates), with one-click session resume, pin-archiving, and cross-CLI handoff. |
-| **Glass Code Peek & Git** | 4-tab sidebar (File Tree, Git Changes, Project Search, Database), fuzzy file open (`Cmd+P`), workspace search & replace (`Cmd+Shift+F`), on-demand local LSP attach, file/hunk Git staging, and branch & worktree switching. |
+| **Glass Code Peek & Git** | 4-tab sidebar (File Tree, Git Changes, Project Search, Database), fuzzy file open (`Cmd+P`), workspace search & replace (`Cmd+Shift+F`), on-demand local LSP attach, read-only preview for external absolute paths, range-capable audio/video media streaming, file/hunk Git staging, and branch & worktree switching. |
+| **Omni Workbench & Agent Bus** | Auto-mounts the local `aiter-mcp` server for terminal AI CLIs with workspace snapshots, pane/tab orchestration, headless LSP inspection, Git worktree isolation & merge, multi-agent task boards, file write leases, shared KV context, native L2 approval cards, and a multi-file review bar. |
 | **SSH Workbench & SFTP** | Standalone **SSH Workbench** window (asset tree + live CWD-following SFTP + multi-pane SSH terminals) and project-scoped host binding (`Cmd+Shift+S`), 4-role auto-classification (`server` / `bastion` / `sftp-only` / `git-identity`), OS Keychain secret storage, `PROD` remote read-only locks, SSH port tunnels, and one-click local Docker container shells. |
-| **Database Workbench** | Standalone Database Workbench window or project sidebar panel (`Cmd+Opt+B`) with native drivers for **PostgreSQL, MySQL, SQLite, and Redis** (plus optional sidecar drivers for DuckDB, ClickHouse, MongoDB, and SQL Server), `.env` / `docker-compose.yml` discovery, visual table designer & ER diagrams, SQL mutation preview, production write locks, and read-only non-prod `aiter-mcp`. |
+| **Database Workbench** | Standalone Database Workbench window or project sidebar panel (`Cmd+Opt+B`) with native drivers for **PostgreSQL, MySQL, SQLite, and Redis** (plus optional sidecar drivers for DuckDB, ClickHouse, MongoDB, and SQL Server), `.env` / `docker-compose.yml` discovery, visual table designer & ER diagrams, SQL mutation preview, production write locks, and `aiter-mcp` database + Omni workbench tools. |
 | **13 Skins × 12 Icon Packs** | Built-in `Obsidian Pro`, `Obsidian Day`, `Ceramic Studio`, `Titanium Field`, `Nordic Frost`, `Botanical Moss`, `Rosé Dusk`, `Carta E-Ink`, `Warm Paper`, `Famicom Arcade`, `Retro Pixel`, `Cyber Neon`, and `CRT Hacker` themes, with native macOS vibrancy, solid opaque fallback, and custom image/video backgrounds. |
 | **Peer Link (LAN KVM & Beam)** | Connect your macOS, Windows, and Linux machines over mTLS QUIC with zero-config LAN discovery or Tailscale/ZeroTier routes, slide your cursor across screen edges for keyboard/mouse KVM control, and drag-and-drop or copy-sync screenshots and files with Clipboard Beam. |
 | **OS-Level Entry Points** | Global hotkey drop-down **Quick Terminal**, system tray menu, built-in **PortableGit / Git Bash** runtime on Windows 10/11, macOS Finder "Open in Aiter" Quick Action, and the `aiter` command-line launcher. |
@@ -72,16 +73,16 @@ aiter ctl notify "Build finished"    # Trigger an Aiter notification from a long
 
 | Action | macOS | Windows / Linux |
 | :--- | :--- | :--- |
-| Command Palette / Quick Open File | `Cmd + K` / `Cmd + P` | `Ctrl + K` / `Ctrl + P` |
+| Command Palette / Quick Open File | `Cmd + K` / `Cmd + P` | `Ctrl + Shift + P` / `Ctrl + Shift + Q` |
 | Project-Wide Content Search | `Cmd + Shift + F` | `Ctrl + Alt + F` |
-| New Tab / Reopen Closed Tab | `Cmd + T` / `Cmd + Shift + T` | `Ctrl + T` / `Ctrl + Shift + T` |
+| New Tab / Reopen Closed Tab | `Cmd + T` / `Cmd + Shift + T` | `Ctrl + Shift + T` / `Ctrl + Alt + Shift + T` |
 | Split Right / Split Down | `Cmd + D` / `Cmd + Shift + D` | `Ctrl + Shift + D` / `Ctrl + Alt + D` |
 | Zoom / Unzoom Active Pane | `Cmd + Shift + Enter` | `Ctrl + Shift + Enter` |
-| Open Multi-Line Draft Box / Send | `Cmd + E` / `Cmd + Enter` | `Ctrl + E` / `Ctrl + Enter` |
+| Open Multi-Line Draft Box / Send | `Cmd + E` / `Cmd + Enter` | `Ctrl + Shift + E` / `Ctrl + Enter` |
 | Send Line Reference to Terminal | `Cmd + L` | `Ctrl + L` |
 | Send Code Snippet to Terminal | `Cmd + Shift + L` | `Ctrl + Shift + L` |
 | SSH Manager / Database / History | `Cmd + Shift + S` / `Cmd + Opt + B` / `Cmd + Shift + H` | `Ctrl + Shift + S` / `Ctrl + Alt + B` / `Ctrl + Shift + H` |
-| Shortcuts Sheet / Settings | `Cmd + /` / `Cmd + ,` | `Ctrl + /` / `Ctrl + ,` |
+| Shortcuts Sheet / Settings | `Cmd + /` / `Cmd + ,` | `Ctrl + Shift + /` / `Ctrl + ,` |
 | Switch Skin / Glass / Language | `Cmd + Opt + T` / `Cmd + Opt + G` / `Cmd + Opt + L` | `Ctrl + Alt + T` / `Ctrl + Alt + G` / `Ctrl + Alt + L` |
 
 ---

@@ -85,7 +85,18 @@ fn collect_ancestor_pids_platform(start_pid: u32) -> Vec<u32> {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn collect_ancestor_pids_platform(start_pid: u32) -> Vec<u32> {
+    let table = crate::services::windows_job::collect_windows_ppid_table();
+    let chain = walk_ancestor_pids_from_table(start_pid, &table);
+    if chain.is_empty() {
+        vec![start_pid]
+    } else {
+        chain
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 fn collect_ancestor_pids_platform(start_pid: u32) -> Vec<u32> {
     vec![start_pid]
 }

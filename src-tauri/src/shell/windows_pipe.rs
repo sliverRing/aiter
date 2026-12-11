@@ -36,14 +36,16 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
-use super::ctl_server::{dispatch_app_ctl, handle_ctl_payload, CtlServerHandle};
+use super::ctl_server::{
+    authenticate_ctl_token, dispatch_app_ctl, handle_ctl_payload_with_auth, CtlServerHandle,
+};
 use crate::error::{AppError, ErrorCode};
 
 const PIPE_BUFFER_BYTES: u32 = 65_536;
 const MAX_REQUEST_BYTES: usize = 256 * 1024;
 const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
-const MAX_PIPE_INSTANCES: u32 = 16;
-const MAX_ACTIVE_PIPE_WORKERS: usize = 15;
+const MAX_PIPE_INSTANCES: u32 = 64;
+const MAX_ACTIVE_PIPE_WORKERS: usize = 63;
 const PIPE_IO_TIMEOUT: Duration = Duration::from_millis(2_000);
 const PIPE_WRITE_TIMEOUT: Duration = Duration::from_secs(610);
 const PIPE_ACCEPT_POLL_MS: u32 = 250;
@@ -522,8 +524,11 @@ fn serve_connected_client(
 ) {
     if let Ok(line) = read_line_overlapped(pipe.0, PIPE_IO_TIMEOUT) {
         if !line.is_empty() {
-            let response =
-                handle_ctl_payload(&line, &token, |req| dispatch_app_ctl(&app_handle, req));
+            let response = handle_ctl_payload_with_auth(
+                &line,
+                |tok| authenticate_ctl_token(&app_handle, &token, tok),
+                |req, auth| dispatch_app_ctl(&app_handle, req, auth),
+            );
             let payload = format!("{response}\n");
             let _ = write_all_overlapped(pipe.0, payload.as_bytes(), PIPE_WRITE_TIMEOUT);
         }

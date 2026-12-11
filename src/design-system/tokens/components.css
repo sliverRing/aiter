@@ -389,8 +389,8 @@
     background: rgb(var(--rgb-bg-drawer) / 0.94);
     border: var(--border-width) solid var(--border-strong);
     border-radius: var(--radius-sm);
-    backdrop-filter: blur(12px) saturate(135%);
-    -webkit-backdrop-filter: blur(12px) saturate(135%);
+    backdrop-filter: blur(calc(var(--glass-blur) * 0.6)) saturate(var(--glass-saturate));
+    -webkit-backdrop-filter: blur(calc(var(--glass-blur) * 0.6)) saturate(var(--glass-saturate));
     box-shadow: var(--shadow-floating);
   }
 
@@ -411,8 +411,8 @@
     background: rgb(var(--rgb-bg-drawer) / 0.96);
     color: var(--text-primary);
     box-shadow: var(--shadow-floating);
-    backdrop-filter: blur(12px) saturate(135%);
-    -webkit-backdrop-filter: blur(12px) saturate(135%);
+    backdrop-filter: blur(calc(var(--glass-blur) * 0.6)) saturate(var(--glass-saturate));
+    -webkit-backdrop-filter: blur(calc(var(--glass-blur) * 0.6)) saturate(var(--glass-saturate));
     font-size: 11px;
     line-height: 1.35;
   }
@@ -643,8 +643,8 @@
 
   .dialog-backdrop {
     background: rgba(4, 6, 11, 0.48);
-    backdrop-filter: blur(6px);
-    -webkit-backdrop-filter: blur(6px);
+    backdrop-filter: blur(calc(var(--glass-blur) * 0.3));
+    -webkit-backdrop-filter: blur(calc(var(--glass-blur) * 0.3));
   }
 
   :root[data-mode="light"] .dialog-backdrop {
@@ -825,8 +825,8 @@
   .db-grid-header {
     background: rgb(var(--rgb-bg-sidebar) / 0.96);
     border-bottom: 1px solid var(--border-strong);
-    backdrop-filter: blur(10px);
-    -webkit-backdrop-filter: blur(10px);
+    backdrop-filter: blur(calc(var(--glass-blur) * 0.5)) saturate(var(--glass-saturate));
+    -webkit-backdrop-filter: blur(calc(var(--glass-blur) * 0.5)) saturate(var(--glass-saturate));
   }
 
   :root[data-mode="light"] .db-grid-header {

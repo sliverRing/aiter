@@ -15,6 +15,8 @@ const ipcMocks = vi.hoisted(() => ({
   peerLinkCancelBeam: vi.fn(),
   peerLinkGetBeamText: vi.fn(),
   peerLinkUpdateGrant: vi.fn(),
+  peerLinkUpdateKvmPrefs: vi.fn(),
+  peerLinkOpenInputMonitoringSettings: vi.fn(),
   peerLinkPanicDisconnect: vi.fn(),
 }));
 
@@ -34,7 +36,10 @@ vi.mock('@/core/ipc', () => ({
   peerLinkCancelBeam: ipcMocks.peerLinkCancelBeam,
   peerLinkGetBeamText: ipcMocks.peerLinkGetBeamText,
   peerLinkCheckAccessibility: ipcMocks.peerLinkCheckAccessibility,
+  peerLinkUpdateKvmPrefs: ipcMocks.peerLinkUpdateKvmPrefs,
+  peerLinkOpenInputMonitoringSettings: ipcMocks.peerLinkOpenInputMonitoringSettings,
   peerLinkToggleKvmLock: vi.fn(),
+  peerLinkSetProtectedCorner: vi.fn(),
   peerLinkPanicDisconnect: ipcMocks.peerLinkPanicDisconnect,
   peerLinkRevealBeam: vi.fn(),
   onPeerFileDrag: vi.fn(() => Promise.resolve(() => {})),
@@ -83,7 +88,9 @@ import { shouldAnnounceInThisWindow } from './events';
 import { KvmTopologyCard } from './KvmTopologyCard';
 import { PeerBeamPanel, resolveBeamTargetSelection, submitTextBeamDraft } from './PeerBeamPanel';
 import { PeerConnectionButton, peerConnectionSummary } from './PeerConnectionButton';
+import { PeerControlsTab } from './PeerControlsTab';
 import { PeerDevicesTab } from './PeerDevicesTab';
+import { PeerLinkModal } from './PeerLinkModal';
 import { usePeerLinkStore } from './store';
 
 function sampleSnapshot(): PeerLinkStatusSnapshot {
@@ -137,8 +144,12 @@ function sampleSnapshot(): PeerLinkStatusSnapshot {
     kvm: {
       supported: true,
       accessibilityGranted: true,
+      listenEventGranted: true,
+      postEventGranted: true,
       enabled: true,
       daemonRunning: true,
+      backendKind: 'macos',
+      datagramFallbackActive: false,
       activeTargetNodeId: null,
       activeTargetName: null,
       cursorLocked: false,
@@ -146,6 +157,12 @@ function sampleSnapshot(): PeerLinkStatusSnapshot {
       localScreenWidth: 2560,
       localScreenHeight: 1440,
       captureIssue: null,
+      edgeDwellMs: 40,
+      highLatencyMode: false,
+      autoClipboardSync: true,
+      clipboardIncludeImage: true,
+      scrollReverse: false,
+      scrollScalePercent: 100,
     },
   };
 }
@@ -284,7 +301,7 @@ describe('Peer Link & Seamless KVM store and components', () => {
     expect(liveHtml).toContain('1920×1080');
     expect(liveHtml).toContain('2ms');
     expect(liveHtml).toContain('MacBook-Air');
-    expect(liveHtml.match(/role="switch"/g)?.length).toBe(4);
+    expect(liveHtml).not.toContain('role="switch"');
     expect(liveHtml).not.toContain(translate()('peerLink.kvmEnableLabel'));
 
     const offHtml = renderToStaticMarkup(<PeerDevicesTab snapshot={{ ...snap, enabled: false }} />);
@@ -642,12 +659,107 @@ describe('Peer Link & Seamless KVM store and components', () => {
     expect(ipcMocks.peerLinkPanicDisconnect).toHaveBeenCalledTimes(1);
   });
 
-  it('renders protected corner toggles inside KvmTopologyCard when KVM is supported', () => {
+  it('renders local control settings in dedicated PeerControlsTab instead of KvmTopologyCard', () => {
     const t = translate();
     const snap = sampleSnapshot();
-    const html = renderToStaticMarkup(<KvmTopologyCard snapshot={snap} />);
-    expect(html).toContain(t('peerLink.protectedCorners'));
-    expect(html).toContain(t('peerLink.corner.top-left'));
-    expect(html).toContain(t('peerLink.corner.bottom-right'));
+
+    const topoHtml = renderToStaticMarkup(<KvmTopologyCard snapshot={snap} />);
+    expect(topoHtml).not.toContain(t('peerLink.protectedCorners'));
+
+    const controlsHtml = renderToStaticMarkup(<PeerControlsTab snapshot={snap} />);
+    expect(controlsHtml.match(/role="switch"/g)?.length).toBe(9);
+    expect(controlsHtml).toContain(t('peerLink.protectedCorners'));
+    expect(controlsHtml).toContain(t('peerLink.corner.top-left'));
+    expect(controlsHtml).toContain(t('peerLink.corner.bottom-right'));
+    expect(controlsHtml).toContain(t('peerLink.controlsEdgeDwellLabel'));
+    expect(controlsHtml).toContain('40ms');
+    expect(controlsHtml).toContain(t('peerLink.controlsHighLatencyLabel'));
+    expect(controlsHtml).toContain(t('peerLink.controlsAutoClipboardLabel'));
+    expect(controlsHtml).toContain(t('peerLink.controlsScrollReverseLabel'));
+    expect(controlsHtml).toContain(t('peerLink.kvmLockCursorBtn'));
+    expect(controlsHtml).toContain(t('peerLink.kvmEscapeHint'));
+    expect(controlsHtml).toContain(t('peerLink.kvmAccessGranted'));
+    expect(controlsHtml).toContain(t('peerLink.kvmInputMonitoringGranted'));
+    expect(controlsHtml).toContain('macos');
+    expect(controlsHtml).toContain(t('peerLink.controlsDatagramOk'));
+
+    const fallbackSnap: PeerLinkStatusSnapshot = {
+      ...snap,
+      kvm: {
+        ...snap.kvm,
+        listenEventGranted: false,
+        datagramFallbackActive: true,
+        captureIssue: 'elevated-window-blocked',
+      },
+    };
+    const issueHtml = renderToStaticMarkup(<PeerControlsTab snapshot={fallbackSnap} />);
+    expect(issueHtml).toContain(t('peerLink.controlsDatagramFallback'));
+    expect(issueHtml).toContain(t('peerLink.captureIssue.elevatedWindow'));
+    expect(issueHtml).toContain(t('peerLink.kvmOpenInputMonitoringBtn'));
+
+    const topoIssueHtml = renderToStaticMarkup(<KvmTopologyCard snapshot={fallbackSnap} />);
+    expect(topoIssueHtml).toContain(t('peerLink.captureIssue.elevatedWindow'));
+
+    usePeerLinkStore.setState({ modalOpen: true, activeTab: 'controls', snapshot: snap });
+    const modalHtml = renderToStaticMarkup(<PeerLinkModal />);
+    expect(modalHtml).toContain(t('peerLink.tabControls'));
+    expect(modalHtml).toContain(t('peerLink.protectedCorners'));
+    usePeerLinkStore.setState({ modalOpen: false, activeTab: 'devices' });
+  });
+
+  it('overlays pending KVM prefs across stale snapshots and rolls back on IPC failure', async () => {
+    const snap = sampleSnapshot();
+    usePeerLinkStore.setState({ snapshot: snap });
+
+    let resolveIpc!: (next: PeerLinkStatusSnapshot) => void;
+    ipcMocks.peerLinkUpdateKvmPrefs.mockImplementationOnce(
+      () =>
+        new Promise<PeerLinkStatusSnapshot>((resolve) => {
+          resolveIpc = resolve;
+        }),
+    );
+
+    const inflight = usePeerLinkStore.getState().updateKvmPrefs({ highLatencyMode: true });
+    expect(usePeerLinkStore.getState().snapshot?.kvm.highLatencyMode).toBe(true);
+
+    // Concurrent stale snapshot arrival must not revert optimistic toggle.
+    usePeerLinkStore.getState().applySnapshot(sampleSnapshot());
+    expect(usePeerLinkStore.getState().snapshot?.kvm.highLatencyMode).toBe(true);
+
+    resolveIpc({
+      ...snap,
+      kvm: { ...snap.kvm, highLatencyMode: true },
+    });
+    await inflight;
+    expect(usePeerLinkStore.getState().snapshot?.kvm.highLatencyMode).toBe(true);
+
+    ipcMocks.peerLinkUpdateKvmPrefs.mockRejectedValueOnce(new Error('prefs failed'));
+    await usePeerLinkStore.getState().updateKvmPrefs({ scrollReverse: true });
+    expect(usePeerLinkStore.getState().snapshot?.kvm.scrollReverse).toBe(false);
+  });
+
+  it('separates accessibility from input monitoring and gates UDP badge on reachable peers', () => {
+    const t = translate();
+    const base = sampleSnapshot();
+    const postMissing: PeerLinkStatusSnapshot = {
+      ...base,
+      enabled: false,
+      trustedPeers: base.trustedPeers.map((p) => ({
+        ...p,
+        connected: false,
+        connectionState: 'offline',
+      })),
+      kvm: {
+        ...base.kvm,
+        postEventGranted: false,
+        listenEventGranted: true,
+        captureIssue: 'post-event-missing',
+      },
+    };
+    const html = renderToStaticMarkup(<PeerControlsTab snapshot={postMissing} />);
+    expect(html).toContain(t('peerLink.kvmInputMonitoringGranted'));
+    expect(html).toContain(t('peerLink.kvmAccessMissing'));
+    expect(html).not.toContain(t('peerLink.controlsDatagramOk'));
+    expect(html).not.toContain(t('peerLink.controlsDatagramFallback'));
   });
 });

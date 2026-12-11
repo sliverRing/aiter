@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 
 import { useI18n } from '@/core/i18n';
+import { isAbsoluteFsPath } from '@/core/utils';
 import { GlassReviewBar } from '@/features/omni-ui';
 import {
   PaneSplitButtons,
@@ -12,6 +13,7 @@ import { useWorkspaceStore } from '@/features/workspace';
 import { GlassPeekTabBar } from './GlassPeekTabBar';
 import { GlassTabContent } from './GlassTabContent';
 import { openWorkspaceFile } from './openWorkspaceFile';
+import { EXTERNAL_FILE_ROOT } from './tabHelpers';
 import { setActiveWorkbenchSurface } from './useActiveWorkbenchTab';
 import { useWorkbenchTabActions } from './useWorkbenchTabActions';
 import { useWorkbenchPanesStore } from './workbenchPanesStore';
@@ -228,7 +230,15 @@ export function EmbeddedWorkbenchPane({
         activeRelPath={activeTab.relPath}
         onSelectFile={(file, diffMode, worktreeRoot) => {
           const root = worktreeRoot || effectivePaneRoot;
-          if (!root) return;
+          if (!root) {
+            if (!isAbsoluteFsPath(file)) return;
+            void openWorkspaceFile(file, {
+              projectRoot: EXTERNAL_FILE_ROOT,
+              mode: 'code',
+              line: null,
+            });
+            return;
+          }
           void openWorkspaceFile(file, {
             projectRoot: root,
             mode: diffMode ? 'diff' : 'code',

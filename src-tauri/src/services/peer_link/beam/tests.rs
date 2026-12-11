@@ -332,3 +332,46 @@ fn record_inbound_beam_eviction_cleans_held_and_full_texts(
         .is_none());
     Ok(())
 }
+
+#[test]
+fn allows_outbound_and_inbound_local_files_above_max_beam_bytes(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let large_path = dir.path().join("archive.bin");
+    let large_len = super::wire::MAX_BEAM_BYTES + 4096;
+    {
+        let file = std::fs::File::create(&large_path)?;
+        file.set_len(large_len)?;
+    }
+
+    let out = super::capture::plan_outbound(&crate::contracts::PeerBeamSendRequest {
+        target_node_id: "peer".to_owned(),
+        text: None,
+        file_path: Some(large_path.to_string_lossy().into_owned()),
+        from_clipboard: false,
+        client_beam_id: Some("large-file-1".to_owned()),
+    })?;
+    assert_eq!(out.header.source, super::wire::BeamSource::File);
+    assert!(out.header.resumable);
+    assert_eq!(out.header.total(), large_len);
+
+    let part_path = dir.path().join("inbound.part");
+    {
+        let file = std::fs::File::create(&part_path)?;
+        file.set_len(large_len)?;
+    }
+    let mat = super::store::materialize_inbound_file(
+        "peer-large",
+        "Peer",
+        PeerCapabilityScope::DropOnly,
+        &out.header,
+        &part_path,
+        super::store::InboundStoreOptions::default(),
+    )?;
+    assert_eq!(mat.item.byte_len, large_len);
+    assert!(mat.item.pending_accept);
+    if let Some(held) = mat.held {
+        held.cleanup();
+    }
+    Ok(())
+}

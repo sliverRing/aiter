@@ -2,10 +2,10 @@ import type { CliPreset, OmniActionEvent } from '@/core/contracts/generated';
 import { formatAppError, translate } from '@/core/i18n';
 import { ptyWrite, windowOpenProject, windowOpenScratch } from '@/core/ipc';
 import { showToast } from '@/core/toast';
-import { toRelativeFsPath, wrapBracketedPaste } from '@/core/utils';
+import { isAbsoluteFsPath, toRelativeFsPath, wrapBracketedPaste } from '@/core/utils';
 import { clearHumanPaneInput } from '@/core/workbench/humanActivity';
 import { useOmniStore } from '@/features/omni-ui';
-import { openWorkspaceFile, usePeekStore } from '@/features/peek';
+import { EXTERNAL_FILE_ROOT, openWorkspaceFile, usePeekStore } from '@/features/peek';
 import { usePresetStore } from '@/features/presets';
 import { type SidebarViewMode, useTreeStore } from '@/features/sidebar';
 import {
@@ -207,10 +207,18 @@ export function openOmniReviewTarget(
   worktreeRoot?: string | null,
 ): void {
   const wsRoot = worktreeRoot?.trim() || useWorkspaceStore.getState().projectRoot;
-  const rel = resolveRelativePath(path, wsRoot);
-  if (!rel || !wsRoot) {
+  if (!wsRoot) {
+    const clean = path.trim();
+    if (!isAbsoluteFsPath(clean)) return;
+    void openWorkspaceFile(clean, {
+      projectRoot: EXTERNAL_FILE_ROOT,
+      mode: 'code',
+      line: null,
+    });
     return;
   }
+  const rel = resolveRelativePath(path, wsRoot);
+  if (!rel) return;
   void openWorkspaceFile(rel, {
     projectRoot: wsRoot,
     mode: diffMode ? 'diff' : 'code',
@@ -253,15 +261,18 @@ export function handleOmniAction(evt: OmniActionEvent): void {
         ? (presetState.presets.find((p) => p.id === evt.presetId) ??
           customPresets.find((p) => p.id === evt.presetId))
         : undefined;
+      const prevTabIds = new Set(term.tabs.map((t) => t.id));
       term.createTab(preset ?? null, preset ? presetState.detectMap[preset.id] : undefined, {
         tabId: evt.tabId,
         paneId: evt.paneId,
       });
       const nextTitle = evt.title?.trim();
       if (nextTitle) {
-        const createdTabId = useTerminalStore.getState().activeTabId;
+        const afterState = useTerminalStore.getState();
+        const createdTabId =
+          afterState.tabs.find((t) => !prevTabIds.has(t.id))?.id ?? afterState.activeTabId;
         if (createdTabId) {
-          useTerminalStore.getState().renameTab(createdTabId, nextTitle);
+          afterState.renameTab(createdTabId, nextTitle);
         }
       }
       return;
@@ -330,8 +341,13 @@ export function handleOmniAction(evt: OmniActionEvent): void {
         return;
       }
       const after = useTerminalStore.getState();
-      const afterTab = after.tabs.find((t) => t.id === after.activeTabId);
-      const newPaneId = afterTab?.focusedPaneId;
+      const targetTab = after.tabs.find((t) => containsPane(t.root, sourcePaneId));
+      const newPaneId =
+        evt.paneId && after.panes[evt.paneId]
+          ? evt.paneId
+          : targetTab?.focusedPaneId && targetTab.focusedPaneId !== sourcePaneId
+            ? targetTab.focusedPaneId
+            : undefined;
       if (!newPaneId) return;
       const presetState = usePresetStore.getState();
       const customPresets = ws.projectConfig?.customPresets ?? [];

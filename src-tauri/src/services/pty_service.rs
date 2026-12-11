@@ -12,6 +12,7 @@ use crate::contracts::{
 use crate::error::{AppError, ErrorCode};
 use crate::services::ansi::compile_triggers;
 use crate::services::env_probe::EnvService;
+use crate::services::pty_command_blocks::CommandBlockLookup;
 use crate::services::pty_runner::{
     spawn_output_pipeline, PtyEventSink, PtyOutputSink, PtyStreamState,
 };
@@ -66,6 +67,13 @@ pub struct PtyCommandReadSlice {
     pub total_buffered: usize,
 }
 
+#[derive(Debug, Clone)]
+pub enum PtyCommandLookup {
+    Found(PtyCommandReadSlice),
+    Pending,
+    NotFound,
+}
+
 pub trait PtyManager: Send + Sync {
     #[allow(clippy::too_many_lines)]
     fn spawn(
@@ -111,6 +119,40 @@ pub trait PtyManager: Send + Sync {
         _limit: usize,
     ) -> Result<Vec<OmniCommandBlock>, AppError> {
         Ok(Vec::new())
+    }
+    fn enqueue_command_id(
+        &self,
+        _pty_id: &str,
+        _command_id: String,
+        _expected_cmdline: Option<String>,
+    ) -> Result<(), AppError> {
+        Ok(())
+    }
+    fn remove_pending_command_id(&self, _pty_id: &str, _command_id: &str) {}
+    fn has_pending_command_id(&self, _pty_id: &str, _command_id: &str) -> bool {
+        false
+    }
+    fn read_command_by_id(
+        &self,
+        _pty_id: &str,
+        _command_id: &str,
+        _max_lines: usize,
+    ) -> Result<Option<PtyCommandReadSlice>, AppError> {
+        Ok(None)
+    }
+    fn lookup_command_by_id(
+        &self,
+        pty_id: &str,
+        command_id: &str,
+        max_lines: usize,
+    ) -> Result<PtyCommandLookup, AppError> {
+        if let Some(slice) = self.read_command_by_id(pty_id, command_id, max_lines)? {
+            return Ok(PtyCommandLookup::Found(slice));
+        }
+        if self.has_pending_command_id(pty_id, command_id) {
+            return Ok(PtyCommandLookup::Pending);
+        }
+        Ok(PtyCommandLookup::NotFound)
     }
     fn kill_all(&self);
 }
@@ -591,6 +633,83 @@ impl PtyManager for PortablePtyManager {
     ) -> Result<Vec<OmniCommandBlock>, AppError> {
         let session = self.get_session(pty_id)?;
         Ok(session.stream_state.recent_commands(limit))
+    }
+
+    fn enqueue_command_id(
+        &self,
+        pty_id: &str,
+        command_id: String,
+        expected_cmdline: Option<String>,
+    ) -> Result<(), AppError> {
+        let session = self.get_session(pty_id)?;
+        session
+            .stream_state
+            .enqueue_command_id(command_id, expected_cmdline);
+        Ok(())
+    }
+
+    fn remove_pending_command_id(&self, pty_id: &str, command_id: &str) {
+        if let Ok(session) = self.get_session(pty_id) {
+            session.stream_state.remove_pending_command_id(command_id);
+        }
+    }
+
+    fn has_pending_command_id(&self, pty_id: &str, command_id: &str) -> bool {
+        self.get_session(pty_id)
+            .is_ok_and(|s| s.stream_state.has_pending_command_id(command_id))
+    }
+
+    fn read_command_by_id(
+        &self,
+        pty_id: &str,
+        command_id: &str,
+        max_lines: usize,
+    ) -> Result<Option<PtyCommandReadSlice>, AppError> {
+        let session = self.get_session(pty_id)?;
+        let Some((command, lines, next_cursor, truncated, total_buffered)) = session
+            .stream_state
+            .read_command_by_id(command_id, max_lines)
+        else {
+            return Ok(None);
+        };
+        Ok(Some(PtyCommandReadSlice {
+            pty_id: pty_id.to_string(),
+            command,
+            lines,
+            next_cursor,
+            truncated,
+            total_buffered,
+        }))
+    }
+
+    fn lookup_command_by_id(
+        &self,
+        pty_id: &str,
+        command_id: &str,
+        max_lines: usize,
+    ) -> Result<PtyCommandLookup, AppError> {
+        let session = self.get_session(pty_id)?;
+        match session
+            .stream_state
+            .lookup_command_by_id(command_id, max_lines)
+        {
+            CommandBlockLookup::Found {
+                command,
+                lines,
+                next_cursor,
+                truncated,
+                total_buffered,
+            } => Ok(PtyCommandLookup::Found(PtyCommandReadSlice {
+                pty_id: pty_id.to_string(),
+                command,
+                lines,
+                next_cursor,
+                truncated,
+                total_buffered,
+            })),
+            CommandBlockLookup::Pending => Ok(PtyCommandLookup::Pending),
+            CommandBlockLookup::NotFound => Ok(PtyCommandLookup::NotFound),
+        }
     }
 
     fn kill_all(&self) {

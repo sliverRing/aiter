@@ -12,12 +12,15 @@ mod dispatcher_bus;
 mod dispatcher_bus_wake;
 mod dispatcher_context;
 mod dispatcher_pane;
+mod dispatcher_pane_wait;
 pub mod dispatcher_ui;
 mod dispatcher_worktree;
 pub mod endpoint;
 pub mod mcp_bridge;
 pub mod mcp_tools;
 pub mod mirror;
+mod mirror_read;
+pub mod pane_tokens;
 pub mod runtime_shims;
 
 #[cfg(test)]
@@ -42,5 +45,6 @@ mod endpoint_tests;
 mod mcp_bridge_tests;
 
 pub use agent_bus::OmniAgentBus;
-pub use dialogue::OmniDialogueBroker;
+pub use dialogue::{new_cancel_registry, OmniCancelRegistry, OmniDialogueBroker};
 pub use mirror::WorkspaceMirrorRegistry;
+pub use pane_tokens::OmniPaneTokenRegistry;

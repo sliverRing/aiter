@@ -13,14 +13,45 @@ impl Point {
     }
 }
 
+const fn default_scale_milli() -> u32 {
+    0
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct DisplayRect {
     pub left: i32,
     pub top: i32,
     pub right: i32,
     pub bottom: i32,
+    /// Per-display cursor units per logical point × 1000 (`0` falls back to `Screen::scale_milli`).
+    #[serde(default = "default_scale_milli")]
+    pub scale_milli: u32,
 }
 impl DisplayRect {
+    pub const fn new(left: i32, top: i32, right: i32, bottom: i32) -> Self {
+        Self {
+            left,
+            top,
+            right,
+            bottom,
+            scale_milli: 0,
+        }
+    }
+    pub const fn with_scale(
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+        scale_milli: u32,
+    ) -> Self {
+        Self {
+            left,
+            top,
+            right,
+            bottom,
+            scale_milli,
+        }
+    }
     fn contains(self, p: Point) -> bool {
         (self.left..self.right).contains(&p.x) && (self.top..self.bottom).contains(&p.y)
     }
@@ -48,12 +79,85 @@ impl Screen {
             scale_milli: 0,
         }
     }
-    /// Cursor units per logical point.
+    /// Cursor units per logical point at desktop level.
     pub fn units_per_point(&self) -> f64 {
         if (100..=16_000).contains(&self.scale_milli) {
             f64::from(self.scale_milli) / 1000.0
         } else {
             1.0
+        }
+    }
+    /// Cursor units per logical point for the display holding `p` (falls back to nearest/desktop).
+    pub fn units_per_point_at(&self, p: Point) -> f64 {
+        let displays = self.effective_displays();
+        let chosen = displays.iter().find(|r| r.contains(p)).or_else(|| {
+            displays.iter().min_by_key(|r| {
+                let cx = p.x.clamp(r.left, (r.right - 1).max(r.left));
+                let cy = p.y.clamp(r.top, (r.bottom - 1).max(r.top));
+                i64::from(cx - p.x).pow(2) + i64::from(cy - p.y).pow(2)
+            })
+        });
+        if let Some(d) = chosen {
+            if (100..=16_000).contains(&d.scale_milli) {
+                return f64::from(d.scale_milli) / 1000.0;
+            }
+        }
+        self.units_per_point()
+    }
+    /// Returns explicit displays or synthesises one display covering the whole virtual desktop.
+    fn effective_displays(&self) -> Vec<DisplayRect> {
+        if !self.displays.is_empty() {
+            return self.displays.clone();
+        }
+        if self.width > 0 && self.height > 0 {
+            vec![DisplayRect::with_scale(
+                0,
+                0,
+                self.width,
+                self.height,
+                self.scale_milli,
+            )]
+        } else {
+            Vec::new()
+        }
+    }
+    fn exposed_seam(&self, edge: KvmEdgeSide, at: Point) -> Option<i32> {
+        let displays = self.effective_displays();
+        let d = displays.iter().find(|r| r.contains(at))?;
+        let (candidate, probe) = match edge {
+            KvmEdgeSide::Left => (d.left, Point::new(d.left - 1, at.y)),
+            KvmEdgeSide::Right => (d.right - 1, Point::new(d.right, at.y)),
+            KvmEdgeSide::Top => (d.top, Point::new(at.x, d.top - 1)),
+            KvmEdgeSide::Bottom => (d.bottom - 1, Point::new(at.x, d.bottom)),
+        };
+        let covered = displays.iter().any(|other| other.contains(probe));
+        (!covered).then_some(candidate)
+    }
+    fn exposed_seam_along(&self, edge: KvmEdgeSide, along: i32) -> Option<i32> {
+        let displays = self.effective_displays();
+        let candidates: Vec<i32> = displays
+            .iter()
+            .filter_map(|d| {
+                let sample = match edge {
+                    KvmEdgeSide::Left => (d.top..d.bottom)
+                        .contains(&along)
+                        .then_some(Point::new(d.left, along)),
+                    KvmEdgeSide::Right => (d.top..d.bottom)
+                        .contains(&along)
+                        .then_some(Point::new(d.right - 1, along)),
+                    KvmEdgeSide::Top => (d.left..d.right)
+                        .contains(&along)
+                        .then_some(Point::new(along, d.top)),
+                    KvmEdgeSide::Bottom => (d.left..d.right)
+                        .contains(&along)
+                        .then_some(Point::new(along, d.bottom - 1)),
+                }?;
+                self.exposed_seam(edge, sample)
+            })
+            .collect();
+        match edge {
+            KvmEdgeSide::Right | KvmEdgeSide::Bottom => candidates.into_iter().max(),
+            KvmEdgeSide::Left | KvmEdgeSide::Top => candidates.into_iter().min(),
         }
     }
     /// Same desktop geometry, ignoring corner protection preferences.
@@ -102,11 +206,69 @@ impl Screen {
             && (self.displays.is_empty() || self.displays.iter().any(|r| r.contains(p)))
     }
     fn protected(&self, p: Point) -> bool {
-        self.corners.iter().any(|corner| match corner {
-            KvmCorner::TopLeft => p.x < 48 && p.y < 48,
-            KvmCorner::TopRight => p.x >= self.width - 48 && p.y < 48,
-            KvmCorner::BottomLeft => p.x < 48 && p.y >= self.height - 48,
-            KvmCorner::BottomRight => p.x >= self.width - 48 && p.y >= self.height - 48,
+        if self.corners.is_empty() || !self.contains(p) {
+            return false;
+        }
+        let displays = self.effective_displays();
+        displays.iter().any(|d| {
+            if !d.contains(p) {
+                return false;
+            }
+            let scale = if (100..=16_000).contains(&d.scale_milli) {
+                f64::from(d.scale_milli) / 1000.0
+            } else {
+                self.units_per_point()
+            };
+            #[allow(clippy::cast_possible_truncation)]
+            let radius = (48.0 * scale).round().clamp(16.0, 256.0) as i32;
+            let radius = radius
+                .min((d.right - d.left) / 2)
+                .min((d.bottom - d.top) / 2);
+            if radius <= 0 {
+                return false;
+            }
+            self.corners.iter().any(|corner| match corner {
+                KvmCorner::TopLeft => {
+                    p.x < d.left + radius
+                        && p.y < d.top + radius
+                        && !displays
+                            .iter()
+                            .any(|o| o.contains(Point::new(d.left - 1, d.top)))
+                        && !displays
+                            .iter()
+                            .any(|o| o.contains(Point::new(d.left, d.top - 1)))
+                }
+                KvmCorner::TopRight => {
+                    p.x >= d.right - radius
+                        && p.y < d.top + radius
+                        && !displays
+                            .iter()
+                            .any(|o| o.contains(Point::new(d.right, d.top)))
+                        && !displays
+                            .iter()
+                            .any(|o| o.contains(Point::new(d.right - 1, d.top - 1)))
+                }
+                KvmCorner::BottomLeft => {
+                    p.x < d.left + radius
+                        && p.y >= d.bottom - radius
+                        && !displays
+                            .iter()
+                            .any(|o| o.contains(Point::new(d.left - 1, d.bottom - 1)))
+                        && !displays
+                            .iter()
+                            .any(|o| o.contains(Point::new(d.left, d.bottom)))
+                }
+                KvmCorner::BottomRight => {
+                    p.x >= d.right - radius
+                        && p.y >= d.bottom - radius
+                        && !displays
+                            .iter()
+                            .any(|o| o.contains(Point::new(d.right, d.bottom - 1)))
+                        && !displays
+                            .iter()
+                            .any(|o| o.contains(Point::new(d.right - 1, d.bottom)))
+                }
+            })
         })
     }
 }
@@ -190,11 +352,17 @@ fn map_along(value: i32, from: i32, to: i32, offset: i16) -> Option<i32> {
 
 // Scales a non-zero crossing overshoot from `source` units to `destination` units so
 // high-DPI to low-DPI returns never round down to 0 and stall on the outer pixel.
-fn scale_overshoot(raw: i32, source: &Screen, destination: &Screen) -> i32 {
+fn scale_overshoot(
+    raw: i32,
+    source: &Screen,
+    source_at: Point,
+    destination: &Screen,
+    dest_at: Point,
+) -> i32 {
     if raw == 0 {
         return 0;
     }
-    let ratio = destination.units_per_point() / source.units_per_point();
+    let ratio = destination.units_per_point_at(dest_at) / source.units_per_point_at(source_at);
     #[allow(clippy::cast_possible_truncation)]
     let scaled = (f64::from(raw) * ratio)
         .round()
@@ -207,6 +375,7 @@ fn scale_overshoot(raw: i32, source: &Screen, destination: &Screen) -> i32 {
 }
 
 // Map the intersection, then spend the remainder of this same movement on the other screen.
+#[allow(clippy::too_many_arguments)]
 fn cross_seam(
     edge: KvmEdgeSide,
     source: &Screen,
@@ -214,14 +383,13 @@ fn cross_seam(
     offset: i16,
     start: Point,
     end: Point,
+    source_seam: Option<i32>,
+    allow_indented_dest: bool,
 ) -> Option<(Point, Point)> {
     let (source_max, source_span) = spans(edge, source);
     let (dest_max, dest_span) = spans(edge, destination);
-    let (seam, other_seam) = if positive(edge) {
-        (source_max, 0)
-    } else {
-        (0, dest_max)
-    };
+    let seam = source_seam.unwrap_or(if positive(edge) { source_max } else { 0 });
+    let default_other_seam = if positive(edge) { 0 } else { dest_max };
     let (from, from_along) = axes(edge, start);
     let (to, to_along) = axes(edge, end);
     let across = i64::from(to) - i64::from(from);
@@ -233,24 +401,37 @@ fn cross_seam(
     }
     .clamp(0, source_span);
     let crossing = from_axes(edge, seam, along);
-    if !source.contains(crossing) || source.protected(crossing) {
+    if !source.contains(crossing)
+        || source.protected(crossing)
+        || source.exposed_seam(edge, crossing) != Some(seam)
+    {
         return None;
     }
     let mapped = map_along(along, source_span, dest_span, offset)?;
-    if !destination.contains(from_axes(edge, other_seam, mapped)) {
+    let default_dest_pt = from_axes(edge, default_other_seam, mapped);
+    let other_seam = if destination.contains(default_dest_pt) {
+        default_other_seam
+    } else if allow_indented_dest {
+        destination.exposed_seam_along(opposite_edge(edge), mapped)?
+    } else {
         return None;
-    }
+    };
+    let dest_entry = from_axes(edge, other_seam, mapped);
     let landing = from_axes(
         edge,
         other_seam.saturating_add(scale_overshoot(
             to.saturating_sub(seam),
             source,
+            crossing,
             destination,
+            dest_entry,
         )),
         mapped.saturating_add(scale_overshoot(
             to_along.saturating_sub(along),
             source,
+            crossing,
             destination,
+            dest_entry,
         )),
     );
     Some((crossing, destination.clamp(landing)))
@@ -272,16 +453,22 @@ impl Capture {
         let (normal, along) = axes(edge, at);
         let (movement, tangent) = axes(edge, delta);
         let (limit, span) = spans(edge, local);
-        // The OS may clip the reported endpoint at the edge but still supply the full delta.
-        // Its absolute endpoint already includes the motion spent reaching the edge.
+        // The OS may clip the reported endpoint at the edge of any display while still
+        // supplying the full delta. Check exposed outer edges of any display, not only the
+        // outer desktop bounding box.
         let outward = positive(edge);
-        if (outward && (normal < limit - 1 || movement <= 0))
-            || (!outward && (normal > 1 || movement >= 0))
-            || !local.contains(from_axes(edge, normal.clamp(0, limit), along))
-        {
+        if (outward && movement <= 0) || (!outward && movement >= 0) {
             return None;
         }
-        let seam = if outward { limit } else { 0 };
+        let clamped_at = from_axes(edge, normal.clamp(0, limit), along);
+        let seam = local.exposed_seam(edge, clamped_at).or_else(|| {
+            let step = if outward { 1 } else { -1 };
+            let adj = from_axes(edge, (normal + step).clamp(0, limit), along);
+            local.exposed_seam(edge, adj)
+        })?;
+        if (outward && normal < seam - 1) || (!outward && normal > seam + 1) {
+            return None;
+        }
         let previous = previous.filter(|p| {
             let last_along = axes(edge, *p).1;
             // A cursor warp can change the absolute position without a preceding mouse event.
@@ -311,6 +498,8 @@ impl Capture {
             target.offset,
             start,
             from_axes(edge, end, end_along),
+            Some(seam),
+            false,
         )?;
         Some(Self {
             entry,
@@ -350,9 +539,10 @@ impl Capture {
             })
     }
     /// Moves by a native delta in local cursor units, converted to the remote's units through
-    /// both screens' logical scale. Sub-unit remainders carry over to the next event.
+    /// each active display's logical scale. Sub-unit remainders carry over to the next event.
     pub fn advance_precise(&mut self, dx: f64, dy: f64) -> Option<Motion> {
-        let ratio = self.remote.units_per_point() / self.local.units_per_point();
+        let ratio = self.remote.units_per_point_at(self.sample.point)
+            / self.local.units_per_point_at(self.entry);
         let step = Point::new(
             accumulate_steps(&mut self.carry.0, dx * ratio),
             accumulate_steps(&mut self.carry.1, dy * ratio),
@@ -371,20 +561,40 @@ impl Capture {
     }
 
     fn return_point(&self, old: Point, next: Point) -> Option<Point> {
-        let near = positive(self.edge);
-        let (x, _) = axes(self.edge, next);
-        let (remote_max, _) = spans(self.edge, &self.remote);
-        let boundary = if near { 0 } else { remote_max };
-        if self.held_buttons != 0 || (if near { x >= boundary } else { x <= boundary }) {
+        if self.held_buttons != 0 {
             return None;
         }
+        let near = positive(self.edge);
+        let (x, _) = axes(self.edge, next);
+        let return_edge = opposite_edge(self.edge);
+        let (remote_max, _) = spans(self.edge, &self.remote);
+        let default_boundary = if near { 0 } else { remote_max };
+        let boundary = if let Some(exposed) = self.remote.exposed_seam(return_edge, old) {
+            let crossed_exposed = if near { x < exposed } else { x > exposed };
+            if !crossed_exposed {
+                return None;
+            }
+            exposed
+        } else {
+            let crossed_default = if near {
+                x < default_boundary
+            } else {
+                x > default_boundary
+            };
+            if !crossed_default {
+                return None;
+            }
+            default_boundary
+        };
         cross_seam(
-            opposite_edge(self.edge),
+            return_edge,
             &self.remote,
             &self.local,
             -self.offset,
             old,
             next,
+            Some(boundary),
+            true,
         )
         .map(|(_, landing)| landing)
     }

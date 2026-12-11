@@ -65,12 +65,13 @@ fn reply_matches(
     if msg.read_at_ms.is_some() {
         return false;
     }
-    if msg
+    if let Some(reply_to) = msg
         .in_reply_to
-        .as_ref()
-        .is_some_and(|id| sent_ids.contains(id))
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
     {
-        return true;
+        return sent_ids.iter().any(|id| id == reply_to);
     }
     msg.kind == OmniAgentMessageKind::Reply
         && recipients.contains(&msg.from_pane_id)

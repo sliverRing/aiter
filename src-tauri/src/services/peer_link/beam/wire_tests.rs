@@ -263,17 +263,17 @@ async fn cancelling_outbound_beam_resets_stream_with_beam_cancelled() -> TestRes
 }
 
 #[tokio::test]
-async fn header_above_max_beam_bytes_fails_with_beam_too_large() -> TestResult {
+async fn header_above_max_beam_bytes_fails_for_text_and_allows_large_files() -> TestResult {
     tokio::time::timeout(Duration::from_secs(5), async {
         let (_c_ep, out_conn, _s_ep, in_conn) = quic_pair().await?;
-        let header = BeamHeader {
-            id: "too-big".to_owned(),
-            kind: PeerBeamKind::File,
-            title: "huge.bin".to_owned(),
+        let text_header = BeamHeader {
+            id: "too-big-text".to_owned(),
+            kind: PeerBeamKind::Text,
+            title: "huge.txt".to_owned(),
             auto_clipboard: false,
-            source: BeamSource::File,
+            source: BeamSource::Text,
             parts: vec![WirePart {
-                format: PartFormat::Bytes,
+                format: PartFormat::Text,
                 len: MAX_BEAM_BYTES + 1,
             }],
             resumable: true,
@@ -281,7 +281,7 @@ async fn header_above_max_beam_bytes_fails_with_beam_too_large() -> TestResult {
             mime: None,
         };
         let (mut send, _recv) = out_conn.open_bi().await?;
-        write_header(&mut send, &header).await?;
+        write_header(&mut send, &text_header).await?;
         send.finish()?;
 
         let (_r_send, mut r_recv) = in_conn.accept_bi().await?;
@@ -290,6 +290,30 @@ async fn header_above_max_beam_bytes_fails_with_beam_too_large() -> TestResult {
             .err()
             .ok_or("expected beamTooLarge")?;
         assert_eq!(reason_of(&err), Some("beamTooLarge"));
+
+        let large_file_len = 10_u64 * 1024 * 1024 * 1024;
+        let file_header = BeamHeader {
+            id: "large-iso".to_owned(),
+            kind: PeerBeamKind::File,
+            title: "distro.iso".to_owned(),
+            auto_clipboard: false,
+            source: BeamSource::File,
+            parts: vec![WirePart {
+                format: PartFormat::Bytes,
+                len: large_file_len,
+            }],
+            resumable: true,
+            digest: None,
+            mime: None,
+        };
+        let (mut send2, _recv2) = out_conn.open_bi().await?;
+        write_header(&mut send2, &file_header).await?;
+        send2.finish()?;
+
+        let (_r_send2, mut r_recv2) = in_conn.accept_bi().await?;
+        let parsed = read_header(&mut r_recv2).await?;
+        assert_eq!(parsed.source, BeamSource::File);
+        assert_eq!(parsed.total(), large_file_len);
         TestResult::Ok(())
     })
     .await?

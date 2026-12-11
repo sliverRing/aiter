@@ -155,7 +155,12 @@ pub fn decode_quick_connect_target(raw: &str) -> Option<(Vec<SocketAddr>, Option
     let port: u16 = port_str.trim().parse().ok()?;
     let mut addrs = Vec::new();
     for part in hosts_str.split(',') {
-        if let Ok(ip) = part.trim().parse::<IpAddr>() {
+        let cleaned = part
+            .trim()
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .unwrap_or(part.trim());
+        if let Ok(ip) = cleaned.parse::<IpAddr>() {
             addrs.push(SocketAddr::new(ip, port));
         }
     }
@@ -643,5 +648,23 @@ mod tests {
         for keep in ["Wi-Fi", "Ethernet", "en0", "Tailscale"] {
             assert!(!is_ignored_virtual_interface_name(keep), "{keep}");
         }
+    }
+
+    #[test]
+    fn quick_connect_decodes_bracketed_ipv6_and_mixed_lists() {
+        let (addrs, pin) = decode_quick_connect_target("aiter://link/v1/[fd00::1]:47501#123456")
+            .unwrap_or_default();
+        assert_eq!(
+            addrs,
+            vec!["[fd00::1]:47501".parse::<SocketAddr>().ok()]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(pin.as_deref(), Some("123456"));
+
+        let (mixed, _) =
+            decode_quick_connect_target("192.168.1.9,[fe80::2]:47501").unwrap_or_default();
+        assert_eq!(mixed.len(), 2);
     }
 }

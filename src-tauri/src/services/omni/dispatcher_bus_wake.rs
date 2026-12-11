@@ -163,6 +163,7 @@ impl OmniDispatcher {
         from_pane_id: &str,
         targets: &[(String, OmniPaneSnapshot)],
         message_ids: &[String],
+        external_id: Option<&str>,
     ) -> Result<WakePlan, String> {
         let now_ms = Utc::now().timestamp_millis();
         let mut immediate = Vec::new();
@@ -207,6 +208,7 @@ impl OmniDispatcher {
                 hop_window,
                 Some(from_pane_id),
                 current_hops,
+                external_id,
             )?;
             self.bus.reset_hops(hop_window, latest_human);
             current_hops = 0;

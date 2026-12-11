@@ -3,6 +3,7 @@ import { useShallow } from 'zustand/react/shallow';
 
 import type { OmniDialogueReplyRequest } from '@/core/contracts/generated';
 import { useI18n } from '@/core/i18n';
+import { getOmniDialogueOptionKeycaps } from '@/core/shortcuts/registry';
 import { SkinIcon } from '@/design-system/icons';
 import { Checkbox, encodeTooltipKeys } from '@/design-system/primitives';
 import { useSkinStore } from '@/skins';
@@ -165,21 +166,28 @@ function ActiveDialogueCard({
       if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
       if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
       const target = e.target as HTMLElement | null;
+      const isXtermHelper = target?.classList.contains('xterm-helper-textarea') ?? false;
       if (
-        target?.tagName === 'INPUT' ||
-        target?.tagName === 'TEXTAREA' ||
-        target?.tagName === 'SELECT' ||
-        target?.isContentEditable
+        !isXtermHelper &&
+        (target?.tagName === 'INPUT' ||
+          target?.tagName === 'TEXTAREA' ||
+          target?.tagName === 'SELECT' ||
+          target?.isContentEditable)
       ) {
         return;
       }
       if (document.querySelector('[role="dialog"]:not([data-omni-dialogue])')) return;
       const idx = OPTION_DIGIT_CODES.indexOf(e.code as (typeof OPTION_DIGIT_CODES)[number]);
       if (idx < 0) return;
+      const blockPropagation = () => {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+      };
       if (prompt.kind === 'choice') {
         const opt = prompt.options[idx];
         if (opt) {
-          e.preventDefault();
+          blockPropagation();
           onSubmit({
             requestId: prompt.requestId,
             approved: true,
@@ -193,14 +201,14 @@ function ActiveDialogueCard({
       } else if (prompt.kind === 'multi') {
         const opt = prompt.options[idx];
         if (opt) {
-          e.preventDefault();
+          blockPropagation();
           setSelectedIds((prev) =>
             prev.includes(opt.id) ? prev.filter((id) => id !== opt.id) : [...prev, opt.id],
           );
         }
       } else if (prompt.kind === 'confirm') {
         if (idx === 0) {
-          e.preventDefault();
+          blockPropagation();
           onSubmit({
             requestId: prompt.requestId,
             approved: true,
@@ -211,7 +219,7 @@ function ActiveDialogueCard({
             grantScope: null,
           });
         } else if (idx === 1) {
-          e.preventDefault();
+          blockPropagation();
           onSubmit({
             requestId: prompt.requestId,
             approved: false,
@@ -224,8 +232,8 @@ function ActiveDialogueCard({
         }
       }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [isFocused, prompt, grantForSession, textValue, onSubmit]);
 
   return (
@@ -356,7 +364,7 @@ function ActiveDialogueCard({
                     <span
                       data-tooltip={idx < 4 ? opt.label : undefined}
                       data-tooltip-keys={
-                        idx < 4 ? encodeTooltipKeys(['Alt', String(idx + 1)]) : undefined
+                        idx < 4 ? encodeTooltipKeys(getOmniDialogueOptionKeycaps(idx)) : undefined
                       }
                       className={[
                         'mt-[1px] inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-[5px] border px-1 font-mono text-[10px] tabular-nums-strict transition-colors',

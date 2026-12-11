@@ -1,9 +1,8 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
-use regex::Regex;
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -15,38 +14,12 @@ use crate::services::git_ops;
 
 use super::dispatcher::{
     non_empty_arg, opt_bool_default, require_non_empty_arg, to_json_value, OmniDispatcher,
-    OmniHostBridge, OmniRequestMeta, DEFAULT_WAIT_SECS, HUMAN_ACTIVE_MUTEX_MS, MAX_WAIT_SECS,
-    WAIT_POLL_INTERVAL,
+    OmniHostBridge, OmniRequestMeta, HUMAN_ACTIVE_MUTEX_MS,
 };
+use super::dispatcher_pane_wait::{parse_wait_spec, PaneWaitParams};
 
 const READY_POLL_INTERVAL: Duration = Duration::from_millis(25);
 const SHELL_INIT_WAIT_CAP: Duration = Duration::from_millis(400);
-
-fn parse_timeout_secs(params: &Value) -> u64 {
-    params
-        .get("timeoutSec")
-        .and_then(Value::as_u64)
-        .map_or(DEFAULT_WAIT_SECS, |s| s.clamp(1, MAX_WAIT_SECS))
-}
-
-fn parse_wait_spec(
-    params: &Value,
-    until_key: &str,
-) -> Result<Option<(String, Option<String>, u64)>, String> {
-    let until_raw = non_empty_arg(params, until_key);
-    let pattern_raw = non_empty_arg(params, "pattern");
-    if until_raw.is_none() && pattern_raw.is_none() {
-        return Ok(None);
-    }
-    let until = until_raw.unwrap_or_else(|| "pattern".to_string());
-    if !matches!(until.as_str(), "idle" | "waiting" | "exited" | "pattern") {
-        return Err(format!("INVALID_INPUT: Unsupported wait target `{until}`"));
-    }
-    if until == "pattern" && pattern_raw.is_none() {
-        return Err("INVALID_INPUT: `pattern` is required when `until` is `pattern`".to_string());
-    }
-    Ok(Some((until, pattern_raw, parse_timeout_secs(params))))
-}
 
 fn encode_send_payload(text: &str, bracketed: bool) -> String {
     if bracketed {
@@ -134,6 +107,7 @@ impl OmniDispatcher {
         window_label: &str,
         pane_id: Option<&str>,
         preview: Option<&str>,
+        external_id: Option<&str>,
     ) -> Result<(), String> {
         let snippet = sanitize_l2_preview(preview);
         let (title, body) = if host.prefer_zh() {
@@ -156,6 +130,7 @@ impl OmniDispatcher {
             pane_id,
             title,
             &body,
+            external_id,
         )
     }
 
@@ -183,125 +158,6 @@ impl OmniDispatcher {
                 return;
             }
         }
-    }
-
-    fn wait_for_pane_condition(
-        &self,
-        pane_id: &str,
-        until: &str,
-        pattern_raw: Option<&str>,
-        since_cursor: Option<u64>,
-        timeout_secs: u64,
-        cancel: &AtomicBool,
-    ) -> Result<OmniPaneWaitResult, String> {
-        let regex = pattern_raw.and_then(|p| Regex::new(p).ok());
-        let (_, initial_pane) = self
-            .find_pane_snapshot(pane_id)
-            .ok_or_else(|| format!("PANE_NOT_FOUND: Pane `{pane_id}` does not exist"))?;
-        let default_cursor = if until == "pattern" {
-            self.mirror
-                .recent_ai_send_cursor(pane_id, Utc::now().timestamp_millis(), 15_000)
-                .unwrap_or(initial_pane.buffer_cursor)
-        } else {
-            initial_pane.buffer_cursor
-        };
-        let mut cursor = since_cursor.unwrap_or(default_cursor);
-        let deadline = Instant::now() + Duration::from_secs(timeout_secs);
-
-        loop {
-            if cancel.load(Ordering::Acquire) {
-                return Err("CANCELLED: Request cancelled by caller".to_string());
-            }
-            let pane_opt = self.find_pane_snapshot(pane_id).map(|(_, p)| p);
-            let mut matched_line: Option<String> = None;
-
-            if pane_opt.as_ref().is_some_and(|p| p.pty_id.is_some()) {
-                if let Ok(slice) = self.mirror.read_pane_buffer(
-                    self.pty_manager.as_ref(),
-                    pane_id,
-                    200,
-                    Some(cursor),
-                    None,
-                ) {
-                    cursor = slice.next_cursor;
-                    if let Some(needle) = pattern_raw {
-                        matched_line = slice.lines.into_iter().find(|line| {
-                            regex
-                                .as_ref()
-                                .map_or_else(|| line.contains(needle), |re| re.is_match(line))
-                        });
-                    }
-                }
-            }
-
-            let matched = match (until, pane_opt.as_ref()) {
-                ("pattern", _) => matched_line.is_some(),
-                ("exited", None) => true,
-                ("exited", Some(p)) => p.status == PaneStatus::Exited || p.pty_id.is_none(),
-                ("waiting", Some(p)) => {
-                    matches!(p.status, PaneStatus::Waiting | PaneStatus::Attention)
-                }
-                ("idle", Some(p)) => matches!(p.status, PaneStatus::Idle | PaneStatus::Waiting),
-                _ => false,
-            };
-
-            let exited_early = until != "exited"
-                && !matched
-                && pane_opt
-                    .as_ref()
-                    .is_none_or(|p| p.status == PaneStatus::Exited);
-
-            if matched
-                || exited_early
-                || Instant::now() >= deadline
-                || self.stop.load(Ordering::Acquire)
-            {
-                let tail_lines = self
-                    .mirror
-                    .read_pane_buffer(self.pty_manager.as_ref(), pane_id, 20, None, None)
-                    .map_or_default(|r| r.lines);
-                let final_status = pane_opt.as_ref().map_or(PaneStatus::Exited, |p| p.status);
-                return Ok(OmniPaneWaitResult {
-                    pane_id: pane_id.to_string(),
-                    matched,
-                    timed_out: !matched && !exited_early,
-                    status: final_status,
-                    exit_code: pane_opt.as_ref().and_then(|p| p.exit_code),
-                    last_command_exit_code: pane_opt
-                        .as_ref()
-                        .and_then(|p| p.last_command_exit_code),
-                    matched_line,
-                    next_cursor: cursor,
-                    tail_lines,
-                });
-            }
-
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            thread::sleep(remaining.min(WAIT_POLL_INTERVAL));
-        }
-    }
-
-    pub(super) fn handle_pane_wait(
-        &self,
-        params: &Value,
-        meta: &OmniRequestMeta,
-    ) -> Result<Value, String> {
-        let pane_id = require_non_empty_arg(params, "paneId")?;
-        let (until, pattern_raw, timeout_secs) = match parse_wait_spec(params, "until")? {
-            Some(spec) => spec,
-            None => ("idle".to_string(), None, parse_timeout_secs(params)),
-        };
-        let since_cursor = params.get("sinceCursor").and_then(Value::as_u64);
-        let cancel_guard = self.register_request_cancel(meta.mcp_request_id.as_deref());
-        let result = self.wait_for_pane_condition(
-            &pane_id,
-            &until,
-            pattern_raw.as_deref(),
-            since_cursor,
-            timeout_secs,
-            cancel_guard.flag(),
-        )?;
-        to_json_value(&result)
     }
 
     fn resolve_or_hydrate_pane_pty(
@@ -337,6 +193,18 @@ impl OmniDispatcher {
         meta: &OmniRequestMeta,
     ) -> Result<Value, String> {
         let wait_spec = parse_wait_spec(params, "waitUntil")?;
+        let submit = opt_bool_default(params, "submit", true);
+        let has_signal = non_empty_arg(params, "signal").is_some();
+        if wait_spec
+            .as_ref()
+            .is_some_and(|(until, _, _)| until == "command")
+            && (has_signal || !submit)
+        {
+            return Err(
+                "INVALID_INPUT: `waitUntil: \"command\"` requires `text` with `submit: true`"
+                    .to_string(),
+            );
+        }
         let pane_id = require_non_empty_arg(params, "paneId")?;
         let (win, pane) = self
             .find_pane_snapshot(&pane_id)
@@ -361,49 +229,20 @@ impl OmniDispatcher {
                 "HUMAN_ACTIVE_IN_PANE: Human recently typed in or locked this pane".to_string(),
             );
         }
-        let caller_pane_id = meta.caller_pane_id.clone().or_else(|| {
-            self.mirror
-                .resolve_whoami_with_pids(
-                    self.pty_manager.as_ref(),
-                    Some(&win.window_label),
-                    None,
-                    meta.caller_cwd.as_deref(),
-                    &meta.caller_pids,
-                )
-                .map(|w| w.pane_id)
-        });
-        let is_self_target = caller_pane_id.as_deref() == Some(pane_id.as_str());
-        if !is_self_target {
-            if !self.mirror.is_ai_spawned_pane(&win.window_label, &pane_id) {
-                let (title, body) = if host.prefer_zh() {
-                    (
-                        "向其他终端面板发送按键输入",
-                        "Agent 请求向非其派生的终端面板写入命令或输入，是否允许？",
-                    )
-                } else {
-                    (
-                        "Send input to sibling terminal pane",
-                        "Agent requests permission to type input into a terminal pane it did not spawn.",
-                    )
-                };
-                self.request_l2_confirmation(
-                    host,
-                    &win.window_label,
-                    &format!("l2:pane_send_external:{}", win.window_label),
-                    Some(&pane_id),
-                    title,
-                    body,
-                )?;
-            } else if !is_builtin_ai_cli_preset(pane.preset_id.as_deref()) {
-                self.request_shell_exec_l2(
-                    host,
-                    &win.window_label,
-                    Some(&pane_id),
-                    params.get("text").and_then(Value::as_str),
-                )?;
-            }
-        }
+        self.authorize_pane_send(
+            host,
+            &win.window_label,
+            &pane_id,
+            pane.preset_id.as_deref(),
+            params,
+            meta,
+        )?;
 
+        let _wait_guard = if wait_spec.is_some() {
+            Some(self.acquire_blocking_wait()?)
+        } else {
+            None
+        };
         let pty_id = self.resolve_or_hydrate_pane_pty(host, &win.window_label, &pane_id, &pane)?;
         let before_cursor = self
             .pty_manager
@@ -413,15 +252,19 @@ impl OmniDispatcher {
             .record_ai_send_cursor(&pane_id, before_cursor, Utc::now().timestamp_millis());
 
         let cancel_guard = self.register_request_cancel(meta.mcp_request_id.as_deref());
-        let (bytes_written, signal_sent) = self.write_send_input(&pty_id, params)?;
+        let (command_id, bytes_written, signal_sent) =
+            self.write_tracked_send_input(&pty_id, params, submit, has_signal)?;
         let wait = match wait_spec {
             Some((until, pattern, timeout_secs)) => Some(self.wait_for_pane_condition(
                 &pane_id,
-                &until,
-                pattern.as_deref(),
-                Some(before_cursor),
-                timeout_secs,
-                cancel_guard.flag(),
+                PaneWaitParams {
+                    until: &until,
+                    pattern: pattern.as_deref(),
+                    command_id: command_id.as_deref(),
+                    since_cursor: Some(before_cursor),
+                    timeout_secs,
+                    cancel: cancel_guard.flag(),
+                },
             )?),
             None => None,
         };
@@ -432,8 +275,101 @@ impl OmniDispatcher {
             bytes_written,
             signal_sent,
             cursor: before_cursor,
+            command_id,
             wait,
         })
+    }
+
+    fn authorize_pane_send(
+        &self,
+        host: &dyn OmniHostBridge,
+        window_label: &str,
+        pane_id: &str,
+        preset_id: Option<&str>,
+        params: &Value,
+        meta: &OmniRequestMeta,
+    ) -> Result<(), String> {
+        let caller_pane_id = if meta.is_external_token {
+            None
+        } else {
+            meta.caller_pane_id.clone().or_else(|| {
+                self.mirror
+                    .resolve_whoami_with_pids(
+                        self.pty_manager.as_ref(),
+                        Some(window_label),
+                        None,
+                        meta.caller_cwd.as_deref(),
+                        &meta.caller_pids,
+                    )
+                    .map(|w| w.pane_id)
+            })
+        };
+        let is_self_target = !meta.is_external_token && caller_pane_id.as_deref() == Some(pane_id);
+        if !is_self_target && !self.mirror.is_ai_spawned_pane(window_label, pane_id) {
+            let (title, body) = if host.prefer_zh() {
+                (
+                    "向其他终端面板发送按键输入",
+                    "Agent 请求向非其派生的终端面板写入命令或输入，是否允许？",
+                )
+            } else {
+                (
+                    "Send input to sibling terminal pane",
+                    "Agent requests permission to type input into a terminal pane it did not spawn.",
+                )
+            };
+            self.request_l2_confirmation(
+                host,
+                window_label,
+                &format!("l2:pane_send_external:{window_label}"),
+                Some(pane_id),
+                title,
+                body,
+                meta.mcp_request_id.as_deref(),
+            )?;
+        } else if !is_builtin_ai_cli_preset(preset_id) {
+            self.request_shell_exec_l2(
+                host,
+                window_label,
+                Some(pane_id),
+                params.get("text").and_then(Value::as_str),
+                meta.mcp_request_id.as_deref(),
+            )?;
+        }
+        Ok(())
+    }
+
+    fn write_tracked_send_input(
+        &self,
+        pty_id: &str,
+        params: &Value,
+        submit: bool,
+        has_signal: bool,
+    ) -> Result<(Option<String>, usize, Option<String>), String> {
+        let command_id = if !has_signal && submit {
+            let cid = format!("cmd-{}", &Uuid::new_v4().simple().to_string()[..8]);
+            let expected = params
+                .get("text")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let _ = self
+                .pty_manager
+                .enqueue_command_id(pty_id, cid.clone(), expected);
+            Some(cid)
+        } else {
+            None
+        };
+        let (bytes_written, signal_sent) = match self.write_send_input(pty_id, params) {
+            Ok(written) => written,
+            Err(err) => {
+                if let Some(ref cid) = command_id {
+                    self.pty_manager.remove_pending_command_id(pty_id, cid);
+                }
+                return Err(err);
+            }
+        };
+        Ok((command_id, bytes_written, signal_sent))
     }
 
     fn write_send_input(
@@ -520,7 +456,7 @@ impl OmniDispatcher {
         pty_id: &str,
         cmd: &str,
         submit: bool,
-    ) -> Result<u64, String> {
+    ) -> Result<(u64, Option<String>), String> {
         self.wait_for_shell_init(pane_id, pty_id);
         let before_cursor = self
             .pty_manager
@@ -529,21 +465,38 @@ impl OmniDispatcher {
         self.mirror
             .record_ai_send_cursor(pane_id, before_cursor, Utc::now().timestamp_millis());
 
+        let command_id = if submit {
+            let cid = format!("cmd-{}", &Uuid::new_v4().simple().to_string()[..8]);
+            let expected = (!cmd.trim().is_empty()).then(|| cmd.trim().to_string());
+            let _ = self
+                .pty_manager
+                .enqueue_command_id(pty_id, cid.clone(), expected);
+            Some(cid)
+        } else {
+            None
+        };
+
         let multiline = cmd.contains('\n') || cmd.contains('\r');
         let payload = encode_send_payload(cmd, multiline);
-        self.pty_manager
-            .write(pty_id, payload.as_bytes())
-            .map_err(|e| format!("{:?}: {}", e.code, e.message))?;
+        if let Err(err) = self.pty_manager.write(pty_id, payload.as_bytes()) {
+            if let Some(ref cid) = command_id {
+                self.pty_manager.remove_pending_command_id(pty_id, cid);
+            }
+            return Err(format!("{:?}: {}", err.code, err.message));
+        }
         if submit {
             let delay = self.paste_submit_delay(payload.len(), multiline);
             if !delay.is_zero() {
                 thread::sleep(delay);
             }
-            self.pty_manager
-                .write(pty_id, b"\r")
-                .map_err(|e| format!("{:?}: {}", e.code, e.message))?;
+            if let Err(err) = self.pty_manager.write(pty_id, b"\r") {
+                if let Some(ref cid) = command_id {
+                    self.pty_manager.remove_pending_command_id(pty_id, cid);
+                }
+                return Err(format!("{:?}: {}", err.code, err.message));
+            }
         }
-        Ok(before_cursor)
+        Ok((before_cursor, command_id))
     }
 
     fn finalize_spawn_execution(
@@ -553,24 +506,29 @@ impl OmniDispatcher {
         command: Option<&str>,
         submit: bool,
         wait_spec: Option<(String, Option<String>, u64)>,
-        cancel: &AtomicBool,
-    ) -> Result<Option<OmniPaneWaitResult>, String> {
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<(Option<String>, Option<OmniPaneWaitResult>), String> {
         if let Some(cmd) = command {
             let active_pty_id = pty_id.ok_or_else(|| {
                 format!("PANE_NOT_READY: Spawned pane `{pane_id}` did not attach a PTY in time")
             })?;
-            let before_cursor = self.deliver_spawn_command(pane_id, active_pty_id, cmd, submit)?;
-            return match wait_spec {
-                Some((until, pattern, timeout_secs)) => Ok(Some(self.wait_for_pane_condition(
+            let (before_cursor, command_id) =
+                self.deliver_spawn_command(pane_id, active_pty_id, cmd, submit)?;
+            let wait = match wait_spec {
+                Some((until, pattern, timeout_secs)) => Some(self.wait_for_pane_condition(
                     pane_id,
-                    &until,
-                    pattern.as_deref(),
-                    Some(before_cursor),
-                    timeout_secs,
-                    cancel,
-                )?)),
-                None => Ok(None),
+                    PaneWaitParams {
+                        until: &until,
+                        pattern: pattern.as_deref(),
+                        command_id: command_id.as_deref(),
+                        since_cursor: Some(before_cursor),
+                        timeout_secs,
+                        cancel,
+                    },
+                )?),
+                None => None,
             };
+            return Ok((command_id, wait));
         }
         if let Some((until, pattern, timeout_secs)) = wait_spec {
             if pty_id.is_none() {
@@ -578,16 +536,20 @@ impl OmniDispatcher {
                     "PANE_NOT_READY: Spawned pane `{pane_id}` did not attach a PTY in time"
                 ));
             }
-            return Ok(Some(self.wait_for_pane_condition(
+            let wait = self.wait_for_pane_condition(
                 pane_id,
-                &until,
-                pattern.as_deref(),
-                Some(0),
-                timeout_secs,
-                cancel,
-            )?));
+                PaneWaitParams {
+                    until: &until,
+                    pattern: pattern.as_deref(),
+                    command_id: None,
+                    since_cursor: Some(0),
+                    timeout_secs,
+                    cancel,
+                },
+            )?;
+            return Ok((None, Some(wait)));
         }
-        Ok(None)
+        Ok((None, None))
     }
 
     fn prepare_spawn_target(
@@ -616,7 +578,13 @@ impl OmniDispatcher {
             ));
         }
         if let Some(cmd) = command {
-            self.request_shell_exec_l2(host, &target, meta.caller_pane_id.as_deref(), Some(cmd))?;
+            self.request_shell_exec_l2(
+                host,
+                &target,
+                meta.caller_pane_id.as_deref(),
+                Some(cmd),
+                meta.mcp_request_id.as_deref(),
+            )?;
         }
         Ok((target, direction))
     }
@@ -629,8 +597,24 @@ impl OmniDispatcher {
     ) -> Result<Value, String> {
         let wait_spec = parse_wait_spec(params, "waitUntil")?;
         let command = non_empty_arg(params, "command");
+        let submit = opt_bool_default(params, "submit", true);
+        if wait_spec
+            .as_ref()
+            .is_some_and(|(until, _, _)| until == "command")
+            && (command.is_none() || !submit)
+        {
+            return Err(
+                "INVALID_INPUT: `waitUntil: \"command\"` requires `command` with `submit: true`"
+                    .to_string(),
+            );
+        }
         let (target, direction) =
             self.prepare_spawn_target(host, params, meta, command.as_deref())?;
+        let _wait_guard = if wait_spec.is_some() {
+            Some(self.acquire_blocking_wait()?)
+        } else {
+            None
+        };
         let preset_id = non_empty_arg(params, "presetId").unwrap_or_else(|| "shell".into());
         let role = non_empty_arg(params, "role");
         let pane_id = format!("omni-pane-{}", &Uuid::new_v4().simple().to_string()[..8]);
@@ -695,11 +679,11 @@ impl OmniDispatcher {
         };
 
         let cancel_guard = self.register_request_cancel(meta.mcp_request_id.as_deref());
-        let wait = self.finalize_spawn_execution(
+        let (command_id, wait) = self.finalize_spawn_execution(
             &pane_id,
             pty_id.as_deref(),
             command.as_deref(),
-            opt_bool_default(params, "submit", true),
+            submit,
             wait_spec,
             cancel_guard.flag(),
         )?;
@@ -713,6 +697,7 @@ impl OmniDispatcher {
             preset_id,
             worktree_path: worktree_root,
             worktree_branch,
+            command_id,
             wait,
         })
     }

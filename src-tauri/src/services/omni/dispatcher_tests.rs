@@ -10,11 +10,11 @@ use serde_json::json;
 use super::dispatcher::{OmniDispatcher, OmniHostBridge, OmniRequestMeta};
 use super::{OmniDialogueBroker, WorkspaceMirrorRegistry};
 use crate::contracts::{
-    LayoutDirection, OmniActionEvent, OmniDialoguePromptEvent, OmniDialogueReplyRequest,
-    OmniGlassSnapshot, OmniNotifyEvent, OmniPaneMirrorInput, OmniPaneMode, OmniPresetInfo,
-    OmniReviewLineComment, OmniReviewPromptEvent, OmniReviewReplyRequest, OmniSplitNode,
-    OmniTabMirror, OmniWindowMirrorSyncRequest, PaneStatus, PtySpawnRequest, PtySpawnResponse,
-    PtyTailResponse, SshEnvTag, WorkspaceKind,
+    LayoutDirection, OmniActionEvent, OmniDialogueDismissEvent, OmniDialoguePromptEvent,
+    OmniDialogueReplyRequest, OmniGlassSnapshot, OmniNotifyEvent, OmniPaneMirrorInput,
+    OmniPaneMode, OmniPresetInfo, OmniReviewLineComment, OmniReviewPromptEvent,
+    OmniReviewReplyRequest, OmniSplitNode, OmniTabMirror, OmniWindowMirrorSyncRequest, PaneStatus,
+    PtySpawnRequest, PtySpawnResponse, PtyTailResponse, SshEnvTag, WorkspaceKind,
 };
 use crate::error::{AppError, ErrorCode};
 use crate::services::env_probe::EnvService;
@@ -109,6 +109,7 @@ impl PtyManager for DispatcherTestPty {
 struct MockHostBridge {
     emitted: Mutex<Vec<(String, OmniActionEvent)>>,
     dialogues: Mutex<Vec<(String, OmniDialoguePromptEvent)>>,
+    dismissed: Mutex<Vec<(String, String)>>,
     reviews: Mutex<Vec<(String, OmniReviewPromptEvent)>>,
     notifies: Mutex<Vec<(String, OmniNotifyEvent)>>,
     focused: Mutex<Option<String>>,
@@ -141,6 +142,16 @@ impl OmniHostBridge for MockHostBridge {
     ) -> Result<(), String> {
         if let Ok(mut g) = self.dialogues.lock() {
             g.push((window_label.to_string(), event));
+        }
+        Ok(())
+    }
+    fn emit_omni_dialogue_dismissed(
+        &self,
+        window_label: &str,
+        event: OmniDialogueDismissEvent,
+    ) -> Result<(), String> {
+        if let Ok(mut g) = self.dismissed.lock() {
+            g.push((window_label.to_string(), event.request_id));
         }
         Ok(())
     }
@@ -882,5 +893,164 @@ fn snapshot_isolates_to_caller_window_by_default_and_exposes_presets() -> Result
     )?;
     assert_eq!(presets["presets"].as_array().map(Vec::len), Some(1));
     assert_eq!(presets["presets"][0]["id"], "codex");
+    Ok(())
+}
+
+#[test]
+fn window_focus_enforces_cross_window_and_cancel_emits_dismiss_event() -> Result<(), String> {
+    let TestHarness {
+        dispatcher, host, ..
+    } = setup_dispatcher();
+    let main_meta = OmniRequestMeta {
+        caller_window: Some("main".to_string()),
+        caller_pane_id: Some("p-caller".to_string()),
+        ..Default::default()
+    };
+    let focus_err = dispatcher
+        .dispatch(
+            host.as_ref(),
+            "omni_window_control",
+            &json!({ "action": "focus", "windowLabel": "win-2" }),
+            &main_meta,
+        )
+        .err()
+        .unwrap_or_default();
+    assert!(focus_err.contains("L2_TIMEOUT"), "got: {focus_err}");
+
+    let disp_bg = Arc::clone(&dispatcher);
+    let host_bg = Arc::clone(&host);
+    let ask_thread = std::thread::spawn(move || {
+        disp_bg.dispatch(
+            host_bg.as_ref(),
+            "omni_ui_ask",
+            &json!({ "title": "Proceed?", "kind": "confirm", "timeoutSec": 10 }),
+            &OmniRequestMeta {
+                caller_window: Some("main".to_string()),
+                caller_pane_id: Some("p-caller".to_string()),
+                mcp_request_id: Some("mcp:ask:dismiss".to_string()),
+                ..Default::default()
+            },
+        )
+    });
+    for _ in 0..40 {
+        let len = host.dialogues.lock().map_or(0, |g| g.len());
+        if len >= 2 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let cancel_res = dispatcher.dispatch(
+        host.as_ref(),
+        "omni_cancel_request",
+        &json!({ "externalRequestId": "mcp:ask:dismiss" }),
+        &main_meta,
+    )?;
+    assert_eq!(cancel_res["cancelled"], true);
+    let ask_res = ask_thread.join().map_err(|_| "ask thread panicked")??;
+    assert_eq!(ask_res["cancelled"], true);
+    let dismissed = host.dismissed.lock().map_err(|_| "lock")?;
+    assert!(
+        dismissed
+            .iter()
+            .any(|(win, id)| win == "main" && id.starts_with("ask-")),
+        "expected omni-dialogue-dismissed emission, got {dismissed:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn context_inspect_distinguishes_non_git_dir_and_missing_project_root() -> Result<(), String> {
+    let mirror = Arc::new(WorkspaceMirrorRegistry::default());
+    let pty = Arc::new(DispatcherTestPty::default());
+    let secrets = Arc::new(InMemorySecretStore::default());
+    let ssh = Arc::new(SshHostService::new(
+        std::env::temp_dir().join("aiter-disp-ctx-test"),
+        secrets,
+    ));
+    let dispatcher = OmniDispatcher::new(
+        Arc::clone(&mirror),
+        pty as Arc<dyn PtyManager>,
+        ssh,
+        EnvService::new(),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let host = Arc::new(MockHostBridge::default());
+    let meta = OmniRequestMeta {
+        caller_window: Some("main".to_string()),
+        caller_pane_id: Some("p-caller".to_string()),
+        ..OmniRequestMeta::default()
+    };
+
+    let tmp_dir = std::env::temp_dir().join(format!("aiter-non-git-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&tmp_dir).map_err(|e| e.to_string())?;
+    let tmp_str = tmp_dir.to_string_lossy().to_string();
+
+    mirror.sync_window(OmniWindowMirrorSyncRequest {
+        window_label: "main".to_string(),
+        workspace_kind: WorkspaceKind::LocalProject,
+        project_root: Some(tmp_str),
+        window_focused: true,
+        sidebar_view: "tree".to_string(),
+        sidebar_collapsed: false,
+        active_tab_id: Some("t-1".to_string()),
+        tabs: vec![],
+        panes: vec![pane(
+            "p-caller",
+            "t-1",
+            Some("pty-caller"),
+            PaneStatus::Idle,
+            false,
+            None,
+        )],
+        glass: OmniGlassSnapshot::default(),
+        synced_at_ms: 200,
+    });
+
+    let non_git = dispatcher.dispatch(
+        host.as_ref(),
+        "omni_context_inspect",
+        &json!({ "includeDiagnostics": false }),
+        &meta,
+    )?;
+    assert_eq!(non_git["gitIsRepo"], false);
+    assert!(non_git["gitStatusReason"]
+        .as_str()
+        .unwrap_or("")
+        .contains("not_a_git_repository"));
+    assert!(non_git["gitStagedCount"].is_null());
+    assert!(non_git["gitUnstagedCount"].is_null());
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+
+    mirror.sync_window(OmniWindowMirrorSyncRequest {
+        window_label: "main".to_string(),
+        workspace_kind: WorkspaceKind::ScratchHome,
+        project_root: None,
+        window_focused: true,
+        sidebar_view: "tree".to_string(),
+        sidebar_collapsed: false,
+        active_tab_id: Some("t-1".to_string()),
+        tabs: vec![],
+        panes: vec![pane(
+            "p-caller",
+            "t-1",
+            Some("pty-caller"),
+            PaneStatus::Idle,
+            false,
+            None,
+        )],
+        glass: OmniGlassSnapshot::default(),
+        synced_at_ms: 201,
+    });
+    let no_root = dispatcher.dispatch(
+        host.as_ref(),
+        "omni_context_inspect",
+        &json!({ "includeDiagnostics": false }),
+        &meta,
+    )?;
+    assert_eq!(no_root["gitIsRepo"], false);
+    assert!(no_root["gitStatusReason"]
+        .as_str()
+        .unwrap_or("")
+        .contains("no_project_root"));
     Ok(())
 }

@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 
 import {
   onOmniAction,
+  onOmniDialogueDismissed,
   onOmniDialoguePrompt,
   onOmniLspQuery,
   onOmniNotify,
@@ -22,6 +23,11 @@ export function useOmniActionListener(): void {
       }),
       subscribeTauriEvent(onOmniDialoguePrompt, (evt) => {
         useOmniStore.getState().pushDialogue(evt);
+      }),
+      subscribeTauriEvent(onOmniDialogueDismissed, (evt) => {
+        const store = useOmniStore.getState();
+        store.removeDialogue(evt.requestId);
+        store.removeReview(evt.requestId);
       }),
       subscribeTauriEvent(onOmniReviewPrompt, (evt) => {
         useOmniStore.getState().pushReview(evt);

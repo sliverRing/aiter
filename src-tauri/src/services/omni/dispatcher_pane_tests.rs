@@ -17,8 +17,10 @@ use crate::contracts::{
 use crate::error::{AppError, ErrorCode};
 use crate::services::env_probe::EnvService;
 use crate::services::platform::secret_store::InMemorySecretStore;
-use crate::services::pty_runner::{PtyEventSink, PtyOutputSink};
-use crate::services::pty_service::{PtyManager, PtyReadSlice, PtyRuntimeSnapshot};
+use crate::services::pty_runner::{PtyEventSink, PtyOutputSink, PtyStreamState};
+use crate::services::pty_service::{
+    PtyCommandReadSlice, PtyManager, PtyReadSlice, PtyRuntimeSnapshot,
+};
 use crate::services::ssh_service::SshHostService;
 
 #[derive(Default)]
@@ -26,9 +28,21 @@ struct PaneTestPty {
     writes: Mutex<Vec<(String, Vec<u8>)>>,
     runtimes: Mutex<HashMap<String, PtyRuntimeSnapshot>>,
     slices: Mutex<HashMap<String, PtyReadSlice>>,
+    streams: Mutex<HashMap<String, Arc<PtyStreamState>>>,
 }
 
 impl PaneTestPty {
+    fn ensure_stream(&self, pty_id: &str) -> Arc<PtyStreamState> {
+        let mut g = self
+            .streams
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Arc::clone(
+            g.entry(pty_id.to_string())
+                .or_insert_with(|| Arc::new(PtyStreamState::with_size(24, 80))),
+        )
+    }
+
     fn set_runtime(&self, snap: PtyRuntimeSnapshot) {
         if let Ok(mut g) = self.runtimes.lock() {
             g.insert(snap.pty_id.clone(), snap);
@@ -99,6 +113,45 @@ impl PtyManager for PaneTestPty {
             .ok()
             .and_then(|g| g.get(pty_id).cloned())
             .ok_or_else(|| AppError::new(ErrorCode::PtyNotFound, "missing"))
+    }
+    fn enqueue_command_id(
+        &self,
+        pty_id: &str,
+        command_id: String,
+        expected_cmdline: Option<String>,
+    ) -> Result<(), AppError> {
+        self.ensure_stream(pty_id)
+            .enqueue_command_id(command_id, expected_cmdline);
+        Ok(())
+    }
+    fn remove_pending_command_id(&self, pty_id: &str, command_id: &str) {
+        self.ensure_stream(pty_id)
+            .remove_pending_command_id(command_id);
+    }
+    fn has_pending_command_id(&self, pty_id: &str, command_id: &str) -> bool {
+        self.ensure_stream(pty_id)
+            .has_pending_command_id(command_id)
+    }
+    fn read_command_by_id(
+        &self,
+        pty_id: &str,
+        command_id: &str,
+        max_lines: usize,
+    ) -> Result<Option<PtyCommandReadSlice>, AppError> {
+        let stream = self.ensure_stream(pty_id);
+        let Some((command, lines, next_cursor, truncated, total_buffered)) =
+            stream.read_command_by_id(command_id, max_lines)
+        else {
+            return Ok(None);
+        };
+        Ok(Some(PtyCommandReadSlice {
+            pty_id: pty_id.to_string(),
+            command,
+            lines,
+            next_cursor,
+            truncated,
+            total_buffered,
+        }))
     }
     fn kill_all(&self) {}
 }
@@ -237,7 +290,14 @@ fn make_harness_with_dialogue(spawn_timeout: Duration) -> PaneDialogueHarness {
         .with_spawn_ready_timeout(spawn_timeout)
         .with_submit_delay(Duration::ZERO),
     );
-    sync_main_window(&mirror, vec![make_pane("p-1", "tab-1", Some("pty-1"))], 100);
+    sync_main_window(
+        &mirror,
+        vec![OmniPaneMirrorInput {
+            preset_id: Some("claude".to_string()),
+            ..make_pane("p-1", "tab-1", Some("pty-1"))
+        }],
+        100,
+    );
     (mirror, pty, host, dialogue, dispatcher)
 }
 
@@ -825,9 +885,230 @@ fn pane_wait_treats_idle_and_waiting_compatibly() -> Result<(), String> {
             host.as_ref(),
             "omni_pane_wait",
             &json!({ "paneId": pane_id, "until": until, "timeoutSec": 1 }),
-            &OmniRequestMeta::default(),
+            &OmniRequestMeta {
+                caller_window: Some("main".to_string()),
+                caller_pane_id: Some("p-idle".to_string()),
+                ..OmniRequestMeta::default()
+            },
         )?;
         assert_eq!(res["matched"], true, "{pane_id} -> {until}");
     }
+    Ok(())
+}
+
+#[test]
+fn external_token_blocks_self_target_spoof_and_self_shell_requires_l2() {
+    let (mirror, _pty, host, dialogue, dispatcher) = make_harness_with_dialogue(Duration::ZERO);
+    sync_main_window(
+        &mirror,
+        vec![make_pane("p-shell", "tab-1", Some("pty-shell"))],
+        150,
+    );
+
+    // 1. External token trying to spoof `caller_pane_id = p-shell` must be gated by L2 external check
+    let spoof_meta = OmniRequestMeta {
+        caller_window: Some("main".to_string()),
+        caller_pane_id: Some("p-shell".to_string()),
+        is_external_token: true,
+        ..OmniRequestMeta::default()
+    };
+    let denier = resolve_next_dialogue(&host, &dialogue, false, false);
+    let spoof_err = dispatcher
+        .dispatch(
+            host.as_ref(),
+            "omni_pane_send",
+            &json!({ "paneId": "p-shell", "text": "whoami" }),
+            &spoof_meta,
+        )
+        .err()
+        .unwrap_or_default();
+    let _ = denier.join();
+    assert!(spoof_err.contains("L2_DENIED"), "got: {spoof_err}");
+
+    // 2. Even authentic self-target on a native `shell` pane must still require l2:shell_exec
+    let self_shell_meta = OmniRequestMeta {
+        caller_window: Some("main".to_string()),
+        caller_pane_id: Some("p-shell".to_string()),
+        is_external_token: false,
+        ..OmniRequestMeta::default()
+    };
+    let shell_denier = resolve_next_dialogue(&host, &dialogue, false, false);
+    let self_err = dispatcher
+        .dispatch(
+            host.as_ref(),
+            "omni_pane_send",
+            &json!({ "paneId": "p-shell", "text": "rm -rf /tmp/x" }),
+            &self_shell_meta,
+        )
+        .err()
+        .unwrap_or_default();
+    let _ = shell_denier.join();
+    assert!(self_err.contains("L2_DENIED"), "got: {self_err}");
+}
+
+#[test]
+fn pane_read_and_wait_enforce_prod_lock_cross_window_and_busy_cap() -> Result<(), String> {
+    let (mirror, _pty, host, dialogue, dispatcher) = make_harness_with_dialogue(Duration::ZERO);
+    let mut prod_pane = make_pane("p-prod", "tab-1", Some("pty-prod"));
+    prod_pane.ssh_env_tag = Some(crate::contracts::SshEnvTag::Prod);
+    let caller_pane = OmniPaneMirrorInput {
+        preset_id: Some("claude".to_string()),
+        ..make_pane("p-ai", "tab-1", Some("pty-ai"))
+    };
+    sync_main_window(&mirror, vec![caller_pane, prod_pane], 150);
+
+    let meta = OmniRequestMeta {
+        caller_window: Some("main".to_string()),
+        caller_pane_id: Some("p-ai".to_string()),
+        ..OmniRequestMeta::default()
+    };
+    let read_err = dispatcher
+        .dispatch(
+            host.as_ref(),
+            "omni_pane_read",
+            &json!({ "paneId": "p-prod" }),
+            &meta,
+        )
+        .err()
+        .unwrap_or_default();
+    assert!(read_err.contains("PROD_PANE_LOCKED"), "got: {read_err}");
+
+    let wait_err = dispatcher
+        .dispatch(
+            host.as_ref(),
+            "omni_pane_wait",
+            &json!({ "paneId": "p-prod", "until": "idle", "timeoutSec": 1 }),
+            &meta,
+        )
+        .err()
+        .unwrap_or_default();
+    assert!(wait_err.contains("PROD_PANE_LOCKED"), "got: {wait_err}");
+
+    let cross_meta = OmniRequestMeta {
+        caller_window: Some("other-win".to_string()),
+        caller_pane_id: Some("p-other".to_string()),
+        ..OmniRequestMeta::default()
+    };
+    let denier = resolve_next_dialogue(&host, &dialogue, false, false);
+    let cross_err = dispatcher
+        .dispatch(
+            host.as_ref(),
+            "omni_pane_read",
+            &json!({ "paneId": "p-ai" }),
+            &cross_meta,
+        )
+        .err()
+        .unwrap_or_default();
+    let _ = denier.join();
+    assert!(cross_err.contains("L2_DENIED"), "got: {cross_err}");
+
+    let mut guards = Vec::new();
+    for _ in 0..super::dispatcher::MAX_BLOCKING_WAITS {
+        guards.push(
+            dialogue
+                .try_acquire_blocking_wait(super::dispatcher::MAX_BLOCKING_WAITS)
+                .ok_or("expected blocking wait slot")?,
+        );
+    }
+    let busy_err = dispatcher
+        .dispatch(
+            host.as_ref(),
+            "omni_pane_wait",
+            &json!({ "paneId": "p-ai", "until": "idle", "timeoutSec": 1 }),
+            &meta,
+        )
+        .err()
+        .unwrap_or_default();
+    assert!(busy_err.contains("BUSY"), "got: {busy_err}");
+    drop(guards);
+    Ok(())
+}
+
+#[test]
+fn pane_send_wait_and_read_correlate_exact_command_id() -> Result<(), String> {
+    let (mirror, pty, host, _dialogue, dispatcher) = make_harness_with_dialogue(Duration::ZERO);
+    let mut ai_pane = make_pane("p-ai", "tab-1", Some("pty-ai"));
+    ai_pane.preset_id = Some("codex".to_string());
+    sync_main_window(&mirror, vec![ai_pane], 160);
+    pty.set_runtime(PtyRuntimeSnapshot {
+        pty_id: "pty-ai".to_string(),
+        window_label: "main".to_string(),
+        pane_id: Some("p-ai".to_string()),
+        preset_id: Some("codex".to_string()),
+        ssh_host_id: None,
+        pid: Some(42),
+        live_cwd: Some("/tmp/repo".to_string()),
+        status: PaneStatus::Running,
+        detected_ports: vec![],
+        last_command_exit_code: None,
+        buffer_cursor: 0,
+    });
+    let meta = OmniRequestMeta {
+        caller_window: Some("main".to_string()),
+        caller_pane_id: Some("p-ai".to_string()),
+        ..OmniRequestMeta::default()
+    };
+
+    let send_res = dispatcher.dispatch(
+        host.as_ref(),
+        "omni_pane_send",
+        &json!({ "paneId": "p-ai", "text": "exit 7" }),
+        &meta,
+    )?;
+    let cmd_id = send_res["commandId"]
+        .as_str()
+        .ok_or("expected commandId on omni_pane_send")?
+        .to_string();
+
+    let stream = pty.ensure_stream("pty-ai");
+    let bg_stream = Arc::clone(&stream);
+    let bg = thread::spawn(move || {
+        use crate::services::ansi_line::TerminalLineOp;
+        thread::sleep(Duration::from_millis(30));
+        let mut ops = vec![TerminalLineOp::CommandStart {
+            cmdline: Some("exit 7".to_string()),
+        }];
+        ops.extend("boom-out".chars().map(TerminalLineOp::Text));
+        ops.push(TerminalLineOp::Newline);
+        ops.push(TerminalLineOp::CommandEnd { exit_code: Some(7) });
+        bg_stream.apply_terminal_ops(&ops);
+    });
+
+    let wait_res = dispatcher.dispatch(
+        host.as_ref(),
+        "omni_pane_wait",
+        &json!({ "paneId": "p-ai", "commandId": &cmd_id, "timeoutSec": 5 }),
+        &meta,
+    )?;
+    let _ = bg.join();
+    assert_eq!(wait_res["matched"], true);
+    assert_eq!(wait_res["commandId"], cmd_id);
+    assert_eq!(wait_res["lastCommandExitCode"], 7);
+    assert_eq!(wait_res["command"]["exitCode"], 7);
+    assert_eq!(wait_res["tailLines"], json!(["boom-out"]));
+
+    let read_res = dispatcher.dispatch(
+        host.as_ref(),
+        "omni_pane_read",
+        &json!({ "paneId": "p-ai", "commandId": &cmd_id }),
+        &meta,
+    )?;
+    assert_eq!(read_res["command"]["commandId"], cmd_id);
+    assert_eq!(read_res["command"]["exitCode"], 7);
+    assert_eq!(read_res["lines"], json!(["boom-out"]));
+
+    let missing_err = dispatcher
+        .dispatch(
+            host.as_ref(),
+            "omni_pane_read",
+            &json!({ "paneId": "p-ai", "commandId": "cmd-does-not-exist" }),
+            &meta,
+        )
+        .err()
+        .unwrap_or_default();
+    assert!(
+        missing_err.contains("COMMAND_NOT_FOUND"),
+        "got: {missing_err}"
+    );
     Ok(())
 }

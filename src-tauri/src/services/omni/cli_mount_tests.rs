@@ -149,6 +149,10 @@ fn claude_auto_mount_creates_0600_mcp_config_and_respects_strict_flag() -> Resul
         "pane-99"
     );
     assert_eq!(
+        parsed["mcpServers"]["aiter"]["env"]["AITER_CTL_TOKEN"],
+        "tok-xyz"
+    );
+    assert_eq!(
         parsed["mcpServers"]["aiter"]["args"],
         serde_json::json!(["--window", "main", "--pane", "pane-99"])
     );
@@ -235,9 +239,10 @@ fn codex_and_opencode_auto_mounts_are_lossless_and_idempotent() -> Result<(), St
     )
     .map_err(|e| e.to_string())?;
     assert_eq!(oc_json["mcp"]["aiter"]["type"], "local");
-    assert!(oc_json["mcp"]["aiter"]["environment"]
-        .get("AITER_CTL_TOKEN")
-        .is_none());
+    assert_eq!(
+        oc_json["mcp"]["aiter"]["environment"]["AITER_CTL_TOKEN"],
+        "tok-xyz"
+    );
     assert_eq!(
         oc_json["mcp"]["aiter"]["environment"]["AITER_PANE_ID"],
         "pane-99"

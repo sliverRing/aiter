@@ -1,5 +1,7 @@
-use std::collections::{HashMap, HashSet};
-use std::sync::{mpsc, Mutex};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use crate::contracts::{
     OmniDialogueAskResult, OmniDialogueReplyRequest, OmniLspQueryReplyRequest, OmniLspQueryResult,
@@ -39,6 +41,24 @@ impl DialogueState {
             .push(request_id.to_string());
     }
 
+    fn ensure_request_owner(
+        &self,
+        req_id: &str,
+        expected_window: Option<&str>,
+    ) -> Result<(), AppError> {
+        let Some(caller) = expected_window else {
+            return Ok(());
+        };
+        if let Some(owner) = self.request_windows.get(req_id) {
+            if owner != caller {
+                return Err(AppError::new(
+                    ErrorCode::PathOutOfBounds,
+                    format!("Request `{req_id}` belongs to window `{owner}`, not `{caller}`"),
+                ));
+            }
+        }
+        Ok(())
+    }
     fn untrack_request(&mut self, request_id: &str) -> (Option<String>, Option<String>) {
         let window_label = self.request_windows.remove(request_id);
         let scope = self.request_scopes.remove(request_id);
@@ -57,16 +77,44 @@ impl DialogueState {
     }
 }
 
+/// Guard for bounded concurrent blocking Omni waits across all worker threads.
+pub struct BlockingWaitGuard(Arc<AtomicUsize>);
+
+impl Drop for BlockingWaitGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 /// Phase 2 原生 UI 交互阻塞代理：管理等待池、会话授权缓存与窗口清理取消
 #[derive(Default)]
 pub struct OmniDialogueBroker {
     inner: Mutex<DialogueState>,
+    active_blocking_waits: Arc<AtomicUsize>,
 }
 
 impl OmniDialogueBroker {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn try_acquire_blocking_wait(&self, limit: usize) -> Option<BlockingWaitGuard> {
+        let mut cur = self.active_blocking_waits.load(Ordering::Acquire);
+        loop {
+            if cur >= limit {
+                return None;
+            }
+            match self.active_blocking_waits.compare_exchange_weak(
+                cur,
+                cur + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Some(BlockingWaitGuard(Arc::clone(&self.active_blocking_waits))),
+                Err(actual) => cur = actual,
+            }
+        }
     }
 
     #[cfg(test)]
@@ -139,6 +187,22 @@ impl OmniDialogueBroker {
     /// # Errors
     /// 请求不存在或已过期时返回 `InvalidInput`
     pub fn resolve_ask(&self, reply: OmniDialogueReplyRequest) -> Result<(), AppError> {
+        self.resolve_ask_inner(None, reply)
+    }
+
+    pub fn resolve_ask_from_window(
+        &self,
+        caller_window: &str,
+        reply: OmniDialogueReplyRequest,
+    ) -> Result<(), AppError> {
+        self.resolve_ask_inner(Some(caller_window), reply)
+    }
+
+    fn resolve_ask_inner(
+        &self,
+        expected_window: Option<&str>,
+        reply: OmniDialogueReplyRequest,
+    ) -> Result<(), AppError> {
         let req_id = reply.request_id.trim().to_string();
         if req_id.is_empty() {
             return Err(AppError::new(
@@ -152,6 +216,7 @@ impl OmniDialogueBroker {
                 "omni dialogue broker lock poisoned",
             )
         })?;
+        guard.ensure_request_owner(&req_id, expected_window)?;
         let tx = guard.pending_asks.remove(&req_id).ok_or_else(|| {
             AppError::new(
                 ErrorCode::InvalidInput,
@@ -159,19 +224,16 @@ impl OmniDialogueBroker {
             )
         })?;
         let (window_label, stored_scope) = guard.untrack_request(&req_id);
-        let granted_for_session = reply.approved && reply.grant_for_session;
-        if granted_for_session {
-            let effective_scope = reply
-                .grant_scope
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .or(stored_scope);
-            if let (Some(win), Some(scope)) = (window_label, effective_scope) {
+        let granted_for_session = if reply.approved && reply.grant_for_session {
+            if let (Some(win), Some(scope)) = (window_label, stored_scope) {
                 guard.session_grants.insert((win, scope));
+                true
+            } else {
+                false
             }
-        }
+        } else {
+            false
+        };
         drop(guard);
 
         let mut selected_option_ids: Vec<String> = reply
@@ -250,6 +312,22 @@ impl OmniDialogueBroker {
     /// # Errors
     /// 请求不存在或已过期时返回 `InvalidInput`
     pub fn resolve_review(&self, reply: OmniReviewReplyRequest) -> Result<(), AppError> {
+        self.resolve_review_inner(None, reply)
+    }
+
+    pub fn resolve_review_from_window(
+        &self,
+        caller_window: &str,
+        reply: OmniReviewReplyRequest,
+    ) -> Result<(), AppError> {
+        self.resolve_review_inner(Some(caller_window), reply)
+    }
+
+    fn resolve_review_inner(
+        &self,
+        expected_window: Option<&str>,
+        reply: OmniReviewReplyRequest,
+    ) -> Result<(), AppError> {
         let req_id = reply.request_id.trim().to_string();
         if req_id.is_empty() {
             return Err(AppError::new(
@@ -263,6 +341,7 @@ impl OmniDialogueBroker {
                 "omni dialogue broker lock poisoned",
             )
         })?;
+        guard.ensure_request_owner(&req_id, expected_window)?;
         let tx = guard.pending_reviews.remove(&req_id).ok_or_else(|| {
             AppError::new(ErrorCode::InvalidInput, "pending review request not found")
         })?;
@@ -329,6 +408,22 @@ impl OmniDialogueBroker {
     /// # Errors
     /// 请求不存在或已过期时返回 `InvalidInput`
     pub fn resolve_lsp_query(&self, reply: OmniLspQueryReplyRequest) -> Result<(), AppError> {
+        self.resolve_lsp_query_inner(None, reply)
+    }
+
+    pub fn resolve_lsp_query_from_window(
+        &self,
+        caller_window: &str,
+        reply: OmniLspQueryReplyRequest,
+    ) -> Result<(), AppError> {
+        self.resolve_lsp_query_inner(Some(caller_window), reply)
+    }
+
+    fn resolve_lsp_query_inner(
+        &self,
+        expected_window: Option<&str>,
+        reply: OmniLspQueryReplyRequest,
+    ) -> Result<(), AppError> {
         let req_id = reply.request_id.trim().to_string();
         if req_id.is_empty() {
             return Err(AppError::new(
@@ -342,6 +437,7 @@ impl OmniDialogueBroker {
                 "omni dialogue broker lock poisoned",
             )
         })?;
+        guard.ensure_request_owner(&req_id, expected_window)?;
         let tx = guard.pending_lsp_queries.remove(&req_id).ok_or_else(|| {
             AppError::new(
                 ErrorCode::InvalidInput,
@@ -392,50 +488,55 @@ impl OmniDialogueBroker {
     }
 
     pub fn cancel_by_external_id(&self, external_id: &str) -> bool {
+        self.cancel_by_external_id_with_target(external_id)
+            .is_some()
+    }
+
+    /// Cancels a pending request by MCP external ID and returns `(window_label, request_id, is_ui_prompt)`.
+    pub fn cancel_by_external_id_with_target(
+        &self,
+        external_id: &str,
+    ) -> Option<(Option<String>, String, bool)> {
         let ext = external_id.trim();
         if ext.is_empty() {
-            return false;
+            return None;
         }
-        let Ok(mut guard) = self.inner.lock() else {
-            return false;
-        };
-        let Some(req_id) = guard.external_to_internal.remove(ext) else {
-            return false;
-        };
+        let mut guard = self.inner.lock().ok()?;
+        let req_id = guard.external_to_internal.remove(ext)?;
         let ask_tx = guard.pending_asks.remove(&req_id);
         let review_tx = guard.pending_reviews.remove(&req_id);
         let lsp_tx = guard.pending_lsp_queries.remove(&req_id);
-        let _ = guard.untrack_request(&req_id);
+        let (window_label, _) = guard.untrack_request(&req_id);
         drop(guard);
 
         if let Some(tx) = ask_tx {
             let _ = tx.send(OmniDialogueAskResult {
-                request_id: req_id,
+                request_id: req_id.clone(),
                 cancelled: true,
                 ..Default::default()
             });
-            return true;
+            return Some((window_label, req_id, true));
         }
         if let Some(tx) = review_tx {
             let _ = tx.send(OmniReviewResult {
-                request_id: req_id,
+                request_id: req_id.clone(),
                 approved: false,
                 summary_comment: None,
                 line_comments: Vec::new(),
                 timed_out: false,
                 cancelled: true,
             });
-            return true;
+            return Some((window_label, req_id, true));
         }
         if let Some(tx) = lsp_tx {
             let _ = tx.send(OmniLspQueryResult {
-                request_id: req_id,
+                request_id: req_id.clone(),
                 error: Some("CANCELLED: LSP query cancelled".to_string()),
                 ..Default::default()
             });
-            return true;
+            return Some((window_label, req_id, false));
         }
-        false
+        None
     }
 
     /// 窗口关闭/清理时取消该窗口下所有挂起提问与审阅，并清理会话授权
@@ -456,6 +557,9 @@ impl OmniDialogueBroker {
         for id in ids {
             guard.request_windows.remove(&id);
             guard.request_scopes.remove(&id);
+            if let Some(ext) = guard.internal_to_external.remove(&id) {
+                guard.external_to_internal.remove(&ext);
+            }
             if let Some(tx) = guard.pending_asks.remove(&id) {
                 ask_senders.push((id, tx));
             } else if let Some(tx) = guard.pending_reviews.remove(&id) {
@@ -536,5 +640,102 @@ impl OmniDialogueBroker {
             });
         }
         cancelled_count
+    }
+}
+
+const CANCEL_RECENT_TTL: Duration = Duration::from_secs(10);
+const CANCEL_RECENT_CAP: usize = 64;
+
+#[derive(Default)]
+pub struct CancelRegistry {
+    active: HashMap<String, Arc<AtomicBool>>,
+    recently_cancelled: VecDeque<(String, Instant)>,
+}
+
+pub type OmniCancelRegistry = Arc<Mutex<CancelRegistry>>;
+
+#[must_use]
+pub fn new_cancel_registry() -> OmniCancelRegistry {
+    Arc::new(Mutex::new(CancelRegistry::default()))
+}
+
+impl CancelRegistry {
+    fn prune_recent(&mut self, now: Instant) {
+        while self
+            .recently_cancelled
+            .front()
+            .is_some_and(|(_, ts)| now.saturating_duration_since(*ts) > CANCEL_RECENT_TTL)
+        {
+            self.recently_cancelled.pop_front();
+        }
+        while self.recently_cancelled.len() > CANCEL_RECENT_CAP {
+            self.recently_cancelled.pop_front();
+        }
+    }
+
+    pub(super) fn register(
+        registry: &Arc<Mutex<Self>>,
+        external_id: Option<&str>,
+    ) -> RequestCancelGuard {
+        let Some(ext) = external_id.map(str::trim).filter(|s| !s.is_empty()) else {
+            return RequestCancelGuard {
+                registry: Arc::clone(registry),
+                ext_id: None,
+                flag: Arc::new(AtomicBool::new(false)),
+            };
+        };
+        let now = Instant::now();
+        let flag = Arc::new(AtomicBool::new(false));
+        if let Ok(mut guard) = registry.lock() {
+            guard.prune_recent(now);
+            if guard.recently_cancelled.iter().any(|(id, _)| id == ext) {
+                flag.store(true, Ordering::Release);
+            } else {
+                guard.active.insert(ext.to_string(), Arc::clone(&flag));
+            }
+        }
+        RequestCancelGuard {
+            registry: Arc::clone(registry),
+            ext_id: Some(ext.to_string()),
+            flag,
+        }
+    }
+
+    pub(super) fn cancel(registry: &Arc<Mutex<Self>>, external_id: &str) -> bool {
+        if let Ok(mut guard) = registry.lock() {
+            let now = Instant::now();
+            guard.prune_recent(now);
+            guard
+                .recently_cancelled
+                .push_back((external_id.to_string(), now));
+            guard.prune_recent(now);
+            if let Some(flag) = guard.active.get(external_id) {
+                flag.store(true, Ordering::Release);
+                return true;
+            }
+        }
+        false
+    }
+}
+
+pub(super) struct RequestCancelGuard {
+    registry: Arc<Mutex<CancelRegistry>>,
+    ext_id: Option<String>,
+    flag: Arc<AtomicBool>,
+}
+
+impl RequestCancelGuard {
+    pub(super) fn flag(&self) -> &AtomicBool {
+        &self.flag
+    }
+}
+
+impl Drop for RequestCancelGuard {
+    fn drop(&mut self) {
+        if let Some(ref ext) = self.ext_id {
+            if let Ok(mut guard) = self.registry.lock() {
+                guard.active.remove(ext);
+            }
+        }
     }
 }

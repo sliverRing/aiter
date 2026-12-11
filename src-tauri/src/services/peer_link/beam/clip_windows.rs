@@ -62,12 +62,29 @@ fn read_image_from_open_clipboard() -> Option<ImageData<'static>> {
     None
 }
 
+fn open_clipboard_with_backoff() -> Result<Clipboard, arboard::Error> {
+    let mut last_err = None;
+    for delay_ms in [0_u64, 15, 35, 70] {
+        if delay_ms > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+        }
+        match Clipboard::new_attempts(10) {
+            Ok(session) => return Ok(session),
+            Err(err) => last_err = Some(err),
+        }
+    }
+    Err(arboard::Error::Unknown {
+        description: format!(
+            "OpenClipboard failed: {}",
+            last_err.map_or_else(|| "busy".to_string(), |e| e.to_string())
+        ),
+    })
+}
+
 pub(super) fn read_snapshot(include_image: bool) -> Result<ClipSnapshot, arboard::Error> {
     let (mut snapshot, try_dibv5_fallback) = {
         let _guard = host();
-        let _session = Clipboard::new_attempts(10).map_err(|err| arboard::Error::Unknown {
-            description: format!("OpenClipboard failed: {err}"),
-        })?;
+        let _session = open_clipboard_with_backoff()?;
         let mut files: Vec<PathBuf> = Vec::new();
         let _ = formats::FileList.read_clipboard(&mut files);
 
@@ -103,7 +120,7 @@ pub(super) fn read_snapshot(include_image: bool) -> Result<ClipSnapshot, arboard
     };
 
     if snapshot.image.is_none() && try_dibv5_fallback {
-        snapshot.image = with_clipboard(|cb| cb.get_image())
+        snapshot.image = with_clipboard(arboard::Clipboard::get_image)
             .ok()
             .filter(|img| img.width > 0 && img.height > 0);
     }
@@ -120,9 +137,7 @@ pub(super) fn write_formats(
         return Err(arboard::Error::ContentNotAvailable);
     }
     let _guard = host();
-    let _session = Clipboard::new_attempts(10).map_err(|err| arboard::Error::Unknown {
-        description: format!("OpenClipboard failed: {err}"),
-    })?;
+    let _session = open_clipboard_with_backoff()?;
     raw::empty().map_err(|err| arboard::Error::Unknown {
         description: format!("EmptyClipboard failed: {err}"),
     })?;

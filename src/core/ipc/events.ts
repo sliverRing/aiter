@@ -12,6 +12,7 @@ import type {
   LoginStartupStatus,
   LspRpcRecvEvent,
   OmniActionEvent,
+  OmniDialogueDismissEvent,
   OmniDialoguePromptEvent,
   OmniLspQueryEvent,
   OmniNotifyEvent,
@@ -162,6 +163,14 @@ export async function onOmniDialoguePrompt(
   handler: (event: OmniDialoguePromptEvent) => void,
 ): Promise<UnlistenFn> {
   return getCurrentWindow().listen<OmniDialoguePromptEvent>('omni-dialogue-prompt', (e) =>
+    handler(e.payload),
+  );
+}
+
+export async function onOmniDialogueDismissed(
+  handler: (event: OmniDialogueDismissEvent) => void,
+): Promise<UnlistenFn> {
+  return getCurrentWindow().listen<OmniDialogueDismissEvent>('omni-dialogue-dismissed', (e) =>
     handler(e.payload),
   );
 }

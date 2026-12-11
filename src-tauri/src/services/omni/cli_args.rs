@@ -236,6 +236,7 @@ fn parse_pane_read(args: &[String]) -> Result<ParsedOmniCliCommand, String> {
     let mut context_lines: Option<u64> = None;
     let mut last_command = false;
     let mut recent_commands: Option<u64> = None;
+    let mut command_id: Option<String> = None;
     let mut idx = 0usize;
     while idx < args.len() {
         match args[idx].as_str() {
@@ -246,6 +247,9 @@ fn parse_pane_read(args: &[String]) -> Result<ParsedOmniCliCommand, String> {
             "--last-command" => last_command = true,
             "--recent-commands" => {
                 recent_commands = Some(take_flag_u64(args, &mut idx, "--recent-commands")?);
+            }
+            "--command-id" => {
+                command_id = Some(take_flag_value(args, &mut idx, "--command-id")?);
             }
             "--json" => {}
             val if val.starts_with('-') => return Err(format!("Unknown pane read flag: {val}")),
@@ -270,6 +274,7 @@ fn parse_pane_read(args: &[String]) -> Result<ParsedOmniCliCommand, String> {
             "contextLines": context_lines,
             "lastCommand": last_command,
             "recentCommands": recent_commands,
+            "commandId": command_id,
         }),
     })
 }
@@ -344,6 +349,7 @@ fn parse_pane_wait(args: &[String]) -> Result<ParsedOmniCliCommand, String> {
     let mut pane_id: Option<String> = None;
     let mut until: Option<String> = None;
     let mut pattern: Option<String> = None;
+    let mut command_id: Option<String> = None;
     let mut since_cursor: Option<u64> = None;
     let mut timeout: Option<u64> = None;
     let mut idx = 0usize;
@@ -351,6 +357,9 @@ fn parse_pane_wait(args: &[String]) -> Result<ParsedOmniCliCommand, String> {
         match args[idx].as_str() {
             "--until" => until = Some(take_flag_value(args, &mut idx, "--until")?),
             "--pattern" => pattern = Some(take_flag_value(args, &mut idx, "--pattern")?),
+            "--command-id" => {
+                command_id = Some(take_flag_value(args, &mut idx, "--command-id")?);
+            }
             "--since" => since_cursor = Some(take_flag_u64(args, &mut idx, "--since")?),
             "--timeout" => timeout = Some(take_flag_u64(args, &mut idx, "--timeout")?),
             "--json" => {}
@@ -372,6 +381,7 @@ fn parse_pane_wait(args: &[String]) -> Result<ParsedOmniCliCommand, String> {
             "paneId": pane_id,
             "until": until,
             "pattern": pattern,
+            "commandId": command_id,
             "sinceCursor": since_cursor,
             "timeoutSec": timeout,
         }),

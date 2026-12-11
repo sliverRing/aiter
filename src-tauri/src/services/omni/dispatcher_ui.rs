@@ -5,9 +5,9 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::contracts::{
-    OmniActionEvent, OmniDialogueAskResult, OmniDialogueKind, OmniDialogueOption,
-    OmniDialoguePromptEvent, OmniNotifyEvent, OmniPaneSnapshot, OmniReviewPromptEvent,
-    OmniReviewResult, OmniWindowSnapshot, PaneStatus,
+    OmniActionEvent, OmniDialogueAskResult, OmniDialogueDismissEvent, OmniDialogueKind,
+    OmniDialogueOption, OmniDialoguePromptEvent, OmniNotifyEvent, OmniPaneSnapshot,
+    OmniReviewPromptEvent, OmniReviewResult, OmniWindowSnapshot, PaneStatus,
 };
 use crate::services::{git_ops, git_service};
 
@@ -110,6 +110,7 @@ struct ConfirmDialogueSpec<'a> {
     body: &'a str,
     allow_label: &'a str,
     deny_label: &'a str,
+    external_id: Option<&'a str>,
 }
 
 impl OmniDispatcher {
@@ -118,6 +119,18 @@ impl OmniDispatcher {
         host: &dyn OmniHostBridge,
         spec: &ConfirmDialogueSpec<'_>,
     ) -> Result<bool, String> {
+        let _wait_guard = self.acquire_blocking_wait()?;
+        let cancel_guard = self.register_request_cancel(spec.external_id);
+        if cancel_guard
+            .flag()
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            self.dialogue.finish_ask_timeout(&spec.request_id);
+            return Err("CANCELLED: Operation cancelled by user".to_string());
+        }
+        if let Some(ext) = spec.external_id {
+            self.dialogue.bind_external_id(ext, &spec.request_id);
+        }
         let prompt = OmniDialoguePromptEvent {
             request_id: spec.request_id.clone(),
             pane_id: spec.pane_id.map(str::to_string),
@@ -154,6 +167,12 @@ impl OmniDispatcher {
             Ok(_) => Ok(false),
             Err(_) => {
                 self.dialogue.finish_ask_timeout(&spec.request_id);
+                let _ = host.emit_omni_dialogue_dismissed(
+                    spec.window_label,
+                    OmniDialogueDismissEvent {
+                        request_id: spec.request_id.clone(),
+                    },
+                );
                 Err(format!(
                     "L2_TIMEOUT: Confirmation timed out for {}",
                     spec.title
@@ -162,6 +181,7 @@ impl OmniDispatcher {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn request_l2_confirmation(
         &self,
         host: &dyn OmniHostBridge,
@@ -170,6 +190,7 @@ impl OmniDispatcher {
         pane_id: Option<&str>,
         title: &str,
         body: &str,
+        external_id: Option<&str>,
     ) -> Result<(), String> {
         if self.dialogue.has_session_grant(window_label, grant_scope) {
             return Ok(());
@@ -195,6 +216,7 @@ impl OmniDispatcher {
                 body,
                 allow_label,
                 deny_label,
+                external_id,
             },
         )?;
         if approved {
@@ -210,6 +232,7 @@ impl OmniDispatcher {
         window_label: &str,
         pane_id: Option<&str>,
         current_hops: u32,
+        external_id: Option<&str>,
     ) -> Result<(), String> {
         let request_id = format!("hop-{}", &Uuid::new_v4().simple().to_string()[..12]);
         let rx = self
@@ -243,6 +266,7 @@ impl OmniDispatcher {
                 body,
                 allow_label,
                 deny_label,
+                external_id,
             },
         )?;
         if approved {
@@ -300,6 +324,7 @@ impl OmniDispatcher {
                 },
             );
         }
+        let _wait_guard = self.acquire_blocking_wait()?;
         let secs = parse_timeout_secs(params);
         let timeout = Duration::from_secs(secs);
         let request_id = format!("ask-{}", &Uuid::new_v4().simple().to_string()[..12]);
@@ -333,6 +358,12 @@ impl OmniDispatcher {
             reply
         } else {
             self.dialogue.finish_ask_timeout(&request_id);
+            let _ = host.emit_omni_dialogue_dismissed(
+                &target,
+                OmniDialogueDismissEvent {
+                    request_id: request_id.clone(),
+                },
+            );
             OmniDialogueAskResult {
                 request_id,
                 timed_out: true,
@@ -355,6 +386,7 @@ impl OmniDispatcher {
         )?;
         self.ensure_same_window(host, &target, meta, None, "Opening user review panel")?;
         let spec = self.resolve_review_targets(host, &target, params)?;
+        let _wait_guard = self.acquire_blocking_wait()?;
         let summary = non_empty_arg(params, "summary");
         let secs = parse_timeout_secs(params);
         let timeout = Duration::from_secs(secs);
@@ -388,6 +420,12 @@ impl OmniDispatcher {
             reply
         } else {
             self.dialogue.finish_review_timeout(&request_id);
+            let _ = host.emit_omni_dialogue_dismissed(
+                &target,
+                OmniDialogueDismissEvent {
+                    request_id: request_id.clone(),
+                },
+            );
             OmniReviewResult {
                 request_id,
                 timed_out: true,
@@ -468,6 +506,13 @@ impl OmniDispatcher {
                     non_empty_arg(params, "windowLabel").as_deref(),
                     meta,
                 )?;
+                self.ensure_same_window(
+                    host,
+                    &target,
+                    meta,
+                    meta.caller_pane_id.as_deref(),
+                    "focus window",
+                )?;
                 host.focus_window(&target)?;
                 Ok(json!({ "windowLabel": target, "action": "focus" }))
             }
@@ -526,6 +571,7 @@ impl OmniDispatcher {
                     meta.caller_pane_id.as_deref(),
                     title,
                     body,
+                    meta.mcp_request_id.as_deref(),
                 )?;
                 host.emit_omni_action(
                     &target,
@@ -611,6 +657,7 @@ impl OmniDispatcher {
         win: &OmniWindowSnapshot,
         pane: &OmniPaneSnapshot,
         pane_id: &str,
+        external_id: Option<&str>,
     ) -> Result<bool, String> {
         let Some(wt_root) = pane
             .worktree_root
@@ -648,6 +695,7 @@ impl OmniDispatcher {
                 Some(pane_id),
                 title,
                 body,
+                external_id,
             )?;
         }
         git_ops::remove_worktree_with_env(&project_root, wt_root, is_dirty, Some(env_map))
@@ -704,10 +752,17 @@ impl OmniDispatcher {
                 Some(&pane_id),
                 title,
                 body,
+                meta.mcp_request_id.as_deref(),
             )?;
         }
         let worktree_removed = if remove_worktree {
-            self.maybe_remove_pane_worktree(host, &win, &pane, &pane_id)?
+            self.maybe_remove_pane_worktree(
+                host,
+                &win,
+                &pane,
+                &pane_id,
+                meta.mcp_request_id.as_deref(),
+            )?
         } else {
             false
         };

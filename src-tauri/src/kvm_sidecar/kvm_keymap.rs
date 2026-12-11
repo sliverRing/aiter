@@ -390,29 +390,132 @@ pub const fn is_win_altgr_synthetic_lctrl(vk: u16, scan: u32, extended: bool) ->
     (vk == 0xA2 || vk == 0x11) && scan == 0x21D && !extended
 }
 
+/// Maps physical Windows AT Set 1 scan code + `LLKHF_EXTENDED` flag to USB HID Usage (`u16`).
+/// Using hardware scan codes keeps AZERTY, QWERTZ, Colemak, Dvorak, ISO and JIS layouts aligned.
+#[allow(clippy::too_many_lines)]
+pub const fn win_scancode_to_hid(scan: u16, extended: bool) -> Option<u16> {
+    let hid = match (scan, extended) {
+        (0x1E, false) => 0x04,                        // A
+        (0x30, false) => 0x05,                        // B
+        (0x2E, false) => 0x06,                        // C
+        (0x20, false) => 0x07,                        // D
+        (0x12, false) => 0x08,                        // E
+        (0x21, false) => 0x09,                        // F
+        (0x22, false) => 0x0A,                        // G
+        (0x23, false) => 0x0B,                        // H
+        (0x17, false) => 0x0C,                        // I
+        (0x24, false) => 0x0D,                        // J
+        (0x25, false) => 0x0E,                        // K
+        (0x26, false) => 0x0F,                        // L
+        (0x32, false) => 0x10,                        // M
+        (0x31, false) => 0x11,                        // N
+        (0x18, false) => 0x12,                        // O
+        (0x19, false) => 0x13,                        // P
+        (0x10, false) => 0x14,                        // Q
+        (0x13, false) => 0x15,                        // R
+        (0x1F, false) => 0x16,                        // S
+        (0x14, false) => 0x17,                        // T
+        (0x16, false) => 0x18,                        // U
+        (0x2F, false) => 0x19,                        // V
+        (0x11, false) => 0x1A,                        // W
+        (0x2D, false) => 0x1B,                        // X
+        (0x15, false) => 0x1C,                        // Y
+        (0x2C, false) => 0x1D,                        // Z
+        (0x02..=0x0A, false) => 0x1E + (scan - 0x02), // 1..9
+        (0x0B, false) => 0x27,                        // 0
+        (0x1C, false) => 0x28,                        // Enter
+        (0x01, false) => 0x29,                        // Escape
+        (0x0E, false) => 0x2A,                        // Backspace
+        (0x0F, false) => 0x2B,                        // Tab
+        (0x39, false) => 0x2C,                        // Space
+        (0x0C, false) => 0x2D,                        // -
+        (0x0D, false) => 0x2E,                        // =
+        (0x1A, false) => 0x2F,                        // [
+        (0x1B, false) => 0x30,                        // ]
+        (0x2B, false) => 0x31,                        // \
+        (0x27, false) => 0x33,                        // ;
+        (0x28, false) => 0x34,                        // '
+        (0x29, false) => 0x35,                        // `
+        (0x33, false) => 0x36,                        // ,
+        (0x34, false) => 0x37,                        // .
+        (0x35, false) => 0x38,                        // /
+        (0x3A, false) => 0x39,                        // CapsLock
+        (0x3B..=0x44, false) => 0x3A + (scan - 0x3B), // F1..F10
+        (0x57, false) => 0x44,                        // F11
+        (0x58, false) => 0x45,                        // F12
+        (0x37, true) => 0x46,                         // PrintScreen
+        (0x46, false) => 0x47,                        // ScrollLock
+        (0x52, true) => 0x49,                         // Insert
+        (0x47, true) => 0x4A,                         // Home
+        (0x49, true) => 0x4B,                         // PageUp
+        (0x53, true) => 0x4C,                         // Delete
+        (0x4F, true) => 0x4D,                         // End
+        (0x51, true) => 0x4E,                         // PageDown
+        (0x4D, true) => 0x4F,                         // Right
+        (0x4B, true) => 0x50,                         // Left
+        (0x50, true) => 0x51,                         // Down
+        (0x48, true) => 0x52,                         // Up
+        (0x45, true) => 0x53,                         // NumLock
+        (0x35, true) => 0x54,                         // Keypad /
+        (0x37, false) => 0x55,                        // Keypad *
+        (0x4A, false) => 0x56,                        // Keypad -
+        (0x4E, false) => 0x57,                        // Keypad +
+        (0x1C, true) => 0x58,                         // Keypad Enter
+        (0x4F, false) => 0x59,                        // Keypad 1
+        (0x50, false) => 0x5A,                        // Keypad 2
+        (0x51, false) => 0x5B,                        // Keypad 3
+        (0x4B, false) => 0x5C,                        // Keypad 4
+        (0x4C, false) => 0x5D,                        // Keypad 5
+        (0x4D, false) => 0x5E,                        // Keypad 6
+        (0x47, false) => 0x5F,                        // Keypad 7
+        (0x48, false) => 0x60,                        // Keypad 8
+        (0x49, false) => 0x61,                        // Keypad 9
+        (0x52, false) => 0x62,                        // Keypad 0
+        (0x53, false) => 0x63,                        // Keypad .
+        (0x56, false) => 0x64,                        // ISO \ / |
+        (0x5D, true) => 0x65,                         // Menu / Apps
+        (0x59, false) => 0x67,                        // Keypad =
+        (0x64..=0x6E, false) => 0x68 + (scan - 0x64), // F13..F23
+        (0x76, false) => 0x73,                        // F24
+        (0x20, true) => 0x7F,                         // Volume Mute
+        (0x30, true) => 0x80,                         // Volume Up
+        (0x2E, true) => 0x81,                         // Volume Down
+        (0x73, false) => 0x87,                        // JIS _ / ABNT C1
+        (0x7D, false) => 0x89,                        // JIS Yen
+        (0x70, false) => 0x90,                        // Kana / Hangul
+        (0x79, false) => 0x91,                        // Hanja / Eisu
+        (0x19, true) => 0x0CB5,                       // Next Track
+        (0x10, true) => 0x0CB6,                       // Previous Track
+        (0x24, true) => 0x0CB7,                       // Stop
+        (0x22, true) => 0x0CCD,                       // Play / Pause
+        (0x1D, false) => 0xE0,                        // Left Ctrl
+        (0x2A, false) => 0xE1,                        // Left Shift
+        (0x38, false) => 0xE2,                        // Left Alt
+        (0x5B, true) => 0xE3,                         // Left Win
+        (0x1D, true) => 0xE4,                         // Right Ctrl
+        (0x36, false) => 0xE5,                        // Right Shift
+        (0x38, true) => 0xE6,                         // Right Alt
+        (0x5C, true) => 0xE7,                         // Right Win
+        _ => return None,
+    };
+    Some(hid)
+}
+
 pub const fn win_hook_key_to_hid(vk: u16, scan: u32, extended: bool) -> Option<u16> {
     if is_win_altgr_synthetic_lctrl(vk, scan, extended) {
         return None;
     }
-    match vk {
-        0x10 if scan == 0x36 => Some(0xe5), // generic Shift with the right Shift scan code
-        0x11 if extended => Some(0xe4),     // generic Control with the E0 prefix
-        0x12 if extended => Some(0xe6),     // generic Alt with the E0 prefix
-        0x0D if extended => Some(0x58),     // Keypad Enter carries E0
-        0xDC if scan == 0x7D => Some(0x89), // JIS Yen
-        0x0C => Some(0x5D),                 // Keypad 5 with NumLock off
-        0x2D if !extended => Some(0x62),    // Keypad 0 with NumLock off
-        0x2E if !extended => Some(0x63),    // Keypad . with NumLock off
-        0x23 if !extended => Some(0x59),    // Keypad 1 with NumLock off
-        0x28 if !extended => Some(0x5A),    // Keypad 2 with NumLock off
-        0x22 if !extended => Some(0x5B),    // Keypad 3 with NumLock off
-        0x25 if !extended => Some(0x5C),    // Keypad 4 with NumLock off
-        0x27 if !extended => Some(0x5E),    // Keypad 6 with NumLock off
-        0x24 if !extended => Some(0x5F),    // Keypad 7 with NumLock off
-        0x26 if !extended => Some(0x60),    // Keypad 8 with NumLock off
-        0x21 if !extended => Some(0x61),    // Keypad 9 with NumLock off
-        _ => win_vk_to_hid(vk),
+    // Pause has an E1 prefix sequence rather than a standard 1-byte scan code.
+    if vk == 0x13 {
+        return Some(0x48);
     }
+    if scan > 0 && scan <= 0xFF {
+        #[allow(clippy::cast_possible_truncation)]
+        if let Some(hid) = win_scancode_to_hid(scan as u16, extended) {
+            return Some(hid);
+        }
+    }
+    win_vk_to_hid(vk)
 }
 
 pub const fn hid_to_win_vk(hid: u16) -> Option<u16> {
@@ -548,197 +651,42 @@ pub const fn hid_to_win_key_spec(hid: u16) -> Option<WinKeySpec> {
     Some(spec)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use aiter_lib::contracts::KvmModifierProfile;
-    use aiter_lib::services::peer_link::kvm_pointer::Point;
-    use aiter_lib::services::peer_link::kvm_wire::{
-        map_hid_for_profile, map_modifiers_for_profile, HELD_MODIFIERS,
-    };
-    use std::collections::BTreeSet;
-
-    #[test]
-    fn held_macos_modifiers_enter_windows_and_release_on_their_own_side() -> Result<(), &'static str>
-    {
-        let pointer = PointerSample {
-            capture: 1,
-            seq: 0,
-            point: Point::default(),
-        };
-        for profile in [KvmModifierProfile::Native, KvmModifierProfile::MacIntuition] {
-            for mac_keys in [&[60][..], &[56, 60], &[61], &[62], &[55, 54], &[59, 62]] {
-                let held = ModifierKeys::from_pressed(|hid| {
-                    hid_to_macos_keycode(hid).is_some_and(|kc| mac_keys.contains(&kc))
-                });
-                let mut windows_keys = BTreeSet::new();
-                for frame in held.entry_frames(String::from("peer"), pointer, 0) {
-                    match frame {
-                        KvmControlFrame::ScreenEnter { modifiers, .. } => {
-                            let mapped = map_modifiers_for_profile(modifiers, profile);
-                            for (flag, hid) in HELD_MODIFIERS {
-                                if mapped & flag != 0 {
-                                    windows_keys.insert(hid_to_win_vk(hid).ok_or("entry VK")?);
-                                }
-                            }
-                        }
-                        KvmControlFrame::KeyHid {
-                            hid_usage,
-                            down: true,
-                            ..
-                        } => {
-                            windows_keys.insert(
-                                hid_to_win_vk(map_hid_for_profile(hid_usage, profile))
-                                    .ok_or("modifier VK")?,
-                            );
-                        }
-                        _ => return Err("unexpected input during entry"),
-                    }
-                }
-                assert_eq!(
-                    windows_keys.len(),
-                    mac_keys.len(),
-                    "entry lost a side for {mac_keys:?} in {profile:?}"
-                );
-                for kc in mac_keys {
-                    let hid = macos_keycode_to_hid(*kc).ok_or("physical key")?;
-                    let vk =
-                        hid_to_win_vk(map_hid_for_profile(hid, profile)).ok_or("release VK")?;
-                    assert!(
-                        windows_keys.remove(&vk),
-                        "release of Mac {kc} did not match Windows {windows_keys:?} in {profile:?}"
-                    );
-                }
-                assert!(windows_keys.is_empty());
-            }
-        }
-        Ok(())
+/// Normalizes a virtual-desktop pixel coordinate into Windows `MOUSEEVENTF_ABSOLUTE` `0..=65535` units.
+#[must_use]
+pub fn normalize_win_absolute_coord(pixel: i32, origin: i32, span: i32) -> i32 {
+    if span <= 1 {
+        return 0;
     }
-
-    #[test]
-    fn windows_hook_releases_one_modifier_while_its_partner_remains_down(
-    ) -> Result<(), &'static str> {
-        let mut held = ModifierKeys::default();
-        for (vk, left_scan, right_scan, flag) in [
-            (0x10, 0x2a, 0x36, 2),
-            (0x11, 0x1d, 0x1d, 1),
-            (0x12, 0x38, 0x38, 4),
-        ] {
-            let left = win_hook_key_to_hid(vk, left_scan, false).ok_or("left HID")?;
-            let right = win_hook_key_to_hid(vk, right_scan, vk != 0x10).ok_or("right HID")?;
-            assert_eq!(right, left + 4);
-            held.set(left, true);
-            held.set(right, true);
-            held.set(left, false);
-            assert_eq!(held.flags(), flag);
-            held.set(right, false);
-            assert_eq!(held.flags(), 0);
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn extended_keypad_nav_iso_jis_and_media_keys_round_trip() -> Result<(), &'static str> {
-        // Navigation keys require E0 extended scancodes on Windows; keypad keys do not (except / and Enter).
-        for hid in [0x49, 0x4A, 0x4B, 0x4C, 0x4D, 0x4E, 0x4F, 0x50, 0x51, 0x52] {
-            let spec = hid_to_win_key_spec(hid).ok_or("nav spec")?;
-            assert!(
-                spec.use_scancode && spec.extended,
-                "hid {hid:#x} must set E0"
-            );
-            assert_eq!(
-                win_hook_key_to_hid(spec.vk, u32::from(spec.scan), true),
-                Some(hid)
-            );
-        }
-
-        // Main Return vs Keypad Enter
-        let ret = hid_to_win_key_spec(0x28).ok_or("return")?;
-        let kp_ret = hid_to_win_key_spec(0x58).ok_or("kp enter")?;
-        assert!(!ret.extended && kp_ret.extended && ret.scan == kp_ret.scan);
-        assert_eq!(win_hook_key_to_hid(0x0D, 0x1C, false), Some(0x28));
-        assert_eq!(win_hook_key_to_hid(0x0D, 0x1C, true), Some(0x58));
-        assert_eq!(macos_keycode_to_hid(76), Some(0x58));
-        assert_eq!(hid_to_macos_keycode(0x58), Some(76));
-
-        // NumLock-off keypad keys are distinguished from extended navigation keys.
-        assert_eq!(win_hook_key_to_hid(0x24, 0x47, false), Some(0x5F)); // KP 7
-        assert_eq!(win_hook_key_to_hid(0x24, 0x47, true), Some(0x4A)); // Home
-
-        // PrintScreen, ScrollLock, Pause, Menu, F13..F24, ISO/JIS, Media
-        for hid in [
-            0x46, 0x47, 0x48, 0x64, 0x65, 0x68, 0x6F, 0x73, 0x7F, 0x80, 0x81, 0x87, 0x89, 0x90,
-            0x91, 0x0CB5, 0x0CB6, 0x0CB7, 0x0CCD,
-        ] {
-            assert!(
-                hid_to_win_key_spec(hid).is_some(),
-                "missing win spec for {hid:#x}"
-            );
-        }
-        for kc in [
-            10, 64, 65, 67, 69, 71, 72, 73, 74, 75, 76, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88,
-            89, 90, 91, 92, 93, 94, 102, 104, 105, 106, 107, 110, 113, 114,
-        ] {
-            let hid = macos_keycode_to_hid(kc).ok_or("mac keycode")?;
-            assert_eq!(hid_to_macos_keycode(hid), Some(kc));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn keypad_digits_and_operators_round_trip_distinct_from_top_row() -> Result<(), &'static str> {
-        let top_row_hids: BTreeSet<u16> = (0x1E..=0x27).collect();
-        let top_row_mac: BTreeSet<u16> = top_row_hids
-            .iter()
-            .filter_map(|hid| hid_to_macos_keycode(*hid))
-            .collect();
-        let top_row_win_vks: BTreeSet<u16> = top_row_hids
-            .iter()
-            .filter_map(|hid| hid_to_win_vk(*hid))
-            .collect();
-
-        // Keypad digits 1..9 (0x59..=0x61) and 0 (0x62)
-        for hid in 0x59..=0x62 {
-            assert!(!top_row_hids.contains(&hid));
-
-            let mac_kc = hid_to_macos_keycode(hid).ok_or("missing macOS keypad digit")?;
-            assert!(!top_row_mac.contains(&mac_kc));
-            assert_eq!(macos_keycode_to_hid(mac_kc), Some(hid));
-
-            let win_spec = hid_to_win_key_spec(hid).ok_or("missing Windows keypad digit")?;
-            assert!(win_spec.use_scancode && !win_spec.extended);
-            assert!(!top_row_win_vks.contains(&win_spec.vk));
-            assert_eq!(
-                win_hook_key_to_hid(win_spec.vk, u32::from(win_spec.scan), win_spec.extended),
-                Some(hid)
-            );
-        }
-
-        // Keypad operators: /, *, -, +, Enter, ., =
-        for hid in [0x54, 0x55, 0x56, 0x57, 0x58, 0x63, 0x67] {
-            let mac_kc = hid_to_macos_keycode(hid).ok_or("missing macOS keypad op")?;
-            assert_eq!(macos_keycode_to_hid(mac_kc), Some(hid));
-
-            let win_spec = hid_to_win_key_spec(hid).ok_or("missing Windows keypad op")?;
-            assert_eq!(
-                win_hook_key_to_hid(win_spec.vk, u32::from(win_spec.scan), win_spec.extended),
-                Some(hid)
-            );
-        }
-
-        Ok(())
-    }
-
-    #[test]
-    fn filters_altgr_synthetic_lctrl_and_marks_numlock_extended() -> Result<(), &'static str> {
-        assert!(is_win_altgr_synthetic_lctrl(0xA2, 0x21D, false));
-        assert!(is_win_altgr_synthetic_lctrl(0x11, 0x21D, false));
-        assert!(!is_win_altgr_synthetic_lctrl(0xA2, 0x1D, false));
-        assert_eq!(win_hook_key_to_hid(0xA2, 0x21D, false), None);
-        assert_eq!(win_hook_key_to_hid(0xA2, 0x1D, false), Some(0xE0));
-
-        let numlock = hid_to_win_key_spec(0x53).ok_or("missing NumLock spec")?;
-        assert!(numlock.use_scancode && numlock.extended && numlock.scan == 0x45);
-        Ok(())
-    }
+    let rel = pixel.saturating_sub(origin).clamp(0, span - 1);
+    let max_idx = i64::from(span - 1);
+    let scaled = (i64::from(rel) * 65_535 + max_idx / 2) / max_idx;
+    i32::try_from(scaled.clamp(0, 65_535)).unwrap_or(0)
 }
+
+/// Accumulates wire `WHEEL_DELTA` units and emits whole `120`-unit Win32 notches without losing
+/// small continuous trackpad deltas.
+pub fn accumulate_win_wheel_delta(carry: &mut f64, wire_delta: i32, pixel_delta: f32) -> i32 {
+    let inc = if pixel_delta.is_finite() && pixel_delta != 0.0 {
+        f64::from(pixel_delta) * 12.0
+    } else {
+        f64::from(wire_delta)
+    };
+    if !inc.is_finite() || inc == 0.0 {
+        return 0;
+    }
+    *carry = (*carry + inc).clamp(-12_000.0, 12_000.0);
+    let whole_notches = (*carry / 120.0).trunc();
+    if whole_notches.abs() >= 1.0 {
+        let emitted = whole_notches * 120.0;
+        *carry -= emitted;
+        #[allow(clippy::cast_possible_truncation)]
+        if let Ok(val) = i32::try_from(emitted.round() as i64) {
+            return val;
+        }
+    }
+    0
+}
+
+#[cfg(test)]
+#[path = "kvm_keymap_tests.rs"]
+mod tests;

@@ -70,6 +70,7 @@ fn is_prunable_empty_array_key(key: Option<&str>) -> bool {
                 | "diagnostics"
                 | "capabilities"
                 | "changedFiles"
+                | "gitChangedPaths"
                 | "paths"
                 | "globs"
                 | "lineComments"

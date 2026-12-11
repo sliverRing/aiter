@@ -5,8 +5,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::contracts::{
-    AgentAttentionKind, AgentStatusState, OmniCommandBlock, PaneStatus, PtyExitEvent,
-    PtyOscCwdEvent, PtyStatusEvent,
+    AgentAttentionKind, AgentStatusState, PaneStatus, PtyExitEvent, PtyOscCwdEvent, PtyStatusEvent,
 };
 use crate::services::ansi::{strip_ansi, CompiledTrigger, TerminalStreamParser};
 use crate::services::ansi_line::{TerminalLineOp, VirtualLine};
@@ -113,14 +112,14 @@ pub trait PtyEventSink: Send + Sync + 'static {
 }
 
 #[derive(Default)]
-struct RingBufferState {
-    lines: VecDeque<String>,
-    total_lines_emitted: u64,
-    commands: CommandBlockTracker,
+pub(super) struct RingBufferState {
+    pub(super) lines: VecDeque<String>,
+    pub(super) total_lines_emitted: u64,
+    pub(super) commands: CommandBlockTracker,
 }
 
 pub struct PtyStreamState {
-    ring: Mutex<RingBufferState>,
+    pub(super) ring: Mutex<RingBufferState>,
     pub partial: Mutex<VirtualLine>,
     screen: Mutex<PtyScreenState>,
     pub detected_ports: Mutex<Vec<u16>>,
@@ -253,27 +252,6 @@ impl PtyStreamState {
                 }
             }
         }
-    }
-
-    pub fn read_last_command(
-        &self,
-        max_lines: usize,
-    ) -> Option<(OmniCommandBlock, Vec<String>, u64, bool, usize)> {
-        let partial = self.partial.lock().ok()?;
-        let ring = self.ring.lock().ok()?;
-        let live_partial = (!partial.is_empty()).then(|| partial.to_string_line());
-        ring.commands.slice_latest_command(
-            &ring.lines,
-            ring.total_lines_emitted,
-            live_partial.as_deref(),
-            max_lines,
-        )
-    }
-
-    pub fn recent_commands(&self, limit: usize) -> Vec<OmniCommandBlock> {
-        self.ring
-            .lock()
-            .map_or_else(|_| Vec::new(), |ring| ring.commands.recent_blocks(limit))
     }
 
     pub fn append_clean_text(&self, clean: &str) {

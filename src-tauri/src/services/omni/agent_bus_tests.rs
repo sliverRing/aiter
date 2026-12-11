@@ -301,3 +301,62 @@ fn shared_context_supports_kv_crud_prefix_caps_and_window_cleanup() -> Result<()
     assert_eq!(bus.shared_context_list("win-2", None)?.entries.len(), 1);
     Ok(())
 }
+
+#[test]
+fn strict_in_reply_to_prevents_stealing_mismatched_replies() {
+    let bus = OmniAgentBus::new();
+    let stop = AtomicBool::new(false);
+    let mk_reply = |id: &str, in_reply_to: Option<&str>, body: &str, ts: i64| OmniAgentMessage {
+        id: id.to_string(),
+        window_label: "main".to_string(),
+        from_pane_id: "p-worker".to_string(),
+        from_role: None,
+        to_pane_id: "p-lead".to_string(),
+        to_role: None,
+        kind: OmniAgentMessageKind::Reply,
+        body: body.to_string(),
+        paths: vec![],
+        in_reply_to: in_reply_to.map(str::to_string),
+        created_at_ms: ts,
+        read_at_ms: None,
+    };
+
+    bus.post_messages(vec![mk_reply("rep-other", Some("req-2"), "for req-2", 200)]);
+
+    // Mismatched in_reply_to must NOT be stolen by waiter expecting req-1 even from same sender after after_ms
+    let stolen = bus.wait_for_reply(
+        "p-lead",
+        &["req-1".to_string()],
+        &["p-worker".to_string()],
+        100,
+        Duration::ZERO,
+        (&stop, &stop),
+    );
+    assert!(stolen.is_none());
+
+    // Exact waiter for req-2 consumes it cleanly
+    let matched = bus.wait_for_reply(
+        "p-lead",
+        &["req-2".to_string()],
+        &["p-worker".to_string()],
+        100,
+        Duration::ZERO,
+        (&stop, &stop),
+    );
+    assert_eq!(matched.as_ref().map(|m| m.id.as_str()), Some("rep-other"));
+
+    // Untagged fallback still works when in_reply_to is None
+    bus.post_messages(vec![mk_reply("rep-untagged", None, "untagged", 250)]);
+    let fallback = bus.wait_for_reply(
+        "p-lead",
+        &["req-3".to_string()],
+        &["p-worker".to_string()],
+        100,
+        Duration::ZERO,
+        (&stop, &stop),
+    );
+    assert_eq!(
+        fallback.as_ref().map(|m| m.id.as_str()),
+        Some("rep-untagged")
+    );
+}

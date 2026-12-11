@@ -9,6 +9,9 @@ use crate::contracts::PeerConnectionState;
 pub(crate) const KVM_ENTER_RTT_MS: u32 = 50;
 /// KVM is withdrawn only after `KVM_EXIT_STREAK` consecutive samples above this.
 pub(crate) const KVM_EXIT_RTT_MS: u32 = 120;
+/// High-latency / VPN compatibility thresholds when enabled by the user.
+pub(crate) const KVM_HIGH_LATENCY_ENTER_RTT_MS: u32 = 120;
+pub(crate) const KVM_HIGH_LATENCY_EXIT_RTT_MS: u32 = 250;
 pub(crate) const KVM_EXIT_STREAK: u8 = 3;
 /// Consecutive application ping failures before the session is torn down.
 pub(crate) const PING_FAILURE_LIMIT: u8 = 3;
@@ -45,8 +48,29 @@ impl KvmHysteresis {
     }
 
     /// Feeds one smoothed RTT sample; returns `true` when eligibility flipped.
+    #[allow(dead_code)]
     pub(crate) fn observe(&mut self, rtt_ms: u32, kvm_active: bool) -> bool {
-        if rtt_ms < KVM_ENTER_RTT_MS {
+        self.observe_with_mode(rtt_ms, kvm_active, false)
+    }
+
+    /// Feeds one smoothed RTT sample under normal or high-latency VPN thresholds.
+    pub(crate) fn observe_with_mode(
+        &mut self,
+        rtt_ms: u32,
+        kvm_active: bool,
+        high_latency_mode: bool,
+    ) -> bool {
+        let enter_ms = if high_latency_mode {
+            KVM_HIGH_LATENCY_ENTER_RTT_MS
+        } else {
+            KVM_ENTER_RTT_MS
+        };
+        let exit_ms = if high_latency_mode {
+            KVM_HIGH_LATENCY_EXIT_RTT_MS
+        } else {
+            KVM_EXIT_RTT_MS
+        };
+        if rtt_ms < enter_ms {
             self.bad_streak = 0;
             let flipped = !self.eligible;
             self.eligible = true;
@@ -55,7 +79,7 @@ impl KvmHysteresis {
         if !self.eligible {
             return false;
         }
-        if rtt_ms > KVM_EXIT_RTT_MS {
+        if rtt_ms > exit_ms {
             self.bad_streak = self.bad_streak.saturating_add(1);
         } else {
             self.bad_streak = 0;

@@ -15,6 +15,7 @@ import {
 } from '@/design-system/primitives';
 import { useSkinStore } from '@/skins';
 import { PeerBeamPanel } from './PeerBeamPanel';
+import { PeerControlsTab } from './PeerControlsTab';
 import { PeerDevicesTab } from './PeerDevicesTab';
 import { isPeerReachable } from './peerHealth';
 import { type PeerLinkTabId, usePeerLinkStore } from './store';
@@ -43,9 +44,12 @@ export function PeerLinkModal() {
 
   const checkAccessibility = usePeerLinkStore((s) => s.checkAccessibility);
   const waiting = usePeerLinkStore((s) => s.waitingForAccessibility);
-  const macDevicesOpen = modalOpen && activeTab === 'devices' && snapshot?.platform === 'macos';
+  const macAccessTabOpen =
+    modalOpen &&
+    (activeTab === 'devices' || activeTab === 'controls') &&
+    snapshot?.platform === 'macos';
   useEffect(() => {
-    if (!macDevicesOpen) return;
+    if (!macAccessTabOpen) return;
     const check = () => void checkAccessibility();
     check();
     window.addEventListener('focus', check);
@@ -61,7 +65,7 @@ export function PeerLinkModal() {
       window.clearInterval(timer);
       window.clearTimeout(expiry);
     };
-  }, [macDevicesOpen, waiting, checkAccessibility]);
+  }, [macAccessTabOpen, waiting, checkAccessibility]);
 
   useEffect(() => {
     if (!modalOpen) {
@@ -122,6 +126,12 @@ export function PeerLinkModal() {
       subtitle: t('peerLink.tabBeamSub'),
       icon: 'peer-beam',
       badge: snapshot.recentBeams.length > 0 ? snapshot.recentBeams.length : undefined,
+    },
+    {
+      id: 'controls',
+      label: t('peerLink.tabControls'),
+      subtitle: t('peerLink.tabControlsSub'),
+      icon: 'settings',
     },
   ];
 
@@ -257,6 +267,8 @@ export function PeerLinkModal() {
           <div key={activeTab} className="panel-content-enter">
             {activeTab === 'beam' ? (
               <PeerBeamPanel snapshot={snapshot} />
+            ) : activeTab === 'controls' ? (
+              <PeerControlsTab snapshot={snapshot} />
             ) : (
               <PeerDevicesTab snapshot={snapshot} />
             )}

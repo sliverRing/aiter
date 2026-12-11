@@ -7,9 +7,11 @@ use std::time::{Duration, Instant};
 
 use tauri::AppHandle;
 
-use super::ctl_server::{constant_time_str_eq, dispatch_app_ctl, handle_ctl_payload};
+use super::ctl_server::{
+    authenticate_ctl_token, constant_time_str_eq, dispatch_app_ctl, handle_ctl_payload_with_auth,
+};
 
-const MAX_CONCURRENT_HTTP_CLIENTS: usize = 32;
+const MAX_CONCURRENT_HTTP_CLIENTS: usize = 64;
 const MAX_HTTP_HEADER_BYTES: usize = 16 * 1024;
 const MAX_HTTP_BODY_BYTES: usize = 256 * 1024;
 const HTTP_READ_TIMEOUT: Duration = Duration::from_secs(2);
@@ -200,19 +202,26 @@ fn handle_http_client(
         );
         return;
     }
-    let bearer_ok = parsed
+    let Some(bearer_token) = parsed
         .auth_header
         .as_deref()
         .and_then(|v| v.strip_prefix("Bearer "))
-        .is_some_and(|tok| constant_time_str_eq(tok, token));
-    if !bearer_ok {
+    else {
         write_http_response(
             &mut stream,
             "401 Unauthorized",
             r#"{"ok":false,"error":"unauthorized"}"#,
         );
         return;
-    }
+    };
+    let Some(bearer_auth) = authenticate_ctl_token(app, token, bearer_token) else {
+        write_http_response(
+            &mut stream,
+            "401 Unauthorized",
+            r#"{"ok":false,"error":"unauthorized"}"#,
+        );
+        return;
+    };
 
     let body = match read_exact_body(&mut stream, parsed.content_len, parsed.leftover, deadline) {
         Ok(b) => b,
@@ -223,7 +232,11 @@ fn handle_http_client(
     };
 
     let _ = stream.set_write_timeout(Some(HTTP_WRITE_TIMEOUT));
-    let out = handle_ctl_payload(&body, token, |req| dispatch_app_ctl(app, req));
+    let out = handle_ctl_payload_with_auth(
+        &body,
+        |req_tok| constant_time_str_eq(req_tok, bearer_token).then_some(bearer_auth),
+        |req, auth| dispatch_app_ctl(app, req, auth),
+    );
     write_http_response(&mut stream, "200 OK", &out);
 }
 

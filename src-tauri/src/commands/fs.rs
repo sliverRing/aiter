@@ -282,12 +282,14 @@ pub async fn fs_prepare_media_preview(
     rel_path: String,
 ) -> Result<MediaPreviewResult, AppError> {
     let registry = std::sync::Arc::clone(&state.media_preview_registry);
+    let win_label = window.label().to_string();
     if project_root == fs_media::EXTERNAL_FILE_ROOT {
         return tauri::async_runtime::spawn_blocking(move || {
             let target = fs_media::resolve_external_read_path(&rel_path)?;
             let display_path = target.to_string_lossy().replace('\\', "/");
-            fs_media::prepare_media_preview_at_path(
+            fs_media::prepare_media_preview_for_window(
                 &registry,
+                Some(&win_label),
                 target,
                 display_path,
                 fs_media::MAX_MEDIA_PREVIEW_BYTES,
@@ -298,11 +300,12 @@ pub async fn fs_prepare_media_preview(
     }
     let provider = state
         .window_registry
-        .resolve_fs_provider(Some(window.label()), &project_root)?;
+        .resolve_fs_provider(Some(&win_label), &project_root)?;
     tauri::async_runtime::spawn_blocking(move || {
         let target = provider.resolve_local_path(&rel_path, true)?;
-        fs_media::prepare_media_preview_at_path(
+        fs_media::prepare_media_preview_for_window(
             &registry,
+            Some(&win_label),
             target,
             rel_path,
             fs_media::MAX_MEDIA_PREVIEW_BYTES,

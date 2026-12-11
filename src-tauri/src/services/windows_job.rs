@@ -1,10 +1,14 @@
 #![allow(unsafe_code)]
 
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr;
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_ACCESS_DENIED, HANDLE, STILL_ACTIVE,
+    CloseHandle, GetLastError, ERROR_ACCESS_DENIED, HANDLE, INVALID_HANDLE_VALUE, STILL_ACTIVE,
+};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
@@ -105,6 +109,32 @@ pub fn is_process_alive(pid: u32) -> bool {
         CloseHandle(handle);
     }
     ok != 0 && exit_code == u32::from_ne_bytes(STILL_ACTIVE.to_ne_bytes())
+}
+
+pub fn collect_windows_ppid_table() -> HashMap<u32, u32> {
+    let mut table = HashMap::new();
+    // SAFETY: `TH32CS_SNAPPROCESS` with `pid = 0` captures a read-only snapshot of active processes.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot.is_null() || snapshot == INVALID_HANDLE_VALUE {
+        return table;
+    }
+
+    // SAFETY: `PROCESSENTRY32W` is a plain Win32 C struct; zero-initialization before setting `dwSize` is required.
+    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    entry.dwSize = u32::try_from(std::mem::size_of::<PROCESSENTRY32W>()).unwrap_or(0);
+    // SAFETY: `snapshot` is a valid ToolHelp handle and `entry.dwSize` is initialized.
+    let mut has_entry = unsafe { Process32FirstW(snapshot, &raw mut entry) } != 0;
+    while has_entry {
+        table.insert(entry.th32ProcessID, entry.th32ParentProcessID);
+        // SAFETY: `snapshot` and `entry` remain valid for iterating subsequent entries.
+        has_entry = unsafe { Process32NextW(snapshot, &raw mut entry) } != 0;
+    }
+
+    // SAFETY: `snapshot` is an open Win32 kernel handle owned locally by this function.
+    unsafe {
+        let _ = CloseHandle(snapshot);
+    }
+    table
 }
 
 impl WindowsJobObject {

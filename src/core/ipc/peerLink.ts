@@ -1,5 +1,6 @@
 import type {
   KvmCorner,
+  KvmPreferencesUpdate,
   PairingSessionView,
   PeerBeamSendRequest,
   PeerCapabilityScope,
@@ -109,4 +110,14 @@ export function peerLinkSetProtectedCorner(
   enabled: boolean,
 ): Promise<PeerKvmStatus> {
   return invokeCommand<PeerKvmStatus>('peer_link_set_protected_corner', { corner, enabled });
+}
+
+export function peerLinkUpdateKvmPrefs(
+  update: KvmPreferencesUpdate,
+): Promise<PeerLinkStatusSnapshot> {
+  return invokeCommand<PeerLinkStatusSnapshot>('peer_link_update_kvm_prefs', { update });
+}
+
+export function peerLinkOpenInputMonitoringSettings(): Promise<void> {
+  return invokeCommand<void>('peer_link_open_input_monitoring_settings');
 }

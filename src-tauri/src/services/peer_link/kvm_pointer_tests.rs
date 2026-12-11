@@ -18,18 +18,8 @@ fn target(edge: KvmEdgeSide) -> KvmEdgeTarget {
 fn height_and_first_real_motion_survive_a_hundred_round_trips() -> Result<(), &'static str> {
     let mut local = Screen::new(4352, 1224, vec![]);
     local.displays = vec![
-        DisplayRect {
-            left: 0,
-            top: 0,
-            right: 2176,
-            bottom: 1224,
-        },
-        DisplayRect {
-            left: 2176,
-            top: 0,
-            right: 4352,
-            bottom: 1224,
-        },
+        DisplayRect::new(0, 0, 2176, 1224),
+        DisplayRect::new(2176, 0, 4352, 1224),
     ];
     for _ in 0..100 {
         for y in [0, 306, 612, 918, 1223] {
@@ -183,18 +173,8 @@ fn display_gaps_and_drag_release_follow_the_reachable_screen() -> Result<(), &'s
     let local = Screen::new(4352, 1224, vec![]);
     let mut peer = target(KvmEdgeSide::Right);
     peer.screen.displays = vec![
-        DisplayRect {
-            left: 0,
-            top: 0,
-            right: 960,
-            bottom: 540,
-        },
-        DisplayRect {
-            left: 960,
-            top: 0,
-            right: 1920,
-            bottom: 1080,
-        },
+        DisplayRect::new(0, 0, 960, 540),
+        DisplayRect::new(960, 0, 1920, 1080),
     ];
     assert!(Capture::enter(
         &local,
@@ -430,4 +410,106 @@ fn cross_dpi_return_scales_overshoot_without_stalling_at_zero() -> Result<(), &'
     };
     assert_eq!(min_landing.x, mac.width - 2);
     Ok(())
+}
+
+#[test]
+fn l_shaped_local_monitors_allow_crossing_from_exposed_recessed_edge_and_return(
+) -> Result<(), &'static str> {
+    let mut local = Screen::new(3360, 1440, vec![]);
+    local.displays = vec![
+        DisplayRect::with_scale(0, 0, 1440, 1440, 2000),
+        DisplayRect::with_scale(1440, 0, 3360, 900, 1000),
+    ];
+    let mut peer = target(KvmEdgeSide::Right);
+    peer.screen = Screen::new(1920, 1080, vec![]);
+    peer.screen.scale_milli = 1000;
+
+    // Internal seam between A and B at y=500 must NOT cross to peer.
+    assert!(Capture::enter(&local, &peer, Point::new(1439, 500), Point::new(4, 0), None).is_none());
+
+    // Exposed outer right edge of A below B (y=1100) must cross cleanly and use A's 2000 scale!
+    let mut cap = Capture::enter(
+        &local,
+        &peer,
+        Point::new(1439, 1100),
+        Point::new(4, 0),
+        None,
+    )
+    .ok_or("exposed edge on recessed display should cross")?;
+    assert_eq!(cap.entry, Point::new(1439, 1100));
+    let entry_x = cap.sample().point.x;
+    let Motion::Remote(moved) = cap.advance_precise(20.0, 0.0).ok_or("scaled motion")? else {
+        return Err("expected remote motion");
+    };
+    assert_eq!(moved.point.x - entry_x, 10);
+
+    // Returning left must land back near x=1439 on Display A rather than falling into blank space.
+    let Motion::Local(ret) = cap.advance(Point::new(-30, 0)) else {
+        return Err("expected local return to exposed Display A edge");
+    };
+    assert!(
+        ret.x <= 1439 && ret.x >= 1350 && ret.y >= 700,
+        "expected landing on Display A, got {ret:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn l_shaped_remote_fast_flick_returns_through_exposed_recessed_edge() -> Result<(), &'static str> {
+    let local = Screen::new(1920, 1080, vec![]);
+    let mut remote = Screen::new(1920, 2000, vec![]);
+    remote.displays = vec![
+        DisplayRect::with_scale(0, 0, 1920, 1080, 1000),
+        DisplayRect::with_scale(400, 1080, 1920, 2000, 1000),
+    ];
+    let mut peer = target(KvmEdgeSide::Right);
+    peer.screen = remote;
+
+    let mut cap = Capture::enter(
+        &local,
+        &peer,
+        Point::new(1919, 200),
+        Point::new(12, 0),
+        None,
+    )
+    .ok_or("entry to remote expected")?;
+
+    // Move onto indented lower display (left exposed seam at x = 400).
+    let Motion::Remote(on_indented) = cap.advance(Point::new(410, 1130)) else {
+        return Err("expected motion onto lower display");
+    };
+    assert!(
+        on_indented.point.x >= 400 && on_indented.point.y >= 1080,
+        "expected point on indented display, got {:?}",
+        on_indented.point
+    );
+
+    // Fast left flick crossing past x=0 in one step must use exposed_seam x=400, not trapped at x=0!
+    let Motion::Local(ret) = cap.advance(Point::new(-450, 0)) else {
+        return Err("expected local return from indented remote edge");
+    };
+    assert!(ret.x < 1919 && ret.y > 0, "got {ret:?}");
+    Ok(())
+}
+
+#[test]
+fn fast_diagonal_flick_into_internal_display_seam_does_not_cross() {
+    let mut local = Screen::new(3840, 1600, vec![]);
+    local.displays = vec![
+        DisplayRect::with_scale(0, 0, 1920, 1080, 1000),
+        DisplayRect::with_scale(1920, 600, 3840, 1600, 1000),
+    ];
+    let mut peer = target(KvmEdgeSide::Right);
+    peer.screen = Screen::new(1920, 1080, vec![]);
+
+    // At y=580 on Display A's exposed right seam (1919), a steep diagonal move reaches x=1950 at
+    // y=700 where seam x=1919 is covered by Display B (not an exposed outer edge). Must stay local.
+    let crossed = Capture::enter(
+        &local,
+        &peer,
+        Point::new(1910, 580),
+        Point::new(40, 220),
+        None,
+    );
+    assert!(crossed.is_none());
 }

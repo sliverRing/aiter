@@ -1,15 +1,17 @@
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 use std::sync::Arc;
 use std::time::Duration;
 
 use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use quinn::{
-    ClientConfig, Connection, Endpoint, RecvStream, SendStream, ServerConfig, TransportConfig,
+    ClientConfig, Connection, Endpoint, EndpointConfig, RecvStream, SendStream, ServerConfig,
+    TransportConfig,
 };
 use rustls::crypto::ring as rustls_ring;
 use rustls::pki_types::CertificateDer;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use socket2::{Domain, Protocol, Socket, Type};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::error::{AppError, ErrorCode};
@@ -143,14 +145,21 @@ pub fn build_quic_client_config(
     Ok(client_cfg)
 }
 
-/// Binds IPv4 `0.0.0.0` (well-known port first, then ephemeral) so raw IPv4 dials work on both
-/// macOS and Windows without requiring `socket2::set_only_v6(false)`.
+/// Binds dual-stack `[::]` (`set_only_v6(false)`) first so both IPv4 and IPv6 peers work
+/// on macOS and Windows; falls back to IPv4-only `0.0.0.0` when IPv6 is unavailable.
 pub fn bind_quic_endpoint(server_cfg: &ServerConfig) -> Result<(Endpoint, u16), AppError> {
+    let mut last_err = String::from("no candidate");
+    for port in [DEFAULT_QUIC_PORT, 0] {
+        let v6_addr = SocketAddr::V6(SocketAddrV6::new(Ipv6Addr::UNSPECIFIED, port, 0, 0));
+        match bind_dual_stack_endpoint(server_cfg, v6_addr) {
+            Ok((endpoint, bound_port)) => return Ok((endpoint, bound_port)),
+            Err(err) => last_err = err,
+        }
+    }
     let candidates = [
         SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, DEFAULT_QUIC_PORT)),
         SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0)),
     ];
-    let mut last_err = String::from("no candidate");
     for addr in candidates {
         match Endpoint::server(server_cfg.clone(), addr) {
             Ok(endpoint) => {
@@ -167,6 +176,42 @@ pub fn bind_quic_endpoint(server_cfg: &ServerConfig) -> Result<(Endpoint, u16), 
         ErrorCode::PeerLinkError,
         format!("QUIC bind failed: {last_err}"),
     ))
+}
+
+fn bind_dual_stack_endpoint(
+    server_cfg: &ServerConfig,
+    addr: SocketAddr,
+) -> Result<(Endpoint, u16), String> {
+    let sock =
+        Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP)).map_err(|e| e.to_string())?;
+    sock.set_only_v6(false).map_err(|e| e.to_string())?;
+    sock.set_nonblocking(true).map_err(|e| e.to_string())?;
+    sock.bind(&addr.into()).map_err(|e| e.to_string())?;
+    let std_sock: std::net::UdpSocket = sock.into();
+    let endpoint = Endpoint::new(
+        EndpointConfig::default(),
+        Some(server_cfg.clone()),
+        std_sock,
+        quinn::default_runtime().ok_or_else(|| "QUIC runtime unavailable".to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    let port = endpoint.local_addr().map_err(|e| e.to_string())?.port();
+    Ok((endpoint, port))
+}
+
+/// Converts IPv4 dial targets to `::ffff:a.b.c.d` when the local endpoint is dual-stack IPv6.
+pub fn normalize_dial_addr(endpoint: &Endpoint, addr: SocketAddr) -> SocketAddr {
+    let is_v6_ep = endpoint.local_addr().is_ok_and(|a| a.is_ipv6());
+    match (is_v6_ep, addr) {
+        (true, SocketAddr::V4(v4)) => {
+            SocketAddr::V6(SocketAddrV6::new(v4.ip().to_ipv6_mapped(), v4.port(), 0, 0))
+        }
+        (false, SocketAddr::V6(v6)) => match v6.ip().to_ipv4_mapped() {
+            Some(v4) => SocketAddr::V4(std::net::SocketAddrV4::new(v4, v6.port())),
+            None => addr,
+        },
+        _ => addr,
+    }
 }
 
 fn client_config_for(base: &ClientConfig, addr: SocketAddr) -> ClientConfig {
@@ -202,10 +247,11 @@ pub async fn dial_first_reachable(
         let delay = DIAL_STAGGER * u32::try_from(index).unwrap_or(u32::MAX);
         let cfg = client_config_for(&client_cfg, addr);
         let ep = endpoint.clone();
+        let target_addr = normalize_dial_addr(&ep, addr);
         race.spawn(async move {
             tokio::time::sleep(delay).await;
             let connecting = ep
-                .connect_with(cfg, addr, "peer.aiter.local")
+                .connect_with(cfg, target_addr, "peer.aiter.local")
                 .map_err(|e| e.to_string())?;
             match tokio::time::timeout(DIAL_TIMEOUT, connecting).await {
                 Ok(Ok(conn)) => Ok(conn),
@@ -273,7 +319,7 @@ pub async fn write_json_frame<T: Serialize>(
     write_frame_bytes(send, &bytes).await
 }
 
-async fn write_frame_bytes(send: &mut SendStream, bytes: &[u8]) -> Result<(), AppError> {
+pub(super) async fn write_frame_bytes(send: &mut SendStream, bytes: &[u8]) -> Result<(), AppError> {
     let len = u32::try_from(bytes.len())
         .map_err(|_| AppError::new(ErrorCode::InvalidInput, "Wire frame too large"))?;
     send.write_all(&len.to_le_bytes())
@@ -291,7 +337,10 @@ pub async fn read_json_frame<T: DeserializeOwned>(recv: &mut RecvStream) -> Resu
         .map_err(|e| AppError::new(ErrorCode::PeerLinkError, e.to_string()))
 }
 
-async fn read_frame_bytes(recv: &mut RecvStream, limit: usize) -> Result<Vec<u8>, AppError> {
+pub(super) async fn read_frame_bytes(
+    recv: &mut RecvStream,
+    limit: usize,
+) -> Result<Vec<u8>, AppError> {
     let mut len_buf = [0_u8; 4];
     recv.read_exact(&mut len_buf)
         .await

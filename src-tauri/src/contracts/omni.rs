@@ -228,6 +228,8 @@ pub struct OmniWhoamiResponse {
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct OmniCommandBlock {
+    #[serde(default)]
+    pub command_id: Option<String>,
     pub cmdline: Option<String>,
     pub exit_code: Option<i32>,
     pub running: bool,
@@ -270,9 +272,13 @@ pub struct OmniContextInspectResult {
     pub selection: Option<IdeSelectionRange>,
     pub selected_text: Option<String>,
     pub diagnostics: Vec<IdeDiagnosticItem>,
+    #[serde(default)]
+    pub git_is_repo: Option<bool>,
+    #[serde(default)]
+    pub git_status_reason: Option<String>,
     pub git_branch: Option<String>,
-    pub git_staged_count: usize,
-    pub git_unstaged_count: usize,
+    pub git_staged_count: Option<usize>,
+    pub git_unstaged_count: Option<usize>,
     pub git_changed_paths: Vec<String>,
 }
 
@@ -286,6 +292,8 @@ pub struct OmniPaneSendResult {
     pub signal_sent: Option<String>,
     #[ts(type = "number")]
     pub cursor: u64,
+    #[serde(default)]
+    pub command_id: Option<String>,
     pub wait: Option<OmniPaneWaitResult>,
 }
 
@@ -303,6 +311,10 @@ pub struct OmniPaneWaitResult {
     #[ts(type = "number")]
     pub next_cursor: u64,
     pub tail_lines: Vec<String>,
+    #[serde(default)]
+    pub command_id: Option<String>,
+    #[serde(default)]
+    pub command: Option<OmniCommandBlock>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -317,6 +329,8 @@ pub struct OmniPaneSpawnResult {
     pub preset_id: String,
     pub worktree_path: Option<String>,
     pub worktree_branch: Option<String>,
+    #[serde(default)]
+    pub command_id: Option<String>,
     pub wait: Option<OmniPaneWaitResult>,
 }
 
@@ -462,6 +476,13 @@ pub struct OmniReviewResult {
     pub line_comments: Vec<OmniReviewLineComment>,
     pub timed_out: bool,
     pub cancelled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct OmniDialogueDismissEvent {
+    pub request_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

@@ -1,15 +1,9 @@
 use serde_json::{json, Value};
 
 pub const OMNI_MCP_INSTRUCTIONS: &str = "\
-You are running inside an Aiter multi-pane terminal workbench (`aiter-mcp`).
-- Start with `omni_whoami` to learn your own `windowLabel`, `paneId`, `projectRoot`, `worktreeBranch`, `availablePresets`, and registered role.
-- Use `omni_workspace_snapshot` (defaults strictly to your own window unless `includeAllWindows: true`) to inspect sibling panes, Glass state, and listening ports.
-- If a pane is in `resume-skeleton` mode, call `omni_pane_hydrate` (or direct `omni_pane_send` / `omni_agent_send`) to wake only that pane cleanly without disturbing other tabs.
-- Use `omni_pane_read` with `lastCommand: true` or `grep` + `contextLines` to inspect structured OSC 133 command blocks cleanly without truncation.
-- Use `omni_lsp_inspect` (or `omni_context_inspect` with `paths`) for headless LSP diagnostics, definitions, and references without opening Glass, and `omni_worktree_manage` + `omni_ui_review` for worktree preflight/merge and multi-file human review.
-- For multi-agent work: call `omni_list_presets` to discover launchable CLIs, `omni_agent_register` with a role name, `omni_agent_send` + `omni_agent_inbox`, `omni_board_task`, `omni_shared_context` for shared KV notes, and `omni_file_lease` before parallel edits.
-- Prefer composite blocking calls (`waitUntil`/`pattern` on `omni_pane_send`/`omni_pane_spawn`, `waitForReplySec` on `omni_agent_send`) over tight polling loops.
-- Respect Aiter L2 approvals, production locks (`PROD_LOCKED`), and human-active pane locks (`HUMAN_ACTIVE_IN_PANE`).";
+Aiter terminal workbench MCP (`aiter-mcp`). Call `omni_whoami` first for window/pane identity; \
+prefer blocking `waitUntil`/`commandId`/`waitForReplySec` over polling; \
+respect `PROD_LOCKED`, `HUMAN_ACTIVE_IN_PANE`, and L2 approval prompts.";
 
 pub const OMNI_TOOL_NAMES: &[&str] = &[
     "omni_whoami",
@@ -69,7 +63,7 @@ fn omni_observe_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "omni_pane_read",
-            "description": "Read clean ANSI-stripped or 2D TUI screen output lines from a terminal pane with incremental cursor pagination, optional `grep` + `contextLines`, or OSC 133 `lastCommand` / `recentCommands` command block extraction.",
+            "description": "Read ANSI-stripped or 2D TUI output lines from a pane via incremental `sinceCursor`, `grep` + `contextLines`, or exact OSC 133 `commandId` / `lastCommand` / `recentCommands` block extraction.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -78,6 +72,7 @@ fn omni_observe_tool_definitions() -> Vec<Value> {
                     "sinceCursor": { "type": "integer", "minimum": 0 },
                     "grep": { "type": "string" },
                     "contextLines": { "type": "integer", "minimum": 0, "maximum": 20 },
+                    "commandId": { "type": "string" },
                     "lastCommand": { "type": "boolean" },
                     "recentCommands": { "type": "integer", "minimum": 0, "maximum": 20 }
                 },
@@ -87,7 +82,7 @@ fn omni_observe_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "omni_context_inspect",
-            "description": "Inspect active Glass file, editor selection, LSP diagnostics (including headless diagnostics for `paths` even when Glass is closed), and Git repository status summary for a workspace window.",
+            "description": "Inspect active Glass file, editor selection, LSP diagnostics (including headless diagnostics for `paths`), and Git repository status (`gitIsRepo`, `gitStatusReason`, counts) for a workspace window.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -138,7 +133,7 @@ fn omni_pane_lifecycle_tool_definitions() -> Vec<Value> {
     vec![
         json!({
             "name": "omni_pane_spawn",
-            "description": "Split a visible terminal pane (optionally creating an isolated git worktree) and wait for PTY readiness by default. Pass `command` with `waitUntil` or `pattern` to spawn, execute, and wait in one call. For ordinary one-shot shell commands, prefer your own built-in shell tool; use `omni_pane_spawn` only for visible interactive panes, dev servers, or multi-agent splits.",
+            "description": "Split a visible terminal pane (optionally with an isolated git worktree) and wait for PTY readiness. Pass `command` with `waitUntil` (`command` tracks the spawned command by returned `commandId`, or `idle`/`waiting`/`pattern`/`exited`) to run and wait in one call.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -152,7 +147,7 @@ fn omni_pane_lifecycle_tool_definitions() -> Vec<Value> {
                     "initialPrompt": { "type": "string" },
                     "command": { "type": "string" },
                     "submit": { "type": "boolean" },
-                    "waitUntil": { "type": "string", "enum": ["idle", "waiting", "exited", "pattern"] },
+                    "waitUntil": { "type": "string", "enum": ["command", "idle", "waiting", "exited", "pattern"] },
                     "pattern": { "type": "string" },
                     "timeoutSec": { "type": "integer", "minimum": 1, "maximum": 120 },
                     "waitReady": { "type": "boolean" }
@@ -210,7 +205,7 @@ fn omni_pane_io_tool_definitions() -> Vec<Value> {
     vec![
         json!({
             "name": "omni_pane_send",
-            "description": "Send bracketed-paste text or a control signal (SIGINT, EOF, SIGQUIT, SIGTSTP) to an unlocked non-production terminal pane. Prefer passing `waitUntil` or `pattern` directly to send and wait in a single turn instead of calling `omni_pane_wait` separately.",
+            "description": "Send input or a signal to an unlocked non-production pane. Submitted text returns a `commandId` for exact tracking; pass `waitUntil` (`command`, `idle`, `waiting`, `pattern`, `exited`) to send and wait in one call.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -219,7 +214,7 @@ fn omni_pane_io_tool_definitions() -> Vec<Value> {
                     "submit": { "type": "boolean" },
                     "bracketedPaste": { "type": "boolean" },
                     "signal": { "type": "string", "enum": ["SIGINT", "EOF", "SIGQUIT", "SIGTSTP"] },
-                    "waitUntil": { "type": "string", "enum": ["idle", "waiting", "exited", "pattern"] },
+                    "waitUntil": { "type": "string", "enum": ["command", "idle", "waiting", "exited", "pattern"] },
                     "pattern": { "type": "string" },
                     "timeoutSec": { "type": "integer", "minimum": 1, "maximum": 120 }
                 },
@@ -229,12 +224,13 @@ fn omni_pane_io_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "omni_pane_wait",
-            "description": "Wait until a terminal pane becomes idle, waits for prompt input, exits, or prints a matching output pattern.",
+            "description": "Wait until a specific `commandId` finishes (when `commandId` is passed or `until: \"command\"`), or until the pane becomes idle, awaits input, exits, or matches `pattern`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "paneId": { "type": "string" },
-                    "until": { "type": "string", "enum": ["idle", "waiting", "exited", "pattern"] },
+                    "commandId": { "type": "string" },
+                    "until": { "type": "string", "enum": ["command", "idle", "waiting", "exited", "pattern"] },
                     "pattern": { "type": "string" },
                     "sinceCursor": { "type": "integer", "minimum": 0 },
                     "timeoutSec": { "type": "integer", "minimum": 1, "maximum": 120 }

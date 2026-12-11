@@ -229,10 +229,10 @@ impl TrustedPeerStore {
                 Some((now + chrono::Duration::hours(2)).to_rfc3339())
             }
         };
-        let default_mod = if cfg!(target_os = "macos") && !platform.eq_ignore_ascii_case("macos") {
-            KvmModifierProfile::MacIntuition
-        } else {
+        let default_mod = if cfg!(target_os = "macos") == platform.eq_ignore_ascii_case("macos") {
             KvmModifierProfile::Native
+        } else {
+            KvmModifierProfile::MacIntuition
         };
         let mut guard = self
             .records

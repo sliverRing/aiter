@@ -164,6 +164,7 @@ impl OmniDispatcher {
         window_label: &str,
         check: &OmniWorktreeMergeCheckResult,
         remove_worktree: bool,
+        external_id: Option<&str>,
     ) -> Result<(), String> {
         let (title, body) = if host.prefer_zh() {
             let clean_note = if remove_worktree {
@@ -205,6 +206,7 @@ impl OmniDispatcher {
             None,
             &title,
             &body,
+            external_id,
         )
     }
 
@@ -264,6 +266,7 @@ impl OmniDispatcher {
         project_root: &str,
         params: &Value,
         base_branch: Option<&str>,
+        external_id: Option<&str>,
     ) -> Result<Value, String> {
         let branch = require_non_empty_arg(params, "branch")?;
         let remove_worktree = opt_bool_default(params, "removeWorktree", false);
@@ -296,7 +299,7 @@ impl OmniDispatcher {
             ));
         }
 
-        self.request_worktree_merge_l2(host, window_label, &check, remove_worktree)?;
+        self.request_worktree_merge_l2(host, window_label, &check, remove_worktree, external_id)?;
         let merged = git_worktree_merge::merge_worktree_with_env(
             project_root,
             &branch,
@@ -344,6 +347,7 @@ impl OmniDispatcher {
                 &project_root,
                 params,
                 base_branch.as_deref(),
+                meta.mcp_request_id.as_deref(),
             ),
             other => Err(format!(
                 "INVALID_INPUT: Unsupported worktree action `{other}`"

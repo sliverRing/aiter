@@ -25,6 +25,7 @@ pub async fn omni_mirror_sync(
     }
     for removed_pane_id in state.omni_mirror.sync_window(req) {
         state.omni_bus.remove_pane(&removed_pane_id);
+        state.omni_pane_tokens.revoke_pane(&removed_pane_id);
     }
     Ok(())
 }
@@ -45,24 +46,33 @@ pub async fn omni_workspace_snapshot(
 
 #[tauri::command]
 pub async fn omni_dialogue_reply(
+    window: tauri::Window,
     state: State<'_, AppState>,
     reply: OmniDialogueReplyRequest,
 ) -> Result<(), AppError> {
-    state.omni_dialogue.resolve_ask(reply)
+    state
+        .omni_dialogue
+        .resolve_ask_from_window(window.label(), reply)
 }
 
 #[tauri::command]
 pub async fn omni_review_reply(
+    window: tauri::Window,
     state: State<'_, AppState>,
     reply: OmniReviewReplyRequest,
 ) -> Result<(), AppError> {
-    state.omni_dialogue.resolve_review(reply)
+    state
+        .omni_dialogue
+        .resolve_review_from_window(window.label(), reply)
 }
 
 #[tauri::command]
 pub async fn omni_lsp_reply(
+    window: tauri::Window,
     state: State<'_, AppState>,
     reply: OmniLspQueryReplyRequest,
 ) -> Result<(), AppError> {
-    state.omni_dialogue.resolve_lsp_query(reply)
+    state
+        .omni_dialogue
+        .resolve_lsp_query_from_window(window.label(), reply)
 }

@@ -31,6 +31,7 @@ impl KvmCoordinator {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     pub(super) fn dispatch_sidecar_control(
         &self,
         ctrl: KvmControlFrame,
@@ -40,9 +41,15 @@ impl KvmCoordinator {
             KvmControlFrame::LocalScreenInfo {
                 screen,
                 accessibility_granted,
+                listen_event_granted,
+                post_event_granted,
             } => {
                 self.accessibility_granted
                     .store(accessibility_granted, Ordering::Relaxed);
+                self.listen_event_granted
+                    .store(listen_event_granted, Ordering::Relaxed);
+                self.post_event_granted
+                    .store(post_event_granted, Ordering::Relaxed);
                 let changed = self.update_geometry(screen);
                 if let Some(s) = sink.upgrade() {
                     if changed {
@@ -143,6 +150,7 @@ impl KvmCoordinator {
             SendAck(Arc<super::InputPeer>, u64),
             RestoreSilent(Arc<super::InputPeer>),
         }
+        let high_latency = self.high_latency_mode();
         let action = self
             .role
             .lock()
@@ -151,7 +159,7 @@ impl KvmCoordinator {
                 InputRole::Receiving { peer, capture } if peer.allowed() => {
                     TickAction::SendAck(peer.clone(), *capture)
                 }
-                InputRole::Sending { .. } if role.link_silent(now) => {
+                InputRole::Sending { .. } if role.link_silent(now, high_latency) => {
                     let prev = std::mem::take(&mut *role);
                     match prev {
                         InputRole::Sending { peer, .. } => TickAction::RestoreSilent(peer),

@@ -98,6 +98,13 @@ impl OmniDispatcher {
             non_empty_arg(params, "windowLabel").as_deref(),
             meta,
         )?;
+        self.ensure_same_window(
+            host,
+            &window_label,
+            meta,
+            meta.caller_pane_id.as_deref(),
+            "Accessing shared context",
+        )?;
         match action.as_str() {
             "list" => {
                 let prefix = non_empty_arg(params, "prefix");
@@ -119,13 +126,17 @@ impl OmniDispatcher {
                     .ok_or_else(|| "INVALID_INPUT: `value` string is required".to_string())?
                     .to_string();
                 let ttl_secs = params.get("ttlSec").and_then(Value::as_u64);
-                let caller = self.mirror.resolve_whoami_with_pids(
-                    self.pty_manager.as_ref(),
-                    meta.caller_window.as_deref(),
-                    meta.caller_pane_id.as_deref(),
-                    meta.caller_cwd.as_deref(),
-                    &meta.caller_pids,
-                );
+                let caller = if meta.is_external_token {
+                    None
+                } else {
+                    self.mirror.resolve_whoami_with_pids(
+                        self.pty_manager.as_ref(),
+                        meta.caller_window.as_deref(),
+                        meta.caller_pane_id.as_deref(),
+                        meta.caller_cwd.as_deref(),
+                        &meta.caller_pids,
+                    )
+                };
                 let (pane_id, role) =
                     caller.map_or_else(|| ("external".to_string(), None), |c| (c.pane_id, c.role));
                 let res = self.bus.shared_context_set(
@@ -155,6 +166,14 @@ impl OmniDispatcher {
         req: HeadlessLspRequest<'_>,
         meta: &OmniRequestMeta,
     ) -> Result<OmniLspQueryResult, String> {
+        let _wait_guard = self.acquire_blocking_wait()?;
+        let cancel_guard = self.register_request_cancel(meta.mcp_request_id.as_deref());
+        if cancel_guard
+            .flag()
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Err("CANCELLED: Request cancelled by caller".to_string());
+        }
         let timeout = Duration::from_secs(req.timeout_secs);
         let timeout_ms = u32::try_from(timeout.as_millis()).unwrap_or(30_000);
         let request_id = format!("lsp-{}", &Uuid::new_v4().simple().to_string()[..12]);
@@ -207,6 +226,15 @@ impl OmniDispatcher {
             host,
             non_empty_arg(params, "windowLabel").as_deref(),
             meta,
+        )?;
+        self.ensure_same_window(
+            host,
+            &target_label,
+            meta,
+            non_empty_arg(params, "paneId")
+                .as_deref()
+                .or(meta.caller_pane_id.as_deref()),
+            "inspect context",
         )?;
         self.ensure_same_window(
             host,
@@ -297,6 +325,48 @@ impl OmniDispatcher {
         to_json_value(&result)
     }
 
+    fn collect_context_git_status(
+        &self,
+        project_root: Option<&str>,
+        include_git: bool,
+    ) -> ContextGitStatus {
+        if !include_git {
+            return ContextGitStatus::default();
+        }
+        let Some(root) = project_root else {
+            return ContextGitStatus {
+                is_repo: Some(false),
+                reason: Some("no_project_root: Current window has no local project root".into()),
+                ..Default::default()
+            };
+        };
+        let env_map = &self.env_service.get_or_probe().env_map;
+        match git_service::get_status_with_env(root, Some(env_map)) {
+            Ok(git) if git.is_repo => {
+                let mut paths: Vec<String> = git.entries.keys().cloned().collect();
+                paths.sort();
+                paths.truncate(MAX_GIT_PATHS);
+                ContextGitStatus {
+                    is_repo: Some(true),
+                    reason: None,
+                    branch: git.branch,
+                    staged_count: Some(git.staged_entries.len()),
+                    unstaged_count: Some(git.unstaged_entries.len()),
+                    changed_paths: paths,
+                }
+            }
+            Ok(_) => ContextGitStatus {
+                is_repo: Some(false),
+                reason: Some("not_a_git_repository: Project root is not a Git repository".into()),
+                ..Default::default()
+            },
+            Err(err) => ContextGitStatus {
+                reason: Some(format!("git_status_unavailable: {}", err.message)),
+                ..Default::default()
+            },
+        }
+    }
+
     pub(super) fn handle_context_inspect(
         &self,
         host: &dyn OmniHostBridge,
@@ -307,6 +377,15 @@ impl OmniDispatcher {
             host,
             non_empty_arg(params, "windowLabel").as_deref(),
             meta,
+        )?;
+        self.ensure_same_window(
+            host,
+            &target_label,
+            meta,
+            non_empty_arg(params, "paneId")
+                .as_deref()
+                .or(meta.caller_pane_id.as_deref()),
+            "inspect context",
         )?;
         let include_diag = opt_bool_default(params, "includeDiagnostics", true);
         let include_git = opt_bool_default(params, "includeGit", true);
@@ -327,28 +406,7 @@ impl OmniDispatcher {
             .or_else(|| host.resolve_window_project_root(&target_label));
         let glass = win.map_or_default(|w| w.glass);
 
-        let (git_branch, git_staged_count, git_unstaged_count, git_changed_paths) = if include_git {
-            if let Some(ref root) = project_root {
-                let env_map = &self.env_service.get_or_probe().env_map;
-                if let Ok(git) = git_service::get_status_with_env(root, Some(env_map)) {
-                    let mut paths: Vec<String> = git.entries.keys().cloned().collect();
-                    paths.sort();
-                    paths.truncate(MAX_GIT_PATHS);
-                    (
-                        git.branch,
-                        git.staged_entries.len(),
-                        git.unstaged_entries.len(),
-                        paths,
-                    )
-                } else {
-                    (None, 0, 0, Vec::new())
-                }
-            } else {
-                (None, 0, 0, Vec::new())
-            }
-        } else {
-            (None, 0, 0, Vec::new())
-        };
+        let git_ctx = self.collect_context_git_status(project_root.as_deref(), include_git);
 
         let diagnostics = if !include_diag {
             Vec::new()
@@ -384,11 +442,23 @@ impl OmniDispatcher {
             selection: glass.selection,
             selected_text: glass.selected_text,
             diagnostics,
-            git_branch,
-            git_staged_count,
-            git_unstaged_count,
-            git_changed_paths,
+            git_is_repo: git_ctx.is_repo,
+            git_status_reason: git_ctx.reason,
+            git_branch: git_ctx.branch,
+            git_staged_count: git_ctx.staged_count,
+            git_unstaged_count: git_ctx.unstaged_count,
+            git_changed_paths: git_ctx.changed_paths,
         };
         to_json_value(&result)
     }
+}
+
+#[derive(Default)]
+struct ContextGitStatus {
+    is_repo: Option<bool>,
+    reason: Option<String>,
+    branch: Option<String>,
+    staged_count: Option<usize>,
+    unstaged_count: Option<usize>,
+    changed_paths: Vec<String>,
 }

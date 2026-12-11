@@ -20,7 +20,8 @@ pub(crate) const BEAM_STREAM_PRIORITY: i32 = -10;
 pub(crate) const CANCEL_CODE: u32 = 0xBE01;
 const REJECT_CODE: u32 = 0xBE02;
 const MAX_HEADER_BYTES: usize = 64 * 1024;
-const RECEIPT_WAIT: Duration = Duration::from_secs(20);
+const MIN_RECEIPT_WAIT_SECS: u64 = 20;
+const MAX_RECEIPT_WAIT_SECS: u64 = 600;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -177,7 +178,7 @@ pub(crate) async fn read_header(recv: &mut RecvStream) -> Result<BeamHeader, App
     recv.read_exact(&mut json).await.map_err(exact_err)?;
     let header: BeamHeader =
         serde_json::from_slice(&json).map_err(|_| protocol("Invalid Beam header"))?;
-    if header.total() > MAX_BEAM_BYTES {
+    if header.source != BeamSource::File && header.total() > MAX_BEAM_BYTES {
         return Err(too_large());
     }
     Ok(header)
@@ -188,6 +189,9 @@ pub(crate) async fn read_memory_parts(
     recv: &mut RecvStream,
     header: &BeamHeader,
 ) -> Result<Vec<Vec<u8>>, AppError> {
+    if header.total() > MAX_BEAM_BYTES {
+        return Err(too_large());
+    }
     let mut parts = Vec::with_capacity(header.parts.len());
     for part in &header.parts {
         let len = usize::try_from(part.len).map_err(|_| too_large())?;
@@ -224,6 +228,7 @@ pub(crate) async fn await_receipt(
     send: &mut SendStream,
     recv: &mut RecvStream,
     unsent_bytes: u64,
+    total_bytes: u64,
 ) -> Result<(), AppError> {
     send.finish().map_err(|_| protocol("Beam stream closed"))?;
     // Time starts once the data is acknowledged, not when it is queued (LINK-08).
@@ -236,7 +241,11 @@ pub(crate) async fn await_receipt(
         Ok(Err(_)) => return Err(offline()),
         Err(_) => return Err(ack_timeout()),
     }
-    match tokio::time::timeout(RECEIPT_WAIT, recv.read_u8()).await {
+    let receipt_wait = Duration::from_secs(
+        (MIN_RECEIPT_WAIT_SECS + total_bytes / (16 * 1024 * 1024))
+            .clamp(MIN_RECEIPT_WAIT_SECS, MAX_RECEIPT_WAIT_SECS),
+    );
+    match tokio::time::timeout(receipt_wait, recv.read_u8()).await {
         Ok(Ok(1)) => Ok(()),
         Ok(Ok(_)) => Err(rejected()),
         Ok(Err(_)) => Err(protocol("Beam receipt missing")),

@@ -2,4 +2,4 @@
 import type { IdeDiagnosticItem } from "./IdeDiagnosticItem";
 import type { IdeSelectionRange } from "./IdeSelectionRange";
 
-export type OmniContextInspectResult = { windowLabel: string, projectRoot: string | null, activeFile: string | null, selection: IdeSelectionRange | null, selectedText: string | null, diagnostics: Array<IdeDiagnosticItem>, gitBranch: string | null, gitStagedCount: number, gitUnstagedCount: number, gitChangedPaths: Array<string>, };
+export type OmniContextInspectResult = { windowLabel: string, projectRoot: string | null, activeFile: string | null, selection: IdeSelectionRange | null, selectedText: string | null, diagnostics: Array<IdeDiagnosticItem>, gitIsRepo: boolean | null, gitStatusReason: string | null, gitBranch: string | null, gitStagedCount: number | null, gitUnstagedCount: number | null, gitChangedPaths: Array<string>, };

@@ -51,7 +51,7 @@ function readVersion() {
   const conf = JSON.parse(
     fs.readFileSync(path.join(ROOT_DIR, 'src-tauri', 'tauri.conf.json'), 'utf8'),
   );
-  return conf.version ?? '0.0.2';
+  return conf.version ?? '0.0.3';
 }
 
 function signAndPackageMacTarget({ triple, version, skipDmg, packExistingOnly, identity }) {

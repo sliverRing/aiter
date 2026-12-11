@@ -6,11 +6,13 @@ pub mod kvm_bridge;
 mod kvm_channel;
 pub mod kvm_coordinator;
 pub mod kvm_pointer;
+mod kvm_sink;
 pub mod kvm_wire;
 mod link_health;
 mod link_runtime;
 mod net_watch;
 pub mod pairing;
+mod prefs;
 pub mod session_loops;
 pub mod transport;
 pub mod trust_store;
@@ -24,7 +26,6 @@ use std::time::Duration;
 
 use chrono::Utc;
 use quinn::{Connection, Endpoint};
-use serde::{Deserialize, Serialize};
 use tokio::sync::{oneshot, watch};
 
 use crate::contracts::{
@@ -41,13 +42,15 @@ use self::discovery::{
     encode_quick_connect_uri, enumerate_local_ipv4s, run_discovery_loop, DiscoveryTable,
 };
 use self::identity::{format_short_node_id, LocalIdentity, PeerAdmissionGate};
-use self::kvm_bridge::resolve_machine_name;
 use self::kvm_coordinator::{KvmCoordinator, KvmOutboundSink};
+use self::kvm_sink::resolve_machine_name;
 use self::pairing::{
     finish_spake2_and_sas, format_pin_display, normalize_pin_digits, sign_pairing_proof,
     start_spake2_symmetric, verify_pairing_proof, PairDecisionWire, PairFinishWire, PairHelloWire,
     PairReplyWire, PairingManager, DIRECT_KNOCK_PIN,
 };
+use self::prefs::{peer_rt, PeerLinkPrefs, PREFS_FILE};
+
 use self::session_loops::{activate_trusted_session, spawn_inbound_connection_router};
 use self::transport::{
     bind_quic_endpoint, build_quic_client_config, build_quic_server_config, canonical_remote,
@@ -56,23 +59,8 @@ use self::transport::{
 };
 use self::trust_store::TrustedPeerStore;
 
-const PREFS_FILE: &str = "peer_link_prefs.json";
 pub(crate) const MAX_RECENT_BEAMS: usize = 24;
 pub(crate) type ResolvedPairTarget = (Vec<SocketAddr>, Option<String>, Option<String>);
-
-pub(crate) fn peer_rt() -> Result<&'static tokio::runtime::Runtime, AppError> {
-    static RT: OnceLock<Option<tokio::runtime::Runtime>> = OnceLock::new();
-    RT.get_or_init(|| {
-        tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(4)
-            .thread_name("aiter-peer-rt")
-            .enable_all()
-            .build()
-            .ok()
-    })
-    .as_ref()
-    .ok_or_else(|| AppError::new(ErrorCode::InternalError, "Peer Link runtime init failed"))
-}
 
 pub(crate) type PairAcceptance = Option<(String, PeerCapabilityScope)>;
 pub(crate) struct PairApproval {
@@ -92,17 +80,6 @@ pub trait PeerLinkEventSink: Send + Sync {
     fn on_paired(&self, window: &str, scope: PeerCapabilityScope);
     /// Throttled Beam transfer progress (`peer-beam-progress`).
     fn on_beam_progress(&self, _progress: &crate::contracts::PeerBeamProgress) {}
-}
-
-#[derive(Debug, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PeerLinkPrefs {
-    #[serde(default)]
-    enabled: bool,
-    #[serde(default)]
-    protected_corners: Vec<crate::contracts::KvmCorner>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    node_id: Option<String>,
 }
 
 struct AdmissionBridge {
@@ -194,7 +171,15 @@ impl PeerLinkService {
         let discovery = Arc::new(DiscoveryTable::default());
         let pairing = Arc::new(PairingManager::new());
         let kvm = Arc::new(KvmCoordinator::new());
-        kvm.set_corners(prefs.protected_corners);
+        kvm.set_corners(prefs.protected_corners.clone());
+        kvm.apply_preferences(&crate::contracts::KvmPreferencesUpdate {
+            edge_dwell_ms: Some(prefs.edge_dwell_ms),
+            high_latency_mode: Some(prefs.high_latency_mode),
+            auto_clipboard_sync: Some(prefs.auto_clipboard_sync),
+            clipboard_include_image: Some(prefs.clipboard_include_image),
+            scroll_reverse: Some(prefs.scroll_reverse),
+            scroll_scale_percent: Some(prefs.scroll_scale_percent),
+        });
         let _ = kvm.refresh_probe(false);
 
         let svc = Arc::new(Self {
@@ -356,15 +341,23 @@ impl PeerLinkService {
         Ok(snapshot)
     }
 
+    fn build_prefs_snapshot(&self, enabled: bool) -> PeerLinkPrefs {
+        let status = self.kvm.status();
+        PeerLinkPrefs {
+            enabled,
+            protected_corners: status.protected_corners,
+            node_id: self.identity.display_node_id().map(str::to_owned),
+            edge_dwell_ms: status.edge_dwell_ms,
+            high_latency_mode: status.high_latency_mode,
+            auto_clipboard_sync: status.auto_clipboard_sync,
+            clipboard_include_image: status.clipboard_include_image,
+            scroll_reverse: status.scroll_reverse,
+            scroll_scale_percent: status.scroll_scale_percent,
+        }
+    }
+
     fn save_prefs(&self, enabled: bool) -> Result<(), AppError> {
-        write_json_atomic(
-            &self.prefs_path,
-            &PeerLinkPrefs {
-                enabled,
-                protected_corners: self.kvm.corners(),
-                node_id: self.identity.display_node_id().map(str::to_owned),
-            },
-        )
+        write_json_atomic(&self.prefs_path, &self.build_prefs_snapshot(enabled))
     }
 
     fn start_runtime(self: &Arc<Self>) -> Result<(), AppError> {

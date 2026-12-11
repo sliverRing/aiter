@@ -12,6 +12,7 @@ const TAG_KEY: u8 = 2;
 const TAG_BUTTON: u8 = 3;
 const TAG_WHEEL: u8 = 4;
 const TAG_HEARTBEAT: u8 = 5;
+const TAG_CTRL_POINTER: u8 = 6;
 const MAX_FRAME_BYTES: usize = 256 * 1024;
 
 fn invalid(message: &'static str) -> Error {
@@ -56,6 +57,82 @@ impl Cursor<'_> {
     }
 }
 
+fn encode_control_body(frame: &KvmControlFrame, out: &mut Vec<u8>, raw_json: bool) -> Result<()> {
+    match frame {
+        KvmControlFrame::Heartbeat => out.push(TAG_HEARTBEAT),
+        KvmControlFrame::Pointer { pointer } => {
+            out.push(TAG_CTRL_POINTER);
+            put_pointer(out, *pointer);
+        }
+        KvmControlFrame::KeyHid {
+            hid_usage,
+            down,
+            modifiers,
+        } => {
+            out.push(TAG_KEY);
+            out.extend_from_slice(&hid_usage.to_le_bytes());
+            out.extend_from_slice(&[u8::from(*down), *modifiers]);
+        }
+        KvmControlFrame::MouseButton {
+            button,
+            down,
+            modifiers,
+            pointer,
+        } => {
+            out.extend_from_slice(&[TAG_BUTTON, *button, u8::from(*down), *modifiers]);
+            put_pointer(out, *pointer);
+        }
+        KvmControlFrame::Wheel {
+            pointer,
+            dx,
+            dy,
+            px,
+            py,
+            phase,
+            momentum,
+        } => {
+            out.push(TAG_WHEEL);
+            put_pointer(out, *pointer);
+            out.extend_from_slice(&dx.to_le_bytes());
+            out.extend_from_slice(&dy.to_le_bytes());
+            out.extend_from_slice(&px.to_le_bytes());
+            out.extend_from_slice(&py.to_le_bytes());
+            out.extend_from_slice(&[*phase, *momentum]);
+        }
+        other => {
+            if !raw_json {
+                out.push(TAG_JSON);
+            }
+            serde_json::to_writer(&mut *out, other)
+                .map_err(|e| Error::new(ErrorKind::InvalidData, e))?;
+        }
+    }
+    Ok(())
+}
+
+/// Serialises one control frame into `out` without a length prefix, using compact binary
+/// tags for hot input frames and raw JSON for rare frames.
+pub fn encode_control_payload(frame: &KvmControlFrame, out: &mut Vec<u8>) -> Result<()> {
+    out.clear();
+    encode_control_body(frame, out, true)?;
+    if out.len() > MAX_FRAME_BYTES {
+        return Err(Error::new(ErrorKind::InvalidInput, "Frame too large"));
+    }
+    Ok(())
+}
+
+/// Decodes a QUIC KVM control payload, auto-discriminating raw JSON (`0x7B`) from compact
+/// binary tags (`0..=6`) without needing an extra handshake.
+pub fn decode_control_payload(payload: &[u8]) -> Result<KvmControlFrame> {
+    if payload.first().copied() == Some(b'{') {
+        return serde_json::from_slice(payload).map_err(|e| Error::new(ErrorKind::InvalidData, e));
+    }
+    match decode_sidecar_payload(payload)? {
+        SidecarIpcFrame::Control(ctrl) => Ok(ctrl),
+        SidecarIpcFrame::Datagram { pointer } => Ok(KvmControlFrame::Pointer { pointer }),
+    }
+}
+
 /// Serialises one frame, including its 4-byte length prefix, into `out`.
 pub fn encode_sidecar_frame(frame: &SidecarIpcFrame, out: &mut Vec<u8>) -> Result<()> {
     out.clear();
@@ -65,47 +142,7 @@ pub fn encode_sidecar_frame(frame: &SidecarIpcFrame, out: &mut Vec<u8>) -> Resul
             out.push(TAG_POINTER);
             put_pointer(out, *pointer);
         }
-        SidecarIpcFrame::Control(KvmControlFrame::Heartbeat) => out.push(TAG_HEARTBEAT),
-        SidecarIpcFrame::Control(KvmControlFrame::KeyHid {
-            hid_usage,
-            down,
-            modifiers,
-        }) => {
-            out.push(TAG_KEY);
-            out.extend_from_slice(&hid_usage.to_le_bytes());
-            out.extend_from_slice(&[u8::from(*down), *modifiers]);
-        }
-        SidecarIpcFrame::Control(KvmControlFrame::MouseButton {
-            button,
-            down,
-            modifiers,
-            pointer,
-        }) => {
-            out.extend_from_slice(&[TAG_BUTTON, *button, u8::from(*down), *modifiers]);
-            put_pointer(out, *pointer);
-        }
-        SidecarIpcFrame::Control(KvmControlFrame::Wheel {
-            pointer,
-            dx,
-            dy,
-            px,
-            py,
-            phase,
-            momentum,
-        }) => {
-            out.push(TAG_WHEEL);
-            put_pointer(out, *pointer);
-            out.extend_from_slice(&dx.to_le_bytes());
-            out.extend_from_slice(&dy.to_le_bytes());
-            out.extend_from_slice(&px.to_le_bytes());
-            out.extend_from_slice(&py.to_le_bytes());
-            out.extend_from_slice(&[*phase, *momentum]);
-        }
-        SidecarIpcFrame::Control(other) => {
-            out.push(TAG_JSON);
-            serde_json::to_writer(&mut *out, other)
-                .map_err(|e| Error::new(ErrorKind::InvalidData, e))?;
-        }
+        SidecarIpcFrame::Control(ctrl) => encode_control_body(ctrl, out, false)?,
     }
     let len = u32::try_from(out.len() - 4)
         .ok()
@@ -124,6 +161,9 @@ pub fn decode_sidecar_payload(payload: &[u8]) -> Result<SidecarIpcFrame> {
         TAG_POINTER => SidecarIpcFrame::Datagram {
             pointer: c.pointer()?,
         },
+        TAG_CTRL_POINTER => SidecarIpcFrame::Control(KvmControlFrame::Pointer {
+            pointer: c.pointer()?,
+        }),
         TAG_HEARTBEAT => SidecarIpcFrame::Control(KvmControlFrame::Heartbeat),
         TAG_KEY => SidecarIpcFrame::Control(KvmControlFrame::KeyHid {
             hid_usage: c.u16()?,

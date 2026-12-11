@@ -1,30 +1,41 @@
-use std::io::BufReader;
+use std::collections::VecDeque;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
+mod lifecycle;
 mod process;
 pub use process::resolve_kvm_sidecar_binary;
 use process::{apply_no_window_flags, reap_child_in_background, ManagedKvmChild};
 
 use serde::Deserialize;
 
-use crate::contracts::{KvmCaptureIssue, KvmCorner, PeerKvmStatus};
+use crate::contracts::{KvmCaptureIssue, KvmCorner, KvmPreferencesUpdate, PeerKvmStatus};
 use crate::error::{AppError, ErrorCode};
 
+use super::beam::CaptureOptions;
 use super::kvm_pointer::{DisplayRect, Screen};
 use super::kvm_wire::{
-    queue_sidecar_frame, read_sidecar_frame, write_sidecar_frame_buf, KvmControlFrame,
-    KvmEdgeTarget, PointerSample, SidecarIpcFrame, SidecarOutbox, CONTROL_QUEUE_CAPACITY,
+    queue_sidecar_frame, KvmControlFrame, KvmEdgeTarget, PointerSample, SidecarIpcFrame,
+    SidecarOutbox,
 };
 
 /// Period of helper heartbeats and of receiver acknowledgements.
 const HEARTBEAT_INTERVAL: Duration = Duration::from_millis(150);
 /// A sending capture with no acknowledgement for this long returns the pointer home.
-const ACK_TIMEOUT: Duration = Duration::from_millis(500);
+const ACK_TIMEOUT: Duration = Duration::from_millis(1800);
+/// Extended acknowledgement timeout when high-latency / VPN compatibility mode is enabled.
+const HIGH_LATENCY_ACK_TIMEOUT: Duration = Duration::from_millis(3500);
 /// The first acknowledgement may wait for the receiver to start its helper.
-const FIRST_ACK_TIMEOUT: Duration = Duration::from_millis(1500);
+const FIRST_ACK_TIMEOUT: Duration = Duration::from_millis(2500);
+const DEFAULT_EDGE_DWELL_MS: u16 = 40;
+const RESPAWN_WINDOW: Duration = Duration::from_secs(30);
+const RESPAWN_MAX_CRASHES: usize = 4;
+
+const fn default_true() -> bool {
+    true
+}
 
 /// A verified grant for one transport connection. Revoking it invalidates in-flight handlers too.
 #[derive(Debug)]
@@ -62,6 +73,10 @@ pub trait KvmOutboundSink: Send + Sync {
 #[serde(rename_all = "camelCase")]
 struct ProbeOutput {
     accessibility_granted: bool,
+    #[serde(default = "default_true")]
+    listen_event_granted: bool,
+    #[serde(default = "default_true")]
+    post_event_granted: bool,
     width: u32,
     height: u32,
     displays: Vec<DisplayRect>,
@@ -88,13 +103,18 @@ enum InputRole {
 
 impl InputRole {
     /// Whether a sending capture has heard nothing from its receiver for too long.
-    fn link_silent(&self, now: Instant) -> bool {
+    fn link_silent(&self, now: Instant, high_latency_mode: bool) -> bool {
+        let limit = if high_latency_mode {
+            HIGH_LATENCY_ACK_TIMEOUT
+        } else {
+            ACK_TIMEOUT
+        };
         match self {
             Self::Sending {
                 entered, last_ack, ..
             } => last_ack.map_or_else(
                 || now.saturating_duration_since(*entered) > FIRST_ACK_TIMEOUT,
-                |at| now.saturating_duration_since(at) > ACK_TIMEOUT,
+                |at| now.saturating_duration_since(at) > limit,
             ),
             _ => false,
         }
@@ -108,6 +128,18 @@ pub struct KvmCoordinator {
     daemon_generation: AtomicU64,
     cursor_locked: AtomicBool,
     accessibility_granted: AtomicBool,
+    listen_event_granted: AtomicBool,
+    post_event_granted: AtomicBool,
+    datagram_fallback_active: AtomicBool,
+    edge_dwell_ms: AtomicU16,
+    high_latency_mode: AtomicBool,
+    auto_clipboard_sync: AtomicBool,
+    clipboard_include_image: AtomicBool,
+    scroll_reverse: AtomicBool,
+    scroll_scale_percent: AtomicU16,
+    respawn_attempts: AtomicU32,
+    crash_timestamps: Mutex<VecDeque<Instant>>,
+    daemon_started_at: Mutex<Option<Instant>>,
     probe_inflight: AtomicBool,
     probe_lock: Mutex<()>,
     geometry: Mutex<Screen>,
@@ -134,6 +166,18 @@ impl KvmCoordinator {
             daemon_generation: AtomicU64::new(0),
             cursor_locked: AtomicBool::new(false),
             accessibility_granted: AtomicBool::new(default_granted),
+            listen_event_granted: AtomicBool::new(default_granted),
+            post_event_granted: AtomicBool::new(default_granted),
+            datagram_fallback_active: AtomicBool::new(false),
+            edge_dwell_ms: AtomicU16::new(DEFAULT_EDGE_DWELL_MS),
+            high_latency_mode: AtomicBool::new(false),
+            auto_clipboard_sync: AtomicBool::new(true),
+            clipboard_include_image: AtomicBool::new(true),
+            scroll_reverse: AtomicBool::new(false),
+            scroll_scale_percent: AtomicU16::new(100),
+            respawn_attempts: AtomicU32::new(0),
+            crash_timestamps: Mutex::new(VecDeque::with_capacity(RESPAWN_MAX_CRASHES)),
+            daemon_started_at: Mutex::new(None),
             probe_inflight: AtomicBool::new(false),
             probe_lock: Mutex::default(),
             geometry: Mutex::new(Screen::new(0, 0, vec![])),
@@ -147,6 +191,75 @@ impl KvmCoordinator {
 
     pub const fn is_supported_platform() -> bool {
         cfg!(any(target_os = "macos", target_os = "windows"))
+    }
+
+    pub const fn backend_kind() -> &'static str {
+        if cfg!(target_os = "macos") {
+            "macos"
+        } else if cfg!(target_os = "windows") {
+            "windows"
+        } else {
+            "unsupported"
+        }
+    }
+
+    pub fn apply_preferences(&self, prefs: &KvmPreferencesUpdate) {
+        if let Some(dwell) = prefs.edge_dwell_ms {
+            self.edge_dwell_ms.store(dwell.min(500), Ordering::Relaxed);
+        }
+        if let Some(high_latency) = prefs.high_latency_mode {
+            self.high_latency_mode
+                .store(high_latency, Ordering::Relaxed);
+        }
+        if let Some(sync) = prefs.auto_clipboard_sync {
+            self.auto_clipboard_sync.store(sync, Ordering::Relaxed);
+        }
+        if let Some(include_img) = prefs.clipboard_include_image {
+            self.clipboard_include_image
+                .store(include_img, Ordering::Relaxed);
+        }
+        if let Some(reverse) = prefs.scroll_reverse {
+            self.scroll_reverse.store(reverse, Ordering::Relaxed);
+        }
+        if let Some(scale) = prefs.scroll_scale_percent {
+            self.scroll_scale_percent
+                .store(scale.clamp(25, 300), Ordering::Relaxed);
+        }
+        if prefs.edge_dwell_ms.is_some() {
+            let targets = self
+                .cached_targets
+                .lock()
+                .ok()
+                .map_or_else(Vec::new, |g| g.clone());
+            self.push_master_config(targets);
+        }
+    }
+
+    pub fn high_latency_mode(&self) -> bool {
+        self.high_latency_mode.load(Ordering::Relaxed)
+    }
+
+    pub fn edge_dwell_ms(&self) -> u16 {
+        self.edge_dwell_ms.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn clipboard_options(&self) -> CaptureOptions {
+        CaptureOptions {
+            auto_clipboard_sync: self.auto_clipboard_sync.load(Ordering::Relaxed),
+            include_image: self.clipboard_include_image.load(Ordering::Relaxed),
+        }
+    }
+
+    pub fn scroll_settings(&self) -> (bool, u16) {
+        (
+            self.scroll_reverse.load(Ordering::Relaxed),
+            self.scroll_scale_percent.load(Ordering::Relaxed),
+        )
+    }
+
+    pub fn set_datagram_fallback_active(&self, active: bool) {
+        self.datagram_fallback_active
+            .store(active, Ordering::Relaxed);
     }
 
     pub fn refresh_probe(&self, prompt: bool) -> Result<bool, AppError> {
@@ -185,6 +298,10 @@ impl KvmCoordinator {
             .map_err(|e| AppError::new(ErrorCode::KvmAccessCheckFailed, e.to_string()))?;
         self.accessibility_granted
             .store(parsed.accessibility_granted, Ordering::Relaxed);
+        self.listen_event_granted
+            .store(parsed.listen_event_granted, Ordering::Relaxed);
+        self.post_event_granted
+            .store(parsed.post_event_granted, Ordering::Relaxed);
         let mut screen = Screen::new(
             i32::try_from(parsed.width).unwrap_or_default(),
             i32::try_from(parsed.height).unwrap_or_default(),
@@ -245,8 +362,12 @@ impl KvmCoordinator {
         PeerKvmStatus {
             supported: Self::is_supported_platform(),
             accessibility_granted: self.accessibility_granted.load(Ordering::Relaxed),
+            listen_event_granted: self.listen_event_granted.load(Ordering::Relaxed),
+            post_event_granted: self.post_event_granted.load(Ordering::Relaxed),
             enabled: self.enabled.load(Ordering::Relaxed),
             daemon_running: self.daemon_running.load(Ordering::Relaxed),
+            backend_kind: Self::backend_kind().to_string(),
+            datagram_fallback_active: self.datagram_fallback_active.load(Ordering::Relaxed),
             active_target_node_id,
             active_target_name,
             cursor_locked: self.cursor_locked.load(Ordering::Relaxed),
@@ -254,6 +375,12 @@ impl KvmCoordinator {
             local_screen_width,
             local_screen_height,
             capture_issue: self.capture_issue.lock().ok().and_then(|issue| *issue),
+            edge_dwell_ms: self.edge_dwell_ms.load(Ordering::Relaxed),
+            high_latency_mode: self.high_latency_mode.load(Ordering::Relaxed),
+            auto_clipboard_sync: self.auto_clipboard_sync.load(Ordering::Relaxed),
+            clipboard_include_image: self.clipboard_include_image.load(Ordering::Relaxed),
+            scroll_reverse: self.scroll_reverse.load(Ordering::Relaxed),
+            scroll_scale_percent: self.scroll_scale_percent.load(Ordering::Relaxed),
         }
     }
 
@@ -558,6 +685,40 @@ impl KvmCoordinator {
         }
     }
 
+    pub fn reset_respawn_budget(&self) {
+        self.respawn_attempts.store(0, Ordering::Relaxed);
+        if let Ok(mut ts) = self.crash_timestamps.lock() {
+            ts.clear();
+        }
+    }
+
+    pub(super) fn maybe_reset_stable_respawn_budget(&self, now: Instant) {
+        let matured = self.daemon_started_at.lock().is_ok_and(|mut started| {
+            if started.is_some_and(|at| now.saturating_duration_since(at) >= RESPAWN_WINDOW) {
+                *started = None;
+                true
+            } else {
+                false
+            }
+        });
+        if matured {
+            self.reset_respawn_budget();
+        }
+    }
+
+    fn record_unexpected_exit(&self) -> bool {
+        let now = Instant::now();
+        if let Ok(mut started) = self.daemon_started_at.lock() {
+            *started = None;
+        }
+        let Ok(mut ts) = self.crash_timestamps.lock() else {
+            return true;
+        };
+        ts.retain(|at| now.saturating_duration_since(*at) <= RESPAWN_WINDOW);
+        ts.push_back(now);
+        ts.len() >= RESPAWN_MAX_CRASHES
+    }
+
     pub fn stop_all(&self, sink: &Weak<dyn KvmOutboundSink>) {
         let Ok(mut child_slot) = self.child_proc.lock() else {
             return;
@@ -565,6 +726,10 @@ impl KvmCoordinator {
         self.daemon_generation.fetch_add(1, Ordering::SeqCst);
         self.enabled.store(false, Ordering::SeqCst);
         self.daemon_running.store(false, Ordering::SeqCst);
+        if let Ok(mut started) = self.daemon_started_at.lock() {
+            *started = None;
+        }
+        self.reset_respawn_budget();
         if let Ok(mut issue) = self.capture_issue.lock() {
             *issue = None;
         }
@@ -587,169 +752,6 @@ impl KvmCoordinator {
             // while a detached thread reaps it without blocking async workers.
             reap_child_in_background(child, true);
         }
-    }
-
-    fn push_master_config(&self, targets: Vec<KvmEdgeTarget>) {
-        let locked = self.cursor_locked.load(Ordering::Relaxed);
-        self.send_to_sidecar(&SidecarIpcFrame::Control(
-            KvmControlFrame::ConfigureMaster {
-                targets,
-                cursor_locked: locked,
-                corners: self.corners(),
-            },
-        ));
-    }
-
-    fn send_to_sidecar(&self, frame: &SidecarIpcFrame) -> bool {
-        let outbox = self
-            .child_stdin
-            .lock()
-            .ok()
-            .and_then(|guard| guard.as_ref().cloned());
-        let Some(outbox) = outbox else {
-            return false;
-        };
-        if queue_sidecar_frame(&outbox, frame.clone()) {
-            return true;
-        }
-        if outbox.is_closed() {
-            if let Ok(mut guard) = self.child_stdin.lock() {
-                if guard.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, &outbox)) {
-                    guard.take();
-                }
-            }
-        }
-        false
-    }
-
-    fn ensure_daemon_spawned(
-        self: &Arc<Self>,
-        sink: &Weak<dyn KvmOutboundSink>,
-    ) -> Result<(), AppError> {
-        let mut child_slot = self
-            .child_proc
-            .lock()
-            .map_err(|e| AppError::new(ErrorCode::PeerLinkError, e.to_string()))?;
-        if self.daemon_running.load(Ordering::SeqCst) {
-            return Ok(());
-        }
-        if let Some(mut previous) = child_slot.take() {
-            let _ = previous.child.kill();
-            reap_child_in_background(previous, false);
-        }
-        let bin_path = resolve_kvm_sidecar_binary().ok_or_else(|| {
-            AppError::new(
-                ErrorCode::PeerLinkError,
-                "aiter-kvm sidecar binary not found",
-            )
-        })?;
-        let mut cmd = Command::new(bin_path);
-        cmd.arg("--stdio")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        apply_no_window_flags(&mut cmd);
-
-        let mut child = cmd.spawn().map_err(|e| {
-            AppError::new(
-                ErrorCode::PeerLinkError,
-                format!("Failed to start aiter-kvm: {e}"),
-            )
-        })?;
-        #[cfg(target_os = "windows")]
-        let job = crate::services::windows_job::create_kill_on_close_for_pid(child.id());
-        let mut stdin = child.stdin.take().ok_or_else(|| {
-            AppError::new(ErrorCode::PeerLinkError, "Missing aiter-kvm stdin pipe")
-        })?;
-        let stdout = child.stdout.take().ok_or_else(|| {
-            AppError::new(ErrorCode::PeerLinkError, "Missing aiter-kvm stdout pipe")
-        })?;
-
-        // Never wait for a slow native input pipe while holding the role or connection lock.
-        let outbox = Arc::new(SidecarOutbox::new(CONTROL_QUEUE_CAPACITY, Duration::ZERO));
-        let writer_outbox = Arc::clone(&outbox);
-        let _ = std::thread::Builder::new()
-            .name("aiter-kvm-stdin".into())
-            .spawn(move || {
-                let mut buf = Vec::with_capacity(64);
-                while let Some(item) = writer_outbox.pop() {
-                    let frame = SidecarIpcFrame::from(item);
-                    if write_sidecar_frame_buf(&mut stdin, &frame, &mut buf).is_err() {
-                        break;
-                    }
-                }
-                writer_outbox.close();
-            });
-        if let Ok(mut g) = self.child_stdin.lock() {
-            *g = Some(outbox);
-        }
-
-        *child_slot = Some(ManagedKvmChild {
-            child,
-            #[cfg(target_os = "windows")]
-            _job: job,
-        });
-        let generation = self
-            .daemon_generation
-            .fetch_add(1, Ordering::SeqCst)
-            .wrapping_add(1);
-        self.daemon_running.store(true, Ordering::SeqCst);
-        self.spawn_sidecar_io_threads(generation, stdout, sink);
-        Ok(())
-    }
-
-    fn spawn_sidecar_io_threads(
-        self: &Arc<Self>,
-        generation: u64,
-        stdout: std::process::ChildStdout,
-        sink: &Weak<dyn KvmOutboundSink>,
-    ) {
-        let hb_coord = Arc::clone(self);
-        let hb_sink = sink.clone();
-        let _ = std::thread::Builder::new()
-            .name("aiter-kvm-hb".into())
-            .spawn(move || {
-                while hb_coord.daemon_running.load(Ordering::Relaxed)
-                    && hb_coord.daemon_generation.load(Ordering::Acquire) == generation
-                {
-                    hb_coord.send_to_sidecar(&SidecarIpcFrame::Control(KvmControlFrame::Heartbeat));
-                    hb_coord.tick_active_session(Instant::now(), &hb_sink);
-                    std::thread::sleep(HEARTBEAT_INTERVAL);
-                }
-            });
-
-        let rd_coord = Arc::clone(self);
-        let rd_sink = sink.clone();
-        let _ = std::thread::Builder::new()
-            .name("aiter-kvm-stdout".into())
-            .spawn(move || {
-                let mut reader = BufReader::new(stdout);
-                while let Ok(frame) = read_sidecar_frame(&mut reader) {
-                    if rd_coord.daemon_generation.load(Ordering::Acquire) != generation {
-                        return;
-                    }
-                    rd_coord.dispatch_sidecar_stdout(frame, &rd_sink);
-                }
-                let Ok(_slot) = rd_coord.child_proc.lock() else {
-                    return;
-                };
-                if rd_coord.daemon_generation.load(Ordering::Acquire) != generation {
-                    return;
-                }
-                rd_coord.daemon_running.store(false, Ordering::SeqCst);
-                if let Ok(mut g) = rd_coord.child_stdin.lock() {
-                    if let Some(o) = g.take() {
-                        o.close();
-                    }
-                }
-                if let Ok(mut issue) = rd_coord.capture_issue.lock() {
-                    *issue = None;
-                }
-                rd_coord.end_session(&rd_sink);
-                if let Some(s) = rd_sink.upgrade() {
-                    s.on_state_changed();
-                }
-            });
     }
 }
 
