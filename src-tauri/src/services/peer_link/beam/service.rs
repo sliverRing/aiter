@@ -31,15 +31,18 @@ impl PeerLinkService {
                 "Target peer is not trusted",
             ));
         }
-        let outbound = tokio::task::spawn_blocking(move || plan_outbound(&req))
-            .await
-            .map_err(|e| AppError::new(ErrorCode::InternalError, e.to_string()))??;
+        let beam_id = super::capture::transfer_id(&req);
+        let (_guard, mut cancel_rx) = self.beam_runtime.register(&beam_id);
+        let planning_cancel = cancel_rx.clone();
+        let outbound = tokio::task::spawn_blocking(move || {
+            plan_outbound(&req, beam_id, &|| *planning_cancel.borrow())
+        })
+        .await
+        .map_err(|e| AppError::new(ErrorCode::InternalError, e.to_string()))??;
 
         let total = outbound.header.total();
         let beam_id = outbound.header.id.clone();
         let title = outbound.header.title.clone();
-        let (_guard, mut cancel_rx) = self.beam_runtime.register(&beam_id);
-
         let mut reporter = ProgressReporter::new(
             Arc::clone(&self.sink),
             beam_id,
@@ -226,6 +229,7 @@ impl PeerLinkService {
 fn extract_text_source(stored: Option<&StoredBeam>) -> Option<TextSource> {
     match stored? {
         StoredBeam::Memory { bytes, .. } => Some(TextSource::Memory(bytes.clone())),
+        StoredBeam::RichText(data) => Some(TextSource::File(data.text.clone())),
         StoredBeam::TempFile { path, .. } => Some(TextSource::File(path.clone())),
     }
 }

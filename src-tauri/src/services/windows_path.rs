@@ -26,13 +26,10 @@ pub(super) fn read_text(key: &RegKey, name: &str) -> io::Result<Option<(String, 
                     "Expected a registry string",
                 ));
             }
-            let mut units = raw.bytes.chunks_exact(2);
-            let wide: Vec<_> = units
-                .by_ref()
-                .map(|b| u16::from_le_bytes([b[0], b[1]]))
-                .collect();
+            let (units, remainder) = raw.bytes.as_chunks::<2>();
+            let wide: Vec<_> = units.iter().copied().map(u16::from_le_bytes).collect();
             let end = wide.iter().rposition(|c| *c != 0).map_or(0, |p| p + 1);
-            if !units.remainder().is_empty() || wide[..end].contains(&0) {
+            if !remainder.is_empty() || wide[..end].contains(&0) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "Invalid registry string",
@@ -119,11 +116,10 @@ impl RegistryEnv {
         user_value: Option<&(String, RegType)>,
     ) -> io::Result<Vec<PathBuf>> {
         let machine = read_text(&self.machine, "Path")?
-            .map(|v| self.expanded(&v, None, "", 0))
-            .unwrap_or_default();
-        let user = user_value
-            .map(|v| self.expanded(v, self.user.as_ref(), &machine, 0))
-            .unwrap_or_default();
+            .map_or_else(String::new, |v| self.expanded(&v, None, "", 0));
+        let user = user_value.map_or_else(String::new, |v| {
+            self.expanded(v, self.user.as_ref(), &machine, 0)
+        });
         Ok(std::env::split_paths(&machine)
             .chain(std::env::split_paths(&user))
             .filter(|p| !p.as_os_str().is_empty())

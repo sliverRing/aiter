@@ -66,6 +66,9 @@ pub trait OmniHostBridge: Send + Sync {
     fn prefer_zh(&self) -> bool {
         false
     }
+    fn has_project_preset(&self, _window_label: &str, _preset_id: &str) -> bool {
+        false
+    }
     fn list_presets(&self) -> Vec<OmniPresetInfo> {
         Vec::new()
     }
@@ -485,20 +488,28 @@ impl OmniDispatcher {
     ) -> Result<Value, String> {
         let explicit_window = non_empty_arg(params, "windowLabel");
         let include_all = opt_bool_default(params, "includeAllWindows", false);
-        let window_filter = if explicit_window.is_some() {
-            explicit_window
-        } else if !include_all {
-            self.resolve_caller_window(meta)
-                .or_else(|| host.focused_window_label())
-        } else {
+        let target = if explicit_window.is_none() && include_all {
             None
+        } else {
+            Some(self.resolve_target_window(host, explicit_window.as_deref(), meta)?)
         };
+        // Freeze the snapshot before prompting. A newly opened window must never
+        // join the result while another window is waiting for approval.
         let snap = self.mirror.build_workspace_snapshot(
             self.pty_manager.as_ref(),
             Some(self.ssh_service.as_ref()),
-            window_filter.as_deref(),
+            target.as_deref(),
             include_all,
         );
+        for window in &snap.windows {
+            self.ensure_same_window(
+                host,
+                &window.window_label,
+                meta,
+                meta.caller_pane_id.as_deref(),
+                "inspect context",
+            )?;
+        }
         to_json_value(&snap)
     }
 

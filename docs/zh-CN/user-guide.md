@@ -55,6 +55,7 @@ aiter ctl notify --title "CI" "通过"  # 向 Aiter 发送任务完成通知
 
 - 左侧边栏（`Cmd+B`）提供 **文件树、Git 变更、全仓搜索（`Cmd+Shift+F`）与数据库（`Cmd+Opt+B`）** 四大视图；`Cmd+P` 按文件名模糊跳转。
 - 打开文件后，Glass 面板支持停靠在左侧、右侧、底部、悬浮，或拆出为独立副屏窗口（按 `Opt+Z` / `Alt+Z` 切换自动换行）。也支持在终端中点击外部绝对路径只读速览本机代码或日志，以及使用内置 `aiter-media://` 流式播放器预览常见音视频文件。若本机已安装对应语言服务器（`typescript-language-server`、`rust-analyzer`、`pyright`、`gopls`、`clangd` 等），会按需挂载诊断与跳转能力，空闲超时自动回收。
+- 分离窗口会一起移动整组标签。若其中有只读外部文件、历史版本或远程文件，请先关闭这些标签。目标窗口确认接收后，原窗口才移除标签。
 - 在编辑器中选中几行代码：
   - 按 `Cmd+L`（`Ctrl+L`）：把 `@path/to/file:10-25` 发进当前焦点终端。
   - 按 `Cmd+Shift+L`（`Ctrl+Shift+L`）：把选中的代码片段内容发进当前终端（也可通过悬浮胶囊定向发往任意分屏或全部 CLI 分屏）。
@@ -76,7 +77,7 @@ Aiter 将集中式运维工作台与本地项目远程连接拆分为互不干�
 
 ---
 
-## 5. 数据库工作台与只读 `aiter-mcp`
+## 5. 数据库工作台与 `aiter-mcp` 全域协同
 
 可从欢迎页直接进入**独立数据库工作台窗口**，或在项目窗口按 `Cmd+Opt+B`（`Ctrl+Alt+B`）切换到数据库侧栏：
 
@@ -93,11 +94,12 @@ Aiter 将集中式运维工作台与本地项目远程连接拆分为互不干�
 ### 跨机键鼠 KVM 与剪贴板 Beam
 
 - **零配置发现与 mTLS 配对**：在两台机器打开 Peer Link（标题栏入口）并启用互联，支持同一局域网多播与 Tailscale / ZeroTier 虚拟组网，提供 PIN 码与 SAS 指纹双向校验。
-- **边缘穿越控制**：在设备拓扑中拖拽摆放相邻屏幕边缘，鼠标滑过边界即可控制另一台 macOS 或 Windows 设备键盘与鼠标（支持双指平滑滚轮与左右独立修饰键），随时可用 `Alt+Ctrl+Esc` 或触发防卡死热角脱出。
-- **Clipboard Beam 与文件直传**：在设备列表中拖放文件或发送剪贴板内容，小文件直传、大文件分块断点续传并自动写入系统剪贴板或下载目录。
+- **边缘穿越与控制设置**：在设备拓扑中拖拽摆放相邻屏幕边缘，鼠标滑过边界即可控制另一台 macOS 或 Windows 设备的键盘与鼠标（支持双指平滑滚轮与左右独立修饰键）。紧急归还光标可使用 `Ctrl+Opt+Cmd+Esc`（macOS）或 `Ctrl+Alt+Shift+Esc`（Windows）。在新增的「控制设置」标签页可配置防误触角落（防止角落误触切出本机）、边缘停顿时间、高延迟兼容、滚轮方向与灵敏度、自动剪贴板与无损截图同步、本屏光标锁定，以及 macOS 辅助功能与输入监控权限检查。
+- **自动同步**：两台设备都开启剪贴板同步后，跨屏成功才会传送内容。同步截图还需两端都允许图片。
+- **手动发送**：关闭自动同步后，仍可在设备列表中发送剪贴板内容或拖放文件。大文件支持断点续传，接收端在保存前校验文件内容。
 - **Windows 防火墙放行提示**：若在 Windows 处于「公用」网络且未能自动发现对端设备，请确认 Windows Defender 防火墙已放行 `Aiter` 的入站 `UDP 47500` 与 `UDP 47501`。
 
 ### Windows 10/11 内置 PortableGit / Git Bash
 
-- Windows NSIS 安装包内置签名校验过的 **PortableGit / Git Bash** 运行时。首次安装或启动时后台静默解压至本机 `%LOCALAPPDATA%\Aiter\runtime`，即使未提前安装 Git 也可直接使用终端交互 Shell、Git 状态探测与 `CLAUDE_CODE_GIT_BASH_PATH` 自动注入。
+- Windows NSIS 安装包内置经过 SHA-256 校验的 **PortableGit / Git Bash** 运行时。首次安装或启动时后台静默解压至本机 `%LOCALAPPDATA%\Aiter\runtime`，即使未提前安装 Git 也可直接使用终端交互 Shell、Git 状态探测与 `CLAUDE_CODE_GIT_BASH_PATH` 自动注入。
 - 若本机此前已自行安装 Git for Windows 或配置了自定义的 `AITER_WINDOWS_SHELL`，Aiter 会优先尊重用户本机环境，不覆盖个人 Git 与环境变量配置。

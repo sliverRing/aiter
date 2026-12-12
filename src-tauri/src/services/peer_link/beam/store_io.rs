@@ -47,11 +47,18 @@ pub(crate) fn apply_clipboard_bundle(bundle: &ClipBundle) -> Result<Option<u64>,
     Ok(change_token())
 }
 
-/// Deterministic staging `.part` path per `(peer_id, beam_id)` for resumable transfers.
-pub(crate) fn stage_part_path(peer_id: &str, beam_id: &str) -> PathBuf {
+/// Deterministic staging `.part` path per `(peer_id, beam_id, digest)` for resumable transfers.
+pub(crate) fn stage_part_path(peer_id: &str, header: &BeamHeader) -> PathBuf {
     let dir = stage_dir();
     let _ = fs::create_dir_all(&dir);
-    let key = stage_hash(peer_id, beam_id);
+    let key = stage_hash(
+        peer_id,
+        &format!(
+            "{}:{}",
+            header.id,
+            header.digest.as_deref().unwrap_or_default()
+        ),
+    );
     dir.join(format!("{key}.part"))
 }
 

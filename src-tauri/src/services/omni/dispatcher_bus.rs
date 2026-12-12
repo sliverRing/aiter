@@ -20,6 +20,28 @@ use super::dispatcher_bus_wake::format_wake_payload;
 
 const MAX_ROLE_CHARS: usize = 32;
 
+pub(super) fn validate_agent_role(raw: &str) -> Result<String, String> {
+    let role = raw.trim();
+    if role.is_empty() {
+        return Err("INVALID_INPUT: `role` must not be empty".to_string());
+    }
+    if role.chars().count() > MAX_ROLE_CHARS {
+        return Err(format!(
+            "INVALID_INPUT: `role` must be at most {MAX_ROLE_CHARS} characters"
+        ));
+    }
+    if !role
+        .chars()
+        .all(|c| !c.is_control() && (c.is_alphanumeric() || matches!(c, '.' | '_' | '-' | ' ')))
+    {
+        return Err(
+            "INVALID_INPUT: `role` may only contain letters, numbers, spaces, `.`, `_`, or `-`"
+                .to_string(),
+        );
+    }
+    Ok(role.to_string())
+}
+
 fn parse_string_array(params: &Value, key: &str) -> Vec<String> {
     params
         .get(key)
@@ -251,15 +273,7 @@ impl OmniDispatcher {
         params: &Value,
         meta: &OmniRequestMeta,
     ) -> Result<Value, String> {
-        let role = require_non_empty_arg(params, "role")?;
-        if role.chars().any(char::is_control) {
-            return Err("INVALID_INPUT: `role` must not contain control characters".to_string());
-        }
-        if role.chars().count() > MAX_ROLE_CHARS {
-            return Err(format!(
-                "INVALID_INPUT: `role` must be at most {MAX_ROLE_CHARS} characters"
-            ));
-        }
+        let role = validate_agent_role(&require_non_empty_arg(params, "role")?)?;
         let (pane_id, window_label) =
             self.resolve_target_pane_identity(host, params, meta, "Registering agent role")?;
         let capabilities = parse_string_array(params, "capabilities");

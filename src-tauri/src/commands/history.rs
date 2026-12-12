@@ -189,9 +189,9 @@ pub async fn history_ai_session_bind_latest(
 ) -> Result<Option<AiSessionSummary>, AppError> {
     let svc = state.history_service.clone();
     let home = resolve_home_dir();
-    let temp_root = std::env::temp_dir();
+    let runtime_root = crate::services::platform::resolve_app_data_dir().join("runtime");
     tauri::async_runtime::spawn_blocking(move || {
-        svc.bind_latest_ai_session(std::path::Path::new(&home), &temp_root, &req)
+        svc.bind_latest_ai_session(std::path::Path::new(&home), &runtime_root, &req)
     })
     .await
     .map_err(|err| AppError::new(ErrorCode::ConfigIoError, err.to_string()))?

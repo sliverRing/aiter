@@ -23,7 +23,7 @@ struct Changes {
     entries: Vec<String>,
 }
 
-fn config_error(err: io::Error) -> AppError {
+fn config_error(err: &io::Error) -> AppError {
     AppError::new(ErrorCode::ConfigIoError, err.to_string())
 }
 
@@ -119,7 +119,7 @@ fn registered_changes() -> io::Result<Changes> {
 
 pub fn registered_dirs() -> Result<Vec<String>, AppError> {
     Ok(registered_changes()
-        .map_err(config_error)?
+        .map_err(|e| config_error(&e))?
         .entries
         .into_iter()
         .map(|s| s.trim_matches('"').to_owned())
@@ -128,17 +128,18 @@ pub fn registered_dirs() -> Result<Vec<String>, AppError> {
 
 pub fn plan_path_register(target_dir: &str) -> Result<PathRegisterPlan, AppError> {
     let dir = target(target_dir)?;
-    let env = RegistryEnv::open().map_err(config_error)?;
+    let env = RegistryEnv::open().map_err(|e| config_error(&e))?;
     let path = env
         .user
         .as_ref()
         .map(|k| read_text(k, "Path"))
         .transpose()
-        .map_err(config_error)?
+        .map_err(|e| config_error(&e))?
         .flatten();
-    let changes = registered_changes().map_err(config_error)?;
+    let changes = registered_changes().map_err(|e| config_error(&e))?;
     Ok(PathRegisterPlan {
-        already_registered: is_registered(&env, path.as_ref(), &dir).map_err(config_error)?,
+        already_registered: is_registered(&env, path.as_ref(), &dir)
+            .map_err(|e| config_error(&e))?,
         snippet: encode_entry(&dir),
         can_undo: owned_index(&changes, &dir).is_some(),
         target_dir: dir,
@@ -263,7 +264,7 @@ fn update(change: Change<'_>) -> Result<PathRegisterResult, AppError> {
     let root = RegKey::predef(HKEY_CURRENT_USER);
     let mut retries = 2;
     loop {
-        let env = RegistryEnv::open().map_err(config_error)?;
+        let env = RegistryEnv::open().map_err(|e| config_error(&e))?;
         match change_path(&root, &env, change) {
             Err(e)
                 if retries > 0
@@ -274,7 +275,7 @@ fn update(change: Change<'_>) -> Result<PathRegisterResult, AppError> {
                 std::thread::sleep(Duration::from_millis(20));
             }
             result => {
-                let result = result.map_err(config_error)?;
+                let result = result.map_err(|e| config_error(&e))?;
                 if result.applied {
                     notify_environment();
                 }

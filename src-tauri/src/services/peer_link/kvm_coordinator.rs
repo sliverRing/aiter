@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 mod lifecycle;
@@ -20,6 +20,7 @@ use super::kvm_wire::{
     queue_sidecar_frame, KvmControlFrame, KvmEdgeTarget, PointerSample, SidecarIpcFrame,
     SidecarOutbox,
 };
+use super::prefs::KvmPreferences;
 
 /// Period of helper heartbeats and of receiver acknowledgements.
 const HEARTBEAT_INTERVAL: Duration = Duration::from_millis(150);
@@ -29,7 +30,6 @@ const ACK_TIMEOUT: Duration = Duration::from_millis(1800);
 const HIGH_LATENCY_ACK_TIMEOUT: Duration = Duration::from_millis(3500);
 /// The first acknowledgement may wait for the receiver to start its helper.
 const FIRST_ACK_TIMEOUT: Duration = Duration::from_millis(2500);
-const DEFAULT_EDGE_DWELL_MS: u16 = 40;
 const RESPAWN_WINDOW: Duration = Duration::from_secs(30);
 const RESPAWN_MAX_CRASHES: usize = 4;
 
@@ -131,12 +131,7 @@ pub struct KvmCoordinator {
     listen_event_granted: AtomicBool,
     post_event_granted: AtomicBool,
     datagram_fallback_active: AtomicBool,
-    edge_dwell_ms: AtomicU16,
-    high_latency_mode: AtomicBool,
-    auto_clipboard_sync: AtomicBool,
-    clipboard_include_image: AtomicBool,
-    scroll_reverse: AtomicBool,
-    scroll_scale_percent: AtomicU16,
+    preferences: Mutex<KvmPreferences>,
     respawn_attempts: AtomicU32,
     crash_timestamps: Mutex<VecDeque<Instant>>,
     daemon_started_at: Mutex<Option<Instant>>,
@@ -169,12 +164,7 @@ impl KvmCoordinator {
             listen_event_granted: AtomicBool::new(default_granted),
             post_event_granted: AtomicBool::new(default_granted),
             datagram_fallback_active: AtomicBool::new(false),
-            edge_dwell_ms: AtomicU16::new(DEFAULT_EDGE_DWELL_MS),
-            high_latency_mode: AtomicBool::new(false),
-            auto_clipboard_sync: AtomicBool::new(true),
-            clipboard_include_image: AtomicBool::new(true),
-            scroll_reverse: AtomicBool::new(false),
-            scroll_scale_percent: AtomicU16::new(100),
+            preferences: Mutex::default(),
             respawn_attempts: AtomicU32::new(0),
             crash_timestamps: Mutex::new(VecDeque::with_capacity(RESPAWN_MAX_CRASHES)),
             daemon_started_at: Mutex::new(None),
@@ -204,27 +194,10 @@ impl KvmCoordinator {
     }
 
     pub fn apply_preferences(&self, prefs: &KvmPreferencesUpdate) {
-        if let Some(dwell) = prefs.edge_dwell_ms {
-            self.edge_dwell_ms.store(dwell.min(500), Ordering::Relaxed);
-        }
-        if let Some(high_latency) = prefs.high_latency_mode {
-            self.high_latency_mode
-                .store(high_latency, Ordering::Relaxed);
-        }
-        if let Some(sync) = prefs.auto_clipboard_sync {
-            self.auto_clipboard_sync.store(sync, Ordering::Relaxed);
-        }
-        if let Some(include_img) = prefs.clipboard_include_image {
-            self.clipboard_include_image
-                .store(include_img, Ordering::Relaxed);
-        }
-        if let Some(reverse) = prefs.scroll_reverse {
-            self.scroll_reverse.store(reverse, Ordering::Relaxed);
-        }
-        if let Some(scale) = prefs.scroll_scale_percent {
-            self.scroll_scale_percent
-                .store(scale.clamp(25, 300), Ordering::Relaxed);
-        }
+        self.preferences
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .apply(prefs);
         if prefs.edge_dwell_ms.is_some() {
             let targets = self
                 .cached_targets
@@ -235,26 +208,32 @@ impl KvmCoordinator {
         }
     }
 
+    fn preferences(&self) -> KvmPreferences {
+        *self
+            .preferences
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub fn high_latency_mode(&self) -> bool {
-        self.high_latency_mode.load(Ordering::Relaxed)
+        self.preferences().high_latency_mode
     }
 
     pub fn edge_dwell_ms(&self) -> u16 {
-        self.edge_dwell_ms.load(Ordering::Relaxed)
+        self.preferences().edge_dwell_ms
     }
 
     pub(crate) fn clipboard_options(&self) -> CaptureOptions {
+        let prefs = self.preferences();
         CaptureOptions {
-            auto_clipboard_sync: self.auto_clipboard_sync.load(Ordering::Relaxed),
-            include_image: self.clipboard_include_image.load(Ordering::Relaxed),
+            auto_clipboard_sync: prefs.auto_clipboard_sync,
+            include_image: prefs.clipboard_include_image,
         }
     }
 
     pub fn scroll_settings(&self) -> (bool, u16) {
-        (
-            self.scroll_reverse.load(Ordering::Relaxed),
-            self.scroll_scale_percent.load(Ordering::Relaxed),
-        )
+        let prefs = self.preferences();
+        (prefs.scroll_reverse, prefs.scroll_scale_percent)
     }
 
     pub fn set_datagram_fallback_active(&self, active: bool) {
@@ -262,13 +241,13 @@ impl KvmCoordinator {
             .store(active, Ordering::Relaxed);
     }
 
-    pub fn refresh_probe(&self, prompt: bool) -> Result<bool, AppError> {
+    pub fn refresh_probe(&self, prompt: bool) -> Result<(bool, bool, bool), AppError> {
         let _guard = self
             .probe_lock
             .lock()
             .map_err(|e| AppError::new(ErrorCode::KvmAccessCheckFailed, e.to_string()))?;
         if !Self::is_supported_platform() {
-            return Ok(false);
+            return Ok((false, false, false));
         }
         let bin = resolve_kvm_sidecar_binary().ok_or_else(|| {
             AppError::new(
@@ -310,11 +289,15 @@ impl KvmCoordinator {
         screen.displays = parsed.displays;
         screen.scale_milli = parsed.scale_milli;
         self.update_geometry(screen);
-        Ok(parsed.accessibility_granted)
+        Ok((
+            parsed.accessibility_granted,
+            parsed.listen_event_granted,
+            parsed.post_event_granted,
+        ))
     }
 
     /// Refreshes the permission probe on its own thread so no caller waits for a process.
-    /// A new grant re-runs the last automatic reconcile.
+    /// Restarts any active sidecar on new event permissions so OS TCC grants apply.
     pub fn refresh_probe_in_background(self: &Arc<Self>, sink: &Weak<dyn KvmOutboundSink>) {
         if !Self::is_supported_platform() || self.probe_inflight.swap(true, Ordering::AcqRel) {
             return;
@@ -324,11 +307,24 @@ impl KvmCoordinator {
         let spawned = std::thread::Builder::new()
             .name("aiter-kvm-probe".into())
             .spawn(move || {
-                let before = coord.accessibility_granted.load(Ordering::Relaxed);
-                let granted = coord.refresh_probe(false).unwrap_or(false);
+                let before = (
+                    coord.accessibility_granted.load(Ordering::Relaxed),
+                    coord.listen_event_granted.load(Ordering::Relaxed),
+                    coord.post_event_granted.load(Ordering::Relaxed),
+                );
+                let Ok(after) = coord.refresh_probe(false) else {
+                    coord.probe_inflight.store(false, Ordering::Release);
+                    return;
+                };
                 coord.probe_inflight.store(false, Ordering::Release);
-                if granted && !before {
-                    if coord.auto_requested.load(Ordering::Relaxed) {
+                if after != before {
+                    let gained_tap_perms = (!before.1 && after.1) || (!before.2 && after.2);
+                    if !after.0 {
+                        coord.stop_all(&sink);
+                    } else if gained_tap_perms {
+                        coord.restart_if_running(&sink);
+                    }
+                    if after.0 && coord.auto_requested.load(Ordering::Relaxed) {
                         let targets = coord
                             .cached_targets
                             .lock()
@@ -359,6 +355,7 @@ impl KvmCoordinator {
             })
             .unwrap_or_default();
 
+        let prefs = self.preferences();
         PeerKvmStatus {
             supported: Self::is_supported_platform(),
             accessibility_granted: self.accessibility_granted.load(Ordering::Relaxed),
@@ -375,12 +372,13 @@ impl KvmCoordinator {
             local_screen_width,
             local_screen_height,
             capture_issue: self.capture_issue.lock().ok().and_then(|issue| *issue),
-            edge_dwell_ms: self.edge_dwell_ms.load(Ordering::Relaxed),
-            high_latency_mode: self.high_latency_mode.load(Ordering::Relaxed),
-            auto_clipboard_sync: self.auto_clipboard_sync.load(Ordering::Relaxed),
-            clipboard_include_image: self.clipboard_include_image.load(Ordering::Relaxed),
-            scroll_reverse: self.scroll_reverse.load(Ordering::Relaxed),
-            scroll_scale_percent: self.scroll_scale_percent.load(Ordering::Relaxed),
+            prefs_revision: prefs.revision,
+            edge_dwell_ms: prefs.edge_dwell_ms,
+            high_latency_mode: prefs.high_latency_mode,
+            auto_clipboard_sync: prefs.auto_clipboard_sync,
+            clipboard_include_image: prefs.clipboard_include_image,
+            scroll_reverse: prefs.scroll_reverse,
+            scroll_scale_percent: prefs.scroll_scale_percent,
         }
     }
 
@@ -517,14 +515,16 @@ impl KvmCoordinator {
         if !Self::is_supported_platform() {
             return false;
         }
-        if self.daemon_running.load(Ordering::Relaxed) {
-            return true;
-        }
-        if !self.accessibility_granted.load(Ordering::Relaxed) {
-            self.refresh_probe_in_background(sink);
+        let running = self.daemon_running.load(Ordering::Relaxed);
+        if !self.accessibility_granted.load(Ordering::Relaxed)
+            || !self.post_event_granted.load(Ordering::Relaxed)
+        {
+            if !running {
+                self.refresh_probe_in_background(sink);
+            }
             return false;
         }
-        self.ensure_daemon_spawned(sink).is_ok()
+        running || self.ensure_daemon_spawned(sink).is_ok()
     }
 
     pub fn handle_remote_control(
@@ -544,17 +544,27 @@ impl KvmCoordinator {
                 self.handle_remote_leave(from, frame, returned_capture, sink);
             }
             KvmControlFrame::Ack { capture } => {
-                if let Ok(mut role) = self.role.lock() {
-                    if let InputRole::Sending {
-                        peer,
-                        capture: active,
-                        last_ack,
-                        ..
-                    } = &mut *role
-                    {
-                        if Arc::ptr_eq(peer, from) && *active == capture {
-                            *last_ack = Some(Instant::now());
+                let now = Instant::now();
+                let high_latency = self.high_latency_mode();
+                let first_ack = self.role.lock().is_ok_and(|mut role| {
+                    if !from.allowed() || role.link_silent(now, high_latency) {
+                        return false;
+                    }
+                    match &mut *role {
+                        InputRole::Sending {
+                            peer,
+                            capture: active,
+                            last_ack,
+                            ..
+                        } if Arc::ptr_eq(peer, from) && *active == capture => {
+                            last_ack.replace(now).is_none()
                         }
+                        _ => false,
+                    }
+                });
+                if first_ack {
+                    if let Some(s) = sink.upgrade() {
+                        s.on_clipboard_departure(from);
                     }
                 }
             }
@@ -593,15 +603,6 @@ impl KvmCoordinator {
                             peer: from.clone(),
                             capture: pointer.capture,
                         };
-                        drop(role);
-                        if let Some(s) = sink.upgrade() {
-                            s.on_master_control(
-                                from,
-                                KvmControlFrame::Ack {
-                                    capture: pointer.capture,
-                                },
-                            );
-                        }
                         return;
                     }
                     *role = InputRole::Local;
@@ -720,11 +721,23 @@ impl KvmCoordinator {
     }
 
     pub fn stop_all(&self, sink: &Weak<dyn KvmOutboundSink>) {
+        self.shutdown_daemon(sink, true);
+    }
+
+    pub fn restart_if_running(&self, sink: &Weak<dyn KvmOutboundSink>) {
+        if self.daemon_running.load(Ordering::SeqCst) {
+            self.shutdown_daemon(sink, false);
+        }
+    }
+
+    fn shutdown_daemon(&self, sink: &Weak<dyn KvmOutboundSink>, reset_enabled: bool) {
         let Ok(mut child_slot) = self.child_proc.lock() else {
             return;
         };
         self.daemon_generation.fetch_add(1, Ordering::SeqCst);
-        self.enabled.store(false, Ordering::SeqCst);
+        if reset_enabled {
+            self.enabled.store(false, Ordering::SeqCst);
+        }
         self.daemon_running.store(false, Ordering::SeqCst);
         if let Ok(mut started) = self.daemon_started_at.lock() {
             *started = None;

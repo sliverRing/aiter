@@ -174,6 +174,10 @@ impl OmniHostBridge for MockHostBridge {
     fn resolve_window_project_root(&self, _: &str) -> Option<String> {
         None
     }
+    fn has_project_preset(&self, label: &str, preset_id: &str) -> bool {
+        label == "main" && preset_id == "CustomCli"
+    }
+
     fn list_presets(&self) -> Vec<OmniPresetInfo> {
         self.presets.lock().map_or_default(|g| g.clone())
     }
@@ -330,7 +334,25 @@ fn setup_dispatcher() -> TestHarness {
     TestHarness {
         dispatcher,
         pty,
-        host: Arc::new(MockHostBridge::default()),
+        host: Arc::new(MockHostBridge {
+            presets: Mutex::new(
+                crate::services::presets_builtin::builtin_presets()
+                    .into_iter()
+                    .map(|p| OmniPresetInfo {
+                        id: p.id,
+                        name: p.name,
+                        short_label: p.short_label,
+                        command: p.command,
+                        args: p.args,
+                        builtin: true,
+                        enabled: true,
+                        installed: true,
+                        resolved_path: None,
+                    })
+                    .collect(),
+            ),
+            ..MockHostBridge::default()
+        }),
         dialogue,
     }
 }
@@ -873,15 +895,6 @@ fn snapshot_isolates_to_caller_window_by_default_and_exposes_presets() -> Result
         .collect();
     assert_eq!(win_labels, vec!["main"]);
 
-    // Explicit `includeAllWindows: true` returns all synced windows.
-    let all = dispatcher.dispatch(
-        host.as_ref(),
-        "omni_workspace_snapshot",
-        &json!({ "includeAllWindows": true }),
-        &caller_meta,
-    )?;
-    assert_eq!(all["windows"].as_array().map(Vec::len), Some(2));
-
     let who = dispatcher.dispatch(host.as_ref(), "omni_whoami", &json!({}), &caller_meta)?;
     assert_eq!(who["availablePresets"], json!(["codex"]));
 
@@ -894,6 +907,126 @@ fn snapshot_isolates_to_caller_window_by_default_and_exposes_presets() -> Result
     assert_eq!(presets["presets"].as_array().map(Vec::len), Some(1));
     assert_eq!(presets["presets"][0]["id"], "codex");
     Ok(())
+}
+
+#[test]
+fn snapshot_include_all_windows_requires_l2_confirmation() -> Result<(), String> {
+    let TestHarness {
+        dispatcher, host, ..
+    } = setup_dispatcher();
+    let caller_meta = OmniRequestMeta {
+        caller_window: Some("main".to_string()),
+        caller_pane_id: Some("p-idle".to_string()),
+        ..Default::default()
+    };
+
+    let unapproved_all = dispatcher
+        .dispatch(
+            host.as_ref(),
+            "omni_workspace_snapshot",
+            &json!({ "includeAllWindows": true }),
+            &caller_meta,
+        )
+        .err()
+        .unwrap_or_default();
+    assert!(
+        unapproved_all.contains("L2_TIMEOUT"),
+        "got: {unapproved_all}"
+    );
+
+    let before_dialogues = host.dialogues.lock().map_or(0, |g| g.len());
+    let mirror = Arc::clone(&dispatcher.mirror);
+    let dialogue_reply = Arc::clone(&host);
+    let dialogue_reg = Arc::clone(&dispatcher.dialogue);
+    let approver = std::thread::spawn(move || {
+        for _ in 0..100 {
+            if let Some((_, req)) = dialogue_reply
+                .dialogues
+                .lock()
+                .ok()
+                .and_then(|g| g.get(before_dialogues).cloned())
+            {
+                mirror.sync_window(OmniWindowMirrorSyncRequest {
+                    window_label: "win-3".into(),
+                    workspace_kind: WorkspaceKind::LocalProject,
+                    project_root: None,
+                    window_focused: false,
+                    sidebar_view: "tree".into(),
+                    sidebar_collapsed: false,
+                    active_tab_id: None,
+                    tabs: vec![],
+                    panes: vec![],
+                    glass: OmniGlassSnapshot::default(),
+                    synced_at_ms: 100,
+                });
+                let _ = dialogue_reg.resolve_ask(crate::contracts::OmniDialogueReplyRequest {
+                    request_id: req.request_id,
+                    approved: true,
+                    selected_option_id: Some("allow".to_string()),
+                    selected_option_ids: vec![],
+                    text: None,
+                    grant_for_session: false,
+                    grant_scope: None,
+                });
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    });
+    let all = dispatcher.dispatch(
+        host.as_ref(),
+        "omni_workspace_snapshot",
+        &json!({ "includeAllWindows": true }),
+        &caller_meta,
+    )?;
+    let _ = approver.join();
+    assert_eq!(all["windows"].as_array().map(Vec::len), Some(2));
+    Ok(())
+}
+
+#[test]
+fn external_snapshot_rejects_partial_approval() {
+    let TestHarness {
+        dispatcher, host, ..
+    } = setup_dispatcher();
+    let external = OmniRequestMeta {
+        is_external_token: true,
+        ..Default::default()
+    };
+    let before = host.dialogues.lock().map_or(0, |g| g.len());
+    let host_clone = Arc::clone(&host);
+    let broker = Arc::clone(&dispatcher.dialogue);
+    let approve_first = std::thread::spawn(move || {
+        for _ in 0..100 {
+            if let Some((_, req)) = host_clone
+                .dialogues
+                .lock()
+                .ok()
+                .and_then(|g| g.get(before).cloned())
+            {
+                let _ = broker.resolve_ask(crate::contracts::OmniDialogueReplyRequest {
+                    request_id: req.request_id,
+                    approved: true,
+                    selected_option_id: Some("allow".into()),
+                    selected_option_ids: vec![],
+                    text: None,
+                    grant_for_session: false,
+                    grant_scope: None,
+                });
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    });
+    let partial = dispatcher.dispatch(
+        host.as_ref(),
+        "omni_workspace_snapshot",
+        &json!({"includeAllWindows":true}),
+        &external,
+    );
+    let _ = approve_first.join();
+    assert!(partial.is_err_and(|err| err.contains("L2_TIMEOUT")));
+    assert_eq!(host.dialogues.lock().map_or(0, |g| g.len()), before + 2);
 }
 
 #[test]
@@ -1052,5 +1185,46 @@ fn context_inspect_distinguishes_non_git_dir_and_missing_project_root() -> Resul
         .as_str()
         .unwrap_or("")
         .contains("no_project_root"));
+    Ok(())
+}
+
+#[test]
+fn spawn_normalizes_builtin_and_rejects_unknown_or_disabled_before_reserving() -> Result<(), String>
+{
+    let TestHarness {
+        dispatcher, host, ..
+    } = setup_dispatcher();
+    let meta = OmniRequestMeta {
+        caller_window: Some("main".into()),
+        ..Default::default()
+    };
+    let spawn = |id: &str| {
+        dispatcher.dispatch(
+            host.as_ref(),
+            "omni_pane_spawn",
+            &json!({"presetId": id,"initialPrompt":"Review","waitReady":false}),
+            &meta,
+        )
+    };
+    assert!(spawn("CustomCli").is_err_and(|err| err.contains("L2_TIMEOUT")));
+    assert!(spawn("customcli").is_err_and(|err| err.contains("INVALID_INPUT")));
+    assert_eq!(spawn("CoDeX")?["presetId"], "codex");
+    assert_eq!(
+        host.emitted
+            .lock()
+            .ok()
+            .and_then(|g| g.first()?.1.preset_id.clone())
+            .as_deref(),
+        Some("codex")
+    );
+    if let Ok(mut presets) = host.presets.lock() {
+        for preset in &mut *presets {
+            preset.enabled = false;
+        }
+    }
+    for id in ["codex", "missing"] {
+        assert!(spawn(id).is_err_and(|err| err.contains("INVALID_INPUT")));
+    }
+    assert_eq!(dispatcher.mirror.count_ai_spawned_panes("main"), 1);
     Ok(())
 }

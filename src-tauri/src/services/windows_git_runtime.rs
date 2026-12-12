@@ -285,7 +285,45 @@ pub fn ensure_runtime_extracted_async(
     });
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, all(test, unix)))]
+fn prepare_runtime(sfx_path: &Path, staging_dir: &Path) -> std::io::Result<()> {
+    let run = |exe: &Path, args: &[&str]| -> std::io::Result<()> {
+        let status = crate::services::platform::background_command(exe)
+            .current_dir(staging_dir)
+            .args(args)
+            .stdout(std::process::Stdio::null())
+            .status()?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(std::io::Error::other(format!(
+                "PortableGit {}: {status}",
+                exe.display()
+            )))
+        }
+    };
+    run(
+        sfx_path,
+        &[&format!("-o{}", staging_dir.display()), "-y", "-gm2"],
+    )?;
+    if staging_dir.join("post-install.bat").try_exists()? {
+        run(
+            &staging_dir.join("git-bash.exe"),
+            &[
+                "--no-needs-console",
+                "--hide",
+                "--no-cd",
+                "--command=post-install.bat",
+            ],
+        )?;
+    }
+    fs::create_dir_all(staging_dir.join("tmp"))?;
+    run(&staging_dir.join("bin/bash.exe"), &["--version"])?;
+    run(&staging_dir.join("cmd/git.exe"), &["--version"])?;
+    fs::write(staging_dir.join(READY_MARKER_FILE), PORTABLE_GIT_VERSION)
+}
+
+#[cfg(any(windows, all(test, unix)))]
 fn extract_runtime_into(sfx_path: &Path, base_dir: &Path) -> std::io::Result<()> {
     if detect_runtime_in(base_dir).is_some() {
         return Ok(());
@@ -299,34 +337,10 @@ fn extract_runtime_into(sfx_path: &Path, base_dir: &Path) -> std::io::Result<()>
     let _ = fs::remove_dir_all(&staging_dir);
     fs::create_dir_all(&staging_dir)?;
 
-    let status = crate::services::platform::background_command(sfx_path)
-        .arg(format!("-o{}", staging_dir.display()))
-        .arg("-y")
-        .arg("-gm2")
-        .status()?;
-    if !status.success()
-        || !staging_dir.join("bin").join("bash.exe").is_file()
-        || !staging_dir.join("cmd").join("git.exe").is_file()
-    {
+    if let Err(err) = prepare_runtime(sfx_path, &staging_dir) {
         let _ = fs::remove_dir_all(&staging_dir);
-        return Err(std::io::Error::other(
-            "PortableGit self-extractor validation failed",
-        ));
+        return Err(err);
     }
-    let git_bash = staging_dir.join("git-bash.exe");
-    let post_install = staging_dir.join("post-install.bat");
-    if git_bash.is_file() && post_install.is_file() {
-        let _ = crate::services::platform::background_command(&git_bash)
-            .current_dir(&staging_dir)
-            .args([
-                "--no-needs-console",
-                "--hide",
-                "--no-cd",
-                "--command=post-install.bat",
-            ])
-            .status();
-    }
-    let _ = fs::create_dir_all(staging_dir.join("tmp"));
     if target_dir.exists() {
         fs::remove_dir_all(&target_dir)?;
     }
@@ -334,7 +348,6 @@ fn extract_runtime_into(sfx_path: &Path, base_dir: &Path) -> std::io::Result<()>
         let _ = fs::remove_dir_all(&staging_dir);
         return Err(err);
     }
-    fs::write(target_dir.join(READY_MARKER_FILE), PORTABLE_GIT_VERSION)?;
     let manifest = serde_json::json!({
         "version": PORTABLE_GIT_VERSION,
         "tag": PORTABLE_GIT_TAG,
@@ -353,6 +366,29 @@ fn extract_runtime_into(sfx_path: &Path, base_dir: &Path) -> std::io::Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn post_install_failure_never_publishes_runtime_and_retry_works() -> std::io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir()?;
+        let base = temp.path();
+        let sfx = base.join("extract");
+        for code in ["", "exit 9", "exit 0"] {
+            let setup = if code.is_empty() {
+                String::new()
+            } else {
+                format!("printf '#!/bin/sh\n{code}\n' >git-bash.exe; chmod +x git-bash.exe")
+            };
+            fs::write(&sfx, format!("#!/bin/sh\nset -e\nmkdir bin cmd; touch post-install.bat; ln -s /usr/bin/true bin/bash.exe; ln -s /usr/bin/true cmd/git.exe; {setup}\n"))?;
+            fs::set_permissions(&sfx, fs::Permissions::from_mode(0o700))?;
+            let ok = code == "exit 0";
+            assert_eq!(extract_runtime_into(&sfx, base).is_ok(), ok);
+            assert_eq!(base.join(ACTIVE_MANIFEST_FILE).exists(), ok);
+            assert_eq!(detect_runtime_in(base).is_some(), ok);
+        }
+        Ok(())
+    }
 
     fn create_mock_runtime(root: &Path, ready: bool) {
         let _ = fs::create_dir_all(root.join("bin"));

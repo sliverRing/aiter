@@ -1,5 +1,5 @@
-//! Length-prefixed binary framing between the main process and the native input helper.
-//! Hot input frames are fixed-size binary; rare frames fall back to JSON.
+//! Tagged KVM payloads shared by QUIC control and the native input helper.
+//! Hot input frames are fixed-size binary. Other controls use a tagged JSON body.
 
 use std::io::{Error, ErrorKind, Read, Result, Write};
 
@@ -57,7 +57,7 @@ impl Cursor<'_> {
     }
 }
 
-fn encode_control_body(frame: &KvmControlFrame, out: &mut Vec<u8>, raw_json: bool) -> Result<()> {
+fn encode_control_body(frame: &KvmControlFrame, out: &mut Vec<u8>) -> Result<()> {
     match frame {
         KvmControlFrame::Heartbeat => out.push(TAG_HEARTBEAT),
         KvmControlFrame::Pointer { pointer } => {
@@ -100,9 +100,7 @@ fn encode_control_body(frame: &KvmControlFrame, out: &mut Vec<u8>, raw_json: boo
             out.extend_from_slice(&[*phase, *momentum]);
         }
         other => {
-            if !raw_json {
-                out.push(TAG_JSON);
-            }
+            out.push(TAG_JSON);
             serde_json::to_writer(&mut *out, other)
                 .map_err(|e| Error::new(ErrorKind::InvalidData, e))?;
         }
@@ -110,26 +108,21 @@ fn encode_control_body(frame: &KvmControlFrame, out: &mut Vec<u8>, raw_json: boo
     Ok(())
 }
 
-/// Serialises one control frame into `out` without a length prefix, using compact binary
-/// tags for hot input frames and raw JSON for rare frames.
+/// Serialises one tagged control frame into `out` without a length prefix.
 pub fn encode_control_payload(frame: &KvmControlFrame, out: &mut Vec<u8>) -> Result<()> {
     out.clear();
-    encode_control_body(frame, out, true)?;
+    encode_control_body(frame, out)?;
     if out.len() > MAX_FRAME_BYTES {
         return Err(Error::new(ErrorKind::InvalidInput, "Frame too large"));
     }
     Ok(())
 }
 
-/// Decodes a QUIC KVM control payload, auto-discriminating raw JSON (`0x7B`) from compact
-/// binary tags (`0..=6`) without needing an extra handshake.
+/// Decodes a frame carried by the reliable QUIC control stream.
 pub fn decode_control_payload(payload: &[u8]) -> Result<KvmControlFrame> {
-    if payload.first().copied() == Some(b'{') {
-        return serde_json::from_slice(payload).map_err(|e| Error::new(ErrorKind::InvalidData, e));
-    }
     match decode_sidecar_payload(payload)? {
         SidecarIpcFrame::Control(ctrl) => Ok(ctrl),
-        SidecarIpcFrame::Datagram { pointer } => Ok(KvmControlFrame::Pointer { pointer }),
+        SidecarIpcFrame::Datagram { .. } => Err(invalid("Datagram on KVM control stream")),
     }
 }
 
@@ -142,7 +135,7 @@ pub fn encode_sidecar_frame(frame: &SidecarIpcFrame, out: &mut Vec<u8>) -> Resul
             out.push(TAG_POINTER);
             put_pointer(out, *pointer);
         }
-        SidecarIpcFrame::Control(ctrl) => encode_control_body(ctrl, out, false)?,
+        SidecarIpcFrame::Control(ctrl) => encode_control_body(ctrl, out)?,
     }
     let len = u32::try_from(out.len() - 4)
         .ok()

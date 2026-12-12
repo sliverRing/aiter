@@ -313,6 +313,13 @@ pub fn delete_ai_session_with_ops(
     remove_aiter_archive_copy(data_dir, archived_path.as_deref());
 
     let tx = conn.transaction().map_err(|err| map_sqlite_err(&err))?;
+    // Invalidate scans already parsing files outside the connection lock, including
+    // scans on another connection. A trashed source needs no permanent exclusion.
+    tx.execute(
+        "UPDATE ai_scan_state SET deletion_epoch = deletion_epoch + 1",
+        [],
+    )
+    .map_err(|err| map_sqlite_err(&err))?;
     tx.execute("DELETE FROM ai_sessions WHERE id = ?1", params![id])
         .map_err(|err| map_sqlite_err(&err))?;
     tx.execute("DELETE FROM ai_sessions_fts WHERE id = ?1", params![id])

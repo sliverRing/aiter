@@ -70,6 +70,7 @@ interface HistoryState {
 }
 
 let listRequestSeq = 0;
+let sessionDeleteEpoch = 0;
 
 export const useHistoryStore = create<HistoryState>((set, get) => ({
   open: false,
@@ -106,6 +107,7 @@ export const useHistoryStore = create<HistoryState>((set, get) => ({
       const state = get();
       const scope = scopeOverride ?? state.scope;
       const cliFilter = cliOverride !== undefined ? cliOverride : state.cliFilter;
+      const epoch = sessionDeleteEpoch;
       const { selectedSessionId } = state;
       const effectiveScope: HistoryScope = !projectRoot ? 'global' : scope;
       const [aiSessions, activeSessions] = await Promise.all([
@@ -113,6 +115,9 @@ export const useHistoryStore = create<HistoryState>((set, get) => ({
         historyAiSessionsActive().catch(() => [] as ActiveAiSessionLocation[]),
       ]);
       if (seq !== listRequestSeq) return;
+      if (epoch !== sessionDeleteEpoch) {
+        return get().loadSessions(projectRoot, query, scopeOverride, cliOverride);
+      }
       const nextSelectedId = aiSessions.some((s) => s.id === selectedSessionId)
         ? selectedSessionId
         : (aiSessions[0]?.id ?? null);
@@ -184,6 +189,7 @@ export const useHistoryStore = create<HistoryState>((set, get) => ({
     set({ deletingSessionId: id });
     try {
       const result = await historyAiSessionDelete(id);
+      sessionDeleteEpoch++;
       const { aiSessions, selectedSessionId } = get();
       const idx = aiSessions.findIndex((s) => s.id === id);
       const remaining = aiSessions.filter((s) => s.id !== id);
@@ -196,7 +202,7 @@ export const useHistoryStore = create<HistoryState>((set, get) => ({
         selectedSessionId: nextSelectedId,
         selectedSessionDetail: nextDetail,
       });
-      if (selectedSessionId === id && nextSelectedId) {
+      if (selectedSessionId === id) {
         await get().selectSession(nextSelectedId);
       }
       return result;

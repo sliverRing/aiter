@@ -50,7 +50,7 @@ pub(crate) async fn handle_stream(
     };
 
     if header.auto_clipboard {
-        let ok = handle_auto_clipboard(&header, clipboard, &mut recv).await;
+        let ok = handle_auto_clipboard(svc, &header, clipboard, &mut recv).await;
         acknowledge(&mut send, &mut recv, ok).await;
         return;
     }
@@ -94,6 +94,7 @@ pub(crate) async fn handle_stream(
 }
 
 async fn handle_auto_clipboard(
+    svc: &PeerLinkService,
     header: &BeamHeader,
     clipboard: Option<(
         Arc<crate::services::peer_link::kvm_coordinator::InputPeer>,
@@ -114,15 +115,19 @@ async fn handle_auto_clipboard(
     let Ok(bundle) = ClipBundle::from_wire(header, parts) else {
         return false;
     };
-    sync.receive(
-        grant,
-        recv.id().index(),
-        departure,
-        bundle,
-        apply_clipboard_bundle,
-    )
+    let kvm = Arc::clone(&svc.kvm);
+    sync.receive(grant, recv.id().index(), departure, bundle, move |bundle| {
+        kvm.clipboard_options().filter_incoming(bundle)?;
+        apply_clipboard_bundle(bundle)
+    })
     .await
     .is_ok()
+}
+
+/// Clipboard bodies are bounded and must keep their individual format boundaries.
+pub(super) fn stream_to_file(header: &BeamHeader) -> bool {
+    header.source == BeamSource::File
+        || (header.source == BeamSource::Text && header.total() > IN_MEMORY_THRESHOLD as u64)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -137,14 +142,14 @@ async fn receive_manual(
     mut reporter: Option<&mut ProgressReporter>,
 ) -> Result<MaterializedInbound, AppError> {
     let total = header.total();
+    if header.source != BeamSource::File && header.resumable {
+        return Err(super::wire::protocol("Only files can resume"));
+    }
     if header.source != BeamSource::File && total > MAX_BEAM_BYTES {
         return Err(too_large());
     }
 
-    let use_file =
-        header.resumable || header.source == BeamSource::File || total > IN_MEMORY_THRESHOLD as u64;
-
-    if !use_file {
+    if !stream_to_file(header) {
         if let Some(ref mut rep) = reporter {
             rep.on_bytes(0);
         }
@@ -169,20 +174,17 @@ async fn receive_manual(
         .map_err(|e| AppError::new(ErrorCode::InternalError, e.to_string()))?;
     }
 
-    let part_path = stage_part_path(peer_id, &header.id);
+    let part_path = stage_part_path(peer_id, header);
     let part_open_path = part_path.clone();
-    let (file, start) = tokio::task::spawn_blocking(move || open_part(&part_open_path, total))
-        .await
-        .map_err(|e| AppError::new(ErrorCode::InternalError, e.to_string()))??;
+    let resume_limit = if header.resumable { total } else { 0 };
+    let (file, start) =
+        tokio::task::spawn_blocking(move || open_part(&part_open_path, resume_limit))
+            .await
+            .map_err(|e| AppError::new(ErrorCode::InternalError, e.to_string()))??;
 
-    // Non-resumable large transfers start fresh from offset 0 without sending an offset frame.
-    let start = if header.resumable {
+    if header.resumable {
         write_offset(send, start).await?;
-        start
-    } else {
-        let _ = file.set_len(0);
-        0
-    };
+    }
 
     if let Some(ref mut rep) = reporter {
         rep.on_bytes(start);

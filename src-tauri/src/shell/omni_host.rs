@@ -120,6 +120,17 @@ impl OmniHostBridge for TauriOmniHostBridge {
         )
     }
 
+    fn has_project_preset(&self, window_label: &str, preset_id: &str) -> bool {
+        self.resolve_window_project_root(window_label)
+            .is_some_and(|root| {
+                self.app
+                    .state::<AppState>()
+                    .config_service
+                    .has_enabled_project_preset(&root, preset_id)
+                    .unwrap_or(false)
+            })
+    }
+
     fn list_presets(&self) -> Vec<OmniPresetInfo> {
         let state = self.app.state::<AppState>();
         let mut presets = state.config_service.list_presets().unwrap_or_default();

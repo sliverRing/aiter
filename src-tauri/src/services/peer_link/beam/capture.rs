@@ -16,11 +16,26 @@ use super::wire::{
 };
 use super::{content_digest, encode_rgba_to_png, image_key, ClipBundle};
 
-/// Reserved preferences for clipboard/image sync (CLIP-06 / BEAM-07).
-#[derive(Debug, Clone, Copy)]
+/// Preferences shared by both ends of automatic clipboard handoff.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CaptureOptions {
     pub auto_clipboard_sync: bool,
     pub include_image: bool,
+}
+
+impl CaptureOptions {
+    pub(super) fn filter_incoming(self, bundle: &mut ClipBundle) -> Result<(), AppError> {
+        if !self.auto_clipboard_sync || (!self.include_image && bundle.text.is_none()) {
+            return Err(AppError::new(
+                ErrorCode::ClipboardError,
+                "Clipboard sync disabled",
+            ));
+        }
+        if !self.include_image && bundle.png.take().is_some() {
+            bundle.digest = content_digest(bundle.text.as_deref(), bundle.html.as_deref(), None);
+        }
+        Ok(())
+    }
 }
 
 impl Default for CaptureOptions {
@@ -139,22 +154,27 @@ fn snapshot_to_bundle(
     })
 }
 
-/// Plans an outbound Beam without reading file bodies into memory (BEAM-02/04).
-pub(crate) fn plan_outbound(req: &PeerBeamSendRequest) -> Result<Outbound, AppError> {
-    let id = req
-        .client_beam_id
+pub(super) fn transfer_id(req: &PeerBeamSendRequest) -> String {
+    req.client_beam_id
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map_or_else(|| uuid::Uuid::new_v4().to_string(), str::to_owned);
+        .map_or_else(|| uuid::Uuid::new_v4().to_string(), str::to_owned)
+}
 
+/// Plan one immutable transfer identity before opening the stream.
+pub(super) fn plan_outbound(
+    req: &PeerBeamSendRequest,
+    id: String,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Outbound, AppError> {
     if let Some(file_path) = req
         .file_path
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        return plan_file_outbound(id, Path::new(file_path));
+        return plan_file_outbound(id, Path::new(file_path), cancelled);
     }
 
     if let Some(text) = req.text.as_deref().filter(|s| !s.is_empty()) {
@@ -185,7 +205,7 @@ pub(crate) fn plan_outbound(req: &PeerBeamSendRequest) -> Result<Outbound, AppEr
     }
 
     if req.from_clipboard {
-        return plan_clipboard_outbound(id);
+        return plan_clipboard_outbound(id, cancelled);
     }
 
     Err(beam_error(
@@ -195,7 +215,11 @@ pub(crate) fn plan_outbound(req: &PeerBeamSendRequest) -> Result<Outbound, AppEr
     ))
 }
 
-fn plan_file_outbound(id: String, path: &Path) -> Result<Outbound, AppError> {
+fn plan_file_outbound(
+    id: String,
+    path: &Path,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Outbound, AppError> {
     let meta = fs::metadata(path).map_err(|e| read_failed(format!("Cannot access file: {e}")))?;
     if !meta.is_file() {
         return Err(read_failed("Selected path is not a regular file"));
@@ -219,7 +243,7 @@ fn plan_file_outbound(id: String, path: &Path) -> Result<Outbound, AppError> {
             len,
         }],
         resumable,
-        digest: None,
+        digest: Some(super::stream::file_digest(path, len, cancelled)?),
         mime,
     };
     Ok(Outbound {
@@ -228,7 +252,7 @@ fn plan_file_outbound(id: String, path: &Path) -> Result<Outbound, AppError> {
     })
 }
 
-fn plan_clipboard_outbound(id: String) -> Result<Outbound, AppError> {
+fn plan_clipboard_outbound(id: String, cancelled: &dyn Fn() -> bool) -> Result<Outbound, AppError> {
     if is_concealed() {
         return Err(clipboard_empty());
     }
@@ -240,7 +264,7 @@ fn plan_clipboard_outbound(id: String) -> Result<Outbound, AppError> {
         )
     })?;
     if let Some(first_file) = snap.files.into_iter().find(|p| p.is_file()) {
-        return plan_file_outbound(id, &first_file);
+        return plan_file_outbound(id, &first_file, cancelled);
     }
     if let Some(ref img) = snap.image {
         // Estimate before encoding only if raw RGBA is huge? PNG compresses, so encode and check limit.

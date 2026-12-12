@@ -31,6 +31,24 @@ pub async fn omni_mirror_sync(
 }
 
 #[tauri::command]
+pub async fn omni_reject_spawn(
+    window: tauri::Window,
+    state: State<'_, AppState>,
+    pane_id: String,
+) -> Result<(), AppError> {
+    if state.omni_mirror.find_pane_owner(&pane_id).is_some() {
+        return Err(AppError::new(
+            ErrorCode::InvalidInput,
+            "Pane already exists",
+        ));
+    }
+    state
+        .omni_mirror
+        .unregister_ai_spawned_pane(window.label(), &pane_id);
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn omni_workspace_snapshot(
     state: State<'_, AppState>,
     window_label: Option<String>,

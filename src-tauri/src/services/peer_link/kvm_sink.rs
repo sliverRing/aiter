@@ -133,14 +133,14 @@ impl KvmOutboundSink for PeerLinkService {
         let clipboard = p.clipboard.clone();
         let grant = p.input_peer.clone();
         let conn = p.conn.clone();
-        let options = self.kvm.clipboard_options();
+        let kvm = Arc::clone(&self.kvm);
         drop(live);
         let revision = clipboard.departure();
         if let Ok(rt) = peer_rt() {
             rt.spawn(async move {
                 let _ = clipboard
                     .send(&conn, &grant, revision, move |last_token| {
-                        capture_edge_clipboard(last_token, options)
+                        capture_edge_clipboard(last_token, kvm.clipboard_options())
                     })
                     .await;
             });

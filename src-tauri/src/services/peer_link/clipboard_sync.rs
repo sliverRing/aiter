@@ -59,6 +59,14 @@ impl ClipboardSync {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    pub(super) fn invalidate_preferences(&self) {
+        let mut state = self.state();
+        state.revision = state.revision.wrapping_add(1);
+        state.last_departure = state.revision;
+        state.last_token = None;
+        state.confirmed = None;
+    }
+
     pub(super) fn departure(&self) -> u64 {
         let mut state = self.state();
         state.revision = state.revision.wrapping_add(1);
@@ -144,8 +152,8 @@ impl ClipboardSync {
         grant: Arc<InputPeer>,
         stream: u64,
         departure_at_open: u64,
-        bundle: ClipBundle,
-        apply: impl FnOnce(&ClipBundle) -> Result<Option<u64>, AppError> + Send + 'static,
+        mut bundle: ClipBundle,
+        apply: impl FnOnce(&mut ClipBundle) -> Result<Option<u64>, AppError> + Send + 'static,
     ) -> Result<(), AppError> {
         let mut latest = self.incoming.lock().await;
         if latest.is_some_and(|id| id >= stream) || self.last_departure() != departure_at_open {
@@ -154,7 +162,6 @@ impl ClipboardSync {
         *latest = Some(stream);
         let sync = Arc::clone(self);
         tokio::task::spawn_blocking(move || {
-            let content = Content::from(&bundle);
             let _native = sync.native_clipboard();
             if !grant.allowed() {
                 return Err(AppError::new(
@@ -165,7 +172,8 @@ impl ClipboardSync {
             if sync.last_departure() != departure_at_open {
                 return Err(superseded());
             }
-            let written_token = apply(&bundle)?;
+            let written_token = apply(&mut bundle)?;
+            let content = Content::from(&bundle);
             let mut state = sync.state();
             if state.last_departure != departure_at_open {
                 return Err(superseded());

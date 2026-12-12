@@ -4,14 +4,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const TAURI_BIN = path.join(ROOT_DIR, 'node_modules', '.bin', 'tauri');
+const TAURI_CLI_JS = path.join(ROOT_DIR, 'node_modules', '@tauri-apps', 'cli', 'tauri.js');
 
 function run(cmd, args, opts = {}) {
   const res = spawnSync(cmd, args, {
     cwd: ROOT_DIR,
     stdio: opts.capture ? ['ignore', 'pipe', 'pipe'] : 'inherit',
     encoding: opts.capture ? 'utf8' : undefined,
-    shell: process.platform === 'win32' && cmd.endsWith('tauri'),
   });
   if (res.status !== 0 && !opts.allowFailure) {
     if (opts.capture) {
@@ -72,7 +71,7 @@ function signAndPackageMacTarget({ triple, version, skipDmg, packExistingOnly, i
     const tauriArgs = ['build', '--bundles', 'app', '-c', 'src-tauri/tauri.sidecar.conf.json'];
     if (triple) tauriArgs.push('--target', triple);
     console.log(`==> Building Aiter.app (${triple ?? process.arch})...`);
-    run(TAURI_BIN, tauriArgs);
+    run(process.execPath, [TAURI_CLI_JS, ...tauriArgs]);
   } else if (!fs.existsSync(appPath)) {
     console.error(`Missing existing app bundle at ${appPath}`);
     process.exit(1);
@@ -202,7 +201,7 @@ function buildNonMacHost({ explicitTarget }) {
   }
   if (explicitTarget) tauriArgs.push('--target', explicitTarget);
   console.log(`==> Building ${process.platform}/${process.arch} installer (${bundles})...`);
-  run(TAURI_BIN, tauriArgs);
+  run(process.execPath, [TAURI_CLI_JS, ...tauriArgs]);
 }
 
 const rawArgs = process.argv.slice(2);
@@ -270,7 +269,8 @@ if (process.platform !== 'darwin') {
         'x86_64-pc-windows-msvc',
       ]);
       run(process.execPath, [path.join(ROOT_DIR, 'scripts', 'stage-windows-git-runtime.mjs')]);
-      run(TAURI_BIN, [
+      run(process.execPath, [
+        TAURI_CLI_JS,
         'build',
         '--runner',
         'cargo-xwin',

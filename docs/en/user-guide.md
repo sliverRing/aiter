@@ -55,6 +55,7 @@ Every new pane can launch **Claude Code**, **Codex CLI**, **Antigravity CLI**, *
 
 - Toggle the left sidebar (`Cmd+B`) across its **4 views: File Tree, Git Changes, Project Search (`Cmd+Shift+F`), and Database (`Cmd+Opt+B`)**; press `Cmd+P` for fuzzy file jump.
 - The Glass Peek editor (CodeMirror 6) can dock left, right, bottom, float, or detach into a secondary monitor window (`Opt+Z` / `Alt+Z` toggles word wrap). Clicking external absolute file paths opens a read-only preview outside the workspace root, and audio/video files stream with HTTP range support via `aiter-media://`. If language servers (`typescript-language-server`, `rust-analyzer`, `pyright`, `gopls`, `clangd`, etc.) are installed on your machine, Aiter attaches them on demand and stops idle servers automatically.
+- Detaching moves the whole tab group. Close external previews, historical revisions and remote files first. The source keeps its tabs until the destination confirms receipt.
 - Select lines in Glass Peek and send context directly to terminals:
   - `Cmd+L` (`Ctrl+L`): Inserts a formatted file + line-range reference (`@path/to/file:10-25`).
   - `Cmd+Shift+L` (`Ctrl+Shift+L`): Inserts the selected code snippet itself (or pick any specific pane / all CLI panes from the selection capsule).
@@ -76,7 +77,7 @@ Aiter separates full remote operations from project-scoped deployment access so 
 
 ---
 
-## 5. Database Workbench & Read-Only `aiter-mcp`
+## 5. Database Workbench & `aiter-mcp` Omni Server
 
 Launch the **standalone Database Workbench window** directly from the Welcome screen, or press `Cmd+Opt+B` (`Ctrl+Alt+B`) inside any project window to open the Database sidebar:
 
@@ -93,8 +94,9 @@ Launch the **standalone Database Workbench window** directly from the Welcome sc
 ### LAN KVM & Clipboard Beam
 
 - **Zero-Config Discovery & mTLS Pairing**: Open Peer Link from the titlebar on each device. Aiter discovers peers across local subnets and Tailscale / ZeroTier virtual interfaces, authenticating with certificate pinning plus 6-digit PIN and SAS confirmation.
-- **Screen-Edge KVM Control**: Arrange peer displays in the topology editor and glide your cursor off the configured edge to control macOS or Windows peers seamlessly (with dual-side modifier mapping, smooth scrolling, and emergency escape hot-corners).
-- **Clipboard Beam & File Transfer**: Drop files or send clipboard items directly between paired machines with resumable chunked transfers.
+- **Screen-Edge KVM & Control Settings**: Arrange peer displays in the topology editor and glide your cursor off the configured edge to control macOS or Windows peers seamlessly (with dual-side modifier mapping and smooth scrolling). Press `Ctrl+Opt+Cmd+Esc` (macOS) or `Ctrl+Alt+Shift+Esc` (Windows) anytime to release KVM capture back to the local cursor. The **Control Settings** tab lets you configure protected screen corners (preventing accidental crossing at corners), edge dwell delay, high-latency mesh tolerance, scroll direction and speed, automatic clipboard and screenshot sync, cursor locking, and macOS Accessibility / Input Monitoring permissions.
+- **Automatic sync** requires both devices to enable clipboard sync and a successful screen crossing. Screenshots also require both devices to allow images.
+- **Manual transfers** remain available when automatic sync is off. Send clipboard items or drop files onto a paired device. Large transfers support resume, and the receiver checks file integrity before saving.
 - **Windows Firewall Note**: On Windows `Public` networks, if discovery stays empty, confirm Windows Defender Firewall allows inbound `UDP 47500` and `UDP 47501` for `Aiter`.
 
 ### Built-in PortableGit / Git Bash on Windows 10/11

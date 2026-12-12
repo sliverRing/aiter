@@ -2,4 +2,4 @@
 import type { HotExitState } from "./HotExitState";
 import type { PeekViewMode } from "./PeekViewMode";
 
-export type PeekOpenFileEvent = { projectRoot: string, relPath: string, mode: PeekViewMode, line: number | null, sourceWindowLabel: string | null, state: HotExitState | null, };
+export type PeekOpenFileEvent = { projectRoot: string, relPath: string, mode: PeekViewMode, line: number | null, transferId: string, state: HotExitState | null, };

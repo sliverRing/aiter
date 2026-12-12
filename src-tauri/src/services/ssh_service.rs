@@ -561,11 +561,11 @@ pub fn resolve_ssh_binary(bin: &str, path_env: Option<&str>) -> String {
         let sys_exe = Path::new(&root)
             .join("System32\\OpenSSH")
             .join(format!("{bin}.exe"));
-        return if sys_exe.is_file() {
+        if sys_exe.is_file() {
             sys_exe.to_string_lossy().to_string()
         } else {
             format!("{bin}.exe")
-        };
+        }
     }
     #[cfg(not(windows))]
     {

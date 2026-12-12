@@ -107,3 +107,54 @@ fn ordered_window_session_rejects_stale_and_post_quit_writes() -> Result<(), cra
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn stale_scan_cannot_restore_trashed_session() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let home = dir.path();
+    let project = home.join(".claude/projects/example");
+    fs::create_dir_all(&project)?;
+    let file = project.join("test.jsonl");
+    fs::write(
+        &file,
+        r#"{"sessionId":"test","cwd":"/repo","type":"user","message":{"content":"example"},"timestamp":"2026-12-03T10:00:00Z"}"#,
+    )?;
+    let path = home.join("history.db");
+    let mut reader = db::open_history_db(&path)?;
+    let mut writer = db::open_history_db(&path)?;
+    ai_scanner::scan_ai_sessions(&mut reader, home)?;
+    reader.execute(
+        "UPDATE ai_sessions SET source_mtime = 0 WHERE id = 'claude:test'",
+        [],
+    )?;
+    let snap = ai_scanner::load_scan_snapshot(&reader)?;
+    let batch = ai_scanner::collect_changed_ai_sessions(home, &snap);
+    assert!(batch.iter().any(|s| s.row_id == "claude:test"));
+    ai_delete::delete_ai_session_with_ops(
+        &mut writer,
+        home,
+        home,
+        None,
+        "claude:test",
+        |p| {
+            fs::rename(p, home.join("trashed"))
+                .map_err(|e| AppError::new(ErrorCode::TrashFailed, e.to_string()))
+        },
+        |_, _| crate::contracts::AiSessionDeleteOutcome::HiddenLocally,
+    )?;
+    assert_eq!(
+        ai_scanner::apply_staged_ai_sessions(&mut reader, snap.deletion_epoch, &batch)?,
+        0
+    );
+    for table in ["ai_sessions", "ai_sessions_fts"] {
+        let count: i64 = reader.query_row(
+            &format!("SELECT count(*) FROM {table} WHERE id = 'claude:test'"),
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(count, 0);
+    }
+    fs::rename(home.join("trashed"), file)?;
+    assert!(ai_scanner::scan_ai_sessions(&mut reader, home)? > 0);
+    Ok(())
+}

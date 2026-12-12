@@ -39,6 +39,7 @@ export function PeerDevicesTab({ snapshot }: PeerDevicesTabProps) {
     scope: PeerCapabilityScope;
   } | null>(null);
   const [remainSecs, setRemainSecs] = useState<number>(0);
+  const [respondingPairingId, setRespondingPairingId] = useState<string | null>(null);
 
   const activePairing = snapshot.activePairing;
   const trustedIds = new Set(snapshot.trustedPeers.map((p) => p.nodeId));
@@ -73,6 +74,20 @@ export function PeerDevicesTab({ snapshot }: PeerDevicesTabProps) {
     activePairing && inboundChoice?.sessionId === activePairing.sessionId
       ? inboundChoice.scope
       : requestedScope;
+
+  const handleRespondPairing = async (
+    sessionId: string,
+    approve: boolean,
+    scope: PeerCapabilityScope,
+  ) => {
+    if (respondingPairingId === sessionId) return;
+    setRespondingPairingId(sessionId);
+    try {
+      await respondPairing(sessionId, approve, scope);
+    } finally {
+      setRespondingPairingId((cur) => (cur === sessionId ? null : cur));
+    }
+  };
 
   const handleCopyQuickCode = async () => {
     if (!snapshot.quickConnectCode) return;
@@ -154,19 +169,21 @@ export function PeerDevicesTab({ snapshot }: PeerDevicesTabProps) {
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
+                      disabled={respondingPairingId === activePairing.sessionId}
                       onClick={() =>
-                        void respondPairing(activePairing.sessionId, false, inboundScope)
+                        void handleRespondPairing(activePairing.sessionId, false, inboundScope)
                       }
-                      className="skin-btn-secondary h-[28px] cursor-pointer px-3 text-[11.5px] font-medium"
+                      className="skin-btn-secondary h-[28px] cursor-pointer px-3 text-[11.5px] font-medium disabled:cursor-not-allowed disabled:opacity-45"
                     >
                       {t('peerLink.rejectPairBtn')}
                     </button>
                     <button
                       type="button"
+                      disabled={respondingPairingId === activePairing.sessionId}
                       onClick={() =>
-                        void respondPairing(activePairing.sessionId, true, inboundScope)
+                        void handleRespondPairing(activePairing.sessionId, true, inboundScope)
                       }
-                      className="skin-btn-primary h-[28px] cursor-pointer px-3.5 text-[11.5px] font-medium"
+                      className="skin-btn-primary h-[28px] cursor-pointer px-3.5 text-[11.5px] font-medium disabled:cursor-not-allowed disabled:opacity-45"
                     >
                       {t('peerLink.approvePairBtn')}
                     </button>

@@ -52,6 +52,7 @@ const status: PeerLinkStatusSnapshot = {
     localScreenWidth: 1920,
     localScreenHeight: 1080,
     captureIssue: null,
+    prefsRevision: 0,
     edgeDwellMs: 40,
     highLatencyMode: false,
     autoClipboardSync: true,
@@ -91,11 +92,43 @@ async function connectTestDevice(page: Page) {
         case 'peer_link_panic_disconnect':
           sessionStorage.setItem('test-disconnected', 'true');
           throw new Error('Unexpected disconnect');
-        case 'peer_link_check_accessibility':
+        case 'peer_link_check_accessibility': {
+          const inputMonitoring = sessionStorage.getItem('grant-test-input-monitoring');
           return {
             ...snapshot.kvm,
             accessibilityGranted: sessionStorage.getItem('grant-test-accessibility') === 'true',
+            listenEventGranted: inputMonitoring !== 'missing',
+            captureIssue:
+              inputMonitoring === 'missing'
+                ? 'input-monitoring-missing'
+                : snapshot.kvm.captureIssue,
           };
+        }
+        case 'peer_link_open_input_monitoring_settings':
+          sessionStorage.setItem('opened-input-monitoring-settings', 'true');
+          return null;
+        case 'peer_link_update_kvm_prefs': {
+          const patch = (args.update as Partial<typeof snapshot.kvm> | undefined) ?? {};
+          if (typeof patch.edgeDwellMs === 'number') snapshot.kvm.edgeDwellMs = patch.edgeDwellMs;
+          if (typeof patch.highLatencyMode === 'boolean') {
+            snapshot.kvm.highLatencyMode = patch.highLatencyMode;
+          }
+          if (typeof patch.autoClipboardSync === 'boolean') {
+            snapshot.kvm.autoClipboardSync = patch.autoClipboardSync;
+          }
+          if (typeof patch.clipboardIncludeImage === 'boolean') {
+            snapshot.kvm.clipboardIncludeImage = patch.clipboardIncludeImage;
+          }
+          if (typeof patch.scrollReverse === 'boolean') {
+            snapshot.kvm.scrollReverse = patch.scrollReverse;
+          }
+          if (typeof patch.scrollScalePercent === 'number') {
+            snapshot.kvm.scrollScalePercent = patch.scrollScalePercent;
+          }
+          snapshot.kvm.prefsRevision += 1;
+          sync();
+          return structuredClone(snapshot);
+        }
         case 'platform_get_login_startup':
           return loginEnabled ? 'enabled' : 'disabled';
         case 'platform_set_login_startup':
@@ -203,4 +236,34 @@ test('each local corner can be protected independently inside Peer Link', async 
   await expect(group.getByRole('switch', { checked: false })).toHaveCount(3);
   await left.click();
   await expect(left).not.toBeChecked();
+
+  await expect(dialog.getByText('边缘停顿时间', { exact: true })).toBeVisible();
+  const dwellTab = dialog.getByRole('tab', { name: '120ms' });
+  await dwellTab.click();
+  await expect(dwellTab).toHaveAttribute('aria-selected', 'true');
+});
+
+test('opening Input Monitoring settings triggers permission auto-refresh until granted', async ({
+  appPage,
+}) => {
+  await connectTestDevice(appPage);
+  await appPage.evaluate(() => {
+    sessionStorage.setItem('grant-test-accessibility', 'true');
+    sessionStorage.setItem('grant-test-input-monitoring', 'missing');
+  });
+  await appPage.getByRole('button', { name: /1 台互联.*8 ms/ }).click();
+  const dialog = appPage.getByRole('dialog');
+  await dialog.getByRole('button', { name: '控制设置' }).click();
+
+  const openBtn = dialog.getByRole('button', { name: '打开输入监控设置' });
+  await expect(openBtn).toBeVisible();
+  await openBtn.click();
+  await expect
+    .poll(() => appPage.evaluate(() => sessionStorage.getItem('opened-input-monitoring-settings')))
+    .toBe('true');
+
+  await appPage.evaluate(() => {
+    sessionStorage.setItem('grant-test-input-monitoring', 'granted');
+  });
+  await expect(dialog.getByText('已授予 macOS「输入监控」权限')).toBeVisible();
 });

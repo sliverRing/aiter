@@ -45,7 +45,7 @@ fn load_tray_icon() -> Result<Image<'static>, AppError> {
     let rgba = {
         let mut buf = img.rgba().to_vec();
         if !is_windows_light_taskbar() {
-            for px in buf.chunks_exact_mut(4) {
+            for px in buf.as_chunks_mut::<4>().0 {
                 if px[3] > 0 {
                     px[0] = 245;
                     px[1] = 245;

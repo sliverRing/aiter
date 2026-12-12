@@ -4,7 +4,6 @@ on:
   push:
     tags:
       - 'v*.*.*'
-  workflow_dispatch:
 
 permissions:
   contents: write
@@ -50,11 +49,12 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_BODY: |
-            > **0.x 预览版破坏性演进声明 / Breaking Changes Notice**
-            > 当前处于 `0.x` 公开预览阶段，后续每次版本更新均可能包含本地配置与元数据的破坏性变更（`1.0` 正式版前不承诺跨版本向后兼容）。
-            > `0.x` preview builds evolve rapidly — subsequent updates will introduce breaking config or local metadata changes prior to `1.0`.
-            >
-            > 完整更新说明 / Full Changelog: https://aiter.3c3it.com/changelog.html
+            Omni 工作台支持多智能体协作、逐窗授权和多文件审阅。Peer Link 新增跨屏控制设置和文件完整性校验，Glass 支持外部只读预览并保留分离窗口中的草稿。
+
+            Omni adds multi-agent coordination, per-window approvals and multi-file reviews. Peer Link adds screen crossing controls and file integrity checks. Glass supports external previews and preserves drafts across windows.
+
+            1.0 前配置格式可能变化。Configuration formats may change before 1.0.
+            [更新记录 / Changelog](https://aiter.3c3it.com/changelog.html)
         run: |
           set -euo pipefail
           version=$(node -p "require('./package.json').version")
@@ -64,12 +64,12 @@ jobs:
           existing=$(gh api --paginate "$releases" | jq -sc --arg tag "$GITHUB_REF_NAME" '[.[][] | select(.tag_name == $tag)]')
           if [[ "$existing" == '[]' ]]; then
             prerelease=false
-            if [[ "$version" == 0.* || "$version" == *-* ]]; then prerelease=true; fi
+            if [[ "$version" == *-* ]]; then prerelease=true; fi
             id=$(gh api "$releases" -f tag_name="$GITHUB_REF_NAME" -f target_commitish="$commit" \
-              -f name="Aiter $GITHUB_REF_NAME (Preview)" -f body="$RELEASE_BODY" \
+              -f name="Aiter $GITHUB_REF_NAME" -f body="$RELEASE_BODY" \
               -F draft=true -F prerelease="$prerelease" --jq .id)
           else
-            id=$(jq -er 'select(length == 1 and .[0].draft == true) | .[0].id' <<< "$existing")
+            id=$(jq -er 'select(length == 1 and .[0].draft == true and .[0].target_commitish == env.GITHUB_SHA) | .[0].id' <<< "$existing")
           fi
           echo "id=$id" >> "$GITHUB_OUTPUT"
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
@@ -82,14 +82,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - label: macos-arm64
-            os: macos-latest
-            args: --target aarch64-apple-darwin --bundles app -c src-tauri/tauri.sidecar.conf.json
-            rust_target: aarch64-apple-darwin
-          - label: macos-x64
-            os: macos-latest
-            args: --target x86_64-apple-darwin --bundles app -c src-tauri/tauri.sidecar.conf.json
-            rust_target: x86_64-apple-darwin
           - label: windows-x64
             os: windows-latest
             args: --bundles nsis -c src-tauri/tauri.sidecar.conf.json -c src-tauri/tauri.win-runtime.conf.json
@@ -136,37 +128,12 @@ jobs:
         if: matrix.label == 'windows-x64'
         run: node scripts/stage-windows-git-runtime.mjs
 
-      - name: Prepare Developer ID and notarization credentials
-        if: runner.os == 'macOS' && startsWith(github.ref, 'refs/tags/v')
-        env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
-          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
-        run: bash scripts/ci-macos-signing.sh
-
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          releaseId: ${{ runner.os != 'macOS' && needs.verify.outputs.release-id || '' }}
+          releaseId: ${{ needs.verify.outputs.release-id }}
           args: ${{ matrix.args }}
-
-      - name: Verify app, notarize disk image and record its final digest
-        if: runner.os == 'macOS' && startsWith(github.ref, 'refs/tags/v')
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_ID: ${{ needs.verify.outputs.release-id }}
-        run: bash scripts/ci-notarize-dmg.sh ${{ matrix.rust_target }}
-
-      - uses: actions/upload-artifact@v4
-        if: runner.os == 'macOS' && startsWith(github.ref, 'refs/tags/v')
-        with:
-          name: notarized-${{ matrix.label }}
-          path: macos-proof/*.json
-          if-no-files-found: error
 
       - name: Generate SHA256SUMS fragment
         shell: bash
@@ -200,21 +167,6 @@ jobs:
             fi
           }
 
-          if [[ -d macos-proof ]]; then
-            jq -r '(.sha256 + "  " + .name), (.archiveSha256 + "  " + .archive)' macos-proof/*.json > "$out"
-            [[ -s "$out" ]] || { echo "::error::Empty macOS checksum fragment"; exit 1; }
-            exit 0
-          fi
-
-          if [[ "${RUNNER_OS}" == "macOS" ]]; then
-            if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-              echo "::error::Missing macos-proof directory for tagged macOS build"
-              exit 1
-            fi
-            rm -f "$out"
-            exit 0
-          fi
-
           if [[ "${{ matrix.label }}" == "windows-x64" ]]; then
             hash_exact_one "windows-x64 NSIS" "Aiter_${version}_x64-setup.exe" \
               "src-tauri/target/release/bundle/nsis" \
@@ -233,7 +185,7 @@ jobs:
         with:
           name: sha256sums-${{ matrix.label }}
           path: dist-checksums/SHA256SUMS-${{ matrix.label }}.txt
-          if-no-files-found: ${{ startsWith(github.ref, 'refs/tags/v') && 'error' || 'ignore' }}
+          if-no-files-found: error
 
   publish-checksums:
     name: Publish SHA256SUMS
@@ -247,11 +199,6 @@ jobs:
           pattern: sha256sums-*
           merge-multiple: true
           path: checksums
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: notarized-macos-*
-          merge-multiple: true
-          path: macos-proof
       - name: Verify all release artifacts and checksums before publishing the draft
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -260,9 +207,27 @@ jobs:
         run: |
           set -euo pipefail
           release="repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID"
+          git fetch --no-tags origin "refs/tags/$GITHUB_REF_NAME:refs/aiter/release"
+          [[ "$(git rev-parse "refs/aiter/release^{commit}")" == "$BUILD_COMMIT" ]]
+          digest=$(git for-each-ref --format='%(trailers:key=Mac-Bundle-SHA256,valueonly,unfold)' refs/aiter/release)
+          [[ "$digest" =~ ^[a-f0-9]{64}$ ]] || { echo "::error::Missing local Mac bundle digest"; exit 1; }
+          curl --fail --retry 4 --proto '=https' -o mac.tar "https://aiter.3c3it.com/downloads/staging/$digest.tar"
+          echo "$digest  mac.tar" | sha256sum --check
+          mkdir macos-proof
+          tar -xf mac.tar -C macos-proof
+          version=${GITHUB_REF_NAME#v}
+          for arch in aarch64 x64; do
+            proof="macos-proof/$arch.json"
+            jq -e --arg commit "$BUILD_COMMIT" --arg tag "$GITHUB_REF_NAME" --arg release "$RELEASE_ID" \
+              'select(.commit == $commit and .tag == $tag) | .release = $release' "$proof" > "$proof.tmp"
+            mv "$proof.tmp" "$proof"
+            jq -r '(.sha256 + "  " + .name), (.archiveSha256 + "  " + .archive)' "$proof" >> checksums/SHA256SUMS-mac.txt
+          done
+          (cd macos-proof && sha256sum --check ../checksums/SHA256SUMS-mac.txt)
           cat checksums/SHA256SUMS-*.txt | sort -k2 > SHA256SUMS.txt
           gh api "$release" | jq -e --arg tag "$GITHUB_REF_NAME" '.draft == true and .tag_name == $tag' > /dev/null
-          gh release upload "$GITHUB_REF_NAME" SHA256SUMS.txt --clobber
+          gh release upload "$GITHUB_REF_NAME" SHA256SUMS.txt \
+            macos-proof/Aiter_"${version}"_{aarch64,x64}.dmg macos-proof/Aiter_{aarch64,x64}.app.tar.gz --clobber
           [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" == "$BUILD_COMMIT" ]] || { echo "::error::Tag commit changed"; exit 1; }
           gh api "$release" > "$RUNNER_TEMP/release.json"
           node scripts/verify-release.mjs "$RUNNER_TEMP/release.json" macos-proof SHA256SUMS.txt

@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use quinn::{
-    ClientConfig, Connection, Endpoint, EndpointConfig, RecvStream, SendStream, ServerConfig,
-    TransportConfig,
+    ClientConfig, Connection, ConnectionError, Endpoint, EndpointConfig, RecvStream, SendStream,
+    ServerConfig, TransportConfig, TransportErrorCode,
 };
 use rustls::crypto::ring as rustls_ring;
 use rustls::pki_types::CertificateDer;
@@ -18,7 +18,7 @@ use crate::error::{AppError, ErrorCode};
 
 use super::identity::{
     extract_node_id_from_cert, NodeIdentity, PeerAdmissionGate, PeerClientCertVerifier,
-    PeerServerCertVerifier, ALPN_AITER_LINK,
+    PeerServerCertVerifier,
 };
 use super::link_health::CLOSE_DUPLICATE;
 
@@ -31,6 +31,8 @@ pub const STREAM_TAG_KVM_CTRL: u8 = 0x04;
 pub const STREAM_TAG_PING: u8 = 0x05;
 
 const MAX_WIRE_FRAME_BYTES: usize = 60 * 1024 * 1024;
+// v2 requires tagged KVM control payloads on the reliable input stream.
+const ALPN_AITER_LINK: &[u8] = b"aiter-link/2";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -96,13 +98,13 @@ pub fn canonical_remote(conn: &Connection) -> SocketAddr {
     SocketAddr::new(canonical_ip(addr.ip()), addr.port())
 }
 
-pub fn build_quic_server_config(
+fn build_server_tls_config(
     identity: &NodeIdentity,
     gate: Arc<dyn PeerAdmissionGate>,
-) -> Result<ServerConfig, AppError> {
+) -> Result<rustls::ServerConfig, AppError> {
     let provider = Arc::new(rustls_ring::default_provider());
     let verifier = Arc::new(PeerClientCertVerifier::new(gate));
-    let mut tls = rustls::ServerConfig::builder_with_provider(provider)
+    rustls::ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(|e| AppError::new(ErrorCode::PeerLinkError, e.to_string()))?
         .with_client_cert_verifier(verifier)
@@ -110,7 +112,14 @@ pub fn build_quic_server_config(
             vec![identity.cert_der.clone()],
             identity.clone_private_key_der(),
         )
-        .map_err(|e| AppError::new(ErrorCode::PeerLinkError, e.to_string()))?;
+        .map_err(|e| AppError::new(ErrorCode::PeerLinkError, e.to_string()))
+}
+
+pub fn build_quic_server_config(
+    identity: &NodeIdentity,
+    gate: Arc<dyn PeerAdmissionGate>,
+) -> Result<ServerConfig, AppError> {
+    let mut tls = build_server_tls_config(identity, gate)?;
     tls.alpn_protocols = vec![ALPN_AITER_LINK.to_vec()];
 
     let quic_tls = QuicServerConfig::try_from(tls)
@@ -120,13 +129,13 @@ pub fn build_quic_server_config(
     Ok(server_cfg)
 }
 
-pub fn build_quic_client_config(
+fn build_client_tls_config(
     identity: &NodeIdentity,
     expected_node_id: Option<String>,
-) -> Result<ClientConfig, AppError> {
+) -> Result<rustls::ClientConfig, AppError> {
     let provider = Arc::new(rustls_ring::default_provider());
     let verifier = Arc::new(PeerServerCertVerifier::new(expected_node_id));
-    let mut tls = rustls::ClientConfig::builder_with_provider(provider)
+    rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(|e| AppError::new(ErrorCode::PeerLinkError, e.to_string()))?
         .dangerous()
@@ -135,7 +144,14 @@ pub fn build_quic_client_config(
             vec![identity.cert_der.clone()],
             identity.clone_private_key_der(),
         )
-        .map_err(|e| AppError::new(ErrorCode::PeerLinkError, e.to_string()))?;
+        .map_err(|e| AppError::new(ErrorCode::PeerLinkError, e.to_string()))
+}
+
+pub fn build_quic_client_config(
+    identity: &NodeIdentity,
+    expected_node_id: Option<String>,
+) -> Result<ClientConfig, AppError> {
+    let mut tls = build_client_tls_config(identity, expected_node_id)?;
     tls.alpn_protocols = vec![ALPN_AITER_LINK.to_vec()];
 
     let quic_tls = QuicClientConfig::try_from(tls)
@@ -230,11 +246,26 @@ pub fn extract_peer_node_id(conn: &Connection) -> Option<String> {
     extract_node_id_from_cert(leaf)
 }
 
+fn is_incompatible_protocol(err: &ConnectionError) -> bool {
+    let no_application_protocol =
+        TransportErrorCode::crypto(u8::from(rustls::AlertDescription::NoApplicationProtocol));
+    match err {
+        ConnectionError::TransportError(err) => err.code == no_application_protocol,
+        ConnectionError::ConnectionClosed(err) => err.error_code == no_application_protocol,
+        _ => false,
+    }
+}
+
 pub async fn dial_first_reachable(
     endpoint: &Endpoint,
     client_cfg: ClientConfig,
     addrs: &[SocketAddr],
 ) -> Result<Connection, AppError> {
+    enum DialFailure {
+        Offline(String),
+        ProtocolMismatch,
+    }
+
     if addrs.is_empty() {
         return Err(AppError::new(
             ErrorCode::InvalidInput,
@@ -252,15 +283,17 @@ pub async fn dial_first_reachable(
             tokio::time::sleep(delay).await;
             let connecting = ep
                 .connect_with(cfg, target_addr, "peer.aiter.local")
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| DialFailure::Offline(e.to_string()))?;
             match tokio::time::timeout(DIAL_TIMEOUT, connecting).await {
                 Ok(Ok(conn)) => Ok(conn),
-                Ok(Err(e)) => Err(e.to_string()),
-                Err(_) => Err(format!("Connect timeout to {addr}")),
+                Ok(Err(e)) if is_incompatible_protocol(&e) => Err(DialFailure::ProtocolMismatch),
+                Ok(Err(e)) => Err(DialFailure::Offline(e.to_string())),
+                Err(_) => Err(DialFailure::Offline(format!("Connect timeout to {addr}"))),
             }
         });
     }
     let mut last_err = String::from("Unreachable");
+    let mut protocol_mismatch = false;
     while let Some(joined) = race.join_next().await {
         match joined {
             Ok(Ok(conn)) => {
@@ -273,9 +306,18 @@ pub async fn dial_first_reachable(
                 }
                 return Ok(conn);
             }
-            Ok(Err(e)) => last_err = e,
+            Ok(Err(DialFailure::ProtocolMismatch)) => protocol_mismatch = true,
+            Ok(Err(DialFailure::Offline(e))) => last_err = e,
             Err(e) => last_err = e.to_string(),
         }
+    }
+    if protocol_mismatch {
+        return Err(AppError::with_param(
+            ErrorCode::PeerLinkError,
+            "Peer Link protocol version mismatch",
+            "reason",
+            "peerProtocol",
+        ));
     }
     Err(AppError::with_param(
         ErrorCode::PeerLinkError,
@@ -397,6 +439,49 @@ mod tests {
             canonical_ip("::ffff:10.0.0.2".parse()?),
             IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2))
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn mixed_peer_protocols_fail_during_the_handshake(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let client_identity = NodeIdentity::from_seed([53; 32])?;
+        let server_identity = NodeIdentity::from_seed([54; 32])?;
+        let mut old_client_tls =
+            build_client_tls_config(&client_identity, Some(server_identity.node_id.clone()))?;
+        old_client_tls.alpn_protocols = vec![b"aiter-link/1".to_vec()];
+        let old_client = ClientConfig::new(Arc::new(QuicClientConfig::try_from(old_client_tls)?));
+
+        let mut old_server_tls = build_server_tls_config(&server_identity, Arc::new(AllowAny))?;
+        old_server_tls.alpn_protocols = vec![b"aiter-link/1".to_vec()];
+        let old_server =
+            ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(old_server_tls)?));
+
+        let current_client =
+            build_quic_client_config(&client_identity, Some(server_identity.node_id.clone()))?;
+        let current_server = build_quic_server_config(&server_identity, Arc::new(AllowAny))?;
+
+        for (server_cfg, client_cfg) in [(old_server, current_client), (current_server, old_client)]
+        {
+            let server = Endpoint::server(server_cfg, "127.0.0.1:0".parse()?)?;
+            let client = Endpoint::client("127.0.0.1:0".parse()?)?;
+            let addrs = [server.local_addr()?];
+            let (dial, accept) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(dial_first_reachable(&client, client_cfg, &addrs), async {
+                    if let Some(incoming) = server.accept().await {
+                        Some(incoming.await)
+                    } else {
+                        None
+                    }
+                })
+            })
+            .await?;
+            assert_eq!(
+                dial.err().and_then(|err| err.params),
+                Some(vec![("reason".to_owned(), "peerProtocol".to_owned())])
+            );
+            assert!(matches!(accept, Some(Err(_))));
+        }
         Ok(())
     }
 

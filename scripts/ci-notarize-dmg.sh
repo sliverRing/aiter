@@ -1,20 +1,28 @@
 #!/bin/bash
 set -euo pipefail
 : "${APPLE_SIGNING_IDENTITY:?}" "${APPLE_API_KEY_PATH:?}" "${APPLE_API_KEY:?}" "${APPLE_API_ISSUER:?}"
-: "${RELEASE_ID:?}" "${GITHUB_REF_NAME:?}"
+version=$(node -p "require('./package.json').version")
+proof_dir="src-tauri/target/mac-release/$version"
+mkdir -p "$proof_dir"
 case "$1" in
   aarch64-apple-darwin) arch=aarch64; cpu=arm64 ;;
   x86_64-apple-darwin) arch=x64; cpu=x86_64 ;;
+  bundle)
+    cd "$proof_dir"
+    for a in aarch64 x64; do
+      jq -e --arg head "$(git rev-parse HEAD)" '.commit == $head' "$a.json" >/dev/null
+    done
+    COPYFILE_DISABLE=1 tar -cf mac.tar {aarch64,x64}.json Aiter_"${version}"_{aarch64,x64}.dmg Aiter_{aarch64,x64}.app.tar.gz
+    shasum -a 256 mac.tar
+    exit 0 ;;
   *) exit 1 ;;
 esac
-version=$(node -p "require('./package.json').version")
-[[ "$GITHUB_REF_NAME" == "v$version" ]] || { echo "Tag and package version differ" >&2; exit 1; }
 bundle="src-tauri/target/$1/release/bundle"
 name="Aiter_${version}_${arch}.dmg"
 dmg="$bundle/dmg/$name"
-stage=$(mktemp -d "$RUNNER_TEMP/aiter-dmg.XXXXXX")
+stage=$(mktemp -d "${TMPDIR:-/tmp}/aiter-dmg.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
-mkdir -p "$bundle/dmg" macos-proof
+mkdir -p "$bundle/dmg"
 app="$stage/Aiter.app"
 ditto "$bundle/macos/Aiter.app" "$app"
 binary=$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")
@@ -46,11 +54,9 @@ xcrun stapler validate "$extracted"
 extracted_hash=$(codesign -dvvv --arch "$cpu" "$extracted" 2>&1 | sed -n 's/^CDHash=//p')
 [[ "$extracted_hash" == "$app_hash" ]] || { echo "Archived app digest differs" >&2; exit 1; }
 archive_sha=$(shasum -a 256 "$archive_path" | awk '{print $1}')
-gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" | \
-  jq -e --arg tag "$GITHUB_REF_NAME" '.draft == true and .tag_name == $tag' > /dev/null
-gh release upload "$GITHUB_REF_NAME" "$dmg" "$archive_path" --clobber
-jq -n --arg arch "$arch" --arg tag "$GITHUB_REF_NAME" --arg commit "$(git rev-parse HEAD)" \
-  --arg release "$RELEASE_ID" --arg name "$name" --arg sha "$sha" --arg app "$app_hash" --arg ticket "$ticket" \
+cp "$dmg" "$archive_path" "$proof_dir/"
+jq -n --arg arch "$arch" --arg tag "v$version" --arg commit "$(git rev-parse HEAD)" \
+  --arg name "$name" --arg sha "$sha" --arg app "$app_hash" --arg ticket "$ticket" \
   --arg archive "$archive" --arg archiveSha "$archive_sha" \
-  '{arch:$arch, tag:$tag, commit:$commit, release:$release, name:$name, sha256:$sha, appCdHash:$app, notarizationId:$ticket, archive:$archive, archiveSha256:$archiveSha}' \
-  > "macos-proof/$arch.json"
+  '{arch:$arch, tag:$tag, commit:$commit, name:$name, sha256:$sha, appCdHash:$app, notarizationId:$ticket, archive:$archive, archiveSha256:$archiveSha}' \
+  > "$proof_dir/$arch.json"

@@ -16,6 +16,9 @@ const ipcMocks = vi.hoisted(() => ({
   peerLinkGetBeamText: vi.fn(),
   peerLinkUpdateGrant: vi.fn(),
   peerLinkUpdateKvmPrefs: vi.fn(),
+  peerLinkSetEnabled: vi.fn(),
+  peerLinkSetProtectedCorner: vi.fn(),
+  peerLinkToggleKvmLock: vi.fn(),
   peerLinkOpenInputMonitoringSettings: vi.fn(),
   peerLinkPanicDisconnect: vi.fn(),
 }));
@@ -25,7 +28,7 @@ vi.mock('@/core/ipc', () => ({
   peerLinkGetStatus: ipcMocks.peerLinkGetStatus,
   platformTakeLoginStartupOffer: ipcMocks.platformTakeLoginStartupOffer,
   platformSetLoginStartup: ipcMocks.platformSetLoginStartup,
-  peerLinkSetEnabled: vi.fn(),
+  peerLinkSetEnabled: ipcMocks.peerLinkSetEnabled,
   peerLinkOpenPin: vi.fn(),
   peerLinkConnectAndPair: vi.fn(),
   peerLinkConnectPeer: ipcMocks.peerLinkConnectPeer,
@@ -38,8 +41,8 @@ vi.mock('@/core/ipc', () => ({
   peerLinkCheckAccessibility: ipcMocks.peerLinkCheckAccessibility,
   peerLinkUpdateKvmPrefs: ipcMocks.peerLinkUpdateKvmPrefs,
   peerLinkOpenInputMonitoringSettings: ipcMocks.peerLinkOpenInputMonitoringSettings,
-  peerLinkToggleKvmLock: vi.fn(),
-  peerLinkSetProtectedCorner: vi.fn(),
+  peerLinkToggleKvmLock: ipcMocks.peerLinkToggleKvmLock,
+  peerLinkSetProtectedCorner: ipcMocks.peerLinkSetProtectedCorner,
   peerLinkPanicDisconnect: ipcMocks.peerLinkPanicDisconnect,
   peerLinkRevealBeam: vi.fn(),
   onPeerFileDrag: vi.fn(() => Promise.resolve(() => {})),
@@ -85,6 +88,7 @@ vi.mock('zustand', async () => {
 });
 
 import { shouldAnnounceInThisWindow } from './events';
+import { KvmDisplayStage } from './KvmDisplayStage';
 import { KvmTopologyCard } from './KvmTopologyCard';
 import { PeerBeamPanel, resolveBeamTargetSelection, submitTextBeamDraft } from './PeerBeamPanel';
 import { PeerConnectionButton, peerConnectionSummary } from './PeerConnectionButton';
@@ -157,6 +161,7 @@ function sampleSnapshot(): PeerLinkStatusSnapshot {
       localScreenWidth: 2560,
       localScreenHeight: 1440,
       captureIssue: null,
+      prefsRevision: 0,
       edgeDwellMs: 40,
       highLatencyMode: false,
       autoClipboardSync: true,
@@ -709,7 +714,7 @@ describe('Peer Link & Seamless KVM store and components', () => {
 
   it('overlays pending KVM prefs across stale snapshots and rolls back on IPC failure', async () => {
     const snap = sampleSnapshot();
-    usePeerLinkStore.setState({ snapshot: snap });
+    usePeerLinkStore.getState().applySnapshot(snap);
 
     let resolveIpc!: (next: PeerLinkStatusSnapshot) => void;
     ipcMocks.peerLinkUpdateKvmPrefs.mockImplementationOnce(
@@ -726,9 +731,10 @@ describe('Peer Link & Seamless KVM store and components', () => {
     usePeerLinkStore.getState().applySnapshot(sampleSnapshot());
     expect(usePeerLinkStore.getState().snapshot?.kvm.highLatencyMode).toBe(true);
 
+    await Promise.resolve();
     resolveIpc({
       ...snap,
-      kvm: { ...snap.kvm, highLatencyMode: true },
+      kvm: { ...snap.kvm, prefsRevision: 1, highLatencyMode: true },
     });
     await inflight;
     expect(usePeerLinkStore.getState().snapshot?.kvm.highLatencyMode).toBe(true);
@@ -736,6 +742,100 @@ describe('Peer Link & Seamless KVM store and components', () => {
     ipcMocks.peerLinkUpdateKvmPrefs.mockRejectedValueOnce(new Error('prefs failed'));
     await usePeerLinkStore.getState().updateKvmPrefs({ scrollReverse: true });
     expect(usePeerLinkStore.getState().snapshot?.kvm.scrollReverse).toBe(false);
+  });
+
+  it('keeps a saved KVM preference when an ignored refresh returns before a failed write', async () => {
+    const base = sampleSnapshot();
+    const store = usePeerLinkStore.getState();
+    store.applySnapshot(base);
+
+    let finishRefresh!: (status: PeerLinkStatusSnapshot) => void;
+    ipcMocks.peerLinkGetStatus.mockImplementationOnce(
+      () =>
+        new Promise<PeerLinkStatusSnapshot>((resolve) => {
+          finishRefresh = resolve;
+        }),
+    );
+    const refresh = store.refresh();
+    ipcMocks.peerLinkUpdateKvmPrefs.mockResolvedValueOnce({
+      ...base,
+      kvm: { ...base.kvm, prefsRevision: 1, edgeDwellMs: 120 },
+    });
+    await store.updateKvmPrefs({ edgeDwellMs: 120 });
+    finishRefresh(base);
+    await refresh;
+
+    ipcMocks.peerLinkUpdateKvmPrefs.mockRejectedValueOnce(new Error('prefs failed'));
+    await store.updateKvmPrefs({ scrollScalePercent: 150 });
+    expect(usePeerLinkStore.getState().snapshot?.kvm).toMatchObject({
+      edgeDwellMs: 120,
+      scrollScalePercent: 100,
+    });
+  });
+
+  it('ignores older KVM preferences in broadcasts and sibling replies while applying their runtime state', async () => {
+    const base = sampleSnapshot();
+    const store = usePeerLinkStore.getState();
+    store.applySnapshot(base);
+
+    let finishLock!: (kvm: PeerLinkStatusSnapshot['kvm']) => void;
+    ipcMocks.peerLinkToggleKvmLock.mockImplementationOnce(
+      () =>
+        new Promise<PeerLinkStatusSnapshot['kvm']>((resolve) => {
+          finishLock = resolve;
+        }),
+    );
+    const lock = store.toggleKvmLock();
+    ipcMocks.peerLinkUpdateKvmPrefs.mockResolvedValueOnce({
+      ...base,
+      kvm: { ...base.kvm, prefsRevision: 1, edgeDwellMs: 120 },
+    });
+    await store.updateKvmPrefs({ edgeDwellMs: 120 });
+
+    store.applySnapshot({ ...base, enabled: false });
+    expect(usePeerLinkStore.getState().snapshot).toMatchObject({
+      enabled: false,
+      kvm: { prefsRevision: 1, edgeDwellMs: 120 },
+    });
+    finishLock({ ...base.kvm, cursorLocked: true });
+    await lock;
+    expect(usePeerLinkStore.getState().snapshot?.kvm).toMatchObject({
+      prefsRevision: 1,
+      edgeDwellMs: 120,
+      cursorLocked: true,
+    });
+    store.applySnapshot({ ...base, kvm: { ...base.kvm, prefsRevision: 2, edgeDwellMs: 200 } });
+    expect(usePeerLinkStore.getState().snapshot?.kvm.edgeDwellMs).toBe(200);
+  });
+
+  it('keeps the latest KVM edit visible while saving writes in the order requested', async () => {
+    const base = sampleSnapshot();
+    const store = usePeerLinkStore.getState();
+    store.applySnapshot(base);
+
+    let finishFirst!: (status: PeerLinkStatusSnapshot) => void;
+    ipcMocks.peerLinkUpdateKvmPrefs
+      .mockImplementationOnce(
+        () =>
+          new Promise<PeerLinkStatusSnapshot>((resolve) => {
+            finishFirst = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({ ...base, kvm: { ...base.kvm, prefsRevision: 2, edgeDwellMs: 70 } });
+
+    const first = store.updateKvmPrefs({ edgeDwellMs: 120 });
+    const second = store.updateKvmPrefs({ edgeDwellMs: 70 });
+    await Promise.resolve();
+    expect(ipcMocks.peerLinkUpdateKvmPrefs).toHaveBeenCalledTimes(1);
+    expect(usePeerLinkStore.getState().snapshot?.kvm.edgeDwellMs).toBe(70);
+
+    finishFirst({ ...base, kvm: { ...base.kvm, prefsRevision: 1, edgeDwellMs: 120 } });
+    await Promise.all([first, second]);
+    expect(ipcMocks.peerLinkUpdateKvmPrefs).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ edgeDwellMs: 70 }),
+    );
+    expect(usePeerLinkStore.getState().snapshot?.kvm.edgeDwellMs).toBe(70);
   });
 
   it('separates accessibility from input monitoring and gates UDP badge on reachable peers', () => {
@@ -758,8 +858,130 @@ describe('Peer Link & Seamless KVM store and components', () => {
     };
     const html = renderToStaticMarkup(<PeerControlsTab snapshot={postMissing} />);
     expect(html).toContain(t('peerLink.kvmInputMonitoringGranted'));
-    expect(html).toContain(t('peerLink.kvmAccessMissing'));
+    expect(html).toContain(renderToStaticMarkup(t('peerLink.kvmAccessMissing')));
     expect(html).not.toContain(t('peerLink.controlsDatagramOk'));
     expect(html).not.toContain(t('peerLink.controlsDatagramFallback'));
+  });
+
+  it('preserves pending KVM prefs across sibling calls, queued failures, and permission polling (UX-01, UX-06)', async () => {
+    const base = sampleSnapshot();
+    usePeerLinkStore.getState().applySnapshot(base);
+
+    let rejectFirst!: (err: Error) => void;
+    let resolveSecond!: (next: PeerLinkStatusSnapshot) => void;
+    ipcMocks.peerLinkUpdateKvmPrefs
+      .mockImplementationOnce(
+        () =>
+          new Promise<PeerLinkStatusSnapshot>((_res, rej) => {
+            rejectFirst = rej;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<PeerLinkStatusSnapshot>((res) => {
+            resolveSecond = res;
+          }),
+      );
+
+    const p1 = usePeerLinkStore.getState().updateKvmPrefs({ edgeDwellMs: 120 });
+    const p2 = usePeerLinkStore.getState().updateKvmPrefs({ edgeDwellMs: 70 });
+    expect(usePeerLinkStore.getState().snapshot?.kvm.edgeDwellMs).toBe(70);
+
+    // Concurrent sibling setEnabled / toggleKvmLock must preserve pending edgeDwellMs: 70.
+    ipcMocks.peerLinkSetEnabled.mockResolvedValueOnce({ ...base, enabled: false });
+    await usePeerLinkStore.getState().setEnabled(false);
+    expect(usePeerLinkStore.getState().snapshot?.kvm.edgeDwellMs).toBe(70);
+
+    ipcMocks.peerLinkToggleKvmLock.mockResolvedValueOnce({ ...base.kvm, cursorLocked: true });
+    await usePeerLinkStore.getState().toggleKvmLock();
+    expect(usePeerLinkStore.getState().snapshot?.kvm.cursorLocked).toBe(true);
+    expect(usePeerLinkStore.getState().snapshot?.kvm.edgeDwellMs).toBe(70);
+
+    // The failed first write must not overwrite the newer pending edit or runtime state.
+    rejectFirst(new Error('first failed'));
+    await p1;
+    expect(usePeerLinkStore.getState().snapshot?.kvm.edgeDwellMs).toBe(70);
+
+    resolveSecond({ ...base, kvm: { ...base.kvm, prefsRevision: 1, edgeDwellMs: 70 } });
+    await p2;
+    expect(usePeerLinkStore.getState().snapshot?.kvm).toMatchObject({
+      edgeDwellMs: 70,
+      cursorLocked: true,
+    });
+
+    // openInputMonitoringSettings triggers waitingForAccessibility while modal is open and checkAccessibility respects input-monitoring-missing.
+    usePeerLinkStore.setState({ modalOpen: true, waitingForAccessibility: false });
+    ipcMocks.peerLinkOpenInputMonitoringSettings.mockResolvedValueOnce(undefined);
+    await usePeerLinkStore.getState().openInputMonitoringSettings();
+    expect(usePeerLinkStore.getState().waitingForAccessibility).toBe(true);
+
+    ipcMocks.peerLinkCheckAccessibility.mockResolvedValueOnce({
+      ...base.kvm,
+      accessibilityGranted: true,
+      postEventGranted: true,
+      captureIssue: 'input-monitoring-missing',
+    });
+    await usePeerLinkStore.getState().checkAccessibility(false);
+    expect(usePeerLinkStore.getState().waitingForAccessibility).toBe(true);
+
+    ipcMocks.peerLinkCheckAccessibility.mockResolvedValueOnce({
+      ...base.kvm,
+      accessibilityGranted: true,
+      postEventGranted: true,
+      captureIssue: null,
+    });
+    await usePeerLinkStore.getState().checkAccessibility(false);
+    expect(usePeerLinkStore.getState().waitingForAccessibility).toBe(false);
+    usePeerLinkStore.setState({ modalOpen: false });
+  });
+
+  it('filters paired peers in KvmDisplayStage and renders dismissible loading modal on null snapshot (UX-05, UX-10)', () => {
+    const t = translate();
+    const base = sampleSnapshot();
+    const pairedPeer = base.trustedPeers[0];
+    expect(pairedPeer).toBeDefined();
+    if (!pairedPeer) return;
+
+    const stageSnap: PeerLinkStatusSnapshot = {
+      ...base,
+      trustedPeers: [{ ...pairedPeer, kvmEdge: null }],
+      discoveredPeers: [
+        {
+          nodeId: pairedPeer.nodeId,
+          shortId: pairedPeer.shortId,
+          displayName: pairedPeer.displayName,
+          platform: pairedPeer.platform,
+          addresses: ['192.168.1.20'],
+          quicPort: 47501,
+          routeKind: 'lan-direct',
+          lastSeenMs: 1700000000000,
+        },
+      ],
+      kvm: {
+        ...base.kvm,
+        postEventGranted: false,
+      },
+    };
+    const stageHtml = renderToStaticMarkup(
+      <KvmDisplayStage
+        snapshot={stageSnap}
+        onToggleLock={() => {}}
+        onEnableLink={() => {}}
+        onQuickConnect={() => {}}
+        onAssignEdge={() => {}}
+      />,
+    );
+    expect(stageHtml).toContain(pairedPeer.displayName);
+    expect(stageHtml).toContain(t('peerLink.kvmUnassignedDesc'));
+    expect(stageHtml).toContain(`>${t('peerLink.kvmEdgeRight')}</button>`);
+    expect(stageHtml).not.toContain(
+      t('peerLink.kvmFoundNearbyTitle', { name: pairedPeer.displayName }),
+    );
+
+    usePeerLinkStore.setState({ modalOpen: true, snapshot: null });
+    const loadingHtml = renderToStaticMarkup(<PeerLinkModal />);
+    expect(loadingHtml).toContain(t('peerLink.loadingState'));
+    expect(loadingHtml).toContain(t('common.retry'));
+    usePeerLinkStore.setState({ modalOpen: false });
   });
 });

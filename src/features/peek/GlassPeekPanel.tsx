@@ -17,9 +17,10 @@ import { clampFloatingRect, type DropZone, detectDropZone } from './floatingLayo
 import { GlassPeekTabBar } from './GlassPeekTabBar';
 import { GlassTabContent } from './GlassTabContent';
 import { openWorkspaceFile } from './openWorkspaceFile';
+import { useReviewBarOwner } from './reviewBarOwner';
 import { computeSmartDodgePlacement } from './smartDodge';
 import { type FloatingRect, usePeekStore } from './store';
-import { EXTERNAL_FILE_ROOT, isExternalFileRoot } from './tabHelpers';
+import { canDetachTabs, EXTERNAL_FILE_ROOT } from './tabHelpers';
 import { setActiveWorkbenchSurface } from './useActiveWorkbenchTab';
 import { useWorkbenchTabActions } from './useWorkbenchTabActions';
 import { useWorkbenchPanesStore } from './workbenchPanesStore';
@@ -185,16 +186,44 @@ export function GlassPeekPanel({ standaloneCanvas = false }: GlassPeekPanelProps
   }
   const activeRelPath = relPath ?? lastPathRef.current;
 
+  const reviewOwner = useReviewBarOwner(standaloneCanvas);
+  const handleSelectReviewFile = (
+    file: string,
+    diffMode: boolean,
+    worktreeRoot?: string | null,
+  ) => {
+    const root = worktreeRoot || projectRoot;
+    if (!root) {
+      if (!isAbsoluteFsPath(file)) return;
+      void openWorkspaceFile(file, {
+        projectRoot: EXTERNAL_FILE_ROOT,
+        mode: 'code',
+        line: null,
+      });
+      return;
+    }
+    void openWorkspaceFile(file, {
+      projectRoot: root,
+      mode: diffMode ? 'diff' : 'code',
+      line: null,
+    });
+  };
+
   if (standaloneCanvas) {
     if (tabsState.length === 0 || !primaryTab) {
       return (
         <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
           <DatabaseEmptyStage />
+          {reviewOwner === 'peek' ? (
+            <GlassReviewBar activeRelPath={null} onSelectFile={handleSelectReviewFile} />
+          ) : null}
         </div>
       );
     }
   } else if (!mounted || !activeRelPath || !canRenderOverlay) {
-    return null;
+    return canRenderOverlay && reviewOwner === 'peek-fallback' ? (
+      <GlassReviewBar activeRelPath={null} onSelectFile={handleSelectReviewFile} />
+    ) : null;
   }
 
   const secondaryTab =
@@ -422,8 +451,6 @@ export function GlassPeekPanel({ standaloneCanvas = false }: GlassPeekPanelProps
     );
   };
 
-  const primaryIsVirtualSftp = Boolean(primaryTab?.projectRoot?.startsWith('sftp://'));
-  const primaryIsExternal = isExternalFileRoot(primaryTab?.projectRoot);
   const panelInner = (
     <div
       data-focus-scope="editor"
@@ -450,7 +477,10 @@ export function GlassPeekPanel({ standaloneCanvas = false }: GlassPeekPanelProps
         }
         onResetFloating={standaloneCanvas ? undefined : () => setFloatingRect(null)}
         onDetach={
-          standaloneCanvas || isRemoteSftp || primaryIsVirtualSftp || primaryIsExternal
+          standaloneCanvas ||
+          isRemoteSftp ||
+          workspaceKind === 'ssh-workbench' ||
+          !canDetachTabs(projectRoot, tabsState)
             ? undefined
             : () => void detachToWindow()
         }
@@ -467,26 +497,12 @@ export function GlassPeekPanel({ standaloneCanvas = false }: GlassPeekPanelProps
             renderPaneColumn(primaryTab, false)
           )
         ) : null}
-        <GlassReviewBar
-          activeRelPath={primaryTab?.relPath ?? null}
-          onSelectFile={(file, diffMode, worktreeRoot) => {
-            const root = worktreeRoot || projectRoot;
-            if (!root) {
-              if (!isAbsoluteFsPath(file)) return;
-              void openWorkspaceFile(file, {
-                projectRoot: EXTERNAL_FILE_ROOT,
-                mode: 'code',
-                line: null,
-              });
-              return;
-            }
-            void openWorkspaceFile(file, {
-              projectRoot: root,
-              mode: diffMode ? 'diff' : 'code',
-              line: null,
-            });
-          }}
-        />
+        {reviewOwner === 'peek' ? (
+          <GlassReviewBar
+            activeRelPath={primaryTab?.relPath ?? null}
+            onSelectFile={handleSelectReviewFile}
+          />
+        ) : null}
       </div>
     </div>
   );

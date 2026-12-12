@@ -3,6 +3,7 @@ import { create } from 'zustand';
 import type {
   OmniDialoguePromptEvent,
   OmniDialogueReplyRequest,
+  OmniReviewLineComment,
   OmniReviewPromptEvent,
   OmniReviewReplyRequest,
 } from '@/core/contracts/generated';
@@ -14,7 +15,19 @@ export interface TimedDialoguePrompt extends OmniDialoguePromptEvent {
   receivedAtMs: number;
 }
 
+interface ReviewDraft {
+  summaryComment: string;
+  lineComments: OmniReviewLineComment[];
+  selectedFile: string;
+  lineInput: string;
+  sideInput: 'new' | 'old';
+  lineCommentInput: string;
+  showLineForm: boolean;
+}
+
 export interface TimedReviewPrompt extends OmniReviewPromptEvent {
+  draft?: Partial<ReviewDraft> | undefined;
+  submitting?: boolean | undefined;
   receivedAtMs: number;
 }
 
@@ -32,6 +45,7 @@ interface OmniUiState {
   pushDialogue: (evt: OmniDialoguePromptEvent) => void;
   removeDialogue: (requestId: string) => void;
   pushReview: (evt: OmniReviewPromptEvent) => void;
+  editReview: (requestId: string, patch: Partial<ReviewDraft>) => void;
   removeReview: (requestId: string) => void;
   setPaneRole: (paneId: string, role: string | null) => void;
   clearPaneRole: (paneId: string) => void;
@@ -43,7 +57,7 @@ interface OmniUiState {
   submitReview: (reply: OmniReviewReplyRequest) => Promise<void>;
 }
 
-export const useOmniStore = create<OmniUiState>((set) => ({
+export const useOmniStore = create<OmniUiState>((set, get) => ({
   pendingDialogues: [],
   pendingReviews: [],
   paneRoles: {},
@@ -73,6 +87,15 @@ export const useOmniStore = create<OmniUiState>((set) => ({
         pendingReviews: [...state.pendingReviews, { ...evt, receivedAtMs: Date.now() }],
       };
     }),
+
+  editReview: (requestId, patch) =>
+    set((state) => ({
+      pendingReviews: state.pendingReviews.map((item) =>
+        item.requestId === requestId && !item.submitting
+          ? { ...item, draft: { ...item.draft, ...patch } }
+          : item,
+      ),
+    })),
 
   removeReview: (requestId) =>
     set((state) => ({
@@ -156,12 +179,20 @@ export const useOmniStore = create<OmniUiState>((set) => ({
   },
 
   submitReview: async (reply) => {
-    set((state) => ({
-      pendingReviews: state.pendingReviews.filter((item) => item.requestId !== reply.requestId),
-    }));
+    const prompt = get().pendingReviews.find((item) => item.requestId === reply.requestId);
+    if (!prompt || prompt.submitting) return;
+    const markSubmitting = (submitting: boolean) =>
+      set((state) => ({
+        pendingReviews: state.pendingReviews.map((item) =>
+          item.requestId === reply.requestId ? { ...item, submitting } : item,
+        ),
+      }));
+    markSubmitting(true);
     try {
       await omniReviewReply(reply);
+      get().removeReview(reply.requestId);
     } catch (err) {
+      markSubmitting(false);
       showToast(formatAppError(normalizeIpcError(err), translate()), 'error');
     }
   },

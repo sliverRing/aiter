@@ -52,30 +52,28 @@ fn leave(returned_capture: Option<u64>) -> KvmControlFrame {
 }
 
 #[test]
-fn screen_leave_keeps_the_same_wire_kind_for_both_versions() -> Result<(), serde_json::Error> {
-    #[derive(serde::Deserialize, serde::Serialize)]
-    #[serde(tag = "kind", rename_all = "kebab-case")]
-    enum PreviousFrame {
-        ScreenLeave,
-    }
-    let original = serde_json::to_value(PreviousFrame::ScreenLeave)?;
-    assert_eq!(serde_json::to_value(leave(None))?, original);
-    assert!(matches!(
-        serde_json::from_value::<KvmControlFrame>(original)?,
-        KvmControlFrame::ScreenLeave {
-            returned_capture: None
-        }
-    ));
-    let natural = serde_json::to_value(leave(Some(42)))?;
-    assert_eq!(
-        natural,
-        serde_json::json!({"kind":"screen-leave","returned_capture":42})
-    );
-    assert!(matches!(
-        serde_json::from_value::<PreviousFrame>(natural)?,
-        PreviousFrame::ScreenLeave
-    ));
-    Ok(())
+fn kvm_preferences_snapshot_reports_values_at_their_revision() {
+    let coord = KvmCoordinator::new();
+    let first = coord.status();
+    coord.apply_preferences(&KvmPreferencesUpdate {
+        edge_dwell_ms: Some(120),
+        scroll_scale_percent: Some(150),
+        ..KvmPreferencesUpdate::default()
+    });
+    let second = coord.status();
+    assert_eq!(second.prefs_revision, first.prefs_revision + 1);
+    assert_eq!(second.edge_dwell_ms, 120);
+    assert_eq!(second.scroll_scale_percent, 150);
+
+    coord.apply_preferences(&KvmPreferencesUpdate {
+        scroll_reverse: Some(true),
+        ..KvmPreferencesUpdate::default()
+    });
+    let third = coord.status();
+    assert_eq!(third.prefs_revision, second.prefs_revision + 1);
+    assert_eq!(third.edge_dwell_ms, 120);
+    assert_eq!(third.scroll_scale_percent, 150);
+    assert!(third.scroll_reverse);
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -94,6 +92,8 @@ fn clipboard_leaves_each_device_once_in_a_single_mouse_round_trip(
     let native = test_outbox();
     *win.child_stdin.lock().map_err(|_| "stdin")? = Some(Arc::clone(&native));
     win.daemon_running.store(true, Ordering::SeqCst);
+    win.accessibility_granted.store(true, Ordering::SeqCst);
+    win.post_event_granted.store(true, Ordering::SeqCst);
     mac.cached_targets
         .lock()
         .map_err(|_| "targets")?
@@ -123,7 +123,7 @@ fn clipboard_leaves_each_device_once_in_a_single_mouse_round_trip(
     else {
         return Err("clipboard capture preceded entry".into());
     };
-    assert!(matches!(mac_events.try_recv(), Ok(Outbound::Clipboard)));
+    assert!(matches!(mac_events.try_recv(), Err(TryRecvError::Empty)));
     win.handle_remote_control(&mac_peer, enter, &win_sink);
     assert!(matches!(
         pop_frame(&native),
@@ -131,12 +131,21 @@ fn clipboard_leaves_each_device_once_in_a_single_mouse_round_trip(
             KvmControlFrame::ScreenEnter { .. }
         ))
     ));
+    win.tick_active_session(Instant::now(), &win_sink);
+    assert!(matches!(win_events.try_recv(), Err(TryRecvError::Empty)));
+    win.dispatch_sidecar_control(KvmControlFrame::Ack { capture: 17 }, &win_sink);
     assert!(matches!(
         win_events.try_recv(),
         Ok(Outbound::Control(KvmControlFrame::Ack { capture: 17 }))
     ));
     assert!(matches!(win_events.try_recv(), Err(TryRecvError::Empty)));
 
+    mac.handle_remote_control(&win_peer, KvmControlFrame::Ack { capture: 16 }, &mac_sink);
+    assert!(matches!(mac_events.try_recv(), Err(TryRecvError::Empty)));
+    mac.handle_remote_control(&win_peer, KvmControlFrame::Ack { capture: 17 }, &mac_sink);
+    assert!(matches!(mac_events.try_recv(), Ok(Outbound::Clipboard)));
+    mac.handle_remote_control(&win_peer, KvmControlFrame::Ack { capture: 17 }, &mac_sink);
+    assert!(matches!(mac_events.try_recv(), Err(TryRecvError::Empty)));
     mac.dispatch_sidecar_control(leave(Some(16)), &mac_sink);
     assert!(matches!(mac_events.try_recv(), Err(TryRecvError::Empty)));
     mac.dispatch_sidecar_control(leave(Some(17)), &mac_sink);
@@ -159,6 +168,69 @@ fn clipboard_leaves_each_device_once_in_a_single_mouse_round_trip(
     assert!(matches!(win_events.try_recv(), Ok(Outbound::Clipboard)));
     win.handle_remote_control(&mac_peer, leave(Some(17)), &win_sink);
     assert!(matches!(win_events.try_recv(), Err(TryRecvError::Empty)));
+    Ok(())
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[test]
+fn native_receiver_controls_ack_and_revokes_its_capture() -> Result<(), Box<dyn std::error::Error>>
+{
+    let coord = Arc::new(KvmCoordinator::new());
+    let peer = Arc::new(InputPeer::new("peer", 1, true));
+    let (link, events) = recording_sink(&peer);
+    let sink = Arc::downgrade(&link);
+    let native = test_outbox();
+    *coord.child_stdin.lock().map_err(|_| "stdin")? = Some(Arc::clone(&native));
+    coord.daemon_running.store(true, Ordering::SeqCst);
+    coord.accessibility_granted.store(true, Ordering::SeqCst);
+    coord.post_event_granted.store(false, Ordering::SeqCst);
+    let enter = KvmControlFrame::ScreenEnter {
+        target_node_id: String::new(),
+        pointer: PointerSample {
+            capture: 42,
+            seq: 0,
+            point: Point::new(0, 100),
+        },
+        modifiers: 0,
+    };
+    coord.handle_remote_control(&peer, enter.clone(), &sink);
+    assert!(pop_frame(&native).is_none());
+    assert!(matches!(
+        events.try_recv(),
+        Ok(Outbound::Control(KvmControlFrame::CaptureRejected {
+            capture: 42
+        }))
+    ));
+
+    coord.post_event_granted.store(true, Ordering::SeqCst);
+    coord.handle_remote_control(&peer, enter, &sink);
+    assert!(matches!(
+        pop_frame(&native),
+        Some(SidecarIpcFrame::Control(
+            KvmControlFrame::ScreenEnter { .. }
+        ))
+    ));
+    coord.dispatch_sidecar_control(KvmControlFrame::Ack { capture: 41 }, &sink);
+    coord.tick_active_session(Instant::now(), &sink);
+    assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
+    coord.dispatch_sidecar_control(KvmControlFrame::Ack { capture: 42 }, &sink);
+    assert!(matches!(
+        events.try_recv(),
+        Ok(Outbound::Control(KvmControlFrame::Ack { capture: 42 }))
+    ));
+
+    coord.dispatch_sidecar_control(KvmControlFrame::CaptureRejected { capture: 42 }, &sink);
+    assert!(matches!(
+        events.try_recv(),
+        Ok(Outbound::Control(KvmControlFrame::CaptureRejected {
+            capture: 42
+        }))
+    ));
+    coord.dispatch_sidecar_control(KvmControlFrame::Ack { capture: 42 }, &sink);
+    coord.tick_active_session(Instant::now(), &sink);
+    coord.handle_remote_control(&peer, leave(Some(42)), &sink);
+    assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
+    assert!(pop_frame(&native).is_none());
     Ok(())
 }
 
@@ -387,6 +459,7 @@ fn silent_receiver_restores_capture_after_ack_timeout() -> Result<(), Box<dyn st
     coord.tick_active_session(entered + Duration::from_millis(600), &sink);
     assert!(coord.is_active_with("peer"));
     coord.handle_remote_control(&peer, KvmControlFrame::Ack { capture: 91 }, &sink);
+    assert!(matches!(events.try_recv(), Ok(Outbound::Clipboard)));
     let acked_at = Instant::now();
     coord.tick_active_session(acked_at + Duration::from_millis(400), &sink);
     assert!(coord.is_active_with("peer"));
@@ -488,4 +561,51 @@ fn crash_breaker_survives_screen_info_and_trips_on_fourth_crash_until_stable() {
         !coord.record_unexpected_exit(),
         "30s stable uptime must clear prior crash history"
     );
+}
+
+#[test]
+fn restart_if_running_stops_daemon_without_clearing_enabled() {
+    let coord = Arc::new(KvmCoordinator::new());
+    let peer = Arc::new(InputPeer::new("peer", 1, true));
+    let (link, _) = recording_sink(&peer);
+    let sink = Arc::downgrade(&link);
+
+    coord
+        .enabled
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    coord
+        .daemon_running
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    coord.restart_if_running(&sink);
+
+    assert!(
+        !coord
+            .daemon_running
+            .load(std::sync::atomic::Ordering::SeqCst),
+        "restart_if_running must tear down stale sidecar process"
+    );
+    assert!(
+        coord.enabled.load(std::sync::atomic::Ordering::SeqCst),
+        "restart_if_running must preserve enabled state for immediate respawn"
+    );
+}
+
+#[test]
+fn expired_first_ack_does_not_publish_clipboard() -> Result<(), Box<dyn std::error::Error>> {
+    let coord = Arc::new(KvmCoordinator::new());
+    let peer = Arc::new(InputPeer::new("peer", 1, true));
+    let (link, events) = recording_sink(&peer);
+    let sink = Arc::downgrade(&link);
+    *coord.role.lock().map_err(|_| "role")? = InputRole::Sending {
+        peer: peer.clone(),
+        capture: 12,
+        name: "Laptop".into(),
+        entered: Instant::now()
+            .checked_sub(FIRST_ACK_TIMEOUT + Duration::from_millis(1))
+            .ok_or("time underflow")?,
+        last_ack: None,
+    };
+    coord.handle_remote_control(&peer, KvmControlFrame::Ack { capture: 12 }, &sink);
+    assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
+    Ok(())
 }

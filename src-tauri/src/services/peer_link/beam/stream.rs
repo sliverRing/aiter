@@ -32,6 +32,33 @@ fn read_failed(e: &std::io::Error) -> AppError {
     )
 }
 
+/// Compute a stable content identity without buffering the file in memory.
+pub(super) fn file_digest(
+    path: &Path,
+    expected_len: u64,
+    is_cancelled: &dyn Fn() -> bool,
+) -> Result<String, AppError> {
+    use sha2::{Digest, Sha256};
+    let mut file = File::open(path).map_err(|e| read_failed(&e))?;
+    let mut hash = Sha256::new();
+    let mut buf = vec![0; CHUNK_BYTES];
+    let mut remaining = expected_len;
+    loop {
+        if is_cancelled() {
+            return Err(cancelled());
+        }
+        let n = file.read(&mut buf).map_err(|e| read_failed(&e))?;
+        if n as u64 > remaining || (n == 0 && remaining != 0) {
+            return Err(protocol("File size changed during transfer"));
+        }
+        remaining -= n as u64;
+        if n == 0 {
+            return Ok(super::hex(&hash.finalize()));
+        }
+        hash.update(&buf[..n]);
+    }
+}
+
 fn write_failed(e: &std::io::Error) -> AppError {
     AppError::new(ErrorCode::FsError, format!("Write failed: {e}"))
 }

@@ -1,9 +1,8 @@
 import { useEffect, useRef } from 'react';
 
-import type { PeekViewMode } from '@/core/contracts/generated';
 import { formatAppError, useI18n, useI18nStore } from '@/core/i18n';
 import {
-  destroyCurrentWindow,
+  closeCurrentWindow,
   getCurrentWindowLabel,
   normalizeIpcError,
   onFsChanged,
@@ -14,7 +13,6 @@ import {
   settingsGet,
   windowEmitPeekClosed,
   windowEmitPeekInject,
-  windowTakePeekPayload,
 } from '@/core/ipc';
 import {
   isBlockedBrowserShortcut,
@@ -28,6 +26,7 @@ import { useWorkspaceStore } from '@/features/workspace';
 import { applySkin, useSkinStore } from '@/skins';
 import { GlassPeekTabBar } from './GlassPeekTabBar';
 import { GlassTabContent } from './GlassTabContent';
+import { receivePeekTransfer } from './receivePeekTransfer';
 import { usePeekStore } from './store';
 
 export function DetachedPeekView() {
@@ -90,51 +89,12 @@ export function DetachedPeekView() {
       () => {},
     );
 
-    const search = new URLSearchParams(window.location.search);
-    const initProject = search.get('project') ?? '';
-    const initFile = search.get('file') ?? '';
-    const initMode: PeekViewMode =
-      search.get('mode') === 'preview'
-        ? 'preview'
-        : search.get('mode') === 'diff'
-          ? 'diff'
-          : 'code';
-    const rawLine = search.get('line');
-    const initLine = rawLine ? Number.parseInt(rawLine, 10) : null;
-
-    void windowTakePeekPayload(windowLabel)
-      .then(async (payload) => {
-        if (payload && (payload.tabs.length > 0 || (payload.dbTabs?.length ?? 0) > 0)) {
-          if ((payload.dbTabs?.length ?? 0) > 0) {
-            const { useDatabaseStore } = await import('@/features/database');
-            await useDatabaseStore.getState().initForProject(initProject || null);
-          }
-          await usePeekStore.getState().hydrateFromHotExitState(initProject, payload, {
-            open: true,
-            forcePresentation: 'expanded',
-          });
-          return;
-        }
-        if (initProject && initFile) {
-          await usePeekStore.getState().openFile(initFile, {
-            projectRoot: initProject,
-            mode: initMode,
-            line: Number.isNaN(initLine) ? null : initLine,
-            force: true,
-          });
-        }
-      })
-      .catch(() => {
-        if (initProject && initFile) {
-          void usePeekStore.getState().openFile(initFile, {
-            projectRoot: initProject,
-            mode: initMode,
-            line: Number.isNaN(initLine) ? null : initLine,
-            force: true,
-          });
-        }
+    const receive = () => {
+      if (cancelled) return;
+      void receivePeekTransfer().catch((err: unknown) => {
+        showToast(formatAppError(normalizeIpcError(err), t), 'error');
       });
-
+    };
     let cancelled = false;
     const unlisteners: Array<() => void> = [];
     void Promise.all([
@@ -142,41 +102,25 @@ export function DetachedPeekView() {
         useI18nStore.getState().setPreference(next.locale);
         void useSkinStore.getState().hydrateFromSettings(next);
       }),
-      onPeekOpenFile(async (evt) => {
-        if (evt.sourceWindowLabel) {
-          sourceWindowRef.current = evt.sourceWindowLabel;
-        }
-        if (evt.state && (evt.state.tabs.length > 0 || (evt.state.dbTabs?.length ?? 0) > 0)) {
-          if ((evt.state.dbTabs?.length ?? 0) > 0) {
-            const { useDatabaseStore } = await import('@/features/database');
-            await useDatabaseStore.getState().initForProject(evt.projectRoot || null);
-          }
-          await usePeekStore.getState().hydrateFromHotExitState(evt.projectRoot, evt.state, {
-            open: true,
-            forcePresentation: 'expanded',
-          });
-          return;
-        }
-        void usePeekStore.getState().openFile(evt.relPath, {
-          projectRoot: evt.projectRoot,
-          mode: evt.mode,
-          line: evt.line,
-          force: true,
-        });
-      }),
+      onPeekOpenFile(receive),
       onFsChanged((evt) => {
         void usePeekStore.getState().handleFsChanged(evt.modified, evt.removed);
       }),
       onWindowCloseRequested(async () => {
         const cur = usePeekStore.getState();
         const active = cur.tabs.find((tab) => tab.id === cur.activeTabId) ?? cur.tabs[0] ?? null;
-        await windowEmitPeekClosed(sourceWindowRef.current, {
+        return windowEmitPeekClosed(sourceWindowRef.current, {
           windowLabel: getCurrentWindowLabel(),
           relPath: active?.relPath ?? cur.relPath,
           mode: active?.viewMode ?? cur.viewMode,
           state: cur.buildHotExitState(),
-        }).catch(() => {});
-        return true;
+        }).then(
+          () => true,
+          (err: unknown) => {
+            showToast(formatAppError(normalizeIpcError(err), t), 'error');
+            return false;
+          },
+        );
       }),
       onMenuCloseAction((closeMode) => {
         const cur = usePeekStore.getState();
@@ -184,7 +128,7 @@ export function DetachedPeekView() {
           cur.closeTab(cur.activeTabId);
           return;
         }
-        void destroyCurrentWindow();
+        void closeCurrentWindow();
       }),
     ]).then((fns) => {
       if (cancelled) {
@@ -192,6 +136,7 @@ export function DetachedPeekView() {
         return;
       }
       unlisteners.push(...fns);
+      receive();
     });
 
     const onKeyDown = (e: KeyboardEvent) => {
@@ -242,7 +187,7 @@ export function DetachedPeekView() {
       window.removeEventListener('keydown', onBubbleKeyDown, false);
       for (const fn of unlisteners) fn();
     };
-  }, []);
+  }, [showToast, t]);
 
   useEffect(() => {
     if (tabsState.length > 0) {
@@ -250,16 +195,7 @@ export function DetachedPeekView() {
       return;
     }
     if (!hasMountedTabsRef.current) return;
-    void windowEmitPeekClosed(sourceWindowRef.current, {
-      windowLabel: getCurrentWindowLabel(),
-      relPath: null,
-      mode: null,
-      state: usePeekStore.getState().buildHotExitState(),
-    })
-      .catch(() => {})
-      .finally(() => {
-        void destroyCurrentWindow();
-      });
+    void closeCurrentWindow();
   }, [tabsState.length]);
 
   const primaryTab = tabsState.find((tab) => tab.id === activeTabId) ?? tabsState[0] ?? null;

@@ -215,6 +215,7 @@ export function mergeGlassTabs(
     let selected = tab;
     if (
       !existing ||
+      (existing.dbMeta && tab.dbMeta && existing.dbMeta.draftSql !== tab.dbMeta.draftSql) ||
       (existing.isDirty && tab.isDirty && existing.draftContent !== tab.draftContent)
     ) {
       merged.push(tab);
@@ -228,6 +229,28 @@ export function mergeGlassTabs(
   return { tabs: merged, activeTabId: nextActive ?? merged[0]?.id ?? null };
 }
 
+function canPersistFile(tab: GlassTabState): boolean {
+  return (
+    !tab.kind.startsWith('db-') &&
+    tab.commitHash === null &&
+    !isVirtualMarkdownRelPath(tab.relPath) &&
+    !isExternalFileRoot(tab.projectRoot)
+  );
+}
+
+export function canDetachTabs(root: string | null, tabs: readonly GlassTabState[]): boolean {
+  return (
+    tabs.length > 0 &&
+    !root?.startsWith('sftp://') &&
+    !isExternalFileRoot(root) &&
+    tabs.every(
+      (tab) =>
+        !tab.projectRoot?.startsWith('sftp://') &&
+        (canPersistFile(tab) || (tab.kind.startsWith('db-') && Boolean(tab.dbMeta))),
+    )
+  );
+}
+
 export function buildHotExitSnapshot(
   tabs: readonly GlassTabState[],
   activeTabId: string | null,
@@ -235,13 +258,7 @@ export function buildHotExitSnapshot(
   isOpen: boolean,
   dockSide: PeekDockSide = 'right',
 ): HotExitState {
-  const persistable = tabs.filter(
-    (tab) =>
-      !tab.kind.startsWith('db-') &&
-      tab.commitHash === null &&
-      !isVirtualMarkdownRelPath(tab.relPath) &&
-      !isExternalFileRoot(tab.projectRoot),
-  );
+  const persistable = tabs.filter(canPersistFile);
   const dbPersistable = tabs.filter((tab) => tab.kind.startsWith('db-') && tab.dbMeta);
   const rawActive = tabs.find((t) => t.id === activeTabId) ?? null;
   const dbIdx = rawActive ? dbPersistable.indexOf(rawActive) : -1;

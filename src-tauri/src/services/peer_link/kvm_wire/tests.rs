@@ -238,7 +238,7 @@ fn pushing_control_resets_motion_pacing_for_next_pointer() {
 }
 
 #[test]
-fn control_payload_auto_discriminates_compact_binary_and_legacy_json() -> std::io::Result<()> {
+fn control_payload_requires_tagged_frames() -> std::io::Result<()> {
     let mut bin = Vec::new();
     let ptr_frame = KvmControlFrame::Pointer {
         pointer: sample(12),
@@ -250,23 +250,28 @@ fn control_payload_auto_discriminates_compact_binary_and_legacy_json() -> std::i
         KvmControlFrame::Pointer { pointer } if pointer == sample(12)
     ));
 
-    let raw_json = serde_json::to_vec(&ptr_frame).map_err(std::io::Error::other)?;
-    assert_eq!(raw_json.first().copied(), Some(b'{'));
-    assert!(matches!(
-        decode_control_payload(&raw_json)?,
-        KvmControlFrame::Pointer { pointer } if pointer == sample(12)
-    ));
-
     let leave = KvmControlFrame::ScreenLeave {
         returned_capture: Some(42),
     };
+    let untagged = serde_json::to_vec(&leave).map_err(std::io::Error::other)?;
+    assert!(decode_control_payload(&untagged).is_err());
     encode_control_payload(&leave, &mut bin)?;
-    assert_eq!(bin.first().copied(), Some(b'{'));
+
+    let mut sidecar = Vec::new();
+    encode_sidecar_frame(&SidecarIpcFrame::Control(leave), &mut sidecar)?;
+    assert_eq!(bin.as_slice(), &sidecar[4..]);
     assert!(matches!(
         decode_control_payload(&bin)?,
         KvmControlFrame::ScreenLeave {
             returned_capture: Some(42)
         }
     ));
+    encode_sidecar_frame(
+        &SidecarIpcFrame::Datagram {
+            pointer: sample(12),
+        },
+        &mut sidecar,
+    )?;
+    assert!(decode_control_payload(&sidecar[4..]).is_err());
     Ok(())
 }

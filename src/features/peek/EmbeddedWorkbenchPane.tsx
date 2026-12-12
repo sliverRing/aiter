@@ -13,7 +13,8 @@ import { useWorkspaceStore } from '@/features/workspace';
 import { GlassPeekTabBar } from './GlassPeekTabBar';
 import { GlassTabContent } from './GlassTabContent';
 import { openWorkspaceFile } from './openWorkspaceFile';
-import { EXTERNAL_FILE_ROOT } from './tabHelpers';
+import { useReviewBarOwner } from './reviewBarOwner';
+import { canDetachTabs, EXTERNAL_FILE_ROOT } from './tabHelpers';
 import { setActiveWorkbenchSurface } from './useActiveWorkbenchTab';
 import { useWorkbenchTabActions } from './useWorkbenchTabActions';
 import { useWorkbenchPanesStore } from './workbenchPanesStore';
@@ -48,6 +49,7 @@ export function EmbeddedWorkbenchPane({
   const closePaneForce = useTerminalStore((s) => s.closePaneForce);
 
   const wbPane = useWorkbenchPanesStore((s) => s.panes[paneId]);
+  const reviewOwner = useReviewBarOwner(false);
   const markPaneFocused = useWorkbenchPanesStore((s) => s.markPaneFocused);
   const openFileInPane = useWorkbenchPanesStore((s) => s.openFileInPane);
   const openDbTabInPane = useWorkbenchPanesStore((s) => s.openDbTabInPane);
@@ -150,8 +152,7 @@ export function EmbeddedWorkbenchPane({
   const canDetachPane =
     !isRemoteSftp &&
     workspaceKind !== 'ssh-workbench' &&
-    !wbPane.projectRoot.startsWith('sftp://') &&
-    !wbPane.tabs.some((tab) => tab.projectRoot?.startsWith('sftp://'));
+    canDetachTabs(wbPane.projectRoot, wbPane.tabs);
 
   return (
     <div
@@ -226,26 +227,28 @@ export function EmbeddedWorkbenchPane({
           openDbTabInPane(paneId, req);
         }}
       />
-      <GlassReviewBar
-        activeRelPath={activeTab.relPath}
-        onSelectFile={(file, diffMode, worktreeRoot) => {
-          const root = worktreeRoot || effectivePaneRoot;
-          if (!root) {
-            if (!isAbsoluteFsPath(file)) return;
+      {isVisible && reviewOwner === paneId ? (
+        <GlassReviewBar
+          activeRelPath={activeTab.relPath}
+          onSelectFile={(file, diffMode, worktreeRoot) => {
+            const root = worktreeRoot || effectivePaneRoot;
+            if (!root) {
+              if (!isAbsoluteFsPath(file)) return;
+              void openWorkspaceFile(file, {
+                projectRoot: EXTERNAL_FILE_ROOT,
+                mode: 'code',
+                line: null,
+              });
+              return;
+            }
             void openWorkspaceFile(file, {
-              projectRoot: EXTERNAL_FILE_ROOT,
-              mode: 'code',
+              projectRoot: root,
+              mode: diffMode ? 'diff' : 'code',
               line: null,
             });
-            return;
-          }
-          void openWorkspaceFile(file, {
-            projectRoot: root,
-            mode: diffMode ? 'diff' : 'code',
-            line: null,
-          });
-        }}
-      />
+          }}
+        />
+      ) : null}
     </div>
   );
 }

@@ -160,6 +160,9 @@ test('ARCH-03: accepts complete 7-artifact release and rejects missing/stale/tam
   }
 
   const workflow = fs.readFileSync(path.resolve('.github/workflows/release.yml'), 'utf8');
+  assert.doesNotMatch(workflow, /secrets\.APPLE_|label: macos-/);
+  assert.match(workflow, /Mac-Bundle-SHA256/);
+  assert.match(workflow, /sha256sum --check/);
   assert.match(workflow, /scripts\/verify-release\.mjs/);
   assert.doesNotMatch(workflow, /if-no-files-found:\s*ignore\b/);
 });
@@ -168,7 +171,7 @@ test('ARCH-04 & ARCH-05: Linux sidecars reuse stage-sidecar-bins and strict AppI
   assert.deepEqual(SIDECARS, ['aiter-mcp', 'aiter-ctl', 'aiter-kvm']);
   assert.equal(
     resolveTargetDir({ CARGO_TARGET_DIR: '/tmp/aiter-linux-target' }, '/repo', '/repo/src-tauri'),
-    '/tmp/aiter-linux-target',
+    path.resolve('/repo', '/tmp/aiter-linux-target'),
   );
   assert.equal(
     resolveTargetDir({}, '/repo', '/repo/src-tauri'),
@@ -343,7 +346,22 @@ test('Windows PortableGit runtime staging enforces SHA-256 and wires CI/NSIS con
   assert.match(releaseYml, /tauri\.win-runtime\.conf\.json/);
 
   const hooksNsh = fs.readFileSync(path.resolve('src-tauri/windows/hooks.nsh'), 'utf8');
-  assert.match(hooksNsh, /post-install\.bat/);
+  const install = hooksNsh.slice(hooksNsh.indexOf('aiter_rt_check_sfx:'));
+  const ready = install.indexOf('FileOpen $3 "$R1\\.ready"');
+  assert.ok(ready > 0 && ready < install.indexOf('Rename "$R1" "$R0"'));
+  const checks = install.slice(0, ready);
+  for (const command of [
+    '--command=post-install.bat',
+    'bash.exe" --version',
+    'git.exe" --version',
+  ]) {
+    const start = checks.indexOf(command);
+    assert.ok(start >= 0, command);
+    assert.match(
+      checks.slice(start + command.length),
+      /^'\s+Pop \$0\s+(?:SetOutPath "\$INSTDIR"\s+)?StrCmp \$0 "0" 0 aiter_rt_rollback/,
+    );
+  }
   assert.match(hooksNsh, /active-git-runtime\.json/);
   assert.match(hooksNsh, /-gm2/);
   assert.match(hooksNsh, /ClearErrors/);

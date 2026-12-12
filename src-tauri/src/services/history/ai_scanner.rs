@@ -246,12 +246,19 @@ pub struct StagedAiSessionUpsert {
     pub source_mtime: i64,
 }
 
+fn deletion_epoch(conn: &Connection) -> Result<i64, AppError> {
+    conn.query_row("SELECT deletion_epoch FROM ai_scan_state", [], |r| r.get(0))
+        .map_err(|err| map_sqlite_err(&err))
+}
+
 pub struct AiScanSnapshot {
+    pub deletion_epoch: i64,
     pub known_mtimes: HashMap<String, i64>,
     pub deleted_keys: HashSet<(String, String)>,
 }
 
-pub fn load_scan_snapshot(conn: &Connection) -> AiScanSnapshot {
+pub fn load_scan_snapshot(conn: &Connection) -> Result<AiScanSnapshot, AppError> {
+    let deletion_epoch = deletion_epoch(conn)?;
     let mut known_mtimes = HashMap::new();
     if let Ok(mut stmt) =
         conn.prepare("SELECT source_path, source_mtime FROM ai_sessions WHERE cwd != ''")
@@ -273,10 +280,11 @@ pub fn load_scan_snapshot(conn: &Connection) -> AiScanSnapshot {
             }
         }
     }
-    AiScanSnapshot {
+    Ok(AiScanSnapshot {
+        deletion_epoch,
         known_mtimes,
         deleted_keys,
-    }
+    })
 }
 
 pub fn collect_changed_ai_sessions(
@@ -356,12 +364,17 @@ pub fn collect_changed_ai_sessions(
 
 pub fn apply_staged_ai_sessions(
     conn: &mut Connection,
+    expected_epoch: i64,
     upserts: &[StagedAiSessionUpsert],
 ) -> Result<u32, AppError> {
     if upserts.is_empty() {
         return Ok(0);
     }
     let tx = conn.transaction().map_err(|err| map_sqlite_err(&err))?;
+    if deletion_epoch(&tx)? != expected_epoch {
+        // Keep the current index. A later refresh can safely collect fresh sources.
+        return Ok(0);
+    }
     let mut updated_count = 0u32;
     for item in upserts {
         let is_deleted: bool = tx
@@ -418,9 +431,9 @@ pub fn apply_staged_ai_sessions(
 }
 
 pub fn scan_ai_sessions(conn: &mut Connection, home_dir: &Path) -> Result<u32, AppError> {
-    let snap = load_scan_snapshot(conn);
+    let snap = load_scan_snapshot(conn)?;
     let staged = collect_changed_ai_sessions(home_dir, &snap);
-    apply_staged_ai_sessions(conn, &staged)
+    apply_staged_ai_sessions(conn, snap.deletion_epoch, &staged)
 }
 
 fn collect_opencode_upserts(home_dir: &Path, out: &mut Vec<StagedAiSessionUpsert>) {

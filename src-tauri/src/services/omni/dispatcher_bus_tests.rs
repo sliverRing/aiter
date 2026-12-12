@@ -1070,3 +1070,64 @@ fn cancels_share_registry_across_dispatchers() -> Result<(), String> {
     );
     Ok(())
 }
+
+#[test]
+fn agent_role_sanitization_and_ai_only_wake_prevent_shell_injection() -> Result<(), String> {
+    let h = setup_bus_harness();
+    let meta = OmniRequestMeta {
+        caller_window: Some("main".to_string()),
+        caller_pane_id: Some("p-lead".to_string()),
+        ..Default::default()
+    };
+
+    for bad_role in [";touch /tmp/pwn;", "$(whoami)", "a|b"] {
+        let reg_err = h
+            .dispatcher
+            .dispatch(
+                h.host.as_ref(),
+                "omni_agent_register",
+                &json!({ "role": bad_role }),
+                &meta,
+            )
+            .err()
+            .unwrap_or_default();
+        assert!(reg_err.contains("INVALID_INPUT"), "got: {reg_err}");
+    }
+
+    // Idle plain `shell` pane must NOT be woken via `wakeIfIdle` (must use `omni_pane_send` L2).
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let mut shell_pane = pane(
+        "p-shell",
+        Some("pty-shell"),
+        PaneStatus::Waiting,
+        false,
+        None,
+    );
+    shell_pane.preset_id = Some("shell".to_string());
+    h.mirror.sync_window(OmniWindowMirrorSyncRequest {
+        window_label: "main".to_string(),
+        workspace_kind: WorkspaceKind::LocalProject,
+        project_root: Some("/tmp/repo".to_string()),
+        window_focused: true,
+        sidebar_view: "tree".to_string(),
+        sidebar_collapsed: false,
+        active_tab_id: Some("tab-1".to_string()),
+        tabs: vec![],
+        panes: vec![
+            pane("p-lead", Some("pty-lead"), PaneStatus::Running, false, None),
+            shell_pane,
+        ],
+        glass: OmniGlassSnapshot::default(),
+        synced_at_ms: now_ms,
+    });
+
+    let sent = h.dispatcher.dispatch(
+        h.host.as_ref(),
+        "omni_agent_send",
+        &json!({ "to": "p-shell", "body": "ls", "wakeIfIdle": true }),
+        &meta,
+    )?;
+    assert_eq!(sent["wokenPanes"], json!([]));
+    assert!(h.pty.writes.lock().is_ok_and(|g| g.is_empty()));
+    Ok(())
+}

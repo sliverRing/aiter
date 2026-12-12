@@ -160,6 +160,7 @@ export {
   omniDialogueReply,
   omniLspReply,
   omniMirrorSync,
+  omniRejectSpawn,
   omniReviewReply,
   omniWorkspaceSnapshot,
 } from './omni';
@@ -277,6 +278,7 @@ export {
   onWindowResized,
   openExternalUrl,
   toggleMaximizeCurrentWindow,
+  windowConfirmPeekTransfer,
   windowDetachPeek,
   windowEmitPeekClosed,
   windowEmitPeekInject,

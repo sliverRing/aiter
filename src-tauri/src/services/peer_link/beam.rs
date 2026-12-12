@@ -1,5 +1,6 @@
 mod capture;
 pub(crate) mod clip;
+mod clipboard_store;
 pub(crate) mod inbound;
 mod service;
 pub(crate) mod store;

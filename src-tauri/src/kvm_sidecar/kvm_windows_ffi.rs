@@ -208,17 +208,28 @@ pub fn screen_layout() -> (
         ));
         1
     }
-    let b = desktop_bounds();
-    let mut screen = Screen::new(b.width(), b.height(), vec![]);
-    // SAFETY: EnumDisplayMonitors receives valid stack pointer to `screen.displays`.
+    let mut displays: Vec<DisplayRect> = Vec::new();
+    // SAFETY: EnumDisplayMonitors receives valid stack pointer to `displays`.
     unsafe {
         let _ = EnumDisplayMonitors(
             ptr::null_mut(),
             ptr::null(),
             Some(collect),
-            &raw mut screen.displays as isize,
+            &raw mut displays as isize,
         );
     }
+    let b = if displays.is_empty() {
+        desktop_bounds()
+    } else {
+        WinDesktopBounds {
+            min_x: displays.iter().map(|r| r.left).min().unwrap_or(0),
+            min_y: displays.iter().map(|r| r.top).min().unwrap_or(0),
+            max_x: displays.iter().map(|r| r.right).max().unwrap_or(640),
+            max_y: displays.iter().map(|r| r.bottom).max().unwrap_or(480),
+        }
+    };
+    let mut screen = Screen::new(b.width(), b.height(), vec![]);
+    screen.displays = displays;
     let primary_dpi = unsafe {
         // SAFETY: Queries effective DPI of primary monitor, falling back to system DPI.
         let mon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);

@@ -181,6 +181,32 @@ impl Screen {
                     && r.bottom <= self.height
             })
     }
+    pub fn safe_park_point(&self, near: Point) -> Point {
+        let displays = self.effective_displays();
+        let chosen = displays
+            .iter()
+            .find(|r| r.contains(near))
+            .copied()
+            .or_else(|| {
+                displays
+                    .iter()
+                    .min_by_key(|r| {
+                        let cx = near.x.clamp(r.left, (r.right - 1).max(r.left));
+                        let cy = near.y.clamp(r.top, (r.bottom - 1).max(r.top));
+                        i64::from(cx - near.x).pow(2) + i64::from(cy - near.y).pow(2)
+                    })
+                    .copied()
+            });
+        chosen.map_or_else(
+            || Point::new(self.width / 2, self.height / 2),
+            |r| {
+                Point::new(
+                    i32::midpoint(r.left, r.right),
+                    i32::midpoint(r.top, r.bottom),
+                )
+            },
+        )
+    }
     pub fn clamp(&self, point: Point) -> Point {
         let bounded = Point::new(
             point.x.clamp(0, self.width - 1),
@@ -299,25 +325,127 @@ pub const KVM_EDGE_DWELL_MS: i64 = 0;
 #[derive(Debug, Default)]
 pub struct EdgeDwell {
     since: Option<i64>,
+    last_push_ms: Option<i64>,
 }
 impl EdgeDwell {
     /// `pressing` is whether this event would cross. Returns whether the crossing may happen.
     pub fn admit(&mut self, now_ms: i64, pressing: bool, dwell_ms: i64) -> bool {
+        self.admit_at_edge(now_ms, pressing, false, dwell_ms)
+    }
+
+    /// Preserves edge dwell progress across minor parallel jitter while the pointer stays at the edge.
+    pub fn admit_at_edge(
+        &mut self,
+        now_ms: i64,
+        pressing: bool,
+        at_edge: bool,
+        dwell_ms: i64,
+    ) -> bool {
         if !pressing {
-            self.since = None;
+            let keep = at_edge
+                && self
+                    .last_push_ms
+                    .is_some_and(|t| now_ms.saturating_sub(t) <= 250);
+            if !keep {
+                self.since = None;
+                self.last_push_ms = None;
+            }
             return false;
         }
+        self.last_push_ms = Some(now_ms);
         if dwell_ms <= 0 {
+            self.since = None;
+            self.last_push_ms = None;
             return true;
         }
         let since = *self.since.get_or_insert(now_ms);
         if now_ms.saturating_sub(since) >= dwell_ms {
             self.since = None;
+            self.last_push_ms = None;
             true
         } else {
             false
         }
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PendingWarp {
+    wx: f64,
+    wy: f64,
+    expires_ms: i64,
+}
+
+/// Strips synthetic macOS CoreGraphics mouse-delta spikes caused by `CGWarpMouseCursorPosition`.
+#[derive(Debug, Default)]
+pub struct WarpDeltaFilter {
+    pending: Option<PendingWarp>,
+}
+impl WarpDeltaFilter {
+    pub fn record(&mut self, now_ms: i64, wx: f64, wy: f64) {
+        if !wx.is_finite() || !wy.is_finite() || wx.hypot(wy) < 2.0 {
+            self.pending = None;
+            return;
+        }
+        self.pending = Some(PendingWarp {
+            wx,
+            wy,
+            expires_ms: now_ms.saturating_add(250),
+        });
+    }
+
+    pub fn clear(&mut self) {
+        self.pending = None;
+    }
+
+    pub fn filter(&mut self, now_ms: i64, dx: f64, dy: f64) -> Option<(f64, f64)> {
+        if !dx.is_finite() || !dy.is_finite() {
+            return None;
+        }
+        let Some(w) = self.pending else {
+            return Some((dx, dy));
+        };
+        if now_ms > w.expires_ms {
+            self.pending = None;
+            return Some((dx, dy));
+        }
+        if dx == 0.0 && dy == 0.0 {
+            return None;
+        }
+        let expected_len = w.wx.hypot(w.wy);
+        let delta_len = dx.hypot(dy);
+        let dot = dx * w.wx + dy * w.wy;
+        let rx = dx - w.wx;
+        let ry = dy - w.wy;
+        let rem_len = rx.hypot(ry);
+        let tol = (expected_len * 0.35).clamp(48.0, 320.0);
+        if dot > 0.0 && delta_len >= expected_len * 0.5 && rem_len <= tol {
+            self.pending = None;
+            if rem_len <= 4.0 {
+                return None;
+            }
+            return Some((rx, ry));
+        }
+        Some((dx, dy))
+    }
+}
+
+/// Returns whether `at` sits on an exposed outer edge matching `target.edge`.
+pub fn is_touching_target_edge(local: &Screen, target: &KvmEdgeTarget, at: Point) -> bool {
+    if !local.valid() || !target.screen.valid() {
+        return false;
+    }
+    let edge = target.edge;
+    let (limit, _) = spans(edge, local);
+    let (normal, along) = axes(edge, at);
+    let clamped_at = from_axes(edge, normal.clamp(0, limit), along);
+    local.exposed_seam(edge, clamped_at).is_some_and(|seam| {
+        if positive(edge) {
+            normal >= seam - 1
+        } else {
+            normal <= seam + 1
+        }
+    })
 }
 
 fn axes(edge: KvmEdgeSide, p: Point) -> (i32, i32) {
@@ -383,12 +511,11 @@ fn cross_seam(
     offset: i16,
     start: Point,
     end: Point,
-    source_seam: Option<i32>,
-    allow_indented_dest: bool,
+    seam: i32,
+    departure_seam: Option<i32>,
 ) -> Option<(Point, Point)> {
-    let (source_max, source_span) = spans(edge, source);
+    let (_, source_span) = spans(edge, source);
     let (dest_max, dest_span) = spans(edge, destination);
-    let seam = source_seam.unwrap_or(if positive(edge) { source_max } else { 0 });
     let default_other_seam = if positive(edge) { 0 } else { dest_max };
     let (from, from_along) = axes(edge, start);
     let (to, to_along) = axes(edge, end);
@@ -408,13 +535,19 @@ fn cross_seam(
         return None;
     }
     let mapped = map_along(along, source_span, dest_span, offset)?;
-    let default_dest_pt = from_axes(edge, default_other_seam, mapped);
-    let other_seam = if destination.contains(default_dest_pt) {
-        default_other_seam
-    } else if allow_indented_dest {
-        destination.exposed_seam_along(opposite_edge(edge), mapped)?
+    let other_seam = if let Some(departure_seam) = departure_seam {
+        // Stay on the original edge while it is still exposed at the mapped return position.
+        let destination_edge = opposite_edge(edge);
+        let preferred = from_axes(edge, departure_seam, mapped);
+        if destination.exposed_seam(destination_edge, preferred) == Some(departure_seam) {
+            departure_seam
+        } else {
+            destination.exposed_seam_along(destination_edge, mapped)?
+        }
     } else {
-        return None;
+        destination
+            .contains(from_axes(edge, default_other_seam, mapped))
+            .then_some(default_other_seam)?
     };
     let dest_entry = from_axes(edge, other_seam, mapped);
     let landing = from_axes(
@@ -498,8 +631,8 @@ impl Capture {
             target.offset,
             start,
             from_axes(edge, end, end_along),
-            Some(seam),
-            false,
+            seam,
+            None,
         )?;
         Some(Self {
             entry,
@@ -593,8 +726,8 @@ impl Capture {
             -self.offset,
             old,
             next,
-            Some(boundary),
-            true,
+            boundary,
+            Some(axes(self.edge, self.entry).0),
         )
         .map(|(_, landing)| landing)
     }

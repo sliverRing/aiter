@@ -1,7 +1,9 @@
 use tauri::{Theme, WebviewWindow};
 
 use crate::contracts::{SkinMode, VibrancyMaterial};
-use crate::error::{AppError, ErrorCode};
+use crate::error::AppError;
+#[cfg(target_os = "macos")]
+use crate::error::ErrorCode;
 
 #[cfg(target_os = "macos")]
 pub fn set_window_vibrancy(

@@ -921,6 +921,8 @@ export function XtermPane({
           if (!disposed && myGen === spawnGen) {
             if (launchSpec.autoResumed) {
               useTerminalStore.getState().fallbackPaneToResumeSkeleton(paneId, 'resume-failed');
+            } else if (!install) {
+              useTerminalStore.getState().markPaneSpawnFailed(paneId);
             }
             showGlobalToast(formatAppError(normalizeIpcError(err), translate()), 'error');
             if (install) returnToShell();

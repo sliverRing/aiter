@@ -44,6 +44,7 @@ vi.mock('zustand', async () => {
   };
 });
 
+import { translate } from '@/core/i18n';
 import { GlassReviewBar } from './GlassReviewBar';
 import { PaneDialogueStrip } from './PaneDialogueStrip';
 import { useOmniStore } from './store';
@@ -113,13 +114,21 @@ describe('omni-ui store and components', () => {
     });
     expect(useOmniStore.getState().pendingReviews).toHaveLength(1);
 
-    await useOmniStore.getState().submitReview({
+    const reply = {
       requestId: 'rev-1',
       approved: true,
       summaryComment: 'Looks good',
       lineComments: [],
-    });
-    expect(ipcMocks.omniReviewReply).toHaveBeenCalledTimes(1);
+    };
+    useOmniStore.getState().editReview('rev-1', { summaryComment: 'Looks good' });
+    ipcMocks.omniReviewReply.mockRejectedValueOnce(new Error('offline'));
+    await useOmniStore.getState().submitReview(reply);
+    expect(useOmniStore.getState().pendingReviews[0]?.draft?.summaryComment).toBe('Looks good');
+    await Promise.all([
+      useOmniStore.getState().submitReview(reply),
+      useOmniStore.getState().submitReview(reply),
+    ]);
+    expect(ipcMocks.omniReviewReply).toHaveBeenCalledTimes(2);
     expect(useOmniStore.getState().pendingReviews).toHaveLength(0);
   });
 
@@ -153,7 +162,8 @@ describe('omni-ui store and components', () => {
     expect(focusedL2Html).toContain('omni-floating-card');
     expect(focusedL2Html).toContain('role="checkbox"');
     expect(focusedL2Html).not.toContain('type="checkbox"');
-    expect(focusedL2Html).toContain('bottom-3');
+    expect(focusedL2Html).toContain('inset-3');
+    expect(focusedL2Html).toContain('max-h-full');
 
     useOmniStore.setState({
       pendingDialogues: [
@@ -177,15 +187,67 @@ describe('omni-ui store and components', () => {
       ],
     });
     const choiceHtml = renderToString(
-      <PaneDialogueStrip paneId="pane-2" isFocused={false} knownPaneIds={['pane-1', 'pane-2']} />,
+      <PaneDialogueStrip
+        paneId="pane-1"
+        isFocused
+        knownPaneIds={['pane-1']}
+        getPaneLabel={(id) => (id === 'pane-2' ? 'Builder' : undefined)}
+      />,
     );
     expect(choiceHtml).toContain('Pick deploy target');
+    expect(choiceHtml).toContain('Builder');
     expect(choiceHtml).toContain('Staging');
     expect(choiceHtml).toContain('Production');
     expect(choiceHtml).toContain('Live');
     expect(choiceHtml).toContain('flex min-w-0 flex-1 flex-col gap-1');
     expect(choiceHtml).toContain('break-words text-[11.5px]');
-    expect(choiceHtml).toContain('<input');
+    expect(choiceHtml).not.toContain('<input');
+
+    useOmniStore.setState({
+      pendingDialogues: [
+        {
+          requestId: 'choice-free-1',
+          paneId: 'pane-2',
+          windowLabel: 'main',
+          title: 'Pick or type target',
+          body: '',
+          kind: 'choice',
+          options: [{ id: 'staging', label: 'Staging', description: null, destructive: false }],
+          defaultOptionId: 'staging',
+          allowFreeText: true,
+          isL2Gate: false,
+          timeoutMs: 60_000,
+          receivedAtMs: Date.now(),
+        },
+      ],
+    });
+    const choiceFreeHtml = renderToString(
+      <PaneDialogueStrip paneId="pane-2" isFocused={false} knownPaneIds={['pane-1', 'pane-2']} />,
+    );
+    expect(choiceFreeHtml).toContain('<input');
+
+    useOmniStore.setState({
+      pendingDialogues: [
+        {
+          requestId: 'confirm-no-text',
+          paneId: 'pane-2',
+          windowLabel: 'main',
+          title: 'Simple confirm?',
+          body: '',
+          kind: 'confirm',
+          options: [],
+          defaultOptionId: 'allow',
+          allowFreeText: false,
+          isL2Gate: false,
+          timeoutMs: 60_000,
+          receivedAtMs: Date.now(),
+        },
+      ],
+    });
+    const confirmNoTextHtml = renderToString(
+      <PaneDialogueStrip paneId="pane-2" isFocused={false} knownPaneIds={['pane-1', 'pane-2']} />,
+    );
+    expect(confirmNoTextHtml).not.toContain('<input');
 
     useOmniStore.setState({
       pendingDialogues: [
@@ -249,7 +311,7 @@ describe('omni-ui store and components', () => {
             { id: 'ui', label: 'UI', description: null, destructive: false },
           ],
           defaultOptionId: 'core',
-          allowFreeText: true,
+          allowFreeText: false,
           isL2Gate: false,
           timeoutMs: 8_000,
           receivedAtMs: Date.now(),
@@ -264,6 +326,7 @@ describe('omni-ui store and components', () => {
     expect(multiHtml).toContain('aria-pressed="false"');
     expect(multiHtml).toContain('text-status-deleted');
     expect(multiHtml).toContain('(1)');
+    expect(multiHtml).not.toContain('<input');
 
     useOmniStore.getState().setPaneStep('pane-2', { current: 2, total: 4, label: 'Verify' });
     expect(useOmniStore.getState().paneSteps['pane-2']).toEqual({
@@ -314,12 +377,30 @@ describe('omni-ui store and components', () => {
     expect(reviewHtml).toContain('glass-surface');
     expect(reviewHtml).toContain('omni-floating-card');
     expect(reviewHtml).toContain('skin-btn-danger');
+    expect(reviewHtml).toContain('inset-3');
+    expect(reviewHtml).toContain('max-h-full');
+    expect(reviewHtml).toContain(translate()('omni.reviewMinimize'));
     expect(reviewHtml).toContain('+1');
     expect(reviewHtml).toContain('Check state transitions');
     expect(reviewHtml).toContain('data-review-file="src/features/peek/lspClient.ts"');
     expect(reviewHtml).toContain('worktree:feat/omni');
-    expect(reviewHtml).toContain('2 个文件');
+    expect(reviewHtml).toContain(translate()('omni.reviewFilesCount', { count: 2 }));
     expect(reviewHtml).not.toContain('bg-elevated');
+    const state = useOmniStore.getState();
+    state.editReview('rev-42', {
+      summaryComment: 'Only A',
+      lineComments: [{ filePath: 'src/App.tsx', line: 4, side: 'new', comment: 'Line A' }],
+    });
+    const renderA = () => renderToString(<GlassReviewBar activeRelPath="src/App.tsx" />);
+    const renderB = () => renderToString(<GlassReviewBar activeRelPath="src/Other.tsx" />);
+    expect(renderB()).not.toContain('Only A');
+    state.editReview('rev-43', { summaryComment: 'Only B' });
+    expect(renderA()).toContain('Only A');
+    expect(renderA()).toContain('Line A');
+    expect(renderA()).not.toContain('Only B');
+    state.removeReview('rev-42');
+    expect(renderA()).not.toContain('Line A');
+    expect(renderB()).toContain('Only B');
   });
 
   it('clears pane role, step, and targeted dialogues via clearPaneState and resetOmniUi', () => {

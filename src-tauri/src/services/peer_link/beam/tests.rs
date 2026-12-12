@@ -1,6 +1,10 @@
 use super::*;
 use crate::contracts::PeerCapabilityScope;
 
+fn plan(req: &crate::contracts::PeerBeamSendRequest) -> Result<stream::Outbound, AppError> {
+    capture::plan_outbound(req, capture::transfer_id(req), &|| false)
+}
+
 fn packet(kind: PeerBeamKind, payload: Vec<u8>) -> BeamWirePacket {
     BeamWirePacket {
         id: "clipboard-test".to_owned(),
@@ -233,7 +237,7 @@ fn plan_outbound_rejects_oversized_and_preserves_client_id(
     let dir = tempfile::tempdir()?;
     let small = dir.path().join("hello.txt");
     std::fs::write(&small, b"hello")?;
-    let out = super::capture::plan_outbound(&crate::contracts::PeerBeamSendRequest {
+    let out = plan(&crate::contracts::PeerBeamSendRequest {
         target_node_id: "peer".to_owned(),
         text: None,
         file_path: Some(small.to_string_lossy().into_owned()),
@@ -246,7 +250,7 @@ fn plan_outbound_rejects_oversized_and_preserves_client_id(
 
     let big_text =
         "a".repeat(usize::try_from(super::wire::MAX_BEAM_BYTES + 1).unwrap_or(usize::MAX));
-    let err = super::capture::plan_outbound(&crate::contracts::PeerBeamSendRequest {
+    let err = plan(&crate::contracts::PeerBeamSendRequest {
         target_node_id: "peer".to_owned(),
         text: Some(big_text),
         file_path: None,
@@ -344,7 +348,7 @@ fn allows_outbound_and_inbound_local_files_above_max_beam_bytes(
         file.set_len(large_len)?;
     }
 
-    let out = super::capture::plan_outbound(&crate::contracts::PeerBeamSendRequest {
+    let out = plan(&crate::contracts::PeerBeamSendRequest {
         target_node_id: "peer".to_owned(),
         text: None,
         file_path: Some(large_path.to_string_lossy().into_owned()),
@@ -373,5 +377,105 @@ fn allows_outbound_and_inbound_local_files_above_max_beam_bytes(
     if let Some(held) = mat.held {
         held.cleanup();
     }
+    Ok(())
+}
+
+#[test]
+fn file_resume_rejects_equal_length_replacement() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("file.bin");
+    let part = dir.path().join("file.part");
+    let half = wire::CHUNK_BYTES;
+    let req = crate::contracts::PeerBeamSendRequest {
+        target_node_id: "peer".into(),
+        text: None,
+        file_path: Some(path.to_string_lossy().into_owned()),
+        from_clipboard: false,
+        client_beam_id: Some("same-id".into()),
+    };
+    let mut body = vec![1u8; 2 * half];
+    std::fs::write(&path, &body)?;
+    let cancelled = capture::plan_outbound(&req, capture::transfer_id(&req), &|| true)
+        .err()
+        .ok_or("cancel ignored")?;
+    assert_eq!(wire::reason_of(&cancelled), Some("beamCancelled"));
+    let original = plan(&req)?.header;
+    std::fs::write(&path, vec![2u8; 2 * half])?;
+    let replacement = plan(&req)?.header;
+    assert_ne!(
+        store::stage_part_path("peer", &original),
+        store::stage_part_path("peer", &replacement)
+    );
+    body[half..].fill(2);
+    std::fs::write(&part, &body)?;
+    assert!(store::materialize_inbound_file(
+        "peer",
+        "Peer",
+        PeerCapabilityScope::DropOnly,
+        &original,
+        &part,
+        store::InboundStoreOptions::default()
+    )
+    .is_err());
+    assert!(!part.exists());
+    Ok(())
+}
+
+#[test]
+fn manual_clipboard_keeps_parts_across_staging_threshold() -> Result<(), Box<dyn std::error::Error>>
+{
+    for offset in [0, 1, 2] {
+        let text = "x".repeat(store::IN_MEMORY_THRESHOLD - 8 + offset);
+        let mut bundle = ClipBundle::text(&uuid::Uuid::new_v4().to_string(), &text);
+        bundle.html = Some("<b/>".into());
+        bundle.png = Some(vec![137, 80, 78]);
+        let (mut header, parts) = bundle.clone().into_wire();
+        header.auto_clipboard = false;
+        assert!(!inbound::stream_to_file(&header));
+        let mat = store::materialize_inbound_parts(
+            "peer",
+            "Peer",
+            PeerCapabilityScope::DropOnly,
+            &header,
+            parts,
+            store::InboundStoreOptions::default(),
+        )?;
+        let held = mat.held.ok_or("missing staged bundle")?;
+        assert_eq!(held.read_text()?, text);
+        let StoredBeam::RichText(ref staged) = held else {
+            return Err("formats lost".into());
+        };
+        let restored = staged.restore(&held.read_text()?)?;
+        assert_eq!(restored.html, bundle.html);
+        assert_eq!(restored.png, bundle.png);
+        held.cleanup();
+    }
+    Ok(())
+}
+
+#[test]
+fn incoming_clipboard_honors_local_preferences() -> Result<(), AppError> {
+    let mut bundle = ClipBundle::text("id", "copied");
+    bundle.html = Some("<b>copied</b>".into());
+    bundle.png = Some(vec![42]);
+    let mut options = CaptureOptions {
+        auto_clipboard_sync: false,
+        include_image: true,
+    };
+    assert!(options.filter_incoming(&mut bundle).is_err());
+    options.auto_clipboard_sync = true;
+    options.include_image = false;
+    let mut image = ClipBundle {
+        png: Some(vec![1]),
+        ..ClipBundle::default()
+    };
+    assert!(options.filter_incoming(&mut image).is_err());
+    options.filter_incoming(&mut bundle)?;
+    assert_eq!(bundle.text.as_deref(), Some("copied"));
+    assert_eq!(bundle.html.as_deref(), Some("<b>copied</b>"));
+    assert!(bundle.png.is_none());
+    options.include_image = true;
+    options.filter_incoming(&mut image)?;
+    assert!(image.png.is_some());
     Ok(())
 }

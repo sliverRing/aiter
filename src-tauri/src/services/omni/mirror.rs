@@ -210,12 +210,15 @@ impl WorkspaceMirrorRegistry {
             return;
         };
         if let Some(map) = guard.ai_spawned_panes.get_mut(window_label) {
-            map.remove(pane_id);
+            if map.remove(pane_id).is_none() {
+                return;
+            }
             if map.is_empty() {
                 guard.ai_spawned_panes.remove(window_label);
             }
+            guard.pane_roles.remove(pane_id);
+            guard.last_ai_send_cursors.remove(pane_id);
         }
-        guard.last_ai_send_cursors.remove(pane_id);
     }
 
     pub fn record_ai_send_cursor(&self, pane_id: &str, cursor: u64, now_ms: i64) {

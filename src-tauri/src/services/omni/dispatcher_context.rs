@@ -236,13 +236,6 @@ impl OmniDispatcher {
                 .or(meta.caller_pane_id.as_deref()),
             "inspect context",
         )?;
-        self.ensure_same_window(
-            host,
-            &target_label,
-            meta,
-            None,
-            "Inspecting LSP diagnostics",
-        )?;
         let project_root = self.resolve_window_project_root_or_err(host, &target_label)?;
         let start_if_stopped = opt_bool_default(params, "startIfStopped", true);
         let timeout_secs = parse_lsp_timeout_secs(params);

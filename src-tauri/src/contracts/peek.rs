@@ -20,8 +20,7 @@ pub struct PeekOpenFileEvent {
     pub rel_path: String,
     pub mode: PeekViewMode,
     pub line: Option<u32>,
-    #[serde(default)]
-    pub source_window_label: Option<String>,
+    pub transfer_id: String,
     #[serde(default)]
     pub state: Option<HotExitState>,
 }

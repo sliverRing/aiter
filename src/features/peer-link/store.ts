@@ -177,9 +177,24 @@ function clearPending(set: PeerLinkSet, key: string): void {
 const pendingGrants = new Map<string, PeerGrantUpdateRequest>();
 type KvmPrefKey = keyof KvmPreferencesUpdate;
 type KvmPrefValue = boolean | number;
+type KvmPrefs = Pick<PeerKvmStatus, KvmPrefKey | 'prefsRevision'>;
 const pendingKvmFields = new Map<KvmPrefKey, { seq: number; value: KvmPrefValue }>();
 let kvmPrefsSeq = 0;
+let kvmPrefsWrites = Promise.resolve();
+let lastServerKvmPrefs: KvmPrefs | null = null;
 const transferTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+function kvmPrefsFromStatus(kvm: PeerKvmStatus): KvmPrefs {
+  return {
+    prefsRevision: kvm.prefsRevision,
+    edgeDwellMs: kvm.edgeDwellMs,
+    highLatencyMode: kvm.highLatencyMode,
+    autoClipboardSync: kvm.autoClipboardSync,
+    clipboardIncludeImage: kvm.clipboardIncludeImage,
+    scrollReverse: kvm.scrollReverse,
+    scrollScalePercent: kvm.scrollScalePercent,
+  };
+}
 
 function applyKvmPrefsPatch(
   kvm: PeerKvmStatus,
@@ -202,38 +217,6 @@ function applyKvmPrefsPatch(
   return next;
 }
 
-function restoreKvmFields(
-  target: PeerKvmStatus,
-  prev: PeerKvmStatus,
-  keys: readonly KvmPrefKey[],
-): PeerKvmStatus {
-  const next = { ...target };
-  for (const k of keys) {
-    if (pendingKvmFields.has(k)) continue;
-    switch (k) {
-      case 'edgeDwellMs':
-        next.edgeDwellMs = prev.edgeDwellMs;
-        break;
-      case 'highLatencyMode':
-        next.highLatencyMode = prev.highLatencyMode;
-        break;
-      case 'autoClipboardSync':
-        next.autoClipboardSync = prev.autoClipboardSync;
-        break;
-      case 'clipboardIncludeImage':
-        next.clipboardIncludeImage = prev.clipboardIncludeImage;
-        break;
-      case 'scrollReverse':
-        next.scrollReverse = prev.scrollReverse;
-        break;
-      case 'scrollScalePercent':
-        next.scrollScalePercent = prev.scrollScalePercent;
-        break;
-    }
-  }
-  return applyKvmPrefsPatch(next, pendingKvmFields);
-}
-
 function overlayPendingGrants(snapshot: PeerLinkStatusSnapshot): PeerLinkStatusSnapshot {
   if (pendingGrants.size === 0 && pendingKvmFields.size === 0) return snapshot;
   let trustedPeers = snapshot.trustedPeers;
@@ -242,6 +225,33 @@ function overlayPendingGrants(snapshot: PeerLinkStatusSnapshot): PeerLinkStatusS
   }
   const kvm = applyKvmPrefsPatch(snapshot.kvm, pendingKvmFields);
   return { ...snapshot, trustedPeers, kvm };
+}
+
+function confirmKvmPrefs(kvm: PeerKvmStatus): KvmPrefs {
+  const previous = lastServerKvmPrefs;
+  if (
+    usePeerLinkStore.getState().snapshot &&
+    previous &&
+    previous.prefsRevision > kvm.prefsRevision
+  ) {
+    return previous;
+  }
+  const prefs = kvmPrefsFromStatus(kvm);
+  lastServerKvmPrefs = prefs;
+  return prefs;
+}
+
+function applyServerSnapshot(snapshot: PeerLinkStatusSnapshot): PeerLinkStatusSnapshot {
+  const prefs = confirmKvmPrefs(snapshot.kvm);
+  const merged =
+    prefs.prefsRevision === snapshot.kvm.prefsRevision
+      ? snapshot
+      : { ...snapshot, kvm: { ...snapshot.kvm, ...prefs } };
+  return overlayPendingGrants(merged);
+}
+
+function applyServerKvm(kvm: PeerKvmStatus): PeerKvmStatus {
+  return applyKvmPrefsPatch({ ...kvm, ...confirmKvmPrefs(kvm) }, pendingKvmFields);
 }
 
 function scheduleTransferCleanup(
@@ -330,7 +340,7 @@ export const usePeerLinkStore = create<PeerLinkState>((set, get) => ({
     }),
 
   applySnapshot: (incoming) => {
-    const snapshot = overlayPendingGrants(incoming);
+    const snapshot = applyServerSnapshot(incoming);
     const prev = get().snapshot;
     const hadConfirm = prev?.activePairing?.phase === 'awaiting-confirm';
     const nowConfirm =
@@ -357,8 +367,11 @@ export const usePeerLinkStore = create<PeerLinkState>((set, get) => ({
   refresh: async () => {
     const previous = get().snapshot;
     try {
-      const snap = overlayPendingGrants(await peerLinkGetStatus());
-      if (get().snapshot === previous) set({ snapshot: snap });
+      const incoming = await peerLinkGetStatus();
+      const current = get().snapshot;
+      if (current !== previous) return current;
+      const snap = applyServerSnapshot(incoming);
+      set({ snapshot: snap });
       return snap;
     } catch {
       return null;
@@ -368,7 +381,7 @@ export const usePeerLinkStore = create<PeerLinkState>((set, get) => ({
   setEnabled: async (enabled) => {
     set({ busy: true });
     try {
-      const snap = await peerLinkSetEnabled(enabled);
+      const snap = applyServerSnapshot(await peerLinkSetEnabled(enabled));
       set({ snapshot: snap });
     } catch (err: unknown) {
       toastIpcErr(err);
@@ -395,7 +408,7 @@ export const usePeerLinkStore = create<PeerLinkState>((set, get) => ({
     markPending(set, target, 'connect');
     try {
       const snap = await peerLinkConnectAndPair(target, pin, scope);
-      set({ snapshot: overlayPendingGrants(snap) });
+      set({ snapshot: applyServerSnapshot(snap) });
       return true;
     } catch (err: unknown) {
       toastIpcErr(err);
@@ -410,7 +423,7 @@ export const usePeerLinkStore = create<PeerLinkState>((set, get) => ({
     markPending(set, nodeId, 'connect');
     try {
       const snap = await peerLinkConnectPeer(nodeId);
-      set({ snapshot: overlayPendingGrants(snap) });
+      set({ snapshot: applyServerSnapshot(snap) });
     } catch (err: unknown) {
       toastIpcErr(err);
     } finally {
@@ -421,7 +434,7 @@ export const usePeerLinkStore = create<PeerLinkState>((set, get) => ({
   respondPairing: async (sessionId, approve, scope) => {
     try {
       const snap = await peerLinkRespondPairing(sessionId, approve, scope);
-      set({ snapshot: overlayPendingGrants(snap) });
+      set({ snapshot: applyServerSnapshot(snap) });
     } catch (err: unknown) {
       toastIpcErr(err);
     }
@@ -449,7 +462,7 @@ export const usePeerLinkStore = create<PeerLinkState>((set, get) => ({
     };
     try {
       const snap = await peerLinkUpdateGrant(request);
-      if (settle()) set({ snapshot: overlayPendingGrants(snap) });
+      if (settle()) set({ snapshot: applyServerSnapshot(snap) });
     } catch (err: unknown) {
       if (settle() && before) {
         // Roll back only the peers this request touched; keep any newer fields from events.
@@ -490,7 +503,7 @@ export const usePeerLinkStore = create<PeerLinkState>((set, get) => ({
     markPending(set, nodeId, 'revoke');
     try {
       const snap = await peerLinkRevokePeer(nodeId);
-      set({ snapshot: overlayPendingGrants(snap) });
+      set({ snapshot: applyServerSnapshot(snap) });
       showToast(translate()('peerLink.revokedToast'), 'info');
     } catch (err: unknown) {
       toastIpcErr(err);
@@ -530,7 +543,7 @@ export const usePeerLinkStore = create<PeerLinkState>((set, get) => ({
     };
     try {
       const snap = await peerLinkSendBeam({ ...request, clientBeamId });
-      set({ snapshot: overlayPendingGrants(snap) });
+      set({ snapshot: applyServerSnapshot(snap) });
       finish('completed', null);
       if (!options?.silent) {
         showToast(
@@ -606,7 +619,7 @@ export const usePeerLinkStore = create<PeerLinkState>((set, get) => ({
   respondBeam: async (beamId, accept) => {
     try {
       const snap = await peerLinkRespondBeam(beamId, accept);
-      set({ snapshot: overlayPendingGrants(snap) });
+      set({ snapshot: applyServerSnapshot(snap) });
     } catch (err: unknown) {
       toastIpcErr(err);
     }
@@ -621,8 +634,11 @@ export const usePeerLinkStore = create<PeerLinkState>((set, get) => ({
     set({ checkingAccessibility: true });
     try {
       const rawKvm = await peerLinkCheckAccessibility(request, openSettings);
-      const kvm = applyKvmPrefsPatch(rawKvm, pendingKvmFields);
-      const accessReady = kvm.accessibilityGranted && kvm.postEventGranted;
+      const kvm = applyServerKvm(rawKvm);
+      const accessReady =
+        kvm.accessibilityGranted &&
+        kvm.postEventGranted &&
+        kvm.captureIssue !== 'input-monitoring-missing';
       set((s) => ({
         snapshot: s.snapshot ? { ...s.snapshot, kvm } : null,
         requestedAccessibility: !accessReady && (request || s.requestedAccessibility),
@@ -637,19 +653,20 @@ export const usePeerLinkStore = create<PeerLinkState>((set, get) => ({
   },
 
   setProtectedCorner: async (corner, enabled) => {
-    const previous = get().snapshot;
     try {
-      const kvm = await peerLinkSetProtectedCorner(corner, enabled);
-      if (previous && get().snapshot === previous) set({ snapshot: { ...previous, kvm } });
+      const kvm = applyServerKvm(await peerLinkSetProtectedCorner(corner, enabled));
+      set((s) => (s.snapshot ? { snapshot: { ...s.snapshot, kvm } } : {}));
     } catch (err: unknown) {
       toastIpcErr(err);
     }
   },
 
   openInputMonitoringSettings: async () => {
+    set((s) => ({ waitingForAccessibility: s.modalOpen }));
     try {
       await peerLinkOpenInputMonitoringSettings();
     } catch (err: unknown) {
+      set({ waitingForAccessibility: false });
       toastIpcErr(err);
     }
   },
@@ -666,31 +683,48 @@ export const usePeerLinkStore = create<PeerLinkState>((set, get) => ({
       pendingKvmFields.set(k, { seq, value });
     }
     set((s) => (s.snapshot ? { snapshot: overlayPendingGrants(s.snapshot) } : {}));
-    try {
-      const snap = await peerLinkUpdateKvmPrefs({
+    // Send writes in user order while allowing later values to appear immediately.
+    const write = kvmPrefsWrites.then(() =>
+      peerLinkUpdateKvmPrefs({
         edgeDwellMs: patch.edgeDwellMs ?? null,
         highLatencyMode: patch.highLatencyMode ?? null,
         autoClipboardSync: patch.autoClipboardSync ?? null,
         clipboardIncludeImage: patch.clipboardIncludeImage ?? null,
         scrollReverse: patch.scrollReverse ?? null,
         scrollScalePercent: patch.scrollScalePercent ?? null,
-      });
+      }),
+    );
+    kvmPrefsWrites = write.then(
+      () => {},
+      () => {},
+    );
+    try {
+      const snap = await write;
       for (const [k] of entries) {
         if (pendingKvmFields.get(k)?.seq === seq) pendingKvmFields.delete(k);
       }
-      set({ snapshot: overlayPendingGrants(snap) });
+      const prefs = confirmKvmPrefs(snap.kvm);
+      set(({ snapshot }) => {
+        const current = snapshot ?? snap;
+        return {
+          snapshot: overlayPendingGrants({ ...current, kvm: { ...current.kvm, ...prefs } }),
+        };
+      });
     } catch (err: unknown) {
-      const touchedKeys = entries.map(([k]) => k);
-      for (const k of touchedKeys) {
+      for (const [k] of entries) {
         if (pendingKvmFields.get(k)?.seq === seq) pendingKvmFields.delete(k);
       }
-      if (prevKvm) {
+      const fallbackPrefs = lastServerKvmPrefs ?? (prevKvm && kvmPrefsFromStatus(prevKvm));
+      if (fallbackPrefs) {
         set((s) =>
           s.snapshot
             ? {
                 snapshot: {
                   ...s.snapshot,
-                  kvm: restoreKvmFields(s.snapshot.kvm, prevKvm, touchedKeys),
+                  kvm: applyKvmPrefsPatch(
+                    { ...s.snapshot.kvm, ...fallbackPrefs },
+                    pendingKvmFields,
+                  ),
                 },
               }
             : {},
@@ -702,7 +736,7 @@ export const usePeerLinkStore = create<PeerLinkState>((set, get) => ({
 
   toggleKvmLock: async () => {
     try {
-      const kvm = await peerLinkToggleKvmLock();
+      const kvm = applyServerKvm(await peerLinkToggleKvmLock());
       set((s) => (s.snapshot ? { snapshot: { ...s.snapshot, kvm } } : {}));
     } catch (err: unknown) {
       toastIpcErr(err);
@@ -711,7 +745,7 @@ export const usePeerLinkStore = create<PeerLinkState>((set, get) => ({
 
   panicDisconnect: async () => {
     try {
-      const snap = await peerLinkPanicDisconnect();
+      const snap = applyServerSnapshot(await peerLinkPanicDisconnect());
       set({ snapshot: snap });
       showToast(translate()('peerLink.panicDoneToast'), 'info');
     } catch (err: unknown) {

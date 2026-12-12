@@ -288,9 +288,9 @@ pub(crate) fn merge_env_case_insensitive<'a>(
 #[cfg(windows)]
 pub(super) fn installer_launch(
     program: &Path,
-    args: &[String],
+    installer_args: &[String],
 ) -> io::Result<(PathBuf, PreparedShellLaunch)> {
-    let extra_env = command_payload(&program.to_string_lossy(), args);
+    let extra_env = command_payload(&program.to_string_lossy(), installer_args);
     let argv = vec![RUN_PTY_COMMAND.to_owned(), extra_env.len().to_string()];
     Ok((runner_path()?, PreparedShellLaunch { argv, extra_env }))
 }

@@ -493,6 +493,38 @@ fn l_shaped_remote_fast_flick_returns_through_exposed_recessed_edge() -> Result<
 }
 
 #[test]
+fn u_shaped_local_monitors_prefer_the_departure_edge_until_it_ends() -> Result<(), &'static str> {
+    let mut local = Screen::new(300, 200, vec![]);
+    local.displays = vec![
+        DisplayRect::new(0, 0, 100, 100),
+        DisplayRect::new(200, 0, 300, 100),
+        DisplayRect::new(0, 100, 300, 200),
+    ];
+    let mut peer = target(KvmEdgeSide::Right);
+    peer.screen = Screen::new(300, 200, vec![]);
+
+    for (slide, expected) in [
+        (0, Point::new(98, 50)),
+        (27, Point::new(98, 77)),
+        (100, Point::new(298, 150)),
+    ] {
+        let departure = Point::new(99, 50);
+        let mut capture = Capture::enter(&local, &peer, departure, Point::new(1, 0), None)
+            .ok_or("recessed edge should allow crossing")?;
+        assert_eq!(capture.entry, departure);
+        assert!(matches!(
+            capture.advance(Point::new(0, slide)),
+            Motion::Remote(_)
+        ));
+        let Motion::Local(back) = capture.advance(Point::new(-1, 0)) else {
+            return Err("expected return from the remote edge");
+        };
+        assert_eq!(back, expected);
+    }
+    Ok(())
+}
+
+#[test]
 fn fast_diagonal_flick_into_internal_display_seam_does_not_cross() {
     let mut local = Screen::new(3840, 1600, vec![]);
     local.displays = vec![
@@ -512,4 +544,109 @@ fn fast_diagonal_flick_into_internal_display_seam_does_not_cross() {
         None,
     );
     assert!(crossed.is_none());
+}
+
+#[test]
+fn safe_park_point_stays_on_entry_display_in_dual_monitor_setup() {
+    let mut local = Screen::new(4352, 1224, vec![]);
+    local.displays = vec![
+        DisplayRect::with_scale(0, 0, 2176, 1224, 1000),
+        DisplayRect::with_scale(2176, 0, 4352, 1224, 1000),
+    ];
+    assert_eq!(
+        local.safe_park_point(Point::new(4351, 612)),
+        Point::new(3264, 612)
+    );
+    assert_eq!(
+        local.safe_park_point(Point::new(0, 612)),
+        Point::new(1088, 612)
+    );
+}
+
+#[test]
+fn warp_delta_filter_strips_pure_and_mixed_macos_warp_spikes() -> Result<(), &'static str> {
+    use super::kvm_pointer::WarpDeltaFilter;
+
+    let mut filter = WarpDeltaFilter::default();
+    filter.record(1000, -1087.0, 0.0);
+    assert_eq!(filter.filter(1010, -1087.0, 0.0), None);
+    // Once consumed, normal negative movement passes through untouched.
+    assert_eq!(filter.filter(1020, -12.0, 0.0), Some((-12.0, 0.0)));
+
+    // Simultaneous user motion during warp preserves real user delta.
+    filter.record(2000, -1087.0, 0.0);
+    assert_eq!(filter.filter(2010, -1082.0, 3.0), Some((5.0, 3.0)));
+
+    // Normal small move before delayed spike passes through; subsequent spike within 250ms drops.
+    filter.record(3000, -1087.0, 0.0);
+    assert_eq!(filter.filter(3005, 4.0, -1.0), Some((4.0, -1.0)));
+    assert_eq!(filter.filter(3020, -1087.0, 0.0), None);
+
+    // Expired warp lets subsequent deltas pass through untouched.
+    filter.record(4000, -1087.0, 0.0);
+    assert_eq!(filter.filter(4300, -1087.0, 0.0), Some((-1087.0, 0.0)));
+
+    // End-to-end dual-monitor crossing simulation: Mac right edge -> Windows -> warp park spike.
+    let mut mac = Screen::new(4352, 1224, vec![]);
+    mac.displays = vec![
+        DisplayRect::with_scale(0, 0, 2176, 1224, 1000),
+        DisplayRect::with_scale(2176, 0, 4352, 1224, 1000),
+    ];
+    let mut win_target = target(KvmEdgeSide::Right);
+    win_target.screen = Screen::new(1920, 1080, vec![]);
+    let entry_at = Point::new(4351, 612);
+    let mut capture = Capture::enter(&mac, &win_target, entry_at, Point::new(8, 0), None)
+        .ok_or("dual-monitor entry expected")?;
+    let park = mac.safe_park_point(capture.entry);
+    assert_eq!(park, Point::new(3264, 612));
+    filter.record(
+        5000,
+        f64::from(park.x - entry_at.x),
+        f64::from(park.y - entry_at.y),
+    );
+    let (dx, dy) = filter
+        .filter(5016, f64::from(park.x - entry_at.x) + 5.0, 2.0)
+        .ok_or("mixed user delta expected")?;
+    let motion = capture
+        .advance_precise(dx, dy)
+        .ok_or("expected remote motion on Windows")?;
+    assert!(
+        matches!(motion, Motion::Remote(_)),
+        "warp spike must not bounce back to macOS, got {motion:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn edge_dwell_survives_vertical_jitter_at_edge_and_resets_when_backing_off() {
+    use super::kvm_pointer::{is_touching_target_edge, EdgeDwell};
+
+    let mut local = Screen::new(4352, 1224, vec![]);
+    local.displays = vec![
+        DisplayRect::with_scale(0, 0, 2176, 1224, 1000),
+        DisplayRect::with_scale(2176, 0, 4352, 1224, 1000),
+    ];
+    let peer = target(KvmEdgeSide::Right);
+    assert!(is_touching_target_edge(
+        &local,
+        &peer,
+        Point::new(4351, 612)
+    ));
+    assert!(!is_touching_target_edge(
+        &local,
+        &peer,
+        Point::new(4340, 612)
+    ));
+
+    let mut dwell = EdgeDwell::default();
+    assert!(!dwell.admit_at_edge(1000, true, true, 40));
+    // Micro vertical jitter at the wall (dx == 0, still touching edge) must not wipe dwell timer.
+    assert!(!dwell.admit_at_edge(1020, false, true, 40));
+    assert!(dwell.admit_at_edge(1045, true, true, 40));
+
+    // Backing away from the edge clears dwell progress.
+    assert!(!dwell.admit_at_edge(2000, true, true, 40));
+    assert!(!dwell.admit_at_edge(2015, false, false, 40));
+    assert!(!dwell.admit_at_edge(2045, true, true, 40));
+    assert!(dwell.admit_at_edge(2085, true, true, 40));
 }

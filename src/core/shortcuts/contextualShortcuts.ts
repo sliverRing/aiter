@@ -296,6 +296,7 @@ export const SHORTCUT_SHEET_CATALOG: readonly ShortcutSheetEntry[] = [
   fromAction('peek.save', 'codeGit', 'codePeek', ['code']),
   fromAction('peek.togglePin', 'codeGit', 'codePeek', ['code', 'git']),
   fromAction('peek.toggleExpand', 'codeGit', 'codePeek', ['code', 'git']),
+  fromAction('peek.toggleWordWrap', 'codeGit', 'codePeek', ['code']),
   fromAction('workspace.projectSearch', 'codeGit', 'codePeek', ['code', 'git']),
   {
     id: 'ctx.peekTabIndex',

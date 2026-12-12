@@ -99,6 +99,7 @@ interface TerminalState {
     paneId: string,
     reason: Exclude<ResumeFallbackReason, 'pending-tab'>,
   ) => void;
+  markPaneSpawnFailed: (paneId: string) => void;
   resetWorkspace: () => void;
   initForProject: (
     config: ProjectConfig,
@@ -1510,6 +1511,25 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
             exitInfo: null,
             ptySpawnedAtMs: null,
             resumeFallbackReason: reason,
+          },
+        },
+      };
+    }),
+
+  markPaneSpawnFailed: (paneId) =>
+    set((state) => {
+      const existing = state.panes[paneId];
+      if (!existing) return state;
+      if (existing.ptyId) void ptyKill(existing.ptyId);
+      return {
+        panes: {
+          ...state.panes,
+          [paneId]: {
+            ...existing,
+            ptyId: null,
+            status: 'exited',
+            exitInfo: { exitCode: -1, signal: null },
+            ptySpawnedAtMs: null,
           },
         },
       };

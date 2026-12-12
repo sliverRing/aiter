@@ -1,6 +1,12 @@
 import type { CliPreset, OmniActionEvent } from '@/core/contracts/generated';
 import { formatAppError, translate } from '@/core/i18n';
-import { ptyWrite, windowOpenProject, windowOpenScratch } from '@/core/ipc';
+import {
+  normalizeIpcError,
+  omniRejectSpawn,
+  ptyWrite,
+  windowOpenProject,
+  windowOpenScratch,
+} from '@/core/ipc';
 import { showToast } from '@/core/toast';
 import { isAbsoluteFsPath, toRelativeFsPath, wrapBracketedPaste } from '@/core/utils';
 import { clearHumanPaneInput } from '@/core/workbench/humanActivity';
@@ -13,6 +19,7 @@ import {
   containsPane,
   getPaneReadiness,
   type PaneReadinessSnapshot,
+  resolveSessionCliKind,
   subscribePaneReadiness,
   useTerminalStore,
 } from '@/features/terminal';
@@ -58,6 +65,13 @@ function attachNativeInitialPrompt(
   return { launchPreset: preset, deliveredViaArgs: false };
 }
 
+function handlePtyWriteError(err: unknown): void {
+  const appErr = normalizeIpcError(err);
+  if (appErr.code !== 'PTY_NOT_FOUND') {
+    showToast(formatAppError(appErr, translate()), 'error');
+  }
+}
+
 function deliverPromptToPty(
   paneId: string,
   ptyId: string,
@@ -70,13 +84,13 @@ function deliverPromptToPty(
     .then(() => {
       setTimeout(() => {
         if (useTerminalStore.getState().panes[paneId]?.ptyId !== ptyId) return;
-        void ptyWrite(ptyId, encoder.encode('\r')).catch(() => {});
+        void ptyWrite(ptyId, encoder.encode('\r')).catch(handlePtyWriteError);
       }, submitDelayMs);
     })
-    .catch(() => {});
+    .catch(handlePtyWriteError);
 }
 
-function scheduleInitialPromptDelivery(paneId: string, prompt: string): void {
+function scheduleInitialPromptDelivery(paneId: string, prompt: string, presetId: string): void {
   let settled = false;
   let settleTimer: ReturnType<typeof setTimeout> | null = null;
   let noOutputTimer: ReturnType<typeof setTimeout> | null = null;
@@ -105,7 +119,7 @@ function scheduleInitialPromptDelivery(paneId: string, prompt: string): void {
   const commitDelivery = (ptyId: string, bracketedPaste: boolean) => {
     if (settled) return;
     const pane = useTerminalStore.getState().panes[paneId];
-    if (!pane || pane.ptyId !== ptyId || pane.status === 'exited') {
+    if (!pane || pane.presetId !== presetId || pane.ptyId !== ptyId || pane.status === 'exited') {
       cleanup();
       return;
     }
@@ -131,7 +145,7 @@ function scheduleInitialPromptDelivery(paneId: string, prompt: string): void {
   const evaluatePaneState = () => {
     if (settled) return;
     const pane = useTerminalStore.getState().panes[paneId];
-    if (!pane || pane.status === 'exited') {
+    if (!pane || pane.presetId !== presetId || pane.status === 'exited') {
       cleanup();
       return;
     }
@@ -247,11 +261,10 @@ export function handleOmniAction(evt: OmniActionEvent): void {
     }
     case 'window_open': {
       const targetPath = evt.path?.trim();
-      if (targetPath) {
-        void windowOpenProject(targetPath, null);
-      } else {
-        void windowOpenScratch();
-      }
+      const pending = targetPath ? windowOpenProject(targetPath, null) : windowOpenScratch();
+      void pending.catch((err) =>
+        showToast(formatAppError(normalizeIpcError(err), translate()), 'error'),
+      );
       return;
     }
     case 'tab_create': {
@@ -259,7 +272,8 @@ export function handleOmniAction(evt: OmniActionEvent): void {
       const customPresets = ws.projectConfig?.customPresets ?? [];
       const preset = evt.presetId
         ? (presetState.presets.find((p) => p.id === evt.presetId) ??
-          customPresets.find((p) => p.id === evt.presetId))
+          customPresets.find((p) => p.id === evt.presetId) ??
+          presetState.presets.find((p) => p.id === 'shell'))
         : undefined;
       const prevTabIds = new Set(term.tabs.map((t) => t.id));
       term.createTab(preset ?? null, preset ? presetState.detectMap[preset.id] : undefined, {
@@ -328,9 +342,30 @@ export function handleOmniAction(evt: OmniActionEvent): void {
       return;
     }
     case 'pane_spawn': {
+      const rejectSpawn = () => {
+        if (evt.paneId) void omniRejectSpawn(evt.paneId).catch(handlePtyWriteError);
+      };
+      const presetState = usePresetStore.getState();
+      const targetPresetId = evt.presetId || 'shell';
+      const preset =
+        presetState.presets.find((p) => p.id === targetPresetId) ??
+        ws.projectConfig?.customPresets.find((p) => p.id === targetPresetId);
+      if (
+        !preset?.enabled ||
+        (resolveSessionCliKind(targetPresetId) === targetPresetId &&
+          (!preset.builtin ||
+            !preset.command.trim() ||
+            presetState.detectMap[preset.id]?.installed === false))
+      ) {
+        rejectSpawn();
+        return;
+      }
       const activeTab = term.tabs.find((t) => t.id === term.activeTabId);
       const sourcePaneId = evt.targetPaneId ?? activeTab?.focusedPaneId;
-      if (!sourcePaneId) return;
+      if (!sourcePaneId) {
+        rejectSpawn();
+        return;
+      }
       const dir = evt.direction === 'vertical' ? 'vertical' : 'horizontal';
       const wtInfo =
         evt.worktreeRoot && evt.worktreeBranch
@@ -338,6 +373,7 @@ export function handleOmniAction(evt: OmniActionEvent): void {
           : null;
       const initialCwd = wtInfo?.root ?? evt.cwd ?? null;
       if (!term.splitPane(sourcePaneId, dir, evt.paneId ?? undefined, initialCwd)) {
+        rejectSpawn();
         return;
       }
       const after = useTerminalStore.getState();
@@ -348,33 +384,27 @@ export function handleOmniAction(evt: OmniActionEvent): void {
           : targetTab?.focusedPaneId && targetTab.focusedPaneId !== sourcePaneId
             ? targetTab.focusedPaneId
             : undefined;
-      if (!newPaneId) return;
-      const presetState = usePresetStore.getState();
-      const customPresets = ws.projectConfig?.customPresets ?? [];
-      const targetPresetId = evt.presetId || 'shell';
-      const preset =
-        presetState.presets.find((p) => p.id === targetPresetId) ??
-        customPresets.find((p) => p.id === targetPresetId) ??
-        presetState.presets.find((p) => p.id === 'shell');
-      const initialPrompt = evt.initialPrompt?.trim();
-      const launchPlan = preset ? attachNativeInitialPrompt(preset, initialPrompt) : null;
-      if (launchPlan) {
-        after.launchPanePreset(
-          newPaneId,
-          launchPlan.launchPreset,
-          false,
-          presetState.detectMap[launchPlan.launchPreset.id],
-          undefined,
-          false,
-          wtInfo,
-        );
+      if (!newPaneId) {
+        rejectSpawn();
+        return;
       }
+      const initialPrompt = evt.initialPrompt?.trim();
+      const launchPlan = attachNativeInitialPrompt(preset, initialPrompt);
+      after.launchPanePreset(
+        newPaneId,
+        launchPlan.launchPreset,
+        false,
+        presetState.detectMap[preset.id],
+        undefined,
+        false,
+        wtInfo,
+      );
       const spawnedRole = evt.role?.trim();
       if (spawnedRole) {
         useOmniStore.getState().setPaneRole(newPaneId, spawnedRole);
       }
-      if (initialPrompt && !launchPlan?.deliveredViaArgs) {
-        scheduleInitialPromptDelivery(newPaneId, initialPrompt);
+      if (initialPrompt && !launchPlan.deliveredViaArgs) {
+        scheduleInitialPromptDelivery(newPaneId, initialPrompt, preset.id);
       }
       return;
     }
@@ -403,6 +433,17 @@ export function handleOmniAction(evt: OmniActionEvent): void {
     case 'glass_open':
     case 'glass_diff': {
       const wsRoot = ws.projectRoot;
+      if (!wsRoot) {
+        const rawPath = (evt.path ?? '').trim();
+        if (rawPath && isAbsoluteFsPath(rawPath)) {
+          void openWorkspaceFile(rawPath, {
+            projectRoot: EXTERNAL_FILE_ROOT,
+            mode: 'code',
+            line: evt.startLine ?? null,
+          });
+          return;
+        }
+      }
       const rel = resolveRelativePath(evt.path, wsRoot);
       if (!rel || !wsRoot) {
         if (evt.path) {

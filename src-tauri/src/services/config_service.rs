@@ -386,6 +386,21 @@ impl ConfigService {
         Ok(cloned)
     }
 
+    pub fn has_enabled_project_preset(&self, root: &str, id: &str) -> Result<bool, AppError> {
+        let _guard = self
+            .io_lock
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::InternalError, "Config lock poisoned"))?;
+        let store: ProjectsFile = read_json_or_default(&self.projects_path())?;
+        let key = normalize_path_key(root);
+        Ok(store
+            .projects
+            .iter()
+            .find(|(path, _)| normalize_path_key(path) == key)
+            .and_then(|(_, project)| project.custom_presets.iter().find(|preset| preset.id == id))
+            .is_some_and(|preset| preset.enabled))
+    }
+
     pub fn get_project(&self, project_root: &str) -> Result<ProjectConfig, AppError> {
         self.open_project(project_root)
     }

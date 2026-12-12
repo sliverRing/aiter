@@ -72,17 +72,13 @@ fn ensure_owner_dir(dir: &Path) -> Result<(), AppError> {
     Ok(())
 }
 
-fn write_shim_if_changed(
-    path: &Path,
-    content: &str,
-    unix_executable: bool,
-) -> Result<(), AppError> {
+fn write_shim_if_changed(path: &Path, content: &str) -> Result<(), AppError> {
     if let Ok(meta) = fs::symlink_metadata(path) {
         if meta.file_type().is_symlink() {
             let _ = fs::remove_file(path);
         } else if fs::read_to_string(path).ok().as_deref() == Some(content) {
             #[cfg(unix)]
-            if unix_executable {
+            {
                 use std::os::unix::fs::PermissionsExt;
                 let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
             }
@@ -101,7 +97,7 @@ fn write_shim_if_changed(
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(if unix_executable { 0o700 } else { 0o600 });
+        opts.mode(0o700);
     }
 
     let mut file = opts
@@ -202,7 +198,7 @@ pub fn ensure_runtime_bin_shims(
     ensure_owner_dir(&dir)?;
 
     if let Some(ctl) = ctl_bin {
-        write_shim_if_changed(&dir.join("aiter-ctl"), &render_posix_exec_shim(ctl), true)?;
+        write_shim_if_changed(&dir.join("aiter-ctl"), &render_posix_exec_shim(ctl))?;
         #[cfg(windows)]
         write_shim_if_changed(
             &dir.join("aiter-ctl.cmd"),
@@ -210,12 +206,11 @@ pub fn ensure_runtime_bin_shims(
                 "@echo off\r\n\"{}\" %*\r\nexit /b %ERRORLEVEL%\r\n",
                 cmd_path_str(ctl)
             ),
-            false,
         )?;
     }
 
     if let Some(mcp) = mcp_bin {
-        write_shim_if_changed(&dir.join("aiter-mcp"), &render_posix_exec_shim(mcp), true)?;
+        write_shim_if_changed(&dir.join("aiter-mcp"), &render_posix_exec_shim(mcp))?;
         #[cfg(windows)]
         write_shim_if_changed(
             &dir.join("aiter-mcp.cmd"),
@@ -223,16 +218,15 @@ pub fn ensure_runtime_bin_shims(
                 "@echo off\r\n\"{}\" %*\r\nexit /b %ERRORLEVEL%\r\n",
                 cmd_path_str(mcp)
             ),
-            false,
         )?;
     }
 
     if let Some(body) = render_posix_aiter_shim(ctl_bin, app_bin) {
-        write_shim_if_changed(&dir.join("aiter"), &body, true)?;
+        write_shim_if_changed(&dir.join("aiter"), &body)?;
     }
     #[cfg(windows)]
     if let Some(body) = render_windows_aiter_cmd(ctl_bin, app_bin) {
-        write_shim_if_changed(&dir.join("aiter.cmd"), &body, false)?;
+        write_shim_if_changed(&dir.join("aiter.cmd"), &body)?;
     }
 
     Ok(dir)

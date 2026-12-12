@@ -20,7 +20,6 @@ const SECRET_KEY_ID: &str = "peer-link:ed25519-root-seed-v1";
 const ED25519_SPKI_PREFIX: [u8; 12] = [
     0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
 ];
-pub const ALPN_AITER_LINK: &[u8] = b"aiter-link/1";
 
 pub(super) struct LocalIdentity {
     signer: OnceLock<NodeIdentity>,

@@ -34,13 +34,14 @@ export function PeerLinkModal() {
 
   const { mounted, phase } = usePresence(modalOpen, 160);
 
+  const hasSnapshot = Boolean(snapshot);
   useEffect(() => {
-    if (!modalOpen) return;
+    if (!modalOpen || !hasSnapshot) return;
     const timer = setInterval(() => {
       void usePeerLinkStore.getState().refresh();
     }, 3000);
     return () => clearInterval(timer);
-  }, [modalOpen]);
+  }, [modalOpen, hasSnapshot]);
 
   const checkAccessibility = usePeerLinkStore((s) => s.checkAccessibility);
   const waiting = usePeerLinkStore((s) => s.waitingForAccessibility);
@@ -96,7 +97,30 @@ export function PeerLinkModal() {
     });
   }, [modalOpen]);
 
-  if (!mounted || !snapshot) return null;
+  if (!mounted) return null;
+  if (!snapshot) {
+    return (
+      <ModalShell
+        open
+        phase={phase}
+        onClose={() => setModalOpen(false)}
+        title={t('peerLink.title')}
+        maxWidthClassName="max-w-[440px]"
+        ariaLabel={t('peerLink.title')}
+      >
+        <div className="flex items-center justify-between gap-3 px-5 py-6 text-[12px] text-secondary">
+          <span>{t('peerLink.loadingState')}</span>
+          <button
+            type="button"
+            onClick={() => void usePeerLinkStore.getState().refresh()}
+            className="skin-btn-secondary h-[28px] cursor-pointer px-3 text-[11.5px]"
+          >
+            {t('common.retry')}
+          </button>
+        </div>
+      </ModalShell>
+    );
+  }
 
   const onlinePeers = snapshot.trustedPeers.filter(
     (p) => isPeerReachable(p) && p.signatureValid,

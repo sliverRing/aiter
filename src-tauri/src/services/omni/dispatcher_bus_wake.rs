@@ -44,8 +44,15 @@ fn is_pane_wakeable_idle(pane: &OmniPaneSnapshot) -> bool {
 }
 
 pub(super) fn format_wake_payload(sender_label: &str, kind_label: &str) -> String {
-    let clean_sender: String = sender_label.chars().filter(|c| !c.is_control()).collect();
-    let clean_kind: String = kind_label.chars().filter(|c| !c.is_control()).collect();
+    let sanitize = |s: &str| -> String {
+        s.chars()
+            .filter(|c| {
+                !c.is_control() && (c.is_alphanumeric() || matches!(c, '.' | '_' | '-' | ' '))
+            })
+            .collect()
+    };
+    let clean_sender = sanitize(sender_label);
+    let clean_kind = sanitize(kind_label);
     let notice = format!(
         "[Aiter Omni] New {clean_kind} message from {clean_sender}: call omni_agent_inbox to read."
     );
@@ -113,6 +120,9 @@ fn run_deferred_wake_watcher(ctx: &DeferredWakeCtx) {
         if fresh.is_prod_locked
             || fresh.pty_id.as_deref() != Some(ctx.pty_id.as_str())
             || fresh.status == PaneStatus::Exited
+            || !crate::services::presets_builtin::is_builtin_ai_cli_preset(
+                fresh.preset_id.as_deref(),
+            )
         {
             break;
         }
@@ -173,6 +183,9 @@ impl OmniDispatcher {
                 continue;
             };
             if pane.is_prod_locked
+                || !crate::services::presets_builtin::is_builtin_ai_cli_preset(
+                    pane.preset_id.as_deref(),
+                )
                 || self
                     .mirror
                     .is_human_active_in_pane(&pane.pane_id, now_ms, HUMAN_ACTIVE_MUTEX_MS)

@@ -39,6 +39,8 @@ function hasBin(name) {
 
 const args = new Set(process.argv.slice(2));
 const isAll = args.has('--all');
+const github = args.has('--github');
+if (github && !isAll) throw new Error('--github requires --all');
 const isUniversal = args.has('--universal');
 const skipVerify = args.has('--skip-verify');
 
@@ -110,6 +112,11 @@ function releaseMacTarget(triple) {
   run('codesign', ['--verify', '--deep', '--strict', '--verbose=2', appPath]);
   run('xcrun', ['stapler', 'validate', appPath]);
 
+  if (github) {
+    run('bash', ['scripts/ci-notarize-dmg.sh', triple], buildEnv);
+    return;
+  }
+
   const version = JSON.parse(
     fs.readFileSync(path.join(ROOT_DIR, 'src-tauri', 'tauri.conf.json'), 'utf8'),
   ).version;
@@ -178,6 +185,10 @@ function releaseMacTarget(triple) {
 if (isAll) {
   for (const triple of ['aarch64-apple-darwin', 'x86_64-apple-darwin']) {
     releaseMacTarget(triple);
+  }
+  if (github) {
+    run('bash', ['scripts/ci-notarize-dmg.sh', 'bundle'], buildEnv);
+    process.exit(0);
   }
   if (hasBin('cargo-xwin') && hasBin('makensis')) {
     console.log('==> Detected cargo-xwin + makensis; cross-building windows-x64 NSIS...');

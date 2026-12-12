@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::ffi::c_void;
 use std::sync::atomic::Ordering;
 use std::sync::MutexGuard;
@@ -15,16 +16,16 @@ use super::{
 };
 use crate::kvm_keymap::hid_to_macos_keycode;
 use crate::kvm_macos_ffi::{
-    compute_slave_cg_flags, is_modifier_keycode, is_secure_input_active, post_tagged_key,
-    post_tagged_mouse, post_tagged_wheel, probe_permissions, query_macos_caps_lock,
-    set_macos_caps_lock, CGEventGetDoubleValueField, CGEventGetIntegerValueField, CGEventRef,
-    CGPoint, CGWarpMouseCursorPosition, FIELD_MOUSE_DELTA_X, FIELD_MOUSE_DELTA_Y,
-    FIELD_SCROLL_DELTA_AXIS_1, FIELD_SCROLL_DELTA_AXIS_2, FIELD_SCROLL_IS_CONTINUOUS,
-    FIELD_SCROLL_MOMENTUM_PHASE, FIELD_SCROLL_PHASE, FIELD_SCROLL_POINT_DELTA_AXIS_1,
-    FIELD_SCROLL_POINT_DELTA_AXIS_2, K_CG_EVENT_LEFT_MOUSE_DOWN, K_CG_EVENT_LEFT_MOUSE_DRAGGED,
-    K_CG_EVENT_LEFT_MOUSE_UP, K_CG_EVENT_MOUSE_MOVED, K_CG_EVENT_OTHER_MOUSE_DOWN,
-    K_CG_EVENT_OTHER_MOUSE_DRAGGED, K_CG_EVENT_OTHER_MOUSE_UP, K_CG_EVENT_RIGHT_MOUSE_DOWN,
-    K_CG_EVENT_RIGHT_MOUSE_DRAGGED, K_CG_EVENT_RIGHT_MOUSE_UP,
+    compute_slave_cg_flags, is_modifier_keycode, is_secure_input_active, is_session_locked,
+    post_tagged_key, post_tagged_mouse, post_tagged_wheel, probe_permissions,
+    query_macos_caps_lock, set_macos_caps_lock, CGEventGetDoubleValueField,
+    CGEventGetIntegerValueField, CGEventRef, CGPoint, CGWarpMouseCursorPosition,
+    FIELD_MOUSE_DELTA_X, FIELD_MOUSE_DELTA_Y, FIELD_SCROLL_DELTA_AXIS_1, FIELD_SCROLL_DELTA_AXIS_2,
+    FIELD_SCROLL_IS_CONTINUOUS, FIELD_SCROLL_MOMENTUM_PHASE, FIELD_SCROLL_PHASE,
+    FIELD_SCROLL_POINT_DELTA_AXIS_1, FIELD_SCROLL_POINT_DELTA_AXIS_2, K_CG_EVENT_LEFT_MOUSE_DOWN,
+    K_CG_EVENT_LEFT_MOUSE_DRAGGED, K_CG_EVENT_LEFT_MOUSE_UP, K_CG_EVENT_MOUSE_MOVED,
+    K_CG_EVENT_OTHER_MOUSE_DOWN, K_CG_EVENT_OTHER_MOUSE_DRAGGED, K_CG_EVENT_OTHER_MOUSE_UP,
+    K_CG_EVENT_RIGHT_MOUSE_DOWN, K_CG_EVENT_RIGHT_MOUSE_DRAGGED, K_CG_EVENT_RIGHT_MOUSE_UP,
 };
 
 pub(super) fn reconcile_capture_issue(g: &Globals) {
@@ -65,6 +66,44 @@ pub(super) fn update_secure_input(g: &Globals) -> bool {
         reconcile_capture_issue(g);
     }
     active
+}
+
+pub(super) fn key_owned_locally(
+    held: &mut HashSet<u16>,
+    hid: u16,
+    down: bool,
+    repeat: bool,
+) -> bool {
+    if down && repeat {
+        return held.contains(&hid);
+    }
+    let was_held = held.remove(&hid);
+    !down && was_held
+}
+
+pub(super) fn reject_active_slave_capture(g: &Globals, st: &mut DaemonState) {
+    if let Some(pointer) = st.slave_pointer.take() {
+        let src = g.event_source.load(Ordering::Relaxed).cast_const();
+        release_slave_keys(src, st);
+        emit_frame(
+            g,
+            SidecarIpcFrame::Control(KvmControlFrame::CaptureRejected {
+                capture: pointer.capture,
+            }),
+        );
+    }
+}
+
+fn place_entry_pointer(src: *const c_void, st: &mut DaemonState, point: Point) -> Option<CGPoint> {
+    let (ax_ok, _, post_ok) = probe_permissions(false);
+    if st.active_remote.is_some() || !st.screen.valid() || !ax_ok || !post_ok || is_session_locked()
+    {
+        return None;
+    }
+    release_slave_keys(src, st);
+    let pt = st.bounds.global_point(st.screen.clamp(point));
+    // SAFETY: Warps to a clamped global coordinate in the active desktop.
+    (unsafe { CGWarpMouseCursorPosition(pt) } == 0).then_some(pt)
 }
 
 pub(super) fn release_slave_keys(src: *const c_void, st: &mut DaemonState) {
@@ -139,6 +178,16 @@ pub(super) fn handle_stdin_frame(g: &Globals, frame: SidecarIpcFrame) {
         SidecarIpcFrame::Control(KvmControlFrame::Heartbeat) => {
             let now = now_ms();
             g.last_hb_ms.store(now, Ordering::Relaxed);
+            if let Ok(st) = g.state.lock() {
+                if let Some(pointer) = st.slave_pointer {
+                    emit_frame(
+                        g,
+                        SidecarIpcFrame::Control(KvmControlFrame::Ack {
+                            capture: pointer.capture,
+                        }),
+                    );
+                }
+            }
             if now.saturating_sub(g.last_display_check.load(Ordering::Relaxed)) >= 1000 {
                 g.last_display_check.store(now, Ordering::Relaxed);
                 if let Ok(st) = g.state.lock() {
@@ -193,7 +242,8 @@ pub(super) fn handle_stdin_frame(g: &Globals, frame: SidecarIpcFrame) {
         }) => {
             let src = g.event_source.load(Ordering::Relaxed).cast_const();
             if let Ok(mut st) = g.state.lock() {
-                if st.active_remote.is_some() || !st.screen.valid() {
+                let Some(pt) = place_entry_pointer(src, &mut st, pointer.point) else {
+                    reject_active_slave_capture(g, &mut st);
                     emit_frame(
                         g,
                         SidecarIpcFrame::Control(KvmControlFrame::CaptureRejected {
@@ -201,23 +251,15 @@ pub(super) fn handle_stdin_frame(g: &Globals, frame: SidecarIpcFrame) {
                         }),
                     );
                     return;
-                }
-                release_slave_keys(src, &mut st);
+                };
                 release_master_capture_visuals(&mut st);
                 st.wheel_carry = (0.0, 0.0);
                 st.pixel_wheel_carry = (0.0, 0.0);
                 st.slave_modifiers = modifiers;
                 st.slave_held_modifiers = 0;
 
-                // Single one-shot warp on ScreenEnter prevents stale first-frame jump deltas
-                // and ensures Dock / full-screen edges register cleanly.
-                let pt = st.bounds.global_point(st.screen.clamp(pointer.point));
                 st.slave_x = pt.x;
                 st.slave_y = pt.y;
-                // SAFETY: Warps cursor once to clamped entry point on ScreenEnter.
-                unsafe {
-                    let _ = CGWarpMouseCursorPosition(pt);
-                }
 
                 let remote_caps = (modifiers & MOD_CAPS_LOCK) != 0;
                 st.slave_caps_lock = remote_caps;
@@ -246,6 +288,12 @@ pub(super) fn handle_stdin_frame(g: &Globals, frame: SidecarIpcFrame) {
                 st.slave_pointer = Some(pointer);
                 st.last_local_point = None;
                 show_cursor_if_needed(&mut st);
+                emit_frame(
+                    g,
+                    SidecarIpcFrame::Control(KvmControlFrame::Ack {
+                        capture: pointer.capture,
+                    }),
+                );
             }
         }
         SidecarIpcFrame::Control(KvmControlFrame::ScreenLeave { .. }) => {
@@ -674,6 +722,20 @@ mod tests {
         .ok_or("expected pixel call")?;
         assert!(pix.pixel && (pix.point_x - -2.5).abs() < 1e-4 && (pix.point_y - 4.0).abs() < 1e-4);
         Ok(())
+    }
+
+    #[test]
+    fn pre_entry_key_keeps_its_local_release_after_repeats() {
+        let arrow = 0x50;
+        let mut held = HashSet::from([arrow]);
+        assert!(key_owned_locally(&mut held, arrow, true, true));
+        assert!(key_owned_locally(&mut held, arrow, true, true));
+        assert!(key_owned_locally(&mut held, arrow, false, false));
+        assert!(!held.contains(&arrow));
+
+        assert!(!key_owned_locally(&mut held, arrow, true, false));
+        assert!(!key_owned_locally(&mut held, arrow, true, true));
+        assert!(!key_owned_locally(&mut held, arrow, false, false));
     }
 
     #[test]

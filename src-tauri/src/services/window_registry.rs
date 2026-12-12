@@ -1,7 +1,8 @@
+mod peek_transfer;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use crate::contracts::{HotExitState, WorkspaceKind};
+use crate::contracts::WorkspaceKind;
 use crate::error::{AppError, ErrorCode};
 use crate::services::fs_provider::{LocalFsProvider, WorkspaceFsProvider};
 use crate::services::platform::{canonicalize_clean, is_same_or_child_path, normalize_path_key};
@@ -22,7 +23,7 @@ struct RegistryInner {
     windows: HashMap<String, WindowEntry>,
     sftp_pool: HashMap<String, HashMap<String, Arc<SftpFsProvider>>>,
     peek_sources: HashMap<String, String>,
-    peek_payloads: HashMap<String, HotExitState>,
+    peek_payloads: HashMap<String, peek_transfer::PendingPeek>,
 }
 
 #[derive(Default)]
@@ -660,19 +661,6 @@ impl WindowRegistry {
             guard.peek_payloads.remove(peek_label);
             guard.peek_sources.remove(peek_label)
         })
-    }
-
-    pub fn set_peek_payload(&self, peek_label: &str, payload: HotExitState) {
-        if let Ok(mut guard) = self.inner.lock() {
-            guard.peek_payloads.insert(peek_label.to_string(), payload);
-        }
-    }
-
-    pub fn take_peek_payload(&self, peek_label: &str) -> Option<HotExitState> {
-        self.inner
-            .lock()
-            .ok()
-            .and_then(|mut guard| guard.peek_payloads.remove(peek_label))
     }
 
     pub fn take_orphan_peeks(&self, owner_label: &str) -> Vec<String> {

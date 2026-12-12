@@ -17,6 +17,7 @@ const ipcMocks = vi.hoisted(() => ({
   gitStatus: vi.fn(),
   windowDetachPeek: vi.fn(),
   windowTakePeekPayload: vi.fn(),
+  windowConfirmPeekTransfer: vi.fn(),
   historyHotExitLoad: vi.fn(),
   sftpBindWindowHost: vi.fn(() =>
     Promise.resolve({
@@ -54,6 +55,7 @@ vi.mock('@/core/ipc', () => ({
   gitStatus: ipcMocks.gitStatus,
   windowDetachPeek: ipcMocks.windowDetachPeek,
   windowTakePeekPayload: ipcMocks.windowTakePeekPayload,
+  windowConfirmPeekTransfer: ipcMocks.windowConfirmPeekTransfer,
   historyHotExitLoad: ipcMocks.historyHotExitLoad,
   ptyKill: vi.fn(() => Promise.resolve()),
   ptyWrite: vi.fn(() => Promise.resolve()),
@@ -99,6 +101,7 @@ vi.mock('@/features/sidebar', () => ({
 
 import { useWorkspaceStore } from '@/features/workspace';
 import { useSkinStore } from '@/skins';
+import { receivePeekTransfer } from './receivePeekTransfer';
 import { usePeekStore } from './store';
 
 describe('usePeekStore', () => {
@@ -116,6 +119,113 @@ describe('usePeekStore', () => {
       behind: 0,
       upstream: null,
     });
+  });
+
+  it.each(['a.ts', 'b.ts'])('分离窗口接收 %s 时保留既有脏标签和新草稿', async (file) => {
+    const state = usePeekStore.getState;
+    ipcMocks.fsReadFile.mockImplementation(async (_, relPath) => ({
+      relPath,
+      content: 'base',
+      encoding: 'utf-8',
+      isBinary: false,
+      byteSize: 4,
+      truncated: false,
+    }));
+    await state().openFile(file);
+    state().updateDraft('incoming');
+    const snapshot = state().buildHotExitState();
+    state().reset();
+    await state().openFile('a.ts');
+    state().updateDraft('original');
+    ipcMocks.windowTakePeekPayload.mockResolvedValueOnce({
+      transferId: 'transfer-1',
+      projectRoot: '/repo/aiter',
+      state: snapshot,
+    });
+    ipcMocks.windowConfirmPeekTransfer.mockImplementationOnce(async () => {
+      expect(state().tabs.map((tab) => tab.draftContent)).toEqual(['original', 'incoming']);
+    });
+    await receivePeekTransfer();
+    expect(state().draftContent).toBe('incoming');
+    expect(state().tabs.every((tab) => tab.isDirty)).toBe(true);
+    expect(ipcMocks.windowConfirmPeekTransfer).toHaveBeenCalledWith('transfer-1', true);
+    const detached = state().buildHotExitState();
+    state().reset();
+    await state().openFile('a.ts');
+    state().updateDraft('local edit');
+    state().registerDetachedSession('peek-a', {
+      sourceViewId: null,
+      projectRoot: '/repo/aiter',
+      relPath: file,
+      viewMode: 'code',
+      targetLine: null,
+      presentation: 'overlay',
+    });
+    await state().handleDetachedClosed({
+      windowLabel: 'peek-a',
+      relPath: file,
+      mode: 'code',
+      state: detached,
+    });
+    expect(state().tabs.map((tab) => tab.draftContent)).toEqual([
+      'local edit',
+      'original',
+      'incoming',
+    ]);
+    ipcMocks.windowTakePeekPayload.mockResolvedValueOnce({
+      transferId: 'empty',
+      projectRoot: '/repo/aiter',
+      state: { ...snapshot, tabs: [] },
+    });
+    await receivePeekTransfer();
+    expect(ipcMocks.windowConfirmPeekTransfer).toHaveBeenCalledWith('empty', false);
+  });
+
+  it('外部文件位于前台或后台时都保留整组标签', async () => {
+    const state = usePeekStore.getState;
+    const payload = {
+      content: 'base',
+      encoding: 'utf-8',
+      isBinary: false,
+      byteSize: 4,
+      truncated: false,
+    };
+    ipcMocks.fsReadFile.mockResolvedValueOnce({ ...payload, relPath: 'a.ts' });
+    ipcMocks.fsReadExternalFile.mockResolvedValueOnce({ ...payload, relPath: '/tmp/out.ts' });
+    await state().openFile('a.ts');
+    await state().openFile('/tmp/out.ts', { projectRoot: '__aiter_external__' });
+    const tabs = state().tabs;
+    expect(tabs).toHaveLength(2);
+    for (const tab of tabs) {
+      state().selectTab(tab.id);
+      await state().detachToWindow();
+      expect(state().tabs).toHaveLength(2);
+    }
+    expect(ipcMocks.windowDetachPeek).not.toHaveBeenCalled();
+  });
+
+  it('分离失败及等待确认期间的修改都保留在来源窗口', async () => {
+    const state = usePeekStore.getState;
+    ipcMocks.fsReadFile.mockResolvedValueOnce({
+      relPath: 'a.ts',
+      content: 'base',
+      encoding: 'utf-8',
+      isBinary: false,
+      byteSize: 4,
+      truncated: false,
+    });
+    await state().openFile('a.ts');
+    state().updateDraft('draft');
+    ipcMocks.windowDetachPeek.mockRejectedValueOnce(new Error('timeout'));
+    await state().detachToWindow();
+    expect(state().draftContent).toBe('draft');
+    ipcMocks.windowDetachPeek.mockImplementationOnce(async () => {
+      state().updateDraft('second');
+      return 'peek-2';
+    });
+    await state().detachToWindow();
+    expect(state().draftContent).toBe('second');
+    expect(state().isDirty).toBe(true);
   });
 
   it('opens file, tracks dirty edits, saves, and toggles pinned mode', async () => {

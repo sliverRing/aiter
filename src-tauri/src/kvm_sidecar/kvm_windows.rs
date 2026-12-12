@@ -60,6 +60,7 @@ pub(super) const XBUTTON2_DATA: i32 = 2;
 struct WinDaemonState {
     targets: Vec<KvmEdgeTarget>,
     cursor_locked: bool,
+    session_locked: bool,
     active_remote: Option<Capture>,
     capture_anchor: Option<POINT>,
     pending_anchor_warp: bool,
@@ -95,7 +96,7 @@ struct WinGlobals {
     hider_hwnd: AtomicPtr<c_void>,
 }
 
-pub(super) static WIN_GLOBALS: OnceLock<WinGlobals> = OnceLock::new();
+static WIN_GLOBALS: OnceLock<WinGlobals> = OnceLock::new();
 
 pub(super) fn now_ms() -> i64 {
     SystemTime::now()
@@ -157,26 +158,35 @@ pub fn on_session_locked() {
         return;
     };
     let extracted = g.state.lock().ok().map(|mut st| {
-        let capture_id = st.active_remote.as_ref().map(|c| c.sample().capture);
+        st.session_locked = true;
         let target = take_restore_capture(&mut st);
         st.local_held_hids.clear();
         st.pre_entry_held_hids.clear();
         st.master_modifiers = ModifierKeys::default();
-        st.slave_pointer = None;
+        let receiving = st.slave_pointer.take();
         st.wheel_carry = (0.0, 0.0);
         st.uipi_blocked_reported = false;
         let held = take_held_inputs(&mut st);
-        (capture_id, target, held)
+        (target, receiving, held)
     });
-    if let Some((capture_id, target, held)) = extracted {
+    if let Some((target, receiving, held)) = extracted {
+        let was_sending = target.is_some();
         apply_restore_capture(g, target, true);
         flush_released_inputs(held);
-        if let Some(returned_capture) = capture_id {
+        if let Some(pointer) = receiving {
+            emit_frame(
+                g,
+                SidecarIpcFrame::Control(KvmControlFrame::CaptureRejected {
+                    capture: pointer.capture,
+                }),
+            );
+        }
+        if was_sending {
             emit_frame(g, SidecarIpcFrame::Control(KvmControlFrame::ReleaseAllKeys));
             emit_frame(
                 g,
                 SidecarIpcFrame::Control(KvmControlFrame::ScreenLeave {
-                    returned_capture: Some(returned_capture),
+                    returned_capture: None,
                 }),
             );
         }
@@ -203,6 +213,9 @@ pub fn on_session_unlocked(hwnd: *mut c_void) {
     }
     ensure_hooks_installed(g);
     reregister_raw_input(hwnd);
+    if let Ok(mut st) = g.state.lock() {
+        st.session_locked = false;
+    }
 }
 
 pub(super) fn on_display_or_power_event() {
@@ -330,7 +343,7 @@ pub(super) fn send_pointer_at(b: WinDesktopBounds, p: Point, flags: u32, data: i
     unsafe { SendInput(2, inputs.as_ptr(), size_of::<INPUT>() as i32) == 2 }
 }
 
-pub(super) fn emit_uipi_issue(g: &WinGlobals, st: &mut WinDaemonState, blocked: bool) {
+fn emit_uipi_issue(g: &WinGlobals, st: &mut WinDaemonState, blocked: bool) {
     if st.uipi_blocked_reported != blocked {
         st.uipi_blocked_reported = blocked;
         emit_frame(
@@ -341,7 +354,7 @@ pub(super) fn emit_uipi_issue(g: &WinGlobals, st: &mut WinDaemonState, blocked: 
         );
     }
 }
-pub(super) fn emit_frame(g: &WinGlobals, frame: SidecarIpcFrame) -> bool {
+fn emit_frame(g: &WinGlobals, frame: SidecarIpcFrame) -> bool {
     let queued = queue_sidecar_frame(&g.outbox, frame);
     if !queued && g.outbox.is_closed() {
         g.stdin_alive.store(false, Ordering::Release);
@@ -349,8 +362,8 @@ pub(super) fn emit_frame(g: &WinGlobals, frame: SidecarIpcFrame) -> bool {
     queued
 }
 
-pub(super) fn place_entry_pointer(g: &WinGlobals, st: &mut WinDaemonState, point: Point) -> bool {
-    if st.active_remote.is_some() || !st.screen.valid() {
+fn place_entry_pointer(g: &WinGlobals, st: &mut WinDaemonState, point: Point) -> bool {
+    if st.session_locked || st.active_remote.is_some() || !st.screen.valid() {
         return false;
     }
     // A return at the same height can land inside the previous 16x16 hider.
@@ -359,7 +372,7 @@ pub(super) fn place_entry_pointer(g: &WinGlobals, st: &mut WinDaemonState, point
     move_pointer(st.bounds, st.screen.clamp(point))
 }
 
-pub(super) fn take_restore_capture(st: &mut WinDaemonState) -> Option<(WinDesktopBounds, Point)> {
+fn take_restore_capture(st: &mut WinDaemonState) -> Option<(WinDesktopBounds, Point)> {
     st.local_held_hids.extend(st.pre_entry_held_hids.drain());
     let capture = st.active_remote.take();
     st.capture_anchor = None;
@@ -368,7 +381,7 @@ pub(super) fn take_restore_capture(st: &mut WinDaemonState) -> Option<(WinDeskto
     capture.map(|c| (st.bounds, st.screen.clamp(c.entry)))
 }
 
-pub(super) fn apply_restore_capture(
+fn apply_restore_capture(
     g: &WinGlobals,
     target: Option<(WinDesktopBounds, Point)>,
     on_gui_thread: bool,
@@ -409,11 +422,11 @@ fn flush_released_inputs((buttons, hids): (u8, Vec<u16>)) {
     }
 }
 
-pub(super) fn release_held_inputs(st: &mut WinDaemonState) {
+fn release_held_inputs(st: &mut WinDaemonState) {
     flush_released_inputs(take_held_inputs(st));
 }
 
-pub(super) fn reject_slave_capture(g: &WinGlobals, st: &mut WinDaemonState, capture: u64) {
+fn reject_slave_capture(g: &WinGlobals, st: &mut WinDaemonState, capture: u64) {
     st.slave_pointer = None;
     release_held_inputs(st);
     emit_frame(
@@ -487,6 +500,7 @@ pub fn run_daemon() {
         state: Mutex::new(WinDaemonState {
             targets: Vec::new(),
             cursor_locked: false,
+            session_locked: false,
             active_remote: None,
             capture_anchor: None,
             pending_anchor_warp: false,

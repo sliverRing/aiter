@@ -114,7 +114,10 @@ export function PeerBeamPanel({ snapshot }: PeerBeamPanelProps) {
   const respondBeam = usePeerLinkStore((s) => s.respondBeam);
 
   const validPeers = snapshot.trustedPeers.filter((p) => p.signatureValid);
-  const [targetId, setTargetId] = useState<string>(validPeers[0]?.nodeId ?? '');
+  const [targetId, setTargetId] = useState<string>(
+    (validPeers.find((p) => isPeerReachable(p)) ?? validPeers[0])?.nodeId ?? '',
+  );
+  const [pickingFiles, setPickingFiles] = useState(false);
   const [textDraft, setTextDraft] = useState('');
   const [sendingText, setSendingText] = useState(false);
   const textDraftRef = useRef('');
@@ -152,9 +155,18 @@ export function PeerBeamPanel({ snapshot }: PeerBeamPanelProps) {
   };
 
   const handlePickFiles = async () => {
-    if (!selectedPeer) return;
-    const files = await pickLocalUploadFiles(t('peerLink.beamPickFileBtn'));
-    await sendFiles(selectedPeer.nodeId, files, selectedPeer.displayName);
+    if (!selectedPeer || pickingFiles) return;
+    setPickingFiles(true);
+    try {
+      const files = await pickLocalUploadFiles(t('peerLink.beamPickFileBtn'));
+      if (files.length > 0) {
+        await sendFiles(selectedPeer.nodeId, files, selectedPeer.displayName);
+      }
+    } catch (err: unknown) {
+      showToast(formatPeerError(normalizeIpcError(err), t), 'error');
+    } finally {
+      setPickingFiles(false);
+    }
   };
 
   const handleSendText = async () => {
@@ -288,7 +300,7 @@ export function PeerBeamPanel({ snapshot }: PeerBeamPanelProps) {
       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
         <button
           type="button"
-          disabled={!selectedPeer}
+          disabled={!selectedPeer || pickingFiles}
           onClick={() => void handlePickFiles()}
           className="skin-card-section group flex cursor-pointer items-center gap-3 px-3.5 py-3 text-left transition-colors hover:border-strong hover:bg-hover/45 disabled:cursor-not-allowed disabled:opacity-45"
         >

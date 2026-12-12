@@ -239,6 +239,7 @@ pub struct PeerKvmStatus {
     pub local_screen_width: u32,
     pub local_screen_height: u32,
     pub capture_issue: Option<KvmCaptureIssue>,
+    pub prefs_revision: u32,
     pub edge_dwell_ms: u16,
     pub high_latency_mode: bool,
     pub auto_clipboard_sync: bool,

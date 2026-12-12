@@ -634,7 +634,7 @@ fn handles_windows_history_association_and_empty_cwd_rescan() {
             [],
         );
         let snap = super::ai_scanner::load_scan_snapshot(&conn);
-        assert!(!snap.known_mtimes.contains_key("/tmp/empty.jsonl"));
+        assert!(snap.is_ok_and(|s| !s.known_mtimes.contains_key("/tmp/empty.jsonl")));
     }
 
     let _ = fs::remove_dir_all(&base);

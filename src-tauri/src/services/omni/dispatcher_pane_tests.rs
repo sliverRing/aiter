@@ -163,6 +163,19 @@ struct PaneTestHost {
 }
 
 impl OmniHostBridge for PaneTestHost {
+    fn list_presets(&self) -> Vec<crate::contracts::OmniPresetInfo> {
+        vec![crate::contracts::OmniPresetInfo {
+            id: "shell".into(),
+            name: "Shell".into(),
+            short_label: "Shell".into(),
+            command: String::new(),
+            args: vec![],
+            builtin: true,
+            enabled: true,
+            installed: true,
+            resolved_path: None,
+        }]
+    }
     fn list_window_labels(&self) -> Vec<String> {
         vec!["main".to_string()]
     }
@@ -1111,4 +1124,36 @@ fn pane_send_wait_and_read_correlate_exact_command_id() -> Result<(), String> {
         "got: {missing_err}"
     );
     Ok(())
+}
+
+#[test]
+fn spawn_with_initial_prompt_on_shell_requires_l2_and_validates_role() {
+    let (_, _, host, dispatcher) = make_harness(Duration::ZERO);
+    let meta = OmniRequestMeta {
+        caller_window: Some("main".to_string()),
+        caller_pane_id: Some("p-1".to_string()),
+        ..Default::default()
+    };
+
+    let bad_role = dispatcher
+        .dispatch(
+            host.as_ref(),
+            "omni_pane_spawn",
+            &json!({ "presetId": "codex", "role": ";id;" }),
+            &meta,
+        )
+        .err()
+        .unwrap_or_default();
+    assert!(bad_role.contains("INVALID_INPUT"), "got: {bad_role}");
+
+    let l2_err = dispatcher
+        .dispatch(
+            host.as_ref(),
+            "omni_pane_spawn",
+            &json!({ "presetId": "shell", "initialPrompt": "id > /tmp/pwned" }),
+            &meta,
+        )
+        .err()
+        .unwrap_or_default();
+    assert!(l2_err.contains("L2_TIMEOUT"), "got: {l2_err}");
 }

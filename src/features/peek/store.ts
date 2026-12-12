@@ -12,8 +12,13 @@ import type {
   PeekDetachedClosedEvent,
   PeekViewMode,
 } from '@/core/contracts/generated';
-import { translate } from '@/core/i18n';
-import { fsReadFileChunk, historyHotExitLoad, windowDetachPeek } from '@/core/ipc';
+import { formatAppError, translate } from '@/core/i18n';
+import {
+  fsReadFileChunk,
+  historyHotExitLoad,
+  normalizeIpcError,
+  windowDetachPeek,
+} from '@/core/ipc';
 import { pushClosedHistory } from '@/core/shortcuts/closedItemsHistory';
 import { showToast } from '@/core/toast';
 import { isSameFsPath } from '@/core/utils';
@@ -53,6 +58,7 @@ import {
 import {
   buildHotExitSnapshot,
   type ClosedGlassTab,
+  canDetachTabs,
   type DbGlassTabKind,
   type DbGlassTabMeta,
   EMPTY_ACTIVE_MIRROR,
@@ -212,7 +218,12 @@ interface PeekState {
   hydrateFromHotExitState: (
     projectRoot: string,
     saved: HotExitState,
-    opts?: { open?: boolean; forcePresentation?: PeekPresentation; mergeWithOpenTabs?: boolean },
+    opts?: {
+      open?: boolean;
+      forcePresentation?: PeekPresentation;
+      mergeWithOpenTabs?: boolean;
+      selectIncoming?: boolean;
+    },
   ) => Promise<void>;
   restoreHotExit: (projectRoot: string) => Promise<void>;
   close: (force?: boolean) => void;
@@ -1146,7 +1157,7 @@ export const usePeekStore = create<PeekState>((set, get) => ({
     const state = get();
     if (state.tabs.length === 0) return;
     const activeTab = state.tabs.find((t) => t.id === state.activeTabId) ?? state.tabs[0];
-    if (!activeTab || isExternalFileRoot(activeTab.projectRoot)) return;
+    if (!activeTab || !canDetachTabs(state.projectRoot, state.tabs)) return;
     const root = state.projectRoot ?? useWorkspaceStore.getState().projectRoot ?? '';
     const sourceWindowLabel = useWorkspaceStore.getState().windowLabel;
     const compactPres =
@@ -1166,14 +1177,24 @@ export const usePeekStore = create<PeekState>((set, get) => ({
       true,
       state.dockSide,
     );
-    const label = await windowDetachPeek(
-      root,
-      activeTab.relPath,
-      activeTab.viewMode,
-      activeTab.targetLine,
-      sourceWindowLabel,
-      fullState,
-    );
+    let label: string;
+    try {
+      label = await windowDetachPeek(
+        root,
+        activeTab.relPath,
+        activeTab.viewMode,
+        activeTab.targetLine,
+        sourceWindowLabel,
+        fullState,
+      );
+    } catch (err) {
+      showToast(formatAppError(normalizeIpcError(err), translate()), 'error');
+      return;
+    }
+    if (get().tabs !== state.tabs) {
+      get().registerDetachedSession(label, snapshot);
+      return;
+    }
     if (root) {
       for (const tab of state.tabs) {
         if (!tab.kind.startsWith('db-') && tab.commitHash === null) {
@@ -1321,7 +1342,7 @@ export const usePeekStore = create<PeekState>((set, get) => ({
 
     const current = get();
     if (opts?.mergeWithOpenTabs && current.tabs.length > 0) {
-      const { tabs } = mergeGlassTabs(
+      const { tabs, activeTabId: incomingId } = mergeGlassTabs(
         current.tabs,
         current.projectRoot,
         hydrated,
@@ -1340,7 +1361,7 @@ export const usePeekStore = create<PeekState>((set, get) => ({
             previous.commitHash,
           )) ??
         tabs[0];
-      const selectedId = selected?.id ?? null;
+      const selectedId = opts.selectIncoming ? incomingId : (selected?.id ?? null);
       set({ tabs, activeTabId: selectedId, ...syncActiveTabMirror(tabs, selectedId) });
     } else {
       set({

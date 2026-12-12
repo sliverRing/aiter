@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Weak};
+use std::sync::Weak;
 use std::time::{Duration, Instant};
 
 use super::{InputRole, KvmCoordinator, KvmOutboundSink};
@@ -98,7 +98,6 @@ impl KvmCoordinator {
                         };
                         drop(role);
                         s.on_master_control(&peer, ctrl);
-                        s.on_clipboard_departure(&peer);
                         s.on_state_changed();
                         return;
                     }
@@ -119,6 +118,18 @@ impl KvmCoordinator {
                         }
                     }
                     None
+                });
+                if let (Some(peer), Some(s)) = (peer, sink.upgrade()) {
+                    s.on_master_control(&peer, ctrl);
+                }
+            }
+            KvmControlFrame::Ack { capture } => {
+                let peer = self.role.lock().ok().and_then(|role| match &*role {
+                    InputRole::Receiving {
+                        peer,
+                        capture: active,
+                    } if *active == capture && peer.allowed() => Some(peer.clone()),
+                    _ => None,
                 });
                 if let (Some(peer), Some(s)) = (peer, sink.upgrade()) {
                     s.on_master_control(&peer, ctrl);
@@ -145,50 +156,28 @@ impl KvmCoordinator {
     }
 
     pub(super) fn tick_active_session(&self, now: Instant, sink: &Weak<dyn KvmOutboundSink>) {
-        enum TickAction {
-            None,
-            SendAck(Arc<super::InputPeer>, u64),
-            RestoreSilent(Arc<super::InputPeer>),
-        }
         let high_latency = self.high_latency_mode();
-        let action = self
-            .role
-            .lock()
-            .ok()
-            .map_or(TickAction::None, |mut role| match &*role {
-                InputRole::Receiving { peer, capture } if peer.allowed() => {
-                    TickAction::SendAck(peer.clone(), *capture)
-                }
-                InputRole::Sending { .. } if role.link_silent(now, high_latency) => {
-                    let prev = std::mem::take(&mut *role);
-                    match prev {
-                        InputRole::Sending { peer, .. } => TickAction::RestoreSilent(peer),
-                        _ => TickAction::None,
-                    }
-                }
-                _ => TickAction::None,
-            });
-
-        match action {
-            TickAction::None => {}
-            TickAction::SendAck(peer, capture) => {
-                if let Some(s) = sink.upgrade() {
-                    s.on_master_control(&peer, KvmControlFrame::Ack { capture });
-                }
+        let peer = self.role.lock().ok().and_then(|mut role| {
+            if !role.link_silent(now, high_latency) {
+                return None;
             }
-            TickAction::RestoreSilent(peer) => {
-                self.send_to_sidecar(&SidecarIpcFrame::Control(
-                    KvmControlFrame::ForceReleaseMaster,
-                ));
-                if let Some(s) = sink.upgrade() {
-                    s.on_master_control(
-                        &peer,
-                        KvmControlFrame::ScreenLeave {
-                            returned_capture: None,
-                        },
-                    );
-                    s.on_state_changed();
-                }
+            match std::mem::take(&mut *role) {
+                InputRole::Sending { peer, .. } => Some(peer),
+                _ => None,
+            }
+        });
+        if let Some(peer) = peer {
+            self.send_to_sidecar(&SidecarIpcFrame::Control(
+                KvmControlFrame::ForceReleaseMaster,
+            ));
+            if let Some(s) = sink.upgrade() {
+                s.on_master_control(
+                    &peer,
+                    KvmControlFrame::ScreenLeave {
+                        returned_capture: None,
+                    },
+                );
+                s.on_state_changed();
             }
         }
     }

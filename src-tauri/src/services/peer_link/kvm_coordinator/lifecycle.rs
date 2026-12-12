@@ -19,7 +19,7 @@ use super::{KvmCoordinator, KvmOutboundSink, HEARTBEAT_INTERVAL};
 impl KvmCoordinator {
     pub(super) fn push_master_config(&self, targets: Vec<KvmEdgeTarget>) {
         let locked = self.cursor_locked.load(Ordering::Relaxed);
-        let edge_dwell_ms = self.edge_dwell_ms.load(Ordering::Relaxed);
+        let edge_dwell_ms = self.edge_dwell_ms();
         self.send_to_sidecar(&SidecarIpcFrame::Control(
             KvmControlFrame::ConfigureMaster {
                 targets,

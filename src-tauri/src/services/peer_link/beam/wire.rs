@@ -61,7 +61,7 @@ pub(crate) struct BeamHeader {
     pub parts: Vec<WirePart>,
     #[serde(default)]
     pub resumable: bool,
-    /// Hex content key used only for clipboard echo suppression.
+    /// File SHA-256 or the clipboard echo-suppression key.
     #[serde(default)]
     pub digest: Option<String>,
     #[serde(default)]

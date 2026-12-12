@@ -29,20 +29,21 @@ describe('PaneDialogueStrip Alt+1..4 terminal-focus interception (UX-03)', () =>
 
   it('intercepts Alt+1 when focus is inside xterm-helper-textarea and blocks bubble to xterm', async () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-    useOmniStore.getState().pushDialogue({
-      requestId: 'gate-xterm-1',
-      paneId: 'pane-1',
-      windowLabel: 'main',
-      title: 'Approve command',
-      body: 'Run ls?',
-      kind: 'confirm',
-      options: [],
-      defaultOptionId: 'allow',
-      allowFreeText: false,
-      isL2Gate: true,
-      timeoutMs: 60_000,
-    });
-
+    for (const requestId of ['gate-xterm-1', 'gate-xterm-2']) {
+      useOmniStore.getState().pushDialogue({
+        requestId,
+        paneId: 'pane-1',
+        windowLabel: 'main',
+        title: 'Approve command',
+        body: 'Run ls?',
+        kind: 'confirm',
+        options: [],
+        defaultOptionId: 'allow',
+        allowFreeText: false,
+        isL2Gate: true,
+        timeoutMs: 60_000,
+      });
+    }
     const host = document.createElement('div');
     const xtermTextarea = document.createElement('textarea');
     xtermTextarea.className = 'xterm-helper-textarea';
@@ -84,6 +85,30 @@ describe('PaneDialogueStrip Alt+1..4 terminal-focus interception (UX-03)', () =>
       grantScope: null,
     });
 
+    const repeat = new KeyboardEvent('keydown', {
+      code: 'Digit1',
+      altKey: true,
+      repeat: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    await act(async () => {
+      xtermTextarea.dispatchEvent(repeat);
+    });
+    expect(repeat.defaultPrevented).toBe(true);
+    expect(ipcMocks.omniDialogueReply).toHaveBeenCalledTimes(1);
+    expect(useOmniStore.getState().pendingDialogues[0]?.requestId).toBe('gate-xterm-2');
+    await act(async () => {
+      xtermTextarea.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          code: 'Digit1',
+          altKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(ipcMocks.omniDialogueReply).toHaveBeenCalledTimes(2);
     await act(async () => {
       root.unmount();
     });

@@ -511,7 +511,14 @@ export function PaneFrame({
         ) : (
           <QuickLauncher paneId={paneId} isFocused={isFocused} />
         )}
-        <PaneDialogueStrip paneId={paneId} isFocused={isFocused} knownPaneIds={visiblePaneIds} />
+        {isTabVisible ? (
+          <PaneDialogueStrip
+            paneId={paneId}
+            isFocused={isFocused}
+            knownPaneIds={visiblePaneIds}
+            getPaneLabel={(id) => useTerminalStore.getState().panes[id]?.title}
+          />
+        ) : null}
       </div>
     </div>
   );

@@ -14,6 +14,7 @@ export interface PaneDialogueStripProps {
   paneId: string;
   isFocused: boolean;
   knownPaneIds: string[];
+  getPaneLabel?: ((paneId: string) => string | undefined) | undefined;
 }
 
 function matchesPanePrompt(
@@ -27,7 +28,12 @@ function matchesPanePrompt(
   return !prompt.paneId || !knownPaneIds.includes(prompt.paneId);
 }
 
-export function PaneDialogueStrip({ paneId, isFocused, knownPaneIds }: PaneDialogueStripProps) {
+export function PaneDialogueStrip({
+  paneId,
+  isFocused,
+  knownPaneIds,
+  getPaneLabel,
+}: PaneDialogueStripProps) {
   const { t } = useI18n();
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
   const { pendingDialogues, removeDialogue, submitDialogue } = useOmniStore(
@@ -47,12 +53,16 @@ export function PaneDialogueStrip({ paneId, isFocused, knownPaneIds }: PaneDialo
     return null;
   }
 
+  const sourcePaneLabel =
+    prompt.paneId && prompt.paneId !== paneId ? getPaneLabel?.(prompt.paneId)?.trim() : undefined;
+
   return (
     <ActiveDialogueCard
       key={prompt.requestId}
       prompt={prompt}
       isFocused={isFocused}
       queuedCount={matching.length - 1}
+      sourcePaneLabel={sourcePaneLabel || undefined}
       packId={packId}
       t={t}
       onExpire={() => removeDialogue(prompt.requestId)}
@@ -65,6 +75,7 @@ interface ActiveDialogueCardProps {
   prompt: TimedDialoguePrompt;
   isFocused: boolean;
   queuedCount: number;
+  sourcePaneLabel?: string | undefined;
   packId: ReturnType<typeof useSkinStore.getState>['activeSkin']['icons']['packId'];
   t: ReturnType<typeof useI18n>['t'];
   onExpire: () => void;
@@ -77,6 +88,7 @@ function ActiveDialogueCard({
   prompt,
   isFocused,
   queuedCount,
+  sourcePaneLabel,
   packId,
   t,
   onExpire,
@@ -184,6 +196,10 @@ function ActiveDialogueCard({
         e.stopPropagation();
         e.stopImmediatePropagation();
       };
+      if (e.repeat) {
+        blockPropagation();
+        return;
+      }
       if (prompt.kind === 'choice') {
         const opt = prompt.options[idx];
         if (opt) {
@@ -237,7 +253,7 @@ function ActiveDialogueCard({
   }, [isFocused, prompt, grantForSession, textValue, onSubmit]);
 
   return (
-    <div className="pointer-events-none absolute inset-x-3 bottom-3 z-30 flex justify-center">
+    <div className="pointer-events-none absolute inset-3 z-30 flex items-end justify-center">
       <div
         role="dialog"
         aria-label={prompt.title}
@@ -262,7 +278,7 @@ function ActiveDialogueCard({
           }
         }}
         className={[
-          'pointer-events-auto glass-surface omni-floating-card max-h-[calc(100%-24px)] w-full max-w-[500px] overflow-y-auto rounded-skin-lg p-4 text-[12px]',
+          'pointer-events-auto glass-surface omni-floating-card max-h-full w-full max-w-[500px] overflow-y-auto rounded-skin-lg p-4 text-[12px]',
           prompt.isL2Gate ? 'border-status-deleted/45' : '',
         ].join(' ')}
       >
@@ -272,6 +288,11 @@ function ActiveDialogueCard({
               <span className="mt-0.5 inline-flex shrink-0 items-center gap-1 rounded-skin-sm border border-status-deleted/30 bg-status-deleted/12 px-1.5 py-0.5 text-[10.5px] font-medium text-status-deleted">
                 <SkinIcon name="peer-shield" size={14} packId={packId} />
                 <span>{t('omni.l2Badge')}</span>
+              </span>
+            ) : null}
+            {sourcePaneLabel ? (
+              <span className="mt-0.5 max-w-[140px] shrink-0 truncate rounded-skin-sm border border-subtle px-1.5 py-0.5 text-[10px] leading-none text-secondary">
+                {sourcePaneLabel}
               </span>
             ) : null}
             <h4 className="break-words text-[13px] font-semibold leading-snug text-primary">
@@ -389,38 +410,44 @@ function ActiveDialogueCard({
                 </button>
               );
             })}
-            <div className="mt-1 flex items-center gap-2 border-t border-subtle/60 pt-3">
-              <input
-                type="text"
-                value={textValue}
-                onChange={(e) => setTextValue(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                  if (e.key === 'Enter') {
-                    if (prompt.kind === 'multi') sendMultiSubmit();
-                    else sendCustomText();
-                  } else if (e.key === 'Escape') {
-                    sendReject();
+            {prompt.allowFreeText || prompt.kind === 'multi' ? (
+              <div className="mt-1 flex items-center gap-2 border-t border-subtle/60 pt-3">
+                {prompt.allowFreeText ? (
+                  <input
+                    type="text"
+                    value={textValue}
+                    onChange={(e) => setTextValue(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                      if (e.key === 'Enter') {
+                        if (prompt.kind === 'multi') sendMultiSubmit();
+                        else sendCustomText();
+                      } else if (e.key === 'Escape') {
+                        sendReject();
+                      }
+                    }}
+                    placeholder={t('omni.freeTextPlaceholder')}
+                    className="skin-input h-[30px] min-w-0 flex-1 px-2.5 text-[11.5px] text-primary placeholder:text-muted focus:outline-none"
+                  />
+                ) : (
+                  <span className="flex-1" />
+                )}
+                <button
+                  type="button"
+                  disabled={
+                    prompt.kind === 'multi'
+                      ? selectedIds.length === 0 && !textValue.trim()
+                      : !textValue.trim()
                   }
-                }}
-                placeholder={t('omni.freeTextPlaceholder')}
-                className="skin-input h-[30px] min-w-0 flex-1 px-2.5 text-[11.5px] text-primary placeholder:text-muted focus:outline-none"
-              />
-              <button
-                type="button"
-                disabled={
-                  prompt.kind === 'multi'
-                    ? selectedIds.length === 0 && !textValue.trim()
-                    : !textValue.trim()
-                }
-                onClick={prompt.kind === 'multi' ? sendMultiSubmit : sendCustomText}
-                className="skin-btn-primary inline-flex h-[30px] shrink-0 cursor-pointer items-center px-3 text-[11.5px] font-medium disabled:cursor-not-allowed disabled:opacity-45"
-              >
-                {prompt.kind === 'multi' && selectedIds.length > 0
-                  ? `${t('omni.submit')} (${selectedIds.length})`
-                  : t('omni.submit')}
-              </button>
-            </div>
+                  onClick={prompt.kind === 'multi' ? sendMultiSubmit : sendCustomText}
+                  className="skin-btn-primary inline-flex h-[30px] shrink-0 cursor-pointer items-center px-3 text-[11.5px] font-medium disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  {prompt.kind === 'multi' && selectedIds.length > 0
+                    ? `${t('omni.submit')} (${selectedIds.length})`
+                    : t('omni.submit')}
+                </button>
+              </div>
+            ) : null}
           </div>
         ) : prompt.kind === 'text_input' ? (
           <div className="mt-3 flex flex-col gap-2.5 border-t border-subtle/60 pt-3">
@@ -456,7 +483,7 @@ function ActiveDialogueCard({
           </div>
         ) : (
           <div className="mt-3 flex flex-col gap-2.5 border-t border-subtle/60 pt-3">
-            {!prompt.isL2Gate ? (
+            {!prompt.isL2Gate && prompt.allowFreeText ? (
               <input
                 type="text"
                 value={textValue}

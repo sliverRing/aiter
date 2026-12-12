@@ -19,7 +19,6 @@ import type {
   OmniReviewPromptEvent,
   PeekDetachedClosedEvent,
   PeekInjectEvent,
-  PeekOpenFileEvent,
   PeerBeamItem,
   PeerBeamProgress,
   PeerCapabilityScope,
@@ -99,10 +98,8 @@ export async function onGitStatusChanged(
   );
 }
 
-export async function onPeekOpenFile(
-  handler: (event: PeekOpenFileEvent) => void,
-): Promise<UnlistenFn> {
-  return getCurrentWindow().listen<PeekOpenFileEvent>('peek-open-file', (e) => handler(e.payload));
+export async function onPeekOpenFile(handler: () => void): Promise<UnlistenFn> {
+  return getCurrentWindow().listen('peek-open-file', handler);
 }
 
 export async function onPeekInject(handler: (event: PeekInjectEvent) => void): Promise<UnlistenFn> {

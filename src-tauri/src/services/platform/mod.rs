@@ -583,11 +583,15 @@ pub(crate) fn spawn_startup_temp_cleanup() {
             &tmp,
             std::time::Duration::from_hours(24),
         );
+        let runtime_dir = resolve_app_data_dir().join("runtime");
         crate::services::pty_service::cleanup_stale_agy_logs(
             &tmp,
             std::time::Duration::from_hours(6),
         );
-        let runtime_dir = resolve_app_data_dir().join("runtime");
+        crate::services::pty_service::cleanup_stale_agy_logs(
+            &runtime_dir,
+            std::time::Duration::from_hours(6),
+        );
         crate::services::omni::cli_mount::cleanup_stale_omni_configs(
             &tmp,
             std::time::Duration::from_hours(12),

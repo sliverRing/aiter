@@ -42,11 +42,10 @@ pub(super) fn status() -> io::Result<LoginStartupStatus> {
 
 fn approval_status(bytes: Option<&[u8]>) -> io::Result<LoginStartupStatus> {
     match bytes {
-        None => Ok(LoginStartupStatus::Enabled),
         Some(value) if value.len() == 12 && value.iter().all(|byte| *byte == 0) => {
             Ok(LoginStartupStatus::Enabled)
         }
-        Some([2 | 6, 0, 0, 0, ..]) => Ok(LoginStartupStatus::Enabled),
+        None | Some([2 | 6, 0, 0, 0, ..]) => Ok(LoginStartupStatus::Enabled),
         Some([3 | 7, 0, 0, 0, ..]) => Ok(LoginStartupStatus::RequiresApproval),
         _ => Err(io::Error::other("Unknown Windows startup approval state")),
     }

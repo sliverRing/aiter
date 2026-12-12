@@ -1,5 +1,5 @@
-import { translate, useI18nStore } from '@/core/i18n';
-import { ptyWrite, ptyWriteBatch } from '@/core/ipc';
+import { formatAppError, translate, useI18nStore } from '@/core/i18n';
+import { normalizeIpcError, ptyWrite, ptyWriteBatch } from '@/core/ipc';
 import { showToast } from '@/core/toast';
 import {
   formatCodeSnippet,
@@ -14,6 +14,21 @@ import { isRemoteSshPane, type PaneModel, type TerminalTab } from './storeHelper
 import { focusPaneDomSync, formatShellCdCommand } from './xtermHelpers';
 
 const encoder = new TextEncoder();
+
+function handleInjectWriteError(err: unknown): void {
+  const appErr = normalizeIpcError(err);
+  if (appErr.code !== 'PTY_NOT_FOUND') {
+    showToast(formatAppError(appErr, translate()), 'error');
+  }
+}
+
+function writePtyChecked(ptyId: string, bytes: Uint8Array): void {
+  void ptyWrite(ptyId, bytes).catch(handleInjectWriteError);
+}
+
+function writePtyBatchChecked(ptyIds: string[], bytes: Uint8Array): void {
+  void ptyWriteBatch(ptyIds, bytes).catch(handleInjectWriteError);
+}
 
 export interface TerminalInjectHostState {
   tabs: TerminalTab[];
@@ -83,7 +98,8 @@ export function createTerminalInjectActions<T extends TerminalInjectHostState>(
       if (!pane?.ptyId || pane.mode !== 'terminal') return false;
       const template = pane.launchSpec?.fileRefTemplate ?? '{{relPath}} ';
       const formatted = formatFileRef(template, relPath, absPath);
-      void ptyWrite(pane.ptyId, encoder.encode(formatted));
+      get().markPaneUserInput(pane.id);
+      writePtyChecked(pane.ptyId, encoder.encode(formatted));
       return true;
     },
 
@@ -147,9 +163,9 @@ export function createTerminalInjectActions<T extends TerminalInjectHostState>(
       for (const [text, ptyIds] of byPayload.entries()) {
         const bytes = encoder.encode(text);
         if (ptyIds.length === 1 && ptyIds[0]) {
-          void ptyWrite(ptyIds[0], bytes);
+          writePtyChecked(ptyIds[0], bytes);
         } else if (ptyIds.length > 1) {
-          void ptyWriteBatch(ptyIds, bytes);
+          writePtyBatchChecked(ptyIds, bytes);
         }
       }
       if (target !== 'all' && target !== 'active' && targetPanes[0]) {
@@ -193,9 +209,9 @@ export function createTerminalInjectActions<T extends TerminalInjectHostState>(
       const ptyIds = targetPanes.map((p) => p.ptyId).filter((id): id is string => Boolean(id));
       for (const p of targetPanes) get().markPaneUserInput(p.id);
       if (ptyIds.length === 1 && ptyIds[0]) {
-        void ptyWrite(ptyIds[0], bytes);
+        writePtyChecked(ptyIds[0], bytes);
       } else if (ptyIds.length > 1) {
-        void ptyWriteBatch(ptyIds, bytes);
+        writePtyBatchChecked(ptyIds, bytes);
       }
       if (target !== 'all' && target !== 'active' && targetPanes[0]) {
         get().focusPane(targetPanes[0].id);
@@ -223,7 +239,7 @@ export function createTerminalInjectActions<T extends TerminalInjectHostState>(
       const activeTab = get().tabs.find((t) => t.id === get().activeTabId);
       const pane = activeTab ? get().panes[activeTab.focusedPaneId] : undefined;
       if (!pane?.ptyId || pane.mode !== 'terminal') return false;
-      void ptyWrite(pane.ptyId, encoder.encode(wrapBracketedPaste(text)));
+      writePtyChecked(pane.ptyId, encoder.encode(wrapBracketedPaste(text)));
       const cleanHint = text.replace(/\s+/g, ' ').trim().slice(0, 80);
       if (cleanHint) {
         setHost((s) => {
@@ -242,7 +258,7 @@ export function createTerminalInjectActions<T extends TerminalInjectHostState>(
       const pane = activeTab ? get().panes[activeTab.focusedPaneId] : undefined;
       if (!pane?.ptyId || pane.mode !== 'terminal') return false;
       get().markPaneUserInput(pane.id);
-      void ptyWrite(pane.ptyId, encoder.encode(text));
+      writePtyChecked(pane.ptyId, encoder.encode(text));
       return true;
     },
 
@@ -254,7 +270,7 @@ export function createTerminalInjectActions<T extends TerminalInjectHostState>(
       if (!pane?.ptyId || pane.mode !== 'terminal') return false;
       const cmd = formatShellCdCommand(clean, pane.launchSpec?.command || pane.title);
       get().markPaneUserInput(pane.id);
-      void ptyWrite(pane.ptyId, encoder.encode(cmd));
+      writePtyChecked(pane.ptyId, encoder.encode(cmd));
       focusPaneDomSync(pane.id);
       return true;
     },
@@ -285,7 +301,7 @@ export function createTerminalInjectActions<T extends TerminalInjectHostState>(
           return { panes: nextPanes };
         });
       }
-      void ptyWriteBatch(ptyIds, encoder.encode(wrapBracketedPaste(text)));
+      writePtyBatchChecked(ptyIds, encoder.encode(wrapBracketedPaste(text)));
       return ptyIds.length;
     },
 
@@ -298,7 +314,7 @@ export function createTerminalInjectActions<T extends TerminalInjectHostState>(
       }
       const pane = get().panes[target];
       if (pane?.mode === 'terminal' && pane.ptyId) {
-        void ptyWrite(pane.ptyId, encoder.encode(wrapBracketedPaste(text)));
+        writePtyChecked(pane.ptyId, encoder.encode(wrapBracketedPaste(text)));
         const cleanHint = text.replace(/\s+/g, ' ').trim().slice(0, 80);
         if (cleanHint) {
           setHost((s) => {
@@ -342,7 +358,7 @@ export function createTerminalInjectActions<T extends TerminalInjectHostState>(
         for (const id of collectLeafPaneIds(tab.root)) {
           const candidate = panes[id];
           if (isLiveAiAgent(candidate) && candidate.ptyId) {
-            void ptyWrite(candidate.ptyId, encoder.encode(wrapBracketedPaste(prompt)));
+            writePtyChecked(candidate.ptyId, encoder.encode(wrapBracketedPaste(prompt)));
             get().markPaneUserInput(candidate.id);
             if (tab.id !== activeTabId) get().selectTab(tab.id);
             get().focusPane(candidate.id);

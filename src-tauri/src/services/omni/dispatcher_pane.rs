@@ -11,6 +11,7 @@ use crate::contracts::{
     OmniPaneSpawnResult, OmniPaneWaitResult, PaneStatus,
 };
 use crate::services::git_ops;
+use crate::services::presets_builtin::is_builtin_ai_cli_preset;
 
 use super::dispatcher::{
     non_empty_arg, opt_bool_default, require_non_empty_arg, to_json_value, OmniDispatcher,
@@ -36,15 +37,6 @@ fn pane_has_attached_pty(pane: &crate::contracts::OmniPaneSnapshot) -> Option<St
         .map(str::trim)
         .filter(|id| !id.is_empty())
         .map(str::to_string)
-}
-
-fn is_builtin_ai_cli_preset(preset_id: Option<&str>) -> bool {
-    preset_id.map(str::trim).is_some_and(|p| {
-        p.eq_ignore_ascii_case("claude")
-            || p.eq_ignore_ascii_case("codex")
-            || p.eq_ignore_ascii_case("antigravity")
-            || p.eq_ignore_ascii_case("opencode")
-    })
 }
 
 fn sanitize_l2_preview(raw: Option<&str>) -> Option<String> {
@@ -557,8 +549,16 @@ impl OmniDispatcher {
         host: &dyn OmniHostBridge,
         params: &Value,
         meta: &OmniRequestMeta,
+        preset_id: &str,
         command: Option<&str>,
-    ) -> Result<(String, String), String> {
+    ) -> Result<(String, String, Option<String>, Option<String>), String> {
+        let role = non_empty_arg(params, "role")
+            .map(|r| super::dispatcher_bus::validate_agent_role(&r))
+            .transpose()?;
+        let initial_prompt = command
+            .is_none()
+            .then(|| non_empty_arg(params, "initialPrompt"))
+            .flatten();
         let target = self.resolve_target_window(
             host,
             non_empty_arg(params, "windowLabel").as_deref(),
@@ -571,6 +571,22 @@ impl OmniDispatcher {
             meta.caller_pane_id.as_deref(),
             "Spawning a pane",
         )?;
+        let builtin_ai = is_builtin_ai_cli_preset(Some(preset_id));
+        let available = host
+            .list_presets()
+            .iter()
+            .find(|p| p.id == preset_id)
+            .map_or_else(
+                || !builtin_ai && host.has_project_preset(&target, preset_id),
+                |p| {
+                    p.enabled
+                        && p.installed
+                        && (!builtin_ai || (p.builtin && !p.command.trim().is_empty()))
+                },
+            );
+        if !available {
+            return Err("INVALID_INPUT: Unknown or unavailable preset".into());
+        }
         let direction = non_empty_arg(params, "direction").unwrap_or_else(|| "horizontal".into());
         if !matches!(direction.as_str(), "horizontal" | "vertical") {
             return Err(format!(
@@ -585,8 +601,16 @@ impl OmniDispatcher {
                 Some(cmd),
                 meta.mcp_request_id.as_deref(),
             )?;
+        } else if let Some(prompt) = initial_prompt.as_deref().filter(|_| !builtin_ai) {
+            self.request_shell_exec_l2(
+                host,
+                &target,
+                meta.caller_pane_id.as_deref(),
+                Some(prompt),
+                meta.mcp_request_id.as_deref(),
+            )?;
         }
-        Ok((target, direction))
+        Ok((target, direction, role, initial_prompt))
     }
 
     pub(super) fn handle_pane_spawn(
@@ -608,15 +632,18 @@ impl OmniDispatcher {
                     .to_string(),
             );
         }
-        let (target, direction) =
-            self.prepare_spawn_target(host, params, meta, command.as_deref())?;
+        let mut preset_id = non_empty_arg(params, "presetId").unwrap_or_else(|| "shell".into());
+        let lower = preset_id.to_ascii_lowercase();
+        if lower == "shell" || is_builtin_ai_cli_preset(Some(&lower)) {
+            preset_id = lower;
+        }
+        let (target, direction, role, initial_prompt) =
+            self.prepare_spawn_target(host, params, meta, &preset_id, command.as_deref())?;
         let _wait_guard = if wait_spec.is_some() {
             Some(self.acquire_blocking_wait()?)
         } else {
             None
         };
-        let preset_id = non_empty_arg(params, "presetId").unwrap_or_else(|| "shell".into());
-        let role = non_empty_arg(params, "role");
         let pane_id = format!("omni-pane-{}", &Uuid::new_v4().simple().to_string()[..8]);
         if !self
             .mirror
@@ -644,11 +671,6 @@ impl OmniDispatcher {
             self.mirror.set_pane_role(&pane_id, Some(r.clone()));
         }
 
-        let initial_prompt = if command.is_some() {
-            None
-        } else {
-            non_empty_arg(params, "initialPrompt")
-        };
         if let Err(err) = host.emit_omni_action(
             &target,
             OmniActionEvent {

@@ -22,12 +22,32 @@ aiter_rt_check_sfx:
   IfFileExists "$R1\bin\bash.exe" 0 aiter_rt_rollback
   IfFileExists "$R1\cmd\git.exe" 0 aiter_rt_rollback
 
-  IfFileExists "$R1\git-bash.exe" 0 aiter_rt_ensure_tmp
   IfFileExists "$R1\post-install.bat" 0 aiter_rt_ensure_tmp
+    IfFileExists "$R1\git-bash.exe" 0 aiter_rt_rollback
+    ClearErrors
+    SetOutPath "$R1"
+    IfErrors aiter_rt_rollback
     nsExec::ExecToLog '"$R1\git-bash.exe" --no-needs-console --hide --no-cd --command=post-install.bat'
     Pop $0
+    SetOutPath "$INSTDIR"
+    StrCmp $0 "0" 0 aiter_rt_rollback
 aiter_rt_ensure_tmp:
+  ClearErrors
   CreateDirectory "$R1\tmp"
+  IfErrors aiter_rt_rollback
+  nsExec::ExecToLog '"$R1\bin\bash.exe" --version'
+  Pop $0
+  StrCmp $0 "0" 0 aiter_rt_rollback
+  nsExec::ExecToLog '"$R1\cmd\git.exe" --version'
+  Pop $0
+  StrCmp $0 "0" 0 aiter_rt_rollback
+
+  ClearErrors
+  FileOpen $3 "$R1\.ready" w
+  IfErrors aiter_rt_rollback
+  FileWrite $3 "2.56.1.2"
+  FileClose $3
+  IfErrors aiter_rt_rollback
 
   ClearErrors
   IfFileExists "$R0\*.*" 0 aiter_rt_do_rename
@@ -43,16 +63,6 @@ aiter_rt_do_rename:
   ${EndIf}
   IfFileExists "$R0\bin\bash.exe" 0 aiter_rt_rollback
   IfFileExists "$R0\cmd\git.exe" 0 aiter_rt_rollback
-
-  ClearErrors
-  FileOpen $3 "$R0\.ready" w
-  ${If} $3 != ""
-    FileWrite $3 "2.56.1.2"
-    FileClose $3
-  ${EndIf}
-  ${If} ${Errors}
-    Goto aiter_rt_done
-  ${EndIf}
 
 aiter_rt_write_manifest:
   StrCpy $R3 ""

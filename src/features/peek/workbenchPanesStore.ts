@@ -8,9 +8,10 @@ import type {
   HotExitState,
   PeekViewMode,
 } from '@/core/contracts/generated';
-import { translate } from '@/core/i18n';
-import { windowDetachPeek } from '@/core/ipc';
+import { formatAppError, translate } from '@/core/i18n';
+import { normalizeIpcError, windowDetachPeek } from '@/core/ipc';
 import { pushClosedHistory } from '@/core/shortcuts/closedItemsHistory';
+import { showToast } from '@/core/toast';
 import { isSameFsPath } from '@/core/utils';
 import {
   collectLeafPaneIds,
@@ -46,6 +47,7 @@ import {
 } from './tabDocumentController';
 import {
   buildHotExitSnapshot,
+  canDetachTabs,
   type DbGlassTabKind,
   type DbGlassTabMeta,
   type GlassTabState,
@@ -776,27 +778,34 @@ export const useWorkbenchPanesStore = create<WorkbenchPanesState>((set, get) => 
     if (!pane || pane.tabs.length === 0) return;
     const activeTab = pane.tabs.find((t) => t.id === pane.activeTabId) ?? pane.tabs[0];
     if (!activeTab) return;
+    const targetRoot = activeTab.projectRoot ?? pane.projectRoot;
+    if (!canDetachTabs(pane.projectRoot, pane.tabs)) return;
     const fullState = buildHotExitSnapshot(pane.tabs, pane.activeTabId, 'expanded', true, 'right');
     const sourceWindowLabel = useWorkspaceStore.getState().windowLabel;
     const sourceViewId = useTerminalStore.getState().activeTabId;
-    const label = await windowDetachPeek(
-      activeTab.projectRoot ?? pane.projectRoot,
-      activeTab.relPath,
-      activeTab.viewMode,
-      activeTab.targetLine,
-      sourceWindowLabel,
-      fullState,
-    );
-    usePeekStore.getState().registerDetachedSession(label, {
-      sourceViewId,
-      projectRoot: activeTab.projectRoot ?? pane.projectRoot,
-      relPath: activeTab.relPath,
-      viewMode: activeTab.viewMode,
-      targetLine: activeTab.targetLine,
-      presentation: 'overlay',
-    });
-    get().removePane(paneId);
-    useTerminalStore.getState().closePaneForce(paneId, { recordHistory: false });
+    try {
+      const label = await windowDetachPeek(
+        targetRoot,
+        activeTab.relPath,
+        activeTab.viewMode,
+        activeTab.targetLine,
+        sourceWindowLabel,
+        fullState,
+      );
+      usePeekStore.getState().registerDetachedSession(label, {
+        sourceViewId,
+        projectRoot: targetRoot,
+        relPath: activeTab.relPath,
+        viewMode: activeTab.viewMode,
+        targetLine: activeTab.targetLine,
+        presentation: 'overlay',
+      });
+      if (get().panes[paneId]?.tabs !== pane.tabs) return;
+      get().removePane(paneId);
+      useTerminalStore.getState().closePaneForce(paneId, { recordHistory: false });
+    } catch (err) {
+      showToast(formatAppError(normalizeIpcError(err), translate()), 'error');
+    }
   },
 }));
 

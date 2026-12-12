@@ -268,3 +268,20 @@ async fn superseded_stream_and_revoked_grant_do_not_change_the_clipboard() -> Re
     assert_eq!(&*clipboard.contents(), "已写入");
     Ok(())
 }
+
+#[tokio::test]
+async fn changing_capture_options_invalidates_skipped_token_and_pending_stream() {
+    let sync = Arc::new(ClipboardSync::default());
+    let departure = sync.departure();
+    sync.state().last_token = Some(42);
+    sync.invalidate_preferences();
+    assert!(sync.state().last_token.is_none());
+    let grant = Arc::new(InputPeer::new("peer", 1, true));
+    let result = sync
+        .receive(grant, 1, departure, ClipBundle::text("id", "stale"), |_| {
+            Ok(Some(1))
+        })
+        .await;
+    assert!(result.is_err());
+    assert!(sync.state().last_token.is_none());
+}

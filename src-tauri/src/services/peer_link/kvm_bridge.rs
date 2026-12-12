@@ -85,7 +85,15 @@ impl PeerLinkService {
             prefs.scroll_scale_percent = pct;
         }
         write_json_atomic(&self.prefs_path, &prefs)?;
+        let previous = self.kvm.clipboard_options();
         self.kvm.apply_preferences(&clamped);
+        if previous != self.kvm.clipboard_options() {
+            if let Ok(live) = self.live_peers.read() {
+                for peer in live.values() {
+                    peer.clipboard.invalidate_preferences();
+                }
+            }
+        }
         drop(guard);
 
         if clamped.high_latency_mode.is_some() {
@@ -153,8 +161,13 @@ impl PeerLinkService {
         prompt: bool,
         open_settings: bool,
     ) -> Result<PeerKvmStatus, AppError> {
-        let previous = self.kvm.status().accessibility_granted;
-        let granted = self.kvm.refresh_probe(prompt && !open_settings)?;
+        let prev_status = self.kvm.status();
+        let prev = (
+            prev_status.accessibility_granted,
+            prev_status.listen_event_granted,
+            prev_status.post_event_granted,
+        );
+        let next = self.kvm.refresh_probe(prompt && !open_settings)?;
         #[cfg(target_os = "macos")]
         if open_settings {
             let status = std::process::Command::new("/usr/bin/open")
@@ -170,8 +183,12 @@ impl PeerLinkService {
                 ));
             }
         }
-        if granted != previous {
-            if granted {
+        if next != prev {
+            let gained_tap_perms = (!prev.1 && next.1) || (!prev.2 && next.2);
+            if next.0 {
+                if gained_tap_perms {
+                    self.kvm.restart_if_running(&self.as_kvm_weak_sink());
+                }
                 self.request_kvm_refresh();
             } else {
                 self.kvm.stop_all(&self.as_kvm_weak_sink());

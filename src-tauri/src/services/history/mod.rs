@@ -147,11 +147,11 @@ impl HistoryService {
         };
         let snap = {
             let conn = self.lock_conn()?;
-            ai_scanner::load_scan_snapshot(&conn)
+            ai_scanner::load_scan_snapshot(&conn)?
         };
         let staged = ai_scanner::collect_changed_ai_sessions(req.home_dir, &snap);
         let mut conn = self.lock_conn()?;
-        let _ = ai_scanner::apply_staged_ai_sessions(&mut conn, &staged)?;
+        let _ = ai_scanner::apply_staged_ai_sessions(&mut conn, snap.deletion_epoch, &staged)?;
         ai_scanner::query_ai_sessions(
             &conn,
             req.scope,

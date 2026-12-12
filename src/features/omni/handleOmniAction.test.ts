@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { ptyWriteMock, openWorkspaceFileMock } = vi.hoisted(() => ({
+const { ptyWriteMock, openWorkspaceFileMock, rejectSpawnMock } = vi.hoisted(() => ({
+  rejectSpawnMock: vi.fn(() => Promise.resolve()),
   ptyWriteMock: vi.fn((_ptyId: string, _data: Uint8Array) => Promise.resolve()),
   openWorkspaceFileMock: vi.fn(() => Promise.resolve()),
 }));
@@ -10,6 +11,7 @@ vi.mock('@/core/ipc', async (importOriginal) => {
   return {
     ...actual,
     ptyWrite: ptyWriteMock,
+    omniRejectSpawn: rejectSpawnMock,
     ptyKill: vi.fn(() => Promise.resolve()),
     projectSaveConfig: vi.fn(() => Promise.resolve()),
   };
@@ -95,7 +97,7 @@ describe('handleOmniAction', () => {
     });
   });
 
-  it('handles tab_create/rename and pane_spawn with preset and override paneId', () => {
+  function installShellPreset() {
     usePresetStore.setState({
       presets: [
         {
@@ -120,7 +122,29 @@ describe('handleOmniAction', () => {
       ],
       detectMap: {},
     });
+  }
 
+  it('never falls back to shell for a missing spawn preset', () => {
+    installShellPreset();
+    handleOmniAction(baseEvent('tab_create', { tabId: 'tab-1', paneId: 'root-1' }));
+    for (const presetId of ['codex', 'CoDeX', 'unknown']) {
+      handleOmniAction(
+        baseEvent('pane_spawn', {
+          targetPaneId: 'root-1',
+          paneId: 'blocked',
+          presetId,
+          initialPrompt: 'Review',
+        }),
+      );
+      expect(useTerminalStore.getState().panes.blocked).toBeUndefined();
+    }
+    expect(rejectSpawnMock).toHaveBeenCalledTimes(3);
+    expect(rejectSpawnMock).toHaveBeenCalledWith('blocked');
+    expect(ptyWriteMock).not.toHaveBeenCalled();
+  });
+
+  it('handles tab_create/rename and pane_spawn with preset and override paneId', () => {
+    installShellPreset();
     handleOmniAction(
       baseEvent('tab_create', {
         tabId: 'omni-tab-1234',
@@ -380,6 +404,7 @@ describe('handleOmniAction', () => {
     });
 
     it('cancels delayed initialPrompt when spawned pane closes before settle', async () => {
+      installShellPreset();
       vi.useFakeTimers();
       useTerminalStore.getState().resetWorkspace();
 
@@ -402,6 +427,7 @@ describe('handleOmniAction', () => {
     });
 
     it('delivers when pane reaches waiting status and respects paste submit delay', async () => {
+      installShellPreset();
       vi.useFakeTimers();
       useTerminalStore.getState().resetWorkspace();
 
@@ -684,6 +710,57 @@ describe('handleOmniAction', () => {
         mode: 'code',
         line: null,
       });
+
+      openWorkspaceFileMock.mockClear();
+      handleOmniAction(
+        baseEvent('glass_open', {
+          path: '/tmp/scratch-output/opened.ts',
+          startLine: 12,
+        }),
+      );
+      expect(openWorkspaceFileMock).toHaveBeenCalledWith('/tmp/scratch-output/opened.ts', {
+        projectRoot: EXTERNAL_FILE_ROOT,
+        mode: 'code',
+        line: 12,
+      });
+    });
+
+    it('falls back to shell preset in tab_create when presetId is unmatched (UX-09)', () => {
+      useTerminalStore.getState().resetWorkspace();
+      useWorkspaceStore.setState({ projectRoot: '/repo' });
+      usePresetStore.setState({
+        presets: [
+          {
+            id: 'shell',
+            name: 'Shell',
+            shortLabel: 'Shell',
+            command: '/bin/zsh',
+            args: [],
+            env: {},
+            icon: 'cli-shell' as const,
+            enabled: true,
+            builtin: true,
+            order: 0,
+            newlineSequence: '\n',
+            resumeArgs: [],
+            detectBin: null,
+            triggers: [],
+            fileRefTemplate: '@{{relPath}} ',
+            lineRefTemplate: '@{{relPath}}:{{startLine}}-{{endLine}} ',
+            imagePasteMode: 'template' as const,
+          },
+        ],
+        detectMap: {},
+      });
+      handleOmniAction(
+        baseEvent('tab_create', {
+          tabId: 'tab-fallback',
+          paneId: 'pane-fallback',
+          presetId: 'unknown-cli',
+        }),
+      );
+      const state = useTerminalStore.getState();
+      expect(state.panes['pane-fallback']?.presetId).toBe('shell');
     });
   });
 });

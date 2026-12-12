@@ -124,6 +124,11 @@ const DEFS: &[BuiltinDef<'_>] = &[
     },
 ];
 
+pub(crate) fn is_builtin_ai_cli_preset(preset_id: Option<&str>) -> bool {
+    DEFS.iter()
+        .any(|preset| preset.id != "shell" && Some(preset.id) == preset_id)
+}
+
 pub fn builtin_presets() -> Vec<CliPreset> {
     DEFS.iter().map(to_preset).collect()
 }

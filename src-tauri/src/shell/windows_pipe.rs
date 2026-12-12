@@ -517,8 +517,8 @@ fn accept_pipe_client(handle: HANDLE, accept_event: HANDLE, stop: &AtomicBool) -
 }
 
 fn serve_connected_client(
-    app_handle: AppHandle,
-    token: String,
+    app_handle: &AppHandle,
+    token: &str,
     _slot: WorkerSlotGuard,
     pipe: OwnedHandle,
 ) {
@@ -526,8 +526,8 @@ fn serve_connected_client(
         if !line.is_empty() {
             let response = handle_ctl_payload_with_auth(
                 &line,
-                |tok| authenticate_ctl_token(&app_handle, &token, tok),
-                |req, auth| dispatch_app_ctl(&app_handle, req, auth),
+                |tok| authenticate_ctl_token(app_handle, token, tok),
+                |req, auth| dispatch_app_ctl(app_handle, req, auth),
             );
             let payload = format!("{response}\n");
             let _ = write_all_overlapped(pipe.0, payload.as_bytes(), PIPE_WRITE_TIMEOUT);
@@ -590,7 +590,7 @@ pub(super) fn start_windows_ctl_server(
                 let spawned = thread::Builder::new()
                     .name("aiter-ctl-pipe-worker".to_string())
                     .spawn(move || {
-                        serve_connected_client(client_app, client_token, slot, connected_pipe);
+                        serve_connected_client(&client_app, &client_token, slot, connected_pipe);
                     });
                 if spawned.is_err() {
                     break;

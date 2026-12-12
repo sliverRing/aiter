@@ -175,7 +175,8 @@ export function KvmDisplayStage({
   const rightPeer = peerAtEdge('right');
   const hasAnyDocked = Boolean(topPeer || bottomPeer || leftPeer || rightPeer);
   const unassignedOwnPeer = ownPeers.find((p) => p.kvmEdge === null);
-  const firstDiscovered = discoveredPeers[0];
+  const pairedIds = new Set(trustedPeers.map((p) => p.nodeId));
+  const firstDiscovered = discoveredPeers.find((p) => !pairedIds.has(p.nodeId));
 
   useEffect(() => {
     let frame: number | null = null;
@@ -481,7 +482,8 @@ export function KvmDisplayStage({
     const restY = horizontal ? offsetPx : 0;
 
     const state = peerState(peer);
-    const needsAccess = snapshot.platform === 'macos' && !kvm.accessibilityGranted;
+    const needsAccess =
+      snapshot.platform === 'macos' && !(kvm.accessibilityGranted && kvm.postEventGranted);
     const waitReason =
       state === 'offline'
         ? t('peerLink.kvmWaitOffline')
@@ -633,14 +635,18 @@ export function KvmDisplayStage({
             <div className="kvm-monitor-ghost w-[186px] p-[4px]">
               <div className="flex h-[98px] flex-col items-center justify-center gap-1.5 rounded-skin-sm px-3 text-center">
                 <span className="max-w-full truncate text-[11.5px] font-semibold text-primary">
-                  {firstDiscovered
-                    ? t('peerLink.kvmFoundNearbyTitle', { name: firstDiscovered.displayName })
-                    : t('peerLink.kvmEmptyPeerTitle')}
+                  {unassignedOwnPeer
+                    ? unassignedOwnPeer.displayName
+                    : firstDiscovered
+                      ? t('peerLink.kvmFoundNearbyTitle', { name: firstDiscovered.displayName })
+                      : t('peerLink.kvmEmptyPeerTitle')}
                 </span>
                 <span className="text-[10px] leading-[1.35] text-muted">
-                  {firstDiscovered
-                    ? t('peerLink.kvmFoundNearbyDesc')
-                    : t('peerLink.kvmEmptyPeerDesc')}
+                  {unassignedOwnPeer
+                    ? t('peerLink.kvmUnassignedDesc')
+                    : firstDiscovered
+                      ? t('peerLink.kvmFoundNearbyDesc')
+                      : t('peerLink.kvmEmptyPeerDesc')}
                 </span>
                 {unassignedOwnPeer ? (
                   <button

@@ -3,20 +3,26 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
+#[cfg(unix)]
 use std::time::{Duration, Instant};
 
 use aiter_lib::contracts::{
     ContentReplaceRequest, ContentSearchRequest, DbConnectionConfig, DbConnectionSaveRequest,
-    DbEngine, DbEnvTag, DbSslMode, EnvProbeSource, ExecOptions, FsEntryKind, GitDiffScope,
-    GitHunkAction, GitStashAction, GitSyncAction, GitWorktreeCreateRequest, PtyExitEvent,
-    PtyOscCwdEvent, PtySpawnRequest, PtyStatusEvent, TablePageRequest,
+    DbEngine, DbEnvTag, DbSslMode, ExecOptions, FsEntryKind, GitDiffScope, GitHunkAction,
+    GitStashAction, GitSyncAction, GitWorktreeCreateRequest, TablePageRequest,
+};
+#[cfg(unix)]
+use aiter_lib::contracts::{
+    EnvProbeSource, PtyExitEvent, PtyOscCwdEvent, PtySpawnRequest, PtyStatusEvent,
 };
 use aiter_lib::error::AppError;
 use aiter_lib::services::config_io::detect_git_branch_with_path;
 use aiter_lib::services::db::DbManager;
 use aiter_lib::services::env_probe::EnvService;
 use aiter_lib::services::platform::secret_store::SecretStore;
+#[cfg(unix)]
 use aiter_lib::services::pty_runner::{PtyEventSink, PtyOutputSink};
+#[cfg(unix)]
 use aiter_lib::services::pty_service::{PortablePtyManager, PtyManager};
 use aiter_lib::services::ssh_service::SshHostService;
 use aiter_lib::services::ssh_tunnel::SshTunnelManager;
@@ -470,8 +476,10 @@ fn live_real_workspace_and_full_git_lifecycle() -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(unix)]
 struct TestPtyOutput(Arc<Mutex<Vec<u8>>>);
 
+#[cfg(unix)]
 impl PtyOutputSink for TestPtyOutput {
     fn send(&self, chunk: Vec<u8>) -> bool {
         if let Ok(mut g) = self.0.lock() {
@@ -481,8 +489,10 @@ impl PtyOutputSink for TestPtyOutput {
     }
 }
 
+#[cfg(unix)]
 struct NoopPtyEvents;
 
+#[cfg(unix)]
 impl PtyEventSink for NoopPtyEvents {
     fn on_status(&self, _event: PtyStatusEvent) {}
     fn on_osc_cwd(&self, _event: PtyOscCwdEvent) {}

@@ -11,6 +11,10 @@ export async function omniMirrorSync(req: OmniWindowMirrorSyncRequest): Promise<
   return invokeCommand<void>('omni_mirror_sync', { req });
 }
 
+export async function omniRejectSpawn(paneId: string): Promise<void> {
+  return invokeCommand<void>('omni_reject_spawn', { paneId });
+}
+
 export async function omniWorkspaceSnapshot(
   windowLabel?: string | null,
   includeAllWindows?: boolean,

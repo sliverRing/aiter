@@ -7,6 +7,7 @@ import type {
   HotExitState,
   PeekDetachedClosedEvent,
   PeekInjectEvent,
+  PeekOpenFileEvent,
   PeekViewMode,
   SkinMode,
   VibrancyMaterial,
@@ -139,10 +140,15 @@ export async function windowDetachPeek(
   });
 }
 
-export async function windowTakePeekPayload(windowLabel: string): Promise<HotExitState | null> {
-  return invokeCommand<HotExitState | null>('window_take_peek_payload', {
-    windowLabel,
-  });
+export async function windowTakePeekPayload(): Promise<PeekOpenFileEvent | null> {
+  return invokeCommand('window_take_peek_payload');
+}
+
+export async function windowConfirmPeekTransfer(
+  transferId: string,
+  accepted: boolean,
+): Promise<void> {
+  await invokeCommand('window_confirm_peek_transfer', { transferId, accepted });
 }
 
 export async function windowEmitPeekInject(

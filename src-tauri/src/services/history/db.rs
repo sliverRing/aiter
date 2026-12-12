@@ -66,6 +66,12 @@ CREATE VIRTUAL TABLE IF NOT EXISTS ai_sessions_fts USING fts5(
   cwd
 );
 
+CREATE TABLE IF NOT EXISTS ai_scan_state (
+  singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+  deletion_epoch INTEGER NOT NULL
+);
+INSERT OR IGNORE INTO ai_scan_state VALUES (1, 0);
+
 CREATE TABLE IF NOT EXISTS deleted_ai_sessions (
   cli_type TEXT NOT NULL,
   session_id TEXT NOT NULL,

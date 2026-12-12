@@ -9,7 +9,7 @@ use chrono::Utc;
 use crate::contracts::{PeerBeamItem, PeerBeamKind, PeerCapabilityScope};
 use crate::error::{AppError, ErrorCode};
 
-use super::clip::write_formats;
+use super::clipboard_store::{materialize_clipboard_bundle, StagedText};
 use super::store_io::resolve_kind;
 #[cfg(test)]
 use super::store_io::source_from_legacy;
@@ -40,9 +40,10 @@ pub(crate) struct InboundStoreOptions {
 pub(crate) enum StoredBeam {
     Memory {
         bytes: Vec<u8>,
-        html: Option<String>,
+
         mime: Option<String>,
     },
+    RichText(StagedText),
     TempFile {
         path: PathBuf,
         mime: Option<String>,
@@ -54,7 +55,7 @@ impl StoredBeam {
     pub(crate) fn as_memory_bytes(&self) -> Option<&[u8]> {
         match self {
             Self::Memory { bytes, .. } => Some(bytes.as_slice()),
-            Self::TempFile { .. } => None,
+            Self::TempFile { .. } | Self::RichText(_) => None,
         }
     }
 
@@ -63,13 +64,14 @@ impl StoredBeam {
         match self {
             Self::Memory { bytes, .. } => Some(bytes.clone()),
             Self::TempFile { path, .. } => fs::read(path).ok(),
+            Self::RichText(data) => fs::read(&data.text).ok(),
         }
     }
 
     pub(crate) fn read_text(&self) -> Result<String, AppError> {
         match self {
             Self::Memory { bytes, .. } => Ok(String::from_utf8_lossy(bytes).into_owned()),
-            Self::TempFile { path, .. } => {
+            Self::TempFile { path, .. } | Self::RichText(StagedText { text: path, .. }) => {
                 let bytes = fs::read(path).map_err(|e| {
                     beam_error(
                         ErrorCode::FsError,
@@ -83,7 +85,7 @@ impl StoredBeam {
     }
 
     pub(crate) fn cleanup(&self) {
-        if let Self::TempFile { path, .. } = self {
+        if let Self::TempFile { path, .. } | Self::RichText(StagedText { text: path, .. }) = self {
             let _ = fs::remove_file(path);
         }
     }
@@ -107,6 +109,14 @@ pub(crate) fn materialize_inbound_file(
     let meta =
         fs::metadata(part_path).map_err(|e| AppError::new(ErrorCode::FsError, e.to_string()))?;
     let byte_len = meta.len();
+    if header.source == BeamSource::File
+        && (byte_len != header.total()
+            || header.digest.as_deref()
+                != Some(super::stream::file_digest(part_path, byte_len, &|| false)?.as_str()))
+    {
+        let _ = fs::remove_file(part_path);
+        return Err(super::wire::protocol("Beam file content changed"));
+    }
     if header.source != BeamSource::File && byte_len > MAX_BEAM_BYTES {
         let _ = fs::remove_file(part_path);
         return Err(too_large());
@@ -284,30 +294,25 @@ pub(crate) fn materialize_inbound_parts(
     if header.total() > MAX_BEAM_BYTES {
         return Err(too_large());
     }
+    if header.source == BeamSource::Clipboard {
+        return materialize_clipboard_bundle(
+            from_node_id,
+            from_name,
+            scope,
+            super::ClipBundle::from_wire(header, parts)?,
+            header.total(),
+        );
+    }
     let mut text_bytes: Option<Vec<u8>> = None;
-    let mut html_bytes: Option<Vec<u8>> = None;
     let mut png_bytes: Option<Vec<u8>> = None;
     let mut raw_bytes: Option<Vec<u8>> = None;
     for (meta, bytes) in header.parts.iter().zip(parts) {
         match meta.format {
             PartFormat::Text => text_bytes = Some(bytes),
-            PartFormat::Html => html_bytes = Some(bytes),
+            PartFormat::Html => return Err(super::wire::protocol("Unexpected HTML part")),
             PartFormat::Png => png_bytes = Some(bytes),
             PartFormat::Bytes => raw_bytes = Some(bytes),
         }
-    }
-
-    // Multi-format clipboard bundle (e.g. "Send Clipboard" button)
-    if header.source == BeamSource::Clipboard && (text_bytes.is_some() || png_bytes.is_some()) {
-        return materialize_clipboard_bundle(
-            from_node_id,
-            from_name,
-            scope,
-            header,
-            text_bytes,
-            html_bytes.as_deref(),
-            png_bytes,
-        );
     }
 
     let payload = text_bytes.or(png_bytes).or(raw_bytes).unwrap_or_default();
@@ -328,117 +333,6 @@ pub(crate) fn materialize_inbound_parts(
         options,
         write_system_clipboard,
     )
-}
-
-fn materialize_clipboard_bundle(
-    from_node_id: &str,
-    from_name: &str,
-    scope: PeerCapabilityScope,
-    header: &BeamHeader,
-    text_bytes: Option<Vec<u8>>,
-    html_bytes: Option<&[u8]>,
-    png_bytes: Option<Vec<u8>>,
-) -> Result<MaterializedInbound, AppError> {
-    let html_str = html_bytes
-        .and_then(|b| std::str::from_utf8(b).ok())
-        .map(str::to_owned);
-    let text_str = text_bytes
-        .as_deref()
-        .map(|b| String::from_utf8_lossy(b).into_owned());
-    let byte_len = header.total();
-    let kind = if text_str.is_some() {
-        PeerBeamKind::Text
-    } else {
-        PeerBeamKind::ImagePng
-    };
-    let title = match (&kind, &text_str) {
-        (PeerBeamKind::Text, Some(t)) => display_beam_title(PeerBeamKind::Text, t),
-        _ => display_beam_title(kind, &header.title),
-    };
-    let (preview, truncated) = match &text_str {
-        Some(t) => {
-            let (p, tr) = text_preview(t);
-            (Some(p), tr)
-        }
-        None => (None, false),
-    };
-
-    if scope == PeerCapabilityScope::OwnDevice {
-        let saved_path = if let Some(ref png) = png_bytes {
-            if text_str.is_none() {
-                Some(
-                    write_user_beam_file(&header.title, "png", png)?
-                        .to_string_lossy()
-                        .into_owned(),
-                )
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        let image = png_bytes
-            .as_deref()
-            .and_then(|p| decode_clipboard_png(p).ok());
-        let _ = write_formats(
-            text_str.as_deref(),
-            html_str.as_deref(),
-            png_bytes.as_deref(),
-            image.as_ref(),
-        );
-        let full_text = if truncated {
-            text_bytes.map(|b| StoredBeam::Memory {
-                bytes: b,
-                html: html_str,
-                mime: Some("text/plain".to_owned()),
-            })
-        } else {
-            None
-        };
-        return Ok(MaterializedInbound {
-            item: PeerBeamItem {
-                id: header.id.clone(),
-                from_node_id: from_node_id.to_owned(),
-                from_name: from_name.to_owned(),
-                kind,
-                title,
-                text_content: preview,
-                text_truncated: truncated,
-                byte_len,
-                saved_path,
-                pending_accept: false,
-                created_at_ms: Utc::now().timestamp_millis(),
-            },
-            held: None,
-            full_text,
-        });
-    }
-
-    let primary_bytes = text_bytes.or(png_bytes).unwrap_or_default();
-    let stored = stage_memory_or_disk(
-        from_node_id,
-        &header.id,
-        primary_bytes,
-        html_str,
-        header.mime.clone(),
-    )?;
-    Ok(MaterializedInbound {
-        item: PeerBeamItem {
-            id: header.id.clone(),
-            from_node_id: from_node_id.to_owned(),
-            from_name: from_name.to_owned(),
-            kind,
-            title,
-            text_content: preview,
-            text_truncated: truncated,
-            byte_len,
-            saved_path: None,
-            pending_accept: true,
-            created_at_ms: Utc::now().timestamp_millis(),
-        },
-        held: Some(stored),
-        full_text: None,
-    })
 }
 
 /// Legacy packet entry point used by existing unit tests.
@@ -534,7 +428,7 @@ fn materialize_packet_internal(
         } else {
             (None, false)
         };
-        let stored = stage_memory_or_disk(from_node_id, &pkt.id, pkt.payload, None, sniffed)?;
+        let stored = stage_memory_or_disk(from_node_id, &pkt.id, pkt.payload, sniffed)?;
         (None, preview, truncated, Some(stored), None)
     };
 
@@ -558,15 +452,14 @@ fn materialize_packet_internal(
     })
 }
 
-fn stage_memory_or_disk(
+pub(super) fn stage_memory_or_disk(
     peer_id: &str,
     beam_id: &str,
     bytes: Vec<u8>,
-    html: Option<String>,
     mime: Option<String>,
 ) -> Result<StoredBeam, AppError> {
     if bytes.len() <= IN_MEMORY_THRESHOLD {
-        return Ok(StoredBeam::Memory { bytes, html, mime });
+        return Ok(StoredBeam::Memory { bytes, mime });
     }
     let staged = stage_ready_path(peer_id, beam_id);
     fs::write(&staged, &bytes).map_err(|e| AppError::new(ErrorCode::FsError, e.to_string()))?;
@@ -586,14 +479,13 @@ pub(crate) fn accept_stored_beam(
                 Ok(t) => t,
                 Err(e) => return Err(Box::new((e, stored))),
             };
-            if let StoredBeam::Memory {
-                html: Some(ref html),
-                ..
-            } = stored
-            {
-                let _ = write_formats(Some(&text), Some(html), None, None);
-            } else {
-                let _ = write_system_clipboard(ClipboardContent::Text(&text));
+            let result = match &stored {
+                StoredBeam::RichText(data) => data.apply(&text),
+                _ => write_system_clipboard(ClipboardContent::Text(&text))
+                    .map_err(|e| AppError::new(ErrorCode::ClipboardError, e.to_string())),
+            };
+            if let Err(e) = result {
+                return Err(Box::new((e, stored)));
             }
             let (preview, truncated) = text_preview(&text);
             item.text_content = Some(preview);
@@ -613,12 +505,14 @@ pub(crate) fn accept_stored_beam(
                 "bin"
             };
             let mime = match &stored {
+                StoredBeam::RichText(_) => None,
                 StoredBeam::Memory { mime, .. } | StoredBeam::TempFile { mime, .. } => {
                     mime.as_deref()
                 }
             };
             let ext = default_ext_for_mime(mime, default_ext);
             let saved = match &stored {
+                StoredBeam::RichText(_) => Err(super::wire::protocol("Invalid staged file")),
                 StoredBeam::Memory { bytes, .. } => write_user_beam_file(&item.title, ext, bytes),
                 StoredBeam::TempFile { path, .. } => move_part_to_downloads(path, &item.title, ext),
             };
@@ -702,7 +596,6 @@ fn apply_manual_beam(
                     peer_id,
                     &pkt.id,
                     pkt.payload.clone(),
-                    None,
                     Some("text/plain".to_owned()),
                 )?)
             } else {

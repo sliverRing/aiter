@@ -127,108 +127,117 @@ pub async fn window_detach_peek(
     let (norm_root, norm_rel, label) =
         normalize_detach_target(&source_window_label, &project_root, &rel_path)?;
 
+    let registry = &state.window_registry;
+    let (transfer_id, receipt) = registry.begin_peek_transfer(
+        &label,
+        PeekOpenFileEvent {
+            project_root: norm_root.clone(),
+            rel_path: norm_rel,
+            mode,
+            line,
+            transfer_id: uuid::Uuid::new_v4().to_string(),
+            state: initial_state,
+        },
+    )?;
+    registry.register_peek_source(&label, &source_window_label);
+    registry.bind_peek_provider(&label, &source_window_label, &norm_root);
+
     if let Some(existing) = app.get_webview_window(&label) {
-        state
-            .window_registry
-            .register_peek_source(&label, &source_window_label);
-        state
-            .window_registry
-            .bind_peek_provider(&label, &source_window_label, &norm_root);
-        let _ = app.emit_to(
-            &label,
-            "peek-open-file",
-            PeekOpenFileEvent {
-                project_root: norm_root,
-                rel_path: norm_rel,
-                mode,
-                line,
-                source_window_label: Some(source_window_label),
-                state: initial_state,
-            },
-        );
+        if let Err(err) = app.emit_to(&label, "peek-open-file", ()) {
+            registry.finish_peek_transfer(&label, &transfer_id, false);
+            return Err(AppError::new(ErrorCode::WindowNotFound, err.to_string()));
+        }
         let _ = existing.show();
         let _ = existing.unminimize();
         let _ = existing.set_focus();
-        return Ok(label);
+    } else {
+        let url_str = format!(
+            "index.html?peek=1&project={}&sourceWindow={}",
+            encode_query_val(&norm_root),
+            encode_query_val(&source_window_label),
+        );
+        let builder =
+            WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(PathBuf::from(url_str)))
+                .title("Aiter")
+                .inner_size(920.0, 720.0)
+                .min_inner_size(480.0, 380.0)
+                .theme(Some(Theme::Dark));
+        #[cfg(target_os = "macos")]
+        let builder = builder
+            .transparent(true)
+            .hidden_title(true)
+            .title_bar_style(TitleBarStyle::Overlay)
+            .accept_first_mouse(true)
+            .traffic_light_position(tauri::LogicalPosition::new(14.0, 22.0));
+        #[cfg(not(target_os = "macos"))]
+        let builder = builder
+            .decorations(false)
+            .shadow(true)
+            .background_color(crate::shell::quick_terminal::DEFAULT_DARK_WINDOW_BG);
+        let win = builder.build().map_err(|err| {
+            registry.remove_window(&label);
+            AppError::new(ErrorCode::InternalError, err.to_string())
+        })?;
+        let app_handle = app.clone();
+        let peek_label = label.clone();
+        win.on_window_event(move |event| {
+            if let tauri::WindowEvent::Destroyed = event {
+                let source_label = app_handle
+                    .state::<AppState>()
+                    .window_registry
+                    .take_peek_source(&peek_label)
+                    .unwrap_or_else(|| source_window_label.clone());
+                let _ = app_handle.emit_to(
+                    &source_label,
+                    "peek-detached-closed",
+                    PeekDetachedClosedEvent {
+                        window_label: peek_label.clone(),
+                        rel_path: None,
+                        mode: None,
+                        state: None,
+                    },
+                );
+            }
+        });
+
+        let win_chrome = win.clone();
+        let _ = app.run_on_main_thread(move || configure_window_chrome(&win_chrome));
     }
-
-    let mode_str = match mode {
-        PeekViewMode::Code => "code",
-        PeekViewMode::Diff => "diff",
-        PeekViewMode::Preview => "preview",
-    };
-    let line_part = line.map_or_else(String::new, |ln| format!("&line={ln}"));
-    let url_str = format!(
-        "index.html?peek=1&project={}&file={}&mode={mode_str}{line_part}&sourceWindow={}",
-        encode_query_val(&norm_root),
-        encode_query_val(&norm_rel),
-        encode_query_val(&source_window_label),
-    );
-    let builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(PathBuf::from(url_str)))
-        .title("Aiter")
-        .inner_size(920.0, 720.0)
-        .min_inner_size(480.0, 380.0)
-        .theme(Some(Theme::Dark));
-    #[cfg(target_os = "macos")]
-    let builder = builder
-        .transparent(true)
-        .hidden_title(true)
-        .title_bar_style(TitleBarStyle::Overlay)
-        .accept_first_mouse(true)
-        .traffic_light_position(tauri::LogicalPosition::new(14.0, 22.0));
-    #[cfg(not(target_os = "macos"))]
-    let builder = builder
-        .decorations(false)
-        .shadow(true)
-        .background_color(crate::shell::quick_terminal::DEFAULT_DARK_WINDOW_BG);
-    let win = builder
-        .build()
-        .map_err(|err| AppError::new(ErrorCode::InternalError, err.to_string()))?;
-
-    state
-        .window_registry
-        .register_peek_source(&label, &source_window_label);
-    state
-        .window_registry
-        .bind_peek_provider(&label, &source_window_label, &norm_root);
-    if let Some(payload) = initial_state {
-        state.window_registry.set_peek_payload(&label, payload);
-    }
-
-    let app_handle = app.clone();
-    let peek_label = label.clone();
-    win.on_window_event(move |event| {
-        if let tauri::WindowEvent::Destroyed = event {
-            let source_label = app_handle
-                .state::<AppState>()
-                .window_registry
-                .take_peek_source(&peek_label)
-                .unwrap_or_else(|| source_window_label.clone());
-            let _ = app_handle.emit_to(
-                &source_label,
-                "peek-detached-closed",
-                PeekDetachedClosedEvent {
-                    window_label: peek_label.clone(),
-                    rel_path: None,
-                    mode: None,
-                    state: None,
-                },
-            );
+    match tokio::time::timeout(std::time::Duration::from_secs(15), receipt).await {
+        Ok(Ok(true)) => Ok(label),
+        Ok(_) => Err(AppError::new(
+            ErrorCode::WindowNotFound,
+            "Preview transfer rejected",
+        )),
+        Err(_) => {
+            registry.finish_peek_transfer(&label, &transfer_id, false);
+            Err(AppError::new(
+                ErrorCode::Timeout,
+                "Preview transfer timed out",
+            ))
         }
-    });
-
-    let win_chrome = win.clone();
-    let _ = app.run_on_main_thread(move || configure_window_chrome(&win_chrome));
-    Ok(label)
+    }
 }
 
 #[tauri::command]
 pub fn window_take_peek_payload(
     window: tauri::Window,
     state: State<'_, AppState>,
-    _window_label: Option<String>,
-) -> Result<Option<HotExitState>, AppError> {
+) -> Result<Option<PeekOpenFileEvent>, AppError> {
     Ok(state.window_registry.take_peek_payload(window.label()))
+}
+
+#[tauri::command]
+pub fn window_confirm_peek_transfer(
+    window: tauri::Window,
+    state: State<'_, AppState>,
+    transfer_id: String,
+    accepted: bool,
+) -> Result<(), AppError> {
+    state
+        .window_registry
+        .finish_peek_transfer(window.label(), &transfer_id, accepted);
+    Ok(())
 }
 
 #[tauri::command]
@@ -261,8 +270,8 @@ pub fn window_emit_peek_closed(
             "Only detached peek windows can emit peek-detached-closed",
         ));
     }
-    let _ = app.emit_to(&target_window_label, "peek-detached-closed", payload);
-    Ok(())
+    app.emit_to(&target_window_label, "peek-detached-closed", payload)
+        .map_err(|err| AppError::new(ErrorCode::WindowNotFound, err.to_string()))
 }
 
 fn encode_query_val(raw: &str) -> String {

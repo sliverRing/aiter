@@ -58,6 +58,16 @@ pub(super) fn handle_stdin_frame(g: &WinGlobals, frame: SidecarIpcFrame) {
         SidecarIpcFrame::Control(KvmControlFrame::Heartbeat) => {
             let now = now_ms();
             g.last_hb_ms.store(now, Ordering::Relaxed);
+            if let Ok(st) = g.state.lock() {
+                if let Some(pointer) = st.slave_pointer {
+                    emit_frame(
+                        g,
+                        SidecarIpcFrame::Control(KvmControlFrame::Ack {
+                            capture: pointer.capture,
+                        }),
+                    );
+                }
+            }
             if now.saturating_sub(g.last_display_check.load(Ordering::Relaxed)) >= 1000 {
                 g.last_display_check.store(now, Ordering::Relaxed);
                 refresh_screen_layout(g);
@@ -135,6 +145,12 @@ pub(super) fn handle_stdin_frame(g: &WinGlobals, frame: SidecarIpcFrame) {
                     let _ = send_hid_input(0x39, true) && send_hid_input(0x39, false);
                 }
                 st.slave_pointer = Some(pointer);
+                emit_frame(
+                    g,
+                    SidecarIpcFrame::Control(KvmControlFrame::Ack {
+                        capture: pointer.capture,
+                    }),
+                );
             }
         }
         SidecarIpcFrame::Control(KvmControlFrame::ScreenLeave { .. }) => {
@@ -212,7 +228,7 @@ pub(super) fn handle_stdin_frame(g: &WinGlobals, frame: SidecarIpcFrame) {
             if hid_to_win_key_spec(hid_usage).is_none() {
                 return;
             }
-            let active = g.state.lock().ok().is_some_and(|mut st| {
+            let active = g.state.lock().is_ok_and(|mut st| {
                 if st.slave_pointer.is_none() {
                     return false;
                 }
@@ -262,12 +278,12 @@ pub(super) fn handle_stdin_frame(g: &WinGlobals, frame: SidecarIpcFrame) {
                     return;
                 };
                 let at = st.screen.clamp(action.at);
-                let emit_dx = accumulate_win_wheel_delta(&mut st.wheel_carry.0, dx, px);
-                let emit_dy = accumulate_win_wheel_delta(&mut st.wheel_carry.1, dy, py);
-                let applied = (emit_dy == 0
-                    || send_pointer_at(st.bounds, at, MOUSEEVENTF_WHEEL, emit_dy))
-                    && (emit_dx == 0
-                        || send_pointer_at(st.bounds, at, MOUSEEVENTF_HWHEEL, emit_dx))
+                let horizontal_wheel = accumulate_win_wheel_delta(&mut st.wheel_carry.0, dx, px);
+                let vertical_wheel = accumulate_win_wheel_delta(&mut st.wheel_carry.1, dy, py);
+                let applied = (vertical_wheel == 0
+                    || send_pointer_at(st.bounds, at, MOUSEEVENTF_WHEEL, vertical_wheel))
+                    && (horizontal_wheel == 0
+                        || send_pointer_at(st.bounds, at, MOUSEEVENTF_HWHEEL, horizontal_wheel))
                     && action
                         .restore
                         .is_none_or(|p| move_pointer(st.bounds, st.screen.clamp(p)));

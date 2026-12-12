@@ -13,7 +13,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_XBUTTONDOWN, WM_XBUTTONUP,
 };
 
-use aiter_lib::services::peer_link::kvm_pointer::{Capture, Motion, Point};
+use aiter_lib::services::peer_link::kvm_pointer::{
+    is_touching_target_edge, Capture, Motion, Point,
+};
 use aiter_lib::services::peer_link::kvm_wire::{
     KvmControlFrame, SidecarIpcFrame, MOD_CAPS_LOCK, MOD_LEFT_ALT, MOD_LEFT_CTRL, MOD_LEFT_SHIFT,
 };
@@ -38,6 +40,7 @@ fn try_edge_entry_locked(
     delta: Point,
 ) -> bool {
     if delta == Point::new(0, 0)
+        || st.session_locked
         || st.active_remote.is_some()
         || st.slave_pointer.is_some()
         || st.cursor_locked
@@ -56,7 +59,14 @@ fn try_edge_entry_locked(
         .targets
         .iter()
         .find_map(|t| Capture::enter(&st.screen, t, at, delta, Some(previous)));
-    if !st.edge_dwell.admit(now_ms(), candidate.is_some(), dwell_ms) {
+    let at_edge = st
+        .targets
+        .iter()
+        .any(|t| is_touching_target_edge(&st.screen, t, at));
+    if !st
+        .edge_dwell
+        .admit_at_edge(now_ms(), candidate.is_some(), at_edge, dwell_ms)
+    {
         return false;
     }
     let Some(capture) = candidate else {
@@ -166,24 +176,25 @@ pub(super) unsafe extern "system" fn mouse_ll_proc(
     let pending_warp = st.pending_anchor_warp;
     if let Some(capture) = st.active_remote.as_mut() {
         if msg == WM_MOUSEMOVE {
-            let (eff_dx, eff_dy) = if !pending_warp && (delta.x != 0 || delta.y != 0) {
-                g.raw_delta_x.store(0, Ordering::Release);
-                g.raw_delta_y.store(0, Ordering::Release);
-                (f64::from(delta.x), f64::from(delta.y))
-            } else if now_ms().saturating_sub(g.raw_delta_ms.load(Ordering::Acquire)) <= 80 {
-                let rx = g.raw_delta_x.swap(0, Ordering::AcqRel);
-                let ry = g.raw_delta_y.swap(0, Ordering::AcqRel);
-                if rx != 0 || ry != 0 {
-                    let factor = query_mouse_speed_factor();
-                    (f64::from(rx) * factor, f64::from(ry) * factor)
+            let (horizontal_delta, vertical_delta) =
+                if !pending_warp && (delta.x != 0 || delta.y != 0) {
+                    g.raw_delta_x.store(0, Ordering::Release);
+                    g.raw_delta_y.store(0, Ordering::Release);
+                    (f64::from(delta.x), f64::from(delta.y))
+                } else if now_ms().saturating_sub(g.raw_delta_ms.load(Ordering::Acquire)) <= 80 {
+                    let rx = g.raw_delta_x.swap(0, Ordering::AcqRel);
+                    let ry = g.raw_delta_y.swap(0, Ordering::AcqRel);
+                    if rx != 0 || ry != 0 {
+                        let factor = query_mouse_speed_factor();
+                        (f64::from(rx) * factor, f64::from(ry) * factor)
+                    } else {
+                        (0.0, 0.0)
+                    }
                 } else {
                     (0.0, 0.0)
-                }
-            } else {
-                (0.0, 0.0)
-            };
-            if eff_dx != 0.0 || eff_dy != 0.0 {
-                if let Some(motion) = capture.advance_precise(eff_dx, eff_dy) {
+                };
+            if horizontal_delta != 0.0 || vertical_delta != 0.0 {
+                if let Some(motion) = capture.advance_precise(horizontal_delta, vertical_delta) {
                     match motion {
                         Motion::Remote(pointer) => {
                             drop(st);
@@ -377,6 +388,9 @@ pub(super) unsafe extern "system" fn keyboard_ll_proc(
         return 1;
     }
 
+    if down && st.pre_entry_held_hids.contains(&hid_usage) {
+        return 1;
+    }
     if up && st.pre_entry_held_hids.remove(&hid_usage) {
         drop(st);
         if (0xE0..=0xE7).contains(&hid_usage) {
