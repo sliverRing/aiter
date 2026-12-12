@@ -81,14 +81,11 @@ fn remove_owned(path: &str, added: &str) -> (String, bool) {
         })
         .collect();
     let target = dir_key(Path::new(added.trim_matches('"')));
-    let index = entries
-        .iter()
-        .rposition(|entry| *entry == added)
-        .or_else(|| {
-            entries.iter().rposition(|entry| {
-                !entry.is_empty() && dir_key(Path::new(entry.trim_matches('"'))) == target
-            })
-        });
+    // Registration appends. Preserve earlier entries even when the appended
+    // spelling was later changed by a PATH editor.
+    let index = entries.iter().rposition(|entry| {
+        !entry.is_empty() && dir_key(Path::new(entry.trim_matches('"'))) == target
+    });
     if let Some(index) = index {
         entries.remove(index);
         (entries.join(";"), true)

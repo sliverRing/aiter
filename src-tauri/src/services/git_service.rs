@@ -694,6 +694,7 @@ mod tests {
         let dir = git_test_dir("diff_discard");
         let root_str = dir.to_string_lossy().to_string();
         run_git(&dir, &["init"]);
+        run_git(&dir, &["config", "core.autocrlf", "false"]);
         run_git(&dir, &["config", "user.email", "test@aiter.local"]);
         run_git(&dir, &["config", "user.name", "Aiter Test"]);
 
@@ -732,6 +733,7 @@ mod tests {
         let _ = fs::create_dir_all(sub_dir.join("src"));
         let _ = fs::create_dir_all(&other_dir);
         run_git(&dir, &["init"]);
+        run_git(&dir, &["config", "core.autocrlf", "false"]);
         run_git(&dir, &["config", "user.email", "test@aiter.local"]);
         run_git(&dir, &["config", "user.name", "Aiter Test"]);
 

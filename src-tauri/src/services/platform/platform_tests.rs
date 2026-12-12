@@ -39,20 +39,38 @@ fn background_commands_do_not_inherit_the_console() -> std::io::Result<()> {
         return Ok(());
     }
 
+    // The harness captures stdout and redirects stdin. chcp.com can reject such
+    // handles even with CREATE_NEW_CONSOLE. Reopen the driver's console devices
+    // for both positive controls, while the background probe keeps its own stdio.
     let chcp =
         PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_default()).join("System32/chcp.com");
+    let set_page = |page: &str| -> std::io::Result<()> {
+        let status = Command::new(&chcp)
+            .arg(page)
+            .stdin(fs::File::open("CONIN$")?)
+            .stdout(fs::OpenOptions::new().write(true).open("CONOUT$")?)
+            .status()?;
+        assert!(
+            status.success(),
+            "changing console page to {page}: {status}"
+        );
+        Ok(())
+    };
     let current_page = || -> std::io::Result<String> {
-        let output = Command::new(&chcp).output()?;
-        assert!(output.status.success());
+        let output = Command::new(&chcp)
+            .stdin(fs::File::open("CONIN$")?)
+            .output()?;
+        assert!(output.status.success(), "{output:?}");
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     };
-    assert!(Command::new(&chcp).arg("437").output()?.status.success());
+    set_page("437")?;
+    assert!(current_page()?.contains("437"));
     let _ = super::background_command(&chcp).arg("65001").output()?;
     assert!(
         current_page()?.contains("437"),
         "background child shared its parent's console"
     );
-    assert!(Command::new(&chcp).arg("65001").output()?.status.success());
+    set_page("65001")?;
     assert!(current_page()?.contains("65001"));
     println!("private console verified");
     Ok(())
@@ -98,16 +116,21 @@ fn decodes_utf8_and_parses_open_urls() {
         parse_open_url(&format!("file://{encoded_path}")),
         Some(OpenTarget::Project(cjk_dir.clone()))
     );
+    // A Windows drive requires a slash separating it from the authority.
+    let separator = if cfg!(windows) { "/" } else { "" };
     assert_eq!(
-        parse_open_url(&format!("file://localhost{encoded_path}")),
+        parse_open_url(&format!("file://localhost{separator}{encoded_path}")),
         Some(OpenTarget::Project(cjk_dir.clone()))
     );
     assert_eq!(
-        parse_open_url(&format!("file://localhost{}", cjk_dir.to_string_lossy())),
+        parse_open_url(&format!(
+            "file://localhost{separator}{}",
+            cjk_dir.to_string_lossy()
+        )),
         Some(OpenTarget::Project(cjk_dir.clone()))
     );
     assert_eq!(
-        parse_open_url(&format!("file://remote-host{encoded_path}")),
+        parse_open_url(&format!("file://remote-host{separator}{encoded_path}")),
         None
     );
     assert_eq!(parse_open_url("file:///nonexistent_aiter_xyz_999"), None);
@@ -223,9 +246,11 @@ fn installs_detects_and_uninstalls_cli_in_temp_dir() -> Result<(), AppError> {
     assert!(in_path_status.in_path);
     assert!(in_path_status.path_hint.is_none());
 
+    let login_path = std::env::join_paths([root.join("first"), bin_dir.clone(), root.join("last")])
+        .map_err(|e| AppError::new(crate::error::ErrorCode::InvalidInput, e.to_string()))?;
     let resolved_from_login_path = detect_cli_status_in(
         std::slice::from_ref(&candidate),
-        Some(&format!("/opt/homebrew/bin:{}:/usr/bin", bin_dir.display())),
+        Some(&login_path.to_string_lossy()),
     );
     assert!(resolved_from_login_path.installed);
     assert!(resolved_from_login_path.in_path);

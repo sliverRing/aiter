@@ -751,7 +751,14 @@ mod tests {
         let bin_dir = dir.join("node_modules/.bin");
         let _ = fs::create_dir_all(&bin_dir);
         let ts_bin = bin_dir.join("typescript-language-server");
-        let _ = fs::write(&ts_bin, "#!/bin/sh\nexit 0\n");
+        fs::write(&ts_bin, "#!/bin/sh\nexit 0\n")
+            .map_err(|e| AppError::new(ErrorCode::FsError, e.to_string()))?;
+        #[cfg(windows)]
+        {
+            // npm ships both an extensionless POSIX shim and the native .cmd entry.
+            fs::write(ts_bin.with_extension("cmd"), "@exit /b 0\r\n")
+                .map_err(|e| AppError::new(ErrorCode::FsError, e.to_string()))?;
+        }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -776,7 +783,20 @@ mod tests {
         let ts = items
             .iter()
             .find(|item| item.server_id == LspServerId::Typescript);
-        assert!(matches!(ts, Some(item) if item.available && item.bin_path.is_some()));
+        let detected = ts
+            .filter(|item| item.available)
+            .and_then(|item| item.bin_path.as_deref());
+        let expected = if cfg!(windows) {
+            ts_bin.with_extension("cmd")
+        } else {
+            ts_bin
+        };
+        let expected = fs::canonicalize(expected)
+            .map_err(|e| AppError::new(ErrorCode::FsError, e.to_string()))?;
+        assert_eq!(
+            detected.and_then(|path| fs::canonicalize(path).ok()),
+            Some(expected)
+        );
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())

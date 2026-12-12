@@ -228,7 +228,7 @@ mod tests {
     fn a_real_worktree_edit_refreshes_status_then_the_watcher_goes_idle(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let repo = tempfile::tempdir()?;
-        let root = std::fs::canonicalize(repo.path())?;
+        let root = super::canonicalize_clean(repo.path())?;
         assert!(crate::services::platform::background_command("git")
             .arg("init")
             .arg(&root)

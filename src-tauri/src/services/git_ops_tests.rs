@@ -17,6 +17,7 @@ fn test_repo(name: &str) -> PathBuf {
     let _ = fs::remove_dir_all(&dir);
     let _ = fs::create_dir_all(&dir);
     run_git(&dir, &["init"]);
+    run_git(&dir, &["config", "core.autocrlf", "false"]);
     run_git(&dir, &["config", "user.email", "test@aiter.local"]);
     run_git(&dir, &["config", "user.name", "Aiter Test"]);
     dir

@@ -41,10 +41,16 @@ fn merge_fallback_paths_preserves_existing_order_and_dedups() {
 #[cfg(windows)]
 #[test]
 fn windows_reads_native_path_without_invoking_a_login_shell() {
+    let inherited = std::env::var("PATH").unwrap_or_default();
+    let expected = crate::services::windows_path::refresh_native_path(&inherited);
     for shell in ["cmd.exe", "powershell.exe", "pwsh.exe"] {
         let env = super::probe_blocking(Some(shell));
         assert_eq!(env.source, crate::contracts::EnvProbeSource::Process);
-        assert_eq!(env.native_path, std::env::var("PATH").unwrap_or_default());
+        assert_eq!(env.native_path, expected);
+        assert_eq!(
+            env.env_map.get("PATH"),
+            Some(&merge_fallback_paths(&expected))
+        );
         assert_eq!(
             env.env_map
                 .keys()

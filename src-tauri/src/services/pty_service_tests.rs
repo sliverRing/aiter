@@ -24,6 +24,31 @@ impl PtyOutputSink for TestOutputSink {
     }
 }
 
+// portable-pty starts ConPTY with INHERIT_CURSOR. Act as the terminal before
+// submitting input, otherwise ConPTY waits for a cursor report and eats the command.
+#[cfg(windows)]
+fn answer_initial_cursor_query(
+    manager: &PortablePtyManager,
+    id: &str,
+    output: &Mutex<Vec<u8>>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    const QUERY: &[u8] = b"\x1b[6n";
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        if output
+            .lock()
+            .map_err(|_| "output lock")?
+            .windows(QUERY.len())
+            .any(|w| w == QUERY)
+        {
+            manager.write(id, b"\x1b[1;1R")?;
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    Err("Timed out waiting for ConPTY cursor query".into())
+}
+
 struct TestEventSink;
 impl PtyEventSink for TestEventSink {
     fn on_status(&self, _event: PtyStatusEvent) {}
@@ -179,7 +204,9 @@ fn spawns_pty_captures_output_and_cleans_up() -> Result<(), Box<dyn std::error::
         Arc::new(TestEventSink),
     )?;
 
-    manager.write(&resp.pty_id, b"echo aiter_m0_ok\r\n")?;
+    #[cfg(windows)]
+    answer_initial_cursor_query(&manager, &resp.pty_id, &output)?;
+    manager.write(&resp.pty_id, b"echo aiter_m0_ok\r")?;
 
     let deadline = Instant::now() + Duration::from_secs(4);
     let mut found = false;
@@ -332,9 +359,11 @@ fn reaps_natural_exit_reports_exit_code_and_skips_dead_write_batch_targets(
         }),
     )?;
 
+    #[cfg(windows)]
+    answer_initial_cursor_query(&manager, &resp.pty_id, &output)?;
     manager.write_batch(
         &["missing-pty".to_string(), resp.pty_id.clone()],
-        b"exit 42\r\n",
+        b"exit 42\r",
     )?;
 
     let deadline = Instant::now() + Duration::from_secs(5);

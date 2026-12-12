@@ -62,7 +62,7 @@ fn run_fixture(root: &Path, code: i32) -> Result<(), Box<dyn std::error::Error>>
     #[cfg(windows)]
     let (npm, cli) = {
         let npm = bin.join("npm.cmd");
-        fs::write(&npm, format!("@echo off\r\n(echo %~1&echo %~2&echo %~3)>args\r\necho installer-output\r\nif {code} EQU 0 echo @exit /b 0>\"%~dp0codex.cmd\"\r\nexit /b {code}\r\n"))?;
+        fs::write(&npm, format!("@echo off\r\n(echo %~1&echo %~2&echo %~3)>args\r\necho installer-output\r\nif {code} EQU 0 >\"%~dp0codex.cmd\" echo @exit /b 0\r\nexit /b {code}\r\n"))?;
         (npm, bin.join("codex.cmd"))
     };
     let search = bin.to_string_lossy().into_owned();

@@ -551,9 +551,27 @@ mod tests {
     fn installs_verifies_sha256_and_rejects_mismatch() -> Result<(), AppError> {
         let dir = std::env::temp_dir().join(format!("aiter-sidecar-{}", Uuid::new_v4()));
         fs::create_dir_all(&dir).map_err(|e| AppError::new(ErrorCode::FsError, e.to_string()))?;
-        let mock_bin = dir.join("mock-duckdb.sh");
-        fs::write(&mock_bin, "#!/bin/sh\nread line\necho '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"version\":\"DuckDB 1.1\"}}'\n")
+        // The registry installs a native .exe on Windows, so use a real executable everywhere.
+        let mock_bin = dir.join(format!("mock-duckdb{}", std::env::consts::EXE_SUFFIX));
+        let source = dir.join("mock_duckdb.rs");
+        fs::write(
+            &source,
+            r##"
+fn main() -> std::io::Result<()> {
+    std::io::stdin().read_line(&mut String::new())?;
+    println!("{}", r#"{"jsonrpc":"2.0","id":1,"result":{"version":"DuckDB 1.1"}}"#);
+    Ok(())
+}
+"##,
+        )
+        .map_err(|e| AppError::new(ErrorCode::FsError, e.to_string()))?;
+        let status = background_command("rustc")
+            .arg(&source)
+            .arg("-o")
+            .arg(&mock_bin)
+            .status()
             .map_err(|e| AppError::new(ErrorCode::FsError, e.to_string()))?;
+        assert!(status.success());
 
         let registry = SidecarRegistry::new(&dir);
         let bad = registry.install_from_source(

@@ -250,6 +250,7 @@ fn scans_antigravity_and_opencode_with_full_message_details() {
     let data = base.join("data");
     let repo = base.join("repo");
     let repo_str = repo.to_string_lossy().to_string();
+    let repo_json = serde_json::json!(repo_str);
     assert!(fs::create_dir_all(&repo).is_ok());
 
     // 1. Antigravity transcript + history.jsonl workspace hint
@@ -257,7 +258,7 @@ fn scans_antigravity_and_opencode_with_full_message_details() {
     assert!(fs::create_dir_all(&agy_logs).is_ok());
     let agy_index = home.join(".gemini/antigravity-cli/history.jsonl");
     let index_line = format!(
-        "{{\"conversationId\":\"conv-agy-1\",\"workspace\":\"{repo_str}\",\"title\":\"Antigravity Auth Audit\"}}\n"
+        "{{\"conversationId\":\"conv-agy-1\",\"workspace\":{repo_json},\"title\":\"Antigravity Auth Audit\"}}\n"
     );
     assert!(fs::write(&agy_index, index_line).is_ok());
     let agy_transcript = concat!(
@@ -345,6 +346,7 @@ fn isolates_multi_pane_antigravity_claude_and_codex_bindings_without_cross_steal
     let repo_dir = base.join("梵想/项目/demo");
     let _ = fs::create_dir_all(&repo_dir);
     let repo_str = repo_dir.to_string_lossy().to_string();
+    let repo_json = serde_json::json!(repo_str);
 
     // 1. Desktop IDE `.gemini/antigravity/brain` session MUST NEVER leak into CLI scan or bind
     let ide_logs = home.join(".gemini/antigravity/brain/ide-conv-34bf/.system_generated/logs");
@@ -371,8 +373,10 @@ fn isolates_multi_pane_antigravity_claude_and_codex_bindings_without_cross_steal
              CREATE TABLE conversation_parents (conversation_id TEXT PRIMARY KEY, parent_id TEXT NOT NULL);",
         );
         let encoded_uri = format!(
-            "[\"file://{}\"]",
+            "[\"file:///{}\"]",
             repo_str
+                .replace('\\', "/")
+                .trim_start_matches('/')
                 .replace("梵想", "%E6%A2%B5%E6%83%B3")
                 .replace("项目", "%E9%A1%B9%E7%9B%AE")
         );
@@ -430,14 +434,14 @@ fn isolates_multi_pane_antigravity_claude_and_codex_bindings_without_cross_steal
     let _ = fs::write(
         codex_dir.join("rollout-parent.jsonl"),
         format!(
-            "{{\"timestamp\":\"2026-11-27T08:01:00Z\",\"type\":\"session_meta\",\"payload\":{{\"id\":\"codex-main-1\",\"cwd\":\"{repo_str}\",\"source\":\"cli\"}}}}\n\
+            "{{\"timestamp\":\"2026-11-27T08:01:00Z\",\"type\":\"session_meta\",\"payload\":{{\"id\":\"codex-main-1\",\"cwd\":{repo_json},\"source\":\"cli\"}}}}\n\
              {{\"timestamp\":\"2026-11-27T08:01:01Z\",\"type\":\"event_msg\",\"payload\":{{\"type\":\"user_message\",\"message\":\"Fix split restore order\"}}}}\n"
         ),
     );
     let _ = fs::write(
         codex_dir.join("rollout-subagent.jsonl"),
         format!(
-            "{{\"timestamp\":\"2026-11-27T08:02:00Z\",\"type\":\"session_meta\",\"payload\":{{\"id\":\"codex-sub-99\",\"cwd\":\"{repo_str}\",\"source\":{{\"subagent\":{{\"parent_thread_id\":\"codex-main-1\"}}}}}}}}\n\
+            "{{\"timestamp\":\"2026-11-27T08:02:00Z\",\"type\":\"session_meta\",\"payload\":{{\"id\":\"codex-sub-99\",\"cwd\":{repo_json},\"source\":{{\"subagent\":{{\"parent_thread_id\":\"codex-main-1\"}}}}}}}}\n\
              {{\"timestamp\":\"2026-11-27T08:02:01Z\",\"type\":\"event_msg\",\"payload\":{{\"type\":\"user_message\",\"message\":\"Subagent internal audit\"}}}}\n"
         ),
     );
@@ -650,6 +654,7 @@ fn deletes_sessions_across_all_4_clis_with_path_guard_and_tombstone() {
     let data = base.join("data");
     let repo = base.join("repo");
     let repo_str = repo.to_string_lossy().to_string();
+    let repo_json = serde_json::json!(repo_str);
     assert!(fs::create_dir_all(&repo).is_ok());
 
     // Claude session inside ~/.claude/projects/<proj>/claude-1.jsonl
@@ -658,7 +663,7 @@ fn deletes_sessions_across_all_4_clis_with_path_guard_and_tombstone() {
     let claude_file = claude_dir.join("claude-1.jsonl");
     let _ = fs::write(
         &claude_file,
-        format!("{{\"sessionId\":\"claude-1\",\"cwd\":\"{repo_str}\",\"type\":\"user\",\"message\":{{\"content\":\"hello claude\"}},\"timestamp\":\"2026-12-03T10:00:00Z\"}}\n"),
+        format!("{{\"sessionId\":\"claude-1\",\"cwd\":{repo_json},\"type\":\"user\",\"message\":{{\"content\":\"hello claude\"}},\"timestamp\":\"2026-12-03T10:00:00Z\"}}\n"),
     );
 
     // Antigravity conversation dir inside ~/.gemini/antigravity-cli/brain/conv-del-1
@@ -667,7 +672,7 @@ fn deletes_sessions_across_all_4_clis_with_path_guard_and_tombstone() {
     let _ = fs::create_dir_all(&agy_logs);
     let _ = fs::write(
         home.join(".gemini/antigravity-cli/history.jsonl"),
-        format!("{{\"conversationId\":\"conv-del-1\",\"workspace\":\"{repo_str}\",\"title\":\"Delete Me Agy\"}}\n"),
+        format!("{{\"conversationId\":\"conv-del-1\",\"workspace\":{repo_json},\"title\":\"Delete Me Agy\"}}\n"),
     );
     let _ = fs::write(
         agy_logs.join("transcript.jsonl"),

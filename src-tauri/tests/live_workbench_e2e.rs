@@ -61,7 +61,8 @@ impl TempSandbox {
             uuid::Uuid::new_v4()
         ));
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let canon = fs::canonicalize(&dir).map_err(|e| e.to_string())?;
+        let canon =
+            aiter_lib::services::platform::canonicalize_clean(&dir).map_err(|e| e.to_string())?;
         Ok(Self { root: canon })
     }
 }
@@ -155,6 +156,7 @@ fn live_real_workspace_and_full_git_lifecycle() -> Result<(), String> {
     fs::create_dir_all(&repo_dir).map_err(|e| e.to_string())?;
     run_git_checked(&bare_remote, &["init", "--bare"])?;
     run_git_checked(&repo_dir, &["init", "-b", "main"])?;
+    run_git_checked(&repo_dir, &["config", "core.autocrlf", "false"])?;
     run_git_checked(&repo_dir, &["config", "user.email", "live@aiter.local"])?;
     run_git_checked(&repo_dir, &["config", "user.name", "Aiter Live"])?;
     let bare_str = bare_remote.to_string_lossy().to_string();
@@ -368,7 +370,15 @@ fn live_real_workspace_and_full_git_lifecycle() -> Result<(), String> {
     let collab_str = collab_dir.to_string_lossy().to_string();
     run_git_checked(
         &sandbox.root,
-        &["clone", "-b", "feat/live-sync", &bare_str, &collab_str],
+        &[
+            "clone",
+            "-c",
+            "core.autocrlf=false",
+            "-b",
+            "feat/live-sync",
+            &bare_str,
+            &collab_str,
+        ],
     )?;
     run_git_checked(&collab_dir, &["config", "user.email", "collab@aiter.local"])?;
     run_git_checked(&collab_dir, &["config", "user.name", "Collab"])?;
