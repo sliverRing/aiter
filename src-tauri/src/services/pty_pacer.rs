@@ -63,6 +63,21 @@ impl AdaptivePacer {
             }
         }
 
+        self.finish_batch(batch, now, |deadline| {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return None;
+            }
+            rx.recv_timeout(remaining).ok()
+        })
+    }
+
+    pub(super) fn finish_batch(
+        &mut self,
+        mut batch: Vec<u8>,
+        now: Instant,
+        mut wait_until: impl FnMut(Instant) -> Option<Vec<u8>>,
+    ) -> Vec<u8> {
         if self
             .last_flush_at
             .is_none_or(|prev| now.saturating_duration_since(prev) >= INTERACTIVE_IDLE_RESET)
@@ -84,20 +99,13 @@ impl AdaptivePacer {
         if should_coalesce {
             let deadline = Instant::now() + BURST_COALESCE_WINDOW;
             while batch.len() < COALESCE_MAX_BYTES {
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                if remaining.is_zero() {
+                let Some(more) = wait_until(deadline) else {
                     break;
-                }
-                match rx.recv_timeout(remaining) {
-                    Ok(more) => {
-                        self.burst_window_bytes =
-                            self.burst_window_bytes.saturating_add(more.len());
-                        batch.extend_from_slice(&more);
-                        if inspect_dec2026_boundary(&batch) == Dec2026BatchBoundary::ClosedFrame {
-                            break;
-                        }
-                    }
-                    Err(_) => break,
+                };
+                self.burst_window_bytes = self.burst_window_bytes.saturating_add(more.len());
+                batch.extend_from_slice(&more);
+                if inspect_dec2026_boundary(&batch) == Dec2026BatchBoundary::ClosedFrame {
+                    break;
                 }
             }
         }

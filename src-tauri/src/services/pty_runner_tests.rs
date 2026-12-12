@@ -8,43 +8,52 @@ fn interactive_keystroke_echo_flushes_immediately_without_coalesce_delay() {
     let started = Instant::now();
     let out = pacer.coalesce_chunk(&rx, b"a".to_vec(), started);
     assert_eq!(out, b"ab");
-    assert!(started.elapsed() < Duration::from_millis(2));
+    let mut waited = false;
+    let echo = pacer.finish_batch(b"k".to_vec(), started, |_| {
+        waited = true;
+        None
+    });
+    assert!(!waited);
+    assert_eq!(echo, b"k");
 }
 
 #[test]
 fn dec2026_open_frame_waits_briefly_and_breaks_immediately_on_frame_end() {
-    let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(16);
-    thread::spawn(move || {
-        thread::sleep(Duration::from_micros(600));
-        let _ = tx.send(b"frame-body\x1b[?2026l".to_vec());
-    });
     let mut pacer = AdaptivePacer::new();
+    let mut chunks = [
+        b"frame-body".to_vec(),
+        b"\x1b[?2026l".to_vec(),
+        b"next".to_vec(),
+    ]
+    .into_iter();
+    let mut deadlines = Vec::new();
     let started = Instant::now();
-    let out = pacer.coalesce_chunk(&rx, b"\x1b[?2026hheader-".to_vec(), started);
+    let out = pacer.finish_batch(b"\x1b[?2026hheader-".to_vec(), started, |deadline| {
+        deadlines.push(deadline);
+        chunks.next()
+    });
     assert_eq!(out, b"\x1b[?2026hheader-frame-body\x1b[?2026l");
-    assert!(started.elapsed() < Duration::from_millis(8));
+    assert_eq!(deadlines.len(), 2);
+    assert_eq!(deadlines[0], deadlines[1]);
+    assert!(deadlines[0] > started);
+    assert_eq!(chunks.next(), Some(b"next".to_vec()));
 }
 
 #[test]
 fn high_throughput_burst_coalesces_stream_and_resets_after_idle_gap() {
-    let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(16);
-    let big_first = vec![b'x'; 5 * 1024];
-    thread::spawn(move || {
-        thread::sleep(Duration::from_micros(500));
-        let _ = tx.send(b"tail".to_vec());
-    });
     let mut pacer = AdaptivePacer::new();
-    let t0 = Instant::now();
-    let merged = pacer.coalesce_chunk(&rx, big_first, t0);
+    let mut tail = Some(b"tail".to_vec());
+    let merged = pacer.finish_batch(vec![b'x'; 5 * 1024], Instant::now(), |_| tail.take());
     assert_eq!(merged.len(), 5 * 1024 + 4);
     assert!(merged.ends_with(b"tail"));
-
-    // After an idle gap >= 8ms, small interactive echo returns to 0ms fast-lane.
     let t1 = Instant::now() + Duration::from_millis(12);
-    let started_fast = Instant::now();
-    let echo = pacer.coalesce_chunk(&rx, b"k".to_vec(), t1);
+    let mut waited = false;
+    let echo = pacer.finish_batch(b"k".to_vec(), t1, |_| {
+        waited = true;
+        None
+    });
     assert_eq!(echo, b"k");
-    assert!(started_fast.elapsed() < Duration::from_millis(2));
+    assert!(!waited);
 }
 
 #[test]

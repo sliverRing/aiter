@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   abbreviatePath,
@@ -16,6 +16,22 @@ import {
 } from './templates';
 
 describe('templates helpers', () => {
+  beforeEach(() => vi.stubGlobal('navigator', { platform: 'Linux x86_64' }));
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('uses Windows shell quoting for file, image and line references on Windows', () => {
+    vi.stubGlobal('navigator', { platform: 'Win32' });
+    const rel = 'src/my file.ts';
+    const abs = 'C:/repo/src/my file.ts';
+    expect(formatFileRef('{{relPath}} ', rel, abs)).toBe('"src/my file.ts" ');
+    expect(formatImagePasteRef('path', '@{{relPath}} ', '/tmp/my shot/a.png')).toBe(
+      '"/tmp/my shot/a.png" ',
+    );
+    expect(formatLineRef('{{relPath}}:{{startLine}}-{{endLine}} ', rel, abs, 8, 5)).toBe(
+      '"src/my file.ts":5-8 ',
+    );
+  });
+
   it('formats standard and spaced paths cleanly for @-prefixed templates', () => {
     expect(formatFileRef('@{{relPath}} ', 'src/app.ts', '/repo/src/app.ts')).toBe('@src/app.ts ');
     expect(formatFileRef('@{{relPath}} ', 'src/my file.ts', '/repo/src/my file.ts')).toBe(

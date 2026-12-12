@@ -105,8 +105,11 @@ impl PtyManager for DispatcherTestPty {
     fn kill_all(&self) {}
 }
 
+type PromptHandler = Box<dyn FnOnce(String) + Send>;
+
 #[derive(Default)]
 struct MockHostBridge {
+    next_prompt: Mutex<Option<PromptHandler>>,
     emitted: Mutex<Vec<(String, OmniActionEvent)>>,
     dialogues: Mutex<Vec<(String, OmniDialoguePromptEvent)>>,
     dismissed: Mutex<Vec<(String, String)>>,
@@ -140,6 +143,9 @@ impl OmniHostBridge for MockHostBridge {
         window_label: &str,
         event: OmniDialoguePromptEvent,
     ) -> Result<(), String> {
+        if let Some(reply) = self.next_prompt.lock().map_err(|_| "prompt hook")?.take() {
+            reply(event.request_id.clone());
+        }
         if let Ok(mut g) = self.dialogues.lock() {
             g.push((window_label.to_string(), event));
         }
@@ -934,58 +940,36 @@ fn snapshot_include_all_windows_requires_l2_confirmation() -> Result<(), String>
         "got: {unapproved_all}"
     );
 
-    let before_dialogues = host.dialogues.lock().map_or(0, |g| g.len());
     let mirror = Arc::clone(&dispatcher.mirror);
-    let dialogue_reply = Arc::clone(&host);
-    let dialogue_reg = Arc::clone(&dispatcher.dialogue);
-    let approver = std::thread::spawn(move || {
-        for _ in 0..100 {
-            if let Some((_, req)) = dialogue_reply
-                .dialogues
-                .lock()
-                .ok()
-                .and_then(|g| g.get(before_dialogues).cloned())
-            {
-                mirror.sync_window(OmniWindowMirrorSyncRequest {
-                    window_label: "win-3".into(),
-                    workspace_kind: WorkspaceKind::LocalProject,
-                    project_root: None,
-                    window_focused: false,
-                    sidebar_view: "tree".into(),
-                    sidebar_collapsed: false,
-                    active_tab_id: None,
-                    tabs: vec![],
-                    panes: vec![],
-                    glass: OmniGlassSnapshot::default(),
-                    synced_at_ms: 100,
-                });
-                let _ = dialogue_reg.resolve_ask(crate::contracts::OmniDialogueReplyRequest {
-                    request_id: req.request_id,
-                    approved: true,
-                    selected_option_id: Some("allow".to_string()),
-                    selected_option_ids: vec![],
-                    text: None,
-                    grant_for_session: false,
-                    grant_scope: None,
-                });
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-    });
+    let broker = Arc::clone(&dispatcher.dialogue);
+    *host.next_prompt.lock().map_err(|_| "prompt hook")? = Some(Box::new(move |id| {
+        mirror.sync_window(OmniWindowMirrorSyncRequest {
+            window_label: "win-3".into(),
+            workspace_kind: WorkspaceKind::LocalProject,
+            project_root: None,
+            window_focused: false,
+            sidebar_view: "tree".into(),
+            sidebar_collapsed: false,
+            active_tab_id: None,
+            tabs: vec![],
+            panes: vec![],
+            glass: OmniGlassSnapshot::default(),
+            synced_at_ms: 100,
+        });
+        approve_snapshot(&broker, id);
+    }));
     let all = dispatcher.dispatch(
         host.as_ref(),
         "omni_workspace_snapshot",
         &json!({ "includeAllWindows": true }),
         &caller_meta,
     )?;
-    let _ = approver.join();
     assert_eq!(all["windows"].as_array().map(Vec::len), Some(2));
     Ok(())
 }
 
 #[test]
-fn external_snapshot_rejects_partial_approval() {
+fn external_snapshot_rejects_partial_approval() -> Result<(), String> {
     let TestHarness {
         dispatcher, host, ..
     } = setup_dispatcher();
@@ -994,39 +978,33 @@ fn external_snapshot_rejects_partial_approval() {
         ..Default::default()
     };
     let before = host.dialogues.lock().map_or(0, |g| g.len());
-    let host_clone = Arc::clone(&host);
     let broker = Arc::clone(&dispatcher.dialogue);
-    let approve_first = std::thread::spawn(move || {
-        for _ in 0..100 {
-            if let Some((_, req)) = host_clone
-                .dialogues
-                .lock()
-                .ok()
-                .and_then(|g| g.get(before).cloned())
-            {
-                let _ = broker.resolve_ask(crate::contracts::OmniDialogueReplyRequest {
-                    request_id: req.request_id,
-                    approved: true,
-                    selected_option_id: Some("allow".into()),
-                    selected_option_ids: vec![],
-                    text: None,
-                    grant_for_session: false,
-                    grant_scope: None,
-                });
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(1));
-        }
-    });
+    *host.next_prompt.lock().map_err(|_| "prompt hook")? = Some(Box::new(move |id| {
+        approve_snapshot(&broker, id);
+    }));
     let partial = dispatcher.dispatch(
         host.as_ref(),
         "omni_workspace_snapshot",
         &json!({"includeAllWindows":true}),
         &external,
     );
-    let _ = approve_first.join();
     assert!(partial.is_err_and(|err| err.contains("L2_TIMEOUT")));
     assert_eq!(host.dialogues.lock().map_or(0, |g| g.len()), before + 2);
+    Ok(())
+}
+
+fn approve_snapshot(broker: &OmniDialogueBroker, request_id: String) {
+    assert!(broker
+        .resolve_ask(OmniDialogueReplyRequest {
+            request_id,
+            approved: true,
+            selected_option_id: Some("allow".into()),
+            selected_option_ids: vec![],
+            text: None,
+            grant_for_session: false,
+            grant_scope: None,
+        })
+        .is_ok());
 }
 
 #[test]

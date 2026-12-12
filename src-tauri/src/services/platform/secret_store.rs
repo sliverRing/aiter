@@ -509,9 +509,7 @@ impl SystemWithVaultFallbackStore {
 
     #[cfg(target_os = "linux")]
     fn try_secret_tool_get(secret_ref_id: &str) -> Option<String> {
-        if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
-            return None;
-        }
+        std::env::var_os("DBUS_SESSION_BUS_ADDRESS")?;
         let out = Command::new("secret-tool")
             .args([
                 "lookup",
