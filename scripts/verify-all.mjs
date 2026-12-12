@@ -272,7 +272,11 @@ runStep('[9/10] Rust clippy check', 'cargo', [
   '-D',
   'warnings',
 ]);
-runStep('[9/10] Rust unit & integration tests', 'cargo', ['test', ...cargoManifest]);
+runStep('[9/10] Rust unit & integration tests', 'cargo', [
+  'test',
+  '--no-fail-fast',
+  ...cargoManifest,
+]);
 
 if (process.platform === 'darwin' && !process.argv.includes('--skip-e2e')) {
   runNodeBin('[10/10] Real-viewport WebKit E2E UI & CLI compatibility tests', 'playwright', [

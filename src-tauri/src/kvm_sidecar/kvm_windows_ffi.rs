@@ -679,10 +679,9 @@ pub fn release_hider_on_gui_thread(hwnd: *mut c_void) {
 mod tests {
     use super::*;
     use windows_sys::Win32::System::StationsAndDesktops::{
-        CloseDesktop, CreateDesktopW, GetThreadDesktop, SetThreadDesktop, DESKTOP_CREATEWINDOW,
-        DESKTOP_READOBJECTS, DESKTOP_WRITEOBJECTS,
+        CloseDesktop, CreateDesktopW, SetThreadDesktop, DESKTOP_CREATEWINDOW, DESKTOP_READOBJECTS,
+        DESKTOP_WRITEOBJECTS,
     };
-    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
     use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyWindow, IsWindowVisible};
 
     #[test]
@@ -692,7 +691,6 @@ mod tests {
             .encode_utf16()
             .collect();
         unsafe {
-            let original = GetThreadDesktop(GetCurrentThreadId());
             let desktop = CreateDesktopW(
                 name.as_ptr(),
                 ptr::null(),
@@ -704,28 +702,40 @@ mod tests {
             if desktop.is_null() {
                 return Err(std::io::Error::last_os_error());
             }
-            if SetThreadDesktop(desktop) == 0 {
-                let error = std::io::Error::last_os_error();
-                CloseDesktop(desktop);
-                return Err(error);
-            }
-            let hwnd = create_cursor_hider_window();
-            let mut restored = !hwnd.is_null();
-            if restored {
+            // User32 can create helper windows on the GUI thread. End the thread
+            // before closing its desktop instead of trying to rebind a live GUI thread.
+            let handle = desktop as usize;
+            let result = std::thread::spawn(move || -> std::io::Result<()> {
+                if SetThreadDesktop(handle as *mut c_void) == 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                let hwnd = create_cursor_hider_window();
+                if hwnd.is_null() {
+                    return Err(std::io::Error::last_os_error());
+                }
+                let arrow = LoadCursorW(ptr::null_mut(), IDC_ARROW);
+                assert!(!arrow.is_null());
+                SetCursor(arrow);
                 for _ in 0..2 {
                     engage_hider_on_gui_thread(hwnd, 8, 540);
-                    restored &= IsWindowVisible(hwnd) != 0 && GetCursor().is_null();
+                    assert_ne!(IsWindowVisible(hwnd), 0, "hider must be visible");
+                    assert!(GetCursor().is_null(), "cursor must be hidden");
                     release_hider_on_gui_thread(hwnd);
-                    restored &= IsWindowVisible(hwnd) == 0 && !GetCursor().is_null();
+                    assert_eq!(IsWindowVisible(hwnd), 0, "hider must be dismissed");
+                    assert!(
+                        !GetCursor().is_null(),
+                        "cursor must return without mouse movement"
+                    );
                 }
-                DestroyWindow(hwnd);
+                assert_ne!(DestroyWindow(hwnd), 0);
+                Ok(())
+            })
+            .join();
+            let closed = CloseDesktop(desktop);
+            result.unwrap_or_else(|err| std::panic::resume_unwind(err))?;
+            if closed == 0 {
+                return Err(std::io::Error::last_os_error());
             }
-            let switched_back = SetThreadDesktop(original);
-            CloseDesktop(desktop);
-            assert!(
-                switched_back != 0 && restored,
-                "hider must restore the cursor without another mouse event"
-            );
         }
         Ok(())
     }

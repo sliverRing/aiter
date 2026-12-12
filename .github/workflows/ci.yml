@@ -44,6 +44,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
+          cache-on-failure: true
           shared-key: ci-${{ matrix.os }}
 
       - name: Install frontend dependencies
