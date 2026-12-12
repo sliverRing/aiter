@@ -43,10 +43,16 @@ fn drain_console(mut reader: impl Read, writer: &Mutex<Box<dyn Write + Send>>) -
     const QUERY: &[u8] = b"\x1b[6n";
     let mut buffer = [0; 4096];
     let mut matched = 0;
+    let mut remaining = 2048;
     loop {
         let n = reader.read(&mut buffer)?;
         if n == 0 {
             return Ok(());
+        }
+        let take = remaining.min(n);
+        if take > 0 {
+            eprintln!("ConPTY: {:?}", String::from_utf8_lossy(&buffer[..take]));
+            remaining -= take;
         }
         for &byte in &buffer[..n] {
             if byte == QUERY[matched] {
@@ -154,6 +160,7 @@ if (name === 'initial') {
         ("powershell.exe", WindowsShell::PowerShell),
     ] {
         for program in ["node.exe", "fixture-cli"] {
+            eprintln!("Testing {shell} / {program}");
             let mut args = Vec::new();
             if program == "node.exe" {
                 args.push(recorder.display().to_string());

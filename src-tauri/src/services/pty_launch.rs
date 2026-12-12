@@ -328,6 +328,19 @@ pub(crate) fn build_spawn_command_with_hooks(
     if let Some(launch) = shell_launch {
         env_pairs.extend(launch.extra_env);
     }
+    // CMD interprets metacharacters in expanded %PATH% before running any
+    // conditional. Pass paths as environment data, just like COLORFGBG.
+    if req.install_recipe_id.is_none()
+        && super::shell_integration::shell_name(shell).eq_ignore_ascii_case("cmd")
+    {
+        if let Some(dir) = req
+            .env
+            .as_ref()
+            .and_then(|env| env.get("AITER_EXTRA_PATH_DIR"))
+        {
+            prepend_dir_to_path_pairs(&mut env_pairs, Path::new(dir));
+        }
+    }
     apply_omni_env_pairs(&mut env_pairs, req, extra_hook_env);
     #[cfg(windows)]
     {

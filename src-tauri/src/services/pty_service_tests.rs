@@ -87,7 +87,10 @@ fn windows_shells_open_interactively_and_keep_the_prompt_after_a_cli() -> std::i
         preset_id: None,
         command: None,
         args: None,
-        env: None,
+        env: Some(HashMap::from([
+            ("AITER_EXTRA_PATH_DIR".into(), r"C:\项目 A & B".into()),
+            ("COLORFGBG".into(), "15;0".into()),
+        ])),
         triggers: None,
         ssh_host_id: None,
         ssh_remote_dir: None,
@@ -119,7 +122,19 @@ fn windows_shells_open_interactively_and_keep_the_prompt_after_a_cli() -> std::i
             .map(|s| s.to_string_lossy())
             .collect::<Vec<_>>()
             .join(" ");
-        assert!(plain_joined.contains("AITER_EXTRA_PATH_DIR"), "{shell}");
+        if keep_open == "/k" {
+            assert!(!plain_joined.contains("%PATH%"));
+            assert_eq!(
+                plain.get_env("PATH").and_then(|s| s.to_str()),
+                Some(r"C:\项目 A & B")
+            );
+            assert_eq!(
+                plain.get_env("COLORFGBG").and_then(|s| s.to_str()),
+                Some("15;0")
+            );
+        } else {
+            assert!(plain_joined.contains("AITER_EXTRA_PATH_DIR"), "{shell}");
+        }
         assert!(plain_joined.contains("9;9;"), "{shell}");
         let mut args = ["中文 a b", "", "a\"b", "%PATH%", "!name!", "末尾\\", "a&b"]
             .map(str::to_owned)
