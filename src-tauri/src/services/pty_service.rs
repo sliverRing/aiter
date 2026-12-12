@@ -159,7 +159,7 @@ pub trait PtyManager: Send + Sync {
 
 enum SessionChild {
     Shell(Box<dyn Child + Send + Sync>),
-    Installer(Box<dyn ChildKiller + Send + Sync>),
+    KillHandle(Box<dyn ChildKiller + Send + Sync>),
 }
 
 fn exit_info(status: Option<ExitStatus>) -> (Option<i32>, Option<String>) {
@@ -328,8 +328,10 @@ impl PtyManager for PortablePtyManager {
         let child_pid = child.process_id();
         #[cfg(windows)]
         let job = child_pid.and_then(crate::services::windows_job::create_kill_on_close_for_pid);
-        let (session_child, installer) = if req.install_recipe_id.is_some() {
-            (SessionChild::Installer(child.clone_killer()), Some(child))
+        // Windows shells and installers need an independent waiter: ConPTY can
+        // hold the output pipe open until the master is dropped after process exit.
+        let (session_child, wait_child) = if cfg!(windows) || req.install_recipe_id.is_some() {
+            (SessionChild::KillHandle(child.clone_killer()), Some(child))
         } else {
             (SessionChild::Shell(child), None)
         };
@@ -358,24 +360,23 @@ impl PtyManager for PortablePtyManager {
         let triggers = compile_triggers(req.triggers.as_deref().unwrap_or(&[]));
         let sessions_ref = Arc::clone(&self.sessions);
         let eof_pty_id = pty_id.clone();
-        // ConPTY may keep its output pipe open until the host releases the pseudoconsole.
-        // Wait on the process independently; keep a separate kill handle for closing the pane.
-        let install_exit = installer.map(|mut child| {
+        let child_exit = wait_child.map(|mut child| {
             let registry = Arc::clone(&self.sessions);
             let id = pty_id.clone();
             let (tx, rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
-                let _ = tx.send(exit_info(child.wait().ok()));
+                let status = exit_info(child.wait().ok());
                 let session = registry
                     .lock()
                     .ok()
                     .and_then(|mut sessions| sessions.remove(&id));
+                let _ = tx.send(status);
                 drop(session);
             });
             rx
         });
         let on_eof = Box::new(move |sink_alive: bool| -> (Option<i32>, Option<String>) {
-            if let Some(exit) = install_exit.filter(|_| sink_alive) {
+            if let Some(exit) = child_exit.filter(|_| sink_alive) {
                 return exit.recv().unwrap_or_default();
             }
             let removed = sessions_ref
@@ -395,7 +396,7 @@ impl PtyManager for PortablePtyManager {
                 .ok()
                 .and_then(|mut child| match &mut *child {
                     SessionChild::Shell(process) => process.wait().ok(),
-                    SessionChild::Installer(_) => None,
+                    SessionChild::KillHandle(_) => None,
                 });
             exit_info(status)
         });
@@ -757,7 +758,7 @@ fn cleanup_session(session: &PtySession) {
                 let _ = process.kill();
                 let _ = process.wait();
             }
-            SessionChild::Installer(killer) => {
+            SessionChild::KillHandle(killer) => {
                 let _ = killer.kill();
             }
         }

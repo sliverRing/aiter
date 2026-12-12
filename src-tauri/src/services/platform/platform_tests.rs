@@ -42,8 +42,9 @@ fn background_commands_do_not_inherit_the_console() -> std::io::Result<()> {
     // The harness captures stdout and redirects stdin. chcp.com can reject such
     // handles even with CREATE_NEW_CONSOLE. Reopen the driver's console devices
     // for both positive controls, while the background probe keeps its own stdio.
-    let chcp =
-        PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_default()).join("System32/chcp.com");
+    let chcp = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_default())
+        .join("System32")
+        .join("chcp.com");
     let set_page = |page: &str| -> std::io::Result<()> {
         let status = Command::new(&chcp)
             .arg(page)
