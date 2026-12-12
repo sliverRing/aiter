@@ -18,14 +18,22 @@ fn background_commands_do_not_inherit_the_console() -> std::io::Result<()> {
     use windows_sys::Win32::System::Threading::CREATE_NEW_CONSOLE;
 
     const DRIVER: &str = "AITER_TEST_PRIVATE_CONSOLE";
+    const PROBE: &str = "AITER_TEST_CONSOLE_PARENT";
+    const ARGS: [&str; 3] = [
+        "--exact",
+        "services::platform::tests::background_commands_do_not_inherit_the_console",
+        "--nocapture",
+    ];
+    if let Ok(parent) = std::env::var(PROBE) {
+        let ids = crate::services::windows_job::console_process_ids()?;
+        let shares = ids.iter().any(|pid| pid.to_string() == parent);
+        println!("shares parent console: {shares}");
+        return Ok(());
+    }
     if std::env::var_os(DRIVER).is_none() {
         // Guarantee a console for the positive control, including on a headless Windows runner.
         let output = Command::new(std::env::current_exe()?)
-            .args([
-                "--exact",
-                "services::platform::tests::background_commands_do_not_inherit_the_console",
-                "--nocapture",
-            ])
+            .args(ARGS)
             .env(DRIVER, "1")
             .creation_flags(CREATE_NEW_CONSOLE)
             .show_window(0)
@@ -39,40 +47,23 @@ fn background_commands_do_not_inherit_the_console() -> std::io::Result<()> {
         return Ok(());
     }
 
-    // The harness captures stdout and redirects stdin. chcp.com can reject such
-    // handles even with CREATE_NEW_CONSOLE. Reopen the driver's console devices
-    // for both positive controls, while the background probe keeps its own stdio.
-    let chcp = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_default())
-        .join("System32")
-        .join("chcp.com");
-    let set_page = |page: &str| -> std::io::Result<()> {
-        let status = Command::new(&chcp)
-            .arg(page)
-            .stdin(fs::File::open("CONIN$")?)
-            .stdout(fs::OpenOptions::new().write(true).open("CONOUT$")?)
-            .status()?;
-        assert!(
-            status.success(),
-            "changing console page to {page}: {status}"
-        );
-        Ok(())
-    };
-    let current_page = || -> std::io::Result<String> {
-        let output = Command::new(&chcp)
-            .stdin(fs::File::open("CONIN$")?)
+    // Check membership directly. Code pages can be reset by the console host.
+    let exe = std::env::current_exe()?;
+    for (mut command, expected) in [
+        (Command::new(&exe), true),
+        (super::background_command(&exe), false),
+    ] {
+        let output = command
+            .args(ARGS)
+            .env(PROBE, std::process::id().to_string())
             .output()?;
         assert!(output.status.success(), "{output:?}");
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-    };
-    set_page("437")?;
-    assert!(current_page()?.contains("437"));
-    let _ = super::background_command(&chcp).arg("65001").output()?;
-    assert!(
-        current_page()?.contains("437"),
-        "background child shared its parent's console"
-    );
-    set_page("65001")?;
-    assert!(current_page()?.contains("65001"));
+        assert!(
+            String::from_utf8_lossy(&output.stdout)
+                .contains(&format!("shares parent console: {expected}")),
+            "{output:?}"
+        );
+    }
     println!("private console verified");
     Ok(())
 }

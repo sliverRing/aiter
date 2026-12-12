@@ -158,3 +158,23 @@ impl Drop for WindowsJobObject {
         }
     }
 }
+
+#[cfg(test)]
+pub(super) fn console_process_ids() -> std::io::Result<Vec<u32>> {
+    use windows_sys::Win32::System::Console::GetConsoleProcessList;
+    let mut ids = [0; 16];
+    // SAFETY: ids is writable for all 16 PID slots for the duration of the call.
+    let count = unsafe { GetConsoleProcessList(ids.as_mut_ptr(), 16) } as usize;
+    if count == 0 {
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() == Some(6) {
+            // ERROR_INVALID_HANDLE: the process has no console.
+            return Ok(Vec::new());
+        }
+        return Err(error);
+    }
+    Ok(ids
+        .get(..count)
+        .ok_or_else(|| std::io::Error::other("unexpected console process count"))?
+        .to_vec())
+}
