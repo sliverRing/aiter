@@ -23,8 +23,14 @@ export async function gitDiffFile(
   projectRoot: string,
   relPath: string,
   scope: GitDiffScope = 'head',
+  baseRef?: string | null,
 ): Promise<GitDiffResult> {
-  return invokeCommand<GitDiffResult>('git_diff_file', { projectRoot, relPath, scope });
+  return invokeCommand<GitDiffResult>('git_diff_file', {
+    projectRoot,
+    relPath,
+    scope,
+    baseRef: baseRef ?? null,
+  });
 }
 
 export async function gitDiscardFile(projectRoot: string, relPath: string): Promise<void> {

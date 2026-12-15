@@ -136,3 +136,45 @@ test.describe('Standalone SSH & Database Workbenches', () => {
     await expect(draftTextarea).toBeHidden();
   });
 });
+
+test.describe('Windows 菜单路由（WebKit 模拟 IPC）', () => {
+  test.use({ seedOptions: { openProjectOnBoot: false } });
+  test.beforeEach(async ({ page }) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'platform', { configurable: true, value: 'Win32' });
+    });
+  });
+
+  for (const scratch of [false, true]) {
+    test(
+      scratch ? '临时终端从文件菜单和命令面板请求独立窗口' : '欢迎页从文件菜单在当前窗口打开',
+      async ({ appPage }) => {
+        if (scratch) {
+          await appPage.goto('/?scratch=1');
+          await expect(appPage.locator('[data-workspace-main]')).toBeVisible();
+        }
+        const opens = () =>
+          appPage.evaluate(() => window.__AITER_E2E__.getDbCalls().standaloneOpens);
+        await appPage
+          .locator('[data-win-menubar]')
+          .getByRole('button', { name: '文件', exact: true })
+          .click();
+        await appPage.getByRole('menuitem', { name: '数据库工作台', exact: true }).click();
+        const toggle = appPage.locator('[data-db-terminal-toggle]');
+        if (!scratch) {
+          await expect(toggle).toBeVisible();
+          expect(await opens()).toBe(0);
+          return;
+        }
+        await expect.poll(opens).toBe(1);
+        await expect(toggle).toHaveCount(0);
+        await appPage.keyboard.press('Control+Shift+P');
+        const palette = appPage.getByRole('dialog');
+        await palette.getByRole('textbox').fill('database workbench');
+        await palette.getByRole('button', { name: /打开独立数据库工作台/ }).click();
+        await expect.poll(opens).toBe(2);
+        await expect(toggle).toHaveCount(0);
+      },
+    );
+  }
+});

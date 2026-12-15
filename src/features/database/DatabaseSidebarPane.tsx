@@ -158,7 +158,8 @@ export function DatabaseSidebarPane({ hideToolbar = false }: DatabaseSidebarPane
   };
 
   const feedTextToAi = async (text: string) => {
-    const count = injectDraftToTarget('active', text);
+    const { sent: count, failed } = await injectDraftToTarget('active', text);
+    if (failed.length) return;
     if (count > 0) {
       showToast(t('db.feedSentToast', { count }), 'info');
       window.dispatchEvent(new Event('aiter:focus-terminal'));

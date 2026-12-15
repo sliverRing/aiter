@@ -21,10 +21,11 @@ use windows_sys::Win32::System::RemoteDesktop::{
     WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION,
 };
 use windows_sys::Win32::System::StationsAndDesktops::{
-    CloseDesktop, OpenInputDesktop, DESKTOP_READOBJECTS,
+    GetThreadDesktop, GetUserObjectInformationW, UOI_IO,
 };
 use windows_sys::Win32::System::Threading::{
-    OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+    GetCurrentProcess, GetCurrentThreadId, OpenProcess, OpenProcessToken,
+    PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CAPITAL};
 use windows_sys::Win32::UI::Input::{
@@ -62,7 +63,6 @@ const WM_WTSSESSION_CHANGE_MSG: u32 = 0x02B1;
 const WM_DPICHANGED_MSG: u32 = 0x02E0;
 const WTS_SESSION_LOCK_PARAM: usize = 0x7;
 const WTS_SESSION_UNLOCK_PARAM: usize = 0x8;
-const SECURITY_MANDATORY_HIGH_RID: u32 = 0x3000;
 const ELEVATION_CACHE_TTL: Duration = Duration::from_millis(200);
 pub const WM_APP_KVM_INPUT: u32 = 0x8000 + 1;
 pub const WM_APP_KVM_RELEASE_HIDER: u32 = 0x8000 + 2;
@@ -299,11 +299,10 @@ pub fn desktop_bounds() -> WinDesktopBounds {
 
 pub fn disable_eco_qos_and_boost_hook_thread() {
     use windows_sys::Win32::System::Threading::{
-        GetCurrentProcess, GetCurrentThread, ProcessPowerThrottling, SetPriorityClass,
-        SetProcessInformation, SetThreadPriority, HIGH_PRIORITY_CLASS,
-        PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
-        PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE,
-        THREAD_PRIORITY_HIGHEST,
+        GetCurrentThread, ProcessPowerThrottling, SetPriorityClass, SetProcessInformation,
+        SetThreadPriority, HIGH_PRIORITY_CLASS, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+        PROCESS_POWER_THROTTLING_STATE, THREAD_PRIORITY_HIGHEST,
     };
     // SAFETY: Configures priority and power throttling on the current process and hook thread.
     unsafe {
@@ -354,7 +353,24 @@ pub fn live_caps_lock_on() -> bool {
     unsafe { (GetKeyState(i32::from(VK_CAPITAL)) & 1) != 0 }
 }
 
-pub fn is_foreground_elevated_or_secure_desktop(force_refresh: bool) -> bool {
+pub fn gui_desktop_has_input() -> bool {
+    let mut active = 0_i32;
+    // SAFETY: The GUI thread borrows its own desktop handle. UOI_IO writes one BOOL.
+    unsafe {
+        let desk = GetThreadDesktop(GetCurrentThreadId());
+        !desk.is_null()
+            && GetUserObjectInformationW(
+                desk,
+                UOI_IO,
+                (&raw mut active).cast(),
+                size_of::<i32>() as u32,
+                ptr::null_mut(),
+            ) != 0
+            && active != 0
+    }
+}
+
+pub fn foreground_input_blocked(force_refresh: bool) -> bool {
     // SAFETY: Checks input desktop accessibility and queries token integrity level of foreground HWND.
     unsafe {
         let fg = GetForegroundWindow();
@@ -372,17 +388,8 @@ pub fn is_foreground_elevated_or_secure_desktop(force_refresh: bool) -> bool {
                 return elevated;
             }
         }
-        let desk = OpenInputDesktop(0, 0, DESKTOP_READOBJECTS);
-        let elevated = if desk.is_null() {
-            true
-        } else {
-            let _ = CloseDesktop(desk);
-            if fg.is_null() {
-                false
-            } else {
-                probe_hwnd_elevated(fg)
-            }
-        };
+        let elevated =
+            !gui_desktop_has_input() || (!fg.is_null() && foreground_exceeds_integrity(fg));
         ELEVATION_CACHE.with(|cell| {
             *cell.borrow_mut() = Some((fg, now, elevated));
         });
@@ -390,7 +397,7 @@ pub fn is_foreground_elevated_or_secure_desktop(force_refresh: bool) -> bool {
     }
 }
 
-unsafe fn probe_hwnd_elevated(hwnd: HWND) -> bool {
+unsafe fn foreground_exceeds_integrity(hwnd: HWND) -> bool {
     let mut pid: u32 = 0;
     let _ = unsafe { GetWindowThreadProcessId(hwnd, &raw mut pid) };
     if pid == 0 {
@@ -400,12 +407,27 @@ unsafe fn probe_hwnd_elevated(hwnd: HWND) -> bool {
     if proc_handle.is_null() {
         return unsafe { GetLastError() } == ERROR_ACCESS_DENIED;
     }
-    let mut token: HANDLE = ptr::null_mut();
-    if unsafe { OpenProcessToken(proc_handle, TOKEN_QUERY, &raw mut token) } == 0 {
-        let denied = unsafe { GetLastError() } == ERROR_ACCESS_DENIED;
-        let _ = unsafe { CloseHandle(proc_handle) };
-        return denied;
+    // Compare actual integrity levels. Two already-equal processes are not a UIPI mismatch.
+    let target = unsafe { process_integrity(proc_handle) };
+    let _ = unsafe { CloseHandle(proc_handle) };
+    let own = unsafe { process_integrity(GetCurrentProcess()) };
+    match (target, own) {
+        (Some(foreground), Some(current)) => foreground > current,
+        _ => true,
     }
+}
+
+unsafe fn process_integrity(process: HANDLE) -> Option<u32> {
+    let mut token: HANDLE = ptr::null_mut();
+    if unsafe { OpenProcessToken(process, TOKEN_QUERY, &raw mut token) } == 0 {
+        return None;
+    }
+    let level = unsafe { token_integrity(token) };
+    let _ = unsafe { CloseHandle(token) };
+    level
+}
+
+unsafe fn token_integrity(token: HANDLE) -> Option<u32> {
     let mut needed: u32 = 0;
     let _ = unsafe {
         GetTokenInformation(
@@ -416,48 +438,40 @@ unsafe fn probe_hwnd_elevated(hwnd: HWND) -> bool {
             &raw mut needed,
         )
     };
-    let elevated = if needed as usize >= size_of::<TOKEN_MANDATORY_LABEL>() && needed <= 1024 {
-        let mut buf = vec![0_u8; needed as usize];
-        if unsafe {
-            GetTokenInformation(
-                token,
-                TokenIntegrityLevel,
-                buf.as_mut_ptr().cast::<c_void>(),
-                needed,
-                &raw mut needed,
-            )
-        } != 0
-        {
-            // SAFETY: Buffer is at least size_of::<TOKEN_MANDATORY_LABEL>() bytes as verified above.
-            let tml =
-                unsafe { std::ptr::read_unaligned(buf.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()) };
-            let sid = tml.Label.Sid;
-            if sid.is_null() {
-                false
-            } else {
-                let count_ptr = unsafe { GetSidSubAuthorityCount(sid) };
-                if count_ptr.is_null() || unsafe { *count_ptr } == 0 {
-                    false
-                } else {
-                    let count = u32::from(unsafe { *count_ptr });
-                    let rid_ptr = unsafe { GetSidSubAuthority(sid, count - 1) };
-                    !rid_ptr.is_null() && unsafe { *rid_ptr } >= SECURITY_MANDATORY_HIGH_RID
-                }
-            }
-        } else {
-            false
+    if (needed as usize) < size_of::<TOKEN_MANDATORY_LABEL>() || needed > 1024 {
+        return None;
+    }
+    let mut buf = vec![0_u8; needed as usize];
+    if unsafe {
+        GetTokenInformation(
+            token,
+            TokenIntegrityLevel,
+            buf.as_mut_ptr().cast(),
+            needed,
+            &raw mut needed,
+        )
+    } == 0
+    {
+        return None;
+    }
+    // SAFETY: The successful token query provides a label and SID backed by buf.
+    unsafe {
+        let sid = ptr::read_unaligned(buf.as_ptr().cast::<TOKEN_MANDATORY_LABEL>())
+            .Label
+            .Sid;
+        if sid.is_null() {
+            return None;
         }
-    } else {
-        false
-    };
-    let _ = unsafe { CloseHandle(token) };
-    let _ = unsafe { CloseHandle(proc_handle) };
-    elevated
+        let count = *GetSidSubAuthorityCount(sid).as_ref()?;
+        GetSidSubAuthority(sid, u32::from(count.checked_sub(1)?))
+            .as_ref()
+            .copied()
+    }
 }
 
-pub fn reregister_raw_input(hwnd: *mut c_void) {
+pub fn reregister_raw_input(hwnd: *mut c_void) -> bool {
     if hwnd.is_null() {
-        return;
+        return false;
     }
     let rid = RAWINPUTDEVICE {
         usUsagePage: 0x01,
@@ -466,9 +480,7 @@ pub fn reregister_raw_input(hwnd: *mut c_void) {
         hwndTarget: hwnd,
     };
     // SAFETY: Registers mouse raw input sink on the hider window after session unlock or init.
-    unsafe {
-        let _ = RegisterRawInputDevices(&raw const rid, 1, size_of::<RAWINPUTDEVICE>() as u32);
-    }
+    unsafe { RegisterRawInputDevices(&raw const rid, 1, size_of::<RAWINPUTDEVICE>() as u32) != 0 }
 }
 
 pub fn hide_hider_window_any_thread(hwnd: *mut c_void) {
@@ -548,10 +560,14 @@ unsafe extern "system" fn hider_wnd_proc(
             crate::kvm_windows::engage_anchor_on_gui_thread(hwnd);
             0
         }
+        crate::kvm_windows::WM_DESKTOP_CHANGED => {
+            crate::kvm_windows::desktop_changed(true);
+            0
+        }
         WM_WTSSESSION_CHANGE_MSG => {
             match wparam {
-                WTS_SESSION_LOCK_PARAM => crate::kvm_windows::on_session_locked(),
-                WTS_SESSION_UNLOCK_PARAM => crate::kvm_windows::on_session_unlocked(hwnd),
+                WTS_SESSION_LOCK_PARAM => crate::kvm_windows::desktop_changed(false),
+                WTS_SESSION_UNLOCK_PARAM => crate::kvm_windows::desktop_changed(true),
                 _ => {}
             }
             0
@@ -619,7 +635,6 @@ pub fn create_cursor_hider_window() -> *mut c_void {
         );
         if !hwnd.is_null() {
             let _ = SetLayeredWindowAttributes(hwnd, 0, 1, LWA_ALPHA_FLAG);
-            reregister_raw_input(hwnd);
             let _ = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
         }
         hwnd
@@ -678,6 +693,13 @@ pub fn release_hider_on_gui_thread(hwnd: *mut c_void) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn current_process_integrity_can_be_read() {
+        // SAFETY: The pseudo handle belongs to this process and must not be closed.
+        assert!(unsafe { process_integrity(GetCurrentProcess()) }.is_some());
+    }
+
     use windows_sys::Win32::System::StationsAndDesktops::{
         CloseDesktop, CreateDesktopW, SetThreadDesktop, DESKTOP_CREATEWINDOW, DESKTOP_READOBJECTS,
         DESKTOP_WRITEOBJECTS,
@@ -709,6 +731,11 @@ mod tests {
                 if SetThreadDesktop(handle as *mut c_void) == 0 {
                     return Err(std::io::Error::last_os_error());
                 }
+                assert!(
+                    !gui_desktop_has_input(),
+                    "inactive desktop must never accept remote input"
+                );
+                assert!(foreground_input_blocked(true));
                 let hwnd = create_cursor_hider_window();
                 if hwnd.is_null() {
                     return Err(std::io::Error::last_os_error());

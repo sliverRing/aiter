@@ -1,5 +1,5 @@
-import { formatAppError, translate, useI18nStore } from '@/core/i18n';
-import { normalizeIpcError, ptyWrite, ptyWriteBatch } from '@/core/ipc';
+import { translate, useI18nStore } from '@/core/i18n';
+import { ptyWrite } from '@/core/ipc';
 import { showToast } from '@/core/toast';
 import {
   formatCodeSnippet,
@@ -11,23 +11,13 @@ import {
 import { useDraftStore } from './draftStore';
 import { collectLeafPaneIds } from './splitTree';
 import { isRemoteSshPane, type PaneModel, type TerminalTab } from './storeHelpers';
-import { focusPaneDomSync, formatShellCdCommand } from './xtermHelpers';
+import { focusPaneDomSync, formatShellCdCommand, writePtyChecked } from './xtermHelpers';
 
 const encoder = new TextEncoder();
 
-function handleInjectWriteError(err: unknown): void {
-  const appErr = normalizeIpcError(err);
-  if (appErr.code !== 'PTY_NOT_FOUND') {
-    showToast(formatAppError(appErr, translate()), 'error');
-  }
-}
-
-function writePtyChecked(ptyId: string, bytes: Uint8Array): void {
-  void ptyWrite(ptyId, bytes).catch(handleInjectWriteError);
-}
-
-function writePtyBatchChecked(ptyIds: string[], bytes: Uint8Array): void {
-  void ptyWriteBatch(ptyIds, bytes).catch(handleInjectWriteError);
+interface Delivery {
+  sent: number;
+  failed: string[];
 }
 
 export interface TerminalInjectHostState {
@@ -38,8 +28,6 @@ export interface TerminalInjectHostState {
   selectTab: (tabId: string) => void;
   focusPane: (paneId: string) => void;
   injectPathToPane: (paneId: string, relPath: string, absPath: string) => boolean;
-  sendBracketedTextToActivePane: (text: string) => boolean;
-  broadcastBracketedTextToActiveTab: (text: string, includeRemoteSsh?: boolean) => number;
 }
 
 export interface TerminalInjectActions {
@@ -52,7 +40,7 @@ export interface TerminalInjectActions {
     startLine: number,
     endLine: number,
     includeRemoteSsh?: boolean,
-  ) => number;
+  ) => Promise<number>;
   injectSnippetToTarget: (
     target: 'active' | 'all' | string,
     relPath: string,
@@ -60,17 +48,16 @@ export interface TerminalInjectActions {
     endLine: number,
     code: string,
     includeRemoteSsh?: boolean,
-  ) => number;
+  ) => Promise<number>;
   countActiveTabBroadcastTargets: () => { localRunning: number; remoteSshRunning: number };
-  sendBracketedTextToActivePane: (text: string) => boolean;
   writeRawToActivePane: (text: string) => boolean;
   cdActivePaneToDir: (dirPath: string) => boolean;
-  broadcastBracketedTextToActiveTab: (text: string, includeRemoteSsh?: boolean) => number;
   injectDraftToTarget: (
     target: 'active' | 'all' | string,
     text: string,
     includeRemoteSsh?: boolean,
-  ) => number;
+    retryPaneIds?: string[],
+  ) => Promise<Delivery>;
   diagnoseFailedCommand: (
     sourcePaneId: string,
     command: string,
@@ -91,6 +78,78 @@ export function createTerminalInjectActions<T extends TerminalInjectHostState>(
   get: () => T,
 ): TerminalInjectActions {
   const setHost = set as unknown as SetTerminalInjectState;
+
+  const deliver = async (
+    target: string,
+    includeRemoteSsh: boolean,
+    payload: Uint8Array | ((pane: PaneModel) => Uint8Array),
+    hint?: string,
+    retryPaneIds?: string[],
+  ): Promise<Delivery> => {
+    const { tabs, activeTabId, panes, markPaneUserInput } = get();
+    const tab = tabs.find((item) => item.id === activeTabId);
+    const leafIds = tab ? collectLeafPaneIds(tab.root) : [];
+    const ids =
+      target === 'all'
+        ? (retryPaneIds ?? leafIds)
+        : target === 'active'
+          ? [tab?.focusedPaneId]
+          : [target];
+    const targets = ids.flatMap((id) => {
+      const pane = id ? panes[id] : null;
+      if (!pane?.ptyId || pane.mode !== 'terminal') return [];
+      if (
+        target === 'all' &&
+        (!leafIds.includes(pane.id) || (!includeRemoteSsh && isRemoteSshPane(pane)))
+      )
+        return [];
+      return [{ pane, ptyId: pane.ptyId }];
+    });
+    const unavailable =
+      retryPaneIds?.filter((id) => !targets.some(({ pane }) => pane.id === id)) ?? [];
+    const results = await Promise.allSettled(
+      targets.map(async ({ pane, ptyId }) => {
+        markPaneUserInput(pane.id);
+        await ptyWrite(ptyId, typeof payload === 'function' ? payload(pane) : payload);
+      }),
+    );
+    const failed = targets.filter((_, i) => results[i]?.status === 'rejected');
+    const sent = targets.length - failed.length;
+    if (failed.length || unavailable.length) {
+      const names = failed.map(({ pane }) => {
+        const index = leafIds.indexOf(pane.id);
+        return index < 0 ? pane.title : `#${index + 1} ${pane.title}`;
+      });
+      if (unavailable.length)
+        names.push(translate()('draft.unavailable', { count: unavailable.length }));
+      showToast(
+        translate()('draft.deliveryFailed', { count: sent, names: names.join(', ') }),
+        'error',
+      );
+    }
+    if (sent && hint) {
+      setHost((s) => {
+        const next = { ...s.panes };
+        for (const item of targets) {
+          const current = next[item.pane.id];
+          if (current?.ptyId === item.ptyId && !failed.includes(item)) {
+            next[current.id] = { ...current, pendingPromptHint: hint };
+          }
+        }
+        return { panes: next };
+      });
+    }
+    if (
+      !hint &&
+      sent &&
+      target !== 'all' &&
+      target !== 'active' &&
+      get().activeTabId === activeTabId
+    ) {
+      get().focusPane(target);
+    }
+    return { sent, failed: [...failed.map(({ pane }) => pane.id), ...unavailable] };
+  };
 
   return {
     injectPathToPane: (paneId, relPath, absPath) => {
@@ -116,7 +175,7 @@ export function createTerminalInjectActions<T extends TerminalInjectHostState>(
       return get().injectPathToPane(activeTab.focusedPaneId, relPath, absPath);
     },
 
-    injectLineRefToTarget: (
+    injectLineRefToTarget: async (
       target,
       relPath,
       absPath,
@@ -135,46 +194,14 @@ export function createTerminalInjectActions<T extends TerminalInjectHostState>(
           .insertIntoDraft(formatLineRef(tpl, relPath, absPath, startLine, endLine));
         return 1;
       }
-      if (!activeTab) return 0;
-      const candidateIds =
-        target === 'all'
-          ? collectLeafPaneIds(activeTab.root)
-          : target === 'active'
-            ? [activeTab.focusedPaneId]
-            : [target];
-      const targetPanes = candidateIds
-        .map((id) => panesMap[id])
-        .filter(
-          (p): p is PaneModel =>
-            Boolean(p && p.mode === 'terminal' && p.ptyId) &&
-            (target !== 'all' || includeRemoteSsh || !isRemoteSshPane(p)),
-        );
-      if (targetPanes.length === 0) return 0;
-
-      const byPayload = new Map<string, string[]>();
-      for (const p of targetPanes) {
-        const tpl = p.launchSpec?.lineRefTemplate ?? '{{relPath}}:{{startLine}}-{{endLine}} ';
-        const text = formatLineRef(tpl, relPath, absPath, startLine, endLine);
-        const bucket = byPayload.get(text) ?? [];
-        if (p.ptyId) bucket.push(p.ptyId);
-        byPayload.set(text, bucket);
-        get().markPaneUserInput(p.id);
-      }
-      for (const [text, ptyIds] of byPayload.entries()) {
-        const bytes = encoder.encode(text);
-        if (ptyIds.length === 1 && ptyIds[0]) {
-          writePtyChecked(ptyIds[0], bytes);
-        } else if (ptyIds.length > 1) {
-          writePtyBatchChecked(ptyIds, bytes);
-        }
-      }
-      if (target !== 'all' && target !== 'active' && targetPanes[0]) {
-        get().focusPane(targetPanes[0].id);
-      }
-      return targetPanes.length;
+      const result = await deliver(target, includeRemoteSsh, (pane) => {
+        const tpl = pane.launchSpec?.lineRefTemplate ?? '{{relPath}}:{{startLine}}-{{endLine}} ';
+        return encoder.encode(formatLineRef(tpl, relPath, absPath, startLine, endLine));
+      });
+      return result.sent;
     },
 
-    injectSnippetToTarget: (
+    injectSnippetToTarget: async (
       target,
       relPath,
       startLine,
@@ -187,36 +214,12 @@ export function createTerminalInjectActions<T extends TerminalInjectHostState>(
         useDraftStore.getState().insertIntoDraft(formatted);
         return 1;
       }
-      const activeTab = get().tabs.find((t) => t.id === get().activeTabId);
-      if (!activeTab) return 0;
-      const panesMap = get().panes;
-      const candidateIds =
-        target === 'all'
-          ? collectLeafPaneIds(activeTab.root)
-          : target === 'active'
-            ? [activeTab.focusedPaneId]
-            : [target];
-      const targetPanes = candidateIds
-        .map((id) => panesMap[id])
-        .filter(
-          (p): p is PaneModel =>
-            Boolean(p && p.mode === 'terminal' && p.ptyId) &&
-            (target !== 'all' || includeRemoteSsh || !isRemoteSshPane(p)),
-        );
-      if (targetPanes.length === 0) return 0;
-
-      const bytes = encoder.encode(wrapBracketedPaste(formatted));
-      const ptyIds = targetPanes.map((p) => p.ptyId).filter((id): id is string => Boolean(id));
-      for (const p of targetPanes) get().markPaneUserInput(p.id);
-      if (ptyIds.length === 1 && ptyIds[0]) {
-        writePtyChecked(ptyIds[0], bytes);
-      } else if (ptyIds.length > 1) {
-        writePtyBatchChecked(ptyIds, bytes);
-      }
-      if (target !== 'all' && target !== 'active' && targetPanes[0]) {
-        get().focusPane(targetPanes[0].id);
-      }
-      return targetPanes.length;
+      const result = await deliver(
+        target,
+        includeRemoteSsh,
+        encoder.encode(wrapBracketedPaste(formatted)),
+      );
+      return result.sent;
     },
 
     countActiveTabBroadcastTargets: () => {
@@ -233,24 +236,6 @@ export function createTerminalInjectActions<T extends TerminalInjectHostState>(
         }
       }
       return { localRunning, remoteSshRunning };
-    },
-
-    sendBracketedTextToActivePane: (text) => {
-      const activeTab = get().tabs.find((t) => t.id === get().activeTabId);
-      const pane = activeTab ? get().panes[activeTab.focusedPaneId] : undefined;
-      if (!pane?.ptyId || pane.mode !== 'terminal') return false;
-      writePtyChecked(pane.ptyId, encoder.encode(wrapBracketedPaste(text)));
-      const cleanHint = text.replace(/\s+/g, ' ').trim().slice(0, 80);
-      if (cleanHint) {
-        setHost((s) => {
-          const cur = s.panes[pane.id];
-          return cur
-            ? { panes: { ...s.panes, [pane.id]: { ...cur, pendingPromptHint: cleanHint } } }
-            : s;
-        });
-      }
-      get().markPaneUserInput(pane.id);
-      return true;
     },
 
     writeRawToActivePane: (text) => {
@@ -275,60 +260,14 @@ export function createTerminalInjectActions<T extends TerminalInjectHostState>(
       return true;
     },
 
-    broadcastBracketedTextToActiveTab: (text, includeRemoteSsh = false) => {
-      const activeTab = get().tabs.find((t) => t.id === get().activeTabId);
-      if (!activeTab) return 0;
-      const panes = get().panes;
-      const ptyIds: string[] = [];
-      const hitPaneIds: string[] = [];
-      for (const id of collectLeafPaneIds(activeTab.root)) {
-        const p = panes[id];
-        if (p?.mode === 'terminal' && p.ptyId && (includeRemoteSsh || !isRemoteSshPane(p))) {
-          ptyIds.push(p.ptyId);
-          hitPaneIds.push(p.id);
-          get().markPaneUserInput(p.id);
-        }
-      }
-      if (ptyIds.length === 0) return 0;
-      const cleanHint = text.replace(/\s+/g, ' ').trim().slice(0, 80);
-      if (cleanHint) {
-        setHost((s) => {
-          const nextPanes = { ...s.panes };
-          for (const pid of hitPaneIds) {
-            const cur = nextPanes[pid];
-            if (cur) nextPanes[pid] = { ...cur, pendingPromptHint: cleanHint };
-          }
-          return { panes: nextPanes };
-        });
-      }
-      writePtyBatchChecked(ptyIds, encoder.encode(wrapBracketedPaste(text)));
-      return ptyIds.length;
-    },
-
-    injectDraftToTarget: (target, text, includeRemoteSsh = false) => {
-      if (target === 'all') {
-        return get().broadcastBracketedTextToActiveTab(text, includeRemoteSsh);
-      }
-      if (target === 'active') {
-        return get().sendBracketedTextToActivePane(text) ? 1 : 0;
-      }
-      const pane = get().panes[target];
-      if (pane?.mode === 'terminal' && pane.ptyId) {
-        writePtyChecked(pane.ptyId, encoder.encode(wrapBracketedPaste(text)));
-        const cleanHint = text.replace(/\s+/g, ' ').trim().slice(0, 80);
-        if (cleanHint) {
-          setHost((s) => {
-            const cur = s.panes[target];
-            return cur
-              ? { panes: { ...s.panes, [target]: { ...cur, pendingPromptHint: cleanHint } } }
-              : s;
-          });
-        }
-        get().markPaneUserInput(pane.id);
-        return 1;
-      }
-      return 0;
-    },
+    injectDraftToTarget: (target, text, includeRemoteSsh = false, retryPaneIds) =>
+      deliver(
+        target,
+        includeRemoteSsh,
+        encoder.encode(wrapBracketedPaste(text)),
+        text.replace(/\s+/g, ' ').trim().slice(0, 80),
+        retryPaneIds,
+      ),
 
     diagnoseFailedCommand: (sourcePaneId, command, exitCode, output, cwd) => {
       const { tabs, activeTabId, panes } = get();

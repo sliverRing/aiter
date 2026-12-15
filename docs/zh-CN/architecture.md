@@ -45,7 +45,7 @@ src-tauri/src/
 ├── error.rs         # 统一结构化错误码 ErrorCode 与 AppError
 ├── commands/        # Tauri IPC 命令入口层（薄封装：参数解包、窗口路由、转调 services）
 ├── services/        # 纯领域服务层：PTY、FS、Git、LSP、SSH/SFTP、DB、历史快照、平台能力
-└── bin/aiter_mcp.rs # 独立只读数据库 MCP stdio 可执行入口
+└── bin/aiter_mcp.rs # 数据库只读与 Omni MCP stdio 入口
 ```
 
 - `services/` 保持领域逻辑纯粹，不直接耦合前端视图细节；所有 IPC 命令统一返回 `Result<T, AppError>`，拒绝裸抛非结构化字符串错误。

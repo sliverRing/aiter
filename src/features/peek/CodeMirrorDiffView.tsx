@@ -14,6 +14,7 @@ export interface CodeMirrorDiffViewProps {
   originalContent: string;
   modifiedContent: string;
   diffLayout: PeekDiffLayout;
+  focusEndLine?: number | null | undefined;
   focusLine?: number | null | undefined;
   focusNonce?: number | undefined;
   onSelectionChange: (selection: PeekSelection | null) => void;
@@ -25,6 +26,7 @@ export function CodeMirrorDiffView({
   modifiedContent,
   diffLayout,
   focusLine = null,
+  focusEndLine,
   focusNonce = 0,
   onSelectionChange,
 }: CodeMirrorDiffViewProps) {
@@ -116,8 +118,17 @@ export function CodeMirrorDiffView({
     if (!targetView || !focusLine || focusLine < 1 || focusNonce <= 0) return;
     const clamped = Math.min(focusLine, targetView.state.doc.lines);
     const pos = targetView.state.doc.line(clamped).from;
-    targetView.dispatch({ effects: EditorView.scrollIntoView(pos, { y: 'center' }) });
-  }, [targetView, focusLine, focusNonce]);
+    targetView.dispatch({
+      selection: {
+        anchor: pos,
+        head:
+          focusEndLine && focusEndLine >= clamped
+            ? targetView.state.doc.line(Math.min(focusEndLine, targetView.state.doc.lines)).to
+            : pos,
+      },
+      effects: EditorView.scrollIntoView(pos, { y: 'center' }),
+    });
+  }, [targetView, focusLine, focusEndLine, focusNonce]);
 
   return <div ref={hostRef} className="peek-cm-host" />;
 }

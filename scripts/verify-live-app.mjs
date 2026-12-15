@@ -40,69 +40,66 @@ function runChecked(label, cmd, args, opts = {}) {
   return res;
 }
 
-async function verifyMcpSidecar(mcpBin) {
+function verifyMcpSidecar(mcpBin) {
   console.log('\n==> [3/4] Verifying bundled aiter-mcp JSON-RPC stdio server...');
   const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), 'aiter-mcp-live-'));
   try {
-    await new Promise((resolve, reject) => {
-      const child = spawn(mcpBin, [], {
-        env: { ...process.env, HOME: tempHome },
-        stdio: ['pipe', 'pipe', 'pipe'],
-      });
-      let stdout = '';
-      let stderr = '';
-      const timer = setTimeout(() => {
-        child.kill('SIGKILL');
-        reject(new Error(`aiter-mcp timed out. stderr=${stderr}`));
-      }, 6000);
-
-      child.stdout.on('data', (chunk) => {
-        stdout += chunk.toString('utf8');
-        const lines = stdout.split('\n').filter((l) => l.trim().length > 0);
-        if (lines.length >= 2) {
-          clearTimeout(timer);
-          child.stdin.end();
-          try {
-            const initResp = JSON.parse(lines[0]);
-            const toolsResp = JSON.parse(lines[1]);
-            const tools = toolsResp?.result?.tools ?? [];
-            if (!initResp?.result?.serverInfo || !Array.isArray(tools) || tools.length === 0) {
-              reject(new Error(`Unexpected MCP payload: ${stdout}`));
-              return;
-            }
-            console.log(`    aiter-mcp OK (${tools.length} tools advertised over stdio).`);
-            resolve();
-          } catch (err) {
-            reject(err);
-          }
-        }
-      });
-      child.stderr.on('data', (chunk) => {
-        stderr += chunk.toString('utf8');
-      });
-      child.on('error', (err) => {
-        clearTimeout(timer);
-        reject(err);
-      });
-
-      const reqs = [
-        {
-          jsonrpc: '2.0',
-          id: 1,
-          method: 'initialize',
-          params: {
-            protocolVersion: '2024-11-05',
-            capabilities: {},
-            clientInfo: { name: 'live-verifier', version: '0.0.1' },
-          },
+    const env = { ...process.env, HOME: tempHome, USERPROFILE: tempHome, AITER_DATA_DIR: tempHome };
+    for (const key of Object.keys(env)) {
+      if (key.startsWith('AITER_') && key !== 'AITER_DATA_DIR') delete env[key];
+    }
+    const profiles = [
+      { args: [], omni: true, db: false },
+      { args: ['--workbench'], omni: false, db: true },
+      { args: ['--project-root', tempHome], omni: false, db: true },
+      { args: ['--omni', '--project-root', tempHome], omni: true, db: true },
+    ];
+    const messages = [
+      {
+        id: 1,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2025-03-26',
+          capabilities: {},
+          clientInfo: { name: 'live-verifier', version: '1' },
         },
-        { jsonrpc: '2.0', method: 'notifications/initialized', params: {} },
-        { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} },
-      ];
-      for (const r of reqs) {
-        child.stdin.write(`${JSON.stringify(r)}\n`);
+      },
+      { method: 'notifications/initialized' },
+      { id: 2, method: 'tools/list' },
+      [
+        { jsonrpc: '2.0', id: 3, method: 'ping' },
+        { jsonrpc: '2.0', id: 4, method: 'ping' },
+      ],
+    ];
+    const input = `${messages
+      .map((m) => JSON.stringify(Array.isArray(m) ? m : { jsonrpc: '2.0', ...m }))
+      .join('\n')}\n`;
+    for (const { args, omni, db } of profiles) {
+      const result = spawnSync(mcpBin, args, { env, input, encoding: 'utf8', timeout: 6000 });
+      if (result.status !== 0) throw new Error(result.error?.message ?? result.stderr);
+      const [init, list, batch] = result.stdout
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line));
+      const tools = list?.result?.tools ?? [];
+      const dbCount = tools.filter((t) => t.name.startsWith('db_')).length;
+      const omniCount = tools.filter((t) => t.name.startsWith('omni_')).length;
+      if (
+        init?.result?.protocolVersion !== '2025-03-26' ||
+        Boolean(init.result.capabilities.resources) !== omni ||
+        dbCount !== (db ? 4 : 0) ||
+        (omni ? omniCount === 0 : omniCount !== 0) ||
+        tools.length !== dbCount + omniCount ||
+        !Array.isArray(batch) ||
+        batch.length !== 2 ||
+        ![3, 4].every((id) => batch.some((r) => r.id === id && r.result))
+      ) {
+        throw new Error(`Unexpected MCP response for ${args[0] ?? 'default'}`);
       }
-    });
+      console.log(
+        `    aiter-mcp ${args.join(' ') || 'default'} OK (${omniCount} Omni, ${dbCount} DB)`,
+      );
+    }
   } finally {
     fs.rmSync(tempHome, { recursive: true, force: true });
   }
@@ -145,10 +142,17 @@ async function verifyLiveAppLaunch(appExecutable, shouldKeepOpen = keepOpen) {
   const tempHome = shouldKeepOpen
     ? null
     : fs.mkdtempSync(path.join(os.tmpdir(), 'aiter-live-app-'));
+  const env = { ...process.env };
+  if (tempHome) {
+    for (const key of Object.keys(env)) {
+      if (key.startsWith('AITER_')) delete env[key];
+    }
+    Object.assign(env, { HOME: tempHome, USERPROFILE: tempHome, AITER_DATA_DIR: tempHome });
+  }
   const child = spawn(appExecutable, [ROOT_DIR], {
     cwd: ROOT_DIR,
     detached: shouldKeepOpen,
-    env: tempHome ? { ...process.env, HOME: tempHome } : process.env,
+    env,
     stdio: shouldKeepOpen ? 'ignore' : ['ignore', 'pipe', 'pipe'],
   });
   let stderr = '';
@@ -284,7 +288,7 @@ export async function runLiveVerification() {
       detail: 'verified',
     });
 
-    await verifyMcpSidecar(mcpBin);
+    verifyMcpSidecar(mcpBin);
     stages.push({
       id: '3/4',
       name: 'Bundled aiter-mcp stdio probe',
@@ -309,7 +313,7 @@ export async function runLiveVerification() {
     const exeExt = process.platform === 'win32' ? '.exe' : '';
     const releaseMcp = path.join(ROOT_DIR, 'src-tauri', 'target', 'release', `aiter-mcp${exeExt}`);
     if (fs.existsSync(releaseMcp)) {
-      await verifyMcpSidecar(releaseMcp);
+      verifyMcpSidecar(releaseMcp);
       stages.push({
         id: '3/4',
         name: 'Release aiter-mcp stdio probe',

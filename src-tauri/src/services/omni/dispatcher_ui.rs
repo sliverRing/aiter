@@ -18,7 +18,7 @@ use super::dispatcher::{
 
 const DEFAULT_DIALOGUE_TIMEOUT_SECS: u64 = 300;
 const MIN_DIALOGUE_TIMEOUT_SECS: u64 = 5;
-const MAX_DIALOGUE_TIMEOUT_SECS: u64 = 600;
+use super::MAX_DIALOGUE_TIMEOUT_SECS;
 
 fn parse_dialogue_kind(raw: Option<&str>) -> Result<OmniDialogueKind, String> {
     match raw.unwrap_or("confirm") {
@@ -90,7 +90,7 @@ fn parse_timeout_secs(params: &Value) -> u64 {
         })
 }
 
-fn opt_u32_arg(params: &Value, key: &str) -> Option<u32> {
+pub(super) fn opt_u32_arg(params: &Value, key: &str) -> Option<u32> {
     params
         .get(key)
         .and_then(Value::as_u64)
@@ -385,7 +385,22 @@ impl OmniDispatcher {
             meta,
         )?;
         self.ensure_same_window(host, &target, meta, None, "Opening user review panel")?;
-        let spec = self.resolve_review_targets(host, &target, params)?;
+        let mut request = params.clone();
+        if let Some(base) = non_empty_arg(params, "baseRef") {
+            if params["diffMode"] == false {
+                return Err("INVALID_INPUT: baseRef requires diffMode".into());
+            }
+            request["baseRef"] = json!(self.pin_review_base(host, &target, &base)?);
+        }
+        let mut spec = self.resolve_review_targets(host, &target, &request)?;
+        if let Some(base) = &spec.base_ref {
+            if !spec.diff_mode {
+                return Err("INVALID_INPUT: review base requires diff mode".into());
+            }
+            if request["baseRef"].is_null() {
+                spec.base_ref = Some(self.pin_review_base(host, &target, base)?);
+            }
+        }
         let _wait_guard = self.acquire_blocking_wait()?;
         let summary = non_empty_arg(params, "summary");
         let secs = parse_timeout_secs(params);
@@ -470,6 +485,11 @@ impl OmniDispatcher {
         }
         let step_current = opt_u32_arg(params, "stepCurrent");
         let step_total = opt_u32_arg(params, "stepTotal");
+        if (step_current.is_some() != step_total.is_some()) || step_current > step_total {
+            return Err(
+                "INVALID_INPUT: supply both steps with current <= total, or omit both".into(),
+            );
+        }
         let os_notify = opt_bool_default(params, "osNotify", false);
         let event = OmniNotifyEvent {
             window_label: target.clone(),
@@ -590,65 +610,19 @@ impl OmniDispatcher {
         }
     }
 
-    pub(super) fn handle_glass_control(
+    pub(super) fn pin_review_base(
         &self,
         host: &dyn OmniHostBridge,
-        params: &Value,
-        meta: &OmniRequestMeta,
-    ) -> Result<Value, String> {
-        let action = require_non_empty_arg(params, "action")?;
-        let target = self.resolve_target_window(
-            host,
-            non_empty_arg(params, "windowLabel").as_deref(),
-            meta,
-        )?;
-        self.ensure_same_window(
-            host,
-            &target,
-            meta,
-            meta.caller_pane_id.as_deref(),
-            "Controlling Glass",
-        )?;
-
-        let mut event = OmniActionEvent {
-            kind: format!("glass_{action}"),
-            title: non_empty_arg(params, "title"),
-            start_line: opt_u32_arg(params, "startLine"),
-            end_line: opt_u32_arg(params, "endLine"),
-            base_ref: non_empty_arg(params, "baseRef"),
-            ..Default::default()
-        };
-
-        match action.as_str() {
-            "open" | "diff" => {
-                event.path = Some(require_non_empty_arg(params, "path")?);
-            }
-            "preview" => {
-                let md = params
-                    .get("markdown")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.trim().is_empty())
-                    .ok_or_else(|| {
-                        "INVALID_INPUT: `markdown` is required for `glass preview`".to_string()
-                    })?;
-                event.markdown = Some(md.to_string());
-            }
-            "mode" => {
-                let pres = require_non_empty_arg(params, "presentation")?;
-                if !matches!(pres.as_str(), "overlay" | "pinned" | "expanded" | "close") {
-                    return Err(format!("INVALID_INPUT: Unsupported presentation `{pres}`"));
-                }
-                event.presentation = Some(pres);
-            }
-            _ => {
-                return Err(format!(
-                    "INVALID_INPUT: Unsupported glass action `{action}`"
-                ))
-            }
-        }
-
-        host.emit_omni_action(&target, event)?;
-        Ok(json!({ "windowLabel": target, "action": action }))
+        target: &str,
+        base: &str,
+    ) -> Result<String, String> {
+        let root = self.resolve_window_project_root_or_err(host, target)?;
+        git_service::resolve_review_commit(
+            &root,
+            base,
+            Some(&self.env_service.get_or_probe().env_map),
+        )
+        .map_err(|_| "INVALID_INPUT: Cannot resolve Git review base".to_string())
     }
 
     fn maybe_remove_pane_worktree(

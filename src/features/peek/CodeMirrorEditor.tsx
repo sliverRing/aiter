@@ -101,6 +101,7 @@ export interface CodeMirrorEditorProps {
   vimMode?: boolean | undefined;
   lspEnabled?: boolean | undefined;
   targetLine: number | null;
+  targetEndLine?: number | null | undefined;
   jumpNonce: number;
   onChange: (next: string) => void;
   onSave: () => void;
@@ -121,6 +122,7 @@ export function CodeMirrorEditor({
   vimMode = false,
   lspEnabled = true,
   targetLine,
+  targetEndLine,
   jumpNonce,
   onChange,
   onSave,
@@ -376,7 +378,13 @@ export function CodeMirrorEditor({
     const clamped = Math.min(targetLine, view.state.doc.lines);
     const lineInfo = view.state.doc.line(clamped);
     view.dispatch({
-      selection: { anchor: lineInfo.from },
+      selection: {
+        anchor: lineInfo.from,
+        head:
+          targetEndLine && targetEndLine >= clamped
+            ? view.state.doc.line(Math.min(targetEndLine, view.state.doc.lines)).to
+            : lineInfo.from,
+      },
       effects: [
         EditorView.scrollIntoView(lineInfo.from, { y: 'center' }),
         setFlashLineEffect.of(clamped),
@@ -391,7 +399,7 @@ export function CodeMirrorEditor({
         view.dispatch({ effects: setFlashLineEffect.of(null) });
       }
     }, 1600);
-  }, [relPath, targetLine, jumpNonce, hasContent, session]);
+  }, [relPath, targetLine, targetEndLine, jumpNonce, hasContent, session]);
 
   return <div ref={hostRef} className="peek-cm-host" />;
 }

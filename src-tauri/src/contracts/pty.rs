@@ -94,7 +94,20 @@ pub struct PtyOscCwdEvent {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
+pub enum CliMountNotice {
+    ExistingEntry,
+    DisabledByUser,
+    InvalidConfig,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
 pub struct PtySpawnResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub mount_notice: Option<CliMountNotice>,
     pub pty_id: String,
     pub pid: Option<u32>,
     pub resolved_title: String,

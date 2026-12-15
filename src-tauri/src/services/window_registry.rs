@@ -142,9 +142,10 @@ impl WindowRegistry {
             .and_then(|g| g.windows.get(label).and_then(|e| e.scratch_cwd.clone()))
     }
 
-    pub fn register_local_project(&self, label: &str, canonical_root: &str) {
+    /// Returns true only when a different local project was displaced.
+    pub fn register_local_project(&self, label: &str, canonical_root: &str) -> bool {
         if let Ok(mut guard) = self.inner.lock() {
-            guard.windows.insert(
+            let previous = guard.windows.insert(
                 label.to_string(),
                 WindowEntry {
                     kind: WorkspaceKind::LocalProject,
@@ -155,7 +156,14 @@ impl WindowRegistry {
                     sftp_provider: None,
                 },
             );
+            return previous.is_some_and(|old| {
+                old.kind == WorkspaceKind::LocalProject
+                    && old.project_root.is_some_and(|root| {
+                        normalize_path_key(&root) != normalize_path_key(canonical_root)
+                    })
+            });
         }
+        false
     }
 
     pub fn register_remote_sftp(&self, label: &str, host_id: &str, provider: Arc<SftpFsProvider>) {
@@ -501,6 +509,24 @@ impl WindowRegistry {
                 "Window has no bound project root",
             ));
         };
+        // Local project registration stores the canonical project root. The normal
+        // editor update supplies that exact path and needs no filesystem probe.
+        if req_trimmed == bound_raw {
+            return Ok(());
+        }
+        let bound = bound_raw.to_owned();
+        drop(guard);
+        Self::authorize_related_root(req_trimmed, &bound)?;
+        if self.window_snapshot(label) != (WorkspaceKind::LocalProject, Some(bound)) {
+            return Err(AppError::new(
+                ErrorCode::PathOutOfBounds,
+                "Workspace changed during authorization",
+            ));
+        }
+        Ok(())
+    }
+
+    fn authorize_related_root(req_trimmed: &str, bound_raw: &str) -> Result<(), AppError> {
         let norm_req = canonicalize_clean(req_trimmed).map_or_else(
             |_| req_trimmed.to_string(),
             |p| p.to_string_lossy().to_string(),
@@ -716,116 +742,4 @@ fn is_linked_git_worktree_of(req_dir: &std::path::Path, bound_dir: &std::path::P
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_open_workspaces_track_window_geometry() {
-        let registry = WindowRegistry::new_with_main();
-        assert!(!registry.is_open_workspace("main"));
-        assert!(!registry.is_open_workspace("unknown"));
-        registry.register_local_project("main", "/repo/project");
-        assert!(registry.is_open_workspace("main"));
-        registry.set_kind("db", WorkspaceKind::DatabaseWorkbench);
-        assert!(registry.is_open_workspace("db"));
-        registry.set_kind("main", WorkspaceKind::Welcome);
-        assert!(!registry.is_open_workspace("main"));
-    }
-
-    #[test]
-    fn registers_projects_prunes_dead_windows_and_resolves_fs_provider() {
-        let reg = WindowRegistry::new_with_main();
-        assert_eq!(reg.window_snapshot("main"), (WorkspaceKind::Welcome, None));
-        assert_eq!(
-            reg.find_live_welcome_window(|lbl| lbl == "main").as_deref(),
-            Some("main")
-        );
-
-        reg.register_local_project("win-dead", "/repo/one");
-        reg.register_local_project("win-live", "/repo/two");
-        assert_eq!(
-            reg.find_live_project_window("/repo/two", None, |lbl| lbl == "win-live")
-                .as_deref(),
-            Some("win-live")
-        );
-        // Dead window entry was pruned atomically during scan
-        assert_eq!(
-            reg.window_snapshot("win-dead"),
-            (WorkspaceKind::Welcome, None)
-        );
-
-        let provider = reg.resolve_fs_provider(Some("win-live"), "/repo/two");
-        assert!(matches!(provider, Ok(ref p) if p.root() == "/repo/two"));
-        assert!(reg
-            .resolve_fs_provider(Some("win-live"), "/repo/other")
-            .is_err());
-        assert!(reg
-            .resolve_fs_provider(Some("peek-unbound"), "/repo/two")
-            .is_err());
-        assert!(reg.resolve_fs_provider(Some("main"), "/repo/two").is_err());
-        assert!(reg.resolve_fs_provider(None, "").is_err());
-
-        reg.set_kind("win-live", WorkspaceKind::ScratchHome);
-        assert_eq!(
-            reg.window_snapshot("win-live"),
-            (WorkspaceKind::ScratchHome, None)
-        );
-    }
-
-    #[test]
-    fn tracks_peek_sources_and_orphan_peeks_per_owner() {
-        let reg = WindowRegistry::new_with_main();
-        reg.register_peek_source("peek-1", "main");
-        reg.register_peek_source("peek-2", "main");
-        reg.register_peek_source("peek-3", "other");
-
-        let mut orphans = reg.take_orphan_peeks("main");
-        orphans.sort();
-        assert_eq!(orphans, vec!["peek-1".to_string(), "peek-2".to_string()]);
-        assert_eq!(reg.take_peek_source("peek-1"), None);
-        assert_eq!(reg.take_peek_source("peek-3").as_deref(), Some("other"));
-    }
-
-    #[test]
-    fn authorize_project_root_blocks_sibling_dirs_and_allows_verified_worktrees() {
-        let base =
-            std::env::temp_dir().join(format!("aiter_winreg_sibling_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let project = base.join("my-app");
-        let sibling_ssh = base.join(".ssh");
-        let sibling_other = base.join("other-repo");
-        let managed_wt = base.join("my-app-worktrees").join("feat-a");
-        let linked_wt = base.join("ext-wt");
-        let wt_gitdir = project.join(".git").join("worktrees").join("ext-wt");
-        let _ = std::fs::create_dir_all(&wt_gitdir);
-        let _ = std::fs::create_dir_all(&sibling_ssh);
-        let _ = std::fs::create_dir_all(&sibling_other);
-        let _ = std::fs::create_dir_all(&managed_wt);
-        let _ = std::fs::create_dir_all(&linked_wt);
-        let _ = std::fs::write(
-            linked_wt.join(".git"),
-            format!("gitdir: {}\n", wt_gitdir.to_string_lossy()),
-        );
-
-        let reg = WindowRegistry::new_with_main();
-        reg.register_local_project("main", &project.to_string_lossy());
-
-        assert!(reg
-            .authorize_project_root("main", &project.to_string_lossy())
-            .is_ok());
-        assert!(reg
-            .authorize_project_root("main", &managed_wt.to_string_lossy())
-            .is_ok());
-        assert!(reg
-            .authorize_project_root("main", &linked_wt.to_string_lossy())
-            .is_ok());
-        assert!(reg
-            .authorize_project_root("main", &sibling_ssh.to_string_lossy())
-            .is_err());
-        assert!(reg
-            .authorize_project_root("main", &sibling_other.to_string_lossy())
-            .is_err());
-
-        let _ = std::fs::remove_dir_all(&base);
-    }
-}
+mod tests;

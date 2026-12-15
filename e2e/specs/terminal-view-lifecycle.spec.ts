@@ -240,3 +240,51 @@ test.describe('xterm 同步输出', () => {
     await expect(rows).not.toContainText('previous-frame');
   });
 });
+
+test.describe('历史会话续接', () => {
+  const sessionId = 'a070e412-228a-4acb-b443-98bd80ef9c46';
+  test.use({
+    seedOptions: {
+      historySessions: [
+        {
+          id: `codex:${sessionId}`,
+          cliType: 'codex',
+          sessionId,
+          cwd: createDefaultMockSeed().projectRoot,
+          gitBranch: 'main',
+          title: 'Guardian review',
+          preview: '',
+          messageCount: 0,
+          pinned: false,
+          archived: false,
+          updatedAt: '2026-12-01T12:00:00Z',
+        },
+      ],
+    },
+  });
+  test('精准续接沿用原会话，重新打开历史可跳回运行窗格', async ({ appPage }, testInfo) => {
+    await appPage.keyboard.press('Meta+Alt+t');
+    await appPage.getByRole('dialog', { name: '切换皮肤' }).getByText('Warm Paper').click();
+    await expect(appPage.locator('html')).toHaveAttribute('data-skin', 'warm-paper');
+    await appPage.keyboard.press('Meta+Shift+h');
+    const resume = appPage.getByRole('button', { name: '精准续接', exact: true });
+    await expect(resume).toBeVisible();
+    const header = resume.locator('../..');
+    await expect(header).toContainText('Guardian review');
+    await header.screenshot({ path: testInfo.outputPath('history.png') });
+    await resume.click();
+    const sessions = () =>
+      appPage.evaluate(() =>
+        window.__AITER_E2E__
+          .getSpawnedPtys()
+          .filter((pty) => pty.presetId === 'codex')
+          .map((pty) => pty.args),
+      );
+    await expect.poll(sessions).toEqual([['--disable', 'tui_workspace', 'resume', sessionId]]);
+    await appPage.keyboard.press('Meta+Shift+h');
+    const jump = appPage.getByRole('button', { name: '跳转到分屏', exact: true });
+    await jump.click();
+    await expect(jump).toBeHidden();
+    expect(await sessions()).toHaveLength(1);
+  });
+});

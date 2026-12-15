@@ -4,9 +4,9 @@ use std::path::{Path, PathBuf};
 use portable_pty::CommandBuilder;
 use uuid::Uuid;
 
-use crate::contracts::PtySpawnRequest;
+use crate::contracts::{CliMountNotice, PtySpawnRequest};
 use crate::services::omni::cli_mount::{
-    ensure_agy_mcp_synced_once, prepare_omni_cli_mount, CliMountInput,
+    cli_home, prepare_omni_cli_mount, sync_agy, AgySync, CliMountInput, MountStatus,
 };
 use crate::services::omni::runtime_shims::{prepend_dir_to_path_pairs, resolve_sidecar_binary};
 use crate::services::pty_runner::build_shell_argv;
@@ -15,6 +15,7 @@ use crate::services::shell_integration::{
 };
 
 pub(crate) struct PreparedCliHooks {
+    pub mount_notice: Option<CliMountNotice>,
     pub args: Vec<String>,
     pub extra_env: HashMap<String, String>,
     pub assigned_session_id: Option<String>,
@@ -48,58 +49,56 @@ fn apply_omni_mount_hooks(
     pty_id: &str,
     base_env: &HashMap<String, String>,
     temp_root: &Path,
-    args: &mut Vec<String>,
-    extra_env: &mut HashMap<String, String>,
-    temp_files: &mut Vec<PathBuf>,
-) {
+    project_root: Option<&str>,
+    hooks: &mut PreparedCliHooks,
+) -> MountStatus {
     let auto_mount = req
         .env
         .as_ref()
         .and_then(|env| env.get("AITER_OMNI_AUTO_MOUNT"))
         .is_some_and(|val| val == "1");
     if !auto_mount {
-        return;
+        return MountStatus::Disabled;
     }
     let mcp_bin = resolve_sidecar_binary("aiter-mcp");
-    let patch = prepare_omni_cli_mount(
-        &CliMountInput {
-            pty_id,
-            preset_id: req.preset_id.as_deref(),
-            command: req.command.as_deref(),
-            window_label: &req.window_label,
-            pane_id: req.pane_id.as_deref(),
-            req_env: req.env.as_ref(),
-            base_env,
-            mcp_bin: mcp_bin.as_deref(),
-            temp_root,
-        },
-        args,
-    );
-    let mut mount_args = patch.extra_args;
-    if !mount_args.is_empty() {
-        mount_args.extend(std::mem::take(args));
-        *args = mount_args;
-    }
-    extra_env.extend(patch.extra_env);
-    temp_files.extend(patch.temp_files);
-    if patch.trigger_agy_sync {
-        if let Some(mcp_path) = mcp_bin {
-            let agy_bin = req
+    let input = CliMountInput {
+        cwd: req.cwd.as_deref(),
+        project_root,
+        pty_id,
+        preset_id: req.preset_id.as_deref(),
+        command: req.command.as_deref(),
+        window_label: &req.window_label,
+        pane_id: req.pane_id.as_deref(),
+        req_env: req.env.as_ref(),
+        base_env,
+        mcp_bin: mcp_bin.as_deref(),
+        temp_root,
+    };
+    let patch = prepare_omni_cli_mount(&input, &hooks.args);
+    if patch.status == MountStatus::SyncPending {
+        let Some(mcp) = input.mcp_bin else {
+            return MountStatus::MissingSidecar;
+        };
+        return sync_agy(&AgySync {
+            bin: input
                 .command
-                .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .unwrap_or("agy")
-                .to_string();
-            let path_env = req
-                .env
-                .as_ref()
-                .and_then(|e| e.get("PATH"))
+                .unwrap_or("agy"),
+            mcp,
+            path: input
+                .req_env
+                .and_then(|env| env.get("PATH"))
                 .or_else(|| base_env.get("PATH"))
-                .cloned();
-            ensure_agy_mcp_synced_once(&agy_bin, &mcp_path, path_env.as_deref());
-        }
+                .map(String::as_str),
+            home: cli_home(&input),
+            timeout: std::time::Duration::from_secs(6),
+        });
     }
+    hooks.args.splice(..0, patch.extra_args);
+    hooks.extra_env.extend(patch.extra_env);
+    hooks.temp_files.extend(patch.temp_files);
+    patch.status
 }
 
 pub(crate) fn prepare_cli_session_hooks(
@@ -107,13 +106,15 @@ pub(crate) fn prepare_cli_session_hooks(
     pty_id: &str,
     base_env: &HashMap<String, String>,
     temp_root: &Path,
+    project_root: Option<&str>,
 ) -> PreparedCliHooks {
     let mut args = req.args.clone().unwrap_or_default();
-    let mut extra_env = HashMap::new();
+    let extra_env = HashMap::new();
     let mut assigned_session_id = None;
     let mut temp_files = Vec::new();
     if req.ssh_host_id.is_some() || req.install_recipe_id.is_some() {
         return PreparedCliHooks {
+            mount_notice: None,
             args,
             extra_env,
             assigned_session_id,
@@ -153,16 +154,9 @@ pub(crate) fn prepare_cli_session_hooks(
         let has_session_or_batch_flag = args.iter().any(|a| {
             matches!(
                 a.as_str(),
-                "--resume"
-                    | "-r"
-                    | "--continue"
-                    | "-c"
-                    | "--session-id"
-                    | "--fork-session"
-                    | "--print"
-                    | "-p"
-            ) || a.starts_with("--resume=")
-                || a.starts_with("--session-id=")
+                "--session-id" | "--print" | "-p" | "--resume" | "-r" | "--continue" | "-c"
+            ) || a.starts_with("--session-id=")
+                || a.starts_with("--resume=")
         });
         if !has_session_or_batch_flag {
             let assigned = Uuid::new_v4().to_string();
@@ -172,22 +166,28 @@ pub(crate) fn prepare_cli_session_hooks(
         }
     }
 
-    apply_omni_mount_hooks(
-        req,
-        pty_id,
-        base_env,
-        temp_root,
-        &mut args,
-        &mut extra_env,
-        &mut temp_files,
-    );
-
-    PreparedCliHooks {
+    let mut hooks = PreparedCliHooks {
+        mount_notice: None,
         args,
         extra_env,
         assigned_session_id,
         temp_files,
+    };
+    let status = apply_omni_mount_hooks(req, pty_id, base_env, temp_root, project_root, &mut hooks);
+    hooks.mount_notice = match status {
+        MountStatus::ExistingEntry => Some(CliMountNotice::ExistingEntry),
+        MountStatus::DisabledByUser => Some(CliMountNotice::DisabledByUser),
+        MountStatus::InvalidConfig => Some(CliMountNotice::InvalidConfig),
+        MountStatus::MissingSidecar
+        | MountStatus::WriteFailed
+        | MountStatus::SyncFailed
+        | MountStatus::SyncTimeout => Some(CliMountNotice::Unavailable),
+        _ => None,
+    };
+    if req.command.is_some() {
+        eprintln!("[omni] CLI mount {status:?}");
     }
+    hooks
 }
 
 fn installer_launch(id: &str, path: &str) -> std::io::Result<(PathBuf, PreparedShellLaunch)> {
@@ -431,4 +431,20 @@ pub fn cleanup_stale_agy_logs(temp_root: &Path, max_age: std::time::Duration) {
             let _ = std::fs::remove_file(&path);
         }
     }
+}
+
+pub(super) fn resolve_pane_title(shell: &str, command: Option<&str>) -> String {
+    command
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map_or_else(
+            || {
+                Path::new(shell)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("shell")
+                    .to_string()
+            },
+            str::to_string,
+        )
 }

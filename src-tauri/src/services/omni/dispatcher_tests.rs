@@ -54,6 +54,7 @@ impl PtyManager for DispatcherTestPty {
     fn spawn(
         &self,
         _: &PtySpawnRequest,
+        _: Option<&str>,
         _: Arc<dyn PtyOutputSink>,
         _: Arc<dyn PtyEventSink>,
     ) -> Result<PtySpawnResponse, AppError> {
@@ -63,9 +64,6 @@ impl PtyManager for DispatcherTestPty {
         if let Ok(mut g) = self.writes.lock() {
             g.push((pty_id.to_string(), data.to_vec()));
         }
-        Ok(())
-    }
-    fn write_batch(&self, _: &[String], _: &[u8]) -> Result<(), AppError> {
         Ok(())
     }
     fn resize(&self, _: &str, _: u16, _: u16, _: u16, _: u16) -> Result<(), AppError> {
@@ -1003,6 +1001,7 @@ fn approve_snapshot(broker: &OmniDialogueBroker, request_id: String) {
             text: None,
             grant_for_session: false,
             grant_scope: None,
+            ..Default::default()
         })
         .is_ok());
 }
@@ -1205,4 +1204,42 @@ fn spawn_normalizes_builtin_and_rejects_unknown_or_disabled_before_reserving() -
     }
     assert_eq!(dispatcher.mirror.count_ai_spawned_panes("main"), 1);
     Ok(())
+}
+
+#[test]
+fn validates_desktop_requests_before_dispatch() {
+    let TestHarness {
+        dispatcher, host, ..
+    } = setup_dispatcher();
+    let meta = OmniRequestMeta {
+        caller_window: Some("main".into()),
+        caller_pane_id: Some("p-caller".into()),
+        ..Default::default()
+    };
+    for (tool, params) in [
+        (
+            "omni_tab_control",
+            json!({"action":"create","presetId":"codxe","waitReady":false}),
+        ),
+        (
+            "omni_glass_control",
+            json!({"action":"open","path":"missing-audit.md"}),
+        ),
+        (
+            "omni_glass_control",
+            json!({"action":"diff","path":"a.rs","startLine":6,"endLine":2}),
+        ),
+        (
+            "omni_ui_notify",
+            json!({"level":"progress","title":"Build","stepCurrent":4,"stepTotal":3}),
+        ),
+    ] {
+        assert!(
+            dispatcher
+                .dispatch(host.as_ref(), tool, &params, &meta)
+                .is_err_and(|e| e.contains("INVALID_INPUT")),
+            "{tool}"
+        );
+    }
+    assert!(host.emitted.lock().is_ok_and(|events| events.is_empty()));
 }

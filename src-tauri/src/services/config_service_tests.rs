@@ -63,12 +63,11 @@ fn stores_project_config_outside_repo_and_caps_recent_at_12() -> Result<(), AppE
     assert_eq!(updated.auto_launch_preset_id.as_deref(), Some("codex"));
     assert_eq!(updated.sidebar_width, 300);
 
-    let latest = svc.latest_existing_project_path()?;
-    assert_eq!(latest.as_deref(), Some(updated.path.as_str()));
+    assert_eq!(recent.first().map(|r| &r.path), Some(&updated.path));
     let _ = fs::remove_dir_all(&first_proj);
-    let fallback_latest = svc.latest_existing_project_path()?;
-    assert_ne!(fallback_latest.as_deref(), Some(updated.path.as_str()));
-    assert!(fallback_latest.is_some());
+    let recent = svc.list_recent_projects()?;
+    assert!(recent.iter().any(|r| r.path == updated.path && !r.exists));
+    assert!(recent.iter().any(|r| r.exists));
 
     let _ = fs::remove_dir_all(&cfg_dir);
     let _ = fs::remove_dir_all(&projects_root);

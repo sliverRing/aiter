@@ -1,9 +1,9 @@
 use serde_json::{json, Value};
 
 pub const OMNI_MCP_INSTRUCTIONS: &str = "\
-Aiter terminal workbench MCP (`aiter-mcp`). Call `omni_whoami` first for window/pane identity; \
-prefer blocking `waitUntil`/`commandId`/`waitForReplySec` over polling; \
-respect `PROD_LOCKED`, `HUMAN_ACTIVE_IN_PANE`, and L2 approval prompts.";
+Call omni_whoami first. In Aiter use omni_ui_ask for necessary decisions, omni_ui_review for review, \
+omni_ui_notify for milestones and omni_glass_control for delivery. Avoid duplicate prompts. \
+Silence is not consent. Prefer waitUntil/commandId/waitForReplySec. Respect PROD_LOCKED, HUMAN_ACTIVE_IN_PANE and native L2 approvals.";
 
 pub const OMNI_TOOL_NAMES: &[&str] = &[
     "omni_whoami",
@@ -280,7 +280,7 @@ fn omni_act_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "omni_glass_control",
-            "description": "Control the right-hand Glass panel to open files/lines, inspect diffs, preview Markdown/Mermaid documents, or switch presentation mode.",
+            "description": "Dispatch a request (not proof of rendering) to control the right-hand Glass panel to open files/lines, inspect diffs, preview Markdown/Mermaid documents, or switch presentation mode.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -308,7 +308,7 @@ fn omni_ui_tool_definitions() -> Vec<Value> {
     vec![
         json!({
             "name": "omni_ui_ask",
-            "description": "Ask the user an interactive confirm, choice, multi-select, or text-input question in a bottom floating prompt card inside a terminal pane (optionally opening `contextFile` in Glass) and block until answered or timed out (up to 600s).",
+            "description": "Prefer this over terminal questions for required decisions. Confirm only approves explicit consent. A comment alone has approved=false and no selection. Check cancelled and timedOut. Attachments contain scope, path and optional startLine/endLine. Project paths are workspace-relative, local and temporary paths are absolute on this host. No upload. Ask the user an interactive confirm, choice, multi-select, or text-input question in a bottom floating prompt card inside a terminal pane (optionally opening `contextFile` in Glass) and block until answered or timed out (up to 600s).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -431,7 +431,7 @@ fn omni_bus_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "omni_board_task",
-            "description": "Operate the window-level shared multi-agent task board (`list`, `post`, atomic CAS `claim`, or version-checked `update`).",
+            "description": "Operate the window-level shared multi-agent task board (`list`, `post`, atomic CAS `claim`, or version-checked `update`). update requires expectedVersion. Only claim assigns ownership. Update to todo to release.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

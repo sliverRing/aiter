@@ -36,6 +36,7 @@ impl PtyManager for OpsTestPty {
     fn spawn(
         &self,
         _: &PtySpawnRequest,
+        _: Option<&str>,
         _: Arc<dyn PtyOutputSink>,
         _: Arc<dyn PtyEventSink>,
     ) -> Result<PtySpawnResponse, AppError> {
@@ -45,9 +46,6 @@ impl PtyManager for OpsTestPty {
         if let Ok(mut g) = self.writes.lock() {
             g.push((pty_id.to_string(), data.to_vec()));
         }
-        Ok(())
-    }
-    fn write_batch(&self, _: &[String], _: &[u8]) -> Result<(), AppError> {
         Ok(())
     }
     fn resize(&self, _: &str, _: u16, _: u16, _: u16, _: u16) -> Result<(), AppError> {

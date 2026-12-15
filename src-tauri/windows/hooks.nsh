@@ -100,16 +100,44 @@ aiter_rt_cleanup:
   ; UAC admin installation or runtime self-healing can extract into their own %LOCALAPPDATA%.
 
 aiter_rt_done:
-  nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="Aiter Peer Link"'
+  ; Restrict replacement to this copy. A fresh install has no rule to remove.
+  nsExec::ExecToLog /TIMEOUT=15000 '"$SYSDIR\netsh.exe" advfirewall firewall delete rule name="Aiter Peer Link" program="$INSTDIR\aiter.exe" dir=in protocol=UDP'
   Pop $0
-  nsExec::ExecToLog 'netsh advfirewall firewall add rule name="Aiter Peer Link" dir=in action=allow program="$INSTDIR\Aiter.exe" protocol=UDP profile=private,domain,public enable=yes'
+  ${If} $0 != "0"
+    DetailPrint "Peer Link: no prior rule removed (netsh $0)"
+  ${EndIf}
+  nsExec::ExecToLog /TIMEOUT=15000 '"$SYSDIR\netsh.exe" advfirewall firewall add rule name="Aiter Peer Link" dir=in action=allow program="$INSTDIR\aiter.exe" protocol=UDP profile=private,domain,public enable=yes'
   Pop $0
+  StrCmp $0 "0" aiter_fw_configured
+  DetailPrint "Peer Link: Windows Firewall rule could not be installed (netsh $0)"
+  ClearErrors
+  FileOpen $3 "$INSTDIR\peer-link-firewall.failed" w
+  IfErrors aiter_fw_status_error
+  FileWrite $3 "$0"
+  FileClose $3
+  IfErrors aiter_fw_status_error aiter_fw_done
+aiter_fw_configured:
+  IfFileExists "$INSTDIR\peer-link-firewall.failed" 0 aiter_fw_done
+  ClearErrors
+  Delete "$INSTDIR\peer-link-firewall.failed"
+  IfErrors aiter_fw_status_error aiter_fw_done
+aiter_fw_status_error:
+  DetailPrint "Peer Link: failed to update the firewall setup status"
+aiter_fw_done:
+  ClearErrors
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
   ${If} $UpdateMode <> 1
-    nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="Aiter Peer Link"'
+    nsExec::ExecToLog /TIMEOUT=15000 '"$SYSDIR\netsh.exe" advfirewall firewall delete rule name="Aiter Peer Link" program="$INSTDIR\aiter.exe" dir=in protocol=UDP'
     Pop $0
+    ${If} $0 != "0"
+      DetailPrint "Peer Link: no firewall rule removed (netsh $0)"
+    ${EndIf}
+    Delete "$INSTDIR\peer-link-firewall.failed"
+    ClearErrors
+    RMDir "$INSTDIR"
+    ClearErrors
     RMDir /r "$LOCALAPPDATA\Aiter\runtime"
   ${EndIf}
 !macroend

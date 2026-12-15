@@ -104,6 +104,7 @@ function sampleSnapshot(): PeerLinkStatusSnapshot {
     shortId: 'AAAA-AAAA',
     displayName: 'MacStudio',
     platform: 'macos',
+    firewallSetupFailed: false,
     quicPort: 47501,
     localIps: ['192.168.1.10'],
     quickConnectCode: 'aiter://link/v1/192.168.1.10:47501#482-915',
@@ -122,6 +123,7 @@ function sampleSnapshot(): PeerLinkStatusSnapshot {
         kvmEdge: 'right',
         kvmOffset: 150,
         kvmModifierProfile: 'mac-intuition',
+        kvmScreenAvailable: true,
         peerScreenWidth: 1920,
         peerScreenHeight: 1080,
         signatureValid: true,
@@ -316,6 +318,27 @@ describe('Peer Link & Seamless KVM store and components', () => {
     expect(usePeerLinkStore.getState().activeTab).toBe('devices');
   });
 
+  it('reports unsuccessful Windows firewall setup with the actual listening port only while disconnected', () => {
+    const snap = {
+      ...sampleSnapshot(),
+      platform: 'windows',
+      firewallSetupFailed: true,
+      quicPort: 53566,
+    };
+    const offline = {
+      ...snap,
+      trustedPeers: snap.trustedPeers.map((peer) => ({ ...peer, connected: false })),
+    };
+    const render = (snapshot: PeerLinkStatusSnapshot) =>
+      renderToStaticMarkup(<PeerDevicesTab snapshot={snapshot} />);
+    const warning = translate()('peerLink.windowsFirewallSetupFailed', { port: 53566 });
+    expect(render(offline)).toContain(warning);
+    expect(render(snap)).not.toContain(warning);
+    expect(render({ ...offline, enabled: false })).not.toContain(warning);
+    expect(render({ ...offline, firewallSetupFailed: false })).not.toContain(warning);
+    expect(render({ ...offline, platform: 'macos' })).not.toContain(warning);
+  });
+
   it('renders PeerBeamPanel with OS-aware file reveal action and distinct text copy preview', () => {
     const snap = sampleSnapshot();
     const mixedSnap: PeerLinkStatusSnapshot = {
@@ -472,6 +495,18 @@ describe('Peer Link & Seamless KVM store and components', () => {
     expect(offlineHtml).toContain(t('peerLink.connectPeerBtn'));
     expect(offlineHtml).toContain(t('peerLink.captureIssue.secureInput'));
     expect(offlineHtml).toContain(t('peerLink.kvmWaitOffline'));
+
+    const paused = renderToStaticMarkup(
+      <KvmTopologyCard
+        snapshot={{ ...snap, trustedPeers: [{ ...peer, kvmScreenAvailable: false }] }}
+      />,
+    );
+    expect(paused).toContain('2ms');
+    expect(paused).toContain(t('peerLink.kvmWaitRemote'));
+    expect(paused).not.toContain(t('peerLink.connectPeerBtn'));
+    expect(renderToStaticMarkup(<KvmTopologyCard snapshot={snap} />)).not.toContain(
+      t('peerLink.kvmWaitRemote'),
+    );
 
     const degradedHtml = renderToStaticMarkup(
       <KvmTopologyCard

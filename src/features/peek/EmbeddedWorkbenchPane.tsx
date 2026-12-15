@@ -229,8 +229,9 @@ export function EmbeddedWorkbenchPane({
       />
       {isVisible && reviewOwner === paneId ? (
         <GlassReviewBar
+          activeDocument={activeTab}
           activeRelPath={activeTab.relPath}
-          onSelectFile={(file, diffMode, worktreeRoot) => {
+          onSelectFile={(file, diffMode, worktreeRoot, baseRef) => {
             const root = worktreeRoot || effectivePaneRoot;
             if (!root) {
               if (!isAbsoluteFsPath(file)) return;
@@ -244,6 +245,8 @@ export function EmbeddedWorkbenchPane({
             void openWorkspaceFile(file, {
               projectRoot: root,
               mode: diffMode ? 'diff' : 'code',
+              baseRef,
+              diffScope: 'head',
               line: null,
             });
           }}

@@ -75,7 +75,7 @@ export function GitChangesList({
     onMutated?.();
   };
 
-  const handleSendAllForReview = () => {
+  const handleSendAllForReview = async () => {
     const changed = Object.keys(entries);
     if (changed.length === 0) return;
     const term = useTerminalStore.getState();
@@ -92,7 +92,7 @@ export function GitChangesList({
       return;
     }
     const prompt = buildAdversarialReviewPrompt(changed);
-    const sent = term.injectDraftToTarget(target.id, prompt);
+    const { sent } = await term.injectDraftToTarget(target.id, prompt);
     if (sent > 0) {
       term.focusPane(target.id);
       showToast(t('review.sentToPaneToast', { name: target.title }), 'info');

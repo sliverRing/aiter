@@ -10,9 +10,9 @@ use crate::contracts::LocalePreference;
 use crate::error::{AppError, ErrorCode};
 use crate::shell::menu::{menu_strings, resolve_native_locale};
 use crate::shell::quick_terminal::{
-    ensure_or_show_main_window, ensure_or_show_main_window_for_open, open_db_workbench_window,
-    open_scratch_window, open_ssh_workbench_window, toggle_quick_terminal_from_tray,
-    QUICK_TERMINAL_LABEL,
+    dispatch_window_event, ensure_or_show_main_window, ensure_or_show_main_window_for_open,
+    open_db_workbench_window, open_scratch_window, open_ssh_workbench_window,
+    toggle_quick_terminal_from_tray, QUICK_TERMINAL_LABEL,
 };
 use crate::AppState;
 
@@ -234,22 +234,22 @@ pub fn should_prevent_exit_to_tray(app: &AppHandle, exit_code: Option<i32>) -> b
 pub fn handle_tray_menu_action(app: &AppHandle, id: &str) {
     match id {
         "tray.quick-terminal" => {
-            let _ = toggle_quick_terminal_from_tray(app);
+            dispatch_window_event(app, toggle_quick_terminal_from_tray);
         }
         "tray.new-scratch" => {
-            let _ = open_scratch_window(app, None);
+            dispatch_window_event(app, |app| open_scratch_window(app, None));
         }
         "tray.new-db-workbench" => {
-            let _ = open_db_workbench_window(app);
+            dispatch_window_event(app, open_db_workbench_window);
         }
         "tray.new-ssh-workbench" => {
-            let _ = open_ssh_workbench_window(app, None);
+            dispatch_window_event(app, |app| open_ssh_workbench_window(app, None));
         }
         "tray.open-project" => {
-            let _ = ensure_or_show_main_window_for_open(app, "auto");
+            dispatch_window_event(app, |app| ensure_or_show_main_window_for_open(app, "auto"));
         }
         "tray.show-main" => {
-            let _ = ensure_or_show_main_window(app);
+            dispatch_window_event(app, ensure_or_show_main_window);
         }
         "tray.quit" => {
             crate::quit_application(app);

@@ -11,17 +11,18 @@ use crate::services::ansi::{strip_ansi, CompiledTrigger, TerminalStreamParser};
 use crate::services::ansi_line::{TerminalLineOp, VirtualLine};
 #[path = "pty_pacer.rs"]
 mod pty_pacer;
+#[path = "pty_ports.rs"]
+mod pty_ports;
 use crate::services::pty_command_blocks::CommandBlockTracker;
 use crate::services::pty_screen::PtyScreenState;
 use crate::services::shell_integration::shell_quote;
 use pty_pacer::AdaptivePacer;
+use pty_ports::PortChecks;
 
 const READ_BUF_BYTES: usize = 16 * 1024;
 const SILENCE_WAITING_THRESHOLD: Duration = Duration::from_millis(3000);
 const TRIGGER_COOLDOWN: Duration = Duration::from_secs(3);
 const MAX_DETECTED_PORTS: usize = 8;
-const PORT_RECHECK_INTERVAL: Duration = Duration::from_secs(5);
-const PORT_PROBE_TIMEOUT: Duration = Duration::from_millis(60);
 pub const PTY_HIGH_WATERMARK_BYTES: usize = 512 * 1024;
 pub const PTY_LOW_WATERMARK_BYTES: usize = 128 * 1024;
 const PTY_ACK_STALL_TIMEOUT: Duration = Duration::from_secs(2);
@@ -316,7 +317,8 @@ impl PtyStreamState {
         let total_buffered = ring_len + usize::from(has_partial);
         let ring_start_cursor = total_emitted.saturating_sub(ring_len as u64);
 
-        let Some(cursor) = since_cursor else {
+        let Some(cursor) = since_cursor.filter(|c| c & super::pty_screen::TUI_CURSOR_FLAG == 0)
+        else {
             if tail_lines == 0 || total_buffered == 0 {
                 return (Vec::new(), total_emitted, false, total_buffered);
             }
@@ -397,6 +399,7 @@ struct OutputLoopState<'a> {
     last_cwd: Option<String>,
     last_trigger_at: Option<Instant>,
     seen_structured_protocol: bool,
+    port_checks: PortChecks,
 }
 
 fn map_agent_state_to_pane_status(state: AgentStatusState) -> PaneStatus {
@@ -418,6 +421,7 @@ fn process_batch(state: &mut OutputLoopState<'_>, batch: Vec<u8>) -> BatchOutcom
     let visual_changed = state.stream_state.feed_raw_bytes(&batch);
     let is_tui = state.stream_state.is_tui_active();
     let mut signals = parsed.signals;
+    state.port_checks.observed(&signals.detected_ports);
     let sink_alive = state.output_sink.send(batch);
 
     if let Some(next_cwd) = signals.cwd.clone() {
@@ -563,15 +567,8 @@ fn emit_simple_status(
 
 pub type PtyEofCallback = Box<dyn FnOnce(bool) -> (Option<i32>, Option<String>) + Send>;
 
-fn maybe_recheck_ports(state: &OutputLoopState<'_>, last_port_check_at: &mut Instant) {
-    if snapshot_ports(&state.stream_state.detected_ports).is_empty()
-        || last_port_check_at.elapsed() < PORT_RECHECK_INTERVAL
-    {
-        return;
-    }
-    let pruned = prune_ports_with(&state.stream_state.detected_ports, probe_local_port_alive);
-    *last_port_check_at = Instant::now();
-    if let Some(ports) = pruned {
+fn maybe_recheck_ports(state: &mut OutputLoopState<'_>) {
+    if let Some(ports) = state.port_checks.tick(&state.stream_state.detected_ports) {
         emit_simple_status(
             state,
             state.last_state,
@@ -588,7 +585,6 @@ fn next_output_chunk(
     has_output: bool,
     waiting_emitted: &mut bool,
     last_output_at: Instant,
-    last_port_check_at: Instant,
 ) -> Option<Vec<u8>> {
     loop {
         let mut wait_timeout: Option<Duration> = None;
@@ -607,8 +603,13 @@ fn next_output_chunk(
             }
             wait_timeout = Some(SILENCE_WAITING_THRESHOLD.saturating_sub(elapsed));
         }
-        if !snapshot_ports(&state.stream_state.detected_ports).is_empty() {
-            let port_wait = PORT_RECHECK_INTERVAL.saturating_sub(last_port_check_at.elapsed());
+        if state
+            .stream_state
+            .detected_ports
+            .lock()
+            .is_ok_and(|ports| !ports.is_empty())
+        {
+            let port_wait = state.port_checks.wait();
             wait_timeout = Some(wait_timeout.map_or(port_wait, |w| w.min(port_wait)));
         }
         let recv_res = match wait_timeout {
@@ -654,7 +655,6 @@ pub fn spawn_output_pipeline(
         let mut has_output = false;
         let mut waiting_emitted = false;
         let mut last_output_at = Instant::now();
-        let mut last_port_check_at = Instant::now();
         let mut sink_alive = true;
         let mut pacer = AdaptivePacer::new();
         let mut state = OutputLoopState {
@@ -668,18 +668,18 @@ pub fn spawn_output_pipeline(
             last_cwd: None,
             last_trigger_at: None,
             seen_structured_protocol: false,
+            port_checks: PortChecks::default(),
         };
 
         loop {
             state.stream_state.flow_control.wait_if_paused();
-            maybe_recheck_ports(&state, &mut last_port_check_at);
+            maybe_recheck_ports(&mut state);
             let first = match next_output_chunk(
                 &rx,
                 &mut state,
                 has_output,
                 &mut waiting_emitted,
                 last_output_at,
-                last_port_check_at,
             ) {
                 None => continue,
                 Some(chunk) if chunk.is_empty() => break,
@@ -700,6 +700,7 @@ pub fn spawn_output_pipeline(
             }
             state.stream_state.flow_control.record_sent(batch_len);
         }
+        drop(state);
         stream_state.flow_control.close();
         drop(rx);
         let (exit_code, signal) = on_eof(sink_alive);
@@ -730,29 +731,6 @@ fn merge_ports(target: &Mutex<Vec<u16>>, incoming: &[u16]) -> Vec<u16> {
         }
     }
     guard.clone()
-}
-
-fn probe_local_port_alive(port: u16) -> bool {
-    let v4 = std::net::SocketAddr::from(([127, 0, 0, 1], port));
-    if std::net::TcpStream::connect_timeout(&v4, PORT_PROBE_TIMEOUT).is_ok() {
-        return true;
-    }
-    let v6 = std::net::SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 1], port));
-    std::net::TcpStream::connect_timeout(&v6, PORT_PROBE_TIMEOUT).is_ok()
-}
-
-fn prune_ports_with<F: Fn(u16) -> bool>(target: &Mutex<Vec<u16>>, is_alive: F) -> Option<Vec<u16>> {
-    let snapshot = snapshot_ports(target);
-    if snapshot.is_empty() {
-        return None;
-    }
-    let alive: Vec<u16> = snapshot.into_iter().filter(|&p| is_alive(p)).collect();
-    let Ok(mut guard) = target.lock() else {
-        return None;
-    };
-    let before_len = guard.len();
-    guard.retain(|p| alive.contains(p));
-    (guard.len() != before_len).then(|| guard.clone())
 }
 
 pub use super::pty_launch::{agy_log_dir, agy_log_path_for_pty, cleanup_stale_agy_logs};

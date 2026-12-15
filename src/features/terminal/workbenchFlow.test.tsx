@@ -12,7 +12,6 @@ vi.mock('@/core/ipc', () => ({
   ptyAck: vi.fn(() => Promise.resolve()),
   ptyReadTail: vi.fn(() => Promise.resolve({ ptyId: 'pty-1', lines: [] })),
   ptyWrite: vi.fn(() => Promise.resolve()),
-  ptyWriteBatch: vi.fn(() => Promise.resolve()),
   ptyResize: vi.fn(() => Promise.resolve()),
   ptySpawn: vi.fn(() =>
     Promise.resolve({
@@ -47,7 +46,6 @@ vi.mock('@/core/ipc', () => ({
   windowGetBootContext: vi.fn(() =>
     Promise.resolve({
       homeDir: '/Users/tester',
-      lastProjectPath: null,
       pendingProjectPath: null,
       pendingScratch: false,
       pendingSshHost: null,
@@ -740,7 +738,6 @@ describe('workbench tab switching and toast render flows', () => {
     expect(activeSessionHtml).toContain('跳转到分屏');
     expect(activeSessionHtml).toContain('删除会话');
     expect(activeSessionHtml).not.toContain('精准续接');
-    expect(activeSessionHtml).not.toContain('分屏续接');
 
     useHistoryStore.setState({ activeTab: 'commands' });
     const commandsHtml = renderToString(<HistoryCenterModal />);

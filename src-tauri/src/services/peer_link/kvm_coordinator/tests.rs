@@ -13,6 +13,7 @@ fn pop_frame(outbox: &SidecarOutbox) -> Option<SidecarIpcFrame> {
 enum Outbound {
     Control(KvmControlFrame),
     Clipboard,
+    ScreenChanged,
 }
 
 struct RecordingSink {
@@ -32,7 +33,9 @@ impl KvmOutboundSink for RecordingSink {
         assert!(std::ptr::eq(peer, self.peer.as_ref()));
         let _ = self.events.send(Outbound::Clipboard);
     }
-    fn on_screen_changed(&self) {}
+    fn on_screen_changed(&self) {
+        let _ = self.events.send(Outbound::ScreenChanged);
+    }
     fn on_state_changed(&self) {}
 }
 
@@ -231,6 +234,36 @@ fn native_receiver_controls_ack_and_revokes_its_capture() -> Result<(), Box<dyn 
     coord.handle_remote_control(&peer, leave(Some(42)), &sink);
     assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
     assert!(pop_frame(&native).is_none());
+
+    // The same authorised peer may re-enter once the desktop is available.
+    // A late rejection or heartbeat cannot affect the new capture.
+    coord.handle_remote_control(
+        &peer,
+        KvmControlFrame::ScreenEnter {
+            target_node_id: String::new(),
+            pointer: PointerSample {
+                capture: 43,
+                seq: 0,
+                point: Point::new(0, 100),
+            },
+            modifiers: 0,
+        },
+        &sink,
+    );
+    assert!(matches!(
+        pop_frame(&native),
+        Some(SidecarIpcFrame::Control(
+            KvmControlFrame::ScreenEnter { .. }
+        ))
+    ));
+    coord.dispatch_sidecar_control(KvmControlFrame::CaptureRejected { capture: 42 }, &sink);
+    coord.dispatch_sidecar_control(KvmControlFrame::Ack { capture: 42 }, &sink);
+    coord.dispatch_sidecar_control(KvmControlFrame::Ack { capture: 43 }, &sink);
+    assert!(matches!(
+        events.try_recv(),
+        Ok(Outbound::Control(KvmControlFrame::Ack { capture: 43 }))
+    ));
+    assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
     Ok(())
 }
 
@@ -499,6 +532,50 @@ fn full_outbox_drops_new_frame_without_killing_sidecar_handle(
 }
 
 #[test]
+fn desktop_resume_readvertises_unchanged_screen_and_rejects_enter_while_locked() {
+    let coord = Arc::new(KvmCoordinator::new());
+    let peer = Arc::new(InputPeer::new("windows", 1, true));
+    let (link, events) = recording_sink(&peer);
+    let sink = Arc::downgrade(&link);
+    let info = KvmControlFrame::LocalScreenInfo {
+        screen: Screen::new(1600, 900, vec![]),
+        accessibility_granted: true,
+        listen_event_granted: true,
+        post_event_granted: true,
+    };
+    coord.dispatch_sidecar_control(info.clone(), &sink);
+    assert!(matches!(events.try_recv(), Ok(Outbound::ScreenChanged)));
+    coord.dispatch_sidecar_control(KvmControlFrame::ScreenUnavailable, &sink);
+    coord.dispatch_sidecar_control(KvmControlFrame::ScreenUnavailable, &sink);
+    assert!(coord.desktop_suspended());
+    assert!(matches!(events.try_recv(), Ok(Outbound::ScreenChanged)));
+    coord.handle_remote_control(
+        &peer,
+        KvmControlFrame::ScreenEnter {
+            target_node_id: String::new(),
+            pointer: PointerSample {
+                capture: 7,
+                seq: 0,
+                point: Point::new(0, 10),
+            },
+            modifiers: 0,
+        },
+        &sink,
+    );
+    assert!(matches!(
+        events.try_recv(),
+        Ok(Outbound::Control(KvmControlFrame::CaptureRejected {
+            capture: 7
+        }))
+    ));
+    coord.dispatch_sidecar_control(info.clone(), &sink);
+    coord.dispatch_sidecar_control(info, &sink);
+    assert!(!coord.desktop_suspended());
+    assert!(matches!(events.try_recv(), Ok(Outbound::ScreenChanged)));
+    assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
+}
+
+#[test]
 fn capture_issue_propagates_to_status_and_clears_on_stop() {
     let coord = Arc::new(KvmCoordinator::new());
     let peer = Arc::new(InputPeer::new("peer", 1, true));
@@ -607,5 +684,71 @@ fn expired_first_ack_does_not_publish_clipboard() -> Result<(), Box<dyn std::err
     };
     coord.handle_remote_control(&peer, KvmControlFrame::Ack { capture: 12 }, &sink);
     assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
+    Ok(())
+}
+
+#[test]
+fn desktop_switch_discards_late_edge_entry_and_ack_until_fresh_capture(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::contracts::{KvmEdgeSide, KvmModifierProfile};
+    let coord = Arc::new(KvmCoordinator::new());
+    let peer = Arc::new(InputPeer::new("mac", 1, true));
+    let (link, events) = recording_sink(&peer);
+    let sink = Arc::downgrade(&link);
+    let native = test_outbox();
+    *coord.child_stdin.lock().map_err(|_| "stdin")? = Some(Arc::clone(&native));
+    let screen = Screen::new(1600, 900, vec![]);
+    coord
+        .cached_targets
+        .lock()
+        .map_err(|_| "targets")?
+        .push(KvmEdgeTarget {
+            node_id: peer.node_id.clone(),
+            display_name: "Laptop".into(),
+            platform: "macos".into(),
+            edge: KvmEdgeSide::Right,
+            screen: screen.clone(),
+            offset: 0,
+            modifier_profile: KvmModifierProfile::Native,
+        });
+    let enter = |capture| KvmControlFrame::ScreenEnter {
+        target_node_id: peer.node_id.clone(),
+        pointer: PointerSample {
+            capture,
+            seq: 0,
+            point: Point::new(0, 45),
+        },
+        modifiers: 0,
+    };
+    coord.dispatch_sidecar_control(KvmControlFrame::ScreenUnavailable, &sink);
+    assert!(matches!(events.try_recv(), Ok(Outbound::ScreenChanged)));
+    coord.dispatch_sidecar_control(enter(6), &sink);
+    assert!(matches!(
+        pop_frame(&native),
+        Some(SidecarIpcFrame::Control(KvmControlFrame::CaptureRejected {
+            capture: 6
+        }))
+    ));
+    coord.handle_remote_control(&peer, KvmControlFrame::Ack { capture: 6 }, &sink);
+    assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
+    coord.dispatch_sidecar_control(
+        KvmControlFrame::LocalScreenInfo {
+            screen,
+            accessibility_granted: true,
+            listen_event_granted: true,
+            post_event_granted: true,
+        },
+        &sink,
+    );
+    assert!(matches!(events.try_recv(), Ok(Outbound::ScreenChanged)));
+    coord.dispatch_sidecar_control(enter(7), &sink);
+    assert!(matches!(
+        events.try_recv(),
+        Ok(Outbound::Control(KvmControlFrame::ScreenEnter { .. }))
+    ));
+    coord.handle_remote_control(&peer, KvmControlFrame::Ack { capture: 6 }, &sink);
+    assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
+    coord.handle_remote_control(&peer, KvmControlFrame::Ack { capture: 7 }, &sink);
+    assert!(matches!(events.try_recv(), Ok(Outbound::Clipboard)));
     Ok(())
 }

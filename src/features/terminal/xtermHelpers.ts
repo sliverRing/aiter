@@ -1,13 +1,16 @@
 import type { IBufferLine, IBufferRange, IDisposable, ILinkHandler, Terminal } from '@xterm/xterm';
 
 import type { DetectResult, PtySpawnRequest } from '@/core/contracts/generated';
+import { formatAppError, translate } from '@/core/i18n';
 import {
   clipboardReadText,
   clipboardSaveImage,
+  normalizeIpcError,
   ptyAck,
   ptyWrite,
   sftpUploadTempImage,
 } from '@/core/ipc';
+import { showToast } from '@/core/toast';
 import {
   findTerminalLinksInLine,
   formatImagePasteRef,
@@ -19,6 +22,17 @@ import {
 } from '@/core/utils';
 import type { PaneLaunchSpec } from './storeHelpers';
 import type { TerminalHoverPopup } from './terminalHoverPopup';
+
+export function reportLivePtyError(err: unknown): void {
+  const appErr = normalizeIpcError(err);
+  if (appErr.code !== 'PTY_NOT_FOUND') {
+    showToast(formatAppError(appErr, translate()), 'error');
+  }
+}
+
+export function writePtyChecked(ptyId: string, bytes: Uint8Array): void {
+  void ptyWrite(ptyId, bytes).catch(reportLivePtyError);
+}
 
 const encoder = new TextEncoder();
 const paneTailReaders = new Map<string, (maxLines: number) => string[]>();
@@ -597,23 +611,6 @@ export function isMetaKeyUp(event: Pick<KeyboardEvent, 'type' | 'key' | 'keyCode
   );
 }
 
-export function resolveSpawnArgsForPane(
-  launchSpec: Pick<PaneLaunchSpec, 'presetId' | 'command' | 'args'>,
-  cols: number,
-): string[] | null {
-  const cmdBase = (launchSpec.command ?? '').trim().split(/[\\/]/).pop()?.toLowerCase() ?? '';
-  const isAntigravity =
-    launchSpec.presetId === 'antigravity' ||
-    launchSpec.presetId === 'cli-antigravity' ||
-    cmdBase === 'agy' ||
-    cmdBase === 'agy.exe' ||
-    cmdBase === 'agy.cmd';
-  if (isAntigravity && cols < 80 && !launchSpec.args.includes('--hide-header')) {
-    return [...launchSpec.args, '--hide-header'];
-  }
-  return launchSpec.args.length > 0 ? launchSpec.args : null;
-}
-
 export function buildPtySpawnRequest(opts: {
   windowLabel: string;
   paneId: string;
@@ -633,7 +630,7 @@ export function buildPtySpawnRequest(opts: {
     ...(opts.installRecipeId ? { installRecipeId: opts.installRecipeId } : {}),
     presetId: opts.launchSpec.presetId,
     command: opts.launchSpec.command,
-    args: resolveSpawnArgsForPane(opts.launchSpec, opts.cols),
+    args: opts.launchSpec.args.length ? opts.launchSpec.args : null,
     env: { COLORFGBG: opts.colorFgBg, ...(opts.launchSpec.env ?? {}) },
     triggers: opts.launchSpec.triggers.length > 0 ? opts.launchSpec.triggers : null,
     sshHostId: opts.launchSpec.sshHostId ?? null,

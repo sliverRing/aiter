@@ -137,10 +137,10 @@ export function SearchSidebarPane({ onMutated }: SearchSidebarPaneProps = {}) {
     });
   };
 
-  const sendLineToTerminal = (relPath: string, lineNumber: number) => {
+  const sendLineToTerminal = async (relPath: string, lineNumber: number) => {
     if (!projectRoot) return;
     const absPath = `${projectRoot}/${relPath}`;
-    const count = injectLineRefToTarget('active', relPath, absPath, lineNumber, lineNumber);
+    const count = await injectLineRefToTarget('active', relPath, absPath, lineNumber, lineNumber);
     showToast(
       count > 0
         ? t('search.sentLineToast', { path: `${relPath}:${lineNumber}` })

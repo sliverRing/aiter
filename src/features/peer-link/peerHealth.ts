@@ -2,6 +2,7 @@ import type {
   KvmCaptureIssue,
   PaneStatus,
   PeerConnectionState,
+  PeerLinkStatusSnapshot,
   TrustedPeerInfo,
 } from '@/core/contracts/generated';
 import type { NoParamMessageKey, TranslateFn } from '@/core/i18n';
@@ -115,4 +116,22 @@ const CAPTURE_ISSUE_LABEL: Record<KvmCaptureIssue, NoParamMessageKey> = {
 
 export function captureIssueLabel(issue: KvmCaptureIssue, t: TranslateFn): string {
   return t(CAPTURE_ISSUE_LABEL[issue]);
+}
+
+export function kvmWaitReason(
+  peer: TrustedPeerInfo,
+  snapshot: PeerLinkStatusSnapshot,
+  t: TranslateFn,
+): string | null {
+  if (peer.scope !== 'own-device' || !peer.signatureValid) return null;
+  const state = peerState(peer);
+  if (state === 'offline') return t('peerLink.kvmWaitOffline');
+  if (state === 'connecting' || state === 'reconnecting') return t('peerLink.kvmWaitConnecting');
+  if (state === 'degraded') return t('peerLink.kvmWaitLatency');
+  const { kvm, platform } = snapshot;
+  if (kvm.captureIssue) return captureIssueLabel(kvm.captureIssue, t);
+  if (platform === 'macos' && !(kvm.accessibilityGranted && kvm.postEventGranted)) {
+    return t('peerLink.kvmWaitAccess');
+  }
+  return peer.kvmScreenAvailable ? null : t('peerLink.kvmWaitRemote');
 }

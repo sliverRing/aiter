@@ -17,8 +17,7 @@ use super::{
 };
 use crate::kvm_keymap::{accumulate_win_wheel_delta, hid_to_win_key_spec};
 use crate::kvm_windows_ffi::{
-    engage_hider_on_gui_thread, is_foreground_elevated_or_secure_desktop, live_caps_lock_on,
-    screen_layout,
+    engage_hider_on_gui_thread, foreground_input_blocked, live_caps_lock_on, screen_layout,
 };
 
 pub(super) fn refresh_screen_layout(g: &WinGlobals) {
@@ -29,6 +28,7 @@ pub(super) fn refresh_screen_layout(g: &WinGlobals) {
             st.screen = actual.clone();
             st.bounds = bounds;
             let target = take_restore_capture(&mut st);
+            let ready = st.desktop == crate::kvm_desktop::Desktop::Ready;
             let was_active = target.is_some();
             drop(st);
             if was_active {
@@ -40,15 +40,22 @@ pub(super) fn refresh_screen_layout(g: &WinGlobals) {
                     }),
                 );
             }
-            emit_frame(
-                g,
-                SidecarIpcFrame::Control(KvmControlFrame::LocalScreenInfo {
-                    screen: actual,
-                    accessibility_granted: true,
-                    listen_event_granted: true,
-                    post_event_granted: true,
-                }),
-            );
+            if ready {
+                super::report_screen(g, actual);
+            }
+        }
+    }
+}
+
+fn revoke_input(g: &WinGlobals, st: &mut super::WinDaemonState, capture: u64) {
+    emit_uipi_issue(g, st, true);
+    reject_slave_capture(g, st, capture);
+}
+
+fn check_delivery(g: &WinGlobals, st: &mut super::WinDaemonState, delivered: bool) {
+    if !delivered || foreground_input_blocked(false) {
+        if let Some(pointer) = st.slave_pointer {
+            revoke_input(g, st, pointer.capture);
         }
     }
 }
@@ -58,6 +65,7 @@ pub(super) fn handle_stdin_frame(g: &WinGlobals, frame: SidecarIpcFrame) {
         SidecarIpcFrame::Control(KvmControlFrame::Heartbeat) => {
             let now = now_ms();
             g.last_hb_ms.store(now, Ordering::Relaxed);
+            super::reconcile_desktop(g);
             if let Ok(st) = g.state.lock() {
                 if let Some(pointer) = st.slave_pointer {
                     emit_frame(
@@ -126,23 +134,43 @@ pub(super) fn handle_stdin_frame(g: &WinGlobals, frame: SidecarIpcFrame) {
             pointer, modifiers, ..
         }) => {
             if let Ok(mut st) = g.state.lock() {
+                if !st.desktop.can_receive(foreground_input_blocked(true))
+                    || !release_held_inputs(&mut st)
+                {
+                    revoke_input(g, &mut st, pointer.capture);
+                    return;
+                }
                 if !place_entry_pointer(g, &mut st, pointer.point) {
                     reject_slave_capture(g, &mut st, pointer.capture);
                     return;
                 }
-                release_held_inputs(&mut st);
                 st.wheel_carry = (0.0, 0.0);
                 emit_uipi_issue(g, &mut st, false);
                 for (flag, hid) in HELD_MODIFIERS {
                     if modifiers & flag != 0 {
-                        let _ = send_hid_input(hid, true);
-                        st.slave_held_hids.insert(hid);
+                        if !send_hid_input(hid, true) {
+                            revoke_input(g, &mut st, pointer.capture);
+                            return;
+                        }
+                        st.held.hids.insert(hid);
                     }
                 }
                 let local_caps = live_caps_lock_on();
                 let remote_caps = (modifiers & MOD_CAPS_LOCK) != 0;
                 if local_caps != remote_caps {
-                    let _ = send_hid_input(0x39, true) && send_hid_input(0x39, false);
+                    if !send_hid_input(0x39, true) {
+                        revoke_input(g, &mut st, pointer.capture);
+                        return;
+                    }
+                    if !send_hid_input(0x39, false) {
+                        st.held.hids.insert(0x39);
+                        revoke_input(g, &mut st, pointer.capture);
+                        return;
+                    }
+                }
+                if foreground_input_blocked(true) {
+                    revoke_input(g, &mut st, pointer.capture);
+                    return;
                 }
                 st.slave_pointer = Some(pointer);
                 emit_frame(
@@ -158,8 +186,11 @@ pub(super) fn handle_stdin_frame(g: &WinGlobals, frame: SidecarIpcFrame) {
                 if st.slave_pointer.take().is_none() {
                     return;
                 }
-                release_held_inputs(&mut st);
                 st.wheel_carry = (0.0, 0.0);
+                if foreground_input_blocked(true) || !release_held_inputs(&mut st) {
+                    emit_uipi_issue(g, &mut st, true);
+                    return;
+                }
                 emit_uipi_issue(g, &mut st, false);
                 st.cursor_hidden = true;
                 let park_pos = st.screen.clamp(Point::new(
@@ -181,7 +212,13 @@ pub(super) fn handle_stdin_frame(g: &WinGlobals, frame: SidecarIpcFrame) {
         }
         SidecarIpcFrame::Control(KvmControlFrame::ReleaseAllKeys) => {
             if let Ok(mut st) = g.state.lock() {
-                release_held_inputs(&mut st);
+                if !st.held.is_empty()
+                    && (foreground_input_blocked(true) || !release_held_inputs(&mut st))
+                {
+                    if let Some(pointer) = st.slave_pointer {
+                        revoke_input(g, &mut st, pointer.capture);
+                    }
+                }
             }
         }
         SidecarIpcFrame::Control(KvmControlFrame::MouseButton {
@@ -210,17 +247,19 @@ pub(super) fn handle_stdin_frame(g: &WinGlobals, frame: SidecarIpcFrame) {
                 _ => return,
             };
             let bit = 1_u8 << button;
-            if down {
-                st.slave_held_buttons |= bit;
-            } else {
-                st.slave_held_buttons &= !bit;
+            let applied = send_pointer_at(st.bounds, st.screen.clamp(action.at), flag, data);
+            if applied {
+                if down {
+                    st.held.buttons |= bit;
+                } else {
+                    st.held.buttons &= !bit;
+                }
             }
-            let sent = send_pointer_at(st.bounds, st.screen.clamp(action.at), flag, data)
+            let sent = applied
                 && action
                     .restore
                     .is_none_or(|p| move_pointer(st.bounds, st.screen.clamp(p)));
-            let blocked = !sent || is_foreground_elevated_or_secure_desktop(!sent);
-            emit_uipi_issue(g, &mut st, blocked);
+            check_delivery(g, &mut st, sent);
         }
         SidecarIpcFrame::Control(KvmControlFrame::KeyHid {
             hid_usage, down, ..
@@ -228,27 +267,19 @@ pub(super) fn handle_stdin_frame(g: &WinGlobals, frame: SidecarIpcFrame) {
             if hid_to_win_key_spec(hid_usage).is_none() {
                 return;
             }
-            let active = g.state.lock().is_ok_and(|mut st| {
-                if st.slave_pointer.is_none() {
-                    return false;
-                }
-                if down {
-                    st.slave_held_hids.insert(hid_usage);
-                } else {
-                    st.slave_held_hids.remove(&hid_usage);
-                }
-                true
-            });
-            if !active {
+            let Ok(mut st) = g.state.lock() else { return };
+            if st.slave_pointer.is_none() {
                 return;
             }
             let sent = send_hid_input(hid_usage, down);
-            let blocked = !sent || is_foreground_elevated_or_secure_desktop(!sent);
-            if let Ok(mut st) = g.state.lock() {
-                if st.slave_pointer.is_some() {
-                    emit_uipi_issue(g, &mut st, blocked);
+            if sent {
+                if down {
+                    st.held.hids.insert(hid_usage);
+                } else {
+                    st.held.hids.remove(&hid_usage);
                 }
             }
+            check_delivery(g, &mut st, sent);
         }
         SidecarIpcFrame::Datagram { pointer }
         | SidecarIpcFrame::Control(KvmControlFrame::Pointer { pointer }) => {
@@ -261,8 +292,7 @@ pub(super) fn handle_stdin_frame(g: &WinGlobals, frame: SidecarIpcFrame) {
                 }
                 let sent = move_pointer(st.bounds, st.screen.clamp(pointer.point));
                 st.slave_pointer = Some(pointer);
-                let blocked = !sent || is_foreground_elevated_or_secure_desktop(!sent);
-                emit_uipi_issue(g, &mut st, blocked);
+                check_delivery(g, &mut st, sent);
             }
         }
         SidecarIpcFrame::Control(KvmControlFrame::Wheel {
@@ -287,8 +317,7 @@ pub(super) fn handle_stdin_frame(g: &WinGlobals, frame: SidecarIpcFrame) {
                     && action
                         .restore
                         .is_none_or(|p| move_pointer(st.bounds, st.screen.clamp(p)));
-                let blocked = !applied || is_foreground_elevated_or_secure_desktop(!applied);
-                emit_uipi_issue(g, &mut st, blocked);
+                check_delivery(g, &mut st, applied);
             }
         }
         SidecarIpcFrame::Control(_) => {}

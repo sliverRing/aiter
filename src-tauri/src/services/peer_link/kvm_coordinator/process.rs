@@ -38,6 +38,15 @@ impl KvmCoordinator {
         sink: &Weak<dyn KvmOutboundSink>,
     ) {
         match ctrl {
+            KvmControlFrame::ScreenUnavailable => {
+                if !self.desktop_suspended.swap(true, Ordering::AcqRel) {
+                    self.end_session(sink);
+                    if let Some(s) = sink.upgrade() {
+                        s.on_screen_changed();
+                        s.on_state_changed();
+                    }
+                }
+            }
             KvmControlFrame::LocalScreenInfo {
                 screen,
                 accessibility_granted,
@@ -51,8 +60,9 @@ impl KvmCoordinator {
                 self.post_event_granted
                     .store(post_event_granted, Ordering::Relaxed);
                 let changed = self.update_geometry(screen);
+                let resumed = self.desktop_suspended.swap(false, Ordering::AcqRel);
                 if let Some(s) = sink.upgrade() {
-                    if changed {
+                    if changed || resumed {
                         s.on_screen_changed();
                     }
                     s.on_state_changed();
@@ -88,7 +98,10 @@ impl KvmCoordinator {
                 });
                 let peer = s.input_peer(target_node_id);
                 if let (Some(name), Some(peer), Ok(mut role)) = (name, peer, self.role.lock()) {
-                    if matches!(*role, InputRole::Local) && peer.allowed() {
+                    if matches!(*role, InputRole::Local)
+                        && !self.desktop_suspended()
+                        && peer.allowed()
+                    {
                         *role = InputRole::Sending {
                             peer: peer.clone(),
                             name,
@@ -121,6 +134,7 @@ impl KvmCoordinator {
                 });
                 if let (Some(peer), Some(s)) = (peer, sink.upgrade()) {
                     s.on_master_control(&peer, ctrl);
+                    s.on_state_changed();
                 }
             }
             KvmControlFrame::Ack { capture } => {

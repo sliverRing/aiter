@@ -297,20 +297,6 @@ impl ConfigService {
         Ok(summaries)
     }
 
-    pub fn latest_existing_project_path(&self) -> Result<Option<String>, AppError> {
-        let store: ProjectsFile = {
-            let _guard = self
-                .io_lock
-                .lock()
-                .map_err(|_| AppError::new(ErrorCode::InternalError, "Config lock poisoned"))?;
-            read_json_or_default(&self.projects_path())?
-        };
-        Ok(store
-            .recent_order
-            .into_iter()
-            .find(|path| Path::new(path).is_dir()))
-    }
-
     pub fn open_project(&self, project_root: &str) -> Result<ProjectConfig, AppError> {
         let canon = canonicalize_clean(project_root).map_err(|err| {
             AppError::with_param(

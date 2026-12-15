@@ -6,7 +6,7 @@ use crate::services::omni::cli_args::{is_omni_cli_subcommand, parse_omni_cli_arg
 use crate::services::omni::client::{resolve_endpoint, send_raw_ctl_json, OmniCallContext};
 use crate::services::platform::resolve_app_data_dir;
 
-const CTL_REQUEST_TIMEOUT: Duration = Duration::from_secs(610);
+const CTL_REQUEST_TIMEOUT: Duration = crate::services::omni::OMNI_CALL_TIMEOUT;
 
 fn print_help() {
     println!(
@@ -28,6 +28,7 @@ fn print_help() {
   aiter ctl peek <path[:line]>
   aiter ctl diff <path>
   aiter ctl split [--worktree <branch>] [--preset <id>] [--direction <horizontal|vertical>]
+  aiter ctl board update <taskId> --version <n> [--status <todo|review|done|cancelled>]
   aiter ctl status
   aiter ctl notify [--title <title>] <message>"
     );

@@ -155,6 +155,9 @@ pub(super) fn parse_board_args(args: &[String]) -> Result<ParsedOmniCliCommand, 
         }
         idx += 1;
     }
+    if verb == "update" && version.unwrap_or_default() == 0 {
+        return Err("Missing positive --version for `ctl board update`".to_string());
+    }
     let task_id = matches!(verb, "claim" | "update")
         .then(|| {
             positional

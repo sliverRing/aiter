@@ -86,6 +86,10 @@ Launch the **standalone Database Workbench window** directly from the Welcome sc
 - **Safe Editing & Transfers**: Inspect table schemas, paginate and filter rows, preview generated `INSERT`/`UPDATE`/`DELETE` SQL statements before applying mutations, diff schemas, and import/export SQL, CSV, or JSONL.
 - **Production Write Lock**: Connections tagged `Prod` block mutating queries by default until explicitly unlocked for the current session.
 - **`aiter-mcp` Database & Omni Workbench Server**: Ships a standalone `aiter-mcp` stdio binary. Database tools hard-block `Prod` connections in code and restrict opted-in non-prod connections to schema inspection, `EXPLAIN`, and read-only queries capped at 200 rows and a 10-second timeout. Omni workbench tools (`omni_*`) let terminal AI CLIs inspect snapshots, orchestrate panes/tabs and Git worktrees, run headless LSP queries, coordinate via the multi-agent task board, file write leases, and shared KV context, and trigger native L2 approval cards and the multi-file review bar.
+- **Answer CLI questions** with Shift+Enter for a new line and Enter to send. On a confirmation card, “Reply only” sends feedback without approving the action. Cancel discards the draft. Switching tabs or a temporary delivery failure preserves the draft while the request is active.
+- **Attach references** on local cards by picking files, dropping project files or pasting screenshots. Click an image name to preview it. Project files support line ranges. The caller receives project-relative or absolute local paths. External files stay in place and temporary screenshots are eligible for cleanup after 24 hours. The card never uploads files automatically. Read access depends on the CLI environment.
+- **Desktop interactions** — Aiter asks clients to use `omni_ui_ask` for decisions, `omni_ui_review` for review, `omni_ui_notify` for progress and `omni_glass_control` for deliverables. Tool choice depends on the CLI and model. Keep sign-in, secrets and system approvals in their original interfaces. Automatic mounting starts OpenCode with a private server per pane and leaves explicit server choices alone.
+- Database configurations generated with `--workbench` or `--project-root <absolute-path>` expose only the four database tools. A terminal running `--omni` can also access database tools for its local project when the project root is provided. Launching without arguments or registering globally without a project root exposes only Omni tools and resources.
 
 ---
 
@@ -93,11 +97,13 @@ Launch the **standalone Database Workbench window** directly from the Welcome sc
 
 ### LAN KVM & Clipboard Beam
 
+On Windows, Aiter shares input within a signed-in desktop. Locking Windows or opening a secure UAC prompt releases control. Move the pointer across again after the interactive desktop returns. Pairing does not grant control at sign-in, on the lock screen, on the secure desktop, or in higher-integrity windows.
+
 - **Zero-Config Discovery & mTLS Pairing**: Open Peer Link from the titlebar on each device. Aiter discovers peers across local subnets and Tailscale / ZeroTier virtual interfaces, authenticating with certificate pinning plus 6-digit PIN and SAS confirmation.
 - **Screen-Edge KVM & Control Settings**: Arrange peer displays in the topology editor and glide your cursor off the configured edge to control macOS or Windows peers seamlessly (with dual-side modifier mapping and smooth scrolling). Press `Ctrl+Opt+Cmd+Esc` (macOS) or `Ctrl+Alt+Shift+Esc` (Windows) anytime to release KVM capture back to the local cursor. The **Control Settings** tab lets you configure protected screen corners (preventing accidental crossing at corners), edge dwell delay, high-latency mesh tolerance, scroll direction and speed, automatic clipboard and screenshot sync, cursor locking, and macOS Accessibility / Input Monitoring permissions.
 - **Automatic sync** requires both devices to enable clipboard sync and a successful screen crossing. Screenshots also require both devices to allow images.
 - **Manual transfers** remain available when automatic sync is off. Send clipboard items or drop files onto a paired device. Large transfers support resume, and the receiver checks file integrity before saving.
-- **Windows Firewall Note**: On Windows `Public` networks, if discovery stays empty, confirm Windows Defender Firewall allows inbound `UDP 47500` and `UDP 47501` for `Aiter`.
+- **Windows Firewall** — If setup could not add a rule, Peer Link shows a notice while disconnected. Check inbound UDP for Aiter on the current network. Discovery uses port 47500. Connections use 47501 by default or the port shown if it is busy.
 
 ### Built-in PortableGit / Git Bash on Windows 10/11
 

@@ -147,11 +147,22 @@ impl WorkspaceMirrorRegistry {
         }
         let now_ms = Utc::now().timestamp_millis();
         let present_ids: BTreeSet<String> = req.panes.iter().map(|p| p.pane_id.clone()).collect();
+        // An exited terminal can remain visible indefinitely. Release its session
+        // state once on exit, without treating every subsequent sync as a removal.
+        let exited_ids: BTreeSet<&str> = req
+            .panes
+            .iter()
+            .filter(|p| p.status == PaneStatus::Exited && p.pty_id.is_none())
+            .map(|p| p.pane_id.as_str())
+            .collect();
         let removed_pane_ids: Vec<String> =
             guard.windows.get(&req.window_label).map_or_default(|prev| {
                 prev.panes
                     .iter()
-                    .filter(|p| !present_ids.contains(&p.pane_id))
+                    .filter(|p| {
+                        !present_ids.contains(&p.pane_id)
+                            || (p.pty_id.is_some() && exited_ids.contains(p.pane_id.as_str()))
+                    })
                     .map(|p| p.pane_id.clone())
                     .collect()
             });
@@ -292,6 +303,22 @@ impl WorkspaceMirrorRegistry {
             }
         }
         None
+    }
+
+    // For polling only: authorization must use the authoritative SSH environment.
+    pub(super) fn wait_snapshot(
+        &self,
+        manager: &dyn PtyManager,
+        pane_id: &str,
+    ) -> Option<OmniPaneSnapshot> {
+        let (_, pane) = self.find_pane_owner(pane_id)?;
+        Some(synthesize_pane_snapshot(
+            pane,
+            manager,
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+        ))
     }
 
     pub fn set_pane_role(&self, pane_id: &str, role: Option<String>) {

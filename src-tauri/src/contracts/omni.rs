@@ -338,6 +338,9 @@ pub struct OmniPaneSpawnResult {
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct OmniActionEvent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pty_id: Option<String>,
     pub kind: String,
     pub tab_id: Option<String>,
     pub pane_id: Option<String>,
@@ -396,10 +399,32 @@ pub struct OmniDialoguePromptEvent {
     pub timeout_ms: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum OmniAttachmentScope {
+    Project,
+    Local,
+    Temporary,
+}
+
+/// Local file reference only. No file contents or remote upload are implied.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct OmniDialogueAttachment {
+    pub scope: OmniAttachmentScope,
+    pub path: String,
+    pub start_line: Option<u32>,
+    pub end_line: Option<u32>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct OmniDialogueReplyRequest {
+    pub cancelled: bool,
+    pub attachments: Vec<OmniDialogueAttachment>,
     pub request_id: String,
     pub approved: bool,
     pub selected_option_id: Option<String>,
@@ -415,6 +440,7 @@ pub struct OmniDialogueReplyRequest {
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct OmniDialogueAskResult {
+    pub attachments: Vec<OmniDialogueAttachment>,
     pub request_id: String,
     pub approved: bool,
     pub selected_option_id: Option<String>,

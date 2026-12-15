@@ -300,6 +300,7 @@ function TabContent({
         diffData={tab.diffData}
         draftContent={tab.draftContent}
         targetLine={tab.targetLine}
+        targetEndLine={tab.targetEndLine}
         jumpNonce={tab.jumpNonce}
         diskChangedWhileDirty={tab.diskChangedWhileDirty}
         activeSelection={isSecondary ? null : activeSelection}
@@ -312,7 +313,7 @@ function TabContent({
         onToggleTailFollow={onToggleTailFollow}
         onRefreshTail={onRefreshTail}
         onApplyHunk={onApplyHunk}
-        onSwitchDiffScope={onSetDiffScope}
+        onSwitchDiffScope={tab.baseRef ? undefined : onSetDiffScope}
         onReloadFromDisk={onReloadFromDisk}
         onDismissConflict={onDismissConflict}
         restoreActiveSelection={!isSecondary}

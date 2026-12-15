@@ -25,7 +25,7 @@ const MAX_TAIL_LINES: usize = 500;
 pub(super) const DEFAULT_WAIT_SECS: u64 = 30;
 pub(super) const MAX_WAIT_SECS: u64 = 120;
 pub(super) const WAIT_POLL_INTERVAL: Duration = Duration::from_millis(50);
-const DEFAULT_L2_CONFIRM_TIMEOUT: Duration = Duration::from_secs(120);
+const DEFAULT_L2_CONFIRM_TIMEOUT: Duration = Duration::from_secs(super::L2_TIMEOUT_SECS);
 const DEFAULT_SPAWN_READY_TIMEOUT: Duration = Duration::from_millis(2_000);
 pub(super) const DEFAULT_DEFERRED_WAKE_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -564,6 +564,19 @@ impl OmniDispatcher {
         to_json_value(&result)
     }
 
+    fn tab_preset(
+        host: &dyn OmniHostBridge,
+        target: &str,
+        params: &Value,
+    ) -> Result<Option<String>, String> {
+        if params["presetId"].is_null() {
+            return Ok(None);
+        }
+        let id = Self::normalize_preset_id(require_non_empty_arg(params, "presetId")?);
+        Self::validate_launch_preset(host, target, &id)?;
+        Ok(Some(id))
+    }
+
     fn handle_tab_control(
         &self,
         host: &dyn OmniHostBridge,
@@ -592,8 +605,11 @@ impl OmniDispatcher {
 
         let tab_id = non_empty_arg(params, "tabId");
         let title = non_empty_arg(params, "title");
-        let preset_id = non_empty_arg(params, "presetId");
-
+        let preset_id = if action == "create" {
+            Self::tab_preset(host, &target, params)?
+        } else {
+            None
+        };
         if matches!(action.as_str(), "switch" | "close") && tab_id.is_none() {
             return Err(format!("INVALID_INPUT: `tabId` is required for `{action}`"));
         }

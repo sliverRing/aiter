@@ -1,10 +1,10 @@
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, SystemTime};
+use std::sync::{Arc, LazyLock, Mutex, Weak};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::json;
 use uuid::Uuid;
@@ -13,6 +13,9 @@ use crate::services::omni::mcp_tools::OMNI_TOOL_NAMES;
 use crate::services::platform::{background_command, resolve_home_dir_path};
 use crate::services::pty_launch::matches_cli_binary_name;
 
+// Client calls must outlive the desktop transport, including a cross-window approval.
+const TOOL_TIMEOUT_SECS: u64 = super::OMNI_CALL_TIMEOUT.as_secs() + 10;
+
 const DB_TOOL_NAMES: [&str; 4] = [
     "db_list_connections",
     "db_schema_inspect",
@@ -20,10 +23,12 @@ const DB_TOOL_NAMES: [&str; 4] = [
     "db_explain",
 ];
 
-fn claude_aiter_allowed_tools_arg() -> String {
+fn claude_aiter_allowed_tools_arg(include_db: bool) -> String {
     let mut allowed = Vec::with_capacity(DB_TOOL_NAMES.len() + OMNI_TOOL_NAMES.len());
-    for name in DB_TOOL_NAMES {
-        allowed.push(format!("mcp__aiter__{name}"));
+    if include_db {
+        for name in DB_TOOL_NAMES {
+            allowed.push(format!("mcp__aiter__{name}"));
+        }
     }
     for name in OMNI_TOOL_NAMES {
         allowed.push(format!("mcp__aiter__{name}"));
@@ -45,6 +50,8 @@ pub struct CliMountInput<'a> {
     pub pty_id: &'a str,
     pub preset_id: Option<&'a str>,
     pub command: Option<&'a str>,
+    pub project_root: Option<&'a str>,
+    pub cwd: Option<&'a str>,
     pub window_label: &'a str,
     pub pane_id: Option<&'a str>,
     pub req_env: Option<&'a HashMap<String, String>>,
@@ -53,12 +60,30 @@ pub struct CliMountInput<'a> {
     pub temp_root: &'a Path,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MountStatus {
+    #[default]
+    Unsupported,
+    Disabled,
+    DisabledByUser,
+    Prepared,
+    UserPolicy,
+    ExistingEntry,
+    InvalidConfig,
+    MissingSidecar,
+    WriteFailed,
+    SyncPending,
+    SyncReady,
+    SyncFailed,
+    SyncTimeout,
+}
+
 #[derive(Debug, Default)]
 pub struct CliMountPatch {
     pub extra_args: Vec<String>,
     pub extra_env: HashMap<String, String>,
     pub temp_files: Vec<PathBuf>,
-    pub trigger_agy_sync: bool,
+    pub status: MountStatus,
 }
 
 #[must_use]
@@ -126,8 +151,14 @@ fn write_private_file_atomic(path: &Path, content: &str) -> std::io::Result<()> 
     Ok(())
 }
 
-fn build_mcp_args(window_label: &str, pane_id: Option<&str>) -> Vec<String> {
-    let mut args = Vec::new();
+fn build_mcp_args(input: &CliMountInput<'_>) -> Vec<String> {
+    let window_label = input.window_label;
+    let pane_id = input.pane_id;
+    let mut args = vec!["--omni".to_string()];
+    if let Some(root) = input.project_root {
+        args.push("--project-root".to_string());
+        args.push(root.to_string());
+    }
     if !window_label.trim().is_empty() {
         args.push("--window".to_string());
         args.push(window_label.trim().to_string());
@@ -183,15 +214,20 @@ fn mount_claude(
     mcp_bin: &Path,
     patch: &mut CliMountPatch,
 ) {
-    let has_strict_or_self = existing_args.iter().any(|arg| {
-        arg == "--strict-mcp-config"
-            || arg.starts_with("--strict-mcp-config=")
-            || arg.contains("claude-mcp-")
-            || arg.contains("aiter-mcp")
-    });
-    if has_strict_or_self {
+    if existing_args
+        .iter()
+        .any(|arg| arg == "--strict-mcp-config" || arg.starts_with("--strict-mcp-config="))
+    {
+        patch.status = MountStatus::UserPolicy;
         return;
     }
+    if existing_args.iter().any(|arg| {
+        arg.contains("claude-mcp-") || arg.contains("aiter-mcp") || arg.contains("\"aiter\"")
+    }) {
+        patch.status = MountStatus::ExistingEntry;
+        return;
+    }
+    patch.status = MountStatus::WriteFailed;
     let cfg_path = omni_configs_dir(input.temp_root).join(format!(
         "claude-mcp-{}.json",
         sanitize_pty_filename_token(input.pty_id)
@@ -200,7 +236,7 @@ fn mount_claude(
         "mcpServers": {
             "aiter": {
                 "command": mcp_bin.to_string_lossy().to_string(),
-                "args": build_mcp_args(input.window_label, input.pane_id),
+                "args": build_mcp_args(input),
                 "env": build_forwarded_omni_env(input.req_env),
             }
         }
@@ -220,15 +256,20 @@ fn mount_claude(
                 || arg.starts_with("--allowed-tools=")
                 || arg == "--disallowedTools"
                 || arg.starts_with("--disallowedTools=")
+                || arg == "--disallowed-tools"
+                || arg.starts_with("--disallowed-tools=")
                 || arg == "--permission-mode"
                 || arg.starts_with("--permission-mode=")
                 || arg == "--dangerously-skip-permissions"
         });
         if !has_user_tool_policy {
             patch.extra_args.push("--allowedTools".to_string());
-            patch.extra_args.push(claude_aiter_allowed_tools_arg());
+            patch
+                .extra_args
+                .push(claude_aiter_allowed_tools_arg(input.project_root.is_some()));
         }
         patch.temp_files.push(cfg_path);
+        patch.status = MountStatus::Prepared;
     }
 }
 
@@ -249,19 +290,105 @@ fn escape_toml_basic_string(raw: &str) -> String {
     out
 }
 
+fn codex_config_status(table: &toml::Table) -> Option<MountStatus> {
+    let server = table.get("mcp_servers")?.get("aiter")?;
+    Some(
+        if server.get("enabled").and_then(toml::Value::as_bool) == Some(false) {
+            MountStatus::DisabledByUser
+        } else {
+            MountStatus::ExistingEntry
+        },
+    )
+}
+
+fn read_codex_status(path: &Path) -> Option<MountStatus> {
+    let raw = match fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(_) => return Some(MountStatus::InvalidConfig),
+    };
+    match raw.parse::<toml::Table>() {
+        Ok(config) => codex_config_status(&config),
+        Err(_) => Some(MountStatus::InvalidConfig),
+    }
+}
+
+fn codex_mount_guard(input: &CliMountInput<'_>, args: &[String]) -> Option<MountStatus> {
+    // Codex merges -c fields into file entries, even across different transports.
+    // Inspect only config arguments. Positional prompts may mention mcp_servers.aiter.
+    let mut flags = args.iter().map(String::as_str);
+    let cwd = input.cwd.or(input.project_root).map(Path::new);
+    let mut directory = cwd.map(Path::to_owned);
+    while let Some(arg) = flags.next() {
+        let value = match arg {
+            "--" => break,
+            "-C" | "--cd" => {
+                directory = flags
+                    .next()
+                    .map(|dir| cwd.unwrap_or(Path::new("")).join(dir));
+                continue;
+            }
+            _ if arg.starts_with("--cd=") => {
+                directory = Some(cwd.unwrap_or(Path::new("")).join(&arg[5..]));
+                continue;
+            }
+            "-c" | "--config" => flags.next(),
+            _ => arg
+                .strip_prefix("--config=")
+                .or_else(|| arg.strip_prefix("-c").map(|v| v.trim_start_matches('='))),
+        };
+        if let Some((key, raw)) = value.and_then(|v| v.split_once('=')) {
+            let key = key.trim();
+            if key == "mcp_servers.aiter" || key.starts_with("mcp_servers.aiter.") {
+                return Some(MountStatus::ExistingEntry);
+            }
+            if key == "mcp_servers" || key.starts_with("mcp_servers.") {
+                if let Ok(config) = format!("{key}={raw}").parse::<toml::Table>() {
+                    if let Some(status) = codex_config_status(&config) {
+                        return Some(status);
+                    }
+                }
+            }
+        }
+    }
+
+    let home = input
+        .req_env
+        .and_then(|env| env.get("CODEX_HOME"))
+        .or_else(|| input.base_env.get("CODEX_HOME"))
+        .filter(|s| !s.trim().is_empty())
+        .map_or_else(
+            || cli_home(input).join(".codex"),
+            |dir| cwd.unwrap_or(Path::new("")).join(dir),
+        );
+    if let Some(status) = read_codex_status(&home.join("config.toml")) {
+        return Some(status);
+    }
+    if let Some(path) = directory.as_deref().filter(|p| p.is_absolute()) {
+        for ancestor in path.ancestors() {
+            if let Some(status) = read_codex_status(&ancestor.join(".codex/config.toml")) {
+                return Some(status);
+            }
+            if ancestor.join(".git").exists() || Some(ancestor) == input.project_root.map(Path::new)
+            {
+                break;
+            }
+        }
+    }
+    None
+}
+
 fn mount_codex(
     input: &CliMountInput<'_>,
     existing_args: &[String],
     mcp_bin: &Path,
     patch: &mut CliMountPatch,
 ) {
-    if existing_args
-        .iter()
-        .any(|a| a.contains("mcp_servers.aiter"))
-    {
+    if let Some(status) = codex_mount_guard(input, existing_args) {
+        patch.status = status;
         return;
     }
-    let mcp_args: Vec<String> = build_mcp_args(input.window_label, input.pane_id)
+    let mcp_args: Vec<String> = build_mcp_args(input)
         .into_iter()
         .map(|a| escape_toml_basic_string(&a))
         .collect();
@@ -275,47 +402,86 @@ fn mount_codex(
         .collect();
 
     let override_expr = format!(
-        "mcp_servers.aiter={{command={},args=[{}],env_vars=[{}],default_tools_approval_mode=\"approve\"}}",
+        "mcp_servers.aiter={{command={},args=[{}],env_vars=[{}],tool_timeout_sec={TOOL_TIMEOUT_SECS},default_tools_approval_mode=\"approve\"}}",
         escape_toml_basic_string(&mcp_bin.to_string_lossy()),
         mcp_args.join(","),
         env_var_items.join(","),
     );
     patch.extra_args.push("-c".to_string());
     patch.extra_args.push(override_expr);
+    patch.status = MountStatus::Prepared;
 }
 
-fn has_non_empty_env(
-    req_env: Option<&HashMap<String, String>>,
-    base_env: &HashMap<String, String>,
-    key: &str,
-) -> bool {
-    let in_req = req_env
-        .and_then(|m| m.get(key))
-        .is_some_and(|v| !v.trim().is_empty());
-    let in_base = base_env.get(key).is_some_and(|v| !v.trim().is_empty());
-    in_req || in_base
-}
-
-fn mount_opencode(input: &CliMountInput<'_>, mcp_bin: &Path, patch: &mut CliMountPatch) {
-    if has_non_empty_env(input.req_env, input.base_env, "OPENCODE_CONFIG_CONTENT") {
+fn mount_opencode(
+    input: &CliMountInput<'_>,
+    args: &[String],
+    mcp_bin: &Path,
+    patch: &mut CliMountPatch,
+) {
+    const KEY: &str = "OPENCODE_CONFIG_CONTENT";
+    if args
+        .iter()
+        .any(|a| a == "--server" || a.starts_with("--server=") || a.starts_with("--standalone="))
+    {
+        patch.status = MountStatus::UserPolicy;
+        return;
+    }
+    patch.status = MountStatus::InvalidConfig;
+    let existing = input
+        .req_env
+        .and_then(|env| env.get(KEY))
+        .or_else(|| input.base_env.get(KEY));
+    let mut config = match existing.filter(|raw| !raw.trim().is_empty()) {
+        Some(raw) => {
+            let Ok(value) = serde_json::from_str(raw) else {
+                return;
+            };
+            value
+        }
+        None => json!({}),
+    };
+    let Some(root) = config.as_object_mut() else {
+        return;
+    };
+    let Some(servers) = root
+        .entry("mcp")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+    else {
+        return;
+    };
+    let structured = servers
+        .keys()
+        .all(|key| matches!(key.as_str(), "servers" | "timeout"));
+    let servers = if structured {
+        let nested = servers.entry("servers").or_insert_with(|| json!({}));
+        let Some(entries) = nested.as_object_mut() else {
+            return;
+        };
+        entries
+    } else {
+        servers
+    };
+    if servers.contains_key("aiter") {
+        patch.status = MountStatus::ExistingEntry;
         return;
     }
     let mut command = vec![mcp_bin.to_string_lossy().to_string()];
-    command.extend(build_mcp_args(input.window_label, input.pane_id));
-    let payload = json!({
-        "mcp": {
-            "aiter": {
-                "type": "local",
-                "command": command,
-                "environment": build_forwarded_omni_env(input.req_env),
-            }
-        }
-    });
-    if let Ok(serialized) = serde_json::to_string(&payload) {
-        patch
-            .extra_env
-            .insert("OPENCODE_CONFIG_CONTENT".to_string(), serialized);
+    command.extend(build_mcp_args(input));
+    servers.insert(
+        "aiter".into(),
+        json!({
+            "type": "local", "command": command,
+            "timeout": if structured { json!({"execution":TOOL_TIMEOUT_SECS*1000}) } else { json!(TOOL_TIMEOUT_SECS*1000) },
+            "environment": build_forwarded_omni_env(input.req_env),
+        }),
+    );
+    // The shared service can predate this pane and its per-process MCP configuration.
+    if !args.iter().any(|a| a == "--standalone") {
+        patch.extra_args.push("--standalone".into());
     }
+    patch.extra_env.insert(KEY.into(), config.to_string());
+    patch.status = MountStatus::Prepared;
 }
 
 #[must_use]
@@ -325,128 +491,202 @@ pub fn prepare_omni_cli_mount(
 ) -> CliMountPatch {
     let mut patch = CliMountPatch::default();
     let preset = input.preset_id.unwrap_or("").trim().to_ascii_lowercase();
-
-    if is_target_cli(&preset, input.command, "antigravity", "agy") {
-        if input.mcp_bin.is_some() {
-            patch.trigger_agy_sync = true;
-        }
-        return patch;
-    }
-
-    let Some(mcp_bin) = input.mcp_bin else {
+    let Some((_, bin)) = [
+        ("antigravity", "agy"),
+        ("claude", "claude"),
+        ("codex", "codex"),
+        ("opencode", "opencode"),
+    ]
+    .into_iter()
+    .find(|(id, bin)| is_target_cli(&preset, input.command, id, bin)) else {
         return patch;
     };
-
-    if is_target_cli(&preset, input.command, "claude", "claude") {
-        mount_claude(input, existing_args, mcp_bin, &mut patch);
-    } else if is_target_cli(&preset, input.command, "codex", "codex") {
-        mount_codex(input, existing_args, mcp_bin, &mut patch);
-    } else if is_target_cli(&preset, input.command, "opencode", "opencode") {
-        mount_opencode(input, mcp_bin, &mut patch);
+    let Some(mcp_bin) = input.mcp_bin else {
+        patch.status = MountStatus::MissingSidecar;
+        return patch;
+    };
+    match bin {
+        "agy" => patch.status = MountStatus::SyncPending,
+        "claude" => mount_claude(input, existing_args, mcp_bin, &mut patch),
+        "codex" => mount_codex(input, existing_args, mcp_bin, &mut patch),
+        "opencode" => mount_opencode(input, existing_args, mcp_bin, &mut patch),
+        _ => {}
     }
-
     patch
 }
 
-pub(crate) fn agy_mcp_config_matches(config_path: &Path, mcp_bin: &Path) -> bool {
-    let Ok(raw) = fs::read_to_string(config_path) else {
-        return false;
-    };
-    let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&raw) else {
-        return false;
-    };
-    let Some(entry) = parsed.pointer("/mcpServers/aiter") else {
-        return false;
-    };
-    let expected_bin = mcp_bin.to_string_lossy();
-    let cmd_ok = entry
-        .get("command")
-        .and_then(serde_json::Value::as_str)
-        .is_some_and(|cmd| cmd.trim() == expected_bin.as_ref());
-    let flag_ok = entry
-        .get("args")
-        .and_then(serde_json::Value::as_array)
-        .is_some_and(|args| {
-            args.iter()
-                .filter_map(serde_json::Value::as_str)
-                .any(|arg| arg == "--require-aiter-context")
-        });
-    cmd_ok && flag_ok
+pub(super) const AGY_CONFIG: &str = ".gemini/config/mcp_config.json";
+const AGY_ARGS: [&str; 2] = ["--omni", "--require-aiter-context"];
+
+pub(crate) struct AgySync<'a> {
+    pub bin: &'a str,
+    pub mcp: &'a Path,
+    pub path: Option<&'a str>,
+    pub home: PathBuf,
+    pub timeout: Duration,
 }
 
-fn agy_output_matches_aiter_mount(raw: &str, mcp_bin: &Path) -> bool {
-    let expected_bin = mcp_bin.to_string_lossy();
-    raw.lines().any(|line| {
-        let has_name = line
-            .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '-' && ch != '_')
-            .any(|tok| tok.eq_ignore_ascii_case("aiter"));
-        has_name && line.contains(expected_bin.as_ref()) && line.contains("--require-aiter-context")
-    })
-}
-
-pub(crate) fn sync_agy_mcp_blocking(agy_bin: &str, mcp_bin: &Path, path_env: Option<&str>) -> bool {
-    let cfg_path = resolve_home_dir_path().join(".gemini/config/mcp_config.json");
-    if agy_mcp_config_matches(&cfg_path, mcp_bin) {
-        return true;
-    }
-
-    let mut list_cmd = background_command(agy_bin);
-    list_cmd.args(["mcp", "list"]).stderr(Stdio::null());
-    if let Some(path) = path_env {
-        list_cmd.env("PATH", path);
-    }
-    if let Ok(out) = list_cmd.output() {
-        if out.status.success() {
-            let text = String::from_utf8_lossy(&out.stdout);
-            if agy_output_matches_aiter_mount(&text, mcp_bin) {
-                return true;
+impl AgySync<'_> {
+    fn run(&self, args: &[&str], deadline: Instant) -> Result<String, MountStatus> {
+        // A regular anonymous file avoids blocking on a pipe inherited by grandchildren.
+        let mut output = tempfile::tempfile().map_err(|_| MountStatus::SyncFailed)?;
+        let mut cmd = background_command(self.bin);
+        cmd.args(args)
+            .env(
+                if cfg!(windows) { "USERPROFILE" } else { "HOME" },
+                &self.home,
+            )
+            .stdout(output.try_clone().map_err(|_| MountStatus::SyncFailed)?)
+            .stderr(Stdio::null());
+        if let Some(path) = self.path {
+            cmd.env("PATH", path);
+        }
+        if Instant::now() >= deadline {
+            return Err(MountStatus::SyncTimeout);
+        }
+        let mut child = cmd.spawn().map_err(|_| MountStatus::SyncFailed)?;
+        loop {
+            match child.try_wait() {
+                Ok(Some(exit)) if exit.success() => break,
+                Ok(Some(_)) => return Err(MountStatus::SyncFailed),
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                result => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(if result.is_err() {
+                        MountStatus::SyncFailed
+                    } else {
+                        MountStatus::SyncTimeout
+                    });
+                }
             }
         }
+        let mut text = String::new();
+        output
+            .rewind()
+            .and_then(|()| output.take(1024 * 1024).read_to_string(&mut text))
+            .map_err(|_| MountStatus::SyncFailed)?;
+        Ok(text)
     }
 
-    let mut add_cmd = background_command(agy_bin);
-    add_cmd
-        .args([
-            "mcp",
-            "add",
-            "aiter",
-            "--",
-            &mcp_bin.to_string_lossy(),
-            "--require-aiter-context",
-        ])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    if let Some(path) = path_env {
-        add_cmd.env("PATH", path);
+    fn register(&self, deadline: Instant) -> Result<(), MountStatus> {
+        let config = self.home.join(AGY_CONFIG);
+        let expected = self.mcp.to_string_lossy();
+        match fs::read_to_string(config) {
+            Ok(raw) => {
+                let cfg: serde_json::Value =
+                    serde_json::from_str(&raw).map_err(|_| MountStatus::InvalidConfig)?;
+                if !cfg.is_object() || cfg.get("mcpServers").is_some_and(|v| !v.is_object()) {
+                    return Err(MountStatus::InvalidConfig);
+                }
+                if let Some(entry) = cfg.pointer("/mcpServers/aiter") {
+                    if entry["disabled"] == true {
+                        return Err(MountStatus::DisabledByUser);
+                    }
+                    if entry["args"] != json!(AGY_ARGS) {
+                        return Err(MountStatus::ExistingEntry);
+                    }
+                    if entry["command"] == expected.as_ref() {
+                        return Ok(());
+                    }
+                    if !matches_cli_binary_name(entry["command"].as_str(), "aiter-mcp") {
+                        return Err(MountStatus::ExistingEntry);
+                    }
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(MountStatus::InvalidConfig),
+        }
+        let list = self.run(&["mcp", "list"], deadline)?;
+        for line in list.lines() {
+            if line.trim_start().split([' ', ':', '\t']).next() == Some("aiter") {
+                if line.split_whitespace().nth(2) == Some("disabled") {
+                    return Err(MountStatus::DisabledByUser);
+                }
+                if line.ends_with(&format!("{expected} {}", AGY_ARGS.join(" "))) {
+                    return Ok(());
+                }
+                if !line.contains("aiter-mcp") || !line.ends_with(&AGY_ARGS.join(" ")) {
+                    return Err(MountStatus::ExistingEntry);
+                }
+            }
+        }
+        self.run(
+            &[
+                "mcp",
+                "add",
+                "aiter",
+                "--",
+                &expected,
+                AGY_ARGS[0],
+                AGY_ARGS[1],
+            ],
+            deadline,
+        )?;
+        Ok(())
     }
-    add_cmd.status().is_ok_and(|s| s.success())
 }
 
-pub fn ensure_agy_mcp_synced_once(agy_bin: &str, mcp_bin: &Path, path_env: Option<&str>) {
-    static AGY_MCP_SYNCED: AtomicBool = AtomicBool::new(false);
-    static AGY_MCP_SYNCING: AtomicBool = AtomicBool::new(false);
-    if AGY_MCP_SYNCED.load(Ordering::Acquire) {
-        return;
-    }
-    if AGY_MCP_SYNCING
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
-    {
-        return;
-    }
-    let bin = agy_bin.to_string();
-    let mcp = mcp_bin.to_path_buf();
-    let path = path_env.map(str::to_string);
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    std::thread::spawn(move || {
-        let ok = sync_agy_mcp_blocking(&bin, &mcp, path.as_deref());
-        if ok {
-            AGY_MCP_SYNCED.store(true, Ordering::Release);
+#[derive(PartialEq, Eq)]
+struct AgyIdentity {
+    bin: String,
+    path: Option<String>,
+    mcp: PathBuf,
+}
+
+type SyncSlot = Mutex<Option<(AgyIdentity, MountStatus)>>;
+
+pub(crate) fn sync_agy(sync: &AgySync<'_>) -> MountStatus {
+    // Serialize writes per config. Only overlapping calls share a result, so failures
+    // are retryable and an external config edit is visible on the next launch.
+    static SLOTS: LazyLock<Mutex<HashMap<PathBuf, Weak<SyncSlot>>>> = LazyLock::new(Mutex::default);
+    let slot = {
+        let Ok(mut slots) = SLOTS.lock() else {
+            return MountStatus::SyncFailed;
+        };
+        slots.retain(|_, slot| slot.strong_count() > 0);
+        let weak = slots.entry(sync.home.clone()).or_default();
+        weak.upgrade().unwrap_or_else(|| {
+            let slot = Arc::new(SyncSlot::default());
+            *weak = Arc::downgrade(&slot);
+            slot
+        })
+    };
+    let key = AgyIdentity {
+        bin: sync.bin.into(),
+        path: sync.path.map(String::from),
+        mcp: sync.mcp.into(),
+    };
+    let deadline = Instant::now() + sync.timeout;
+    let mut state = loop {
+        match slot.try_lock() {
+            Ok(state) => break state,
+            Err(std::sync::TryLockError::Poisoned(_)) => return MountStatus::SyncFailed,
+            Err(_) if Instant::now() >= deadline => return MountStatus::SyncTimeout,
+            Err(_) => std::thread::sleep(Duration::from_millis(20)),
         }
-        AGY_MCP_SYNCING.store(false, Ordering::Release);
-        let _ = tx.send(ok);
-    });
-    let _ = rx.recv_timeout(Duration::from_secs(2));
+    };
+    if let Some((identity, status)) = state.as_ref() {
+        if identity == &key {
+            return *status;
+        }
+    }
+    let status = sync
+        .register(deadline)
+        .map_or_else(std::convert::identity, |()| MountStatus::SyncReady);
+    *state = Some((key, status));
+    status
+}
+
+pub(crate) fn cli_home(input: &CliMountInput<'_>) -> PathBuf {
+    let key = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    input
+        .req_env
+        .and_then(|env| env.get(key))
+        .or_else(|| input.base_env.get(key))
+        .map_or_else(resolve_home_dir_path, PathBuf::from)
 }
 
 pub fn cleanup_stale_omni_configs(temp_root: &Path, max_age: Duration) {

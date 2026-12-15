@@ -123,6 +123,7 @@ pub(crate) struct LivePeerEntry {
 }
 
 pub struct PeerLinkService {
+    firewall_setup_failed: bool,
     prefs_path: PathBuf,
     secret_store: Arc<dyn SecretStore>,
     identity: Arc<LocalIdentity>,
@@ -183,6 +184,9 @@ impl PeerLinkService {
         let _ = kvm.refresh_probe(false);
 
         let svc = Arc::new(Self {
+            firewall_setup_failed: cfg!(windows)
+                && std::env::current_exe()
+                    .is_ok_and(|exe| exe.with_file_name("peer-link-firewall.failed").is_file()),
             prefs_path,
             secret_store,
             identity,
@@ -263,7 +267,13 @@ impl PeerLinkService {
                     },
                 );
                 if let Some(sz) = v.screen_size {
-                    peer_screens.insert(k.clone(), sz);
+                    peer_screens.insert(
+                        k.clone(),
+                        trust_store::PeerScreen {
+                            size: sz,
+                            available: v.input_peer.allowed() && v.pointer_screen.is_some(),
+                        },
+                    );
                 }
             }
         }
@@ -276,6 +286,7 @@ impl PeerLinkService {
 
         let node_id = self.identity.display_node_id().unwrap_or_default();
         PeerLinkStatusSnapshot {
+            firewall_setup_failed: self.firewall_setup_failed,
             enabled,
             node_id: node_id.to_owned(),
             short_id: format_short_node_id(node_id),

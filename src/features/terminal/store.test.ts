@@ -1,24 +1,24 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const ipcMocks = vi.hoisted(() => ({
+  bind: vi.fn<typeof import('@/core/ipc').historyAiSessionBindLatest>(),
   ptyKill: vi.fn(() => Promise.resolve()),
   ptyWrite: vi.fn((_ptyId: string, _data: Uint8Array) => Promise.resolve()),
-  ptyWriteBatch: vi.fn(() => Promise.resolve()),
   windowNotify: vi.fn(() => Promise.resolve()),
 }));
 
 vi.mock('@/core/ipc', () => ({
   getCurrentWindowLabel: () => 'main',
+  historyAiSessionBindLatest: ipcMocks.bind,
   ptyKill: ipcMocks.ptyKill,
   ptyWrite: ipcMocks.ptyWrite,
-  ptyWriteBatch: ipcMocks.ptyWriteBatch,
   windowNotify: ipcMocks.windowNotify,
   ptyReadTail: vi.fn(() => Promise.resolve({ ptyId: 'pty-1', lines: [] })),
   settingsSave: vi.fn(() => Promise.resolve()),
   openExternalUrl: vi.fn(() => Promise.resolve()),
 }));
 
-import type { CliPreset, ProjectConfig } from '@/core/contracts/generated';
+import type { AiSessionSummary, CliPreset, ProjectConfig } from '@/core/contracts/generated';
 import {
   peekClosedHistoryLength,
   popAndRestoreClosedHistory,
@@ -39,6 +39,8 @@ import {
   resolveSessionCliKind,
   writeCrossWindowExactLaunch,
 } from './storeHelpers';
+import { buildPtySpawnRequest } from './xtermHelpers';
+import { createSessionBinder, recordAgentSubmission } from './xtermSessionBinder';
 
 const CODEX_PRESET: CliPreset = {
   id: 'codex',
@@ -223,7 +225,7 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
     );
   });
 
-  it('clears ptyId on exit event, blocks writes to exited panes, and assigns monotonic toast IDs', () => {
+  it('clears ptyId on exit event, blocks writes to exited panes, and assigns monotonic toast IDs', async () => {
     useTerminalStore.getState().initForProject(makeConfig([], null), [CODEX_PRESET]);
     const paneId = useTerminalStore.getState().tabs[0]?.focusedPaneId ?? '';
     useTerminalStore.getState().launchPanePreset(paneId, CODEX_PRESET, false);
@@ -236,9 +238,11 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
 
     const store = useTerminalStore.getState();
     expect(store.injectPathToPane(paneId, 'src/a.ts', '/repo/aiter/src/a.ts')).toBe(false);
-    expect(store.injectLineRefToTarget('active', 'src/a.ts', '/repo/aiter/src/a.ts', 1, 2)).toBe(0);
-    expect(store.sendBracketedTextToActivePane('hi')).toBe(false);
-    expect(store.broadcastBracketedTextToActiveTab('hi')).toBe(0);
+    expect(
+      await store.injectLineRefToTarget('active', 'src/a.ts', '/repo/aiter/src/a.ts', 1, 2),
+    ).toBe(0);
+    expect((await store.injectDraftToTarget('active', 'hi')).sent).toBe(0);
+    expect((await store.injectDraftToTarget('all', 'hi')).sent).toBe(0);
     expect(ipcMocks.ptyWrite).not.toHaveBeenCalled();
   });
 
@@ -569,7 +573,7 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
     expect(peekClosedHistoryLength()).toBe(0);
   });
 
-  it('builds exact aiSessionId resume/fork args, launches exact AI sessions, and writes raw commands', () => {
+  it('builds exact aiSessionId resume args, launches exact AI sessions, and writes raw commands', () => {
     const claudePreset: CliPreset = {
       ...CODEX_PRESET,
       id: 'claude',
@@ -585,32 +589,18 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
       resumeArgs: ['resume', '--last'],
     };
 
-    expect(createLaunchSpec(claudePreset, true, undefined, 'sess-claude-1', false).args).toEqual([
+    expect(createLaunchSpec(claudePreset, true, undefined, 'sess-claude-1').args).toEqual([
       '--permission-mode',
       'plan',
       '--resume',
       'sess-claude-1',
     ]);
-    expect(createLaunchSpec(claudePreset, true, undefined, 'sess-claude-1', true).args).toEqual([
-      '--permission-mode',
-      'plan',
-      '--resume',
-      'sess-claude-1',
-      '--fork-session',
-    ]);
-    expect(createLaunchSpec(codexWithFlags, true, undefined, 'sess-codex-9', false).args).toEqual([
+    expect(createLaunchSpec(codexWithFlags, true, undefined, 'sess-codex-9').args).toEqual([
       '--disable',
       'tui_workspace',
       'resume',
       'sess-codex-9',
     ]);
-    expect(createLaunchSpec(codexWithFlags, true, undefined, 'sess-codex-9', true).args).toEqual([
-      '--disable',
-      'tui_workspace',
-      'fork',
-      'sess-codex-9',
-    ]);
-
     const agyPreset: CliPreset = {
       ...CODEX_PRESET,
       id: 'antigravity',
@@ -629,37 +619,60 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
       args: [],
       resumeArgs: ['--continue'],
     };
-    expect(createLaunchSpec(agyPreset, true, undefined, 'conv-agy-1', false).args).toEqual([
-      '--resume',
-      'conv-agy-1',
-    ]);
-    expect(createLaunchSpec(opencodePreset, true, undefined, 'ses_1', false).args).toEqual([
+    for (const cols of [40, 79, 80, 120]) {
+      for (const resume of [false, true]) {
+        const launchSpec = createLaunchSpec(
+          agyPreset,
+          resume,
+          undefined,
+          resume ? 'conv-agy-1' : null,
+        );
+        expect(
+          buildPtySpawnRequest({
+            launchSpec,
+            windowLabel: 'main',
+            paneId: 'p1',
+            cwd: '/repo',
+            cols,
+            rows: 24,
+            pixelWidth: cols * 8,
+            pixelHeight: 480,
+            colorFgBg: '15;0',
+          }),
+        ).toMatchObject({ cols, args: resume ? ['--resume', 'conv-agy-1'] : null });
+      }
+    }
+    expect(createLaunchSpec(opencodePreset, true, undefined, 'ses_1').args).toEqual([
       '--session',
       'ses_1',
     ]);
-    expect(createLaunchSpec(opencodePreset, true, undefined, 'ses_1', true).args).toEqual([
-      '--session',
-      'ses_1',
-      '--fork',
-    ]);
+    const resume = createLaunchSpec(opencodePreset, true, undefined, 'ses_1');
+    expect(
+      buildPtySpawnRequest({
+        launchSpec: resume,
+        windowLabel: 'main',
+        paneId: 'p1',
+        cwd: '/repo',
+        cols: 80,
+        rows: 24,
+        pixelWidth: 640,
+        pixelHeight: 480,
+        colorFgBg: '15;0',
+      }),
+    ).toMatchObject({ args: ['--session', 'ses_1'] });
 
     const store = useTerminalStore.getState();
     store.initForProject(makeConfig([], null), [claudePreset, codexWithFlags]);
-    expect(
-      store.launchExactAiSession(codexWithFlags, 'sess-codex-9', '/repo/aiter', {
-        split: true,
-        fork: true,
-      }),
-    ).toBe(true);
+    expect(store.launchExactAiSession(codexWithFlags, 'sess-codex-9', '/repo/aiter')).toBe(true);
 
     const focusedId = useTerminalStore.getState().tabs[0]?.focusedPaneId ?? '';
-    const forkedPane = useTerminalStore.getState().panes[focusedId];
-    expect(forkedPane?.mode).toBe('terminal');
-    expect(forkedPane?.aiSessionId).toBeNull();
-    expect(forkedPane?.launchSpec?.args).toEqual([
+    const resumedPane = useTerminalStore.getState().panes[focusedId];
+    expect(resumedPane?.mode).toBe('terminal');
+    expect(resumedPane?.aiSessionId).toBe('sess-codex-9');
+    expect(resumedPane?.launchSpec?.args).toEqual([
       '--disable',
       'tui_workspace',
-      'fork',
+      'resume',
       'sess-codex-9',
     ]);
 
@@ -709,7 +722,7 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
     expect(newPane?.launchSpec?.installTarget?.recipeId).toBe('codex-npm');
   });
 
-  it('prevents double-opening an already open AI session unless forked or exited', () => {
+  it('prevents double-opening an already open AI session until it exits', () => {
     const store = useTerminalStore.getState();
     store.initForProject(makeConfig([], null), [CODEX_PRESET]);
 
@@ -734,24 +747,11 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
 
     // Trying to exact-resume the same sessionId must focus the existing pane instead of double-opening
     expect(
-      useTerminalStore.getState().launchExactAiSession(CODEX_PRESET, 'sess-open-1', '/repo/aiter', {
-        split: true,
-      }),
+      useTerminalStore.getState().launchExactAiSession(CODEX_PRESET, 'sess-open-1', '/repo/aiter'),
     ).toBe(true);
     expect(useTerminalStore.getState().tabs).toHaveLength(2);
     expect(useTerminalStore.getState().activeTabId).toBe(firstTab.id);
     expect(useTerminalStore.getState().tabs[0]?.focusedPaneId).toBe(firstPaneId);
-
-    // Forking an open session creates a separate new pane with aiSessionId=null
-    expect(
-      useTerminalStore.getState().launchExactAiSession(CODEX_PRESET, 'sess-open-1', '/repo/aiter', {
-        split: true,
-        fork: true,
-      }),
-    ).toBe(true);
-    const panesAfterFork = Object.values(useTerminalStore.getState().panes);
-    expect(panesAfterFork.filter((p) => p.aiSessionId === 'sess-open-1')).toHaveLength(1);
-    expect(panesAfterFork.some((p) => p.launchSpec?.args.includes('fork'))).toBe(true);
 
     // Exited panes no longer block resuming into a new pane/tab
     useTerminalStore.getState().applyExitEvent({
@@ -994,7 +994,6 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
       sessionId: 'sess-welcome-1',
       cwd: '/repo/aiter',
       title: '从欢迎页续接的会话',
-      fork: false,
     });
     store.initForProject(makeConfig([], null), [CODEX_PRESET]);
     const afterBoot = useTerminalStore.getState();
@@ -1006,7 +1005,7 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
     expect(afterBoot.tabs[0]?.customTitle).toBe(false);
   });
 
-  it('skips remote SSH panes on broadcast by default unless explicitly included', () => {
+  it('skips remote SSH panes on broadcast by default unless explicitly included', async () => {
     const store = useTerminalStore.getState();
     store.initForProject(makeConfig([], null), [CODEX_PRESET]);
     const tab = useTerminalStore.getState().tabs[0];
@@ -1049,14 +1048,31 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
       remoteSshRunning: 1,
     });
 
-    // Default broadcast skips the remote SSH pane
-    expect(useTerminalStore.getState().broadcastBracketedTextToActiveTab('refactor this')).toBe(1);
-    expect(useTerminalStore.getState().injectSnippetToTarget('all', 'src/a.ts', 1, 2, 'x')).toBe(1);
+    expect((await store.injectDraftToTarget('all', 'refactor this')).sent).toBe(1);
+    expect(await store.injectSnippetToTarget('all', 'src/a.ts', 1, 2, 'x')).toBe(1);
+    expect((await store.injectDraftToTarget('all', 'check logs', true)).sent).toBe(2);
 
-    // Explicit opt-in includes both local and remote SSH panes
-    expect(useTerminalStore.getState().broadcastBracketedTextToActiveTab('check logs', true)).toBe(
-      2,
-    );
+    ipcMocks.ptyWrite.mockClear();
+    let finish = () => {};
+    ipcMocks.ptyWrite
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            finish = resolve;
+          }),
+      )
+      .mockRejectedValueOnce(new Error('closed'));
+    const pending = store.injectDraftToTarget('all', 'partial', true);
+    expect(ipcMocks.ptyWrite.mock.calls.map(([id]) => id)).toEqual(['pty-local-1', 'pty-ssh-1']);
+    finish();
+    const delivery = await pending;
+    expect(delivery).toEqual({ sent: 1, failed: [sshPaneId] });
+    ipcMocks.ptyWrite.mockClear();
+    expect(await store.injectDraftToTarget('all', 'partial', true, delivery.failed)).toEqual({
+      sent: 1,
+      failed: [],
+    });
+    expect(ipcMocks.ptyWrite.mock.calls.map(([id]) => id)).toEqual(['pty-ssh-1']);
   });
 
   it('tracks OSC 9;4 progress without raising Attention and tracks OSC 0/2 micro-title', () => {
@@ -1226,7 +1242,7 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
     store.launchPanePreset(p1, agyPreset, false);
     expect(store.splitPane(p1, 'horizontal')).toBe(true);
     const p2 = useTerminalStore.getState().tabs[0]?.focusedPaneId ?? '';
-    store.launchPanePreset(p2, agyPreset, false, undefined, null, false, {
+    store.launchPanePreset(p2, agyPreset, false, undefined, null, {
       root: '/repo/aiter-wt',
       branch: 'feat/wt-right',
     });
@@ -1335,6 +1351,28 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
     expect(useTerminalStore.getState().panes[paneId]).toBe(paneEntryAfterFirst);
   });
 
+  it('resumes a cross-window session in a fresh tab when the focused terminal is busy', () => {
+    const store = useTerminalStore.getState();
+    store.initForProject(makeConfig([], null), [CODEX_PRESET]);
+    const existing = useTerminalStore.getState().tabs[0]?.focusedPaneId ?? '';
+    store.launchPanePreset(existing, CODEX_PRESET, false);
+    const request = {
+      cliType: 'codex' as const,
+      sessionId: 'sess-cross-project',
+      cwd: '/repo/aiter',
+      title: '跨窗口续接',
+    };
+    expect(store.resumeCrossWindowSession(request)).toBe(true);
+    const { tabs, panes } = useTerminalStore.getState();
+    expect(tabs).toHaveLength(2);
+    expect(tabs[0]?.focusedPaneId).toBe(existing);
+    expect(panes[existing]?.mode).toBe('terminal');
+    expect(tabs[1]?.id).toBe(useTerminalStore.getState().activeTabId);
+    const resumed = panes[tabs[1]?.focusedPaneId ?? ''];
+    expect(resumed?.aiSessionId).toBe(request.sessionId);
+    expect(resumed?.launchSpec?.args.slice(-2)).toEqual(['resume', request.sessionId]);
+  });
+
   it('matches Windows CLI presets and consumes cross-window exact launch requests', () => {
     expect(resolveSessionCliKind('custom', 'C:\\Users\\dev\\.local\\bin\\agy.exe')).toBe(
       'antigravity',
@@ -1347,6 +1385,7 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
     };
     expect(findPresetForSessionCli([agyPreset], 'antigravity')?.id).toBe('cli-agy-custom');
 
+    const subscribe = vi.fn();
     const storage = new Map<string, string>();
     vi.stubGlobal('window', {
       localStorage: {
@@ -1354,27 +1393,137 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
         getItem: (k: string) => storage.get(k) ?? null,
         removeItem: (k: string) => void storage.delete(k),
       },
-      addEventListener: vi.fn(),
+      addEventListener: subscribe,
       removeEventListener: vi.fn(),
     });
+    const store = useTerminalStore.getState();
+    store.resetWorkspace();
+    const detach = store.subscribeCrossWindowExactLaunch();
     try {
-      writeCrossWindowExactLaunch('project-win-2', {
+      writeCrossWindowExactLaunch('main', {
         cliType: 'antigravity',
         sessionId: 'sess-agy-win',
         cwd: 'D:/work/repo',
         title: 'Windows 续接',
-        fork: false,
       });
-      const store = useTerminalStore.getState();
-      store.initForProject(makeConfig([], null), [agyPreset], {}, 'project-win-2');
+      const notify = subscribe.mock.calls.find(([event]) => event === 'storage')?.[1];
+      const [key, newValue] = Array.from(storage.entries())[0] ?? [];
+      notify({ key, newValue });
+      expect(storage.size).toBe(1);
+      store.initForProject(makeConfig([], null), [agyPreset], {}, 'main');
+      notify({ key, newValue });
       const stateAfter = useTerminalStore.getState();
       const pane = stateAfter.panes[stateAfter.tabs[0]?.focusedPaneId ?? ''];
       expect(pane?.mode).toBe('terminal');
       expect(pane?.aiSessionId).toBe('sess-agy-win');
       expect(pane?.title).toBe('Windows 续接');
-      expect(consumeCrossWindowExactLaunch('project-win-2')).toBeNull();
+      expect(stateAfter.tabs).toHaveLength(1);
+      expect(stateAfter.tabs[0]?.root).toMatchObject({ type: 'leaf', paneId: pane?.id });
+      expect(Object.keys(stateAfter.panes)).toHaveLength(1);
+      expect(consumeCrossWindowExactLaunch('main')).toBeNull();
     } finally {
+      detach();
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe('AI session binding', () => {
+  const cwd = '/repo/aiter';
+  function found(cliType: AiSessionSummary['cliType'], sessionId: string): AiSessionSummary {
+    return {
+      id: cliType + sessionId,
+      cliType,
+      sessionId,
+      cwd,
+      gitBranch: null,
+      title: 'Child',
+      preview: '',
+      messageCount: 1,
+      pinned: false,
+      archived: false,
+      updatedAt: new Date().toISOString(),
+    };
+  }
+  function launch(cli: AiSessionSummary['cliType'], initialPromptHint?: string) {
+    const preset = { ...CODEX_PRESET, id: cli, command: cli };
+    const state = useTerminalStore.getState();
+    state.initForProject(makeConfig([], null), [preset]);
+    const id = useTerminalStore.getState().tabs[0]?.focusedPaneId ?? '';
+    state.launchPanePreset(id, preset, false, undefined, null, null, initialPromptHint);
+    const assignedSessionId = cli === 'claude' ? 'child' : null;
+    state.setPanePty(id, 'pty', cli, cwd, assignedSessionId);
+    const binder = createSessionBinder(id, cli, cwd);
+    binder.setSpawnContext({ ptyId: 'pty', cwd, spawnedAtMs: Date.now(), assignedSessionId });
+    return { binder, id, preset, assignedSessionId };
+  }
+  beforeEach(() => {
+    ipcMocks.bind.mockReset().mockResolvedValue(null);
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  it.each(['claude', 'codex', 'opencode', 'antigravity'] as const)(
+    'binds confirmed %s delegated prompts without human input and restores the same task',
+    async (cli) => {
+      const native = cli !== 'opencode';
+      const { id, binder, preset, assignedSessionId } = launch(
+        cli,
+        native ? 'Inspect repo' : undefined,
+      );
+      ipcMocks.bind.mockResolvedValueOnce(found(cli, 'child'));
+      if (!native) recordAgentSubmission(id, 'pty', 'Inspect repo');
+      await vi.advanceTimersByTimeAsync(600);
+      expect(ipcMocks.bind).toHaveBeenCalledWith(
+        expect.objectContaining({
+          promptHint: 'Inspect repo',
+          ptyId: 'pty',
+          expectedSessionId: assignedSessionId,
+        }),
+      );
+      binder.dispose();
+      const state = useTerminalStore.getState();
+      expect(state.panes[id]?.aiSessionId).toBe('child');
+      const saved = buildLastLayout(state.tabs, state.activeTabId, state.panes);
+      state.initForProject(makeConfig(saved.tabs, saved.activeTabId), [preset]);
+      const restored = Object.values(useTerminalStore.getState().panes)[0];
+      expect(restored?.launchSpec?.args).toEqual(
+        createLaunchSpec(preset, true, undefined, 'child').args,
+      );
+    },
+  );
+  it('does not claim assigned IDs without a submission or after a PTY changes', async () => {
+    const { binder, id } = launch('claude');
+    recordAgentSubmission(id, 'other', 'Wrong pty');
+    recordAgentSubmission('wrong', 'pty', 'Wrong pane');
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(ipcMocks.bind).not.toHaveBeenCalled();
+    recordAgentSubmission(id, 'pty', 'First task');
+    useTerminalStore.getState().setPanePty(id, 'new', 'Claude', cwd);
+    binder.setSpawnContext({ ptyId: 'new', cwd, spawnedAtMs: Date.now() });
+    recordAgentSubmission(id, 'pty', 'Old command');
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(ipcMocks.bind).not.toHaveBeenCalled();
+    binder.dispose();
+  });
+  it('discards stale IPC answers after a reset or PTY replacement', async () => {
+    const { binder, id } = launch('codex');
+    for (const event of ['reset', 'replace']) {
+      ipcMocks.bind.mockImplementationOnce(
+        () => new Promise((resolve) => setTimeout(() => resolve(found('codex', 'stale')), 10)),
+      );
+      binder.setPromptHint('first…');
+      binder.schedule([0], true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ipcMocks.bind).toHaveBeenLastCalledWith(
+        expect.objectContaining({ promptHint: 'first…' }),
+      );
+      if (event === 'reset') binder.notifySessionResetCommand();
+      else useTerminalStore.getState().setPanePty(id, 'replacement', 'codex', cwd);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(useTerminalStore.getState().panes[id]?.aiSessionId).toBeNull();
+    }
+    binder.dispose();
   });
 });

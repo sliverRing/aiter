@@ -282,6 +282,10 @@ if (process.platform === 'darwin' && !process.argv.includes('--skip-e2e')) {
   runNodeBin('[10/10] Real-viewport WebKit E2E UI & CLI compatibility tests', 'playwright', [
     'test',
   ]);
+} else {
+  console.log('[10/10] WebKit E2E skipped on this run.');
 }
 
-console.log('\nAll verification gates passed.');
+console.log(
+  `\nSelected checks passed on ${process.platform}/${process.arch}. Installed-app tests are separate.`,
+);

@@ -13,6 +13,7 @@ use crate::services::pty_service::{PtyCommandReadSlice, PtyReadSlice, PtyRuntime
 
 #[derive(Default)]
 struct MockPtyManager {
+    inspections: Mutex<Vec<String>>,
     runtimes: Mutex<HashMap<String, PtyRuntimeSnapshot>>,
     slices: Mutex<HashMap<String, PtyReadSlice>>,
     cmd_slices: Mutex<HashMap<String, PtyCommandReadSlice>>,
@@ -42,6 +43,7 @@ impl PtyManager for MockPtyManager {
     fn spawn(
         &self,
         _req: &PtySpawnRequest,
+        _project_root: Option<&str>,
         _output_sink: Arc<dyn PtyOutputSink>,
         _event_sink: Arc<dyn PtyEventSink>,
     ) -> Result<PtySpawnResponse, AppError> {
@@ -49,10 +51,6 @@ impl PtyManager for MockPtyManager {
     }
 
     fn write(&self, _pty_id: &str, _data: &[u8]) -> Result<(), AppError> {
-        Ok(())
-    }
-
-    fn write_batch(&self, _pty_ids: &[String], _data: &[u8]) -> Result<(), AppError> {
         Ok(())
     }
 
@@ -91,6 +89,7 @@ impl PtyManager for MockPtyManager {
     }
 
     fn inspect_runtime(&self, pty_id: &str) -> Option<PtyRuntimeSnapshot> {
+        self.inspections.lock().ok()?.push(pty_id.to_owned());
         self.runtimes.lock().ok()?.get(pty_id).cloned()
     }
 
@@ -684,4 +683,30 @@ fn stale_mirror_sync_does_not_overwrite_newer_pane_topology() {
     assert_eq!(removed, Vec::<String>::new());
     assert!(registry.find_pane_owner("p-new").is_some());
     assert!(registry.find_pane_owner("p-old").is_none());
+}
+
+#[test]
+fn waits_inspect_only_target_and_exited_panes_release_session_once() -> Result<(), String> {
+    let registry = WorkspaceMirrorRegistry::default();
+    let pty = MockPtyManager::default();
+    registry.sync_window(sample_window(
+        "other",
+        false,
+        "p2",
+        Some("pty2"),
+        Some(SshEnvTag::Prod),
+        None,
+    ));
+    registry.sync_window(sample_window("main", true, "p1", Some("pty1"), None, None));
+    let pane = registry.wait_snapshot(&pty, "p1").ok_or("missing target")?;
+    assert_eq!(pane.pty_id.as_deref(), Some("pty1"));
+    assert_eq!(
+        *pty.inspections.lock().map_err(|_| "inspections")?,
+        vec!["pty1"]
+    );
+    let mut exited = sample_window("main", true, "p1", None, None, None);
+    exited.panes[0].status = PaneStatus::Exited;
+    assert_eq!(registry.sync_window(exited.clone()), vec!["p1"]);
+    assert_eq!(registry.sync_window(exited), Vec::<String>::new());
+    Ok(())
 }

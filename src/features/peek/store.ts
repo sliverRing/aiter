@@ -296,12 +296,15 @@ export const usePeekStore = create<PeekState>((set, get) => ({
       relPath,
       opts.revision?.hash ?? null,
       state.activeTabId,
+      opts.baseRef,
     );
     if (
       !external &&
       state.detachedWindowLabel &&
       state.detachedSnapshot?.sourceViewId === useTerminalStore.getState().activeTabId &&
       !opts.force &&
+      !opts.baseRef &&
+      !opts.endLine &&
       !opts.revision
     ) {
       const snapshot = state.detachedSnapshot;
@@ -582,6 +585,8 @@ export const usePeekStore = create<PeekState>((set, get) => ({
           await get().openFile(closedEntry.relPath, {
             mode: closedEntry.viewMode,
             line: closedEntry.targetLine,
+            baseRef: target.baseRef,
+            endLine: target.targetEndLine,
             ...(closedEntry.projectRoot !== undefined
               ? { projectRoot: closedEntry.projectRoot }
               : {}),
@@ -1094,7 +1099,14 @@ export const usePeekStore = create<PeekState>((set, get) => ({
       const seq = nextLoadSeq(tab.id);
       const gen = resetGeneration;
       try {
-        const loaded = await loadPeekPayload(root, tab.relPath, tab.viewMode, tab.diffScope);
+        const loaded = await loadPeekPayload(
+          root,
+          tab.relPath,
+          tab.viewMode,
+          tab.diffScope,
+          tab.commitHash,
+          tab.baseRef,
+        );
         if (resetGeneration !== gen || tabLoadSeqs.get(tab.id) !== seq) continue;
         set((s) => {
           if (!s.tabs.some((t) => t.id === tab.id)) return s;
@@ -1130,7 +1142,14 @@ export const usePeekStore = create<PeekState>((set, get) => ({
     );
     if (!tab) return;
     try {
-      const loaded = await loadPeekPayload(root, relPath, tab.viewMode, tab.diffScope);
+      const loaded = await loadPeekPayload(
+        root,
+        relPath,
+        tab.viewMode,
+        tab.diffScope,
+        tab.commitHash,
+        tab.baseRef,
+      );
       set((s) => {
         const updated = updateTabById(s.tabs, tab.id, {
           fileData: loaded.fileData,
@@ -1359,6 +1378,8 @@ export const usePeekStore = create<PeekState>((set, get) => ({
             previous.projectRoot ?? projectRoot,
             previous.relPath,
             previous.commitHash,
+            undefined,
+            previous.baseRef,
           )) ??
         tabs[0];
       const selectedId = opts.selectIncoming ? incomingId : (selected?.id ?? null);

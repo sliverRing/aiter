@@ -425,6 +425,8 @@ pub fn parse_antigravity_jsonl<S: BuildHasher>(
     finalize_parsed(
         SessionMetaInput {
             cli_type: SessionCliKind::Antigravity,
+            parent_id: None,
+            created_ms: None,
             session_id,
             cwd,
             git_branch: None,
@@ -436,66 +438,124 @@ pub fn parse_antigravity_jsonl<S: BuildHasher>(
     )
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static OC_OPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static OC_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub(super) fn open_opencode(db_path: &Path) -> rusqlite::Result<Connection> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(db_path, flags)?;
+    #[cfg(test)]
+    OC_OPENS.set(OC_OPENS.get() + 1);
+    conn.busy_timeout(std::time::Duration::from_millis(1500))?;
+    Ok(conn)
+}
+
 pub fn read_opencode_session_messages(db_path: &Path, session_id: &str) -> Vec<AiSessionMessage> {
     if !db_path.is_file() || session_id.trim().is_empty() {
         return Vec::new();
     }
-    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let Ok(conn) = Connection::open_with_flags(db_path, flags) else {
+    let Ok(conn) = open_opencode(db_path) else {
         return Vec::new();
     };
-    let _ = conn.busy_timeout(std::time::Duration::from_millis(1500));
+    let mut out = Vec::new();
+    let v2 = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM session_v2 WHERE id=?1)",
+            params![session_id],
+            |r| r.get::<_, bool>(0),
+        )
+        .unwrap_or(false);
+    let result = visit_opencode_messages(&conn, session_id, v2, |role, content, ts_raw| {
+        let ts = (ts_raw > 0).then(|| {
+            let secs = if ts_raw > 10_000_000_000 {
+                ts_raw / 1000
+            } else {
+                ts_raw
+            };
+            chrono::DateTime::<chrono::Utc>::from_timestamp(secs, 0)
+                .map_or_else(|| chrono::Utc::now().to_rfc3339(), |dt| dt.to_rfc3339())
+        });
+        out.push(make_session_message(role, content, ts));
+    });
+    result.map_or_default(|()| out)
+}
 
+fn visit_opencode_messages(
+    conn: &Connection,
+    session_id: &str,
+    v2: bool,
+    mut visit: impl FnMut(&str, String, i64),
+) -> rusqlite::Result<()> {
     let mut parts_by_msg: HashMap<String, Vec<String>> = HashMap::new();
-    if let Ok(mut part_stmt) = conn.prepare(
-        "SELECT message_id, data FROM part WHERE session_id = ?1 ORDER BY time_created ASC, id ASC",
-    ) {
-        if let Ok(rows) = part_stmt.query_map(params![session_id], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-        }) {
-            for (msg_id, raw_json) in rows.flatten() {
-                if let Ok(val) = serde_json::from_str::<Value>(&raw_json) {
-                    let ptype = val.get("type").and_then(Value::as_str).unwrap_or("text");
-                    if matches!(ptype, "text" | "input_text" | "output_text" | "") {
-                        if let Some(txt) = val
-                            .get("text")
-                            .or_else(|| val.get("content"))
-                            .and_then(Value::as_str)
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                        {
-                            parts_by_msg
-                                .entry(msg_id)
-                                .or_default()
-                                .push(txt.to_string());
-                        }
-                    }
+    let mut part_stmt = conn.prepare_cached(if v2 {
+        "SELECT message_id, data, type FROM session_part WHERE session_id=?1 AND message_id IN
+         (SELECT id FROM session_message WHERE session_id=?1 ORDER BY seq ASC LIMIT 200)
+         ORDER BY message_id, ordinal"
+    } else {
+        "SELECT message_id, data, NULL FROM part WHERE session_id = ?1 AND message_id IN
+         (SELECT id FROM message WHERE session_id = ?1 ORDER BY time_created ASC, id ASC LIMIT 200)
+         ORDER BY time_created ASC, id ASC"
+    })?;
+    let rows = part_stmt.query_map(params![session_id], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, Option<String>>(2)?,
+        ))
+    })?;
+    for row in rows {
+        #[cfg(test)]
+        OC_ROWS.set(OC_ROWS.get() + 1);
+        let (msg_id, raw_json, part_type) = row?;
+        if let Ok(val) = serde_json::from_str::<Value>(&raw_json) {
+            let ptype = part_type
+                .as_deref()
+                .or_else(|| val.get("type").and_then(Value::as_str))
+                .unwrap_or("text");
+            if matches!(ptype, "text" | "input_text" | "output_text" | "") {
+                if let Some(txt) = val
+                    .get("text")
+                    .or_else(|| val.get("content"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    parts_by_msg
+                        .entry(msg_id)
+                        .or_default()
+                        .push(txt.to_string());
                 }
             }
         }
     }
-
-    let mut out: Vec<AiSessionMessage> = Vec::new();
-    let Ok(mut msg_stmt) = conn.prepare(
-        "SELECT id, data, COALESCE(time_created, 0) FROM message WHERE session_id = ?1 ORDER BY time_created ASC, id ASC LIMIT 200",
-    ) else {
-        return out;
-    };
-    let Ok(rows) = msg_stmt.query_map(params![session_id], |r| {
+    let mut msg_stmt = conn.prepare_cached(if v2 {
+        "SELECT id, data, COALESCE(time_created,0), type FROM session_message WHERE session_id=?1 ORDER BY seq ASC LIMIT 200"
+    } else {
+        "SELECT id, data, COALESCE(time_created, 0), NULL FROM message WHERE session_id = ?1 ORDER BY time_created ASC, id ASC LIMIT 200"
+    })?;
+    let rows = msg_stmt.query_map(params![session_id], |r| {
         Ok((
             r.get::<_, String>(0)?,
             r.get::<_, String>(1)?,
             r.get::<_, i64>(2)?,
+            r.get::<_, Option<String>>(3)?,
         ))
-    }) else {
-        return out;
-    };
-
-    for (msg_id, data_str, ts_raw) in rows.flatten() {
+    })?;
+    for row in rows {
+        #[cfg(test)]
+        OC_ROWS.set(OC_ROWS.get() + 1);
+        let (msg_id, data_str, ts_raw, msg_type) = row?;
         let Ok(val) = serde_json::from_str::<Value>(&data_str) else {
             continue;
         };
-        let role = val.get("role").and_then(Value::as_str).unwrap_or("");
+        let role = val
+            .get("role")
+            .and_then(Value::as_str)
+            .or(msg_type.as_deref())
+            .unwrap_or("");
         if role != "user" && role != "assistant" {
             continue;
         }
@@ -513,43 +573,41 @@ pub fn read_opencode_session_messages(db_path: &Path, session_id: &str) -> Vec<A
         let Some(content) = text else {
             continue;
         };
-        let ts = (ts_raw > 0).then(|| {
-            let secs = if ts_raw > 10_000_000_000 {
-                ts_raw / 1000
-            } else {
-                ts_raw
-            };
-            chrono::DateTime::<chrono::Utc>::from_timestamp(secs, 0)
-                .map_or_else(|| chrono::Utc::now().to_rfc3339(), |dt| dt.to_rfc3339())
-        });
-        out.push(make_session_message(role, content, ts));
+        visit(role, content, ts_raw);
     }
-    out
+    Ok(())
 }
 
 pub fn summarize_opencode_messages(
+    conn: &Connection,
+    session_id: &str,
     fallback_title: &str,
-    messages: &[AiSessionMessage],
-) -> (String, String, u32) {
-    let count = u32::try_from(messages.len()).unwrap_or(u32::MAX).max(1);
-    let clean_title = clean_single_line(fallback_title);
-    let title = if clean_title.is_empty() || clean_title == "OpenCode session" {
-        messages
-            .iter()
-            .find(|m| m.role == "user" && !m.content.trim().is_empty())
-            .map_or_else(
-                || "OpenCode session".to_string(),
-                |m| truncate_chars(&clean_single_line(&m.content), 96),
-            )
-    } else {
-        truncate_chars(&clean_title, 96)
-    };
-    let preview = messages
-        .iter()
-        .rfind(|m| !m.content.trim().is_empty())
-        .map_or_else(
-            || title.clone(),
-            |m| truncate_chars(&clean_single_line(&m.content), 240),
-        );
-    (title, preview, count)
+    v2: bool,
+) -> rusqlite::Result<(String, String, u32, String)> {
+    let mut prompt = String::new();
+    let mut title = clean_single_line(fallback_title);
+    if title == "OpenCode session" {
+        title.clear();
+    }
+    let mut last = None;
+    let mut count = 0u32;
+    visit_opencode_messages(conn, session_id, v2, |role, content, _| {
+        if role == "user" {
+            prompt = truncate_chars(&clean_single_line(&content), 96);
+            if title.is_empty() {
+                title.clone_from(&prompt);
+            }
+        }
+        count += 1;
+        last = Some(content);
+    })?;
+    if title.is_empty() {
+        title = "OpenCode session".to_string();
+    }
+    let title = truncate_chars(&title, 96);
+    let preview = last.map_or_else(
+        || title.clone(),
+        |content| truncate_chars(&clean_single_line(&content), 240),
+    );
+    Ok((title, preview, count, prompt))
 }

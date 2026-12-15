@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { GlassTabState } from '@/features/peek';
 import type { PaneModel, SplitNode, TerminalTab } from '@/features/terminal';
-import { buildOmniWindowMirrorPayload } from './buildMirrorPayload';
+import { buildOmniWindowMirrorPayload, type OmniMirrorBuildInput } from './buildMirrorPayload';
 
 function makePane(overrides: Partial<PaneModel> & { id: string }): PaneModel {
   return {
@@ -126,7 +126,7 @@ describe('buildOmniWindowMirrorPayload', () => {
       chunkState: null,
     };
 
-    const payload = buildOmniWindowMirrorPayload({
+    const input: OmniMirrorBuildInput = {
       windowLabel: 'main',
       workspaceKind: 'local-project',
       projectRoot: '/repo/demo',
@@ -159,7 +159,8 @@ describe('buildOmniWindowMirrorPayload', () => {
           : [],
       getHumanInputAtMs: (paneId) => (paneId === 'pane-1' ? 123456 : null),
       syncedAtMs: 999999,
-    });
+    };
+    const payload = buildOmniWindowMirrorPayload(input);
 
     expect(payload.tabs[0]?.paneIds).toEqual(['pane-1', 'pane-2', 'pane-3']);
     expect(payload.tabs[0]?.root.type).toBe('split');
@@ -174,5 +175,31 @@ describe('buildOmniWindowMirrorPayload', () => {
     expect(payload.glass.tabs[0]?.isDirty).toBe(true);
     expect(payload.glass.diagnostics).toHaveLength(1);
     expect(payload.syncedAtMs).toBe(999999);
+
+    let visited = 0;
+    function largeMirror(text: string) {
+      return buildOmniWindowMirrorPayload({
+        ...input,
+        peek: {
+          ...input.peek,
+          tabs: [glassTab, { ...glassTab, id: 'gt-2', relPath: 'other.rs' }],
+          activeSelection: { startLine: 1, endLine: 1, top: 0, left: 0, text },
+        },
+        *getDiagnostics(relPath) {
+          for (let i = 0; i < 3000; i++) {
+            visited++;
+            yield { relPath, line: i + 1, severity: 'warning', message: 'test' };
+          }
+        },
+      });
+    }
+    const big = largeMirror('字'.repeat(100000));
+    expect(visited).toBe(200);
+    expect(big.glass.diagnostics).toHaveLength(200);
+    expect(big.glass.selectedText).toBe('字'.repeat(10922));
+    expect(JSON.stringify(big)).toBe(JSON.stringify(largeMirror('字'.repeat(10922))));
+    const prefix = 'a'.repeat(32764);
+    expect(largeMirror(`${prefix}𠮷b`).glass.selectedText).toBe(`${prefix}𠮷`);
+    expect(largeMirror(`${prefix}a𠮷`).glass.selectedText).toBe(`${prefix}a`);
   });
 });

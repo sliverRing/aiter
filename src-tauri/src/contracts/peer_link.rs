@@ -172,6 +172,7 @@ pub struct TrustedPeerInfo {
     pub kvm_edge: Option<KvmEdgeSide>,
     pub kvm_offset: i16,
     pub kvm_modifier_profile: KvmModifierProfile,
+    pub kvm_screen_available: bool,
     pub peer_screen_width: Option<u32>,
     pub peer_screen_height: Option<u32>,
     pub signature_valid: bool,
@@ -270,6 +271,8 @@ pub struct KvmPreferencesUpdate {
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct PeerLinkStatusSnapshot {
+    // The installer could not register the inbound rule. Not a live reachability test.
+    pub firewall_setup_failed: bool,
     pub enabled: bool,
     pub node_id: String,
     pub short_id: String,

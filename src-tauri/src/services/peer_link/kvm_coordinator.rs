@@ -140,6 +140,7 @@ pub struct KvmCoordinator {
     geometry: Mutex<Screen>,
     role: Mutex<InputRole>,
     cached_targets: Mutex<Vec<KvmEdgeTarget>>,
+    desktop_suspended: AtomicBool,
     capture_issue: Mutex<Option<KvmCaptureIssue>>,
     child_stdin: Mutex<Option<Arc<SidecarOutbox>>>,
     child_proc: Mutex<Option<ManagedKvmChild>>,
@@ -173,6 +174,7 @@ impl KvmCoordinator {
             geometry: Mutex::new(Screen::new(0, 0, vec![])),
             role: Mutex::new(InputRole::Local),
             cached_targets: Mutex::new(Vec::new()),
+            desktop_suspended: AtomicBool::new(false),
             capture_issue: Mutex::new(None),
             child_stdin: Mutex::new(None),
             child_proc: Mutex::new(None),
@@ -415,6 +417,9 @@ impl KvmCoordinator {
             .lock()
             .map_or_else(|_| Vec::new(), |g| g.corners.clone())
     }
+    pub(super) fn desktop_suspended(&self) -> bool {
+        self.desktop_suspended.load(Ordering::Acquire)
+    }
     pub fn local_screen(&self) -> Screen {
         self.geometry
             .lock()
@@ -592,9 +597,11 @@ impl KvmCoordinator {
         pointer: PointerSample,
         sink: &Weak<dyn KvmOutboundSink>,
     ) {
-        if from.allowed() && self.ensure_slave_ready(sink) {
+        if from.allowed() && !self.desktop_suspended() && self.ensure_slave_ready(sink) {
             if let Ok(mut role) = self.role.lock() {
+                // The desktop can suspend while we wait for the helper or the role lock.
                 if from.allowed()
+                    && !self.desktop_suspended()
                     && (matches!(*role, InputRole::Local)
                         || matches!(&*role, InputRole::Receiving { peer, .. } if Arc::ptr_eq(peer, from)))
                 {

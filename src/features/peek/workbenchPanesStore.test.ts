@@ -42,7 +42,6 @@ vi.mock('@/core/ipc', () => ({
   historyHotExitLoad: ipcMocks.historyHotExitLoad,
   ptyKill: ipcMocks.ptyKill,
   ptyWrite: vi.fn(() => Promise.resolve()),
-  ptyWriteBatch: vi.fn(() => Promise.resolve()),
   ptyReadTail: vi.fn(() => Promise.resolve({ lines: [] })),
   windowNotify: vi.fn(() => Promise.resolve()),
   settingsSave: vi.fn(() => Promise.resolve()),

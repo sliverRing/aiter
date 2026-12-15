@@ -213,6 +213,7 @@ fn spawns_pty_captures_output_and_cleans_up() -> Result<(), Box<dyn std::error::
             pixel_width: None,
             pixel_height: None,
         },
+        None,
         Arc::new(TestOutputSink {
             chunks: Arc::clone(&output),
         }),
@@ -329,7 +330,7 @@ fn spawn_command_sets_terminal_defaults_before_request_overrides() -> std::io::R
 }
 
 #[test]
-fn reaps_natural_exit_reports_exit_code_and_skips_dead_write_batch_targets(
+fn reaps_natural_exit_reports_exit_code_and_rejects_dead_targets(
 ) -> Result<(), Box<dyn std::error::Error>> {
     struct CapturingEventSink {
         exits: Arc<Mutex<Vec<PtyExitEvent>>>,
@@ -366,6 +367,7 @@ fn reaps_natural_exit_reports_exit_code_and_skips_dead_write_batch_targets(
             pixel_width: None,
             pixel_height: None,
         },
+        None,
         Arc::new(TestOutputSink {
             chunks: Arc::clone(&output),
         }),
@@ -376,10 +378,8 @@ fn reaps_natural_exit_reports_exit_code_and_skips_dead_write_batch_targets(
 
     #[cfg(windows)]
     answer_initial_cursor_query(&manager, &resp.pty_id, &output)?;
-    manager.write_batch(
-        &["missing-pty".to_string(), resp.pty_id.clone()],
-        b"exit 42\r",
-    )?;
+    assert!(manager.write("missing-pty", b"exit 42\r").is_err());
+    manager.write(&resp.pty_id, b"exit 42\r")?;
 
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut exit_evt = None;
@@ -531,6 +531,7 @@ fn authorizes_pty_operations_only_for_owning_window() -> Result<(), Box<dyn std:
             pixel_width: None,
             pixel_height: None,
         },
+        None,
         Arc::new(TestOutputSink { chunks: output }),
         Arc::new(TestEventSink),
     )?;

@@ -44,6 +44,11 @@ export function PeerDevicesTab({ snapshot }: PeerDevicesTabProps) {
   const activePairing = snapshot.activePairing;
   const trustedIds = new Set(snapshot.trustedPeers.map((p) => p.nodeId));
   const unpairedDiscovered = snapshot.discoveredPeers.filter((d) => !trustedIds.has(d.nodeId));
+  const showFirewallFailure =
+    snapshot.enabled &&
+    snapshot.platform === 'windows' &&
+    snapshot.firewallSetupFailed &&
+    !snapshot.trustedPeers.some((peer) => peer.connected);
   const showManual = manualOpen || activePairing?.phase === 'awaiting-pin';
 
   useEffect(() => {
@@ -201,6 +206,12 @@ export function PeerDevicesTab({ snapshot }: PeerDevicesTabProps) {
 
       <KvmTopologyCard snapshot={snapshot} />
 
+      {showFirewallFailure ? (
+        <p role="status" className="skin-card-section px-4 py-3 text-[11.5px] text-secondary">
+          {t('peerLink.windowsFirewallSetupFailed', { port: snapshot.quicPort || 47501 })}
+        </p>
+      ) : null}
+
       {!snapshot.enabled || unpairedDiscovered.length > 0 || snapshot.trustedPeers.length === 0 ? (
         <section className="space-y-1.5">
           <div className="flex items-center justify-between px-0.5">
@@ -226,9 +237,9 @@ export function PeerDevicesTab({ snapshot }: PeerDevicesTabProps) {
               <span className="mt-1.5 h-2 w-2 shrink-0 animate-pulse rounded-full bg-accent" />
               <div className="space-y-1">
                 <div>{t('peerLink.discoveredScanning')}</div>
-                {snapshot.platform === 'windows' ? (
+                {snapshot.platform === 'windows' && !showFirewallFailure ? (
                   <div className="text-[11px] text-muted/85">
-                    {t('peerLink.windowsFirewallHint')}
+                    {t('peerLink.windowsFirewallHint', { port: snapshot.quicPort || 47501 })}
                   </div>
                 ) : null}
               </div>

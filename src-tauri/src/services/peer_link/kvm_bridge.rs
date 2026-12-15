@@ -545,6 +545,10 @@ impl PeerLinkService {
         }
     }
     pub(crate) fn send_kvm_screen(&self, peer_id: &str) {
+        if self.kvm.desktop_suspended() {
+            self.send_peer_control(peer_id, KvmControlFrame::ScreenUnavailable);
+            return;
+        }
         let screen = self.kvm.local_screen();
         if screen.valid() {
             self.send_peer_control(peer_id, KvmControlFrame::ScreenConfig { screen });

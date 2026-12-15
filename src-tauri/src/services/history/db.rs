@@ -7,6 +7,7 @@ use crate::error::{AppError, ErrorCode};
 
 const SCHEMA_SQL: &str = r"
 PRAGMA journal_mode = WAL;
+PRAGMA foreign_keys = ON;
 PRAGMA synchronous = NORMAL;
 PRAGMA busy_timeout = 3000;
 
@@ -54,6 +55,17 @@ CREATE TABLE IF NOT EXISTS ai_sessions (
   updated_at TEXT NOT NULL,
   source_mtime INTEGER NOT NULL DEFAULT 0,
   UNIQUE(cli_type, session_id)
+);
+
+CREATE TABLE IF NOT EXISTS ai_binding_evidence (
+  id TEXT PRIMARY KEY REFERENCES ai_sessions(id) ON DELETE CASCADE,
+  prompt_digest BLOB NOT NULL,
+  created_ms INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS ai_file_stamps (
+  id TEXT PRIMARY KEY REFERENCES ai_sessions(id) ON DELETE CASCADE,
+  stamp TEXT NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_ai_sessions_updated

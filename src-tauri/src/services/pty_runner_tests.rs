@@ -57,16 +57,12 @@ fn high_throughput_burst_coalesces_stream_and_resets_after_idle_gap() {
 }
 
 #[test]
-fn detected_ports_cap_and_prune_dead_ports() {
+fn detected_ports_cap_keeps_most_recent() {
     let ports = Mutex::new(Vec::new());
     let incoming: Vec<u16> = (3000..3012).collect();
     let merged = merge_ports(&ports, &incoming);
     assert_eq!(merged.len(), MAX_DETECTED_PORTS);
     assert_eq!(merged, vec![3004, 3005, 3006, 3007, 3008, 3009, 3010, 3011]);
-
-    let pruned = prune_ports_with(&ports, |p| p == 3006 || p == 3010);
-    assert_eq!(pruned, Some(vec![3006, 3010]));
-    assert_eq!(prune_ports_with(&ports, |p| p == 3006 || p == 3010), None);
 }
 
 #[test]
@@ -200,16 +196,10 @@ fn next_output_chunk_returns_eof_marker_when_reader_disconnects() {
         last_cwd: None,
         last_trigger_at: None,
         seen_structured_protocol: false,
+        port_checks: PortChecks::default(),
     };
     let mut waiting_emitted = false;
-    let out = next_output_chunk(
-        &rx,
-        &mut state,
-        false,
-        &mut waiting_emitted,
-        Instant::now(),
-        Instant::now(),
-    );
+    let out = next_output_chunk(&rx, &mut state, false, &mut waiting_emitted, Instant::now());
     assert_eq!(out, Some(Vec::new()));
     assert!(waiting_emitted);
 }
@@ -248,6 +238,7 @@ fn structured_osc7501_idle_status_survives_redraws_and_resets_on_shell_prompt() 
         last_cwd: None,
         last_trigger_at: None,
         seen_structured_protocol: false,
+        port_checks: PortChecks::default(),
     };
 
     // 1. Codex reports working -> Running
@@ -327,6 +318,7 @@ fn non_structured_tui_ignores_visual_noop_frames_while_waiting() {
         last_cwd: None,
         last_trigger_at: None,
         seen_structured_protocol: false,
+        port_checks: PortChecks::default(),
     };
 
     // Enter TUI and render initial visible content -> activity_seen = true
@@ -375,6 +367,7 @@ fn tracks_osc133_command_blocks_across_completed_partial_and_running_batches() -
         last_cwd: None,
         last_trigger_at: None,
         seen_structured_protocol: false,
+        port_checks: PortChecks::default(),
     };
 
     let _ = process_batch(
@@ -389,6 +382,14 @@ fn tracks_osc133_command_blocks_across_completed_partial_and_running_batches() -
     assert_eq!(first.0.exit_code, Some(0));
     assert!(!first.0.running);
     assert_eq!(first.1, vec!["line-1".to_string(), "no-eol".to_string()]);
+    let last = stream_state.read_last_command(1).ok_or("missing tail")?;
+    assert_eq!(last.1, vec!["no-eol"]);
+    assert!(last.3);
+    let metadata = stream_state
+        .read_last_command(0)
+        .ok_or("missing metadata")?;
+    assert!(metadata.1.is_empty() && metadata.3);
+    assert_eq!(metadata.2, first.2);
 
     let _ = process_batch(
         &mut state,
@@ -474,4 +475,23 @@ fn command_id_matches_crlf_compound_bash_and_truncated_lines_atomically() {
         stream_state.lookup_command_by_id("cmd-missing", 20),
         CommandBlockLookup::NotFound
     ));
+}
+
+#[test]
+fn tail_since_returns_current_text_when_switching_between_screen_and_ring() {
+    let stream = PtyStreamState::new();
+    stream.feed_raw_bytes(b"\x1b[Aprogress");
+    let (lines, frame, _, _) = stream.tail_since(2, None);
+    assert_eq!(lines, ["progress"]);
+    let logs = "done\r\n".repeat(100) + "last\r\n";
+    stream.append_clean_text(&logs);
+    stream.feed_raw_bytes(logs.as_bytes());
+    assert!(!stream.is_tui_active());
+    let (tail, cursor, more, _) = stream.tail_since(2, Some(frame));
+    assert_eq!(tail, ["done", "last"]);
+    assert_eq!(cursor, 101);
+    assert!(!more);
+    assert_eq!(stream.tail_since(2, Some(cursor)).0, Vec::<String>::new());
+    stream.feed_raw_bytes(b"\x1b[?1049h\x1b[1;1Hfresh");
+    assert_eq!(stream.tail_since(2, Some(cursor)).0, ["fresh"]);
 }

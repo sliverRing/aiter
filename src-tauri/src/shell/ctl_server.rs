@@ -378,7 +378,9 @@ pub fn start_ctl_server(app_handle: AppHandle) -> Result<CtlServerHandle, AppErr
                                     .write_all(b"{\"ok\":false,\"error\":\"payload too large\"}\n");
                                 let _ = stream.flush();
                             } else if read_res.is_ok() && !line.trim().is_empty() {
-                                let _ = stream.set_write_timeout(Some(Duration::from_secs(610)));
+                                let _ = stream.set_write_timeout(Some(
+                                    crate::services::omni::OMNI_CALL_TIMEOUT,
+                                ));
                                 let out = handle_ctl_payload_with_auth(
                                     &line,
                                     |tok| authenticate_ctl_token(&app_clone, &tok_clone, tok),

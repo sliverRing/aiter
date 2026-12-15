@@ -20,6 +20,8 @@ import {
 import { basenameOfPath, type GlassTabState } from './tabHelpers';
 
 export interface FileOpenOptions {
+  baseRef?: string | null | undefined;
+  endLine?: number | null | undefined;
   mode?: PeekViewMode | undefined;
   diffScope?: GitDiffScope | undefined;
   line?: number | null | undefined;
@@ -36,12 +38,14 @@ export function findFileTab(
   relPath: string,
   commitHash: string | null,
   activeTabId?: string | null,
+  baseRef?: string | null,
 ): GlassTabState | undefined {
   const matches = (tab: GlassTabState) =>
     !tab.dbMeta &&
     isSameFsPath(tab.projectRoot ?? paneRoot, root) &&
     tab.relPath === relPath &&
-    tab.commitHash === commitHash;
+    tab.commitHash === commitHash &&
+    (tab.baseRef ?? null) === (baseRef ?? null);
   const active = activeTabId && tabs.find((tab) => tab.id === activeTabId);
   return active && matches(active) ? active : tabs.find(matches);
 }
@@ -142,6 +146,7 @@ export async function loadOpenFileTab(
       tab.viewMode,
       tab.diffScope,
       tab.commitHash,
+      tab.baseRef,
     );
     if (!adapter.isCurrentLoadSeq(tab.id, seq)) return;
     adapter.patchTab(tab.id, (current) => ({
@@ -190,6 +195,7 @@ export async function openFileTab(
       surface.adapter.patchTab(existing.id, (t) => ({
         ...t,
         targetLine: line,
+        targetEndLine: options.endLine ?? null,
         jumpNonce: t.jumpNonce + 1,
       }));
     }
@@ -207,14 +213,20 @@ export async function openFileTab(
     lifetime: {},
     id: surface.nextId(),
     kind: mode,
-    title: options.revision ? `${basename} (${options.revision.shortHash})` : basename,
+    title: options.revision
+      ? `${basename} (${options.revision.shortHash})`
+      : options.baseRef
+        ? `${basename} (${options.baseRef.slice(0, 10)})`
+        : basename,
     relPath,
     viewMode: mode,
     diffLayout: 'unified',
+    baseRef: options.baseRef ?? null,
     diffScope: options.diffScope ?? 'head',
     commitHash: options.revision?.hash ?? null,
     commitShortHash: options.revision?.shortHash ?? null,
     targetLine: line,
+    targetEndLine: options.endLine ?? null,
     jumpNonce: line === null ? 0 : 1,
     loading: true,
     saving: false,

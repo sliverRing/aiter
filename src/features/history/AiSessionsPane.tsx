@@ -121,28 +121,23 @@ export function AiSessionsPane({
   const initForScratch = useTerminalStore((s) => s.initForScratch);
   const terminalTabCount = useTerminalStore((s) => s.tabs.length);
   const setPendingExactLaunch = useTerminalStore((s) => s.setPendingExactLaunch);
-  const sendBracketedTextToActivePane = useTerminalStore((s) => s.sendBracketedTextToActivePane);
+  const injectDraftToTarget = useTerminalStore((s) => s.injectDraftToTarget);
   const showToast = useToastStore((s) => s.showToast);
 
-  const launchInCurrentWindow = (
-    summary: AiSessionSummary,
-    opts: { split?: boolean; fork?: boolean },
-    targetCwd: string | null,
-  ) => {
+  const launchInCurrentWindow = (summary: AiSessionSummary, targetCwd: string | null) => {
     const preset = findPresetForSessionCli(presets, summary.cliType);
     if (!preset) {
       showToast(t('history.presetMissingToast', { cli: summary.cliType }), 'error');
       return;
     }
     const launched = launchExactAiSession(preset, summary.sessionId, targetCwd, {
-      ...opts,
       title: summary.title,
       detectResult: detectMap[preset.id],
     });
     if (launched) {
       onCloseModal();
       showToast(
-        t(opts.fork ? 'history.sessionForkedToast' : 'history.sessionResumedToast', {
+        t('history.sessionResumedToast', {
           title: summary.title,
         }),
         'info',
@@ -152,7 +147,6 @@ export function AiSessionsPane({
 
   const openCrossWindowOrReplace = (
     summary: AiSessionSummary,
-    opts: { split?: boolean; fork?: boolean },
     targetCwd: string,
     mode: 'replace' | 'new-window',
   ) => {
@@ -161,7 +155,6 @@ export function AiSessionsPane({
       sessionId: summary.sessionId,
       cwd: targetCwd,
       title: summary.title,
-      fork: Boolean(opts.fork),
     };
     if (mode === 'replace') {
       setPendingExactLaunch(payload);
@@ -171,7 +164,7 @@ export function AiSessionsPane({
       .then((res) => {
         if (res.windowLabel === windowLabel) {
           if (mode === 'new-window') {
-            launchInCurrentWindow(summary, opts, targetCwd);
+            launchInCurrentWindow(summary, targetCwd);
           }
           return;
         }
@@ -274,13 +267,11 @@ export function AiSessionsPane({
     });
   };
 
-  const launchSession = (summary: AiSessionSummary, opts: { split?: boolean; fork?: boolean }) => {
-    if (!opts.fork) {
-      const activeLoc = findActiveLocation(summary);
-      if (activeLoc) {
-        void jumpToActiveSession(activeLoc);
-        return;
-      }
+  const launchSession = (summary: AiSessionSummary) => {
+    const activeLoc = findActiveLocation(summary);
+    if (activeLoc) {
+      void jumpToActiveSession(activeLoc);
+      return;
     }
     const isWinProject = /^[A-Za-z]:[\\/]/.test(projectRoot ?? '');
     const normalizedCwd = normalizeLocalFsPath(summary.cwd, isWinProject || undefined);
@@ -289,7 +280,7 @@ export function AiSessionsPane({
         showToast(t('history.missingProjectCwdToast'), 'error');
         return;
       }
-      openCrossWindowOrReplace(summary, opts, normalizedCwd, 'replace');
+      openCrossWindowOrReplace(summary, normalizedCwd, 'replace');
       return;
     }
     const isNonLocalWorkspace =
@@ -300,7 +291,7 @@ export function AiSessionsPane({
       normalizedCwd &&
       (isNonLocalWorkspace || (projectRoot && !isSameOrSubPath(summary.cwd, projectRoot)))
     ) {
-      openCrossWindowOrReplace(summary, opts, normalizedCwd, 'new-window');
+      openCrossWindowOrReplace(summary, normalizedCwd, 'new-window');
       return;
     }
     if (workspaceKind === 'database-workbench' && !dbTerminalOpen) {
@@ -309,11 +300,13 @@ export function AiSessionsPane({
         initForScratch(presets, resolveHomeFallback(homeDir));
       }
     }
-    launchInCurrentWindow(summary, opts, normalizedCwd || projectRoot);
+    launchInCurrentWindow(summary, normalizedCwd || projectRoot);
   };
 
-  const feedExcerpt = (content: string) => {
-    if (sendBracketedTextToActivePane(content)) {
+  const feedExcerpt = async (content: string) => {
+    const result = await injectDraftToTarget('active', content);
+    if (result.failed.length) return;
+    if (result.sent) {
       onCloseModal();
       showToast(t('history.excerptInjectedToast'), 'info');
     } else {
@@ -339,11 +332,6 @@ export function AiSessionsPane({
 
   const activeSummary = detail?.summary ?? sessions.find((s) => s.id === selectedId) ?? null;
   const activeSummaryLoc = activeSummary ? findActiveLocation(activeSummary) : null;
-  const canFork =
-    activeSummary?.cliType === 'claude' ||
-    activeSummary?.cliType === 'codex' ||
-    activeSummary?.cliType === 'opencode';
-
   const resolveInjectedTitle = (label: string | null | undefined) => {
     if (label === 'agents_md') return t('history.injectedAgentsMd');
     if (label === 'environment_context') return t('history.injectedEnvContext');
@@ -534,34 +522,14 @@ export function AiSessionsPane({
                       {t('history.jumpToActiveBtn')}
                     </button>
                   ) : (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => launchSession(activeSummary, {})}
-                        className="skin-btn-primary cursor-pointer px-2.5 py-1 text-[11px] font-medium"
-                      >
-                        {t(isWelcomeMode ? 'history.openAndResumeBtn' : 'history.resumeExactBtn')}
-                      </button>
-                      {!isWelcomeMode ? (
-                        <button
-                          type="button"
-                          onClick={() => launchSession(activeSummary, { split: true })}
-                          className="skin-btn-secondary cursor-pointer px-2 py-1 text-[11px]"
-                        >
-                          {t('history.resumeSplitBtn')}
-                        </button>
-                      ) : null}
-                    </>
-                  )}
-                  {canFork ? (
                     <button
                       type="button"
-                      onClick={() => launchSession(activeSummary, { fork: true })}
-                      className="skin-btn-secondary cursor-pointer px-2 py-1 text-[11px]"
+                      onClick={() => launchSession(activeSummary)}
+                      className="skin-btn-primary cursor-pointer px-2.5 py-1 text-[11px] font-medium"
                     >
-                      {t('history.forkBtn')}
+                      {t(isWelcomeMode ? 'history.openAndResumeBtn' : 'history.resumeExactBtn')}
                     </button>
-                  ) : null}
+                  )}
                 </div>
               </div>
 

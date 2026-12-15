@@ -42,7 +42,7 @@ export function ResumeSkeletonCard({
   const launchPanePreset = useTerminalStore((s) => s.launchPanePreset);
   const showPaneLauncher = useTerminalStore((s) => s.showPaneLauncher);
   const detect = usePresetStore((s) => (preset ? s.detectMap[preset.id] : undefined));
-  const hasResume = Boolean(aiSessionId || (preset?.resumeArgs && preset.resumeArgs.length > 0));
+  const hasResume = Boolean(aiSessionId || preset?.resumeArgs?.length);
   const hasSessionTitle = Boolean(
     paneTitle.trim() && paneTitle !== preset?.name && paneTitle !== preset?.shortLabel,
   );

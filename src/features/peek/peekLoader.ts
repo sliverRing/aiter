@@ -45,12 +45,13 @@ export async function loadPeekPayload(
   mode: PeekViewMode,
   diffScope: GitDiffScope = 'head',
   commitHash: string | null = null,
+  baseRef?: string | null,
 ): Promise<LoadedPeekPayload> {
   const external = isExternalFileRoot(projectRoot);
   if (mode === 'diff' && !external) {
     const diffData = commitHash
       ? await gitCommitDiff(projectRoot, commitHash, relPath)
-      : await gitDiffFile(projectRoot, relPath, diffScope);
+      : await gitDiffFile(projectRoot, relPath, diffScope, baseRef);
     return {
       fileData: null,
       diffData,

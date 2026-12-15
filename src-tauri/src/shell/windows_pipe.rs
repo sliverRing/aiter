@@ -24,8 +24,8 @@ use windows_sys::Win32::Security::{
     TOKEN_USER,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, FlushFileBuffers, ReadFile, WriteFile, FILE_ATTRIBUTE_NORMAL,
-    FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
+    CreateFileW, FlushFileBuffers, ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE,
+    FILE_FLAG_OVERLAPPED, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
 };
 use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, WaitNamedPipeW, PIPE_READMODE_BYTE,
@@ -47,11 +47,12 @@ const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PIPE_INSTANCES: u32 = 64;
 const MAX_ACTIVE_PIPE_WORKERS: usize = 63;
 const PIPE_IO_TIMEOUT: Duration = Duration::from_millis(2_000);
-const PIPE_WRITE_TIMEOUT: Duration = Duration::from_secs(610);
+const PIPE_WRITE_TIMEOUT: Duration = crate::services::omni::OMNI_CALL_TIMEOUT;
 const PIPE_ACCEPT_POLL_MS: u32 = 250;
-const PIPE_BUSY_WAIT_MS: u32 = 2_000;
+const PIPE_BUSY_WAIT: Duration = Duration::from_secs(2);
 const PIPE_SHUTDOWN_WAIT_MS: u32 = 150;
 
+#[derive(Debug)]
 pub enum PipeRequestError {
     Connect(String),
     Io(String),
@@ -219,7 +220,8 @@ fn remaining_timeout_ms(deadline: Instant) -> Result<u32, String> {
         return Err("Pipe I/O timed out".to_string());
     }
     let ms = deadline.saturating_duration_since(now).as_millis();
-    Ok(u32::try_from(ms).unwrap_or(u32::MAX).max(1))
+    // Neither zero (default pipe wait) nor INFINITE is a finite timeout.
+    Ok(u32::try_from(ms).unwrap_or(u32::MAX).clamp(1, u32::MAX - 1))
 }
 
 fn wait_overlapped(handle: HANDLE, ov: &mut OVERLAPPED, timeout_ms: u32) -> Result<u32, String> {
@@ -255,14 +257,17 @@ fn wait_overlapped(handle: HANDLE, ov: &mut OVERLAPPED, timeout_ms: u32) -> Resu
     }
 }
 
-fn read_line_overlapped(handle: HANDLE, timeout: Duration) -> Result<String, String> {
-    let deadline = Instant::now() + timeout;
+fn read_line_overlapped(
+    handle: HANDLE,
+    deadline: Instant,
+    max_bytes: usize,
+) -> Result<String, String> {
     let event = create_manual_event()?;
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];
     loop {
-        if buf.len() >= MAX_REQUEST_BYTES {
-            return Err("Pipe request exceeded maximum allowed size".to_string());
+        if buf.len() >= max_bytes {
+            return Err("Pipe message exceeded maximum allowed size".to_string());
         }
         let wait_ms = remaining_timeout_ms(deadline)?;
         // SAFETY: `event.0` is an open manual-reset event handle.
@@ -272,7 +277,7 @@ fn read_line_overlapped(handle: HANDLE, timeout: Duration) -> Result<String, Str
         // SAFETY: All-zero `OVERLAPPED` is valid in Win32 before populating `hEvent`.
         let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
         ov.hEvent = event.0;
-        let max_chunk = u32::try_from(chunk.len().min(MAX_REQUEST_BYTES - buf.len())).unwrap_or(0);
+        let max_chunk = u32::try_from(chunk.len().min(max_bytes - buf.len())).unwrap_or(0);
         // SAFETY: `handle` is an overlapped pipe handle and `chunk`/`ov` remain live across I/O.
         let ok = unsafe {
             ReadFile(
@@ -316,8 +321,7 @@ fn read_line_overlapped(handle: HANDLE, timeout: Duration) -> Result<String, Str
     Ok(String::from_utf8_lossy(&buf).trim().to_string())
 }
 
-fn write_all_overlapped(handle: HANDLE, mut bytes: &[u8], timeout: Duration) -> Result<(), String> {
-    let deadline = Instant::now() + timeout;
+fn write_all_overlapped(handle: HANDLE, mut bytes: &[u8], deadline: Instant) -> Result<(), String> {
     let event = create_manual_event()?;
     while !bytes.is_empty() {
         let wait_ms = remaining_timeout_ms(deadline)?;
@@ -355,83 +359,6 @@ fn write_all_overlapped(handle: HANDLE, mut bytes: &[u8], timeout: Duration) -> 
             return Err("Pipe write wrote zero bytes".to_string());
         }
         bytes = &bytes[n..];
-    }
-    // SAFETY: `handle` is open and valid; flushing ensures client receives full response.
-    unsafe {
-        let _ = FlushFileBuffers(handle);
-    }
-    Ok(())
-}
-
-fn read_line_from_handle(handle: HANDLE, max_bytes: usize) -> Result<String, String> {
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 4096];
-    loop {
-        if buf.len() >= max_bytes {
-            return Err("Pipe message exceeded maximum allowed size".to_string());
-        }
-        let mut read_len: u32 = 0;
-        let max_chunk = u32::try_from(chunk.len().min(max_bytes - buf.len())).unwrap_or(0);
-        // SAFETY: `handle` is an open pipe handle and `chunk` is valid for `max_chunk` bytes.
-        let ok = unsafe {
-            ReadFile(
-                handle,
-                chunk.as_mut_ptr(),
-                max_chunk,
-                &raw mut read_len,
-                null_mut(),
-            )
-        };
-        if ok == 0 {
-            // SAFETY: `GetLastError` reads the calling thread's last Win32 error code.
-            let code = unsafe { GetLastError() };
-            if code == ERROR_BROKEN_PIPE || code == ERROR_NO_DATA {
-                break;
-            }
-            return Err(format!("Pipe read failed with Win32 error {code}"));
-        }
-        if read_len == 0 {
-            break;
-        }
-        let n = usize::try_from(read_len).unwrap_or(0);
-        if let Some(pos) = chunk[..n].iter().position(|b| *b == b'\n') {
-            buf.extend_from_slice(&chunk[..pos]);
-            break;
-        }
-        buf.extend_from_slice(&chunk[..n]);
-    }
-    Ok(String::from_utf8_lossy(&buf).trim().to_string())
-}
-
-fn write_all_to_handle(handle: HANDLE, mut bytes: &[u8]) -> Result<(), String> {
-    while !bytes.is_empty() {
-        let mut written: u32 = 0;
-        let to_write =
-            u32::try_from(bytes.len().min(PIPE_BUFFER_BYTES as usize)).unwrap_or(u32::MAX);
-        // SAFETY: `handle` is open for write and `bytes` is valid for `to_write` bytes.
-        let ok = unsafe {
-            WriteFile(
-                handle,
-                bytes.as_ptr(),
-                to_write,
-                &raw mut written,
-                null_mut(),
-            )
-        };
-        if ok == 0 {
-            // SAFETY: `GetLastError` reads the calling thread's last Win32 error code.
-            let code = unsafe { GetLastError() };
-            return Err(format!("Pipe write failed with Win32 error {code}"));
-        }
-        let n = usize::try_from(written).unwrap_or(0);
-        if n == 0 {
-            return Err("Pipe write wrote zero bytes".to_string());
-        }
-        bytes = &bytes[n..];
-    }
-    // SAFETY: `handle` is open and valid; flushing ensures client receives full response before disconnect.
-    unsafe {
-        let _ = FlushFileBuffers(handle);
     }
     Ok(())
 }
@@ -522,7 +449,9 @@ fn serve_connected_client(
     _slot: WorkerSlotGuard,
     pipe: OwnedHandle,
 ) {
-    if let Ok(line) = read_line_overlapped(pipe.0, PIPE_IO_TIMEOUT) {
+    if let Ok(line) =
+        read_line_overlapped(pipe.0, Instant::now() + PIPE_IO_TIMEOUT, MAX_REQUEST_BYTES)
+    {
         if !line.is_empty() {
             let response = handle_ctl_payload_with_auth(
                 &line,
@@ -530,7 +459,20 @@ fn serve_connected_client(
                 |req, auth| dispatch_app_ctl(app_handle, req, auth),
             );
             let payload = format!("{response}\n");
-            let _ = write_all_overlapped(pipe.0, payload.as_bytes(), PIPE_WRITE_TIMEOUT);
+            if write_all_overlapped(
+                pipe.0,
+                payload.as_bytes(),
+                Instant::now() + PIPE_WRITE_TIMEOUT,
+            )
+            .is_ok()
+            {
+                // Only the server flushes before disconnect. A synchronous flush on
+                // the client could wait indefinitely if the server stops reading.
+                // SAFETY: The connected server pipe remains open until disconnect.
+                unsafe {
+                    let _ = FlushFileBuffers(pipe.0);
+                }
+            }
         }
     }
     // SAFETY: Flush client response phase by disconnecting before `OwnedHandle` closes, before `_slot` drops.
@@ -629,18 +571,22 @@ pub(super) fn start_windows_ctl_server(
 
 pub(super) fn wake_pipe(pipe_path: &Path) {
     let wide = to_wide_null(pipe_path.as_os_str());
-    let mut handle = open_pipe_client(&wide, PIPE_SHUTDOWN_WAIT_MS).ok();
+    let mut handle = open_pipe_client(
+        &wide,
+        Instant::now() + Duration::from_millis(u64::from(PIPE_SHUTDOWN_WAIT_MS)),
+    )
+    .ok();
     if handle.is_none() {
         // SAFETY: `wide` is NUL-terminated UTF-16 pipe path.
         unsafe {
             let _ = WaitNamedPipeW(wide.as_ptr(), PIPE_SHUTDOWN_WAIT_MS);
         }
-        handle = open_pipe_client(&wide, 0).ok();
+        handle = open_pipe_client(&wide, Instant::now()).ok();
     }
     drop(handle);
 }
 
-fn open_pipe_client(wide: &[u16], busy_wait_ms: u32) -> Result<OwnedHandle, String> {
+fn open_pipe_client(wide: &[u16], deadline: Instant) -> Result<OwnedHandle, String> {
     loop {
         // SAFETY: `wide` is NUL-terminated UTF-16 pipe name with standard Win32 client flags.
         let handle = unsafe {
@@ -650,7 +596,7 @@ fn open_pipe_client(wide: &[u16], busy_wait_ms: u32) -> Result<OwnedHandle, Stri
                 0,
                 null(),
                 OPEN_EXISTING,
-                FILE_ATTRIBUTE_NORMAL,
+                FILE_FLAG_OVERLAPPED,
                 null_mut(),
             )
         };
@@ -659,7 +605,8 @@ fn open_pipe_client(wide: &[u16], busy_wait_ms: u32) -> Result<OwnedHandle, Stri
         }
         // SAFETY: `GetLastError` reads the calling thread's last Win32 error code.
         let code = unsafe { GetLastError() };
-        if code == ERROR_PIPE_BUSY && busy_wait_ms > 0 {
+        if code == ERROR_PIPE_BUSY {
+            let busy_wait_ms = remaining_timeout_ms(deadline)?;
             // SAFETY: `wide` is NUL-terminated UTF-16 pipe path.
             let waited = unsafe { WaitNamedPipeW(wide.as_ptr(), busy_wait_ms) };
             if waited != 0 {
@@ -672,10 +619,27 @@ fn open_pipe_client(wide: &[u16], busy_wait_ms: u32) -> Result<OwnedHandle, Stri
     }
 }
 
-pub fn send_pipe_request(pipe_path: &Path, request_line: &str) -> Result<String, PipeRequestError> {
+pub fn send_pipe_request(
+    pipe_path: &Path,
+    request_line: &str,
+    timeout: Duration,
+) -> Result<String, PipeRequestError> {
+    let start = Instant::now();
+    let deadline = start
+        .checked_add(timeout)
+        .ok_or_else(|| PipeRequestError::Io("Invalid pipe timeout".to_string()))?;
     let wide = to_wide_null(pipe_path.as_os_str());
-    let handle = open_pipe_client(&wide, PIPE_BUSY_WAIT_MS).map_err(PipeRequestError::Connect)?;
+    let handle = open_pipe_client(&wide, deadline.min(start + PIPE_BUSY_WAIT)).map_err(|err| {
+        if Instant::now() >= deadline {
+            PipeRequestError::Io("Pipe I/O timed out".to_string())
+        } else {
+            PipeRequestError::Connect(err)
+        }
+    })?;
     let line = format!("{request_line}\n");
-    write_all_to_handle(handle.0, line.as_bytes()).map_err(PipeRequestError::Io)?;
-    read_line_from_handle(handle.0, MAX_RESPONSE_BYTES).map_err(PipeRequestError::Io)
+    write_all_overlapped(handle.0, line.as_bytes(), deadline).map_err(PipeRequestError::Io)?;
+    read_line_overlapped(handle.0, deadline, MAX_RESPONSE_BYTES).map_err(PipeRequestError::Io)
 }
+
+#[cfg(test)]
+mod tests;

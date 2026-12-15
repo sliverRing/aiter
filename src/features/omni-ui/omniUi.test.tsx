@@ -96,6 +96,8 @@ describe('omni-ui store and components', () => {
       text: null,
       grantForSession: true,
       grantScope: null,
+      cancelled: false,
+      attachments: [],
     });
     expect(ipcMocks.omniDialogueReply).toHaveBeenCalledTimes(1);
     expect(useOmniStore.getState().pendingDialogues).toHaveLength(0);
@@ -201,7 +203,7 @@ describe('omni-ui store and components', () => {
     expect(choiceHtml).toContain('Live');
     expect(choiceHtml).toContain('flex min-w-0 flex-1 flex-col gap-1');
     expect(choiceHtml).toContain('break-words text-[11.5px]');
-    expect(choiceHtml).not.toContain('<input');
+    expect(choiceHtml).not.toContain('<textarea');
 
     useOmniStore.setState({
       pendingDialogues: [
@@ -224,7 +226,7 @@ describe('omni-ui store and components', () => {
     const choiceFreeHtml = renderToString(
       <PaneDialogueStrip paneId="pane-2" isFocused={false} knownPaneIds={['pane-1', 'pane-2']} />,
     );
-    expect(choiceFreeHtml).toContain('<input');
+    expect(choiceFreeHtml).toContain('<textarea');
 
     useOmniStore.setState({
       pendingDialogues: [
@@ -247,7 +249,7 @@ describe('omni-ui store and components', () => {
     const confirmNoTextHtml = renderToString(
       <PaneDialogueStrip paneId="pane-2" isFocused={false} knownPaneIds={['pane-1', 'pane-2']} />,
     );
-    expect(confirmNoTextHtml).not.toContain('<input');
+    expect(confirmNoTextHtml).not.toContain('<textarea');
 
     useOmniStore.setState({
       pendingDialogues: [
@@ -271,7 +273,7 @@ describe('omni-ui store and components', () => {
       <PaneDialogueStrip paneId="pane-2" isFocused={false} knownPaneIds={['pane-1', 'pane-2']} />,
     );
     expect(confirmHtml).toContain('Run migration?');
-    expect(confirmHtml).toContain('<input');
+    expect(confirmHtml).toContain('<textarea');
 
     useOmniStore.setState({
       pendingDialogues: [
@@ -295,7 +297,7 @@ describe('omni-ui store and components', () => {
       <PaneDialogueStrip paneId="pane-2" isFocused={false} knownPaneIds={['pane-1', 'pane-2']} />,
     );
     expect(textHtml).toContain('Enter API token label');
-    expect(textHtml).toContain('<input');
+    expect(textHtml).toContain('<textarea');
 
     useOmniStore.setState({
       pendingDialogues: [
@@ -326,7 +328,7 @@ describe('omni-ui store and components', () => {
     expect(multiHtml).toContain('aria-pressed="false"');
     expect(multiHtml).toContain('text-status-deleted');
     expect(multiHtml).toContain('(1)');
-    expect(multiHtml).not.toContain('<input');
+    expect(multiHtml).not.toContain('<textarea');
 
     useOmniStore.getState().setPaneStep('pane-2', { current: 2, total: 4, label: 'Verify' });
     expect(useOmniStore.getState().paneSteps['pane-2']).toEqual({

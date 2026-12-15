@@ -1,4 +1,5 @@
 import type {
+  AiSessionSummary,
   AppSettings,
   CliPreset,
   DbConnectionConfig,
@@ -18,6 +19,7 @@ export interface MockHarnessSeed {
   projectRoot: string;
   homeDir: string;
   openProjectOnBoot: boolean;
+  historySessions?: AiSessionSummary[] | undefined;
   install?: { recipes: PresetInstallRecipes[]; exitCode: number; detected: DetectResult };
   database?: { connections: DbConnectionConfig[]; hotExit: HotExitState };
   settings: AppSettings;

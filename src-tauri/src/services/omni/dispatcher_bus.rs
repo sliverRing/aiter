@@ -617,7 +617,11 @@ impl OmniDispatcher {
                         )
                     }
                 };
-                let expected_version = params.get("expectedVersion").and_then(Value::as_u64);
+                let expected_version = params
+                    .get("expectedVersion")
+                    .and_then(Value::as_u64)
+                    .filter(|v| *v > 0)
+                    .ok_or("INVALID_INPUT: update requires a positive expectedVersion")?;
                 let task = self.bus.update_task(
                     &window_label,
                     &task_id,

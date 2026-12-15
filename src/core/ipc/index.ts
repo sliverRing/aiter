@@ -1,5 +1,5 @@
 export { IpcClientError, normalizeIpcError } from './client';
-export { clipboardSaveImage } from './clipboard';
+export { clipboardDialogueAttachments, clipboardSaveImage } from './clipboard';
 export {
   dbApplyMutations,
   dbConnect,
@@ -234,7 +234,6 @@ export {
   ptyResize,
   ptySpawn,
   ptyWrite,
-  ptyWriteBatch,
 } from './pty';
 export {
   dockerListContainers,

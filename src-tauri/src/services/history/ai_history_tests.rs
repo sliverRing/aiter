@@ -520,7 +520,7 @@ fn isolates_multi_pane_antigravity_claude_and_codex_bindings_without_cross_steal
                 spawned_after_ms: Some(1_000),
                 exclude_session_ids: vec![],
                 expected_session_id: None,
-                prompt_hint: Some("Fix split restore".to_string()),
+                prompt_hint: Some("Fix split restore order".to_string()),
             },
         )
         .unwrap_or(None);
@@ -638,7 +638,7 @@ fn handles_windows_history_association_and_empty_cwd_rescan() {
             [],
         );
         let snap = super::ai_scanner::load_scan_snapshot(&conn);
-        assert!(snap.is_ok_and(|s| !s.known_mtimes.contains_key("/tmp/empty.jsonl")));
+        assert!(snap.is_ok_and(|s| !s.known_files.contains_key("/tmp/empty.jsonl")));
     }
 
     let _ = fs::remove_dir_all(&base);
@@ -835,4 +835,118 @@ fn deletes_sessions_across_all_4_clis_with_path_guard_and_tombstone() {
     assert!(!after.iter().any(|s| s.id == "opencode:oc-tomb"));
 
     let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn codex_incremental_scan_detects_fixed_time_append_and_replacement(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::Write;
+    let dir = tempfile::tempdir()?;
+    let home = dir.path();
+    let sessions = home.join(".codex/sessions");
+    fs::create_dir_all(&sessions)?;
+    let path = sessions.join("test.jsonl");
+    let time = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_800_000_000_100);
+    let mut db = db::open_history_db(&home.join("history.db"))?;
+    let first = concat!(
+        r#"{"type":"session_meta","payload":{"id":"demo","cwd":"/repo"}}"#,
+        "\n",
+        r#"{"type":"response_item","payload":{"role":"user","content":[{"type":"input_text","text":"first"}]}}"#,
+        "\n"
+    );
+    let second = r#"{"type":"response_item","payload":{"role":"assistant","content":[{"type":"output_text","text":"second"}]}}"#;
+    fs::write(&path, first)?;
+    fs::File::options()
+        .write(true)
+        .open(&path)?
+        .set_modified(time)?;
+    assert_eq!(ai_scanner::scan_ai_sessions(&mut db, home)?, 1);
+    let mut file = fs::OpenOptions::new().append(true).open(&path)?;
+    file.write_all(second.as_bytes())?;
+    file.set_modified(time)?;
+    drop(file);
+    assert_eq!(ai_scanner::scan_ai_sessions(&mut db, home)?, 1);
+    let summary = ai_scanner::read_ai_session_detail(&db, home, "codex:demo")?.summary;
+    assert_eq!(
+        (summary.message_count, summary.preview.as_str()),
+        (2, "second")
+    );
+    let replacement = sessions.join("tmp");
+    fs::write(
+        &replacement,
+        format!("{first}{}", second.replace("second", "change")),
+    )?;
+    fs::File::options()
+        .write(true)
+        .open(&replacement)?
+        .set_modified(time)?;
+    fs::rename(replacement, &path)?;
+    assert_eq!(ai_scanner::scan_ai_sessions(&mut db, home)?, 1);
+    assert_eq!(
+        ai_scanner::read_ai_session_detail(&db, home, "codex:demo")?
+            .summary
+            .preview,
+        "change"
+    );
+    assert_eq!(ai_scanner::scan_ai_sessions(&mut db, home)?, 0);
+    Ok(())
+}
+
+#[test]
+fn opencode_reads_only_changed_sessions() -> Result<(), Box<dyn std::error::Error>> {
+    use ai_parsers_extra::{OC_OPENS, OC_ROWS};
+    let dir = tempfile::tempdir()?;
+    let home = dir.path();
+    let source = home.join(".local/share/opencode");
+    fs::create_dir_all(&source)?;
+    let oc = Connection::open(source.join("opencode.db"))?;
+    oc.execute_batch(r#"
+        CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT, title TEXT, time_updated INTEGER);
+        CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT);
+        CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT, time_created INTEGER, data TEXT);
+        CREATE INDEX messages ON message(session_id);
+        CREATE INDEX parts ON part(session_id);
+        WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<60)
+        INSERT INTO session SELECT 's'||i, '', NULL, 1800000000100 FROM n;
+        WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<200)
+        INSERT INTO message SELECT id||'-'||i, id, i, '{"role":"user"}' FROM session CROSS JOIN n;
+        INSERT INTO part SELECT id,id,session_id,time_created,'{"text":"original"}' FROM message;
+    "#)?;
+    let mut db = db::open_history_db(&home.join("history.db"))?;
+    db.execute_batch("CREATE TEMP TABLE writes(id TEXT);
+        CREATE TEMP TRIGGER ins AFTER INSERT ON ai_sessions BEGIN INSERT INTO writes VALUES(new.id); END;
+        CREATE TEMP TRIGGER upd AFTER UPDATE ON ai_sessions BEGIN INSERT INTO writes VALUES(new.id); END;")?;
+    let check = |db: &mut Connection, expected: u32| -> Result<(), Box<dyn std::error::Error>> {
+        OC_OPENS.set(0);
+        OC_ROWS.set(0);
+        db.execute("DELETE FROM writes", [])?;
+        assert_eq!(ai_scanner::scan_ai_sessions(db, home)?, expected);
+        assert_eq!(OC_OPENS.get(), 1);
+        assert_eq!(OC_ROWS.get(), usize::try_from(expected)? * 400);
+        assert_eq!(
+            db.query_row("SELECT COUNT(*) FROM writes", [], |r| r.get::<_, u32>(0))?,
+            expected
+        );
+        Ok(())
+    };
+    check(&mut db, 60)?;
+    check(&mut db, 0)?;
+    ai_scanner::toggle_pin_ai_session(&db, home, "opencode:s2")?;
+    oc.execute_batch(
+        r#"UPDATE session SET time_updated=time_updated+1 WHERE id='s2';
+        UPDATE part SET data='{"text":"updated"}' WHERE id='s2-200';"#,
+    )?;
+    check(&mut db, 1)?;
+    let summary = ai_scanner::read_ai_session_detail(&db, home, "opencode:s2")?.summary;
+    assert!(summary.pinned && summary.archived);
+    assert_eq!(
+        (summary.preview.as_str(), summary.message_count),
+        ("updated", 200)
+    );
+    db.execute_batch(
+        "DELETE FROM ai_sessions WHERE id='opencode:s3';
+        INSERT INTO deleted_ai_sessions VALUES ('opencode','s3','today');",
+    )?;
+    check(&mut db, 0)?;
+    Ok(())
 }

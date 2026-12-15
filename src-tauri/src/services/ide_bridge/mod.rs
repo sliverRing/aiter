@@ -13,11 +13,14 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use crate::contracts::{IdeBridgeActionEvent, IdeContextSyncRequest, IdeDiagnosticItem};
+use crate::contracts::{
+    IdeBridgeActionEvent, IdeContextSyncRequest, IdeDiagnosticItem, WorkspaceKind,
+};
 use crate::error::{AppError, ErrorCode};
 use crate::services::ide_bridge::claude_lock::ClaudeLockManager;
 use crate::services::ide_bridge::sensitive::is_sensitive_path;
 use crate::services::platform::{canonicalize_clean, is_same_or_child_path};
+use crate::services::window_registry::WindowRegistry;
 
 const MAX_IDE_BRIDGE_CLIENTS: usize = 16;
 
@@ -30,6 +33,9 @@ pub struct IdeBridgeState {
     pub active_context: Option<IdeContextSyncRequest>,
     pub contexts_by_window: HashMap<String, IdeContextSyncRequest>,
     pub last_active_window: Option<String>,
+    next_revision: u64,
+    pending: HashMap<String, u64>,
+    active_revision: u64,
 }
 
 fn canonical_or_trimmed(raw: &str) -> String {
@@ -39,43 +45,29 @@ fn canonical_or_trimmed(raw: &str) -> String {
     )
 }
 
-fn is_sensitive_or_escaped_in_root(project_root: Option<&str>, candidate_path: &str) -> bool {
-    if is_sensitive_path(candidate_path) {
-        return true;
-    }
-    if let Some(root) = project_root.map(str::trim).filter(|s| !s.is_empty()) {
-        let cand = std::path::Path::new(candidate_path);
-        let full = if cand.is_absolute() {
-            cand.to_path_buf()
-        } else {
-            std::path::Path::new(root).join(cand)
-        };
-        if let (Ok(canon_root), Ok(canon_target)) =
-            (canonicalize_clean(root), canonicalize_clean(&full))
-        {
-            if !is_same_or_child_path(
-                &canon_target.to_string_lossy(),
-                &canon_root.to_string_lossy(),
-            ) {
-                return true;
-            }
-            if is_sensitive_path(&canon_target.to_string_lossy()) {
-                return true;
-            }
+fn path_filter(project_root: Option<&str>) -> impl Fn(&str) -> bool + '_ {
+    move |path| {
+        if is_sensitive_path(path) {
+            return true;
         }
+        let Some(base) = project_root else {
+            return false;
+        };
+        let Ok(target) = canonicalize_clean(std::path::Path::new(base).join(path)) else {
+            return false;
+        };
+        let target = target.to_string_lossy();
+        !is_same_or_child_path(&target, base) || is_sensitive_path(&target)
     }
-    false
 }
 
 impl IdeBridgeState {
     pub fn resolve_context(&self, workspace_hint: Option<&str>) -> Option<&IdeContextSyncRequest> {
         if let Some(hint) = workspace_hint.map(str::trim).filter(|s| !s.is_empty()) {
-            let norm_hint = canonical_or_trimmed(hint);
             if let Some(found) = self.contexts_by_window.values().find(|ctx| {
                 ctx.project_root
                     .as_deref()
-                    .map(canonical_or_trimmed)
-                    .is_some_and(|r| is_same_or_child_path(&norm_hint, &r))
+                    .is_some_and(|r| is_same_or_child_path(hint, r))
             }) {
                 return Some(found);
             }
@@ -86,6 +78,25 @@ impl IdeBridgeState {
             }
         }
         self.active_context.as_ref()
+    }
+
+    fn remove_window(&mut self, label: &str) {
+        self.pending.remove(label);
+        self.contexts_by_window.remove(label);
+        if self.last_active_window.as_deref() == Some(label) {
+            self.last_active_window = self.contexts_by_window.keys().next().cloned();
+        }
+        if self
+            .active_context
+            .as_ref()
+            .is_some_and(|ctx| ctx.window_label == label)
+        {
+            self.active_context = self
+                .last_active_window
+                .as_ref()
+                .and_then(|lbl| self.contexts_by_window.get(lbl))
+                .cloned();
+        }
     }
 
     pub fn resolve_window_label(&self, hint_or_path: Option<&str>) -> Option<String> {
@@ -200,36 +211,56 @@ impl IdeBridgeHandle {
         (!self.token.is_empty()).then_some(self.token.as_str())
     }
 
-    pub fn sync_context(&self, req: IdeContextSyncRequest) {
-        let clean = sanitize_context(req);
-        if let Ok(mut guard) = self.state.lock() {
-            if !clean.window_label.is_empty() {
-                guard.last_active_window = Some(clean.window_label.clone());
-                guard
-                    .contexts_by_window
-                    .insert(clean.window_label.clone(), clean.clone());
-            }
-            guard.active_context = Some(clean);
+    pub(crate) fn begin_sync(&self, label: &str) -> Result<u64, AppError> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::InternalError, "IDE bridge lock poisoned"))?;
+        state.next_revision += 1;
+        let revision = state.next_revision;
+        state.pending.insert(label.to_owned(), revision);
+        Ok(revision)
+    }
+
+    pub(crate) fn sync_context(
+        &self,
+        req: IdeContextSyncRequest,
+        revision: u64,
+        registry: &WindowRegistry,
+    ) -> Result<(), AppError> {
+        let label = req.window_label.clone();
+        let binding = registry.window_snapshot(&label);
+        let prepared = registry
+            .authorize_project_root(&label, req.project_root.as_deref().unwrap_or_default())
+            .map(|()| sanitize_context(req));
+        let still_bound =
+            binding.0 == WorkspaceKind::LocalProject && registry.window_snapshot(&label) == binding;
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::InternalError, "IDE bridge lock poisoned"))?;
+        // Closure and subsequent updates both invalidate in-flight filesystem work.
+        if state.pending.get(&label) != Some(&revision) {
+            return Ok(());
         }
+        state.pending.remove(&label);
+        if !still_bound || prepared.is_err() {
+            state.remove_window(&label);
+            return prepared.map(|_| ());
+        }
+        let clean = prepared?;
+        if state.active_context.is_none() || revision > state.active_revision {
+            state.active_revision = revision;
+            state.last_active_window = Some(label.clone());
+            state.active_context = Some(clean.clone());
+        }
+        state.contexts_by_window.insert(label, clean);
+        Ok(())
     }
 
     pub fn remove_window(&self, window_label: &str) {
         if let Ok(mut guard) = self.state.lock() {
-            guard.contexts_by_window.remove(window_label);
-            if guard.last_active_window.as_deref() == Some(window_label) {
-                guard.last_active_window = guard.contexts_by_window.keys().next().cloned();
-            }
-            if guard
-                .active_context
-                .as_ref()
-                .is_some_and(|ctx| ctx.window_label == window_label)
-            {
-                guard.active_context = guard
-                    .last_active_window
-                    .as_ref()
-                    .and_then(|lbl| guard.contexts_by_window.get(lbl))
-                    .cloned();
-            }
+            guard.remove_window(window_label);
         }
     }
 
@@ -248,6 +279,22 @@ impl IdeBridgeHandle {
 
 #[must_use]
 pub fn sanitize_context(mut req: IdeContextSyncRequest) -> IdeContextSyncRequest {
+    // Canonicalize the workspace once, before taking the bridge state lock.
+    // Readers can then match canonical hints without doing I/O under that lock.
+    let root = req
+        .project_root
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(canonical_or_trimmed);
+    req.project_root.clone_from(&root);
+    filter_context(req, path_filter(root.as_deref()))
+}
+
+fn filter_context(
+    mut req: IdeContextSyncRequest,
+    mut check: impl FnMut(&str) -> bool,
+) -> IdeContextSyncRequest {
     if req.muted {
         req.active_file = None;
         req.selection = None;
@@ -257,21 +304,26 @@ pub fn sanitize_context(mut req: IdeContextSyncRequest) -> IdeContextSyncRequest
         return req;
     }
 
-    let root = req.project_root.clone();
-    let active_sensitive = req
-        .active_file
-        .as_deref()
-        .is_some_and(|p| is_sensitive_or_escaped_in_root(root.as_deref(), p));
+    // A file typically appears in the selection, tabs and many diagnostics.
+    // Never share decisions across updates: a symlink can change between them.
+    let mut decisions = HashMap::new();
+    let mut blocked = |path: &str| {
+        if let Some(&known) = decisions.get(path) {
+            return known;
+        }
+        let decision = check(path);
+        decisions.insert(path.to_owned(), decision);
+        decision
+    };
+    let active_sensitive = req.active_file.as_deref().is_some_and(&mut blocked);
     if active_sensitive {
         req.active_file = None;
         req.selection = None;
         req.selected_text = None;
     }
-    req.open_tabs
-        .retain(|path| !is_sensitive_or_escaped_in_root(root.as_deref(), path));
-    req.diagnostics.retain(|item: &IdeDiagnosticItem| {
-        !is_sensitive_or_escaped_in_root(root.as_deref(), &item.rel_path)
-    });
+    req.open_tabs.retain(|path| !blocked(path));
+    req.diagnostics
+        .retain(|item: &IdeDiagnosticItem| !blocked(&item.rel_path));
     req
 }
 
@@ -427,6 +479,7 @@ fn handle_client(
 
     let path = req.target.split('?').next().unwrap_or("");
     if req.method == "GET" && path == "/context" {
+        let workspace_hint = workspace_hint.as_deref().map(canonical_or_trimmed);
         let ctx = state
             .lock()
             .ok()
@@ -557,14 +610,13 @@ where
 {
     let name = params.get("name").and_then(Value::as_str).unwrap_or("");
     let args = params.get("arguments").cloned().unwrap_or(Value::Null);
-    let (ctx, routed_label) = state.lock().ok().map_or_default(|g| {
-        let c = g
-            .resolve_context(workspace_hint)
-            .cloned()
-            .unwrap_or_default();
-        let lbl = g.resolve_window_label(workspace_hint);
-        (c, lbl)
-    });
+    let hint = workspace_hint.map(canonical_or_trimmed);
+    let ctx = state
+        .lock()
+        .ok()
+        .and_then(|g| g.resolve_context(hint.as_deref()).cloned())
+        .unwrap_or_default();
+    let routed_label = (!ctx.window_label.is_empty()).then_some(ctx.window_label.as_str());
 
     let payload = match name {
         "getCurrentSelection" | "getLatestSelection" => json!({
@@ -591,15 +643,16 @@ where
                 .and_then(|v| u32::try_from(v).ok());
             if path.is_empty()
                 || path.contains("..")
-                || is_sensitive_or_escaped_in_root(ctx.project_root.as_deref(), &path)
+                || path_filter(ctx.project_root.as_deref())(&path)
             {
                 json!({ "ok": false, "error": "rejected path" })
             } else {
-                let target_lbl = routed_label.or_else(|| {
+                let target_lbl = routed_label.map(str::to_owned).or_else(|| {
+                    let hint = canonical_or_trimmed(&path);
                     state
                         .lock()
                         .ok()
-                        .and_then(|g| g.resolve_window_label(Some(&path)))
+                        .and_then(|g| g.resolve_window_label(Some(&hint)))
                 });
                 emit_action(
                     target_lbl.as_deref(),
@@ -622,15 +675,16 @@ where
                 .to_string();
             if path.is_empty()
                 || path.contains("..")
-                || is_sensitive_or_escaped_in_root(ctx.project_root.as_deref(), &path)
+                || path_filter(ctx.project_root.as_deref())(&path)
             {
                 json!({ "ok": false, "error": "rejected path" })
             } else {
-                let target_lbl = routed_label.or_else(|| {
+                let target_lbl = routed_label.map(str::to_owned).or_else(|| {
+                    let hint = canonical_or_trimmed(&path);
                     state
                         .lock()
                         .ok()
-                        .and_then(|g| g.resolve_window_label(Some(&path)))
+                        .and_then(|g| g.resolve_window_label(Some(&hint)))
                 });
                 emit_action(
                     target_lbl.as_deref(),
@@ -652,113 +706,4 @@ where
 }
 
 #[cfg(test)]
-mod tests {
-    use std::sync::{Arc, Mutex};
-
-    use serde_json::Value;
-
-    use crate::contracts::{IdeContextSyncRequest, IdeDiagnosticItem, IdeSelectionRange};
-
-    use super::{handle_jsonrpc_message, sanitize_context, IdeBridgeState};
-
-    #[test]
-    fn redacts_sensitive_paths_and_clears_when_muted() {
-        let req = IdeContextSyncRequest {
-            window_label: "main".to_string(),
-            project_root: Some("/tmp/repo".to_string()),
-            active_file: Some(".env.production".to_string()),
-            selection: Some(IdeSelectionRange {
-                start_line: 1,
-                start_col: 0,
-                end_line: 1,
-                end_col: 12,
-            }),
-            selected_text: Some("API_KEY=secret".to_string()),
-            open_tabs: vec![
-                "src/main.rs".to_string(),
-                ".npmrc".to_string(),
-                "config/secret_key.pem".to_string(),
-            ],
-            diagnostics: vec![IdeDiagnosticItem {
-                rel_path: ".env".to_string(),
-                line: 1,
-                severity: "error".to_string(),
-                message: "bad".to_string(),
-            }],
-            muted: false,
-        };
-        let clean = sanitize_context(req);
-        assert!(clean.active_file.is_none());
-        assert!(clean.selected_text.is_none());
-        assert_eq!(clean.open_tabs, vec!["src/main.rs".to_string()]);
-        assert!(clean.diagnostics.is_empty());
-
-        let muted = sanitize_context(IdeContextSyncRequest {
-            active_file: Some("src/App.tsx".to_string()),
-            selected_text: Some("const x = 1;".to_string()),
-            open_tabs: vec!["src/App.tsx".to_string()],
-            muted: true,
-            ..IdeContextSyncRequest::default()
-        });
-        assert!(muted.active_file.is_none());
-        assert_eq!(muted.open_tabs, [] as [std::string::String; 0]);
-    }
-
-    #[test]
-    fn responds_to_mcp_initialize_and_open_editors_via_jsonrpc(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let state = Arc::new(Mutex::new(IdeBridgeState {
-            active_context: Some(IdeContextSyncRequest {
-                window_label: "main".to_string(),
-                active_file: Some("src/lib.rs".to_string()),
-                open_tabs: vec!["src/lib.rs".to_string()],
-                ..IdeContextSyncRequest::default()
-            }),
-            ..IdeBridgeState::default()
-        }));
-
-        let init = handle_jsonrpc_message(
-            r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#,
-            &state,
-            |_| {},
-        )
-        .ok_or("missing initialize reply")?;
-        let init_val: Value = serde_json::from_str(&init)?;
-        assert_eq!(init_val["id"], 1);
-        assert_eq!(init_val["result"]["serverInfo"]["name"], "aiter-ide-bridge");
-
-        let editors = handle_jsonrpc_message(
-            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"getOpenEditors"}}"#,
-            &state,
-            |_| {},
-        )
-        .ok_or("missing editors reply")?;
-        assert!(editors.contains("src/lib.rs"));
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn sanitize_context_blocks_in_repo_symlinks_to_dotenv_or_outside_root() {
-        let dir = std::env::temp_dir().join(format!("aiter-ide-sym-{}", uuid::Uuid::new_v4()));
-        let _ = std::fs::create_dir_all(&dir);
-        let env_path = dir.join(".env.production");
-        let _ = std::fs::write(&env_path, "DATABASE_URL=postgres://secret\n");
-        let sym_path = dir.join("notes.txt");
-        let _ = std::os::unix::fs::symlink(&env_path, &sym_path);
-
-        let cleaned = sanitize_context(IdeContextSyncRequest {
-            window_label: "main".to_string(),
-            project_root: Some(dir.to_string_lossy().to_string()),
-            active_file: Some("notes.txt".to_string()),
-            selected_text: Some("DATABASE_URL=postgres://secret".to_string()),
-            open_tabs: vec!["notes.txt".to_string()],
-            muted: false,
-            ..IdeContextSyncRequest::default()
-        });
-        assert!(cleaned.active_file.is_none());
-        assert!(cleaned.selected_text.is_none());
-        assert_eq!(cleaned.open_tabs, [] as [std::string::String; 0]);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
+mod tests;

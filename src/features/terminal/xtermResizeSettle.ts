@@ -20,6 +20,8 @@ export function measureTerminalPixels(
   };
 }
 
+type PtySize = [cols: number, rows: number, pixelWidth: number, pixelHeight: number];
+
 export interface ResizeSettleController {
   schedule: () => void;
   flushNow: () => void;
@@ -39,6 +41,7 @@ export function createResizeSettleController({
   onFitted,
   onDprChange,
   onCommitPtySize,
+  onResizeError,
   settleDelayMs = 150,
 }: {
   term: Terminal;
@@ -46,18 +49,45 @@ export function createResizeSettleController({
   host: HTMLElement;
   onFitted?: (() => void) | undefined;
   onDprChange?: (() => void) | undefined;
-  onCommitPtySize: (
-    cols: number,
-    rows: number,
-    pixelWidth: number,
-    pixelHeight: number,
-  ) => Promise<void> | undefined;
+  onCommitPtySize: (...size: PtySize) => Promise<void> | undefined;
+  onResizeError: (error: unknown) => void;
   settleDelayMs?: number;
 }): ResizeSettleController {
   let disposed = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
-  let lastSize: number[] | null = null;
+  let lastSize: PtySize | null = null;
+  let inFlight: Promise<void> | undefined;
+
   let lastHost: { width: number; height: number; dpr: number } | null = null;
+
+  // Keep local xterm fitting responsive. A PTY has one outstanding IPC and
+  // only the latest desired geometry survives while the native call is busy.
+  const sendLatest = async (retry = true): Promise<void> => {
+    if (disposed || inFlight || !lastSize) return;
+    const sent = lastSize;
+    const request = onCommitPtySize(...sent);
+    if (!request) {
+      lastSize = null;
+      return;
+    }
+    inFlight = request;
+    try {
+      await request;
+    } catch (error) {
+      if (disposed || inFlight !== request) return;
+      inFlight = undefined;
+      if (lastSize !== sent) void sendLatest();
+      else if (retry) void sendLatest(false);
+      else {
+        lastSize = null;
+        onResizeError(error);
+      }
+      return;
+    }
+    if (disposed || inFlight !== request) return;
+    inFlight = undefined;
+    if (lastSize && sent.some((value, i) => value !== lastSize?.[i])) void sendLatest();
+  };
 
   const commitFit = () => {
     if (disposed || host.clientWidth <= 0 || host.clientHeight <= 0) return;
@@ -85,14 +115,10 @@ export function createResizeSettleController({
     lastHost = { width, height, dpr };
     const cols = Math.max(10, term.cols || 80);
     const rows = Math.max(4, term.rows || 24);
-    const next = [cols, rows, pixelWidth, pixelHeight];
+    const next: PtySize = [cols, rows, pixelWidth, pixelHeight];
     if (lastSize && next.every((value, i) => value === lastSize?.[i])) return;
-    const pending = onCommitPtySize(cols, rows, pixelWidth, pixelHeight);
-    if (!pending) return;
     lastSize = next;
-    void pending.catch(() => {
-      if (lastSize === next) lastSize = null;
-    });
+    void sendLatest();
   };
 
   const schedule = () => {
@@ -138,6 +164,7 @@ export function createResizeSettleController({
     invalidateMetrics,
     flushNow: onDragSettled,
     recordSpawnSize: (...size) => {
+      inFlight = undefined;
       lastSize = size;
     },
     dispose: () => {

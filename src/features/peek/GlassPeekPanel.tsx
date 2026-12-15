@@ -132,7 +132,7 @@ export function GlassPeekPanel({ standaloneCanvas = false }: GlassPeekPanelProps
     }
   }, [isOpen, activePeekTabId]);
 
-  const handleSendToRivalReview = (tab: (typeof tabsState)[number]) => {
+  const handleSendToRivalReview = async (tab: (typeof tabsState)[number]) => {
     const term = useTerminalStore.getState();
     const candidateIds = activeTabRoot
       ? collectLeafPaneIds(activeTabRoot)
@@ -146,7 +146,7 @@ export function GlassPeekPanel({ standaloneCanvas = false }: GlassPeekPanelProps
       [tab.relPath],
       tab.diffData?.unifiedPatch ?? activeSelection?.text ?? null,
     );
-    const sent = term.injectDraftToTarget(rival.id, prompt);
+    const { sent } = await term.injectDraftToTarget(rival.id, prompt);
     if (sent > 0) {
       term.focusPane(rival.id);
       showToast(t('review.sentToPaneToast', { name: rival.title }), 'info');
@@ -191,6 +191,7 @@ export function GlassPeekPanel({ standaloneCanvas = false }: GlassPeekPanelProps
     file: string,
     diffMode: boolean,
     worktreeRoot?: string | null,
+    baseRef?: string | null,
   ) => {
     const root = worktreeRoot || projectRoot;
     if (!root) {
@@ -205,6 +206,8 @@ export function GlassPeekPanel({ standaloneCanvas = false }: GlassPeekPanelProps
     void openWorkspaceFile(file, {
       projectRoot: root,
       mode: diffMode ? 'diff' : 'code',
+      baseRef,
+      diffScope: 'head',
       line: null,
     });
   };
@@ -499,6 +502,7 @@ export function GlassPeekPanel({ standaloneCanvas = false }: GlassPeekPanelProps
         ) : null}
         {reviewOwner === 'peek' ? (
           <GlassReviewBar
+            activeDocument={primaryTab}
             activeRelPath={primaryTab?.relPath ?? null}
             onSelectFile={handleSelectReviewFile}
           />

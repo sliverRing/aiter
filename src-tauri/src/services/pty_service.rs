@@ -79,11 +79,11 @@ pub trait PtyManager: Send + Sync {
     fn spawn(
         &self,
         req: &PtySpawnRequest,
+        project_root: Option<&str>,
         output_sink: Arc<dyn PtyOutputSink>,
         event_sink: Arc<dyn PtyEventSink>,
     ) -> Result<PtySpawnResponse, AppError>;
     fn write(&self, pty_id: &str, data: &[u8]) -> Result<(), AppError>;
-    fn write_batch(&self, pty_ids: &[String], data: &[u8]) -> Result<(), AppError>;
     fn resize(
         &self,
         pty_id: &str,
@@ -191,7 +191,9 @@ struct PtySession {
 
 #[cfg(test)]
 pub(crate) use crate::services::pty_launch::{build_spawn_command, matches_cli_binary_name};
-use crate::services::pty_launch::{build_spawn_command_with_hooks, prepare_cli_session_hooks};
+use crate::services::pty_launch::{
+    build_spawn_command_with_hooks, prepare_cli_session_hooks, resolve_pane_title,
+};
 pub use crate::services::pty_runner::{agy_log_dir, agy_log_path_for_pty, cleanup_stale_agy_logs};
 
 pub struct PortablePtyManager {
@@ -229,27 +231,12 @@ impl PortablePtyManager {
     }
 }
 
-fn resolve_pane_title(shell: &str, command: Option<&str>) -> String {
-    command
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map_or_else(
-            || {
-                Path::new(shell)
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("shell")
-                    .to_string()
-            },
-            str::to_string,
-        )
-}
-
 impl PtyManager for PortablePtyManager {
     #[allow(clippy::too_many_lines)]
     fn spawn(
         &self,
         req: &PtySpawnRequest,
+        project_root: Option<&str>,
         output_sink: Arc<dyn PtyOutputSink>,
         event_sink: Arc<dyn PtyEventSink>,
     ) -> Result<PtySpawnResponse, AppError> {
@@ -283,8 +270,14 @@ impl PtyManager for PortablePtyManager {
         let resolved_cwd = Self::resolve_cwd(req.cwd.as_deref());
         let pty_id = Uuid::new_v4().to_string();
         let runtime_dir = crate::services::platform::resolve_app_data_dir().join("runtime");
-        let hooks = prepare_cli_session_hooks(req, &pty_id, &resolved_env.env_map, &runtime_dir);
-        let mut temp_guard = TempFilesGuard(hooks.temp_files);
+        let mut hooks = prepare_cli_session_hooks(
+            req,
+            &pty_id,
+            &resolved_env.env_map,
+            &runtime_dir,
+            project_root,
+        );
+        let mut temp_guard = TempFilesGuard(std::mem::take(&mut hooks.temp_files));
         let cmd = build_spawn_command_with_hooks(
             &self.shell_integration_dir,
             &resolved_env.shell,
@@ -412,6 +405,7 @@ impl PtyManager for PortablePtyManager {
 
         let resolved_title = resolve_pane_title(&resolved_env.shell, req.command.as_deref());
         Ok(PtySpawnResponse {
+            mount_notice: hooks.mount_notice,
             pty_id,
             pid: child_pid,
             resolved_title,
@@ -431,31 +425,6 @@ impl PtyManager for PortablePtyManager {
             .write_all(data)
             .and_then(|()| writer.flush())
             .map_err(|err| AppError::new(ErrorCode::PtyWriteFailed, err.to_string()))
-    }
-
-    fn write_batch(&self, pty_ids: &[String], data: &[u8]) -> Result<(), AppError> {
-        if pty_ids.is_empty() {
-            return Ok(());
-        }
-        let mut succeeded = 0usize;
-        let mut first_err: Option<AppError> = None;
-        for pty_id in pty_ids {
-            match self.write(pty_id, data) {
-                Ok(()) => succeeded += 1,
-                Err(err) => {
-                    if first_err.is_none() {
-                        first_err = Some(err);
-                    }
-                }
-            }
-        }
-        if succeeded > 0 {
-            Ok(())
-        } else {
-            Err(first_err.unwrap_or_else(|| {
-                AppError::new(ErrorCode::PtyWriteFailed, "No valid target PTYs")
-            }))
-        }
     }
 
     fn resize(

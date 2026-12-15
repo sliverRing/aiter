@@ -89,8 +89,24 @@ export async function platformUninstallFinderAction(): Promise<FinderActionStatu
   return invokeCommand<FinderActionStatus>('platform_uninstall_finder_action');
 }
 
-export async function ideBridgeSyncContext(req: IdeContextSyncRequest): Promise<void> {
-  await invokeCommand<void>('ide_bridge_sync_context', { req });
+// Each WebView owns one window. Keep one IPC in flight and one replaceable
+// snapshot so a slow network path cannot queue every selection change.
+let contextTail = Promise.resolve();
+let pendingContext: IdeContextSyncRequest | undefined;
+
+export function ideBridgeSyncContext(req: IdeContextSyncRequest): Promise<void> {
+  if (pendingContext) {
+    pendingContext = req;
+    return contextTail;
+  }
+  pendingContext = req;
+  const send = () => {
+    const snapshot = pendingContext;
+    pendingContext = undefined;
+    return invokeCommand<void>('ide_bridge_sync_context', { req: snapshot });
+  };
+  contextTail = contextTail.then(send, send);
+  return contextTail;
 }
 
 export function platformGetLoginStartup(): Promise<LoginStartupStatus> {

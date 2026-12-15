@@ -224,18 +224,19 @@ impl OmniDialogueBroker {
             )
         })?;
         let (window_label, stored_scope) = guard.untrack_request(&req_id);
-        let granted_for_session = if reply.approved && reply.grant_for_session {
-            if let (Some(win), Some(scope)) = (window_label, stored_scope) {
-                guard.session_grants.insert((win, scope));
-                true
-            } else {
-                false
-            }
-        } else {
-            false
-        };
-        drop(guard);
+        if reply.cancelled {
+            return tx
+                .send(OmniDialogueAskResult {
+                    request_id: req_id,
+                    cancelled: true,
+                    ..Default::default()
+                })
+                .map_err(|_| AppError::new(ErrorCode::InvalidInput, "dialogue expired"));
+        }
 
+        let grant = window_label
+            .zip(stored_scope)
+            .filter(|_| reply.approved && reply.grant_for_session);
         let mut selected_option_ids: Vec<String> = reply
             .selected_option_ids
             .into_iter()
@@ -253,16 +254,21 @@ impl OmniDialogueBroker {
         }
         let selected_option_id = clean_single.or_else(|| selected_option_ids.first().cloned());
 
-        let _ = tx.send(OmniDialogueAskResult {
+        tx.send(OmniDialogueAskResult {
             request_id: req_id,
+            attachments: reply.attachments,
             approved: reply.approved,
             selected_option_id,
             selected_option_ids,
             text: reply.text,
             timed_out: false,
             cancelled: false,
-            granted_for_session,
-        });
+            granted_for_session: grant.is_some(),
+        })
+        .map_err(|_| AppError::new(ErrorCode::InvalidInput, "dialogue expired"))?;
+        if let Some(scope) = grant {
+            guard.session_grants.insert(scope);
+        }
         Ok(())
     }
 

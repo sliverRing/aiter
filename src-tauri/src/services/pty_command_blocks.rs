@@ -208,7 +208,7 @@ impl CommandBlockTracker {
     fn slice_block(
         block: OmniCommandBlock,
         end_cursor: u64,
-        tail_line: Option<String>,
+        tail_line: Option<&str>,
         ring_lines: &VecDeque<String>,
         total_emitted: u64,
         live_partial: Option<&str>,
@@ -225,25 +225,18 @@ impl CommandBlockTracker {
         } else {
             0
         };
-        let mut lines: Vec<String> = ring_lines
+        let tail = tail_line.filter(|s| !s.is_empty());
+        let available = take_count.min(ring_lines.len().saturating_sub(off));
+        let keep = available.min(max_lines.saturating_sub(usize::from(tail.is_some())));
+        let cap_truncated = available + usize::from(tail.is_some()) > max_lines;
+        let lines = ring_lines
             .iter()
-            .skip(off)
-            .take(take_count)
-            .cloned()
+            .skip(off + available - keep)
+            .take(keep)
+            .map(String::as_str)
+            .chain(tail.filter(|_| max_lines > 0))
+            .map(str::to_owned)
             .collect();
-        if let Some(extra) = tail_line.filter(|s| !s.is_empty()) {
-            lines.push(extra);
-        }
-
-        let mut cap_truncated = false;
-        if max_lines > 0 && lines.len() > max_lines {
-            let drop_count = lines.len().saturating_sub(max_lines);
-            lines.drain(0..drop_count);
-            cap_truncated = true;
-        } else if max_lines == 0 {
-            cap_truncated = !lines.is_empty();
-            lines.clear();
-        }
 
         (
             block,
@@ -263,11 +256,7 @@ impl CommandBlockTracker {
         max_lines: usize,
     ) -> Option<(OmniCommandBlock, Vec<String>, u64, bool, usize)> {
         let (block, end_cursor, tail_line) = if let Some(ref active) = self.active {
-            (
-                active.clone(),
-                total_emitted,
-                live_partial.map(str::to_string),
-            )
+            (active.clone(), total_emitted, live_partial)
         } else {
             let last = self.completed.back()?;
             let end = last
@@ -275,7 +264,7 @@ impl CommandBlockTracker {
                 .end_cursor
                 .unwrap_or(total_emitted)
                 .min(total_emitted);
-            (last.block.clone(), end, last.trailing_partial.clone())
+            (last.block.clone(), end, last.trailing_partial.as_deref())
         };
         Some(Self::slice_block(
             block,
@@ -302,7 +291,7 @@ impl CommandBlockTracker {
                 return Some(Self::slice_block(
                     active.clone(),
                     total_emitted,
-                    live_partial.map(str::to_string),
+                    live_partial,
                     ring_lines,
                     total_emitted,
                     live_partial,
@@ -323,7 +312,7 @@ impl CommandBlockTracker {
         Some(Self::slice_block(
             found.block.clone(),
             end,
-            found.trailing_partial.clone(),
+            found.trailing_partial.as_deref(),
             ring_lines,
             total_emitted,
             live_partial,

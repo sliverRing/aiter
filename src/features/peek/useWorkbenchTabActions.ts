@@ -124,12 +124,12 @@ export function useWorkbenchTabActions({
     window.dispatchEvent(new Event('aiter:focus-terminal'));
   };
 
-  const handleSendLineRef = (target: 'active' | 'all' | string) => {
+  const handleSendLineRef = async (target: 'active' | 'all' | string) => {
     if (!activeSelection || !primaryTab) return;
     const effectiveRoot = primaryTab.projectRoot || projectRoot;
     const absPath = resolveEffectivePathForRoot(effectiveRoot, primaryTab.relPath);
     const displayRel = parseSftpVirtualRoot(effectiveRoot) ? absPath : primaryTab.relPath;
-    const count = injectLineRefToTarget(
+    const count = await injectLineRefToTarget(
       target,
       displayRel,
       absPath,
@@ -139,13 +139,13 @@ export function useWorkbenchTabActions({
     finalizeInject(count, 'line', target);
   };
 
-  const handleSendSnippet = (target: 'active' | 'all' | string) => {
+  const handleSendSnippet = async (target: 'active' | 'all' | string) => {
     if (!activeSelection || !primaryTab) return;
     const effectiveRoot = primaryTab.projectRoot || projectRoot;
     const displayRel = parseSftpVirtualRoot(effectiveRoot)
       ? resolveEffectivePathForRoot(effectiveRoot, primaryTab.relPath)
       : primaryTab.relPath;
-    const count = injectSnippetToTarget(
+    const count = await injectSnippetToTarget(
       target,
       displayRel,
       activeSelection.startLine,

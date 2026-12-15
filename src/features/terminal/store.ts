@@ -14,7 +14,6 @@ import type {
   PtyOscCwdEvent,
   PtyStatusEvent,
   SavedTabLayout,
-  SessionCliKind,
   SshHostConfig,
 } from '@/core/contracts/generated';
 import { translate } from '@/core/i18n';
@@ -59,7 +58,7 @@ import {
   type TerminalTab,
   tryBuildAutoResumeLaunchSpec,
 } from './storeHelpers';
-import { createTerminalInjectActions } from './storeInjectActions';
+import { createTerminalInjectActions, type TerminalInjectActions } from './storeInjectActions';
 import {
   computeFocusPaneUpdate,
   computeInsertWorkbenchUpdate,
@@ -72,29 +71,21 @@ import { focusPaneDomSync, readPaneTailSync } from './xtermHelpers';
 const LAST_NOTIFY_MS = new Map<string, number>();
 const NOTIFY_COOLDOWN_MS = 5000;
 
-export interface PendingExactSessionLaunch {
-  cliType: SessionCliKind;
-  sessionId: string;
-  cwd: string;
-  title: string;
-  fork: boolean;
-}
-
-interface TerminalState {
+interface TerminalState extends TerminalInjectActions {
   tabs: TerminalTab[];
   activeTabId: string | null;
   panes: Record<string, PaneModel>;
   workspaceProjectRoot: string | null;
   envSummary: EnvSummary | null;
   viewportSize: SplitViewportSize | null;
-  pendingExactLaunch: PendingExactSessionLaunch | null;
+  pendingExactLaunch: CrossWindowExactLaunch | null;
   cachedPresets: CliPreset[];
   cachedDetectMap: Record<string, DetectResult>;
   editingPaneId: string | null;
   setEditingPaneId: (paneId: string | null) => void;
   setEnvSummary: (summary: EnvSummary) => void;
   setViewportSize: (size: SplitViewportSize) => void;
-  setPendingExactLaunch: (req: PendingExactSessionLaunch | null) => void;
+  setPendingExactLaunch: (req: CrossWindowExactLaunch | null) => void;
   fallbackPaneToResumeSkeleton: (
     paneId: string,
     reason: Exclude<ResumeFallbackReason, 'pending-tab'>,
@@ -157,8 +148,8 @@ interface TerminalState {
     resume?: boolean,
     detectResult?: DetectResult,
     aiSessionId?: string | null,
-    forkSession?: boolean,
     worktree?: { root: string; branch: string } | null,
+    initialPromptHint?: string,
   ) => void;
   hydratePane: (paneId: string) => boolean;
   launchExactAiSession: (
@@ -166,8 +157,6 @@ interface TerminalState {
     sessionId: string,
     cwd: string | null,
     options?: {
-      split?: boolean | undefined;
-      fork?: boolean | undefined;
       title?: string | null | undefined;
       detectResult?: DetectResult | undefined;
     },
@@ -177,7 +166,6 @@ interface TerminalState {
     sessionId: string | null,
     sessionTitle?: string | null,
   ) => void;
-  writeRawToActivePane: (text: string) => boolean;
   launchInstallCommand: (
     paneId: string | null,
     preset: CliPreset,
@@ -210,43 +198,9 @@ interface TerminalState {
   closePaneForce: (paneId: string, options?: { recordHistory: boolean }) => void;
   closeTabForce: (tabId: string) => void;
   closeOtherTabsForce: (keepTabId: string) => void;
-  diagnoseFailedCommand: (
-    sourcePaneId: string,
-    command: string,
-    exitCode: number,
-    output: string,
-    cwd: string,
-  ) => 'sent' | 'draft';
   countBusyInPane: (paneId: string) => number;
   countBusyInTab: (tabId: string) => number;
   countBusyTotal: () => number;
-  injectPathToPane: (paneId: string, relPath: string, absPath: string) => boolean;
-  injectPathToActivePane: (relPath: string, absPath: string) => boolean;
-  injectLineRefToTarget: (
-    target: 'active' | 'all' | string,
-    relPath: string,
-    absPath: string,
-    startLine: number,
-    endLine: number,
-    includeRemoteSsh?: boolean,
-  ) => number;
-  injectSnippetToTarget: (
-    target: 'active' | 'all' | string,
-    relPath: string,
-    startLine: number,
-    endLine: number,
-    code: string,
-    includeRemoteSsh?: boolean,
-  ) => number;
-  countActiveTabBroadcastTargets: () => { localRunning: number; remoteSshRunning: number };
-  sendBracketedTextToActivePane: (text: string) => boolean;
-  cdActivePaneToDir: (dirPath: string) => boolean;
-  broadcastBracketedTextToActiveTab: (text: string, includeRemoteSsh?: boolean) => number;
-  injectDraftToTarget: (
-    target: 'active' | 'all' | string,
-    text: string,
-    includeRemoteSsh?: boolean,
-  ) => number;
 }
 
 function applyPresetLaunchToState(
@@ -256,8 +210,8 @@ function applyPresetLaunchToState(
   resume: boolean,
   detectResult?: DetectResult,
   aiSessionIdOverride?: string | null,
-  forkSession = false,
   worktree?: { root: string; branch: string } | null,
+  initialPromptHint?: string,
 ): TerminalState | Pick<TerminalState, 'panes' | 'tabs'> {
   const existing = state.panes[paneId];
   if (!existing) return state;
@@ -267,7 +221,8 @@ function applyPresetLaunchToState(
       ? aiSessionIdOverride
       : existing.aiSessionId
     : (aiSessionIdOverride ?? null);
-  const baseSpec = createLaunchSpec(preset, resume, detectResult, nextSessionId, forkSession);
+  const baseSpec = createLaunchSpec(preset, resume, detectResult, nextSessionId);
+  if (initialPromptHint) baseSpec.initialPromptHint = initialPromptHint;
   const resolvedWorktreeRoot = worktree?.root ?? existing.worktreeRoot;
   const resolvedWorktreeBranch = worktree?.branch ?? existing.worktreeBranch;
   const spec: PaneLaunchSpec = resolvedWorktreeRoot
@@ -303,7 +258,7 @@ function applyPresetLaunchToState(
         liveCwd: resolvedWorktreeRoot ?? existing.liveCwd,
         worktreeRoot: resolvedWorktreeRoot,
         worktreeBranch: resolvedWorktreeBranch,
-        aiSessionId: forkSession ? null : nextSessionId,
+        aiSessionId: nextSessionId,
         status: spec.command ? 'running' : 'idle',
         activePorts: [],
         exitInfo: null,
@@ -725,14 +680,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
       (effectiveLabel ? consumeCrossWindowExactLaunch(effectiveLabel) : null);
     if (pending) {
       set({ pendingExactLaunch: null });
-      const matched = findPresetForSessionCli(presets, pending.cliType);
-      if (matched) {
-        get().launchExactAiSession(matched, pending.sessionId, pending.cwd, {
-          fork: pending.fork,
-          title: pending.title,
-          detectResult: detectMap?.[matched.id],
-        });
-      }
+      get().resumeCrossWindowSession(pending);
     }
   },
 
@@ -741,16 +689,20 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     const matched = findPresetForSessionCli(cachedPresets, req.cliType);
     if (!matched) return false;
     return get().launchExactAiSession(matched, req.sessionId, req.cwd, {
-      fork: req.fork,
       title: req.title,
       detectResult: cachedDetectMap[matched.id],
     });
   },
 
-  subscribeCrossWindowExactLaunch: () =>
-    attachCrossWindowExactLaunchListener(useWorkspaceStore.getState().windowLabel, (req) => {
-      get().resumeCrossWindowSession(req);
-    }),
+  subscribeCrossWindowExactLaunch: () => {
+    const label = useWorkspaceStore.getState().windowLabel;
+    return attachCrossWindowExactLaunchListener(label, () => {
+      // During startup initForProject consumes the request after installing presets and panes.
+      if (!get().workspaceProjectRoot || get().tabs.length === 0) return;
+      const req = consumeCrossWindowExactLaunch(label);
+      if (req) get().resumeCrossWindowSession(req);
+    });
+  },
 
   initForScratch: (presets, initialCwd) => {
     disposeWorkspacePanes(get().panes);
@@ -1223,7 +1175,15 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
       ),
     })),
 
-  launchPanePreset: (paneId, preset, resume, detectResult, aiSessionId, forkSession, worktree) =>
+  launchPanePreset: (
+    paneId,
+    preset,
+    resume,
+    detectResult,
+    aiSessionId,
+    worktree,
+    initialPromptHint,
+  ) =>
     set((state) =>
       applyPresetLaunchToState(
         state,
@@ -1232,8 +1192,8 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
         Boolean(resume),
         detectResult,
         aiSessionId,
-        Boolean(forkSession),
         worktree,
+        initialPromptHint,
       ),
     ),
 
@@ -1282,37 +1242,21 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
 
   launchExactAiSession: (preset, sessionId, cwd, options) => {
     const state = get();
-    if (!options?.fork) {
-      const existing = findOpenPaneByAiSession(
-        state.tabs,
-        state.panes,
-        sessionId,
-        resolveSessionCliKind(preset.id, preset.command),
-      );
-      if (existing) {
-        return get().focusTabPane(existing.tabId, existing.paneId);
-      }
+    const existing = findOpenPaneByAiSession(
+      state.tabs,
+      state.panes,
+      sessionId,
+      resolveSessionCliKind(preset.id, preset.command),
+    );
+    if (existing) {
+      return get().focusTabPane(existing.tabId, existing.paneId);
     }
     const activeTab = state.tabs.find((t) => t.id === state.activeTabId);
     const activePaneId = activeTab?.focusedPaneId ?? null;
     const activePane = activePaneId ? state.panes[activePaneId] : undefined;
     let targetPaneId: string | null = null;
 
-    if (options?.split && activePaneId) {
-      if (get().splitPane(activePaneId, 'horizontal')) {
-        const afterSplit = get();
-        const tabAfter = afterSplit.tabs.find((t) => t.id === afterSplit.activeTabId);
-        targetPaneId = tabAfter?.focusedPaneId ?? null;
-      } else {
-        get().createTab(null);
-        const afterTab = get();
-        const tabAfter = afterTab.tabs.find((t) => t.id === afterTab.activeTabId);
-        targetPaneId = tabAfter?.focusedPaneId ?? null;
-      }
-    } else if (
-      activePane &&
-      (activePane.mode === 'launcher' || activePane.mode === 'resume-skeleton')
-    ) {
+    if (activePane && (activePane.mode === 'launcher' || activePane.mode === 'resume-skeleton')) {
       targetPaneId = activePane.id;
     } else {
       get().createTab(null);
@@ -1330,23 +1274,14 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
         return {
           panes: {
             ...curr.panes,
-            [finalPaneId]: { ...p, initialCwd: cwd, liveCwd: cwd, aiSessionId: sessionId },
+            [finalPaneId]: { ...p, initialCwd: cwd, liveCwd: cwd },
           },
         };
       });
-    } else {
-      get().setPaneAiSessionId(finalPaneId, sessionId);
     }
-    get().launchPanePreset(
-      finalPaneId,
-      preset,
-      true,
-      options?.detectResult,
-      sessionId,
-      Boolean(options?.fork),
-    );
+    get().launchPanePreset(finalPaneId, preset, true, options?.detectResult, sessionId);
     if (options?.title?.trim()) {
-      get().setPaneAiSessionId(finalPaneId, options?.fork ? null : sessionId, options.title);
+      get().setPaneAiSessionId(finalPaneId, sessionId, options.title);
     }
     return true;
   },
@@ -1356,11 +1291,17 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
       const pane = state.panes[paneId];
       if (!pane) return state;
       if (sessionId === null) {
-        if (pane.aiSessionId === null && !pane.promptTitled) return state;
+        if (pane.aiSessionId === null && !pane.promptTitled && !pane.pendingPromptHint)
+          return state;
         return {
           panes: {
             ...state.panes,
-            [paneId]: { ...pane, aiSessionId: null, promptTitled: false },
+            [paneId]: {
+              ...pane,
+              aiSessionId: null,
+              promptTitled: false,
+              pendingPromptHint: null,
+            },
           },
           tabs: state.tabs,
         };

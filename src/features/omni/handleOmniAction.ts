@@ -19,8 +19,10 @@ import {
   containsPane,
   getPaneReadiness,
   type PaneReadinessSnapshot,
+  recordAgentSubmission,
   resolveSessionCliKind,
   subscribePaneReadiness,
+  summarizePromptForBinding,
   useTerminalStore,
 } from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
@@ -84,7 +86,10 @@ function deliverPromptToPty(
     .then(() => {
       setTimeout(() => {
         if (useTerminalStore.getState().panes[paneId]?.ptyId !== ptyId) return;
-        void ptyWrite(ptyId, encoder.encode('\r')).catch(handlePtyWriteError);
+        void ptyWrite(ptyId, encoder.encode('\r')).then(
+          () => recordAgentSubmission(paneId, ptyId, prompt),
+          handlePtyWriteError,
+        );
       }, submitDelayMs);
     })
     .catch(handlePtyWriteError);
@@ -92,6 +97,7 @@ function deliverPromptToPty(
 
 function scheduleInitialPromptDelivery(paneId: string, prompt: string, presetId: string): void {
   let settled = false;
+  let deliveryPtyId: string | null = null;
   let settleTimer: ReturnType<typeof setTimeout> | null = null;
   let noOutputTimer: ReturnType<typeof setTimeout> | null = null;
   let maxWaitTimer: ReturnType<typeof setTimeout> | null = null;
@@ -150,7 +156,12 @@ function scheduleInitialPromptDelivery(paneId: string, prompt: string, presetId:
       return;
     }
     const ptyId = pane.ptyId;
+    if (deliveryPtyId && deliveryPtyId !== ptyId) {
+      cleanup();
+      return;
+    }
     if (!ptyId) return;
+    deliveryPtyId = ptyId;
 
     const existingSnap = getPaneReadiness(paneId);
     if (pane.status === 'waiting') {
@@ -219,6 +230,7 @@ export function openOmniReviewTarget(
   path: string,
   diffMode: boolean,
   worktreeRoot?: string | null,
+  baseRef?: string | null,
 ): void {
   const wsRoot = worktreeRoot?.trim() || useWorkspaceStore.getState().projectRoot;
   if (!wsRoot) {
@@ -236,8 +248,27 @@ export function openOmniReviewTarget(
   void openWorkspaceFile(rel, {
     projectRoot: wsRoot,
     mode: diffMode ? 'diff' : 'code',
+    baseRef,
+    diffScope: 'head',
     line: null,
   });
+}
+
+function launchPreset(targetPresetId: string) {
+  const presetState = usePresetStore.getState();
+  const ws = useWorkspaceStore.getState();
+  const preset =
+    presetState.presets.find((p) => p.id === targetPresetId) ??
+    ws.projectConfig?.customPresets.find((p) => p.id === targetPresetId);
+  if (
+    !preset?.enabled ||
+    presetState.detectMap[preset.id]?.installed === false ||
+    (resolveSessionCliKind(targetPresetId) === targetPresetId &&
+      (!preset.builtin || !preset.command.trim()))
+  ) {
+    return null;
+  }
+  return preset;
 }
 
 function isSidebarView(val: string | null): val is SidebarViewMode {
@@ -269,12 +300,11 @@ export function handleOmniAction(evt: OmniActionEvent): void {
     }
     case 'tab_create': {
       const presetState = usePresetStore.getState();
-      const customPresets = ws.projectConfig?.customPresets ?? [];
-      const preset = evt.presetId
-        ? (presetState.presets.find((p) => p.id === evt.presetId) ??
-          customPresets.find((p) => p.id === evt.presetId) ??
-          presetState.presets.find((p) => p.id === 'shell'))
-        : undefined;
+      const preset = evt.presetId ? launchPreset(evt.presetId) : null;
+      if (evt.presetId && !preset) {
+        if (evt.paneId) void omniRejectSpawn(evt.paneId).catch(handlePtyWriteError);
+        return;
+      }
       const prevTabIds = new Set(term.tabs.map((t) => t.id));
       term.createTab(preset ?? null, preset ? presetState.detectMap[preset.id] : undefined, {
         tabId: evt.tabId,
@@ -347,16 +377,8 @@ export function handleOmniAction(evt: OmniActionEvent): void {
       };
       const presetState = usePresetStore.getState();
       const targetPresetId = evt.presetId || 'shell';
-      const preset =
-        presetState.presets.find((p) => p.id === targetPresetId) ??
-        ws.projectConfig?.customPresets.find((p) => p.id === targetPresetId);
-      if (
-        !preset?.enabled ||
-        (resolveSessionCliKind(targetPresetId) === targetPresetId &&
-          (!preset.builtin ||
-            !preset.command.trim() ||
-            presetState.detectMap[preset.id]?.installed === false))
-      ) {
+      const preset = launchPreset(targetPresetId);
+      if (!preset) {
         rejectSpawn();
         return;
       }
@@ -396,8 +418,10 @@ export function handleOmniAction(evt: OmniActionEvent): void {
         false,
         presetState.detectMap[preset.id],
         undefined,
-        false,
         wtInfo,
+        launchPlan.deliveredViaArgs && initialPrompt
+          ? summarizePromptForBinding(initialPrompt)
+          : undefined,
       );
       const spawnedRole = evt.role?.trim();
       if (spawnedRole) {
@@ -405,6 +429,12 @@ export function handleOmniAction(evt: OmniActionEvent): void {
       }
       if (initialPrompt && !launchPlan.deliveredViaArgs) {
         scheduleInitialPromptDelivery(newPaneId, initialPrompt, preset.id);
+      }
+      return;
+    }
+    case 'pane_submitted': {
+      if (evt.paneId && evt.ptyId && evt.initialPrompt) {
+        recordAgentSubmission(evt.paneId, evt.ptyId, evt.initialPrompt);
       }
       return;
     }
@@ -440,6 +470,9 @@ export function handleOmniAction(evt: OmniActionEvent): void {
             projectRoot: EXTERNAL_FILE_ROOT,
             mode: 'code',
             line: evt.startLine ?? null,
+            endLine: evt.endLine,
+            baseRef: evt.baseRef,
+            diffScope: 'head',
           });
           return;
         }
@@ -461,6 +494,9 @@ export function handleOmniAction(evt: OmniActionEvent): void {
         projectRoot: wsRoot,
         mode: evt.kind === 'glass_diff' ? 'diff' : 'code',
         line: evt.startLine ?? null,
+        endLine: evt.endLine,
+        baseRef: evt.baseRef,
+        diffScope: 'head',
       });
       return;
     }

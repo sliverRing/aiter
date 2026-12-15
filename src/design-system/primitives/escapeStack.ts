@@ -60,6 +60,10 @@ export function pushEscapeLayer(
   };
 }
 
+export function hasEscapeLayer(): boolean {
+  return escapeStack.length > 0;
+}
+
 export function hasOpenModalInStack(): boolean {
   return escapeStack.some((entry) => entry.kind === 'modal');
 }

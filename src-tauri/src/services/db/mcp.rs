@@ -1,6 +1,4 @@
-use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use serde_json::{json, Value};
 
@@ -10,48 +8,13 @@ use crate::contracts::{
 use crate::error::{AppError, ErrorCode};
 use crate::services::db::guard::{is_redis_write_command, is_write_sql_for_engine};
 use crate::services::db::DbManager;
-use crate::services::platform::secret_store::default_secret_store;
-use crate::services::ssh_service::SshHostService;
-use crate::services::ssh_tunnel::SshTunnelManager;
-
 pub const MCP_MAX_ROWS: u32 = 200;
 pub const MCP_TIMEOUT_SECS: u32 = 10;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum McpScope {
-    #[default]
-    Unscoped,
     Workbench,
     Project(String),
-}
-
-#[must_use]
-pub fn parse_mcp_cli_args(args: &[String]) -> McpScope {
-    let mut idx = 0;
-    while idx < args.len() {
-        let arg = args[idx].as_str();
-        if arg == "--workbench" {
-            return McpScope::Workbench;
-        }
-        if arg == "--project-root" {
-            if let Some(val) = args.get(idx + 1).filter(|s| !s.trim().is_empty()) {
-                return McpScope::Project(crate::services::db::connections::normalize_scope_path(
-                    val,
-                ));
-            }
-        } else if let Some(val) = arg
-            .strip_prefix("--project-root=")
-            .filter(|s| !s.trim().is_empty())
-        {
-            return McpScope::Project(crate::services::db::connections::normalize_scope_path(val));
-        }
-        idx += 1;
-    }
-    McpScope::Unscoped
-}
-
-pub fn authorize_mcp_connection(conn: &DbConnectionConfig) -> Result<(), AppError> {
-    authorize_mcp_connection_scoped(conn, &McpScope::Unscoped)
 }
 
 pub fn authorize_mcp_connection_scoped(
@@ -71,7 +34,6 @@ pub fn authorize_mcp_connection_scoped(
         ));
     }
     match scope {
-        McpScope::Unscoped => {}
         McpScope::Workbench => {
             if !conn.pinned_project_roots.is_empty() && !conn.workbench_visible {
                 return Err(AppError::new(
@@ -94,10 +56,6 @@ pub fn authorize_mcp_connection_scoped(
         }
     }
     Ok(())
-}
-
-pub fn handle_mcp_request(mgr: &DbManager, line: &str) -> Option<Value> {
-    handle_mcp_request_scoped(mgr, &McpScope::Unscoped, line)
 }
 
 fn db_readonly_annotations() -> Value {
@@ -164,49 +122,6 @@ pub fn db_tool_definitions() -> Vec<Value> {
     ]
 }
 
-pub fn handle_mcp_request_scoped(mgr: &DbManager, scope: &McpScope, line: &str) -> Option<Value> {
-    let req: Value = match serde_json::from_str(line) {
-        Ok(v) => v,
-        Err(e) => {
-            return Some(json!({
-                "jsonrpc": "2.0",
-                "id": Value::Null,
-                "error": { "code": -32700, "message": format!("Parse error: {e}") }
-            }));
-        }
-    };
-    let id = req.get("id").cloned();
-    let method = req.get("method").and_then(Value::as_str).unwrap_or("");
-    let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
-
-    let req_id = id?;
-
-    let result: Result<Value, (i32, String)> = match method {
-        "initialize" => Ok(json!({
-            "protocolVersion": "2024-11-05",
-            "capabilities": { "tools": {} },
-            "serverInfo": { "name": "aiter-mcp", "version": env!("CARGO_PKG_VERSION") }
-        })),
-        "tools/list" => Ok(json!({ "tools": db_tool_definitions() })),
-        "tools/call" => {
-            let tool_name = params.get("name").and_then(Value::as_str).unwrap_or("");
-            let args = params
-                .get("arguments")
-                .cloned()
-                .unwrap_or_else(|| json!({}));
-            call_db_mcp_tool(mgr, scope, tool_name, &args)
-        }
-        _ => Err((-32601, format!("Method not found: {method}"))),
-    };
-
-    Some(match result {
-        Ok(val) => json!({ "jsonrpc": "2.0", "id": req_id, "result": val }),
-        Err((code, message)) => {
-            json!({ "jsonrpc": "2.0", "id": req_id, "error": { "code": code, "message": message } })
-        }
-    })
-}
-
 pub fn call_db_mcp_tool(
     mgr: &DbManager,
     scope: &McpScope,
@@ -216,7 +131,6 @@ pub fn call_db_mcp_tool(
     let payload = match tool_name {
         "db_list_connections" => {
             let list = match scope {
-                McpScope::Unscoped => mgr.list_connections(),
                 McpScope::Workbench => mgr.list_connections_scoped(None),
                 McpScope::Project(proj) => mgr.list_connections_scoped(Some(proj)),
             }
@@ -284,7 +198,7 @@ pub fn call_db_mcp_tool(
                 .map_err(|e| (-32000, e.message))?;
             serde_json::to_value(res).map_err(|e| (-32000, e.to_string()))?
         }
-        other => return Err((-32601, format!("Unknown read-only DB tool: {other}"))),
+        other => return Err((-32602, format!("Unknown tool: {other}"))),
     };
 
     let text = serde_json::to_string(&payload).unwrap_or_default();
@@ -470,42 +384,24 @@ pub fn default_aiter_data_dir() -> PathBuf {
     crate::services::platform::resolve_app_data_dir()
 }
 
-pub fn run_stdio_server(data_dir: PathBuf) -> Result<(), AppError> {
-    run_stdio_server_scoped(data_dir, &McpScope::Unscoped)
-}
-
-pub fn run_stdio_server_scoped(data_dir: PathBuf, scope: &McpScope) -> Result<(), AppError> {
-    let secrets = default_secret_store();
-    let ssh = Arc::new(SshHostService::new(data_dir.clone(), Arc::clone(&secrets)));
-    let tunnels = Arc::new(SshTunnelManager::new(ssh));
-    let env_svc = Arc::new(crate::services::env_probe::EnvService::new());
-    let mgr = DbManager::new(data_dir, secrets, tunnels).with_env_service(env_svc);
-
-    let stdin = std::io::stdin();
-    let stdout = std::io::stdout();
-    let mut out = stdout.lock();
-    for line_res in BufReader::new(stdin.lock()).lines() {
-        let line = line_res.map_err(|e| AppError::new(ErrorCode::InternalError, e.to_string()))?;
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if let Some(resp) = handle_mcp_request_scoped(&mgr, scope, trimmed) {
-            let serialized = serde_json::to_string(&resp)
-                .map_err(|e| AppError::new(ErrorCode::InternalError, e.to_string()))?;
-            writeln!(out, "{serialized}")
-                .and_then(|()| out.flush())
-                .map_err(|e| AppError::new(ErrorCode::InternalError, e.to_string()))?;
-        }
-    }
-    mgr.disconnect_all();
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
+    use crate::services::omni::mcp_bridge::{handle_unified_mcp_request, McpProfile};
+    use crate::services::ssh_service::SshHostService;
+    use crate::services::ssh_tunnel::SshTunnelManager;
     use std::collections::HashMap;
     use std::fs;
+    use std::sync::Arc;
+
+    fn handle_mcp_request(mgr: &DbManager, line: &str) -> Option<Value> {
+        handle_unified_mcp_request(
+            mgr,
+            &McpProfile::database(McpScope::Workbench),
+            &crate::services::omni::client::OmniCallContext::default(),
+            |_, _, _| Err("Unexpected Omni request".into()),
+            line,
+        )
+    }
 
     use rusqlite::Connection;
     use uuid::Uuid;
@@ -513,6 +409,45 @@ mod tests {
     use super::*;
     use crate::contracts::{DbConnectionSaveRequest, DbEngine, DbSslMode};
     use crate::services::platform::secret_store::{InMemorySecretStore, SecretStore};
+
+    fn verify_project_boundary(mgr: &DbManager, project: &std::path::Path) -> Result<(), AppError> {
+        let (profile, ctx) = crate::services::omni::mcp_bridge::parse_mcp_runtime_args(&[
+            "--omni".into(),
+            "--project-root".into(),
+            project.display().to_string(),
+        ])?;
+        let call = |name: &str, id: &str| {
+            let request = json!({"id":1,"method":"tools/call","params":{"name":name,"arguments":{"connectionId":id,"sql":"SELECT * FROM logs"}}});
+            handle_unified_mcp_request(
+                mgr,
+                &profile,
+                &ctx,
+                |_, _, _| Err("unexpected Omni RPC".into()),
+                &request.to_string(),
+            )
+            .ok_or_else(|| AppError::new(ErrorCode::InternalError, "missing response"))
+        };
+        let list = call("db_list_connections", "")?;
+        let text = list["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default();
+        let visible: Value = serde_json::from_str(text)
+            .map_err(|e| AppError::new(ErrorCode::InternalError, e.to_string()))?;
+        assert_eq!(visible.as_array().map(Vec::len), Some(1));
+        assert_eq!(visible[0]["id"], "project-a");
+        for tool in ["db_schema_inspect", "db_query_readonly", "db_explain"] {
+            let ok = call(tool, "project-a")?;
+            assert!(ok["result"]["content"].is_array(), "{tool}: {ok}");
+            for other in ["project-b", "dev-on", "prod-1", "dev-off"] {
+                assert_eq!(
+                    call(tool, other)?["error"]["code"],
+                    -32001,
+                    "{tool} / {other}"
+                );
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn enforces_four_security_fuses_on_mcp_bridge() -> Result<(), AppError> {
@@ -563,6 +498,15 @@ mod tests {
         mgr.save_connection(mk_req("dev-off", DbEnvTag::Dev, false))?;
         mgr.save_connection(mk_req("dev-on", DbEnvTag::Dev, true))?;
 
+        for id in ["project-a", "project-b"] {
+            let mut req = mk_req(id, DbEnvTag::Dev, true);
+            req.config
+                .pinned_project_roots
+                .push(dir.join(id).display().to_string());
+            mgr.save_connection(req)?;
+        }
+        verify_project_boundary(&mgr, &dir.join("project-a"))?;
+
         let list_resp = handle_mcp_request(
             &mgr,
             r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"db_list_connections","arguments":{}}}"#,
@@ -572,6 +516,7 @@ mod tests {
             .as_str()
             .unwrap_or("");
         assert!(text.contains("dev-on"));
+        assert!(!text.contains("project-"));
         assert!(!text.contains("prod-1"));
         assert!(!text.contains("dev-off"));
 

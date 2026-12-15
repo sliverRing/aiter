@@ -19,7 +19,6 @@ pub enum WorkspaceKind {
 #[ts(export)]
 pub struct WindowBootContext {
     pub home_dir: String,
-    pub last_project_path: Option<String>,
     pub pending_project_path: Option<String>,
     pub pending_scratch: bool,
     pub pending_ssh_host: Option<String>,

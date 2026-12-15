@@ -8,6 +8,7 @@ export type { CodeSnippetBlockProps } from './CodeSnippetBlock';
 export { CodeSnippetBlock } from './CodeSnippetBlock';
 export type { EscapeLayerKind } from './escapeStack';
 export {
+  hasEscapeLayer,
   hasOpenModalInStack,
   pushEscapeLayer,
   resetEscapeStackForTests,

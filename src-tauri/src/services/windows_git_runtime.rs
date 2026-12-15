@@ -24,7 +24,10 @@ pub struct WindowsGitRuntime {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ActiveRuntimeManifest {
-    root: Option<String>,
+    version: String,
+    tag: String,
+    sha256: String,
+    root: PathBuf,
 }
 
 pub fn runtime_base_dir() -> Option<PathBuf> {
@@ -35,7 +38,11 @@ pub fn runtime_base_dir() -> Option<PathBuf> {
 }
 
 fn validate_runtime_root(root: PathBuf) -> Option<WindowsGitRuntime> {
-    if !root.join(READY_MARKER_FILE).is_file() {
+    if fs::read_to_string(root.join(READY_MARKER_FILE))
+        .ok()?
+        .trim()
+        != PORTABLE_GIT_VERSION
+    {
         return None;
     }
     let bash_bin = root.join("bin").join("bash.exe");
@@ -55,12 +62,12 @@ pub fn detect_runtime_in(base_dir: &Path) -> Option<WindowsGitRuntime> {
     let manifest_path = base_dir.join(ACTIVE_MANIFEST_FILE);
     if let Ok(raw) = fs::read_to_string(&manifest_path) {
         if let Ok(parsed) = serde_json::from_str::<ActiveRuntimeManifest>(&raw) {
-            if let Some(root) = parsed
-                .root
-                .filter(|r| !r.trim().is_empty())
-                .map(PathBuf::from)
+            if parsed.version == PORTABLE_GIT_VERSION
+                && parsed.tag == PORTABLE_GIT_TAG
+                && parsed.sha256 == PORTABLE_GIT_SHA256
+                && parsed.root.is_absolute()
             {
-                if let Some(rt) = validate_runtime_root(root) {
+                if let Some(rt) = validate_runtime_root(parsed.root) {
                     return Some(rt);
                 }
             }
@@ -279,10 +286,52 @@ pub fn ensure_runtime_extracted_async(
         return;
     }
     std::thread::spawn(move || {
-        if extract_runtime_into(&sfx_path, &base_dir).is_ok() {
+        if extract_runtime_into(&sfx_path, &base_dir, PORTABLE_GIT_SHA256).is_ok() {
             let _ = env_service.refresh();
         }
     });
+}
+
+#[cfg(any(windows, all(test, unix)))]
+fn verified_archive(sfx_path: &Path, expected_sha256: &str) -> std::io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Keep the handle open through extraction to deny writes and deletes.
+        options.share_mode(windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ);
+    }
+    let mut file = options.open(sfx_path)?;
+    if archive_sha256(&mut file)? != expected_sha256 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "PortableGit archive SHA-256 mismatch",
+        ));
+    }
+    Ok(file)
+}
+
+#[cfg(any(windows, all(test, unix)))]
+fn archive_sha256(file: &mut fs::File) -> std::io::Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write;
+    use std::io::Read;
+
+    let mut hash = Sha256::new();
+    let mut buffer = [0_u8; 8192];
+    loop {
+        let n = file.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buffer[..n]);
+    }
+    let mut hex = String::with_capacity(64);
+    for byte in hash.finalize() {
+        let _ = write!(hex, "{byte:02x}");
+    }
+    Ok(hex)
 }
 
 #[cfg(any(windows, all(test, unix)))]
@@ -324,10 +373,15 @@ fn prepare_runtime(sfx_path: &Path, staging_dir: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(any(windows, all(test, unix)))]
-fn extract_runtime_into(sfx_path: &Path, base_dir: &Path) -> std::io::Result<()> {
+fn extract_runtime_into(
+    sfx_path: &Path,
+    base_dir: &Path,
+    expected_sha256: &str,
+) -> std::io::Result<()> {
     if detect_runtime_in(base_dir).is_some() {
         return Ok(());
     }
+    let _archive = verified_archive(sfx_path, expected_sha256)?;
     fs::create_dir_all(base_dir)?;
     let target_dir = base_dir.join(format!("git-{PORTABLE_GIT_VERSION}"));
     let staging_dir = base_dir.join(format!(
@@ -351,7 +405,7 @@ fn extract_runtime_into(sfx_path: &Path, base_dir: &Path) -> std::io::Result<()>
     let manifest = serde_json::json!({
         "version": PORTABLE_GIT_VERSION,
         "tag": PORTABLE_GIT_TAG,
-        "sha256": PORTABLE_GIT_SHA256,
+        "sha256": expected_sha256,
         "root": target_dir.to_string_lossy(),
         "bashBin": target_dir.join("bin").join("bash.exe").to_string_lossy(),
         "gitBin": target_dir.join("cmd").join("git.exe").to_string_lossy(),
@@ -383,10 +437,28 @@ mod tests {
             fs::write(&sfx, format!("#!/bin/sh\nset -e\nmkdir bin cmd; touch post-install.bat; ln -s /usr/bin/true bin/bash.exe; ln -s /usr/bin/true cmd/git.exe; {setup}\n"))?;
             fs::set_permissions(&sfx, fs::Permissions::from_mode(0o700))?;
             let ok = code == "exit 0";
-            assert_eq!(extract_runtime_into(&sfx, base).is_ok(), ok);
+            let expected = archive_sha256(&mut fs::File::open(&sfx)?)?;
+            assert_eq!(extract_runtime_into(&sfx, base, &expected).is_ok(), ok);
             assert_eq!(base.join(ACTIVE_MANIFEST_FILE).exists(), ok);
             assert_eq!(detect_runtime_in(base).is_some(), ok);
         }
+        Ok(())
+    }
+
+    #[cfg(any(windows, unix))]
+    #[test]
+    fn archive_mismatch_stops_before_staging_or_execution() -> std::io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let sfx = tmp.path().join("PortableGit-sfx.exe");
+        let base = tmp.path().join("runtime");
+        fs::write(&sfx, b"abc")?;
+        let _verified = verified_archive(
+            &sfx,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        )?;
+        let result = extract_runtime_into(&sfx, &base, PORTABLE_GIT_SHA256);
+        assert!(result.is_err_and(|e| e.kind() == std::io::ErrorKind::InvalidData));
+        assert!(!base.exists());
         Ok(())
     }
 
@@ -417,9 +489,47 @@ mod tests {
         create_mock_runtime(&custom_root, true);
         fs::write(
             base.join(ACTIVE_MANIFEST_FILE),
-            serde_json::json!({ "root": custom_root.to_string_lossy() }).to_string(),
+            serde_json::json!({
+                "version": PORTABLE_GIT_VERSION,
+                "tag": PORTABLE_GIT_TAG,
+                "sha256": PORTABLE_GIT_SHA256,
+                "root": custom_root,
+            })
+            .to_string(),
         )?;
         assert_eq!(detect_runtime_in(base).map(|r| r.root), Some(custom_root));
+        Ok(())
+    }
+
+    #[test]
+    fn stale_manifest_cannot_shadow_current_runtime_or_skip_repair() -> std::io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let base = tmp.path();
+        let old = base.join("old");
+        let current = base.join(format!("git-{PORTABLE_GIT_VERSION}"));
+        create_mock_runtime(&old, true);
+        let manifest = serde_json::json!({
+            "version": PORTABLE_GIT_VERSION,
+            "tag": PORTABLE_GIT_TAG,
+            "sha256": PORTABLE_GIT_SHA256,
+            "root": old,
+        });
+        for key in ["version", "tag", "sha256"] {
+            let mut stale = manifest.clone();
+            stale[key] = "obsolete".into();
+            fs::write(base.join(ACTIVE_MANIFEST_FILE), stale.to_string())?;
+            assert!(detect_runtime_in(base).is_none());
+        }
+        fs::write(base.join(ACTIVE_MANIFEST_FILE), manifest.to_string())?;
+        fs::write(old.join(READY_MARKER_FILE), "obsolete")?;
+        assert!(detect_runtime_in(base).is_none());
+        create_mock_runtime(&current, true);
+        assert_eq!(
+            detect_runtime_in(base).map(|rt| rt.root),
+            Some(current.clone())
+        );
+        fs::write(current.join(READY_MARKER_FILE), "")?;
+        assert!(detect_runtime_in(base).is_none());
         Ok(())
     }
 

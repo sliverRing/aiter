@@ -24,11 +24,7 @@ vi.mock('@/core/ipc', () => ({
 }));
 
 import { createXtermEditHandler } from './terminalSmartEdit';
-import {
-  normalizeTerminalPastePayload,
-  pasteClipboardIntoTerminal,
-  resolveSpawnArgsForPane,
-} from './xtermHelpers';
+import { normalizeTerminalPastePayload, pasteClipboardIntoTerminal } from './xtermHelpers';
 
 const baseLaunchSpec = {
   imagePasteMode: 'path' as const,
@@ -96,18 +92,6 @@ describe('pasteClipboardIntoTerminal', () => {
     expect(normalizeTerminalPastePayload('echo 1\r\necho 2', true)).toBe(
       '\x1b[200~echo 1\r\necho 2\x1b[201~',
     );
-  });
-
-  it('matches both builtin antigravity preset ID and cli-antigravity in resolveSpawnArgsForPane (REL-05)', () => {
-    expect(
-      resolveSpawnArgsForPane({ presetId: 'antigravity', command: 'custom-wrapper', args: [] }, 60),
-    ).toEqual(['--hide-header']);
-    expect(
-      resolveSpawnArgsForPane({ presetId: 'cli-antigravity', command: 'agy', args: [] }, 60),
-    ).toEqual(['--hide-header']);
-    expect(
-      resolveSpawnArgsForPane({ presetId: 'antigravity', command: 'agy', args: [] }, 100),
-    ).toBeNull();
   });
 });
 

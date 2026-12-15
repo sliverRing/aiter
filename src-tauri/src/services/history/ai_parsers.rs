@@ -21,6 +21,7 @@ pub struct ParsedAiSession {
     pub message_count: u32,
     pub updated_at: String,
     pub messages: Vec<AiSessionMessage>,
+    pub created_ms: Option<i64>,
 }
 
 pub(super) fn is_absolute_local_path(raw: &str) -> bool {
@@ -218,6 +219,8 @@ pub(super) struct SessionMetaInput {
     pub git_branch: Option<String>,
     pub native_title: Option<String>,
     pub last_ts: Option<String>,
+    pub parent_id: Option<String>,
+    pub created_ms: Option<i64>,
 }
 
 pub(super) fn finalize_parsed(
@@ -225,7 +228,7 @@ pub(super) fn finalize_parsed(
     path: &Path,
     all_messages: &[AiSessionMessage],
 ) -> Option<ParsedAiSession> {
-    if meta.session_id.is_empty() || all_messages.is_empty() {
+    if meta.session_id.is_empty() || (all_messages.is_empty() && meta.parent_id.is_none()) {
         return None;
     }
     let non_injected_count = all_messages.iter().filter(|m| !m.is_injected).count();
@@ -251,10 +254,7 @@ pub(super) fn finalize_parsed(
                     .find(|m| !m.is_injected && !m.content.trim().is_empty())
             })
             .or_else(|| all_messages.first())
-            .map_or_else(
-                || meta.session_id.clone(),
-                |m| clean_single_line(&m.content),
-            )
+            .map_or_else(|| "Codex".to_owned(), |m| clean_single_line(&m.content))
     });
     let title = truncate_chars(&title_raw, 96);
 
@@ -278,6 +278,7 @@ pub(super) fn finalize_parsed(
         message_count,
         updated_at,
         messages,
+        created_ms: meta.created_ms,
     })
 }
 
@@ -359,6 +360,8 @@ pub fn parse_claude_jsonl(path: &Path) -> Option<ParsedAiSession> {
     finalize_parsed(
         SessionMetaInput {
             cli_type: SessionCliKind::Claude,
+            parent_id: None,
+            created_ms: None,
             session_id,
             cwd,
             git_branch,
@@ -392,6 +395,8 @@ pub fn parse_codex_jsonl<S: BuildHasher>(
     let mut cwd = String::new();
     let mut git_branch = None;
     let mut meta_title = None;
+    let mut parent_id = None;
+    let mut created_ms = None;
     let mut last_ts = None;
     let mut resp_messages = Vec::new();
     let mut evt_messages = Vec::new();
@@ -413,6 +418,13 @@ pub fn parse_codex_jsonl<S: BuildHasher>(
             continue;
         };
         if kind == "session_meta" {
+            parent_id = non_empty_str(payload.get("forked_from_id"));
+            created_ms = payload
+                .get("timestamp")
+                .and_then(Value::as_str)
+                .or(ts.as_deref())
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                .map(|ts| ts.timestamp_millis());
             if let Some(src_val) = payload.get("source") {
                 let is_subagent = src_val
                     .as_object()
@@ -481,6 +493,8 @@ pub fn parse_codex_jsonl<S: BuildHasher>(
     finalize_parsed(
         SessionMetaInput {
             cli_type: SessionCliKind::Codex,
+            parent_id,
+            created_ms,
             session_id,
             cwd,
             git_branch,

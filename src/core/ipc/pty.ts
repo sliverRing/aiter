@@ -51,18 +51,21 @@ export async function ptySpawn(
   return invokeCommand<PtySpawnResponse>('pty_spawn', { req, onOutput: channel });
 }
 
+// A stalled reader must not hold writes to any other PTY. Keep the input order
+// per session, including keystrokes submitted while a large paste is draining.
+const pendingWrites = new Map<string, Promise<void>>();
+
 export async function ptyWrite(ptyId: string, data: Uint8Array): Promise<void> {
   if (data.byteLength === 0) return;
-  await invokeRawCommand<void>('pty_write', data, {
-    'x-pty-id': ptyId,
-  });
-}
-
-export async function ptyWriteBatch(ptyIds: string[], data: Uint8Array): Promise<void> {
-  if (ptyIds.length === 0 || data.byteLength === 0) return;
-  await invokeRawCommand<void>('pty_write_batch', data, {
-    'x-pty-ids': ptyIds.join(','),
-  });
+  const write = () => invokeRawCommand<void>('pty_write', data, { 'x-pty-id': ptyId });
+  const previous = pendingWrites.get(ptyId);
+  const current = previous ? previous.then(write, write) : write();
+  pendingWrites.set(ptyId, current);
+  try {
+    await current;
+  } finally {
+    if (pendingWrites.get(ptyId) === current) pendingWrites.delete(ptyId);
+  }
 }
 
 export async function ptyResize(

@@ -8,8 +8,8 @@ import type {
 import { useI18n } from '@/core/i18n';
 import { StatusDot } from '@/design-system/primitives';
 import {
-  captureIssueLabel,
   healthTextClass,
+  kvmWaitReason,
   peerDotStatus,
   peerHealthTone,
   peerState,
@@ -482,20 +482,7 @@ export function KvmDisplayStage({
     const restY = horizontal ? offsetPx : 0;
 
     const state = peerState(peer);
-    const needsAccess =
-      snapshot.platform === 'macos' && !(kvm.accessibilityGranted && kvm.postEventGranted);
-    const waitReason =
-      state === 'offline'
-        ? t('peerLink.kvmWaitOffline')
-        : state === 'connecting' || state === 'reconnecting'
-          ? t('peerLink.kvmWaitConnecting')
-          : state === 'degraded'
-            ? t('peerLink.kvmWaitLatency')
-            : kvm.captureIssue
-              ? captureIssueLabel(kvm.captureIssue, t)
-              : needsAccess
-                ? t('peerLink.kvmWaitAccess')
-                : null;
+    const waitReason = kvmWaitReason(peer, snapshot, t);
     const ready = waitReason === null;
     const active = kvm.activeTargetNodeId === peer.nodeId;
     const isFileDropOver = dropTargetNodeId === peer.nodeId;

@@ -1,6 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![allow(unsafe_code)]
 
+#[cfg(any(windows, test))]
+#[path = "../kvm_sidecar/kvm_desktop.rs"]
+mod kvm_desktop;
 #[path = "../kvm_sidecar/kvm_keymap.rs"]
 mod kvm_keymap;
 #[cfg(target_os = "macos")]

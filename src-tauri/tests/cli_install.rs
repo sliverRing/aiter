@@ -92,7 +92,7 @@ fn run_fixture(root: &Path, code: i32) -> Result<(), Box<dyn std::error::Error>>
         bytes: Mutex::default(),
         events: tx.clone(),
     });
-    let session = manager.spawn(&req, output.clone(), Arc::new(Exit(tx)))?;
+    let session = manager.spawn(&req, None, output.clone(), Arc::new(Exit(tx)))?;
     let deadline = std::time::Instant::now() + Duration::from_secs(15);
     let result = loop {
         match rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {

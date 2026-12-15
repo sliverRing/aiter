@@ -10,7 +10,12 @@ export { DraftBoxModal } from './DraftBoxModal';
 export { useDraftStore } from './draftStore';
 export { PaneFrame } from './PaneFrame';
 export { PaneSplitButtons, type PaneSplitChecks } from './PaneSplitButtons';
-export { createPromptTitleTracker, summarizePromptForTitle } from './promptTitleTracker';
+export { recordAgentSubmission } from './xtermSessionBinder';
+export {
+  createPromptTitleTracker,
+  summarizePromptForBinding,
+  summarizePromptForTitle,
+} from './promptTitleTracker';
 export {
   clearPaneReadiness,
   getPaneReadiness,
@@ -25,7 +30,6 @@ export type { SplitNode } from './splitTree';
 export { collectLeafPaneIds, containsPane } from './splitTree';
 export type { SshSplitGuardTerminalSlice } from './sshSplitGuard';
 export { evaluateSshSplitRightGuard } from './sshSplitGuard';
-export type { PendingExactSessionLaunch } from './store';
 export { useTerminalStore } from './store';
 export type {
   CrossWindowExactLaunch,
@@ -35,7 +39,6 @@ export type {
 } from './storeHelpers';
 export {
   aggregateTabStatus,
-  attachCrossWindowExactLaunchListener,
   buildLastLayout,
   canClosePaneInWorkspace,
   canCloseTabInWorkspace,

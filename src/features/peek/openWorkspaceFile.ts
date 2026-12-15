@@ -24,9 +24,17 @@ export async function openWorkspaceFile(relPath: string, opts: FileOpenOptions =
       : [];
   const revision = opts.revision?.hash ?? null;
   const existing = panes.find((pane) =>
-    findFileTab(pane.tabs, pane.projectRoot, root, relPath, revision),
+    findFileTab(pane.tabs, pane.projectRoot, root, relPath, revision, undefined, opts.baseRef),
   );
-  const inPeek = findFileTab(peek.tabs, peek.projectRoot, root, relPath, revision);
+  const inPeek = findFileTab(
+    peek.tabs,
+    peek.projectRoot,
+    root,
+    relPath,
+    revision,
+    undefined,
+    opts.baseRef,
+  );
   const target = existing ?? panes[0];
   if (!target) {
     setActiveWorkbenchSurface('peek');

@@ -39,6 +39,7 @@ impl PtyManager for BusTestPty {
     fn spawn(
         &self,
         _: &PtySpawnRequest,
+        _: Option<&str>,
         _: Arc<dyn PtyOutputSink>,
         _: Arc<dyn PtyEventSink>,
     ) -> Result<PtySpawnResponse, AppError> {
@@ -48,9 +49,6 @@ impl PtyManager for BusTestPty {
         if let Ok(mut g) = self.writes.lock() {
             g.push((pty_id.to_string(), data.to_vec()));
         }
-        Ok(())
-    }
-    fn write_batch(&self, _: &[String], _: &[u8]) -> Result<(), AppError> {
         Ok(())
     }
     fn resize(&self, _: &str, _: u16, _: u16, _: u16, _: u16) -> Result<(), AppError> {
@@ -484,13 +482,13 @@ fn dispatcher_audit_regression_guards_work() -> Result<(), String> {
     h.dispatcher.dispatch(
         h.host.as_ref(),
         "omni_board_task",
-        &json!({ "action": "update", "taskId": task_id, "changedFiles": ["a.rs"] }),
+        &json!({ "action": "update", "taskId": task_id, "expectedVersion": 1, "changedFiles": ["a.rs"] }),
         &lead_meta,
     )?;
     let kept = h.dispatcher.dispatch(
         h.host.as_ref(),
         "omni_board_task",
-        &json!({ "action": "update", "taskId": task_id, "status": "done" }),
+        &json!({ "action": "update", "taskId": task_id, "expectedVersion": 2, "status": "done" }),
         &lead_meta,
     )?;
     assert_eq!(kept["task"]["changedFiles"], json!(["a.rs"]));

@@ -22,7 +22,7 @@ vi.mock('@tauri-apps/api/core', () => ({
   },
 }));
 
-import { ptySpawn, ptyWrite, ptyWriteBatch } from './pty';
+import { ptySpawn, ptyWrite } from './pty';
 
 describe('pty raw binary IPC transport', () => {
   beforeEach(() => {
@@ -42,17 +42,30 @@ describe('pty raw binary IPC transport', () => {
     expect(Array.isArray(sentArg)).toBe(false);
   });
 
-  it('skips empty writes and batches multi-pane writes via x-pty-ids header', async () => {
-    await ptyWrite('pty-raw-1', new Uint8Array(0));
-    await ptyWriteBatch([], new Uint8Array([0x61]));
+  it('orders a slow PTY independently and recovers after a rejected write', async () => {
+    await ptyWrite('empty', new Uint8Array(0));
     expect(coreMocks.invoke).not.toHaveBeenCalled();
-
-    const batchBytes = new Uint8Array([0x6c, 0x73, 0x0d]);
-    await ptyWriteBatch(['pty-1', 'pty-2'], batchBytes);
-    expect(coreMocks.invoke).toHaveBeenCalledTimes(1);
-    expect(coreMocks.invoke).toHaveBeenCalledWith('pty_write_batch', batchBytes, {
-      headers: { 'x-pty-ids': 'pty-1,pty-2' },
-    });
+    let release = () => {};
+    coreMocks.invoke.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
+    const slow = ptyWrite('slow', new Uint8Array([1]));
+    const queued = ptyWrite('slow', new Uint8Array([2]));
+    await ptyWrite('healthy', new Uint8Array([3]));
+    expect(coreMocks.invoke).toHaveBeenCalledTimes(2);
+    release();
+    await Promise.all([slow, queued]);
+    expect(coreMocks.invoke.mock.calls.map((call) => call[1])).toEqual(
+      [1, 3, 2].map((n) => new Uint8Array([n])),
+    );
+    coreMocks.invoke.mockRejectedValueOnce(new Error('closed'));
+    const failed = ptyWrite('error', new Uint8Array([4]));
+    const next = ptyWrite('error', new Uint8Array([5]));
+    await expect(failed).rejects.toBeDefined();
+    await next;
   });
 
   it('detaches ptySpawn Channel callbacks idempotently to release closures on unmount', async () => {

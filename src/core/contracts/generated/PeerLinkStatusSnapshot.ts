@@ -5,4 +5,4 @@ import type { PeerBeamItem } from "./PeerBeamItem";
 import type { PeerKvmStatus } from "./PeerKvmStatus";
 import type { TrustedPeerInfo } from "./TrustedPeerInfo";
 
-export type PeerLinkStatusSnapshot = { enabled: boolean, nodeId: string, shortId: string, displayName: string, platform: string, quicPort: number, localIps: Array<string>, quickConnectCode: string | null, discoveredPeers: Array<DiscoveredPeer>, trustedPeers: Array<TrustedPeerInfo>, activePairing: PairingSessionView | null, recentBeams: Array<PeerBeamItem>, kvm: PeerKvmStatus, };
+export type PeerLinkStatusSnapshot = { firewallSetupFailed: boolean, enabled: boolean, nodeId: string, shortId: string, displayName: string, platform: string, quicPort: number, localIps: Array<string>, quickConnectCode: string | null, discoveredPeers: Array<DiscoveredPeer>, trustedPeers: Array<TrustedPeerInfo>, activePairing: PairingSessionView | null, recentBeams: Array<PeerBeamItem>, kvm: PeerKvmStatus, };

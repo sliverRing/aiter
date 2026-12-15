@@ -44,6 +44,7 @@ export interface InstallLaunchTarget {
 }
 
 export interface PaneLaunchSpec {
+  initialPromptHint?: string | undefined;
   presetId: string | null;
   command: string | null;
   args: string[];
@@ -184,8 +185,7 @@ export interface CrossWindowExactLaunch {
   cliType: SessionCliKind;
   sessionId: string;
   cwd: string;
-  title?: string | null | undefined;
-  fork?: boolean | undefined;
+  title: string;
 }
 
 interface StoredCrossWindowExactLaunch {
@@ -240,7 +240,7 @@ export function consumeCrossWindowExactLaunch(windowLabel: string): CrossWindowE
 
 export function attachCrossWindowExactLaunchListener(
   windowLabel: string,
-  onLaunch: (payload: CrossWindowExactLaunch) => void,
+  onPending: () => void,
 ): () => void {
   if (typeof window === 'undefined' || !windowLabel.trim()) {
     return () => {};
@@ -248,10 +248,7 @@ export function attachCrossWindowExactLaunchListener(
   const key = crossWindowLaunchKey(windowLabel);
   const handler = (event: StorageEvent) => {
     if (event.key !== key || !event.newValue) return;
-    const pending = consumeCrossWindowExactLaunch(windowLabel);
-    if (pending) {
-      onLaunch(pending);
-    }
+    onPending();
   };
   window.addEventListener('storage', handler);
   return () => window.removeEventListener('storage', handler);
@@ -262,23 +259,16 @@ export function createLaunchSpec(
   resume: boolean,
   detectResult?: DetectResult,
   aiSessionId?: string | null,
-  forkSession = false,
 ): PaneLaunchSpec {
   const cliKind = resolveSessionCliKind(preset.id, preset.command);
   let extraResumeArgs: string[] = [];
   if (resume) {
-    if (aiSessionId && cliKind === 'claude') {
-      extraResumeArgs = forkSession
-        ? ['--resume', aiSessionId, '--fork-session']
-        : ['--resume', aiSessionId];
-    } else if (aiSessionId && cliKind === 'codex') {
-      extraResumeArgs = [forkSession ? 'fork' : 'resume', aiSessionId];
-    } else if (aiSessionId && cliKind === 'antigravity') {
+    if (aiSessionId && (cliKind === 'claude' || cliKind === 'antigravity')) {
       extraResumeArgs = ['--resume', aiSessionId];
+    } else if (aiSessionId && cliKind === 'codex') {
+      extraResumeArgs = ['resume', aiSessionId];
     } else if (aiSessionId && cliKind === 'opencode') {
-      extraResumeArgs = forkSession
-        ? ['--session', aiSessionId, '--fork']
-        : ['--session', aiSessionId];
+      extraResumeArgs = ['--session', aiSessionId];
     } else if (preset.resumeArgs && preset.resumeArgs.length > 0) {
       extraResumeArgs = [...preset.resumeArgs];
     }
@@ -374,7 +364,7 @@ export function tryBuildAutoResumeLaunchSpec(
   if (!sessionId) {
     return { ok: false, reason: 'missing-session-id' };
   }
-  const spec = createLaunchSpec(preset, true, detect, sessionId, false);
+  const spec = createLaunchSpec(preset, true, detect, sessionId);
   if (pane.worktreeRoot) {
     spec.cwdOverride = pane.worktreeRoot;
     spec.worktreeBranch = pane.worktreeBranch ?? null;

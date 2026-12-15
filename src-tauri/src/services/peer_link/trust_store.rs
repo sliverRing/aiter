@@ -54,6 +54,12 @@ struct TrustedPeersFile {
     peers: Vec<TrustedPeerRecord>,
 }
 
+// Cached dimensions can survive a lock or a desktop switch.
+pub(super) struct PeerScreen {
+    pub size: (u32, u32),
+    pub available: bool,
+}
+
 pub struct TrustedPeerStore {
     file_path: PathBuf,
     identity: Arc<LocalIdentity>,
@@ -238,10 +244,10 @@ impl TrustedPeerStore {
             .records
             .write()
             .map_err(|_| AppError::new(ErrorCode::InternalError, "Trust store lock poisoned"))?;
-        let existing = guard.get(&norm_id);
+        let existing = guard.get(&norm_id).filter(|r| self.is_record_valid(r));
         let chosen_edge = kvm_edge.or_else(|| existing.and_then(|r| r.kvm_edge)).or({
             if scope == PeerCapabilityScope::OwnDevice {
-                Some(Self::first_free_edge_in(&guard, &norm_id))
+                Some(self.first_free_edge_in(&guard, &norm_id))
             } else {
                 None
             }
@@ -289,10 +295,11 @@ impl TrustedPeerStore {
         let Ok(guard) = self.records.read() else {
             return KvmEdgeSide::Right;
         };
-        Self::first_free_edge_in(&guard, &norm)
+        self.first_free_edge_in(&guard, &norm)
     }
 
     fn first_free_edge_in(
+        &self,
         map: &HashMap<String, TrustedPeerRecord>,
         exclude_id: &str,
     ) -> KvmEdgeSide {
@@ -306,6 +313,7 @@ impl TrustedPeerStore {
                 r.node_id != exclude_id
                     && r.scope == PeerCapabilityScope::OwnDevice
                     && r.kvm_edge == Some(candidate)
+                    && self.is_record_valid(r)
             });
             if !taken {
                 return candidate;
@@ -324,18 +332,24 @@ impl TrustedPeerStore {
             .records
             .write()
             .map_err(|_| AppError::new(ErrorCode::InternalError, "Trust store lock poisoned"))?;
-        let existing = guard.get(&norm_id).cloned().ok_or_else(|| {
-            AppError::new(ErrorCode::InvalidInput, "Trusted peer record not found")
-        })?;
+        let existing = guard
+            .get(&norm_id)
+            .filter(|r| self.is_record_valid(r))
+            .cloned()
+            .ok_or_else(|| {
+                AppError::new(ErrorCode::InvalidInput, "Trusted peer record not found")
+            })?;
         let signer = self.identity.signer()?;
 
+        let mut next = guard.clone();
         // If another OwnDevice occupies the target edge, swap it to the vacated edge so edges stay unique.
         if req.scope == PeerCapabilityScope::OwnDevice {
             if let Some(target_edge) = req.kvm_edge {
                 let collider_id = guard.values().find_map(|r| {
                     (r.node_id != norm_id
                         && r.scope == PeerCapabilityScope::OwnDevice
-                        && r.kvm_edge == Some(target_edge))
+                        && r.kvm_edge == Some(target_edge)
+                        && self.is_record_valid(r))
                     .then(|| r.node_id.clone())
                 });
                 if let Some(cid) = collider_id {
@@ -351,7 +365,7 @@ impl TrustedPeerStore {
                             col.expires_at.as_deref(),
                         );
                         let col_sig = signer.sign_bytes(col_payload.as_bytes());
-                        guard.insert(
+                        next.insert(
                             cid,
                             TrustedPeerRecord {
                                 kvm_edge: fallback_edge,
@@ -391,8 +405,9 @@ impl TrustedPeerStore {
             grant_signature,
             ..existing
         };
-        guard.insert(norm_id, updated.clone());
-        self.persist_locked(&guard)?;
+        next.insert(norm_id, updated.clone());
+        self.persist_locked(&next)?;
+        *guard = next;
         Ok(updated)
     }
 
@@ -411,7 +426,7 @@ impl TrustedPeerStore {
         let Some(existing) = guard.get(&norm_id).cloned() else {
             return Ok(false);
         };
-        if existing.scope != PeerCapabilityScope::OwnDevice {
+        if existing.scope != PeerCapabilityScope::OwnDevice || !self.is_record_valid(&existing) {
             return Ok(false);
         }
         if existing.kvm_edge == new_edge && existing.kvm_offset == clamped_offset {
@@ -428,7 +443,8 @@ impl TrustedPeerStore {
             existing.expires_at.as_deref(),
         );
         let grant_signature = signer.sign_bytes(payload.as_bytes());
-        guard.insert(
+        let mut next = guard.clone();
+        next.insert(
             norm_id,
             TrustedPeerRecord {
                 kvm_edge: new_edge,
@@ -437,7 +453,8 @@ impl TrustedPeerStore {
                 ..existing
             },
         );
-        self.persist_locked(&guard)?;
+        self.persist_locked(&next)?;
+        *guard = next;
         Ok(true)
     }
 
@@ -507,11 +524,11 @@ impl TrustedPeerStore {
         Ok(existed)
     }
 
-    pub fn list_views(
+    pub(super) fn list_views(
         &self,
         live_rtt: &HashMap<String, Option<u32>>,
         states: &HashMap<String, PeerConnectionState>,
-        peer_screens: &HashMap<String, (u32, u32)>,
+        peer_screens: &HashMap<String, PeerScreen>,
     ) -> Vec<TrustedPeerInfo> {
         let Ok(guard) = self.records.read() else {
             return Vec::new();
@@ -524,7 +541,7 @@ impl TrustedPeerStore {
                     .display_node_id()
                     .is_some_and(|id| self.verifies_cached(r, id));
                 let conn_rtt = live_rtt.get(&r.node_id).copied();
-                let screen = peer_screens.get(&r.node_id).copied();
+                let screen = peer_screens.get(&r.node_id);
                 let connection_state = if valid {
                     states
                         .get(&r.node_id)
@@ -546,8 +563,9 @@ impl TrustedPeerStore {
                     kvm_edge: r.kvm_edge,
                     kvm_offset: r.kvm_offset,
                     kvm_modifier_profile: r.kvm_modifier_profile,
-                    peer_screen_width: screen.map(|(w, _)| w),
-                    peer_screen_height: screen.map(|(_, h)| h),
+                    kvm_screen_available: valid && screen.is_some_and(|s| s.available),
+                    peer_screen_width: screen.map(|s| s.size.0),
+                    peer_screen_height: screen.map(|s| s.size.1),
                     signature_valid: valid,
                     trusted_at: r.trusted_at.clone(),
                     expires_at: r.expires_at.clone(),

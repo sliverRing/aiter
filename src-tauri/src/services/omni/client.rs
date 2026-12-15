@@ -181,9 +181,9 @@ fn send_via_socket(sock: &str, line: &str, timeout: Duration) -> SocketOutcome {
 }
 
 #[cfg(windows)]
-fn send_via_socket(sock: &str, line: &str, _timeout: Duration) -> SocketOutcome {
+fn send_via_socket(sock: &str, line: &str, timeout: Duration) -> SocketOutcome {
     use crate::shell::windows_pipe::PipeRequestError;
-    match crate::shell::windows_pipe::send_pipe_request(Path::new(sock), line) {
+    match crate::shell::windows_pipe::send_pipe_request(Path::new(sock), line, timeout) {
         Ok(reply) if reply.trim().is_empty() => {
             SocketOutcome::Responded(Err("empty response from Omni pipe".to_string()))
         }

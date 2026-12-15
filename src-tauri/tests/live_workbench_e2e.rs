@@ -545,15 +545,21 @@ fn live_pty_and_sqlite_prod_guard_e2e() -> Result<(), String> {
                     pixel_width: None,
                     pixel_height: None,
                 },
+                None,
                 Arc::new(TestPtyOutput(Arc::clone(&output_buf))),
                 Arc::new(NoopPtyEvents),
             )
             .map_err(|e| format!("pty spawn: {e:?}"))?;
 
+        for (cols, rows) in [(96, 30), (132, 42), (103, 35)] {
+            pty_mgr
+                .resize(&spawned.pty_id, cols, rows, 0, 0)
+                .map_err(|err| format!("pty resize: {err:?}"))?;
+        }
         pty_mgr
             .write(
                 &spawned.pty_id,
-                b"printf '__PTY_OK_%s__\\n' \"$AITER_LIVE_MARKER\"\n",
+                b"stty size > pty-size && printf '__PTY_OK_%s__\\n' \"$AITER_LIVE_MARKER\"\n",
             )
             .map_err(|e| format!("pty write: {e:?}"))?;
 
@@ -570,6 +576,9 @@ fn live_pty_and_sqlite_prod_guard_e2e() -> Result<(), String> {
             std::thread::sleep(Duration::from_millis(40));
         }
         let _ = pty_mgr.kill(&spawned.pty_id);
+        let size = fs::read_to_string(sandbox.root.join("pty-size"))
+            .map_err(|err| format!("Cannot read PTY dimensions: {err}"))?;
+        assert_eq!(size.trim(), "35 103");
         if !matched {
             return Err("Real PTY did not echo __PTY_OK_777__ within 4s".to_string());
         }

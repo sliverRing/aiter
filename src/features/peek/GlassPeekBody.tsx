@@ -58,6 +58,7 @@ export interface GlassPeekBodyProps {
   diffData: GitDiffResult | null;
   draftContent: string;
   targetLine: number | null;
+  targetEndLine?: number | null | undefined;
   jumpNonce: number;
   diskChangedWhileDirty: boolean;
   activeSelection: PeekSelection | null;
@@ -104,6 +105,7 @@ export function GlassPeekBody({
   diffData,
   draftContent,
   targetLine,
+  targetEndLine,
   jumpNonce,
   diskChangedWhileDirty,
   activeSelection,
@@ -439,6 +441,7 @@ export function GlassPeekBody({
                   originalContent={diffData.originalContent}
                   modifiedContent={diffData.modifiedContent}
                   diffLayout={diffLayout}
+                  focusEndLine={useHunkLine ? null : targetEndLine}
                   focusLine={useHunkLine ? hunkState.focusLine : targetLine}
                   focusNonce={hunkState.focusNonce + jumpNonce}
                   onSelectionChange={onSelectionChange}
@@ -456,6 +459,7 @@ export function GlassPeekBody({
                       vimMode={vimMode}
                       lspEnabled={lspEnabled}
                       targetLine={targetLine}
+                      targetEndLine={targetEndLine}
                       jumpNonce={jumpNonce}
                       onChange={onDraftChange}
                       onSave={onSave}
@@ -511,6 +515,7 @@ export function GlassPeekBody({
                   vimMode={vimMode}
                   lspEnabled={lspEnabled}
                   targetLine={targetLine}
+                  targetEndLine={targetEndLine}
                   jumpNonce={jumpNonce}
                   onChange={onDraftChange}
                   onSave={onSave}

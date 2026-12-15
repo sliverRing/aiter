@@ -40,7 +40,8 @@ fn try_edge_entry_locked(
     delta: Point,
 ) -> bool {
     if delta == Point::new(0, 0)
-        || st.session_locked
+        || st.desktop != crate::kvm_desktop::Desktop::Ready
+        || g.hook_issue_active.load(Ordering::Acquire)
         || st.active_remote.is_some()
         || st.slave_pointer.is_some()
         || st.cursor_locked
@@ -347,6 +348,10 @@ pub(super) unsafe extern "system" fn keyboard_ll_proc(
     let Ok(mut st) = g.state.lock() else {
         return unsafe { CallNextHookEx(ptr::null_mut(), code, wparam, lparam) };
     };
+    if st.desktop != crate::kvm_desktop::Desktop::Ready {
+        drop(st);
+        return unsafe { CallNextHookEx(ptr::null_mut(), code, wparam, lparam) };
+    }
     if st.active_remote.is_none() {
         if let Some(hid) = hid.filter(|h| (down || up) && *h != 0x39) {
             if down {

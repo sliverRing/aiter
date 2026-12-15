@@ -36,6 +36,7 @@ pub async fn git_diff_file(
     project_root: String,
     rel_path: String,
     scope: Option<GitDiffScope>,
+    base_ref: Option<String>,
 ) -> Result<GitDiffResult, AppError> {
     state
         .window_registry
@@ -43,10 +44,11 @@ pub async fn git_diff_file(
     let env_service = state.env_service.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let env_map = env_service.get_or_probe().env_map;
-        git_service::diff_file_with_scope_and_env(
+        git_service::diff_file_against(
             &project_root,
             &rel_path,
             scope.unwrap_or_default(),
+            base_ref.as_deref(),
             Some(&env_map),
         )
     })

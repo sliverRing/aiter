@@ -31,6 +31,40 @@ fn encode_send_payload(text: &str, bracketed: bool) -> String {
     }
 }
 
+struct PromptTarget<'a> {
+    host: &'a dyn OmniHostBridge,
+    window: &'a str,
+    pane: &'a str,
+    preset: Option<&'a str>,
+}
+
+impl PromptTarget<'_> {
+    // Emit only after the final CR was written. A failed UI receipt must not
+    // turn a successful submission into a retry that sends duplicate input.
+    fn submitted(&self, pty: &str, text: &str) {
+        if !is_builtin_ai_cli_preset(self.preset) {
+            return;
+        }
+        // One extra character lets the frontend determine truncation without
+        // copying an entire terminal submission into the event.
+        let hint: String = text
+            .split_whitespace()
+            .flat_map(|word| word.chars().chain(std::iter::once(' ')))
+            .take(41)
+            .collect();
+        let _ = self.host.emit_omni_action(
+            self.window,
+            OmniActionEvent {
+                kind: "pane_submitted".into(),
+                pane_id: Some(self.pane.into()),
+                pty_id: Some(pty.into()),
+                initial_prompt: Some(hint.trim_end().to_owned()),
+                ..Default::default()
+            },
+        );
+    }
+}
+
 fn pane_has_attached_pty(pane: &crate::contracts::OmniPaneSnapshot) -> Option<String> {
     pane.pty_id
         .as_deref()
@@ -246,6 +280,15 @@ impl OmniDispatcher {
         let cancel_guard = self.register_request_cancel(meta.mcp_request_id.as_deref());
         let (command_id, bytes_written, signal_sent) =
             self.write_tracked_send_input(&pty_id, params, submit, has_signal)?;
+        if command_id.is_some() {
+            PromptTarget {
+                host,
+                window: &win.window_label,
+                pane: &pane_id,
+                preset: pane.preset_id.as_deref(),
+            }
+            .submitted(&pty_id, params["text"].as_str().unwrap_or_default());
+        }
         let wait = match wait_spec {
             Some((until, pattern, timeout_secs)) => Some(self.wait_for_pane_condition(
                 &pane_id,
@@ -493,19 +536,23 @@ impl OmniDispatcher {
 
     fn finalize_spawn_execution(
         &self,
-        pane_id: &str,
+        target: &PromptTarget<'_>,
         pty_id: Option<&str>,
         command: Option<&str>,
         submit: bool,
         wait_spec: Option<(String, Option<String>, u64)>,
         cancel: &std::sync::atomic::AtomicBool,
     ) -> Result<(Option<String>, Option<OmniPaneWaitResult>), String> {
+        let pane_id = target.pane;
         if let Some(cmd) = command {
             let active_pty_id = pty_id.ok_or_else(|| {
                 format!("PANE_NOT_READY: Spawned pane `{pane_id}` did not attach a PTY in time")
             })?;
             let (before_cursor, command_id) =
                 self.deliver_spawn_command(pane_id, active_pty_id, cmd, submit)?;
+            if submit {
+                target.submitted(active_pty_id, cmd);
+            }
             let wait = match wait_spec {
                 Some((until, pattern, timeout_secs)) => Some(self.wait_for_pane_condition(
                     pane_id,
@@ -544,6 +591,39 @@ impl OmniDispatcher {
         Ok((None, None))
     }
 
+    pub(super) fn validate_launch_preset(
+        host: &dyn OmniHostBridge,
+        target: &str,
+        preset_id: &str,
+    ) -> Result<(), String> {
+        let builtin_ai = is_builtin_ai_cli_preset(Some(preset_id));
+        let available = host
+            .list_presets()
+            .iter()
+            .find(|p| p.id == preset_id)
+            .map_or_else(
+                || !builtin_ai && host.has_project_preset(target, preset_id),
+                |p| {
+                    p.enabled
+                        && p.installed
+                        && (!builtin_ai || (p.builtin && !p.command.trim().is_empty()))
+                },
+            );
+        if !available {
+            return Err("INVALID_INPUT: Unknown or unavailable preset".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn normalize_preset_id(id: String) -> String {
+        let lower = id.to_ascii_lowercase();
+        if lower == "shell" || is_builtin_ai_cli_preset(Some(&lower)) {
+            lower
+        } else {
+            id
+        }
+    }
+
     fn prepare_spawn_target(
         &self,
         host: &dyn OmniHostBridge,
@@ -571,22 +651,7 @@ impl OmniDispatcher {
             meta.caller_pane_id.as_deref(),
             "Spawning a pane",
         )?;
-        let builtin_ai = is_builtin_ai_cli_preset(Some(preset_id));
-        let available = host
-            .list_presets()
-            .iter()
-            .find(|p| p.id == preset_id)
-            .map_or_else(
-                || !builtin_ai && host.has_project_preset(&target, preset_id),
-                |p| {
-                    p.enabled
-                        && p.installed
-                        && (!builtin_ai || (p.builtin && !p.command.trim().is_empty()))
-                },
-            );
-        if !available {
-            return Err("INVALID_INPUT: Unknown or unavailable preset".into());
-        }
+        Self::validate_launch_preset(host, &target, preset_id)?;
         let direction = non_empty_arg(params, "direction").unwrap_or_else(|| "horizontal".into());
         if !matches!(direction.as_str(), "horizontal" | "vertical") {
             return Err(format!(
@@ -601,7 +666,10 @@ impl OmniDispatcher {
                 Some(cmd),
                 meta.mcp_request_id.as_deref(),
             )?;
-        } else if let Some(prompt) = initial_prompt.as_deref().filter(|_| !builtin_ai) {
+        } else if let Some(prompt) = initial_prompt
+            .as_deref()
+            .filter(|_| !is_builtin_ai_cli_preset(Some(preset_id)))
+        {
             self.request_shell_exec_l2(
                 host,
                 &target,
@@ -632,11 +700,9 @@ impl OmniDispatcher {
                     .to_string(),
             );
         }
-        let mut preset_id = non_empty_arg(params, "presetId").unwrap_or_else(|| "shell".into());
-        let lower = preset_id.to_ascii_lowercase();
-        if lower == "shell" || is_builtin_ai_cli_preset(Some(&lower)) {
-            preset_id = lower;
-        }
+        let preset_id = Self::normalize_preset_id(
+            non_empty_arg(params, "presetId").unwrap_or_else(|| "shell".into()),
+        );
         let (target, direction, role, initial_prompt) =
             self.prepare_spawn_target(host, params, meta, &preset_id, command.as_deref())?;
         let _wait_guard = if wait_spec.is_some() {
@@ -702,7 +768,12 @@ impl OmniDispatcher {
 
         let cancel_guard = self.register_request_cancel(meta.mcp_request_id.as_deref());
         let (command_id, wait) = self.finalize_spawn_execution(
-            &pane_id,
+            &PromptTarget {
+                host,
+                window: &target,
+                pane: &pane_id,
+                preset: Some(&preset_id),
+            },
             pty_id.as_deref(),
             command.as_deref(),
             submit,

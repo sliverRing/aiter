@@ -74,6 +74,7 @@ import {
 } from '@/features/database';
 import { HistoryCenterModal, useHistoryStore } from '@/features/history';
 import { useOmniActionListener, useOmniMirrorSync } from '@/features/omni';
+import { routeDialogueDrop } from '@/features/omni-ui';
 import {
   DetachedPeekView,
   GlassPeekPanel,
@@ -477,7 +478,6 @@ function WorkspaceApp() {
                 false,
                 usePresetStore.getState().detectMap[preset.id],
                 undefined,
-                false,
                 wtInfo,
               );
             }
@@ -524,19 +524,19 @@ function WorkspaceApp() {
       onPeekDetachedClosed((evt) => {
         void usePeekStore.getState().handleDetachedClosed(evt);
       }),
-      onPeekInject((evt) => {
+      onPeekInject(async (evt) => {
         const term = useTerminalStore.getState();
         const target = evt.target === 'all' ? 'all' : 'active';
         const count =
           evt.kind === 'snippet'
-            ? term.injectSnippetToTarget(
+            ? await term.injectSnippetToTarget(
                 target,
                 evt.relPath,
                 evt.startLine,
                 evt.endLine,
                 evt.code ?? '',
               )
-            : term.injectLineRefToTarget(
+            : await term.injectLineRefToTarget(
                 target,
                 evt.relPath,
                 evt.absPath,
@@ -597,11 +597,12 @@ function WorkspaceApp() {
             useTerminalStore.getState().openSshSession(targetHost, 'tab');
           });
       }),
-      onRemoteSendToLocalAi((evt) => {
+      onRemoteSendToLocalAi(async (evt) => {
         const snippet = `# ${evt.sourceHostName}: ${evt.relPath}\n${evt.text}`;
-        const sent = useTerminalStore.getState().sendBracketedTextToActivePane(snippet);
+        const { sent } = await useTerminalStore.getState().injectDraftToTarget('active', snippet);
         if (!sent) {
           useDraftStore.getState().openDraft(snippet);
+          return;
         }
         showToast(translate()('sftp.sentToLocalAiToast'), 'info');
       }),
@@ -642,8 +643,7 @@ function WorkspaceApp() {
       onWindowFileDrop((paths, position) => {
         const firstPath = paths[0];
         if (!firstPath) return;
-        // Peer Link modal routes dropped files to the device under the cursor instead.
-        if (usePeerLinkStore.getState().modalOpen) return;
+        if (usePeerLinkStore.getState().modalOpen || routeDialogueDrop(paths, position)) return;
         const ws = useWorkspaceStore.getState();
         if (ws.workspaceKind === 'remote-sftp' || ws.workspaceKind === 'ssh-workbench') {
           const hostId =

@@ -20,12 +20,6 @@ pub async fn window_get_boot_context(
 ) -> Result<WindowBootContext, AppError> {
     let window_label = window.label();
     let home_dir = resolve_home_dir();
-    let cfg = state.config_service.clone();
-    let last_project_path =
-        tauri::async_runtime::spawn_blocking(move || cfg.latest_existing_project_path())
-            .await
-            .map_err(|err| AppError::new(ErrorCode::ConfigIoError, err.to_string()))??;
-
     let (pending_project_path, pending_scratch, pending_ssh_host) = if window_label == "main" {
         let mut pending = state.platform.take_pending_and_mark_booted().into_iter();
         let first = pending.next();
@@ -66,19 +60,38 @@ pub async fn window_get_boot_context(
 
     Ok(WindowBootContext {
         home_dir,
-        last_project_path,
         pending_project_path,
         pending_scratch,
         pending_ssh_host,
     })
 }
 
-#[tauri::command]
-pub fn window_open_scratch(
-    app: AppHandle,
-    cwd: Option<String>,
-) -> Result<WindowOpenScratchResult, AppError> {
-    quick_terminal::open_scratch_window(&app, cwd.as_deref())
+// WebView2 must leave the IPC callback before waiting for window creation.
+// Keep singleton locks and UI waits off async workers, retaining the original
+// synchronous command dispatch on platforms without WebView2.
+macro_rules! window_command {
+    (fn $name:ident($($arg:ident: $ty:ty),* $(,)?) -> $result:ty $body:block) => {
+        #[cfg(windows)]
+        #[tauri::command]
+        pub async fn $name($($arg: $ty),*) -> $result {
+            tauri::async_runtime::spawn_blocking(move || $body)
+                .await
+                .map_err(|err| AppError::new(ErrorCode::InternalError, err.to_string()))?
+        }
+
+        #[cfg(not(windows))]
+        #[tauri::command]
+        pub fn $name($($arg: $ty),*) -> $result $body
+    };
+}
+
+window_command! {
+    fn window_open_scratch(
+        app: AppHandle,
+        cwd: Option<String>,
+    ) -> Result<WindowOpenScratchResult, AppError> {
+        quick_terminal::open_scratch_window(&app, cwd.as_deref())
+    }
 }
 
 #[tauri::command]
@@ -100,6 +113,7 @@ pub fn window_mark_scratch(
     state
         .window_registry
         .set_kind(label, crate::contracts::WorkspaceKind::ScratchHome);
+    state.ide_bridge.remove_window(label);
     if cwd.is_some() {
         state.window_registry.set_scratch_cwd(label, cwd.as_deref());
     }
@@ -107,9 +121,10 @@ pub fn window_mark_scratch(
     Ok(())
 }
 
-#[tauri::command]
-pub fn window_open_db_workbench(app: AppHandle) -> Result<WindowOpenDbWorkbenchResult, AppError> {
-    quick_terminal::open_db_workbench_window(&app)
+window_command! {
+    fn window_open_db_workbench(app: AppHandle) -> Result<WindowOpenDbWorkbenchResult, AppError> {
+        quick_terminal::open_db_workbench_window(&app)
+    }
 }
 
 #[tauri::command]
@@ -123,16 +138,18 @@ pub fn window_mark_db_workbench(
         window.label(),
         crate::contracts::WorkspaceKind::DatabaseWorkbench,
     );
+    state.ide_bridge.remove_window(window.label());
     crate::sync_live_window_session(&app);
     Ok(())
 }
 
-#[tauri::command]
-pub fn window_open_ssh_workbench(
-    app: AppHandle,
-    focus_host_id: Option<String>,
-) -> Result<WindowOpenSshWorkbenchResult, AppError> {
-    quick_terminal::open_ssh_workbench_window(&app, focus_host_id.as_deref())
+window_command! {
+    fn window_open_ssh_workbench(
+        app: AppHandle,
+        focus_host_id: Option<String>,
+    ) -> Result<WindowOpenSshWorkbenchResult, AppError> {
+        quick_terminal::open_ssh_workbench_window(&app, focus_host_id.as_deref())
+    }
 }
 
 #[tauri::command]
@@ -146,6 +163,7 @@ pub fn window_mark_ssh_workbench(
         window.label(),
         crate::contracts::WorkspaceKind::SshWorkbench,
     );
+    state.ide_bridge.remove_window(window.label());
     crate::sync_live_window_session(&app);
     Ok(())
 }
@@ -188,9 +206,10 @@ pub async fn platform_get_status(state: State<'_, AppState>) -> Result<PlatformS
     .map_err(|err| AppError::new(ErrorCode::FsError, err.to_string()))
 }
 
-#[tauri::command]
-pub fn platform_quick_terminal_toggle(app: AppHandle) -> Result<bool, AppError> {
-    quick_terminal::toggle_quick_terminal(&app)
+window_command! {
+    fn platform_quick_terminal_toggle(app: AppHandle) -> Result<bool, AppError> {
+        quick_terminal::toggle_quick_terminal(&app)
+    }
 }
 
 #[tauri::command]
@@ -199,12 +218,13 @@ pub fn platform_quick_terminal_hide(app: AppHandle) -> Result<(), AppError> {
     Ok(())
 }
 
-#[tauri::command]
-pub fn platform_quick_terminal_promote(
-    app: AppHandle,
-    cwd: Option<String>,
-) -> Result<WindowOpenScratchResult, AppError> {
-    quick_terminal::promote_quick_terminal(&app, cwd.as_deref())
+window_command! {
+    fn platform_quick_terminal_promote(
+        app: AppHandle,
+        cwd: Option<String>,
+    ) -> Result<WindowOpenScratchResult, AppError> {
+        quick_terminal::promote_quick_terminal(&app, cwd.as_deref())
+    }
 }
 
 #[tauri::command]
@@ -248,29 +268,22 @@ pub async fn platform_uninstall_finder_action() -> Result<FinderActionStatus, Ap
 }
 
 #[tauri::command]
-pub fn ide_bridge_sync_context(
+pub async fn ide_bridge_sync_context(
     window: tauri::Window,
     state: State<'_, AppState>,
     mut req: IdeContextSyncRequest,
 ) -> Result<(), AppError> {
+    use tauri::Manager;
     req.window_label = window.label().to_string();
-    if let Some(ref root) = req.project_root.clone() {
-        if !root.trim().is_empty()
-            && state
-                .window_registry
-                .authorize_project_root(window.label(), root)
-                .is_err()
-        {
-            req.project_root = None;
-            req.active_file = None;
-            req.selection = None;
-            req.selected_text = None;
-            req.open_tabs.clear();
-            req.diagnostics.clear();
-        }
-    }
-    state.ide_bridge.sync_context(req);
-    Ok(())
+    let revision = state.ide_bridge.begin_sync(&req.window_label)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = window.state::<AppState>();
+        state
+            .ide_bridge
+            .sync_context(req, revision, &state.window_registry)
+    })
+    .await
+    .map_err(|err| AppError::new(ErrorCode::InternalError, err.to_string()))?
 }
 
 #[tauri::command]

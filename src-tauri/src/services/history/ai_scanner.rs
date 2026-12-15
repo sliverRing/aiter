@@ -3,27 +3,24 @@ use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::UNIX_EPOCH;
 
 use rusqlite::{params, Connection, OpenFlags};
 use serde_json::Value;
 
 use crate::contracts::{
-    AiSessionBindRequest, AiSessionDetail, AiSessionMessage, AiSessionSummary, HistoryScope,
-    SessionCliKind,
+    AiSessionDetail, AiSessionMessage, AiSessionSummary, HistoryScope, SessionCliKind,
 };
 use crate::error::{AppError, ErrorCode};
 use crate::services::platform::{background_command, canonicalize_clean};
-use crate::services::pty_service::agy_log_path_for_pty;
 
 use super::ai_parsers::{clean_single_line, cwd_matches_root, parse_session_file, truncate_chars};
 use super::ai_parsers_extra::{
-    extract_active_agy_conversation_from_log, load_antigravity_hints, parse_antigravity_jsonl,
-    read_opencode_session_messages, summarize_opencode_messages,
+    load_antigravity_hints, open_opencode, parse_antigravity_jsonl, read_opencode_session_messages,
+    summarize_opencode_messages,
 };
 use super::db::{build_fts_query, map_sqlite_err};
 
-const MAX_SCAN_FILES: usize = 500;
+use super::transcripts::{recent_transcripts, Transcript};
 
 pub fn cli_kind_str(kind: SessionCliKind) -> &'static str {
     match kind {
@@ -79,51 +76,7 @@ pub fn resolve_git_worktree_roots(project_root: &str, path_env: Option<&str>) ->
     roots
 }
 
-fn file_mtime_secs(path: &Path) -> i64 {
-    fs::metadata(path)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .and_then(|d| i64::try_from(d.as_secs()).ok())
-        .unwrap_or(0)
-}
-
-fn collect_files_recursive(
-    dir: &Path,
-    depth: usize,
-    cli_type: SessionCliKind,
-    out: &mut Vec<(SessionCliKind, PathBuf, i64)>,
-) {
-    if !dir.is_dir() {
-        return;
-    }
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(ftype) = entry.file_type() else {
-            continue;
-        };
-        if ftype.is_dir() {
-            if depth > 0 {
-                collect_files_recursive(&path, depth - 1, cli_type, out);
-            }
-            continue;
-        }
-        if !ftype.is_file() {
-            continue;
-        }
-        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-        if ext != "jsonl" {
-            continue;
-        }
-        let mtime = file_mtime_secs(&path);
-        out.push((cli_type, path, mtime));
-    }
-}
-
-fn row_to_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<AiSessionSummary> {
+pub(super) fn row_to_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<AiSessionSummary> {
     let cli_raw: String = row.get(1)?;
     let msg_cnt: i64 = row.get(7)?;
     let archived_path: Option<String> = row.get(8)?;
@@ -214,24 +167,6 @@ pub fn load_codex_title_map(home_dir: &Path) -> HashMap<String, String> {
     map
 }
 
-fn collect_antigravity_transcripts(home_dir: &Path, out: &mut Vec<(SessionCliKind, PathBuf, i64)>) {
-    let brain_dir = home_dir.join(".gemini/antigravity-cli/brain");
-    let Ok(entries) = fs::read_dir(&brain_dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let conv_dir = entry.path();
-        if !conv_dir.is_dir() {
-            continue;
-        }
-        let transcript = conv_dir.join(".system_generated/logs/transcript.jsonl");
-        if transcript.is_file() {
-            let mtime = file_mtime_secs(&transcript);
-            out.push((SessionCliKind::Antigravity, transcript, mtime));
-        }
-    }
-}
-
 pub struct StagedAiSessionUpsert {
     pub row_id: String,
     pub cli_str: String,
@@ -244,6 +179,9 @@ pub struct StagedAiSessionUpsert {
     pub source_path: String,
     pub updated_at: String,
     pub source_mtime: i64,
+    file_stamp: Option<String>,
+    prompt_digest: Vec<u8>,
+    created_ms: Option<i64>,
 }
 
 fn deletion_epoch(conn: &Connection) -> Result<i64, AppError> {
@@ -253,21 +191,40 @@ fn deletion_epoch(conn: &Connection) -> Result<i64, AppError> {
 
 pub struct AiScanSnapshot {
     pub deletion_epoch: i64,
-    pub known_mtimes: HashMap<String, i64>,
+    pub known_files: HashMap<String, (i64, String)>,
+    opencode: HashMap<String, HashMap<String, i64>>,
     pub deleted_keys: HashSet<(String, String)>,
 }
 
 pub fn load_scan_snapshot(conn: &Connection) -> Result<AiScanSnapshot, AppError> {
     let deletion_epoch = deletion_epoch(conn)?;
-    let mut known_mtimes = HashMap::new();
-    if let Ok(mut stmt) =
-        conn.prepare("SELECT source_path, source_mtime FROM ai_sessions WHERE cwd != ''")
-    {
-        if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
-        {
-            for (src, mt) in rows.flatten() {
-                known_mtimes.insert(src, mt);
-            }
+    let mut known_files = HashMap::new();
+    let mut opencode = HashMap::<String, HashMap<String, i64>>::new();
+    let mut stmt = conn
+        .prepare(
+            "SELECT s.source_path, s.source_mtime, s.session_id, s.cli_type, f.stamp
+         FROM ai_sessions s JOIN ai_binding_evidence e ON s.id=e.id
+         LEFT JOIN ai_file_stamps f ON s.id = f.id
+         WHERE s.cwd != '' OR s.cli_type = 'opencode'",
+        )
+        .map_err(|err| map_sqlite_err(&err))?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, Option<String>>(4)?,
+            ))
+        })
+        .map_err(|err| map_sqlite_err(&err))?;
+    for row in rows {
+        let (src, mt, sid, cli, stamp) = row.map_err(|err| map_sqlite_err(&err))?;
+        if cli == "opencode" {
+            opencode.entry(src).or_default().insert(sid, mt);
+        } else if let Some(stamp) = stamp {
+            known_files.insert(src, (mt, stamp));
         }
     }
     let mut deleted_keys = HashSet::new();
@@ -282,7 +239,8 @@ pub fn load_scan_snapshot(conn: &Connection) -> Result<AiScanSnapshot, AppError>
     }
     Ok(AiScanSnapshot {
         deletion_epoch,
-        known_mtimes,
+        known_files,
+        opencode,
         deleted_keys,
     })
 }
@@ -292,34 +250,23 @@ pub fn collect_changed_ai_sessions(
     snap: &AiScanSnapshot,
 ) -> Vec<StagedAiSessionUpsert> {
     let mut out = Vec::new();
-    let mut candidates = Vec::new();
-    collect_files_recursive(
-        &home_dir.join(".claude/projects"),
-        2,
-        SessionCliKind::Claude,
-        &mut candidates,
-    );
-    collect_files_recursive(
-        &home_dir.join(".codex/sessions"),
-        4,
-        SessionCliKind::Codex,
-        &mut candidates,
-    );
-    collect_files_recursive(
-        &home_dir.join(".codex/archived_sessions"),
-        4,
-        SessionCliKind::Codex,
-        &mut candidates,
-    );
-    collect_antigravity_transcripts(home_dir, &mut candidates);
-    candidates.sort_by_key(|a| std::cmp::Reverse(a.2));
-    candidates.truncate(MAX_SCAN_FILES);
-
+    let candidates = recent_transcripts(home_dir);
     let codex_titles = load_codex_title_map(home_dir);
     let agy_hints = load_antigravity_hints(home_dir);
-    for (cli_type, path, mtime) in candidates {
+    for Transcript {
+        cli: cli_type,
+        path,
+        modified,
+        stamp,
+    } in candidates
+    {
+        let mtime = i64::try_from(modified.as_secs()).unwrap_or(i64::MAX);
         let source_str = path.to_string_lossy().to_string();
-        if snap.known_mtimes.get(&source_str) == Some(&mtime) {
+        if snap
+            .known_files
+            .get(&source_str)
+            .is_some_and(|(mt, fingerprint)| *mt == mtime && fingerprint == &stamp)
+        {
             continue;
         }
         let parsed_opt = if cli_type == SessionCliKind::Antigravity {
@@ -338,7 +285,15 @@ pub fn collect_changed_ai_sessions(
             continue;
         }
         let row_id = format!("{cli_str}:{}", parsed.session_id);
+        let last_prompt = parsed
+            .messages
+            .iter()
+            .rev()
+            .find(|m| m.role == "user" && !m.is_injected)
+            .map_or_default(|m| truncate_chars(&clean_single_line(&m.content), 96));
         out.push(StagedAiSessionUpsert {
+            prompt_digest: super::ai_binding::prompt_digest(&last_prompt),
+            created_ms: parsed.created_ms,
             row_id,
             cli_str,
             session_id: parsed.session_id,
@@ -350,15 +305,11 @@ pub fn collect_changed_ai_sessions(
             source_path: source_str,
             updated_at: parsed.updated_at,
             source_mtime: mtime,
+            file_stamp: Some(stamp),
         });
     }
 
-    collect_opencode_upserts(home_dir, &mut out);
-    out.retain(|item| {
-        !snap
-            .deleted_keys
-            .contains(&(item.cli_str.clone(), item.session_id.clone()))
-    });
+    collect_opencode_upserts(home_dir, snap, &mut out);
     out
 }
 
@@ -415,6 +366,21 @@ pub fn apply_staged_ai_sessions(
         )
         .map_err(|err| map_sqlite_err(&err))?;
         tx.execute(
+            "INSERT INTO ai_binding_evidence(id,prompt_digest,created_ms)
+            VALUES (?1,?2,?3) ON CONFLICT(id) DO UPDATE SET
+            prompt_digest=excluded.prompt_digest,created_ms=excluded.created_ms",
+            params![item.row_id, item.prompt_digest, item.created_ms],
+        )
+        .map_err(|err| map_sqlite_err(&err))?;
+        if let Some(stamp) = &item.file_stamp {
+            tx.execute(
+                "INSERT INTO ai_file_stamps (id,stamp) VALUES (?1,?2)
+                ON CONFLICT(id) DO UPDATE SET stamp = excluded.stamp",
+                params![item.row_id, stamp],
+            )
+            .map_err(|err| map_sqlite_err(&err))?;
+        }
+        tx.execute(
             "DELETE FROM ai_sessions_fts WHERE id = ?1",
             params![item.row_id],
         )
@@ -436,7 +402,62 @@ pub fn scan_ai_sessions(conn: &mut Connection, home_dir: &Path) -> Result<u32, A
     apply_staged_ai_sessions(conn, snap.deletion_epoch, &staged)
 }
 
-fn collect_opencode_upserts(home_dir: &Path, out: &mut Vec<StagedAiSessionUpsert>) {
+// Both native OpenCode schemas can coexist in one database. The v2 row
+// owns an ID even if an older row with the same ID has a newer timestamp.
+fn opencode_index_sql(conn: &Connection) -> Option<String> {
+    let mut sources = Vec::new();
+    let v2 = conn
+        .prepare("SELECT id, directory, title, time_updated, time_created FROM session_v2 LIMIT 0")
+        .is_ok();
+    if v2 {
+        // In the native v2 format parent_id identifies agent children. A user
+        // session can have its own history origin and still be independently resumable.
+        let filter = if conn
+            .prepare("SELECT parent_id FROM session_v2 LIMIT 0")
+            .is_ok()
+        {
+            "WHERE parent_id IS NULL OR parent_id=''"
+        } else {
+            ""
+        };
+        sources.push(format!(
+            "SELECT time_created, id, directory, title, time_updated, 1 FROM session_v2 {filter}"
+        ));
+    }
+    if conn
+        .prepare("SELECT id, directory, title, time_updated FROM session LIMIT 0")
+        .is_ok()
+    {
+        let created = if conn
+            .prepare("SELECT time_created FROM session LIMIT 0")
+            .is_ok()
+        {
+            "time_created"
+        } else {
+            "NULL"
+        };
+        let filter = if v2 {
+            "WHERE NOT EXISTS (SELECT 1 FROM session_v2 v WHERE v.id=session.id)"
+        } else {
+            ""
+        };
+        sources.push(format!(
+            "SELECT {created}, id, directory, title, time_updated, 0 FROM session {filter}"
+        ));
+    }
+    (!sources.is_empty()).then(|| {
+        format!(
+            "{} ORDER BY time_updated DESC LIMIT 60",
+            sources.join(" UNION ALL ")
+        )
+    })
+}
+
+fn collect_opencode_upserts(
+    home_dir: &Path,
+    snap: &AiScanSnapshot,
+    out: &mut Vec<StagedAiSessionUpsert>,
+) {
     let mut candidate_dirs = vec![home_dir.join(".local/share/opencode")];
     if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
         let win_dir = PathBuf::from(local_app_data).join("opencode");
@@ -444,7 +465,6 @@ fn collect_opencode_upserts(home_dir: &Path, out: &mut Vec<StagedAiSessionUpsert
             candidate_dirs.push(win_dir);
         }
     }
-    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     for base in candidate_dirs {
         if !base.is_dir() {
             continue;
@@ -458,30 +478,41 @@ fn collect_opencode_upserts(home_dir: &Path, out: &mut Vec<StagedAiSessionUpsert
             if !path.is_file() || (ext != "db" && ext != "sqlite") {
                 continue;
             }
-            let Ok(oc_conn) = Connection::open_with_flags(&path, flags) else {
+            let Ok(oc_conn) = open_opencode(&path) else {
                 continue;
             };
-            let _ = oc_conn.busy_timeout(std::time::Duration::from_millis(1500));
-            let Ok(mut stmt) = oc_conn.prepare(
-                "SELECT id, COALESCE(directory, ''), COALESCE(title, 'OpenCode session'), COALESCE(time_updated, 0)
-                 FROM session ORDER BY time_updated DESC LIMIT 60",
-            ) else {
+            let Some(sql) = opencode_index_sql(&oc_conn) else {
+                continue;
+            };
+            let Ok(mut stmt) = oc_conn.prepare(&sql) else {
                 continue;
             };
             let Ok(rows) = stmt.query_map([], |r| {
                 Ok((
-                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<i64>>(0)?,
                     r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, i64>(3)?,
+                    r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                    r.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                    r.get::<_, Option<i64>>(4)?.unwrap_or_default(),
+                    r.get::<_, bool>(5)?,
                 ))
             }) else {
                 continue;
             };
             let src_str = path.to_string_lossy().to_string();
             for row in rows.flatten() {
-                let (sid, cwd, title, ts_ms) = row;
-                if sid.trim().is_empty() {
+                let (created_ms, sid, cwd, title, ts_ms, v2) = row;
+                if sid.trim().is_empty()
+                    || snap
+                        .deleted_keys
+                        .contains(&("opencode".to_string(), sid.clone()))
+                    || (ts_ms > 0
+                        && snap
+                            .opencode
+                            .get(&src_str)
+                            .and_then(|sessions| sessions.get(&sid))
+                            == Some(&ts_ms))
+                {
                     continue;
                 }
                 let secs = if ts_ms > 10_000_000_000 {
@@ -491,8 +522,11 @@ fn collect_opencode_upserts(home_dir: &Path, out: &mut Vec<StagedAiSessionUpsert
                 };
                 let updated_at = chrono::DateTime::<chrono::Utc>::from_timestamp(secs, 0)
                     .map_or_else(|| chrono::Utc::now().to_rfc3339(), |dt| dt.to_rfc3339());
-                let oc_msgs = read_opencode_session_messages(&path, &sid);
-                let (clean_title, preview, msg_cnt) = summarize_opencode_messages(&title, &oc_msgs);
+                let Ok((clean_title, preview, msg_cnt, last_prompt)) =
+                    summarize_opencode_messages(&oc_conn, &sid, &title, v2)
+                else {
+                    continue;
+                };
                 out.push(StagedAiSessionUpsert {
                     row_id: format!("opencode:{sid}"),
                     cli_str: "opencode".to_string(),
@@ -505,6 +539,9 @@ fn collect_opencode_upserts(home_dir: &Path, out: &mut Vec<StagedAiSessionUpsert
                     source_path: src_str.clone(),
                     updated_at,
                     source_mtime: ts_ms,
+                    file_stamp: None,
+                    prompt_digest: super::ai_binding::prompt_digest(&last_prompt),
+                    created_ms,
                 });
             }
         }
@@ -723,159 +760,4 @@ pub fn toggle_pin_ai_session(
         row_to_summary,
     )
     .map_err(|err| map_sqlite_err(&err))
-}
-
-fn query_exact_session(
-    conn: &Connection,
-    cli_type: SessionCliKind,
-    session_id: &str,
-) -> Result<Option<AiSessionSummary>, AppError> {
-    let cli_str = cli_kind_str(cli_type);
-    let mut stmt = conn
-        .prepare(
-            "SELECT id, cli_type, session_id, cwd, git_branch, title, preview, message_count, archived_path, pinned, updated_at
-             FROM ai_sessions WHERE cli_type = ?1 AND session_id = ?2 LIMIT 1",
-        )
-        .map_err(|err| map_sqlite_err(&err))?;
-    let mut rows = stmt
-        .query_map(params![cli_str, session_id], row_to_summary)
-        .map_err(|err| map_sqlite_err(&err))?;
-    rows.next().transpose().map_err(|err| map_sqlite_err(&err))
-}
-
-fn normalize_prompt_match_key(raw: &str) -> String {
-    clean_single_line(raw)
-        .to_lowercase()
-        .chars()
-        .take(28)
-        .collect()
-}
-
-#[allow(clippy::too_many_lines)]
-pub fn bind_pane_ai_session(
-    conn: &mut Connection,
-    home_dir: &Path,
-    temp_root: &Path,
-    req: &AiSessionBindRequest,
-) -> Result<Option<AiSessionSummary>, AppError> {
-    let _ = scan_ai_sessions(conn, home_dir);
-
-    // 1. Authoritative per-PTY Antigravity `--log-file` conversation tracking.
-    if req.cli_type == SessionCliKind::Antigravity {
-        if let Some(pty_id) = req
-            .pty_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            if let Some(log_path) = agy_log_path_for_pty(temp_root, pty_id) {
-                if log_path.is_file() {
-                    let Some(active_cid) = extract_active_agy_conversation_from_log(&log_path)
-                    else {
-                        return Ok(None);
-                    };
-                    if let Some(existing) =
-                        query_exact_session(conn, SessionCliKind::Antigravity, &active_cid)?
-                    {
-                        return Ok(Some(existing));
-                    }
-                    let hints = load_antigravity_hints(home_dir);
-                    let hint = hints.get(&active_cid);
-                    let fallback_title = req
-                        .prompt_hint
-                        .as_deref()
-                        .map(clean_single_line)
-                        .filter(|s| !s.is_empty())
-                        .or_else(|| hint.and_then(|h| h.title.clone()))
-                        .unwrap_or_else(|| "Antigravity".to_string());
-                    let title = truncate_chars(&fallback_title, 96);
-                    let resolved_cwd = hint
-                        .and_then(|h| h.cwd.clone())
-                        .filter(|c| !c.is_empty())
-                        .unwrap_or_else(|| req.cwd.clone());
-                    return Ok(Some(AiSessionSummary {
-                        id: format!("antigravity:{active_cid}"),
-                        cli_type: SessionCliKind::Antigravity,
-                        session_id: active_cid,
-                        cwd: resolved_cwd,
-                        git_branch: None,
-                        title: title.clone(),
-                        preview: title,
-                        message_count: 1,
-                        pinned: false,
-                        archived: false,
-                        updated_at: chrono::Utc::now().to_rfc3339(),
-                    }));
-                }
-            }
-        }
-    }
-
-    // 2. Authoritative pre-assigned session UUID (e.g. Claude `--session-id <uuid>`).
-    if let Some(expected_id) = req
-        .expected_session_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        return query_exact_session(conn, req.cli_type, expected_id);
-    }
-
-    // 3. CWD + spawn-time fence + excluded sibling IDs + prompt similarity ranking.
-    let cli_str = cli_kind_str(req.cli_type);
-    let mut stmt = conn
-        .prepare(
-            "SELECT id, cli_type, session_id, cwd, git_branch, title, preview, message_count, archived_path, pinned, updated_at, source_mtime
-             FROM ai_sessions
-             WHERE cli_type = ?1
-             ORDER BY updated_at DESC
-             LIMIT 60",
-        )
-        .map_err(|err| map_sqlite_err(&err))?;
-    let rows = stmt
-        .query_map(params![cli_str], |r| {
-            Ok((row_to_summary(r)?, r.get::<_, i64>(11)?))
-        })
-        .map_err(|err| map_sqlite_err(&err))?;
-
-    let min_mtime_secs = req.spawned_after_ms.map(|ms| (ms / 1000).saturating_sub(2));
-    let prompt_key = req
-        .prompt_hint
-        .as_deref()
-        .map(normalize_prompt_match_key)
-        .filter(|k| !k.is_empty());
-
-    let mut candidates: Vec<(bool, i64, AiSessionSummary)> = Vec::new();
-    for (summary, raw_mtime) in rows.flatten() {
-        if !cwd_matches_root(&summary.cwd, &req.cwd) {
-            continue;
-        }
-        if req
-            .exclude_session_ids
-            .iter()
-            .any(|ex| ex.trim() == summary.session_id)
-        {
-            continue;
-        }
-        let mtime_secs = if raw_mtime > 10_000_000_000 {
-            raw_mtime / 1000
-        } else {
-            raw_mtime
-        };
-        if let Some(min_secs) = min_mtime_secs {
-            if mtime_secs < min_secs {
-                continue;
-            }
-        }
-        let prompt_matched = prompt_key.as_ref().is_some_and(|key| {
-            let title_norm = normalize_prompt_match_key(&summary.title);
-            let prev_norm = normalize_prompt_match_key(&summary.preview);
-            (!title_norm.is_empty() && (title_norm.contains(key) || key.contains(&title_norm)))
-                || (!prev_norm.is_empty() && (prev_norm.contains(key) || key.contains(&prev_norm)))
-        });
-        candidates.push((prompt_matched, mtime_secs, summary));
-    }
-
-    candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
-    Ok(candidates.into_iter().next().map(|(_, _, s)| s))
 }

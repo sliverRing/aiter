@@ -253,3 +253,72 @@ fn cancel_window_clears_external_id_mappings_and_cancel_returns_window() -> Resu
     assert!(rev.cancelled);
     Ok(())
 }
+
+#[test]
+fn cancelled_answers_discard_content_and_never_grant() -> Result<(), String> {
+    use crate::contracts::{OmniAttachmentScope, OmniDialogueAttachment};
+    let broker = OmniDialogueBroker::new();
+    for cancelled in [true, false] {
+        let rx = broker
+            .register_ask_with_scope("draft", "main", Some("scope"))
+            .map_err(|err| format!("{err:?}"))?;
+        broker
+            .resolve_ask(OmniDialogueReplyRequest {
+                request_id: "draft".into(),
+                approved: cancelled,
+                cancelled,
+                grant_for_session: true,
+                text: Some("  first\nsecond  ".into()),
+                attachments: vec![OmniDialogueAttachment {
+                    scope: OmniAttachmentScope::Project,
+                    path: "README.md".into(),
+                    start_line: Some(3),
+                    end_line: Some(5),
+                }],
+                selected_option_id: cancelled.then(|| "allow".into()),
+                ..Default::default()
+            })
+            .map_err(|err| format!("{err:?}"))?;
+        let received = rx
+            .recv_timeout(Duration::from_secs(1))
+            .map_err(|err| err.to_string())?;
+        assert_eq!(received.cancelled, cancelled);
+        assert!(!received.approved);
+        assert!(!received.granted_for_session);
+        assert!(!broker.has_session_grant("main", "scope"));
+        assert!(received.selected_option_id.is_none());
+        assert_eq!(received.selected_option_ids, Vec::<String>::new());
+        if cancelled {
+            assert!(received.attachments.is_empty());
+            assert!(received.text.is_none());
+        } else {
+            assert_eq!(received.text.as_deref(), Some("  first\nsecond  "));
+            assert_eq!(received.attachments.len(), 1);
+            let value = serde_json::to_value(received).map_err(|err| err.to_string())?;
+            assert_eq!(value["attachments"][0]["scope"], "project");
+            assert_eq!(value["attachments"][0]["startLine"], 3);
+            assert_eq!(value["attachments"][0]["endLine"], 5);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn expired_receiver_does_not_cache_grants() -> Result<(), String> {
+    let broker = OmniDialogueBroker::new();
+    drop(
+        broker
+            .register_ask_with_scope("gone", "main", Some("scope"))
+            .map_err(|err| format!("{err:?}"))?,
+    );
+    assert!(broker
+        .resolve_ask(OmniDialogueReplyRequest {
+            request_id: "gone".into(),
+            approved: true,
+            grant_for_session: true,
+            ..Default::default()
+        })
+        .is_err());
+    assert!(!broker.has_session_grant("main", "scope"));
+    Ok(())
+}

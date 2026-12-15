@@ -81,19 +81,17 @@ export function useOmniMirrorSync(): void {
       const projectRoot = ws.projectRoot;
       const getDiagnostics =
         projectRoot && ws.workspaceKind === 'local-project'
-          ? (relPath: string): IdeDiagnosticItem[] =>
-              lspClient.getCachedDiagnostics(projectRoot, relPath).flatMap((raw) =>
-                raw.message
-                  ? [
-                      {
-                        relPath,
-                        line: (raw.range?.start.line ?? 0) + 1,
-                        severity: mapDiagSeverity(raw.severity),
-                        message: raw.message,
-                      },
-                    ]
-                  : [],
-              )
+          ? function* diagnostics(relPath: string): IterableIterator<IdeDiagnosticItem> {
+              for (const raw of lspClient.getCachedDiagnostics(projectRoot, relPath)) {
+                if (!raw.message) continue;
+                yield {
+                  relPath,
+                  line: (raw.range?.start.line ?? 0) + 1,
+                  severity: mapDiagSeverity(raw.severity),
+                  message: raw.message,
+                };
+              }
+            }
           : undefined;
 
       const basePayload = buildOmniWindowMirrorPayload({

@@ -81,7 +81,7 @@ impl OmniDispatcher {
         };
         let lookup = match self
             .pty_manager
-            .lookup_command_by_id(pty_id, command_id, 200)
+            .lookup_command_by_id(pty_id, command_id, 20)
         {
             Ok(lookup) => lookup,
             Err(err) if err.code == ErrorCode::PtyNotFound => return Ok(Some(exited_result())),
@@ -163,8 +163,9 @@ impl OmniDispatcher {
         params: PaneWaitParams<'_>,
     ) -> Result<OmniPaneWaitResult, String> {
         let regex = params.pattern.and_then(|p| Regex::new(p).ok());
-        let (_, initial_pane) = self
-            .find_pane_snapshot(pane_id)
+        let initial_pane = self
+            .mirror
+            .wait_snapshot(self.pty_manager.as_ref(), pane_id)
             .ok_or_else(|| format!("PANE_NOT_FOUND: Pane `{pane_id}` does not exist"))?;
         let mut cursor = self.resolve_initial_wait_cursor(pane_id, &params, &initial_pane);
         let deadline = Instant::now() + Duration::from_secs(params.timeout_secs);
@@ -174,7 +175,9 @@ impl OmniDispatcher {
             if params.cancel.load(Ordering::Acquire) {
                 return Err("CANCELLED: Request cancelled by caller".to_string());
             }
-            let pane_opt = self.find_pane_snapshot(pane_id).map(|(_, p)| p);
+            let pane_opt = self
+                .mirror
+                .wait_snapshot(self.pty_manager.as_ref(), pane_id);
             let mut matched_line: Option<String> = None;
 
             if params.until == "command" {
@@ -205,17 +208,9 @@ impl OmniDispatcher {
                 }
             }
 
-            let runtime_dead = pane_opt
-                .as_ref()
-                .and_then(|p| p.pty_id.as_deref())
-                .is_some_and(|id| {
-                    self.pty_manager
-                        .inspect_runtime(id)
-                        .is_some_and(|rt| rt.status == PaneStatus::Exited)
-                });
             let pane_exited = pane_opt
                 .as_ref()
-                .is_none_or(|p| p.status == PaneStatus::Exited || runtime_dead);
+                .is_none_or(|p| p.status == PaneStatus::Exited);
 
             let matched = match (params.until, pane_opt.as_ref()) {
                 ("pattern", _) => matched_line.is_some(),

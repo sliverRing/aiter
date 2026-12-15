@@ -16,6 +16,7 @@ struct Capture {
     args: Vec<String>,
     bootstrap: bool,
     tty: bool,
+    size: [u16; 2],
     input: String,
 }
 
@@ -93,6 +94,15 @@ fn run_session(
         wait_for(&project.join("ready"))?;
         send(b"hello Aiter\r")?;
         let initial = read_capture(&project.join("initial"))?;
+        for (cols, rows) in [(96, 30), (132, 42), (103, 35)] {
+            pair.master
+                .resize(PtySize {
+                    cols,
+                    rows,
+                    ..PtySize::default()
+                })
+                .map_err(|error| io::Error::other(error.to_string()))?;
+        }
         send(b"node.exe capture.cjs returned\r")?;
         Ok((initial, read_capture(&project.join("returned"))?))
     })();
@@ -123,6 +133,7 @@ const dir = process.env.AITER_TEST_OUTPUT;
 function record(input) {
     const file = path.join(dir, name);
     fs.writeFileSync(file + '.tmp', JSON.stringify({ cwd: process.cwd(), args, input,
+        size: process.stdout.getWindowSize(),
         tty: Boolean(process.stdin.isTTY && process.stdout.isTTY),
         bootstrap: Object.keys(process.env).some(key => key.startsWith('AITER_PTY_')) }));
     fs.renameSync(file + '.tmp', file);
@@ -179,6 +190,7 @@ if (name === 'initial') {
             let (initial, returned) = run_session(command, &project)?;
             assert_eq!(initial.args, expected, "{shell} / {program}");
             assert!(initial.tty && returned.tty, "{shell} / {program}");
+            assert_eq!(returned.size, [103, 35], "{shell} / {program}");
             assert_eq!(initial.input, "hello Aiter");
             assert!(!initial.bootstrap);
             assert!(!returned.bootstrap);

@@ -59,7 +59,6 @@ vi.mock('@/core/ipc', () => ({
   historyHotExitLoad: ipcMocks.historyHotExitLoad,
   ptyKill: vi.fn(() => Promise.resolve()),
   ptyWrite: vi.fn(() => Promise.resolve()),
-  ptyWriteBatch: vi.fn(() => Promise.resolve()),
   windowNotify: vi.fn(() => Promise.resolve()),
   settingsSave: vi.fn(() => Promise.resolve()),
   openExternalUrl: vi.fn(() => Promise.resolve()),
@@ -406,7 +405,7 @@ describe('usePeekStore', () => {
       scope: 'worktree',
     });
     await usePeekStore.getState().openFile('src/d.ts', { mode: 'diff', diffScope: 'worktree' });
-    expect(ipcMocks.gitDiffFile).toHaveBeenCalledWith('/repo/aiter', 'src/d.ts', 'worktree');
+    expect(ipcMocks.gitDiffFile).toHaveBeenCalledWith('/repo/aiter', 'src/d.ts', 'worktree', null);
     expect(usePeekStore.getState().diffScope).toBe('worktree');
 
     ipcMocks.gitApplyHunk.mockResolvedValueOnce(undefined);

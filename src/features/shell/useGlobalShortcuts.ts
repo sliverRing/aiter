@@ -8,6 +8,7 @@ import {
   isMacPlatform,
   shouldYieldCtrlKeyToTerminal,
 } from '@/core/shortcuts/registry';
+import { hasEscapeLayer } from '@/design-system/primitives';
 import { usePeekStore } from '@/features/peek';
 import { usePresetStore } from '@/features/presets';
 import { useTerminalStore } from '@/features/terminal';
@@ -26,7 +27,7 @@ export function useGlobalShortcuts() {
       const activeTab = term.tabs.find((tab) => tab.id === term.activeTabId);
 
       if (e.key === 'Escape') {
-        if (e.isComposing || e.keyCode === 229) return;
+        if (e.isComposing || e.keyCode === 229 || hasEscapeLayer()) return;
         const activePaneSearchOpen = Boolean(
           activeTab && term.panes[activeTab.focusedPaneId]?.searchOpen,
         );

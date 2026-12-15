@@ -94,7 +94,36 @@ describe('handleOmniAction', () => {
       projectRoot: '/repo/demo',
       mode: 'code',
       line: 15,
+      endLine: null,
+      baseRef: null,
+      diffScope: 'head',
     });
+  });
+
+  it('keeps the review base and range through Glass delivery', () => {
+    handleOmniAction(
+      baseEvent('glass_diff', { path: 'a.ts', startLine: 6, endLine: 42, baseRef: 'abc123' }),
+    );
+    expect(openWorkspaceFileMock).toHaveBeenCalledWith('a.ts', {
+      projectRoot: '/repo/demo',
+      mode: 'diff',
+      line: 6,
+      endLine: 42,
+      baseRef: 'abc123',
+      diffScope: 'head',
+    });
+    openOmniReviewTarget('b.ts', true, '/repo/linked', 'def456');
+    expect(openWorkspaceFileMock).toHaveBeenCalledWith(
+      'b.ts',
+      expect.objectContaining({ projectRoot: '/repo/linked', mode: 'diff', baseRef: 'def456' }),
+    );
+  });
+
+  it('rejects an unknown tab preset without creating a shell', () => {
+    installShellPreset();
+    handleOmniAction(baseEvent('tab_create', { presetId: 'codxe', paneId: 'missing' }));
+    expect(rejectSpawnMock).toHaveBeenCalledWith('missing');
+    expect(useTerminalStore.getState().tabs).toHaveLength(0);
   });
 
   function installShellPreset() {
@@ -322,6 +351,9 @@ describe('handleOmniAction', () => {
         'tui_workspace',
         'Inspect repo',
       ]);
+      expect(
+        useTerminalStore.getState().panes['omni-pane-prompt1']?.launchSpec?.initialPromptHint,
+      ).toBe('Inspect repo');
       expect(useTerminalStore.getState().panes['omni-pane-agy']?.launchSpec?.args).toEqual([
         '-i',
         'Check tests',
@@ -722,45 +754,10 @@ describe('handleOmniAction', () => {
         projectRoot: EXTERNAL_FILE_ROOT,
         mode: 'code',
         line: 12,
+        endLine: null,
+        baseRef: null,
+        diffScope: 'head',
       });
-    });
-
-    it('falls back to shell preset in tab_create when presetId is unmatched (UX-09)', () => {
-      useTerminalStore.getState().resetWorkspace();
-      useWorkspaceStore.setState({ projectRoot: '/repo' });
-      usePresetStore.setState({
-        presets: [
-          {
-            id: 'shell',
-            name: 'Shell',
-            shortLabel: 'Shell',
-            command: '/bin/zsh',
-            args: [],
-            env: {},
-            icon: 'cli-shell' as const,
-            enabled: true,
-            builtin: true,
-            order: 0,
-            newlineSequence: '\n',
-            resumeArgs: [],
-            detectBin: null,
-            triggers: [],
-            fileRefTemplate: '@{{relPath}} ',
-            lineRefTemplate: '@{{relPath}}:{{startLine}}-{{endLine}} ',
-            imagePasteMode: 'template' as const,
-          },
-        ],
-        detectMap: {},
-      });
-      handleOmniAction(
-        baseEvent('tab_create', {
-          tabId: 'tab-fallback',
-          paneId: 'pane-fallback',
-          presetId: 'unknown-cli',
-        }),
-      );
-      const state = useTerminalStore.getState();
-      expect(state.panes['pane-fallback']?.presetId).toBe('shell');
     });
   });
 });

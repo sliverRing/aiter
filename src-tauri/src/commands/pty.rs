@@ -134,6 +134,38 @@ fn inject_local_control_env(
     }
 }
 
+fn mount_project_root(
+    registry: &crate::services::window_registry::WindowRegistry,
+    caller: &str,
+) -> Option<String> {
+    match registry.window_snapshot(caller) {
+        (crate::contracts::WorkspaceKind::LocalProject, Some(root))
+            if std::path::Path::new(&root).is_absolute() =>
+        {
+            Some(root)
+        }
+        _ => None,
+    }
+}
+
+#[test]
+fn cli_mount_only_uses_registered_local_project_roots() -> std::io::Result<()> {
+    let registry = crate::services::window_registry::WindowRegistry::new_with_main();
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().to_string_lossy();
+    registry.register_local_project("project", &root);
+    registry.register_local_project("invalid", "relative");
+    registry.set_kind("db", crate::contracts::WorkspaceKind::DatabaseWorkbench);
+    assert_eq!(
+        mount_project_root(&registry, "project").as_deref(),
+        Some(root.as_ref())
+    );
+    for label in ["db", "main", "invalid", "missing"] {
+        assert_eq!(mount_project_root(&registry, label), None);
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn pty_spawn(
     window: Window,
@@ -165,6 +197,7 @@ pub async fn pty_spawn(
         None
     };
     let omni_auto_mount = state.platform.omni_auto_mount_enabled();
+    let project_root = mount_project_root(&state.window_registry, &caller_label);
     let bridge_url = state.ide_bridge.base_url();
     let bridge_token = state.ide_bridge.token().map(str::to_string);
     let bridge_port = state.ide_bridge.port();
@@ -179,7 +212,6 @@ pub async fn pty_spawn(
     tauri::async_runtime::spawn_blocking(move || {
         let mut env_map = req.env.take().unwrap_or_default();
         let ssh_host_id = req.ssh_host_id.clone().filter(|s| !s.trim().is_empty());
-        let local_shell = ssh_host_id.is_none() && req.install_recipe_id.is_none();
         let preset_name = req.preset_id.as_deref().unwrap_or("").trim();
         inject_local_control_env(
             &mut env_map,
@@ -235,7 +267,7 @@ pub async fn pty_spawn(
             }
         }
         req.env = Some(env_map);
-        pty_manager.spawn(&req, output_sink, event_sink)
+        pty_manager.spawn(&req, project_root.as_deref(), output_sink, event_sink)
     })
     .await
     .map_err(|err| AppError::new(crate::error::ErrorCode::PtySpawnFailed, err.to_string()))?
@@ -243,25 +275,18 @@ pub async fn pty_spawn(
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct PtyWriteJsonFallback {
+struct PtyWritePayload {
     pty_id: String,
     data: Vec<u8>,
 }
 
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PtyWriteBatchJsonFallback {
-    pty_ids: Vec<String>,
-    data: Vec<u8>,
-}
-
 #[tauri::command]
-pub fn pty_write(
+pub async fn pty_write(
     window: Window,
     state: State<'_, AppState>,
     request: tauri::ipc::Request<'_>,
 ) -> Result<(), AppError> {
-    match request.body() {
+    let payload = match request.body() {
         tauri::ipc::InvokeBody::Raw(bytes) => {
             let pty_id = request
                 .headers()
@@ -274,74 +299,31 @@ pub fn pty_write(
                         "Missing x-pty-id header for raw pty_write",
                     )
                 })?;
-            state.pty_manager.authorize_window(pty_id, window.label())?;
-            state.pty_manager.write(pty_id, bytes)
+            PtyWritePayload {
+                pty_id: pty_id.to_owned(),
+                data: bytes.clone(),
+            }
         }
         tauri::ipc::InvokeBody::Json(value) => {
-            let parsed: PtyWriteJsonFallback =
-                serde_json::from_value(value.clone()).map_err(|err| {
-                    AppError::new(
-                        crate::error::ErrorCode::InvalidInput,
-                        format!("Invalid pty_write payload: {err}"),
-                    )
-                })?;
-            state
-                .pty_manager
-                .authorize_window(&parsed.pty_id, window.label())?;
-            state.pty_manager.write(&parsed.pty_id, &parsed.data)
+            serde_json::from_value(value.clone()).map_err(|err| {
+                AppError::new(
+                    crate::error::ErrorCode::InvalidInput,
+                    format!("Invalid pty_write payload: {err}"),
+                )
+            })?
         }
-    }
+    };
+    state
+        .pty_manager
+        .authorize_window(&payload.pty_id, window.label())?;
+    let manager = Arc::clone(&state.pty_manager);
+    tauri::async_runtime::spawn_blocking(move || manager.write(&payload.pty_id, &payload.data))
+        .await
+        .map_err(|err| AppError::new(crate::error::ErrorCode::PtyWriteFailed, err.to_string()))?
 }
 
 #[tauri::command]
-pub fn pty_write_batch(
-    window: Window,
-    state: State<'_, AppState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<(), AppError> {
-    match request.body() {
-        tauri::ipc::InvokeBody::Raw(bytes) => {
-            let raw_ids = request
-                .headers()
-                .get("x-pty-ids")
-                .and_then(|val| val.to_str().ok())
-                .unwrap_or("");
-            let pty_ids: Vec<String> = raw_ids
-                .split(',')
-                .map(str::trim)
-                .filter(|val| !val.is_empty())
-                .map(ToOwned::to_owned)
-                .collect();
-            if pty_ids.is_empty() {
-                return Ok(());
-            }
-            for id in &pty_ids {
-                state
-                    .pty_manager
-                    .authorize_window_if_present(id, window.label())?;
-            }
-            state.pty_manager.write_batch(&pty_ids, bytes)
-        }
-        tauri::ipc::InvokeBody::Json(value) => {
-            let parsed: PtyWriteBatchJsonFallback =
-                serde_json::from_value(value.clone()).map_err(|err| {
-                    AppError::new(
-                        crate::error::ErrorCode::InvalidInput,
-                        format!("Invalid pty_write_batch payload: {err}"),
-                    )
-                })?;
-            for id in &parsed.pty_ids {
-                state
-                    .pty_manager
-                    .authorize_window_if_present(id, window.label())?;
-            }
-            state.pty_manager.write_batch(&parsed.pty_ids, &parsed.data)
-        }
-    }
-}
-
-#[tauri::command]
-pub fn pty_resize(
+pub async fn pty_resize(
     window: Window,
     state: State<'_, AppState>,
     pty_id: String,
@@ -350,16 +332,20 @@ pub fn pty_resize(
     pixel_width: Option<u16>,
     pixel_height: Option<u16>,
 ) -> Result<(), AppError> {
-    state
-        .pty_manager
-        .authorize_window(&pty_id, window.label())?;
-    state.pty_manager.resize(
-        &pty_id,
-        cols,
-        rows,
-        pixel_width.unwrap_or(0),
-        pixel_height.unwrap_or(0),
-    )
+    let manager = Arc::clone(&state.pty_manager);
+    let label = window.label().to_owned();
+    tauri::async_runtime::spawn_blocking(move || {
+        manager.authorize_window(&pty_id, &label)?;
+        manager.resize(
+            &pty_id,
+            cols,
+            rows,
+            pixel_width.unwrap_or(0),
+            pixel_height.unwrap_or(0),
+        )
+    })
+    .await
+    .map_err(|err| AppError::new(crate::error::ErrorCode::PtyResizeFailed, err.to_string()))?
 }
 
 #[tauri::command]

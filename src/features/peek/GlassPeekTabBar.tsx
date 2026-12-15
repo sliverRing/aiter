@@ -24,7 +24,6 @@ export interface GlassPeekTabBarProps {
   splitCompareActive?: boolean | undefined;
   onToggleSplitCompare?: (() => void) | undefined;
   onToggleExpand?: (() => void) | undefined;
-  onTogglePin?: (() => void) | undefined;
   onSetDockSide?: ((side: PeekDockSide) => void) | undefined;
   onSetFloating?: (() => void) | undefined;
   onStartPanelDrag?: ((e: ReactMouseEvent<HTMLElement>) => void) | undefined;
@@ -64,7 +63,6 @@ export function GlassPeekTabBar({
   splitCompareActive = false,
   onToggleSplitCompare,
   onToggleExpand,
-  onTogglePin,
   onSetDockSide,
   onSetFloating,
   onStartPanelDrag,
@@ -81,7 +79,7 @@ export function GlassPeekTabBar({
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
   const [dockMenuOpen, setDockMenuOpen] = useState(false);
-  const pinBtnRef = useRef<HTMLButtonElement | null>(null);
+  const placementButton = useRef<HTMLButtonElement | null>(null);
   const tabStrip = useHorizontalTabStrip({
     activeId: activeTabId,
     itemCount: tabs.length,
@@ -91,6 +89,33 @@ export function GlassPeekTabBar({
 
   const showPlacementPicker = Boolean(onSetDockSide && onSetFloating);
   const isFloatingMode = presentation === 'overlay' || !presentation;
+  const placements = [
+    {
+      id: 'floating',
+      icon: 'dock-float' as const,
+      label: t('peek.dockFloating'),
+      active: isFloatingMode,
+    },
+    {
+      id: 'left',
+      icon: 'dock-left' as const,
+      label: t('peek.dockLeft'),
+      active: presentation === 'pinned' && dockSide === 'left',
+    },
+    {
+      id: 'right',
+      icon: 'dock-right' as const,
+      label: t('peek.dockRight'),
+      active: presentation === 'pinned' && dockSide === 'right',
+    },
+    {
+      id: 'bottom',
+      icon: 'dock-bottom' as const,
+      label: t('peek.dockBottom'),
+      active: presentation === 'pinned' && dockSide === 'bottom',
+    },
+  ] as const;
+  const currentPlacement = placements.find((option) => option.active);
 
   return (
     <div
@@ -275,7 +300,6 @@ export function GlassPeekTabBar({
       {paneSplitButtons ||
       onToggleSplitCompare ||
       onToggleExpand ||
-      onTogglePin ||
       showPlacementPicker ||
       onToggleZoom ||
       onFloatBack ||
@@ -342,57 +366,34 @@ export function GlassPeekTabBar({
           {showPlacementPicker ? (
             <>
               <button
-                ref={pinBtnRef}
+                ref={placementButton}
                 type="button"
                 onClick={() => setDockMenuOpen((prev) => !prev)}
                 aria-label={t('peek.dockMenuAria')}
+                aria-haspopup="menu"
                 aria-expanded={dockMenuOpen}
                 data-tooltip={t('peek.dockMenuAria')}
-                data-tooltip-keys={encodeTooltipKeys(getShortcutKeycaps('peek.togglePin'))}
                 className={[
-                  'cursor-pointer rounded-[4px] p-1 transition-colors hover:bg-hover',
+                  'inline-flex h-[22px] cursor-pointer items-center gap-1 rounded-[4px] px-1.5 text-[11px] font-medium whitespace-nowrap transition-colors hover:bg-hover',
                   presentation === 'pinned' || dockMenuOpen
                     ? 'bg-active text-accent-alt'
                     : 'text-muted hover:text-primary',
                 ].join(' ')}
               >
-                <SkinIcon name="pin" size={14} packId={packId} />
+                {currentPlacement ? (
+                  <SkinIcon name={currentPlacement.icon} size={16} packId={packId} />
+                ) : null}
+                <span>{t('peek.placement')}</span>
+                <SkinIcon name="chevron-down" size={14} packId={packId} />
               </button>
               <FloatingMenu
                 open={dockMenuOpen}
                 onClose={() => setDockMenuOpen(false)}
-                anchorRef={pinBtnRef}
+                anchorRef={placementButton}
                 align="end"
                 minWidth={152}
               >
-                {(
-                  [
-                    {
-                      id: 'floating',
-                      icon: 'dock-float' as const,
-                      label: t('peek.dockFloating'),
-                      active: isFloatingMode,
-                    },
-                    {
-                      id: 'left',
-                      icon: 'dock-left' as const,
-                      label: t('peek.dockLeft'),
-                      active: presentation === 'pinned' && dockSide === 'left',
-                    },
-                    {
-                      id: 'right',
-                      icon: 'dock-right' as const,
-                      label: t('peek.dockRight'),
-                      active: presentation === 'pinned' && dockSide === 'right',
-                    },
-                    {
-                      id: 'bottom',
-                      icon: 'dock-bottom' as const,
-                      label: t('peek.dockBottom'),
-                      active: presentation === 'pinned' && dockSide === 'bottom',
-                    },
-                  ] as const
-                ).map((opt) => (
+                {placements.map((opt) => (
                   <button
                     key={opt.id}
                     type="button"
@@ -416,22 +417,6 @@ export function GlassPeekTabBar({
                 ))}
               </FloatingMenu>
             </>
-          ) : onTogglePin ? (
-            <button
-              type="button"
-              onClick={onTogglePin}
-              aria-label={presentation === 'pinned' ? t('peek.unpinAction') : t('peek.pinAction')}
-              data-tooltip={presentation === 'pinned' ? t('peek.unpinAction') : t('peek.pinAction')}
-              data-tooltip-keys={encodeTooltipKeys(getShortcutKeycaps('peek.togglePin'))}
-              className={[
-                'cursor-pointer rounded-[4px] p-1 transition-colors hover:bg-hover',
-                presentation === 'pinned'
-                  ? 'bg-active text-accent-alt'
-                  : 'text-muted hover:text-primary',
-              ].join(' ')}
-            >
-              <SkinIcon name="pin" size={14} packId={packId} />
-            </button>
           ) : null}
 
           {onFloatBack ? (
@@ -442,7 +427,7 @@ export function GlassPeekTabBar({
               data-tooltip={t('workbench.floatBackAria')}
               className="cursor-pointer rounded-[4px] p-1 text-muted hover:bg-hover hover:text-primary"
             >
-              <SkinIcon name="pin-default" size={14} packId={packId} />
+              <SkinIcon name="dock-float" size={14} packId={packId} />
             </button>
           ) : null}
 

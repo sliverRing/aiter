@@ -370,8 +370,20 @@ export async function executeAction(actionId: ActionId): Promise<boolean> {
       const absPath = resolveEffectivePathForRoot(effectiveRoot, peek.relPath);
       const isSnippet = actionId === 'peek.sendSnippet';
       const count = isSnippet
-        ? term.injectSnippetToTarget('active', peek.relPath, sel.startLine, sel.endLine, sel.text)
-        : term.injectLineRefToTarget('active', peek.relPath, absPath, sel.startLine, sel.endLine);
+        ? await term.injectSnippetToTarget(
+            'active',
+            peek.relPath,
+            sel.startLine,
+            sel.endLine,
+            sel.text,
+          )
+        : await term.injectLineRefToTarget(
+            'active',
+            peek.relPath,
+            absPath,
+            sel.startLine,
+            sel.endLine,
+          );
       if (count > 0) {
         showToast(
           translate()(isSnippet ? 'peek.injectedSnippetToast' : 'peek.injectedLineToast', {

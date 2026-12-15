@@ -105,35 +105,43 @@ impl VirtualLine {
         let width = char_display_width(ch);
         let ch_len = ch.len_utf8();
 
-        clear_wide_cell_pair(&mut self.cells, col);
-        if width == 2 && col + 1 < self.cells.len() {
-            clear_wide_cell_pair(&mut self.cells, col + 1);
+        if col == self.cells.len() {
+            if self.byte_len + ch_len > max_bytes {
+                return;
+            }
+            self.cells.push(Some(ch));
+            if width == 2 {
+                self.cells.push(None);
+            }
+            self.byte_len += ch_len;
+        } else {
+            // 覆盖可能触及左右相邻的双宽字。只统计受影响的至多四列。
+            let start = col.saturating_sub(1);
+            let end = (col + width + 1).min(self.cells.len());
+            let bytes = |cells: &[Option<char>]| -> usize {
+                cells.iter().flatten().map(|c| c.len_utf8()).sum()
+            };
+            self.byte_len -= bytes(&self.cells[start..end]);
+            clear_wide_cell_pair(&mut self.cells, col);
+            if width == 2 {
+                clear_wide_cell_pair(&mut self.cells, col + 1);
+            }
+            self.byte_len += bytes(&self.cells[start..end]);
+            let replaced = bytes(&self.cells[col..(col + width).min(end)]);
+            let next_len = self.byte_len - replaced + ch_len;
+            if next_len > max_bytes {
+                return;
+            }
+            self.cells[col] = Some(ch);
+            if width == 2 {
+                if col + 1 == self.cells.len() {
+                    self.cells.push(None);
+                } else {
+                    self.cells[col + 1] = None;
+                }
+            }
+            self.byte_len = next_len;
         }
-        self.recompute_byte_len();
-
-        let existing_bytes: usize = [col, col + 1]
-            .into_iter()
-            .take(width)
-            .filter_map(|idx| self.cells.get(idx).and_then(|c| *c))
-            .map(char::len_utf8)
-            .sum();
-        if self
-            .byte_len
-            .saturating_sub(existing_bytes)
-            .saturating_add(ch_len)
-            > max_bytes
-        {
-            return;
-        }
-
-        while self.cells.len() < col + width {
-            self.cells.push(None);
-        }
-        self.cells[col] = Some(ch);
-        if width == 2 {
-            self.cells[col + 1] = None;
-        }
-        self.recompute_byte_len();
         self.cursor = (col + width).min(max_bytes.min(MAX_VIRTUAL_LINE_COLS));
     }
 
@@ -260,4 +268,43 @@ pub fn render_ops_to_string(ops: &[TerminalLineOp], max_bytes: usize) -> String 
         out.push_str(&line.to_string_line());
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TerminalLineOp::*, VirtualLine};
+
+    #[test]
+    fn byte_budget_tracks_overlapping_wide_cells_and_line_edits() {
+        let mut line = VirtualLine::default();
+        for (op, expected) in [
+            (Text('中'), "中"),
+            (Text('文'), "中文"),
+            (Text('a'), "中文a"),
+            (Text('b'), "中文a"),
+            (CursorCol(1), "中文a"),
+            (Text('界'), " 界 a"),
+            (CursorLeft(1), " 界 a"),
+            (Text('x'), "  x a"),
+            (CarriageReturn, "  x a"),
+            (Text('字'), "字x a"),
+            (EraseToEnd, "字"),
+            (CursorRight(2), "字"),
+            (Text('é'), "字  é"),
+            (CursorCol(1), "字  é"),
+            (DeleteChars(1), "   é"),
+            (Text('中'), " 中é"),
+            (EraseToStart, "    "),
+            (CarriageReturn, "    "),
+            (Text('中'), "中  "),
+            (CursorLeft(1), "中  "),
+            (EraseChars(1), "    "),
+            (EraseLine, ""),
+            (Newline, ""),
+        ] {
+            line.apply_op(&op, 7);
+            assert_eq!(line.to_string_line(), expected, "{op:?}");
+            assert_eq!(line.byte_len, expected.len(), "{op:?}");
+        }
+    }
 }

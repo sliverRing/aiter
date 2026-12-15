@@ -9,6 +9,7 @@ const status: PeerLinkStatusSnapshot = {
   shortId: 'LOCAL',
   displayName: 'Mac',
   platform: 'macos',
+  firewallSetupFailed: false,
   quicPort: 47501,
   localIps: [],
   quickConnectCode: null,
@@ -29,6 +30,7 @@ const status: PeerLinkStatusSnapshot = {
       kvmEdge: 'right',
       kvmOffset: 0,
       kvmModifierProfile: 'mac-intuition',
+      kvmScreenAvailable: true,
       peerScreenWidth: 1920,
       peerScreenHeight: 1080,
       trustedAt: '',
@@ -266,4 +268,35 @@ test('opening Input Monitoring settings triggers permission auto-refresh until g
     sessionStorage.setItem('grant-test-input-monitoring', 'granted');
   });
   await expect(dialog.getByText('已授予 macOS「输入监控」权限')).toBeVisible();
+});
+
+test('设备在线时独立显示跨屏暂停，恢复后沿用同一台设备', async ({ appPage }, testInfo) => {
+  await connectTestDevice(appPage);
+  await appPage.evaluate(() => sessionStorage.setItem('grant-test-accessibility', 'true'));
+  await appPage.getByRole('button', { name: /1 台互联.*8 ms/ }).click();
+  const dialog = appPage.getByRole('dialog');
+  const monitor = dialog.locator('[data-kvm-drop-edge="right"]');
+  await expect(monitor).toContainText('Studio');
+  const update = async (available: boolean) =>
+    appPage.evaluate(
+      (snapshot) => {
+        window.__AITER_E2E__.emitTauriEvent('peer-link-updated', snapshot);
+      },
+      {
+        ...status,
+        trustedPeers: status.trustedPeers.map((peer) => ({
+          ...peer,
+          kvmScreenAvailable: available,
+        })),
+        kvm: { ...status.kvm, accessibilityGranted: true, enabled: true, daemonRunning: true },
+      },
+    );
+  await update(false);
+  await expect(monitor).toContainText('对端键鼠暂不可用');
+  await expect(monitor).toContainText('8ms');
+  await monitor.screenshot({ path: testInfo.outputPath('kvm-paused.png') });
+  await update(true);
+  await expect(monitor).toContainText('1920×1080');
+  await expect(dialog.getByText(/对端键鼠暂不可用/)).toHaveCount(0);
+  await expect(monitor).toContainText('Studio');
 });

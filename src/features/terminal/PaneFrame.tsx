@@ -138,7 +138,7 @@ export function PaneFrame({
     });
   };
 
-  const handleHandoff = () => {
+  const handleHandoff = async () => {
     if (pane.mode !== 'terminal') return;
     const tail = readPaneTailSync(paneId) ?? [];
     const prompt = buildHandoffBriefPrompt(pane.title, pane.liveCwd, tail);
@@ -147,7 +147,7 @@ export function PaneFrame({
     const candidateIds = activeTab ? collectLeafPaneIds(activeTab.root) : [];
     const rival = pickRivalAiPane(term.panes, candidateIds, paneId, false);
     if (rival) {
-      term.injectDraftToTarget(rival.id, prompt);
+      if (!(await term.injectDraftToTarget(rival.id, prompt)).sent) return;
       term.focusPane(rival.id);
       showToast(t('terminal.handoffSentToast', { name: rival.title }), 'info');
       return;
@@ -516,6 +516,12 @@ export function PaneFrame({
             paneId={paneId}
             isFocused={isFocused}
             knownPaneIds={visiblePaneIds}
+            getAttachmentRoot={(id) => {
+              const source = useTerminalStore.getState().panes[id];
+              return !source || source.launchSpec?.remoteKind || workspaceRoot.startsWith('sftp://')
+                ? null
+                : projectRoot;
+            }}
             getPaneLabel={(id) => useTerminalStore.getState().panes[id]?.title}
           />
         ) : null}

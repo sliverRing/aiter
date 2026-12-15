@@ -166,7 +166,7 @@ export function WindowMenuBar({ hasSidebar = false }: WindowMenuBarProps) {
             if (isEditableElement(active)) {
               document.execCommand('insertText', false, text);
             } else {
-              useTerminalStore.getState().sendBracketedTextToActivePane(text);
+              void useTerminalStore.getState().injectDraftToTarget('active', text);
             }
           });
         },

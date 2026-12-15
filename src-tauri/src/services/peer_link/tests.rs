@@ -218,6 +218,18 @@ fn trust_store_rejects_disk_tampered_scope_elevation() -> Result<(), AppError> {
 
     let reloaded = TrustedPeerStore::new(&dir, identity);
     assert_eq!(reloaded.verified_scope(&peer.node_id), None);
+    // Layout changes must never re-sign a grant whose signature is invalid.
+    assert!(!reloaded.apply_remote_topology(&peer.node_id, Some(KvmEdgeSide::Left), 25)?);
+    assert!(reloaded
+        .update_grant(&crate::contracts::PeerGrantUpdateRequest {
+            node_id: peer.node_id.clone(),
+            scope: PeerCapabilityScope::OwnDevice,
+            kvm_edge: Some(KvmEdgeSide::Left),
+            kvm_offset: 25,
+            kvm_modifier_profile: KvmModifierProfile::Native,
+        })
+        .is_err());
+    assert_eq!(reloaded.verified_scope(&peer.node_id), None);
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }
@@ -782,6 +794,7 @@ async fn duplicate_arbitration_and_rtt_hysteresis_work_with_real_quic(
     assert_eq!(state_of(), Some(PeerConnectionState::Live));
     assert!(svc.kvm_eligible(&peer.node_id));
 
+    check_desktop_availability(&svc, &peer.node_id, conn_id)?;
     svc.update_live_rtt(&peer.node_id, conn_id, 180);
     svc.update_live_rtt(&peer.node_id, conn_id, 210);
     assert!(svc.kvm_eligible(&peer.node_id));
@@ -790,6 +803,35 @@ async fn duplicate_arbitration_and_rtt_hysteresis_work_with_real_quic(
     assert_eq!(state_of(), Some(PeerConnectionState::Degraded));
 
     c2.close(0_u32.into(), b"done");
+    Ok(())
+}
+
+fn check_desktop_availability(
+    svc: &PeerLinkService,
+    node_id: &str,
+    connection: usize,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use super::kvm_coordinator::KvmOutboundSink;
+    let input = svc.input_peer(node_id).ok_or("missing input")?;
+    let screen = super::kvm_pointer::Screen::new(1600, 900, vec![]);
+    let status = || {
+        svc.snapshot()
+            .trusted_peers
+            .into_iter()
+            .find(|p| p.node_id == node_id)
+            .ok_or("missing peer")
+    };
+    svc.receive_kvm_screen(node_id, connection, screen.clone());
+    assert!(status()?.kvm_screen_available);
+    svc.remote_input_unavailable(&input);
+    let paused = status()?;
+    assert!(paused.connected);
+    assert!(!paused.kvm_screen_available);
+    assert_eq!(paused.peer_screen_width, Some(1600));
+    assert!(!svc.accepts_input_from(&input));
+    svc.receive_kvm_screen(node_id, connection, screen);
+    assert!(status()?.kvm_screen_available);
+    assert!(svc.accepts_input_from(&input));
     Ok(())
 }
 

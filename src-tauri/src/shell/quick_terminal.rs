@@ -24,6 +24,26 @@ pub const DEFAULT_DARK_WINDOW_BG: tauri::window::Color = tauri::window::Color(31
 #[cfg(not(target_os = "macos"))]
 pub const DEFAULT_LIGHT_WINDOW_BG: tauri::window::Color = tauri::window::Color(245, 245, 247, 255);
 
+/// `WebView2` creation must not wait inside a Windows menu, tray or hotkey callback.
+/// See `WebviewWindowBuilder::new` and tauri-apps/wry#583.
+pub(crate) fn dispatch_window_event<A: Clone + Send + 'static, T>(
+    app: &A,
+    action: impl FnOnce(&A) -> Result<T, AppError> + Send + 'static,
+) {
+    let run = move |app: &A| {
+        if let Err(error) = action(app) {
+            eprintln!("Native window action failed: {error}");
+        }
+    };
+    #[cfg(windows)]
+    {
+        let handle = app.clone();
+        tauri::async_runtime::spawn_blocking(move || run(&handle));
+    }
+    #[cfg(not(windows))]
+    run(app);
+}
+
 pub fn configure_initial_main_window<R: tauri::Runtime>(
     context: &mut tauri::Context<R>,
     background_login: bool,
@@ -128,6 +148,14 @@ pub fn toggle_quick_terminal_from_tray(app: &AppHandle) -> Result<bool, AppError
 }
 
 fn toggle_quick_terminal_inner(app: &AppHandle, from_tray: bool) -> Result<bool, AppError> {
+    // On Windows all callers run on workers. Serialize lookup + creation per singleton
+    // without ever waiting on the WebView2 event thread.
+    #[cfg(windows)]
+    static TOGGLE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    #[cfg(windows)]
+    let _toggle = TOGGLE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let platform = &app.state::<AppState>().platform;
     let tray_saw_visible = platform.take_tray_opened_while_qt_visible();
     let fallback_size = platform.quick_terminal_size();
@@ -248,6 +276,12 @@ pub fn open_scratch_window(
 }
 
 pub fn open_db_workbench_window(app: &AppHandle) -> Result<WindowOpenDbWorkbenchResult, AppError> {
+    #[cfg(windows)]
+    static OPEN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    #[cfg(windows)]
+    let _open = OPEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let state = app.state::<AppState>();
     if let Some(existing) = state
         .window_registry
@@ -277,6 +311,12 @@ pub fn open_ssh_workbench_window(
     app: &AppHandle,
     focus_host_id: Option<&str>,
 ) -> Result<WindowOpenSshWorkbenchResult, AppError> {
+    #[cfg(windows)]
+    static OPEN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    #[cfg(windows)]
+    let _open = OPEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let state = app.state::<AppState>();
     let clean_host = focus_host_id.map(str::trim).filter(|s| !s.is_empty());
     if let Some(existing) = state
@@ -377,4 +417,22 @@ pub fn ensure_or_show_main_window_for_open(
         .window_registry
         .set_kind(&label, WorkspaceKind::Welcome);
     Ok(label)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::dispatch_window_event;
+    use std::{sync::mpsc, thread, time::Duration};
+
+    #[test]
+    fn window_event_leaves_the_callback_thread_only_on_windows() {
+        let caller = thread::current().id();
+        let (tx, rx) = mpsc::channel();
+        dispatch_window_event(&tx, |sender| {
+            let _ = sender.send(thread::current().id());
+            Ok(())
+        });
+        let observed = rx.recv_timeout(Duration::from_secs(5));
+        assert!(observed.is_ok_and(|worker| (worker != caller) == cfg!(windows)));
+    }
 }

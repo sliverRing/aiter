@@ -45,7 +45,7 @@ src-tauri/src/
 ├── error.rs         # Structured ErrorCode & AppError returned across IPC
 ├── commands/        # Thin Tauri IPC handlers (deserialization, window routing, delegation)
 ├── services/        # Pure domain logic: PTY, FS, Git, LSP, SSH/SFTP, DB, History, Platform
-└── bin/aiter_mcp.rs # Standalone read-only database MCP stdio binary
+└── bin/aiter_mcp.rs # Database read-only and Omni MCP stdio entry point
 ```
 
 - `services/` contains pure domain logic decoupled from frontend view concerns; every IPC command returns `Result<T, AppError>` rather than raw error strings.

@@ -337,3 +337,44 @@ test.describe('数据库工作面标签', () => {
     await appPage.evaluate((id) => window.__AITER_E2E__.finishQuery(id), again?.id ?? '');
   });
 });
+
+test('窗口位置菜单随停靠方向更新并保留文件内容', async ({ appPage }, testInfo) => {
+  await appPage.setViewportSize({ width: 1024, height: 768 });
+  await appPage.keyboard.press('Meta+Alt+t');
+  await appPage.getByRole('dialog', { name: '切换皮肤' }).getByText('Warm Paper').click();
+  await expect(appPage.locator('html')).toHaveAttribute('data-skin', 'warm-paper');
+  for (const name of ['internal', 'service', 'batch_resolve.go']) {
+    await appPage.locator('button.skin-tree-row').getByText(name, { exact: true }).click();
+  }
+  const panel = appPage.locator('.glass-peek-panel');
+  const placement = panel.getByRole('button', { name: '窗口位置' });
+  const editor = panel.locator('.cm-content[contenteditable=true]');
+  await editor.fill('placement test');
+  const icons = new Set<string>();
+  for (const name of ['固定在左侧', '固定在右侧', '固定在底部', '自由悬浮']) {
+    await expect(placement).toHaveText('位置');
+    await placement.click();
+    const option = appPage.getByRole('menuitemradio', { name });
+    const icon = await option
+      .locator('svg')
+      .first()
+      .evaluate((svg) => svg.innerHTML);
+    await option.click();
+    await expect(placement).toHaveAttribute('aria-expanded', 'false');
+    await expect(editor).toHaveText('placement test');
+    const current = await placement
+      .locator('svg')
+      .first()
+      .evaluate((svg) => svg.innerHTML);
+    expect(current).toEqual(icon);
+    icons.add(current);
+    await placement.click();
+    await expect(option).toHaveAttribute('aria-checked', 'true');
+    await appPage.keyboard.press('Escape');
+    await expect(placement).toHaveAttribute('aria-expanded', 'false');
+    if (name === '固定在右侧' || name === '自由悬浮') {
+      await placement.locator('..').screenshot({ path: testInfo.outputPath(`${name}.png`) });
+    }
+  }
+  expect(icons.size).toBe(4);
+});

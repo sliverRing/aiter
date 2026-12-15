@@ -62,6 +62,8 @@ export interface LargeFileChunkState {
 }
 
 export interface GlassTabState {
+  baseRef?: string | null;
+  targetEndLine?: number | null;
   readonly lifetime: object;
   id: string;
   kind: GlassTabKind;
@@ -209,7 +211,8 @@ export function mergeGlassTabs(
         other.id === tab.id ||
         (isSameFsPath(other.projectRoot ?? existingRoot, tab.projectRoot) &&
           other.relPath === tab.relPath &&
-          other.commitHash === tab.commitHash),
+          other.commitHash === tab.commitHash &&
+          (other.baseRef ?? null) === (tab.baseRef ?? null)),
     );
     const existing = merged[match];
     let selected = tab;
@@ -232,6 +235,7 @@ export function mergeGlassTabs(
 function canPersistFile(tab: GlassTabState): boolean {
   return (
     !tab.kind.startsWith('db-') &&
+    !tab.baseRef &&
     tab.commitHash === null &&
     !isVirtualMarkdownRelPath(tab.relPath) &&
     !isExternalFileRoot(tab.projectRoot)

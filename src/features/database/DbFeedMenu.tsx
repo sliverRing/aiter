@@ -59,7 +59,8 @@ export function DbFeedMenu({ label, buildPayload, compact = false }: DbFeedMenuP
     setOpen(false);
     const payload = buildPayload();
     if (!payload.trim()) return;
-    const count = injectDraftToTarget(target, payload);
+    const { sent: count, failed } = await injectDraftToTarget(target, payload);
+    if (failed.length) return;
     if (count === 0) {
       await clipboardWriteText(payload).catch(() => {});
       showToast(t('db.feedCopiedToast'), 'info');

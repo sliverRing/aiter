@@ -462,6 +462,7 @@ export const useWorkbenchPanesStore = create<WorkbenchPanesState>((set, get) => 
       relPath,
       opts.revision?.hash ?? null,
       pane.activeTabId,
+      opts.baseRef,
     );
     await openFileTab(root, relPath, opts, existing, {
       adapter: makeWorkbenchAdapter(paneId, set, get),
@@ -507,6 +508,8 @@ export const useWorkbenchPanesStore = create<WorkbenchPanesState>((set, get) => 
       sftpEnvTag,
       sftpHostLabel,
       diffScope: target.diffScope,
+      baseRef: target.baseRef,
+      endLine: target.targetEndLine,
       revision: target.commitHash
         ? { hash: target.commitHash, shortHash: target.commitShortHash ?? target.commitHash }
         : undefined,
@@ -724,7 +727,14 @@ export const useWorkbenchPanesStore = create<WorkbenchPanesState>((set, get) => 
         const seq = nextWbLoadSeq(tab.id);
         const gen = wbResetGeneration;
         tasks.push(
-          loadPeekPayload(root, tab.relPath, tab.viewMode, tab.diffScope)
+          loadPeekPayload(
+            root,
+            tab.relPath,
+            tab.viewMode,
+            tab.diffScope,
+            tab.commitHash,
+            tab.baseRef,
+          )
             .then((loaded) => {
               if (wbResetGeneration !== gen || wbLoadSeqs.get(tab.id) !== seq) return;
               set((s) => ({

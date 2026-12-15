@@ -500,7 +500,7 @@ impl OmniAgentBus {
         status: Option<OmniBoardTaskStatus>,
         result_summary: Option<String>,
         changed_files: Option<Vec<String>>,
-        expected_version: Option<u64>,
+        expected_version: u64,
     ) -> Result<OmniBoardTask, String> {
         let mut guard = self
             .state
@@ -515,15 +515,23 @@ impl OmniAgentBus {
             .find(|t| t.id == task_id)
             .ok_or_else(|| format!("TASK_NOT_FOUND: Task `{task_id}` not found"))?;
 
-        if let Some(expected) = expected_version {
-            if task.version != expected {
-                return Err(format!(
-                    "TASK_CONFLICT: Task `{task_id}` version is {}, expected {expected}",
-                    task.version
-                ));
-            }
+        if task.version != expected_version {
+            return Err(format!(
+                "TASK_CONFLICT: Task `{task_id}` version is {}, expected {expected_version}",
+                task.version
+            ));
         }
         if let Some(next_status) = status {
+            match next_status {
+                OmniBoardTaskStatus::Claimed => {
+                    return Err("INVALID_INPUT: Use claim to assign a task".to_string())
+                }
+                OmniBoardTaskStatus::Todo => {
+                    task.assignee_pane_id = None;
+                    task.assignee_role = None;
+                }
+                _ => {}
+            }
             task.status = next_status;
         }
         if let Some(summary) = result_summary {
@@ -696,6 +704,17 @@ impl OmniAgentBus {
     pub fn remove_pane(&self, pane_id: &str) {
         if let Ok(mut guard) = self.state.lock() {
             guard.profiles.remove(pane_id);
+            for task in guard.boards.values_mut().flatten() {
+                if task.status == OmniBoardTaskStatus::Claimed
+                    && task.assignee_pane_id.as_deref() == Some(pane_id)
+                {
+                    task.status = OmniBoardTaskStatus::Todo;
+                    task.assignee_pane_id = None;
+                    task.assignee_role = None;
+                    task.version = task.version.saturating_add(1);
+                    task.updated_at_ms = Utc::now().timestamp_millis();
+                }
+            }
             if let Some(removed) = guard.inboxes.remove(pane_id) {
                 for msg in removed {
                     guard.seen_by_inbox.remove(&msg.id);

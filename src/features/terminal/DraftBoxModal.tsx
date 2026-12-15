@@ -84,8 +84,14 @@ export function DraftBoxModal() {
   const tabs = useTerminalStore((s) => s.tabs);
   const activeTabId = useTerminalStore((s) => s.activeTabId);
   const panes = useTerminalStore((s) => s.panes);
-  const sendOne = useTerminalStore((s) => s.sendBracketedTextToActivePane);
-  const sendBatch = useTerminalStore((s) => s.broadcastBracketedTextToActiveTab);
+  const injectDraft = useTerminalStore((s) => s.injectDraftToTarget);
+  const [sending, setSending] = useState(false);
+  const [retry, setRetry] = useState<{
+    tabId: string | null;
+    text: string;
+    remote: boolean;
+    failed: string[];
+  } | null>(null);
   const showToast = useToastStore((s) => s.showToast);
 
   const areaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -186,31 +192,56 @@ export function DraftBoxModal() {
     else insertAtCursor(expanded);
   };
 
-  const handleSubmit = () => {
-    if (!text.trim()) return;
-    if (targetMode === 'broadcast') {
-      const sent = sendBatch(text, includeRemoteSsh);
-      if (sent > 0) {
-        void historyDraftRecord(draftHistoryRoot, text, 'broadcast').catch(() => {});
+  const broadcast = targetMode === 'broadcast';
+  const retryIds =
+    broadcast &&
+    retry &&
+    retry.tabId === activeTabId &&
+    retry.text === text &&
+    retry.remote === includeRemoteSsh
+      ? retry.failed
+      : undefined;
+  const handleSubmit = async () => {
+    if (sending || !text.trim()) return;
+    setSending(true);
+    try {
+      const { sent, failed } = await injectDraft(
+        broadcast ? 'all' : 'active',
+        text,
+        includeRemoteSsh,
+        retryIds,
+      );
+      if (failed.length) {
+        if (broadcast) setRetry({ tabId: activeTabId, text, remote: includeRemoteSsh, failed });
+        return;
+      }
+      if (!sent) {
+        showToast(t('draft.noRunningPane'), 'error');
+        return;
+      }
+      setRetry(null);
+      void historyDraftRecord(draftHistoryRoot, text, targetMode).catch(() => {});
+      const current = useDraftStore.getState();
+      if (
+        current.text === text &&
+        !current.pendingInsert &&
+        current.targetMode === targetMode &&
+        useTerminalStore.getState().activeTabId === activeTabId
+      ) {
         clearDraftText();
         closeDraft();
-        if (!includeRemoteSsh && remoteSshRunning > 0) {
-          showToast(
-            t('draft.broadcastSkippedRemoteToast', { count: sent, skipped: remoteSshRunning }),
-            'info',
-          );
-        } else {
-          showToast(t('draft.sentBatch', { count: sent }), 'info');
-        }
-      } else showToast(t('draft.noRunningPane'), 'error');
-      return;
+      }
+      if (broadcast && !includeRemoteSsh && remoteSshRunning > 0) {
+        showToast(
+          t('draft.broadcastSkippedRemoteToast', { count: sent, skipped: remoteSshRunning }),
+          'info',
+        );
+      } else {
+        showToast(broadcast ? t('draft.sentBatch', { count: sent }) : t('draft.sentOne'), 'info');
+      }
+    } finally {
+      setSending(false);
     }
-    if (sendOne(text)) {
-      void historyDraftRecord(draftHistoryRoot, text, 'active').catch(() => {});
-      clearDraftText();
-      closeDraft();
-      showToast(t('draft.sentOne'), 'info');
-    } else showToast(t('draft.noRunningPane'), 'error');
   };
 
   const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
@@ -398,13 +429,17 @@ export function DraftBoxModal() {
           </div>
           <button
             type="button"
-            disabled={!text.trim()}
+            disabled={sending || !text.trim()}
             onClick={handleSubmit}
             className="skin-btn-primary inline-flex cursor-pointer items-center gap-2 px-3 py-1.5 text-[12px] font-medium disabled:cursor-not-allowed disabled:opacity-45"
           >
             <SkinIcon name="send-to-terminal" size={14} packId={packId} />
             <span>
-              {targetMode === 'broadcast' ? t('draft.broadcastButton') : t('draft.sendButton')}
+              {retryIds
+                ? t('draft.retryFailed')
+                : broadcast
+                  ? t('draft.broadcastButton')
+                  : t('draft.sendButton')}
             </span>
             <Keycap keys={getShortcutKeycaps('terminal.draftSend')} />
           </button>

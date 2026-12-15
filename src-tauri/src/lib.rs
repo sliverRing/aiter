@@ -19,6 +19,7 @@ use crate::services::ssh_service::SshHostService;
 use crate::services::ssh_tunnel::SshTunnelManager;
 use crate::services::window_chrome::configure_window_chrome;
 use crate::services::window_registry::WindowRegistry;
+use crate::shell::quick_terminal::dispatch_window_event;
 
 pub mod commands;
 pub mod contracts;
@@ -67,15 +68,19 @@ fn handle_menu_event(app: &tauri::AppHandle, event: &tauri::menu::MenuEvent) {
         return;
     }
     if id == "file.new-scratch-terminal" {
-        let _ = shell::quick_terminal::open_scratch_window(app, None);
+        dispatch_window_event(app, |app| {
+            shell::quick_terminal::open_scratch_window(app, None)
+        });
         return;
     }
     if id == "file.new-db-workbench" {
-        let _ = shell::quick_terminal::open_db_workbench_window(app);
+        dispatch_window_event(app, shell::quick_terminal::open_db_workbench_window);
         return;
     }
     if id == "file.new-ssh-workbench" {
-        let _ = shell::quick_terminal::open_ssh_workbench_window(app, None);
+        dispatch_window_event(app, |app| {
+            shell::quick_terminal::open_ssh_workbench_window(app, None)
+        });
         return;
     }
     if id == "file.close-active" || id == "window.close-window" {
@@ -117,7 +122,9 @@ fn handle_menu_event(app: &tauri::AppHandle, event: &tauri::menu::MenuEvent) {
     if let Some(window) = find_target_workspace_window(app) {
         let _ = app.emit_to(window.label(), "menu-open-project", mode);
     } else {
-        let _ = shell::quick_terminal::ensure_or_show_main_window_for_open(app, mode);
+        dispatch_window_event(app, move |app| {
+            shell::quick_terminal::ensure_or_show_main_window_for_open(app, mode)
+        });
     }
 }
 
@@ -502,7 +509,7 @@ pub fn run() {
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _shortcut, event| {
                     if event.state() == tauri_plugin_global_shortcut::ShortcutState::Pressed {
-                        let _ = shell::quick_terminal::toggle_quick_terminal(app);
+                        dispatch_window_event(app, shell::quick_terminal::toggle_quick_terminal);
                     }
                 })
                 .build(),
@@ -512,7 +519,6 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::pty::pty_spawn,
             commands::pty::pty_write,
-            commands::pty::pty_write_batch,
             commands::pty::pty_resize,
             commands::pty::pty_kill,
             commands::pty::pty_ack,
@@ -570,6 +576,7 @@ pub fn run() {
             commands::git::git_worktree_create,
             commands::git::git_worktree_remove,
             commands::clipboard::clipboard_save_image,
+            commands::clipboard::clipboard_dialogue_attachments,
             commands::preset::presets_list,
             commands::preset::presets_save,
             commands::preset::presets_detect,

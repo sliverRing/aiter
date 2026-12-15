@@ -28,6 +28,11 @@ export function summarizePromptForTitle(raw: string): string | null {
   if (IGNORED_SHORT_TOKENS.has(lower) || /^\d+$/.test(normalized)) {
     return null;
   }
+  return summarizePromptForBinding(normalized);
+}
+
+export function summarizePromptForBinding(raw: string): string {
+  const normalized = raw.replace(/\s+/g, ' ').trim();
   const chars = Array.from(normalized);
   if (chars.length <= MAX_PROMPT_TITLE_CODE_POINTS) {
     return normalized;

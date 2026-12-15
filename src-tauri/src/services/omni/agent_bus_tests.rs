@@ -110,7 +110,7 @@ fn board_cas_conflicts_and_file_lease_globs_work() -> Result<(), String> {
             Some(OmniBoardTaskStatus::Done),
             None,
             None,
-            Some(1),
+            1,
         )
         .err()
         .unwrap_or_default();
@@ -122,7 +122,7 @@ fn board_cas_conflicts_and_file_lease_globs_work() -> Result<(), String> {
         Some(OmniBoardTaskStatus::Done),
         Some("Merged".to_string()),
         Some(vec!["src-tauri/src/lib.rs".to_string()]),
-        Some(2),
+        2,
     )?;
     assert_eq!(updated.version, 3);
     assert_eq!(updated.status, OmniBoardTaskStatus::Done);
@@ -206,7 +206,7 @@ fn agent_bus_regression_guards_work() -> Result<(), String> {
         Some(OmniBoardTaskStatus::Done),
         None,
         None,
-        None,
+        2,
     )?;
     let done_err = bus
         .claim_task("main", &task.id, "p-2", None)
@@ -215,14 +215,31 @@ fn agent_bus_regression_guards_work() -> Result<(), String> {
     assert!(done_err.contains("TASK_CONFLICT"));
 
     let t2 = bus.post_task("main", "T2".to_string(), None, "p-1".to_string());
-    bus.update_task(
+    assert!(bus
+        .update_task(
+            "main",
+            &t2.id,
+            Some(OmniBoardTaskStatus::Claimed),
+            None,
+            None,
+            1
+        )
+        .is_err_and(|e| e.starts_with("INVALID_INPUT")));
+    let claim = bus.claim_task("main", &t2.id, "p-1", Some("lead".to_string()))?;
+    assert_eq!(claim.version, 2);
+    let released = bus.update_task(
         "main",
         &t2.id,
-        Some(OmniBoardTaskStatus::Claimed),
+        Some(OmniBoardTaskStatus::Todo),
         None,
         None,
-        None,
+        2,
     )?;
+    assert!(released.assignee_pane_id.is_none() && released.assignee_role.is_none());
+    bus.claim_task("main", &t2.id, "p-2", None)?;
+    bus.remove_pane("p-2");
+    let reclaimed = bus.claim_task("main", &t2.id, "p-1", None)?;
+    assert_eq!(reclaimed.version, 6);
     let ext_err = bus
         .claim_task("main", &t2.id, "external", None)
         .err()

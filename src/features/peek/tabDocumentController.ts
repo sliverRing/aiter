@@ -82,7 +82,14 @@ export async function setTabViewMode(
     true,
   );
   try {
-    const loaded = await loadPeekPayload(root, tab.relPath, mode, tab.diffScope);
+    const loaded = await loadPeekPayload(
+      root,
+      tab.relPath,
+      mode,
+      tab.diffScope,
+      tab.commitHash,
+      tab.baseRef,
+    );
     if (!adapter.isCurrentLoadSeq(tab.id, seq)) return;
     adapter.patchTab(tab.id, (curr) => ({
       ...curr,
@@ -110,6 +117,7 @@ export async function setTabDiffScope(
   if (
     !root ||
     !tab ||
+    tab.baseRef ||
     tab.commitHash !== null ||
     isVirtualMarkdownRelPath(tab.relPath) ||
     isExternalFileRoot(root)
@@ -130,7 +138,14 @@ export async function setTabDiffScope(
     true,
   );
   try {
-    const loaded = await loadPeekPayload(root, tab.relPath, 'diff', scope);
+    const loaded = await loadPeekPayload(
+      root,
+      tab.relPath,
+      'diff',
+      scope,
+      tab.commitHash,
+      tab.baseRef,
+    );
     if (!adapter.isCurrentLoadSeq(tab.id, seq)) return;
     adapter.patchTab(tab.id, (current) => ({
       ...current,
@@ -358,7 +373,14 @@ export async function reloadTabFromDisk(
     error: null,
   });
   try {
-    const loaded = await loadPeekPayload(root, tab.relPath, tab.viewMode, tab.diffScope);
+    const loaded = await loadPeekPayload(
+      root,
+      tab.relPath,
+      tab.viewMode,
+      tab.diffScope,
+      tab.commitHash,
+      tab.baseRef,
+    );
     if (!adapter.isCurrentLoadSeq(tab.id, seq)) return;
     adapter.patchTab(tab.id, {
       loading: false,

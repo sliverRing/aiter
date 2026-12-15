@@ -1,6 +1,12 @@
 import type { SessionCliKind } from '@/core/contracts/generated';
 import { historyAiSessionBindLatest } from '@/core/ipc';
+import {
+  isSessionResetSlashCommand,
+  summarizePromptForBinding,
+  summarizePromptForTitle,
+} from './promptTitleTracker';
 import { useTerminalStore } from './store';
+import { resolveSessionCliKind } from './storeHelpers';
 
 export interface SessionBinder {
   schedule: (delays: readonly number[], fromInput?: boolean) => void;
@@ -15,18 +21,34 @@ export interface SessionBinder {
   dispose: () => void;
 }
 
-/**
- * Deterministically binds a running AI CLI pane to its exact local session
- * using per-PTY log/UUID hooks (`--log-file` for Antigravity, `--session-id`
- * for Claude) and strict spawn-time + sibling-exclusion + prompt matching for
- * Codex and OpenCode so multi-split panes never cross-steal titles or IDs.
- */
+const byPty = new Map<string, SessionBinder>();
+
+/** Forward only confirmed submissions, never keyboard activity or buffered drafts. */
+export function recordAgentSubmission(paneId: string, ptyId: string, text: string): void {
+  const binder = byPty.get(ptyId);
+  const store = useTerminalStore.getState();
+  const pane = store.panes[paneId];
+  if (!binder || !pane || pane.ptyId !== ptyId || pane.status === 'exited') return;
+  if (isSessionResetSlashCommand(text)) {
+    binder.notifySessionResetCommand();
+    if (!/^\s*\/resume(?:\s|$)/i.test(text)) store.setPaneAiSessionId(paneId, null);
+  } else {
+    const hint = summarizePromptForBinding(text);
+    if (!hint) return;
+    binder.setPromptHint(hint);
+    const title = summarizePromptForTitle(hint);
+    if (title) store.setPanePromptTitle(paneId, title);
+  }
+  binder.schedule([600, 1_800, 4_500, 10_000], true);
+}
+
 export function createSessionBinder(
   paneId: string,
   cliKind: SessionCliKind | null,
   initialCwd: string,
 ): SessionBinder {
   let disposed = false;
+  let generation = 0;
   let baseCwd = initialCwd;
   let ptyId: string | null = null;
   let spawnedAtMs = Date.now();
@@ -40,7 +62,11 @@ export function createSessionBinder(
     const panes = useTerminalStore.getState().panes;
     const seen = new Set<string>();
     for (const p of Object.values(panes)) {
-      if (p.id !== paneId && p.aiSessionId?.trim()) {
+      if (
+        p.id !== paneId &&
+        p.aiSessionId?.trim() &&
+        resolveSessionCliKind(p.presetId, p.launchSpec?.command) === cliKind
+      ) {
         seen.add(p.aiSessionId.trim());
       }
     }
@@ -48,34 +74,48 @@ export function createSessionBinder(
   };
 
   const attemptBind = () => {
-    if (disposed || !cliKind) return;
+    if (disposed || !cliKind || !ptyId) return;
     const stateBefore = useTerminalStore.getState();
     const paneBefore = stateBefore.panes[paneId];
-    if (!paneBefore) return;
+    if (!paneBefore || paneBefore.ptyId !== ptyId) return;
+    const epoch = generation;
+    const exactId =
+      expectedSessionId ??
+      (resetRequested || cliKind === 'antigravity' ? null : paneBefore.aiSessionId);
 
     const bindCwd = paneBefore.liveCwd || baseCwd;
-    const hint = promptHint ?? paneBefore.pendingPromptHint ?? null;
+    const hint = promptHint ?? (resetRequested ? null : paneBefore.pendingPromptHint) ?? null;
     const excludeSessionIds = collectExcludedIds();
-
     void historyAiSessionBindLatest({
       cliType: cliKind,
       cwd: bindCwd,
       ptyId,
       spawnedAfterMs: spawnedAtMs,
       excludeSessionIds,
-      expectedSessionId,
+      expectedSessionId: exactId,
       promptHint: hint,
     }).then(
       (found) => {
-        if (disposed || !found) return;
+        if (
+          disposed ||
+          epoch !== generation ||
+          !found ||
+          found.cliType !== cliKind ||
+          !found.sessionId.trim() ||
+          (exactId && found.sessionId !== exactId)
+        )
+          return;
         const store = useTerminalStore.getState();
         const currentPane = store.panes[paneId];
-        if (!currentPane) return;
+        if (
+          !currentPane ||
+          currentPane.ptyId !== ptyId ||
+          currentPane.mode !== 'terminal' ||
+          currentPane.status === 'exited'
+        )
+          return;
 
-        const claimedElsewhere = Object.values(store.panes).some(
-          (p) => p.id !== paneId && p.aiSessionId === found.sessionId,
-        );
-        if (claimedElsewhere) return;
+        if (collectExcludedIds().includes(found.sessionId)) return;
 
         const allowSwitch = cliKind === 'antigravity' || resetRequested;
         if (!currentPane.aiSessionId) {
@@ -98,7 +138,7 @@ export function createSessionBinder(
     );
   };
 
-  return {
+  const binder: SessionBinder = {
     schedule: (delays, fromInput = false) => {
       if (!cliKind || disposed) return;
       if (fromInput) {
@@ -112,17 +152,33 @@ export function createSessionBinder(
       }
     },
     setSpawnContext: (ctx) => {
+      if (!cliKind || disposed) return;
+      generation++;
+      if (ptyId && byPty.get(ptyId) === binder) byPty.delete(ptyId);
+      for (const timer of [...initTimers, ...inputTimers]) clearTimeout(timer);
+      initTimers.length = 0;
+      inputTimers = [];
+      resetRequested = false;
+      promptHint = null;
+      const pane = useTerminalStore.getState().panes[paneId];
       ptyId = ctx.ptyId;
+      byPty.set(ptyId, binder);
       baseCwd = ctx.cwd;
       spawnedAtMs = ctx.spawnedAtMs;
       expectedSessionId = ctx.assignedSessionId ?? null;
+      if (pane?.launchSpec?.initialPromptHint) {
+        recordAgentSubmission(paneId, ptyId, pane.launchSpec.initialPromptHint);
+      } else if (pane?.launchSpec?.autoResumed || pane?.aiSessionId)
+        binder.schedule([1_500, 5_000]);
     },
     setPromptHint: (hint) => {
-      if (hint.trim()) {
+      if (hint.trim() && hint.trim() !== promptHint) {
+        generation++;
         promptHint = hint.trim();
       }
     },
     notifySessionResetCommand: () => {
+      generation++;
       resetRequested = true;
       expectedSessionId = null;
       promptHint = null;
@@ -130,8 +186,10 @@ export function createSessionBinder(
     },
     dispose: () => {
       disposed = true;
+      if (ptyId && byPty.get(ptyId) === binder) byPty.delete(ptyId);
       for (const timer of initTimers) clearTimeout(timer);
       for (const timer of inputTimers) clearTimeout(timer);
     },
   };
+  return binder;
 }

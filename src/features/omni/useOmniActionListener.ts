@@ -31,7 +31,7 @@ export function useOmniActionListener(): void {
       }),
       subscribeTauriEvent(onOmniReviewPrompt, (evt) => {
         useOmniStore.getState().pushReview(evt);
-        openOmniReviewTarget(evt.path, evt.diffMode, evt.worktreeRoot);
+        openOmniReviewTarget(evt.path, evt.diffMode, evt.worktreeRoot, evt.baseRef);
       }),
       subscribeTauriEvent(onOmniLspQuery, (evt) => {
         void handleOmniLspQuery(evt);
@@ -49,7 +49,12 @@ export function useOmniActionListener(): void {
             });
           }
         }
-        if (evt.level !== 'progress') {
+        if (
+          evt.level !== 'progress' ||
+          !evt.paneId ||
+          evt.stepTotal === null ||
+          evt.stepCurrent === null
+        ) {
           const text = evt.body ? `${evt.title}: ${evt.body}` : evt.title;
           showToast(text, evt.level === 'error' ? 'error' : 'info');
         }

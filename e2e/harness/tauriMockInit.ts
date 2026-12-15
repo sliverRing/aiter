@@ -29,6 +29,7 @@ export interface AiterE2eBridge {
   getSpawnedPtys: () => SpawnedPtySnapshot[];
   getPtyResizeCount: () => number;
   getDbCalls: () => {
+    standaloneOpens: number;
     commits: number;
     pages: number;
     scans: number;
@@ -104,7 +105,12 @@ export function installTauriHarness(seed: MockHarnessSeed): void {
             },
           ]
         : [],
-      aiSessions: [],
+      aiSessions: (seed.historySessions ?? []).map((session) => ({
+        ...session,
+        ptyId: null,
+        createdAtMs: Date.parse(session.updatedAt),
+        firstPrompt: session.preview,
+      })),
       ptySeq: 0,
       sessionSeq: 0,
     };
@@ -120,6 +126,7 @@ export function installTauriHarness(seed: MockHarnessSeed): void {
   const compiledFragmentShaders: string[] = [];
   let ptyResizeCount = 0;
   const dbCalls: ReturnType<AiterE2eBridge['getDbCalls']> = {
+    standaloneOpens: 0,
     pages: 0,
     commits: 0,
     scans: 0,
@@ -404,10 +411,12 @@ export function installTauriHarness(seed: MockHarnessSeed): void {
         persist();
         emitTauriEvent('settings-changed', structuredClone(state.settings));
         return null;
+      case 'window_open_db_workbench':
+        dbCalls.standaloneOpens++;
+        return { windowLabel: 'db-fixture' };
       case 'window_get_boot_context':
         return {
           homeDir: seed.homeDir,
-          lastProjectPath: seed.openProjectOnBoot ? seed.projectRoot : null,
           pendingProjectPath: null,
           pendingScratch: false,
           pendingSshHost: null,
@@ -883,6 +892,11 @@ export function installTauriHarness(seed: MockHarnessSeed): void {
         return { statements: ['UPDATE items SET name = ...'] };
       case 'history_ai_sessions_scan':
         return structuredClone(state.aiSessions);
+      case 'history_ai_session_read': {
+        const summary = state.aiSessions.find((item) => item.id === rec.id);
+        if (!summary) throw new Error('Unknown test session');
+        return { summary: structuredClone(summary), messages: [] };
+      }
       case 'history_ai_sessions_active':
         return [];
       case 'history_ai_session_focus_active':
@@ -916,7 +930,9 @@ export function installTauriHarness(seed: MockHarnessSeed): void {
         const cliKind = resolveCliKind(req.presetId, req.command);
         let assignedSessionId: string | null = null;
 
-        const resumeIdx = spawnArgs.indexOf('--resume');
+        const resumeIdx = spawnArgs.indexOf(
+          cliKind === 'codex' ? 'resume' : cliKind === 'opencode' ? '--session' : '--resume',
+        );
         const resumedId =
           resumeIdx >= 0 && spawnArgs[resumeIdx + 1] ? (spawnArgs[resumeIdx + 1] ?? null) : null;
 
@@ -1022,15 +1038,6 @@ export function installTauriHarness(seed: MockHarnessSeed): void {
         const isRaw = args instanceof Uint8Array;
         const bytes = isRaw ? args : new Uint8Array(0);
         handlePtyWrite(ptyId, bytes, isRaw);
-        return null;
-      }
-      case 'pty_write_batch': {
-        const rawIds = options?.headers?.['x-pty-ids'] ?? '';
-        const isRaw = args instanceof Uint8Array;
-        const bytes = isRaw ? args : new Uint8Array(0);
-        for (const id of rawIds.split(',').filter(Boolean)) {
-          handlePtyWrite(id, bytes, isRaw);
-        }
         return null;
       }
       case 'pty_resize':

@@ -257,3 +257,40 @@ fn creates_and_removes_isolated_worktree_outside_main_repo() -> Result<(), AppEr
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn review_uses_requested_commit_for_both_text_and_patch() -> Result<(), AppError> {
+    use crate::services::git_service::diff_file_against;
+    let dir = test_repo("review_base");
+    let root = dir.to_string_lossy();
+    for text in ["first", "second", "third"] {
+        assert!(fs::write(dir.join("a.txt"), format!("{text}\n")).is_ok());
+        run_git(&dir, &["add", "a.txt"]);
+        run_git(&dir, &["commit", "-m", text]);
+    }
+    run_git(&dir, &["branch", "-M", "main"]);
+    assert!(fs::write(dir.join("a.txt"), "working\n").is_ok());
+    let read = |base: &str| {
+        diff_file_against::<std::collections::hash_map::RandomState>(
+            &root,
+            "a.txt",
+            GitDiffScope::Head,
+            Some(base),
+            None,
+        )
+    };
+    for (base, expected) in [
+        ("main", "third"),
+        ("HEAD", "third"),
+        ("HEAD~1", "second"),
+        ("HEAD~2", "first"),
+    ] {
+        let result = read(base)?;
+        assert_eq!(result.original_content, format!("{expected}\n"));
+        assert_eq!(result.modified_content, "working\n");
+        assert!(result.unified_patch.contains(&format!("-{expected}\n")));
+    }
+    assert!(read("absent-ref").is_err());
+    let _ = fs::remove_dir_all(dir);
+    Ok(())
+}

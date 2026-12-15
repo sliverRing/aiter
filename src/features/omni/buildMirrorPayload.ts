@@ -40,7 +40,7 @@ export interface OmniMirrorBuildInput {
     }
   >;
   activeSurface: 'peek' | 'workbench';
-  getDiagnostics?: (relPath: string) => ReadonlyArray<IdeDiagnosticItem>;
+  getDiagnostics?: (relPath: string) => Iterable<IdeDiagnosticItem>;
   getHumanInputAtMs?: (paneId: string) => number | null;
   syncedAtMs?: number;
 }
@@ -90,6 +90,21 @@ function toTabSummary(tab: GlassTabState, activeId: string | null): OmniGlassTab
   };
 }
 
+// Match the receiving limits in services/omni/mirror.rs before fingerprinting and IPC.
+const MAX_DIAGNOSTICS = 200;
+const MAX_SELECTED_TEXT_BYTES = 32 * 1024;
+const encoder = new TextEncoder();
+
+function selectedPrefix(text: string | undefined | null): string | null {
+  if (text == null || text.length * 3 <= MAX_SELECTED_TEXT_BYTES) return text ?? null;
+  // One extra code unit keeps a surrogate pair intact at the slice boundary.
+  const { read } = encoder.encodeInto(
+    text.slice(0, MAX_SELECTED_TEXT_BYTES + 1),
+    new Uint8Array(MAX_SELECTED_TEXT_BYTES),
+  );
+  return text.slice(0, read);
+}
+
 function resolveGlassSnapshot(input: OmniMirrorBuildInput): OmniGlassSnapshot {
   const activeTab = input.tabs.find((t) => t.id === input.activeTabId) ?? null;
   const peekPrimary = input.peek.isOpen
@@ -137,11 +152,12 @@ function resolveGlassSnapshot(input: OmniMirrorBuildInput): OmniGlassSnapshot {
   const diagnostics: IdeDiagnosticItem[] = [];
   if (input.getDiagnostics) {
     const seenFiles = new Set<string>();
-    for (const tab of chosenTabs) {
+    files: for (const tab of chosenTabs) {
       if (tab.kind.startsWith('db-') || seenFiles.has(tab.relPath)) continue;
       seenFiles.add(tab.relPath);
       for (const diag of input.getDiagnostics(tab.relPath)) {
         diagnostics.push(diag);
+        if (diagnostics.length === MAX_DIAGNOSTICS) break files;
       }
     }
   }
@@ -152,7 +168,7 @@ function resolveGlassSnapshot(input: OmniMirrorBuildInput): OmniGlassSnapshot {
     activeTabId: chosenActiveId,
     activeFile,
     selection: toIdeSelection(chosenSelection),
-    selectedText: chosenSelection?.text ?? null,
+    selectedText: selectedPrefix(chosenSelection?.text),
     tabs: chosenTabs.map((t) => toTabSummary(t, chosenActiveId)),
     diagnostics,
   };

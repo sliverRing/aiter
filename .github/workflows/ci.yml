@@ -55,7 +55,23 @@ jobs:
         run: pnpm exec playwright install webkit
 
       - name: Run full verification suite
+        env:
+          AITER_DATA_DIR: ${{ runner.temp }}/aiter-verify-data
         run: pnpm verify
+
+      - name: Build Linux test packages
+        if: runner.os == 'Linux' && github.event_name != 'pull_request'
+        run: node scripts/build-linux-packages.mjs
+
+      - name: Verify Linux AppImage and installed DEB workbenches
+        if: runner.os == 'Linux' && github.event_name != 'pull_request'
+        timeout-minutes: 7
+        env:
+          AITER_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          node --test scripts/verify-linux-workbench.test.mjs
+          sudo apt-get install -y --no-install-recommends xvfb xauth openbox xdotool xclip dbus-daemon
+          bash scripts/verify-linux-workbench.sh
 
       - name: Build Windows NSIS test installer
         if: runner.os == 'Windows' && github.event_name != 'pull_request'
@@ -63,6 +79,13 @@ jobs:
           node scripts/stage-sidecar-bins.mjs
           node scripts/stage-windows-git-runtime.mjs
           pnpm exec tauri build --bundles nsis -c src-tauri/tauri.sidecar.conf.json -c src-tauri/tauri.win-runtime.conf.json
+
+      - name: Verify installed Windows workbench windows
+        if: runner.os == 'Windows' && github.event_name != 'pull_request'
+        timeout-minutes: 8
+        env:
+          AITER_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: node scripts/verify-windows-workbench.mjs
 
       - name: Upload Windows NSIS test installer artifact
         if: runner.os == 'Windows' && github.event_name != 'pull_request'

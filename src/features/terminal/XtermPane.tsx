@@ -92,6 +92,7 @@ import {
   isMetaKeyUp,
   registerPaneFocusTarget,
   registerPaneTailReader,
+  reportLivePtyError,
   resolveInstallOutcomeAction,
   shouldFocusTerminalTarget,
   shouldInterceptTuiLinkClick,
@@ -106,8 +107,6 @@ import {
 import { createSessionBinder } from './xtermSessionBinder';
 
 const encoder = new TextEncoder();
-
-type FailedCommandState = FailedCommandBannerState;
 
 export interface XtermPaneProps {
   paneId: string;
@@ -208,7 +207,7 @@ export function XtermPane({
   const [cellHeightPx, setCellHeightPx] = useState(() =>
     Math.max(12, Math.round(terminalFontSize * terminalLineHeight)),
   );
-  const [failedBlock, setFailedBlock] = useState<FailedCommandState | null>(null);
+  const [failedBlock, setFailedBlock] = useState<FailedCommandBannerState | null>(null);
   const [hasCompletedBlock, setHasCompletedBlock] = useState(false);
   const [spawnPolarity, setSpawnPolarity] = useState<'dark' | 'light'>(
     () => useSkinStore.getState().committedSkin.meta.mode,
@@ -503,9 +502,7 @@ export function XtermPane({
           if (activePtyId === targetPtyId) activePtyId = null;
           useTerminalStore.getState().clearPanePty(paneId, targetPtyId);
           const pane = useTerminalStore.getState().panes[paneId];
-          if (!pane || pane.mode !== 'terminal' || pane.status === 'exited') {
-            return;
-          }
+          if (pane?.mode !== 'terminal' || pane.status === 'exited') return;
         }
         showGlobalToast(formatAppError(appErr, translate()), 'error');
       });
@@ -787,11 +784,11 @@ export function XtermPane({
         syncMarkers();
       },
       onDprChange: activateRenderer,
-      onCommitPtySize: (cols, rows, pixelWidth, pixelHeight) => {
-        if (isLivePty() && activePtyId) {
-          return ptyResize(activePtyId, cols, rows, pixelWidth, pixelHeight);
-        }
+      onResizeError: (error) => {
+        if (isLivePty()) reportLivePtyError(error);
       },
+      onCommitPtySize: (...size) =>
+        isLivePty() && activePtyId ? ptyResize(activePtyId, ...size) : undefined,
     });
     resizeRef.current = resizeController;
 
@@ -861,6 +858,9 @@ export function XtermPane({
             return;
           }
           activePtyId = resp.ptyId;
+          if (resp.mountNotice) {
+            showGlobalToast(translate()(`settings.cli.mount.${resp.mountNotice}`), 'info');
+          }
           useTerminalStore
             .getState()
             .setPanePty(
@@ -912,9 +912,6 @@ export function XtermPane({
               spawnedAtMs: spawnedPane?.ptySpawnedAtMs ?? Date.now(),
               assignedSessionId: resp.assignedSessionId,
             });
-            if (launchSpec.autoResumed || spawnedPane?.aiSessionId) {
-              sessionBinder.schedule([1_500, 5_000]);
-            }
           }
         },
         (err: unknown) => {

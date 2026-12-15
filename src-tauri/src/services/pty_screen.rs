@@ -2,15 +2,19 @@ use std::collections::VecDeque;
 
 const MAX_TUI_LOG_LINES: usize = 500;
 const DEFAULT_SCREEN_SCROLLBACK: usize = 500;
+// 主屏重绘后至少等待两屏普通换行，小窗口也保留短批次的滚动历史。
+const MIN_PLAIN_LINES: usize = 64;
+// 在 JS 安全整数范围内区分两种游标，避免重绘帧号与普通行号碰撞。
+pub(super) const TUI_CURSOR_FLAG: u64 = 1 << 52;
 const REV_BITS: u32 = 24;
 const REV_MASK: u64 = (1u64 << REV_BITS) - 1;
 
 fn pack_cursor(log_total: u64, live_rev: u64) -> u64 {
-    (log_total << REV_BITS) | (live_rev & REV_MASK)
+    TUI_CURSOR_FLAG | (log_total << REV_BITS) | (live_rev & REV_MASK)
 }
 
 fn unpack_cursor(cursor: u64) -> (u64, u64) {
-    (cursor >> REV_BITS, cursor & REV_MASK)
+    ((cursor & !TUI_CURSOR_FLAG) >> REV_BITS, cursor & REV_MASK)
 }
 
 fn contains_explicit_2d_tui_csi(raw: &[u8]) -> bool {
@@ -100,6 +104,7 @@ fn detect_scrolled_off_lines(prev: &[String], curr: &[String]) -> Vec<String> {
 pub struct PtyScreenState {
     vt: vt100::Parser,
     tui_mode: bool,
+    plain_lines: usize,
     last_visible_lines: Vec<String>,
     last_sb_tail: Vec<String>,
     tui_log: VecDeque<String>,
@@ -113,6 +118,7 @@ impl PtyScreenState {
         Self {
             vt: vt100::Parser::new(rows.max(1), cols.max(1), DEFAULT_SCREEN_SCROLLBACK),
             tui_mode: false,
+            plain_lines: 0,
             last_visible_lines: Vec::new(),
             last_sb_tail: Vec::new(),
             tui_log: VecDeque::with_capacity(MAX_TUI_LOG_LINES),
@@ -183,7 +189,7 @@ impl PtyScreenState {
         count
     }
 
-    fn process_chunk(&mut self, raw: &[u8]) -> bool {
+    fn process_chunk(&mut self, raw: &[u8], newlines: usize) -> bool {
         let was_tui = self.tui_mode;
         let was_alt = self.vt.screen().alternate_screen();
         let explicit_tui = contains_explicit_2d_tui_csi(raw);
@@ -192,15 +198,20 @@ impl PtyScreenState {
 
         if now_alt || explicit_tui {
             self.tui_mode = true;
-        } else if was_alt && !now_alt {
-            self.tui_mode = false;
-            self.last_visible_lines.clear();
-            self.last_sb_tail.clear();
+            self.plain_lines = 0;
+        } else if !was_tui {
             return true;
-        }
-
-        if !self.tui_mode {
-            return true;
+        } else {
+            self.plain_lines += newlines;
+            let rows = usize::from(self.vt.screen().size().0);
+            if was_alt || self.plain_lines >= MIN_PLAIN_LINES.max(2 * rows) {
+                self.tui_mode = false;
+                self.last_visible_lines.clear();
+                self.last_sb_tail.clear();
+                self.tui_log.clear();
+                self.live_rev = self.live_rev.saturating_add(1);
+                return true;
+            }
         }
 
         let mut sb_added = 0;
@@ -239,14 +250,14 @@ impl PtyScreenState {
             if b == b'\n' {
                 nl_count += 1;
                 if nl_count >= max_newlines {
-                    changed |= self.process_chunk(&raw[start..=idx]);
+                    changed |= self.process_chunk(&raw[start..=idx], nl_count);
                     start = idx + 1;
                     nl_count = 0;
                 }
             }
         }
         if start < raw.len() {
-            changed |= self.process_chunk(&raw[start..]);
+            changed |= self.process_chunk(&raw[start..], nl_count);
         }
         changed
     }
@@ -272,7 +283,7 @@ impl PtyScreenState {
     ) -> (Vec<String>, u64, bool, usize) {
         let total_lines = self.tui_log.len() + self.last_visible_lines.len();
         let cur = self.tui_cursor();
-        let Some(cursor) = since_cursor else {
+        let Some(cursor) = since_cursor.filter(|c| *c == 0 || c & TUI_CURSOR_FLAG != 0) else {
             let (lines, total) = self.tail(tail_lines);
             return (lines, cur, false, total);
         };
@@ -416,6 +427,34 @@ mod tests {
         let (delta, _, _, total) = alt.tail_since(20, Some(c1));
         assert_eq!(delta, vec!["L1", "L2", "L3", "L4", "L5", "L6", "L7"]);
         assert_eq!(total, 7);
+    }
+
+    #[test]
+    fn primary_redraw_expires_only_after_sustained_plain_output() {
+        let page = b"log\r\n".repeat(24);
+        for prefix in [
+            b"\x1b[A".as_slice(),
+            b"\x1b[B",
+            b"\x1b[?2026hframe\x1b[?2026l",
+        ] {
+            let mut screen = PtyScreenState::with_size(24, 80);
+            for _ in 0..5 {
+                screen.process_raw(prefix);
+                screen.process_raw(&page);
+                assert!(screen.is_tui_active());
+            }
+            for _ in 0..64 {
+                screen.process_raw(b"log\r\n");
+            }
+            assert!(!screen.is_tui_active());
+            assert_eq!(screen.tail(10).0, Vec::<String>::new());
+        }
+        let mut screen = PtyScreenState::with_size(24, 80);
+        screen.process_raw(b"\x1b[?1049h");
+        screen.process_raw(&page.repeat(10));
+        assert!(screen.is_tui_active());
+        screen.process_raw(b"\x1b[?1049l");
+        assert!(!screen.is_tui_active());
     }
 
     #[test]

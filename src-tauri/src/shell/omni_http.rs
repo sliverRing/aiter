@@ -15,7 +15,7 @@ const MAX_CONCURRENT_HTTP_CLIENTS: usize = 64;
 const MAX_HTTP_HEADER_BYTES: usize = 16 * 1024;
 const MAX_HTTP_BODY_BYTES: usize = 256 * 1024;
 const HTTP_READ_TIMEOUT: Duration = Duration::from_secs(2);
-const HTTP_WRITE_TIMEOUT: Duration = Duration::from_secs(610);
+const HTTP_WRITE_TIMEOUT: Duration = crate::services::omni::OMNI_CALL_TIMEOUT;
 
 pub(super) struct OmniHttpHandle {
     pub port: u16,

@@ -88,7 +88,7 @@ export function QuickLauncher({ paneId, isFocused }: QuickLauncherProps) {
           branchName: cleanBranch,
           baseRef: null,
         });
-        launchPanePreset(paneId, preset, false, detect, null, false, {
+        launchPanePreset(paneId, preset, false, detect, null, {
           root: created.path,
           branch: created.branch,
         });

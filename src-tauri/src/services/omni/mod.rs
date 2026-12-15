@@ -1,3 +1,9 @@
+// A cross-window call can spend its full confirmation budget before the dialogue opens.
+pub(super) const L2_TIMEOUT_SECS: u64 = 120;
+pub(super) const MAX_DIALOGUE_TIMEOUT_SECS: u64 = 600;
+pub(crate) const OMNI_CALL_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(L2_TIMEOUT_SECS + MAX_DIALOGUE_TIMEOUT_SECS + 10);
+
 pub mod agent_bus;
 mod agent_bus_context;
 mod agent_bus_glob;
@@ -11,6 +17,7 @@ pub mod dispatcher;
 mod dispatcher_bus;
 mod dispatcher_bus_wake;
 mod dispatcher_context;
+mod dispatcher_glass;
 mod dispatcher_pane;
 mod dispatcher_pane_wait;
 pub mod dispatcher_ui;
@@ -27,6 +34,8 @@ pub mod runtime_shims;
 mod agent_bus_tests;
 #[cfg(test)]
 mod cli_args_tests;
+#[cfg(test)]
+mod cli_mount_native_tests;
 #[cfg(test)]
 mod cli_mount_tests;
 #[cfg(test)]

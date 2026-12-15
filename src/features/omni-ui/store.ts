@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 
 import type {
+  OmniDialogueAttachment,
   OmniDialoguePromptEvent,
   OmniDialogueReplyRequest,
   OmniReviewLineComment,
@@ -11,7 +12,16 @@ import { formatAppError, translate } from '@/core/i18n';
 import { normalizeIpcError, omniDialogueReply, omniReviewReply } from '@/core/ipc';
 import { showToast } from '@/core/toast';
 
+interface DialogueDraft {
+  text: string;
+  selectedIds: string[];
+  attachments: OmniDialogueAttachment[];
+  attaching: boolean;
+}
+
 export interface TimedDialoguePrompt extends OmniDialoguePromptEvent {
+  draft?: Partial<DialogueDraft> | undefined;
+  submitting?: boolean | undefined;
   receivedAtMs: number;
 }
 
@@ -43,6 +53,7 @@ interface OmniUiState {
   paneRoles: Record<string, string>;
   paneSteps: Record<string, PaneStepProgress>;
   pushDialogue: (evt: OmniDialoguePromptEvent) => void;
+  editDialogue: (requestId: string, patch: Partial<DialogueDraft>) => void;
   removeDialogue: (requestId: string) => void;
   pushReview: (evt: OmniReviewPromptEvent) => void;
   editReview: (requestId: string, patch: Partial<ReviewDraft>) => void;
@@ -72,6 +83,15 @@ export const useOmniStore = create<OmniUiState>((set, get) => ({
         pendingDialogues: [...state.pendingDialogues, { ...evt, receivedAtMs: Date.now() }],
       };
     }),
+
+  editDialogue: (requestId, patch) =>
+    set((state) => ({
+      pendingDialogues: state.pendingDialogues.map((item) =>
+        item.requestId === requestId && (!item.submitting || patch.attaching === false)
+          ? { ...item, draft: { ...item.draft, ...patch } }
+          : item,
+      ),
+    })),
 
   removeDialogue: (requestId) =>
     set((state) => ({
@@ -168,13 +188,27 @@ export const useOmniStore = create<OmniUiState>((set, get) => ({
     }),
 
   submitDialogue: async (reply) => {
-    set((state) => ({
-      pendingDialogues: state.pendingDialogues.filter((item) => item.requestId !== reply.requestId),
-    }));
+    const prompt = get().pendingDialogues.find((item) => item.requestId === reply.requestId);
+    if (!prompt || prompt.submitting || (prompt.draft?.attaching && !reply.cancelled)) return;
+    if (Date.now() >= prompt.receivedAtMs + prompt.timeoutMs) {
+      get().removeDialogue(reply.requestId);
+      return;
+    }
+    const markSubmitting = (submitting: boolean) =>
+      set((state) => ({
+        pendingDialogues: state.pendingDialogues.map((item) =>
+          item.requestId === reply.requestId ? { ...item, submitting } : item,
+        ),
+      }));
+    markSubmitting(true);
     try {
       await omniDialogueReply(reply);
+      get().removeDialogue(reply.requestId);
     } catch (err) {
-      showToast(formatAppError(normalizeIpcError(err), translate()), 'error');
+      const error = normalizeIpcError(err);
+      if (error.code === 'INVALID_INPUT') get().removeDialogue(reply.requestId);
+      else markSubmitting(false);
+      showToast(formatAppError(error, translate()), 'error');
     }
   },
 

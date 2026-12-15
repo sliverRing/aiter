@@ -23,6 +23,11 @@ mod inject;
 use hooks::{keyboard_ll_proc, mouse_ll_proc};
 use inject::handle_stdin_frame;
 
+use windows_sys::Win32::UI::{
+    Accessibility::{SetWinEventHook, UnhookWinEvent},
+    WindowsAndMessaging::{EVENT_SYSTEM_DESKTOPSWITCH, WINEVENT_OUTOFCONTEXT},
+};
+
 use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
@@ -42,6 +47,7 @@ use aiter_lib::services::peer_link::kvm_wire::{
     KvmEdgeTarget, PointerSample, SidecarIpcFrame, SidecarOutbox, CONTROL_QUEUE_CAPACITY,
 };
 
+use crate::kvm_desktop::{Desktop, HeldInputs, Transition};
 use crate::kvm_keymap::{hid_to_win_key_spec, normalize_win_absolute_coord, ModifierKeys};
 use crate::kvm_windows_ffi::{
     create_cursor_hider_window, disable_eco_qos_and_boost_hook_thread, engage_hider_on_gui_thread,
@@ -60,7 +66,7 @@ pub(super) const XBUTTON2_DATA: i32 = 2;
 struct WinDaemonState {
     targets: Vec<KvmEdgeTarget>,
     cursor_locked: bool,
-    session_locked: bool,
+    desktop: Desktop,
     active_remote: Option<Capture>,
     capture_anchor: Option<POINT>,
     pending_anchor_warp: bool,
@@ -72,8 +78,7 @@ struct WinDaemonState {
     screen: Screen,
     bounds: WinDesktopBounds,
     slave_pointer: Option<PointerSample>,
-    slave_held_buttons: u8,
-    slave_held_hids: HashSet<u16>,
+    held: HeldInputs,
     wheel_carry: (f64, f64),
     uipi_blocked_reported: bool,
     cursor_hidden: bool,
@@ -90,6 +95,7 @@ struct WinGlobals {
     raw_delta_y: AtomicI32,
     raw_delta_ms: AtomicI64,
     stdin_alive: AtomicBool,
+    raw_ready: AtomicBool,
     hook_issue_active: AtomicBool,
     mouse_hook: AtomicPtr<c_void>,
     key_hook: AtomicPtr<c_void>,
@@ -126,7 +132,7 @@ pub fn dispatch_next_frame() {
 
 pub fn check_hooks_timer() {
     if let Some(g) = WIN_GLOBALS.get() {
-        ensure_hooks_installed(g);
+        reconcile_desktop(g);
     }
 }
 
@@ -153,69 +159,149 @@ pub fn engage_anchor_on_gui_thread(hwnd: *mut c_void) {
     }
 }
 
-pub fn on_session_locked() {
-    let Some(g) = WIN_GLOBALS.get() else {
-        return;
-    };
-    let extracted = g.state.lock().ok().map(|mut st| {
-        st.session_locked = true;
-        let target = take_restore_capture(&mut st);
-        st.local_held_hids.clear();
-        st.pre_entry_held_hids.clear();
-        st.master_modifiers = ModifierKeys::default();
-        let receiving = st.slave_pointer.take();
-        st.wheel_carry = (0.0, 0.0);
-        st.uipi_blocked_reported = false;
-        let held = take_held_inputs(&mut st);
-        (target, receiving, held)
-    });
-    if let Some((target, receiving, held)) = extracted {
-        let was_sending = target.is_some();
-        apply_restore_capture(g, target, true);
-        flush_released_inputs(held);
-        if let Some(pointer) = receiving {
-            emit_frame(
-                g,
-                SidecarIpcFrame::Control(KvmControlFrame::CaptureRejected {
-                    capture: pointer.capture,
-                }),
-            );
-        }
-        if was_sending {
-            emit_frame(g, SidecarIpcFrame::Control(KvmControlFrame::ReleaseAllKeys));
-            emit_frame(
-                g,
-                SidecarIpcFrame::Control(KvmControlFrame::ScreenLeave {
-                    returned_capture: None,
-                }),
+pub(super) const WM_DESKTOP_CHANGED: u32 = 0x8000 + 4;
+
+unsafe extern "system" fn desktop_switch(
+    _: *mut c_void,
+    _: u32,
+    _: *mut c_void,
+    _: i32,
+    _: i32,
+    _: u32,
+    _: u32,
+) {
+    if let Some(g) = WIN_GLOBALS.get() {
+        // Defer to our window procedure. WinEvent callbacks may be reentrant.
+        unsafe {
+            let _ = PostMessageW(
+                g.hider_hwnd.load(Ordering::Relaxed),
+                WM_DESKTOP_CHANGED,
+                0,
+                0,
             );
         }
     }
 }
 
-pub fn on_session_unlocked(hwnd: *mut c_void) {
-    let Some(g) = WIN_GLOBALS.get() else {
+fn reset_motion(g: &WinGlobals) {
+    g.raw_delta_x.store(0, Ordering::Release);
+    g.raw_delta_y.store(0, Ordering::Release);
+    g.raw_delta_ms.store(0, Ordering::Release);
+    g.last_mouse_hook_ms.store(now_ms(), Ordering::Release);
+}
+
+fn suspend(g: &WinGlobals) {
+    let Ok(mut st) = g.state.lock() else { return };
+    if st.desktop == Desktop::Suspended {
+        return;
+    }
+    st.desktop = Desktop::Suspended;
+    let sending = take_restore_capture(&mut st).is_some();
+    st.local_held_hids.clear();
+    st.pre_entry_held_hids.clear();
+    st.master_modifiers = ModifierKeys::default();
+    st.edge_dwell = EdgeDwell::default();
+    let receiving = st.slave_pointer.take();
+    st.wheel_carry = (0.0, 0.0);
+    emit_uipi_issue(g, &mut st, true);
+    // Keep only key/button release obligations. Never replay input or warp on another desktop.
+    drop(st);
+    reset_motion(g);
+    release_hider_on_gui_thread(g.hider_hwnd.load(Ordering::Relaxed));
+    if let Some(pointer) = receiving {
+        emit_frame(
+            g,
+            SidecarIpcFrame::Control(KvmControlFrame::CaptureRejected {
+                capture: pointer.capture,
+            }),
+        );
+    }
+    if sending {
+        emit_frame(g, SidecarIpcFrame::Control(KvmControlFrame::ReleaseAllKeys));
+        emit_frame(
+            g,
+            SidecarIpcFrame::Control(KvmControlFrame::ScreenLeave {
+                returned_capture: None,
+            }),
+        );
+    }
+    emit_frame(
+        g,
+        SidecarIpcFrame::Control(KvmControlFrame::ScreenUnavailable),
+    );
+}
+
+pub(super) fn desktop_changed(probe_now: bool) {
+    if let Some(g) = WIN_GLOBALS.get() {
+        suspend(g);
+        if probe_now {
+            reconcile_desktop(g);
+        }
+    }
+}
+
+fn detach_hooks(g: &WinGlobals) {
+    for slot in [&g.mouse_hook, &g.key_hook] {
+        let handle = slot.swap(ptr::null_mut(), Ordering::AcqRel);
+        if !handle.is_null() {
+            // SAFETY: Only the installing GUI thread takes these handles.
+            unsafe {
+                let _ = UnhookWindowsHookEx(handle);
+            }
+        }
+    }
+}
+
+fn reconcile_desktop(g: &WinGlobals) {
+    use crate::kvm_windows_ffi::{foreground_input_blocked, gui_desktop_has_input};
+    let Ok(desktop) = g.state.lock().map(|st| st.desktop) else {
         return;
     };
-    let mouse = g.mouse_hook.swap(ptr::null_mut(), Ordering::AcqRel);
-    if !mouse.is_null() {
-        // SAFETY: Tears down possibly stale LL hook after secure-desktop session transition.
-        unsafe {
-            let _ = UnhookWindowsHookEx(mouse);
+    let active = gui_desktop_has_input();
+    let hwnd = g.hider_hwnd.load(Ordering::Relaxed);
+    match desktop.observe(active) {
+        Transition::Suspend => return suspend(g),
+        Transition::Keep if !active => return,
+        Transition::Keep => {}
+        Transition::Reinstall => {
+            detach_hooks(g);
+            reset_motion(g);
+            g.raw_ready.store(false, Ordering::Release);
+            inject::refresh_screen_layout(g);
         }
     }
-    let key = g.key_hook.swap(ptr::null_mut(), Ordering::AcqRel);
-    if !key.is_null() {
-        // SAFETY: Tears down possibly stale LL hook after secure-desktop session transition.
-        unsafe {
-            let _ = UnhookWindowsHookEx(key);
-        }
+    if !g.raw_ready.load(Ordering::Acquire) {
+        g.raw_ready
+            .store(reregister_raw_input(hwnd), Ordering::Release);
     }
     ensure_hooks_installed(g);
-    reregister_raw_input(hwnd);
-    if let Ok(mut st) = g.state.lock() {
-        st.session_locked = false;
+    let Ok(mut st) = g.state.lock() else { return };
+    st.desktop = Desktop::Ready;
+    if st.slave_pointer.is_some() || st.uipi_blocked_reported || !st.held.is_empty() {
+        let blocked = foreground_input_blocked(true)
+            || (st.slave_pointer.is_none() && !release_held_inputs(&mut st));
+        emit_uipi_issue(g, &mut st, blocked);
+        if blocked {
+            if let Some(pointer) = st.slave_pointer {
+                reject_slave_capture(g, &mut st, pointer.capture);
+            }
+        }
     }
+    if desktop == Desktop::Suspended {
+        report_screen(g, st.screen.clone());
+    }
+}
+
+fn report_screen(g: &WinGlobals, screen: Screen) {
+    emit_frame(
+        g,
+        SidecarIpcFrame::Control(KvmControlFrame::LocalScreenInfo {
+            screen,
+            accessibility_granted: true,
+            listen_event_granted: true,
+            post_event_granted: true,
+        }),
+    );
 }
 
 pub(super) fn on_display_or_power_event() {
@@ -248,17 +334,9 @@ fn ensure_hooks_installed(g: &WinGlobals) {
     };
 
     if should_reinstall_mouse {
-        // SAFETY: Unhooks the previously installed low-level mouse/keyboard hooks on the GUI thread.
-        unsafe {
-            let _ = UnhookWindowsHookEx(mouse);
-            if !key.is_null() {
-                let _ = UnhookWindowsHookEx(key);
-            }
-        }
+        detach_hooks(g);
         mouse = ptr::null_mut();
-        g.mouse_hook.store(ptr::null_mut(), Ordering::Release);
         key = ptr::null_mut();
-        g.key_hook.store(ptr::null_mut(), Ordering::Release);
     }
     if mouse.is_null() {
         // SAFETY: Installs WH_MOUSE_LL on the GUI thread message loop.
@@ -295,7 +373,14 @@ fn ensure_hooks_installed(g: &WinGlobals) {
         emit_frame(
             g,
             SidecarIpcFrame::Control(KvmControlFrame::CaptureIssue {
-                issue: unavailable.then_some(KvmCaptureIssue::InputHookUnavailable),
+                issue: if unavailable {
+                    Some(KvmCaptureIssue::InputHookUnavailable)
+                } else {
+                    g.state.lock().ok().and_then(|st| {
+                        st.uipi_blocked_reported
+                            .then_some(KvmCaptureIssue::ElevatedWindowBlocked)
+                    })
+                },
             }),
         );
     }
@@ -346,6 +431,9 @@ pub(super) fn send_pointer_at(b: WinDesktopBounds, p: Point, flags: u32, data: i
 fn emit_uipi_issue(g: &WinGlobals, st: &mut WinDaemonState, blocked: bool) {
     if st.uipi_blocked_reported != blocked {
         st.uipi_blocked_reported = blocked;
+        if g.hook_issue_active.load(Ordering::Acquire) {
+            return;
+        }
         emit_frame(
             g,
             SidecarIpcFrame::Control(KvmControlFrame::CaptureIssue {
@@ -363,7 +451,7 @@ fn emit_frame(g: &WinGlobals, frame: SidecarIpcFrame) -> bool {
 }
 
 fn place_entry_pointer(g: &WinGlobals, st: &mut WinDaemonState, point: Point) -> bool {
-    if st.session_locked || st.active_remote.is_some() || !st.screen.valid() {
+    if st.desktop != Desktop::Ready || st.active_remote.is_some() || !st.screen.valid() {
         return false;
     }
     // A return at the same height can land inside the previous 16x16 hider.
@@ -397,38 +485,50 @@ fn apply_restore_capture(
     }
 }
 
-fn take_held_inputs(st: &mut WinDaemonState) -> (u8, Vec<u16>) {
-    let buttons = std::mem::take(&mut st.slave_held_buttons);
-    let hids: Vec<u16> = st.slave_held_hids.drain().collect();
-    (buttons, hids)
+fn release_mouse_button(button: u8) -> bool {
+    let (flag, data) = match button {
+        0 => (MOUSEEVENTF_LEFTUP, 0),
+        1 => (MOUSEEVENTF_RIGHTUP, 0),
+        2 => (MOUSEEVENTF_MIDDLEUP, 0),
+        3 => (MOUSEEVENTF_XUP, XBUTTON1_DATA),
+        4 => (MOUSEEVENTF_XUP, XBUTTON2_DATA),
+        _ => return false,
+    };
+    send_mouse_flag(flag, data)
 }
 
-fn flush_released_inputs((buttons, hids): (u8, Vec<u16>)) {
-    for button in 0..5_u8 {
-        if (buttons & (1_u8 << button)) == 0 {
-            continue;
-        }
-        let (flag, data) = match button {
-            0 => (MOUSEEVENTF_LEFTUP, 0),
-            1 => (MOUSEEVENTF_RIGHTUP, 0),
-            2 => (MOUSEEVENTF_MIDDLEUP, 0),
-            3 => (MOUSEEVENTF_XUP, XBUTTON1_DATA),
-            _ => (MOUSEEVENTF_XUP, XBUTTON2_DATA),
-        };
-        send_mouse_flag(flag, data);
-    }
-    for hid in hids {
-        send_hid_input(hid, false);
-    }
+fn release_held_inputs(st: &mut WinDaemonState) -> bool {
+    st.held
+        .release(st.desktop, false, release_mouse_button, |hid| {
+            send_hid_input(hid, false)
+        })
 }
 
-fn release_held_inputs(st: &mut WinDaemonState) {
-    flush_released_inputs(take_held_inputs(st));
+fn cleanup_before_exit(g: &WinGlobals) {
+    let extracted = g.state.lock().ok().map(|mut st| {
+        let restore = take_restore_capture(&mut st);
+        (restore, st.desktop, std::mem::take(&mut st.held))
+    });
+    if let Some((target, desktop, mut held)) = extracted {
+        let blocked = crate::kvm_windows_ffi::foreground_input_blocked(true);
+        apply_restore_capture(g, target.filter(|_| desktop.can_receive(blocked)), false);
+        held.release(desktop, blocked, release_mouse_button, |hid| {
+            send_hid_input(hid, false)
+        });
+    } else {
+        apply_restore_capture(g, None, false);
+    }
 }
 
 fn reject_slave_capture(g: &WinGlobals, st: &mut WinDaemonState, capture: u64) {
     st.slave_pointer = None;
-    release_held_inputs(st);
+    st.wheel_carry = (0.0, 0.0);
+    if !st.held.is_empty()
+        && st.desktop.can_receive(st.uipi_blocked_reported)
+        && (crate::kvm_windows_ffi::foreground_input_blocked(true) || !release_held_inputs(st))
+    {
+        emit_uipi_issue(g, st, true);
+    }
     emit_frame(
         g,
         SidecarIpcFrame::Control(KvmControlFrame::CaptureRejected { capture }),
@@ -465,7 +565,7 @@ pub(super) fn send_hid_input(hid_usage: u16, down: bool) -> bool {
     unsafe { SendInput(1, &raw const inp, size_of::<INPUT>() as i32) == 1 }
 }
 
-fn send_mouse_flag(flags: u32, mouse_data: i32) {
+fn send_mouse_flag(flags: u32, mouse_data: i32) -> bool {
     let inp = INPUT {
         r#type: INPUT_MOUSE,
         Anonymous: INPUT_0 {
@@ -479,9 +579,8 @@ fn send_mouse_flag(flags: u32, mouse_data: i32) {
             },
         },
     };
-    unsafe {
-        let _ = SendInput(1, &raw const inp, size_of::<INPUT>() as i32);
-    }
+    // SAFETY: One initialized mouse input lives through the synchronous call.
+    unsafe { SendInput(1, &raw const inp, size_of::<INPUT>() as i32) == 1 }
 }
 
 pub fn run_daemon() {
@@ -500,7 +599,7 @@ pub fn run_daemon() {
         state: Mutex::new(WinDaemonState {
             targets: Vec::new(),
             cursor_locked: false,
-            session_locked: false,
+            desktop: Desktop::Ready,
             active_remote: None,
             capture_anchor: None,
             pending_anchor_warp: false,
@@ -512,8 +611,7 @@ pub fn run_daemon() {
             screen: screen.clone(),
             bounds,
             slave_pointer: None,
-            slave_held_buttons: 0,
-            slave_held_hids: HashSet::new(),
+            held: HeldInputs::default(),
             wheel_carry: (0.0, 0.0),
             uipi_blocked_reported: false,
             cursor_hidden: false,
@@ -527,6 +625,7 @@ pub fn run_daemon() {
         raw_delta_y: AtomicI32::new(0),
         raw_delta_ms: AtomicI64::new(0),
         stdin_alive: AtomicBool::new(true),
+        raw_ready: AtomicBool::new(false),
         hook_issue_active: AtomicBool::new(false),
         mouse_hook: AtomicPtr::new(ptr::null_mut()),
         key_hook: AtomicPtr::new(ptr::null_mut()),
@@ -553,15 +652,14 @@ pub fn run_daemon() {
             }
         });
 
-    emit_frame(
-        globals,
-        SidecarIpcFrame::Control(KvmControlFrame::LocalScreenInfo {
-            screen,
-            accessibility_granted: true,
-            listen_event_granted: true,
-            post_event_granted: true,
-        }),
-    );
+    reconcile_desktop(globals);
+    if globals
+        .state
+        .lock()
+        .is_ok_and(|st| st.desktop == Desktop::Ready)
+    {
+        report_screen(globals, screen);
+    }
 
     std::thread::spawn(|| loop {
         std::thread::sleep(Duration::from_millis(200));
@@ -569,17 +667,7 @@ pub fn run_daemon() {
         let hb_expired =
             now_ms().saturating_sub(g.last_hb_ms.load(Ordering::Relaxed)) > WATCHDOG_TIMEOUT_MS;
         if !g.stdin_alive.load(Ordering::Relaxed) || hb_expired {
-            let extracted = g
-                .state
-                .lock()
-                .ok()
-                .map(|mut st| (take_restore_capture(&mut st), take_held_inputs(&mut st)));
-            if let Some((target, held)) = extracted {
-                apply_restore_capture(g, target, false);
-                flush_released_inputs(held);
-            } else {
-                apply_restore_capture(g, None, false);
-            }
+            cleanup_before_exit(g);
             std::process::exit(0);
         }
     });
@@ -609,24 +697,24 @@ pub fn run_daemon() {
         if let Some(g) = WIN_GLOBALS.get() {
             g.stdin_alive.store(false, Ordering::SeqCst);
             g.inbox.close();
-            let extracted = g
-                .state
-                .lock()
-                .ok()
-                .map(|mut st| (take_restore_capture(&mut st), take_held_inputs(&mut st)));
-            if let Some((target, held)) = extracted {
-                apply_restore_capture(g, target, false);
-                flush_released_inputs(held);
-            } else {
-                apply_restore_capture(g, None, false);
-            }
+            cleanup_before_exit(g);
         }
         std::process::exit(0);
     });
 
-    ensure_hooks_installed(globals);
     // SAFETY: Installs a periodic timer on our HWND and runs the GUI thread message loop.
     unsafe {
+        // Session changes alone miss short secure-desktop switches. Heartbeats and
+        // timer probes remain independent fallbacks if registration fails.
+        let listener = SetWinEventHook(
+            EVENT_SYSTEM_DESKTOPSWITCH,
+            EVENT_SYSTEM_DESKTOPSWITCH,
+            ptr::null_mut(),
+            Some(desktop_switch),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT,
+        );
         let _ = SetTimer(
             hider_hwnd,
             HOOK_CHECK_TIMER_ID,
@@ -637,6 +725,9 @@ pub fn run_daemon() {
         while GetMessageW(&raw mut msg, ptr::null_mut(), 0, 0) > 0 {
             let _ = TranslateMessage(&raw const msg);
             let _ = DispatchMessageW(&raw const msg);
+        }
+        if !listener.is_null() {
+            let _ = UnhookWinEvent(listener);
         }
     }
 }

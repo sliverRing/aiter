@@ -394,8 +394,22 @@ test('WIN-PKG-03 & WIN-LINK-04: cross-platform contract scripts, SFX retention, 
   const hooksNsh = fs.readFileSync(path.resolve('src-tauri/windows/hooks.nsh'), 'utf8');
   assert.doesNotMatch(hooksNsh, /Delete "\$R2"/);
   assert.match(hooksNsh, /-gm2/);
-  assert.match(hooksNsh, /netsh advfirewall firewall add rule name="Aiter Peer Link"/);
-  assert.match(hooksNsh, /netsh advfirewall firewall delete rule name="Aiter Peer Link"/);
+  const commands = hooksNsh.split('\n').filter((line) => line.includes('advfirewall firewall'));
+  assert.equal(commands.length, 3);
+  assert.equal(commands.filter((cmd) => cmd.includes('delete rule')).length, 2);
+  for (const cmd of commands) {
+    assert.ok(cmd.includes('name="Aiter Peer Link"'));
+    assert.ok(cmd.includes('program="$INSTDIR\\aiter.exe"'));
+    assert.match(cmd, /dir=in/);
+    assert.match(cmd, /protocol=UDP/);
+    assert.match(
+      hooksNsh.slice(hooksNsh.indexOf(cmd) + cmd.length),
+      /^\s+Pop \$0\s+(StrCmp \$0 "0"|\$\{If\} \$0 != "0")/,
+    );
+  }
+  assert.match(hooksNsh, /add rule [^\n]+\n\s+Pop \$0\s+StrCmp \$0 "0" aiter_fw_configured/);
+  assert.match(hooksNsh, /FileOpen \$3 "\$INSTDIR\\peer-link-firewall.failed" w/);
+  assert.match(hooksNsh, /aiter_fw_configured:[^!]+Delete "\$INSTDIR\\peer-link-firewall.failed"/);
 });
 
 test('ARCH-02: website release sync rejects stale old-version binaries and frontend trusts verified manifest', async (t) => {
@@ -511,4 +525,36 @@ test('ARCH-02: website release sync rejects stale old-version binaries and front
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
+});
+
+test('Windows desktop workbench results require matching workstation builds and x64 hardware', async () => {
+  const { desktopTarget } = await import('./windows-workbench-target.mjs');
+  const host = (build, type = 1) => ({
+    ProductType: type,
+    Version: `10.0.${build}`,
+    BuildNumber: String(build),
+  });
+  assert.equal(desktopTarget(host(19045), 'AMD64'), 'win10-x64');
+  assert.equal(desktopTarget(host(22000), 'AMD64'), 'win11-x64');
+  assert.equal(desktopTarget(host(26100), 'AMD64'), 'win11-x64');
+  for (const type of [2, 3]) assert.throws(() => desktopTarget(host(26100, type), 'AMD64'));
+  assert.throws(() => desktopTarget(host(26100), 'ARM64'));
+  assert.throws(() => desktopTarget(host(9600), 'AMD64'));
+});
+
+test('desktop verification cannot fall through to installer mode', async () => {
+  const { verificationMode } = await import('./windows-workbench-target.mjs');
+  const env = {
+    GITHUB_ACTIONS: 'true',
+    AITER_RUNNER_ENVIRONMENT: 'github-hosted',
+    RUNNER_OS: 'Windows',
+    RUNNER_TEMP: 'D:/tmp',
+  };
+  const args = ['--desktop', 'win11-x64', 'D:/Aiter/aiter.exe', 'a'.repeat(64)];
+  assert.equal(verificationMode(args, {}).mode, 'desktop');
+  assert.equal(verificationMode([], env).mode, 'hosted');
+  assert.throws(() => verificationMode([], {}));
+  assert.throws(() => verificationMode([], { ...env, AITER_RUNNER_ENVIRONMENT: 'self-hosted' }));
+  assert.throws(() => verificationMode(args.slice(0, 3), env));
+  assert.throws(() => verificationMode([...args, 'extra'], env));
 });

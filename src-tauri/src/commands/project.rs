@@ -75,6 +75,12 @@ pub fn close_orphan_peek_windows(app: &AppHandle, owner_label: &str) {
     }
 }
 
+fn bind_local_project(state: &AppState, label: &str, root: &str) {
+    if state.window_registry.register_local_project(label, root) {
+        state.ide_bridge.remove_window(label);
+    }
+}
+
 #[tauri::command]
 pub async fn window_register_project(
     app: AppHandle,
@@ -88,6 +94,7 @@ pub async fn window_register_project(
         state
             .window_registry
             .set_kind(&window_label, WorkspaceKind::Welcome);
+        state.ide_bridge.remove_window(&window_label);
         state.fs_watcher.unwatch_window(&window_label);
         if let Some(win) = app.get_webview_window(&window_label) {
             let _ = win.set_title("Aiter");
@@ -101,9 +108,7 @@ pub async fn window_register_project(
         .await
         .map_err(|err| AppError::new(ErrorCode::ConfigIoError, err.to_string()))??;
 
-    state
-        .window_registry
-        .register_local_project(&window_label, &cfg.path);
+    bind_local_project(&state, &window_label, &cfg.path);
     state
         .ide_bridge
         .sync_open_workspaces(&state.window_registry.list_local_project_roots());
@@ -194,9 +199,7 @@ pub fn open_or_focus_project_window(
     if let Some(target_label) = replace_window_label {
         if let Some(win) = app.get_webview_window(&target_label) {
             close_orphan_peek_windows(app, &target_label);
-            state
-                .window_registry
-                .register_local_project(&target_label, &cfg.path);
+            bind_local_project(&state, &target_label, &cfg.path);
             state.fs_watcher.watch_project(
                 &target_label,
                 &cfg.path,
@@ -217,9 +220,7 @@ pub fn open_or_focus_project_window(
     let url = format!("index.html?project={encoded_path}");
     let _win = build_workspace_window(app, &new_label, &cfg.name, &url)?;
 
-    state
-        .window_registry
-        .register_local_project(&new_label, &cfg.path);
+    bind_local_project(&state, &new_label, &cfg.path);
     crate::sync_live_window_session(app);
 
     Ok(WindowOpenProjectResult {

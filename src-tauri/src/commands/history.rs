@@ -184,14 +184,51 @@ pub async fn history_ai_session_delete(
 
 #[tauri::command]
 pub async fn history_ai_session_bind_latest(
+    window: tauri::Window,
     state: State<'_, AppState>,
     req: AiSessionBindRequest,
 ) -> Result<Option<AiSessionSummary>, AppError> {
     let svc = state.history_service.clone();
     let home = resolve_home_dir();
     let runtime_root = crate::services::platform::resolve_app_data_dir().join("runtime");
+    let ptys = state.pty_manager.clone();
+    let mirrors = state.omni_mirror.clone();
+    if let Some(pty) = req.pty_id.as_deref() {
+        ptys.authorize_window(pty, window.label())?;
+    }
     tauri::async_runtime::spawn_blocking(move || {
-        svc.bind_latest_ai_session(std::path::Path::new(&home), &runtime_root, &req)
+        let Some(found) =
+            svc.bind_latest_ai_session(std::path::Path::new(&home), &runtime_root, &req)?
+        else {
+            return Ok(None);
+        };
+        let owner = req
+            .pty_id
+            .as_deref()
+            .and_then(|pty| ptys.inspect_runtime(pty));
+        if mirrors
+            .list_active_ai_sessions(ptys.as_ref())
+            .iter()
+            .any(|loc| {
+                loc.cli_type == Some(found.cli_type)
+                    && loc.session_id == found.session_id
+                    && !owner.as_ref().is_some_and(|rt| {
+                        rt.window_label == loc.window_label
+                            && rt.pane_id.as_ref() == Some(&loc.pane_id)
+                    })
+            })
+        {
+            return Ok(None);
+        }
+        if let Some(pty) = req.pty_id.as_deref() {
+            if !svc.claim_ai_session(&found, pty, |id| {
+                ptys.inspect_runtime(id)
+                    .is_some_and(|rt| rt.status != crate::contracts::PaneStatus::Exited)
+            })? {
+                return Ok(None);
+            }
+        }
+        Ok(Some(found))
     })
     .await
     .map_err(|err| AppError::new(ErrorCode::ConfigIoError, err.to_string()))?

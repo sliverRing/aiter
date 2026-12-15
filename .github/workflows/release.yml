@@ -112,6 +112,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.rust_target }}
+          components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -120,6 +121,11 @@ jobs:
 
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Verify release source on the target OS
+        env:
+          AITER_DATA_DIR: ${{ runner.temp }}/aiter-verify-data
+        run: pnpm verify
 
       - name: Stage aiter-mcp, aiter-ctl & aiter-kvm sidecar binaries
         run: node scripts/stage-sidecar-bins.mjs --target ${{ matrix.rust_target }}
@@ -134,6 +140,23 @@ jobs:
         with:
           releaseId: ${{ needs.verify.outputs.release-id }}
           args: ${{ matrix.args }}
+
+      - name: Verify Linux AppImage and installed DEB workbenches
+        if: matrix.label == 'linux-x64'
+        timeout-minutes: 7
+        env:
+          AITER_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          node --test scripts/verify-linux-workbench.test.mjs
+          sudo apt-get install -y --no-install-recommends xvfb xauth openbox xdotool xclip dbus-daemon
+          bash scripts/verify-linux-workbench.sh
+
+      - name: Verify installed Windows workbench windows
+        if: matrix.label == 'windows-x64'
+        timeout-minutes: 8
+        env:
+          AITER_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: node scripts/verify-windows-workbench.mjs
 
       - name: Generate SHA256SUMS fragment
         shell: bash

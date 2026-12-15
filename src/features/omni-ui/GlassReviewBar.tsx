@@ -9,9 +9,27 @@ import { type TimedReviewPrompt, useOmniStore } from './store';
 import { countdownToneClass, useCountdownSeconds } from './useCountdownSeconds';
 
 export interface GlassReviewBarProps {
+  activeDocument?:
+    | {
+        baseRef?: string | null;
+        viewMode: string;
+        projectRoot?: string | null | undefined;
+        loading: boolean;
+        error: string | null;
+        diffData: { isBinary: boolean } | null;
+        commitHash: string | null;
+        isDirty: boolean;
+      }
+    | null
+    | undefined;
   activeRelPath: string | null;
   onSelectFile?:
-    | ((path: string, diffMode: boolean, worktreeRoot?: string | null) => void)
+    | ((
+        path: string,
+        diffMode: boolean,
+        worktreeRoot?: string | null,
+        baseRef?: string | null,
+      ) => void)
     | undefined;
 }
 
@@ -20,7 +38,11 @@ function matchesReviewPath(activeRelPath: string | null, candidate: string): boo
   return candidate === activeRelPath || candidate.endsWith(`/${activeRelPath}`);
 }
 
-export function GlassReviewBar({ activeRelPath, onSelectFile }: GlassReviewBarProps) {
+export function GlassReviewBar({
+  activeRelPath,
+  activeDocument,
+  onSelectFile,
+}: GlassReviewBarProps) {
   const { t } = useI18n();
   const packId = useSkinStore((s) => s.activeSkin.icons.packId);
   const { pendingReviews, removeReview, submitReview } = useOmniStore(
@@ -48,6 +70,19 @@ export function GlassReviewBar({ activeRelPath, onSelectFile }: GlassReviewBarPr
     <ActiveReviewCard
       key={matched.requestId}
       prompt={matched}
+      documentReady={Boolean(
+        activeDocument &&
+          !activeDocument.loading &&
+          !activeDocument.error &&
+          (!matched.worktreeRoot || matched.worktreeRoot === activeDocument.projectRoot) &&
+          (matched.diffMode
+            ? activeDocument.viewMode === 'diff' &&
+              !activeDocument.commitHash &&
+              activeDocument.diffData &&
+              !activeDocument.diffData.isBinary &&
+              (activeDocument.baseRef ?? null) === (matched.baseRef ?? null)
+            : activeDocument.viewMode === 'code' && !activeDocument.isDirty),
+      )}
       activeRelPath={activeRelPath}
       queuedCount={pendingReviews.length - 1}
       packId={packId}
@@ -67,13 +102,19 @@ export function GlassReviewBar({ activeRelPath, onSelectFile }: GlassReviewBarPr
 }
 
 interface ActiveReviewCardProps {
+  documentReady: boolean;
   prompt: TimedReviewPrompt;
   activeRelPath: string | null;
   queuedCount: number;
   packId: ReturnType<typeof useSkinStore.getState>['activeSkin']['icons']['packId'];
   t: ReturnType<typeof useI18n>['t'];
   onSelectFile?:
-    | ((path: string, diffMode: boolean, worktreeRoot?: string | null) => void)
+    | ((
+        path: string,
+        diffMode: boolean,
+        worktreeRoot?: string | null,
+        baseRef?: string | null,
+      ) => void)
     | undefined;
   onExpire: () => void;
   onSubmit: (
@@ -89,6 +130,7 @@ function fileBasename(relPath: string): string {
 }
 
 function ActiveReviewCard({
+  documentReady,
   prompt,
   activeRelPath,
   queuedCount,
@@ -117,7 +159,9 @@ function ActiveReviewCard({
   const currentFile = matchedActiveFile ?? selectedFile ?? reviewFiles[0] ?? prompt.path;
   const isMultiFile = reviewFiles.length > 1;
 
+  const canReview = documentReady && Boolean(matchedActiveFile);
   const addLineComment = () => {
+    if (!canReview) return;
     const parsedLine = Number.parseInt(lineInput.trim(), 10);
     const trimmed = lineCommentInput.trim();
     if (!Number.isFinite(parsedLine) || parsedLine <= 0 || !trimmed) return;
@@ -247,7 +291,7 @@ function ActiveReviewCard({
           </div>
         </div>
 
-        {isMultiFile ? (
+        {isMultiFile || !canReview ? (
           <div className="mt-2.5 flex items-center gap-1 overflow-x-auto pb-1">
             {reviewFiles.map((file) => {
               const active = file === currentFile;
@@ -260,7 +304,7 @@ function ActiveReviewCard({
                   data-review-file={file}
                   onClick={() => {
                     edit({ selectedFile: file });
-                    onSelectFile?.(file, prompt.diffMode, prompt.worktreeRoot);
+                    onSelectFile?.(file, prompt.diffMode, prompt.worktreeRoot, prompt.baseRef);
                   }}
                   className={[
                     'inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-skin-sm border px-2 py-1 font-mono text-[10.5px] transition-colors',
@@ -393,7 +437,7 @@ function ActiveReviewCard({
               </button>
               <button
                 type="button"
-                disabled={prompt.submitting}
+                disabled={prompt.submitting || !canReview}
                 onClick={() => onSubmit(true, summaryComment, lineComments)}
                 className="skin-btn-primary inline-flex h-[28px] cursor-pointer items-center px-3.5 text-[11.5px] font-medium"
               >

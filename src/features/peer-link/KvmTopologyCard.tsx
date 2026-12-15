@@ -22,6 +22,7 @@ import { formatPeerPlatform, KvmDisplayStage } from './KvmDisplayStage';
 import {
   captureIssueLabel,
   isPeerReachable,
+  kvmWaitReason,
   peerBadgeTone,
   peerDotStatus,
   peerState,
@@ -168,20 +169,7 @@ export function KvmTopologyCard({ snapshot }: KvmTopologyCardProps) {
               const state = peerState(peer);
               const pendingOp = pending[peer.nodeId];
               const isConfirmingRevoke = confirmRevokeId === peer.nodeId;
-              const waitReason =
-                isOwn && peer.signatureValid
-                  ? state === 'offline'
-                    ? t('peerLink.kvmWaitOffline')
-                    : state === 'connecting' || state === 'reconnecting'
-                      ? t('peerLink.kvmWaitConnecting')
-                      : state === 'degraded'
-                        ? t('peerLink.kvmWaitLatency')
-                        : kvm.captureIssue
-                          ? captureIssueLabel(kvm.captureIssue, t)
-                          : showAccessBanner
-                            ? t('peerLink.kvmWaitAccess')
-                            : null
-                  : null;
+              const waitReason = kvmWaitReason(peer, snapshot, t);
               return (
                 <div
                   key={peer.nodeId}

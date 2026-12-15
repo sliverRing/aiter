@@ -31,7 +31,6 @@ vi.mock('@/core/ipc', () => ({
   ptyKill: vi.fn(async () => {}),
   ptyReadTail: vi.fn(async () => []),
   ptyWrite: vi.fn(async () => {}),
-  ptyWriteBatch: vi.fn(async () => {}),
   windowDetachPeek: vi.fn(),
   windowNotify: vi.fn(async () => {}),
   windowCloseCleanup: vi.fn(async () => {}),

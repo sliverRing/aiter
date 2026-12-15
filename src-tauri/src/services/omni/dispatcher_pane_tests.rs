@@ -66,6 +66,7 @@ impl PtyManager for PaneTestPty {
     fn spawn(
         &self,
         _: &PtySpawnRequest,
+        _: Option<&str>,
         _: Arc<dyn PtyOutputSink>,
         _: Arc<dyn PtyEventSink>,
     ) -> Result<PtySpawnResponse, AppError> {
@@ -75,9 +76,6 @@ impl PtyManager for PaneTestPty {
         if let Ok(mut g) = self.writes.lock() {
             g.push((pty_id.to_string(), data.to_vec()));
         }
-        Ok(())
-    }
-    fn write_batch(&self, _: &[String], _: &[u8]) -> Result<(), AppError> {
         Ok(())
     }
     fn resize(&self, _: &str, _: u16, _: u16, _: u16, _: u16) -> Result<(), AppError> {
@@ -758,6 +756,23 @@ fn pane_send_requires_l2_for_unspawned_sibling_and_shell_but_skips_for_ai_cli() 
         &meta,
     )?;
     assert_eq!(host.dialogues.lock().map_or(0, |g| g.len()), 0);
+
+    for input in [
+        json!({"paneId":"p-child-ai", "text":"draft", "submit":false}),
+        json!({"paneId":"p-child-ai", "signal":"SIGINT"}),
+    ] {
+        dispatcher.dispatch(host.as_ref(), "omni_pane_send", &input, &meta)?;
+    }
+    {
+        let events = host.emitted.lock().map_err(|e| e.to_string())?;
+        assert_eq!(events.len(), 1);
+        let (window, event) = &events[0];
+        assert_eq!(window, "main");
+        assert_eq!(event.kind, "pane_submitted");
+        assert_eq!(event.pane_id.as_deref(), Some("p-child-ai"));
+        assert_eq!(event.pty_id.as_deref(), Some("pty-ai"));
+        assert_eq!(event.initial_prompt.as_deref(), Some("status"));
+    }
 
     // AI-spawned shell pane requires L2; denying blocks, approving caches grant for window session
     let shell_denier = resolve_next_dialogue(&host, &dialogue, false, false);
