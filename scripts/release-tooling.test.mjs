@@ -558,3 +558,35 @@ test('desktop verification cannot fall through to installer mode', async () => {
   assert.throws(() => verificationMode(args.slice(0, 3), env));
   assert.throws(() => verificationMode([...args, 'extra'], env));
 });
+
+test('WebView2 test policy is limited to the installed app on an elevated hosted runner', async () => {
+  const { configureWebViewTest } = await import('./windows-workbench-target.mjs');
+  const calls = [];
+  let current = '';
+  const exec = (program, args) => {
+    assert.equal(program, 'reg.exe');
+    calls.push(args);
+    if (args[0] === 'add') current = args.at(-1);
+    if (args[0] === 'query') return `aiter.exe REG_SZ   ${current}\r\n`;
+  };
+  for (const [mode, elevated] of [
+    ['desktop', true],
+    ['desktop', false],
+    ['hosted', false],
+  ]) {
+    assert.match(configureWebViewTest({ mode }, elevated, 18320, exec).args, /127\.0\.0\.1/);
+  }
+  assert.equal(calls.length, 0);
+  const policy = configureWebViewTest({ mode: 'hosted' }, true, 18320, exec);
+  assert(!calls[0].includes('/f'));
+  assert.match(current, /--remote-debugging-port=18320$/);
+  policy.cleanup();
+  assert.deepEqual(
+    calls.map((args) => args[0]),
+    ['add', 'query', 'delete'],
+  );
+  for (const args of calls) assert.deepEqual(args.slice(2, 4), ['/v', 'aiter.exe']);
+  current = 'changed';
+  assert.throws(() => policy.cleanup());
+  assert.equal(calls.at(-1)[0], 'query');
+});

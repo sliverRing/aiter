@@ -8,7 +8,11 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
-import { desktopTarget, verificationMode } from './windows-workbench-target.mjs';
+import {
+  configureWebViewTest,
+  desktopTarget,
+  verificationMode,
+} from './windows-workbench-target.mjs';
 
 const env = process.env;
 assert.equal(process.platform, 'win32', 'Only Windows can run the installed workbench test');
@@ -353,6 +357,7 @@ let linked = false;
 let app;
 let browser;
 let deadline;
+let webview;
 try {
   fs.mkdirSync(profile, { recursive: true });
   fs.symlinkSync(profile, roaming, 'junction');
@@ -372,6 +377,7 @@ try {
   if (hosted) {
     checkpoint('Firewall rule after install');
     const { elevated, profiles } = readFirewallState(executable);
+    evidence.elevated = elevated;
     if (evidence.firewallSetupFailed) {
       const failure = fs.readFileSync(failureMarker, 'utf8').trim();
       assert(!elevated, `Elevated firewall registration failed: ${failure}`);
@@ -387,6 +393,10 @@ try {
   }
   const port = await loopbackPort();
   const endpoint = `http://127.0.0.1:${port}`;
+  checkpoint(
+    `Launching installed Aiter (mode=${mode.mode}, elevated=${evidence.elevated ?? 'unknown'})`,
+  );
+  webview = configureWebViewTest(mode, evidence.elevated, port, execFileSync);
   app = spawn(executable, ['--scratch'], {
     cwd: home,
     stdio: 'inherit',
@@ -397,7 +407,7 @@ try {
       APPDATA: path.dirname(profile),
       AITER_DATA_DIR: profile,
       WEBVIEW2_USER_DATA_FOLDER: path.join(temp, 'webview2'),
-      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-address=127.0.0.1 --remote-debugging-port=${port}`,
+      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: webview.args,
     },
   });
   await Promise.race([
@@ -410,6 +420,7 @@ try {
       );
     }),
     (async () => {
+      checkpoint('Waiting for the WebView2 loopback endpoint');
       const runtime = await until('WebView2 debugging endpoint', async () => {
         const response = await fetch(`${endpoint}/json/version`, {
           signal: AbortSignal.timeout(1500),
@@ -438,6 +449,7 @@ try {
   if (browser)
     await Promise.race([browser.close().catch(() => {}), sleep(3000, null, { ref: false })]);
   try {
+    webview?.cleanup?.();
     if (hosted && fs.existsSync(uninstaller)) {
       nsis(uninstaller, `_?=${install}`, 60_000);
       assert.equal(

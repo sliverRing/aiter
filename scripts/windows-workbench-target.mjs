@@ -37,3 +37,23 @@ export function verificationMode(args, env) {
   );
   return { mode: 'desktop', target, executable, digest: digest.toLowerCase() };
 }
+
+// WebView2 150+ ignores environment overrides on elevated hosts (WebView2Feedback
+// #5645). Only the disposable CI VM may use an app-scoped machine policy.
+export function configureWebViewTest(mode, elevated, port, exec) {
+  assert(Number.isInteger(port) && port > 0 && port <= 65535);
+  const args = `--remote-debugging-address=127.0.0.1 --remote-debugging-port=${port}`;
+  if (mode.mode !== 'hosted' || !elevated) return { args };
+  const key = String.raw`HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments`;
+  const value = [key, '/v', 'aiter.exe'];
+  const reg = (...params) => exec('reg.exe', params, { encoding: 'utf8', timeout: 10000 });
+  // No /f when adding: reg.exe must never replace an existing policy.
+  reg('add', ...value, '/t', 'REG_SZ', '/d', args);
+  return {
+    cleanup() {
+      const current = reg('query', ...value);
+      assert(current.trimEnd().endsWith(args), 'WebView2 test policy changed during the run');
+      reg('delete', ...value, '/f');
+    },
+  };
+}
