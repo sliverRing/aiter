@@ -149,6 +149,21 @@ export function findPresetForSessionCli(
   return presets.find((p) => resolveSessionCliKind(p.id, p.command) === kind) ?? null;
 }
 
+export function nextDefaultWorktreeBranch(
+  existingBranches: Iterable<string | null | undefined>,
+): string {
+  const used = new Set<string>();
+  for (const raw of existingBranches) {
+    const trimmed = raw?.trim();
+    if (trimmed) used.add(trimmed);
+  }
+  let idx = 1;
+  while (used.has(`feat/agent-${idx}`)) {
+    idx += 1;
+  }
+  return `feat/agent-${idx}`;
+}
+
 export interface OpenAiSessionPaneMatch {
   tabId: string;
   paneId: string;

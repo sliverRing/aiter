@@ -411,10 +411,25 @@ pub fn resolve_default_shell_for_platform(
             .filter(|s| !s.is_empty())
             .map_or_else(|| "cmd.exe".to_string(), str::to_string);
     }
-    env_shell
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map_or_else(|| "/bin/zsh".to_string(), str::to_string)
+    if let Some(shell) = env_shell.map(str::trim).filter(|s| !s.is_empty()) {
+        return shell.to_string();
+    }
+    resolve_unix_fallback_shell(cfg!(target_os = "macos"), is_file)
+}
+
+#[must_use]
+pub fn resolve_unix_fallback_shell(is_macos: bool, is_file: impl Fn(&Path) -> bool) -> String {
+    let candidates: [&str; 3] = if is_macos {
+        ["/bin/zsh", "/bin/bash", "/bin/sh"]
+    } else {
+        ["/bin/bash", "/bin/sh", "/bin/zsh"]
+    };
+    for candidate in candidates {
+        if is_file(Path::new(candidate)) {
+            return candidate.to_string();
+        }
+    }
+    "/bin/sh".to_string()
 }
 
 pub fn encode_query_component(raw: &str) -> String {

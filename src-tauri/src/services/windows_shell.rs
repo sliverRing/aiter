@@ -9,7 +9,7 @@ const ARGV_ENV_PREFIX: &str = "AITER_PTY_ARGV_";
 const RUNNER_ENV: &str = "AITER_PTY_RUNNER";
 const CMD_PROMPT_SUFFIX: &str = "prompt $E]9;9;$P$E\\$P$G";
 const PWSH_ENV_INIT: &str = "if ($env:AITER_EXTRA_PATH_DIR) { $env:PATH = $env:AITER_EXTRA_PATH_DIR + ';' + $env:PATH }; if ($env:AITER_OMNI_BIN_DIR) { $env:PATH = $env:AITER_OMNI_BIN_DIR + ';' + $env:PATH }; if ($env:AITER_COLORFGBG -and -not $env:COLORFGBG) { $env:COLORFGBG = $env:AITER_COLORFGBG }";
-const PWSH_PROMPT_INIT: &str = "$script:__aiterPrompt = $function:prompt; function global:prompt { $ok = $?; $c = if ($ok) { 0 } elseif ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { $LASTEXITCODE } else { 1 }; $e = [char]27; $b = [char]7; $p = (Get-Location).ProviderPath; [Console]::Write($e + ']133;D;' + $c + $b + $e + ']9;9;' + $p + $b + $e + ']133;A' + $b); $o = if ($script:__aiterPrompt) { & $script:__aiterPrompt } else { 'PS ' + $p + '> ' }; $o + $e + ']133;B' + $b }";
+const PWSH_PROMPT_INIT: &str = "$script:__aiterPrompt = $function:prompt; function global:prompt { $ok = $?; $c = if ($ok) { 0 } elseif ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { $LASTEXITCODE } else { 1 }; $e = [char]27; $b = [char]7; $p = (Get-Location).ProviderPath; [Console]::Write($e + ']133;D;' + $c + $b + $e + ']9;9;' + $p + $b + $e + ']133;A' + $b); $o = if ($script:__aiterPrompt) { & $script:__aiterPrompt } else { 'PS ' + $p + '> ' }; $o + $e + ']133;B' + $b }; if (Test-Path Function:\\PSConsoleHostReadLine) { $script:__aiterReadLine = $function:PSConsoleHostReadLine; function global:PSConsoleHostReadLine { $line = & $script:__aiterReadLine; if ($line -and $line.Trim().Length -gt 0) { $e = [char]27; $b = [char]7; [Console]::Write($e + ']133;C;cmdline_url=' + [Uri]::EscapeDataString($line) + $b) }; $line } }";
 
 #[derive(Clone, Copy)]
 pub enum WindowsShell {
@@ -434,6 +434,8 @@ mod tests {
                     WindowsShell::PowerShell => {
                         assert!(script.contains("AITER_EXTRA_PATH_DIR"));
                         assert!(script.contains("AITER_COLORFGBG"));
+                        assert!(script.contains("133;C;cmdline_url="));
+                        assert!(script.contains("PSConsoleHostReadLine"));
                     }
                 }
                 assert!(script.contains("9;9;"));

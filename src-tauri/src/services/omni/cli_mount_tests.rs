@@ -680,3 +680,44 @@ fn claude_respects_both_deny_flag_spellings() -> std::io::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn resolve_agy_command_spec_resolves_windows_cmd_and_npm_shims() -> std::io::Result<()> {
+    use super::cli_mount::resolve_agy_command_spec;
+    let dir = tempfile::tempdir()?;
+    let npm_dir = dir.path().join("npm");
+    fs::create_dir_all(npm_dir.join("node_modules/agy/bin"))?;
+    let node_bin = npm_dir.join(if cfg!(windows) { "node.exe" } else { "node" });
+    fs::write(&node_bin, "#!/bin/sh\n")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&node_bin, fs::Permissions::from_mode(0o755))?;
+    }
+    let script = npm_dir.join("node_modules/agy/bin/agy.js");
+    fs::write(&script, "console.log('ok');\n")?;
+    let npm_cmd = npm_dir.join("agy.cmd");
+    fs::write(
+        &npm_cmd,
+        "@ECHO off\r\n\"%_prog%\" \"%dp0%\\node_modules\\agy\\bin\\agy.js\" %*\r\n",
+    )?;
+
+    let path_str = npm_dir.to_string_lossy().to_string();
+    let (prog, prefix) = resolve_agy_command_spec("agy", Some(&path_str), true);
+    assert_eq!(prog, dunce::simplified(&node_bin));
+    assert_eq!(prefix, vec![dunce::simplified(&script).to_path_buf()]);
+
+    let plain_dir = dir.path().join("plain");
+    fs::create_dir_all(&plain_dir)?;
+    let plain_cmd = plain_dir.join("agy.cmd");
+    fs::write(&plain_cmd, "@ECHO off\r\necho ok\r\n")?;
+    let plain_path = plain_dir.to_string_lossy().to_string();
+    let (plain_prog, plain_prefix) = resolve_agy_command_spec("agy", Some(&plain_path), true);
+    assert_eq!(plain_prog, dunce::simplified(&plain_cmd));
+    assert_eq!(plain_prefix, Vec::<std::path::PathBuf>::new());
+
+    let (unix_prog, unix_prefix) = resolve_agy_command_spec("agy", Some(&plain_path), false);
+    assert_eq!(unix_prog, std::path::PathBuf::from("agy"));
+    assert_eq!(unix_prefix, Vec::<std::path::PathBuf>::new());
+    Ok(())
+}

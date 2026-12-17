@@ -1,7 +1,7 @@
 import type { Terminal } from '@xterm/xterm';
 
 import { clipboardWriteText } from '@/core/ipc';
-import { trimSelectionTrailingSpaces, wrapBracketedPaste } from '@/core/utils';
+import { trimSelectionTrailingSpaces } from '@/core/utils';
 import type { PromptInputAnchor } from './commandBlocks';
 import type { PaneLaunchSpec } from './storeHelpers';
 import {
@@ -11,7 +11,11 @@ import {
   isSelectionMatchingDetected,
 } from './terminalInputSelection';
 import type { TerminalKeyAction } from './terminalKeymap';
-import { handleTerminalImagePaste, pasteClipboardIntoTerminal } from './xtermHelpers';
+import {
+  handleTerminalImagePaste,
+  normalizeTerminalPastePayload,
+  pasteClipboardIntoTerminal,
+} from './xtermHelpers';
 
 export interface PaneEditHandler {
   copySelection: () => boolean;
@@ -334,7 +338,8 @@ export function createSmartEditBridge(opts: {
           (txt) => {
             const prefix = opts.editHandler.consumeClearSequenceIfSelected() ?? '';
             opts.writeUserInput(
-              prefix + (opts.term.modes.bracketedPasteMode ? wrapBracketedPaste(txt) : txt),
+              prefix +
+                normalizeTerminalPastePayload(txt, Boolean(opts.term.modes.bracketedPasteMode)),
             );
           },
           () => opts.editHandler.consumeClearSequenceIfSelected(),

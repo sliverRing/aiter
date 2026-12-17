@@ -128,6 +128,7 @@ interface CompletedBlock {
   durationMs: number | null;
   promptMarker: TerminalMarkerLike | null;
   outputStartMarker: TerminalMarkerLike | null;
+  outputStartsOnNextLine: boolean;
   endMarker: TerminalMarkerLike | null;
 }
 
@@ -234,19 +235,38 @@ export class CommandBlockTracker {
     }
 
     const current = this.pending;
-    if (!current || current.startedAt === null) {
-      if (current) {
+    if (!current) return null;
+
+    let inferredCommand = '';
+    if (current.startedAt === null) {
+      const inputLine = current.inputStartMarker?.line ?? -1;
+      if (inputLine >= 0) {
+        const rawInputRow =
+          this.term.buffer.active.getLine(inputLine)?.translateToString(true) ?? '';
+        const startCol = Math.max(0, current.inputStartCol ?? 0);
+        inferredCommand = rawInputRow.slice(startCol).trim();
+      }
+      if (!inferredCommand) {
         disposeMarkers([current.promptMarker, current.inputStartMarker, current.outputStartMarker]);
         this.pending = null;
+        return null;
       }
-      return null;
     }
-
-    disposeMarkers([current.inputStartMarker]);
 
     const endMarker = this.safeMarker();
     const promptLine = current.promptMarker?.line ?? -1;
-    const outputStartLine = current.outputStartMarker?.line ?? promptLine;
+    const inputLine = current.inputStartMarker?.line ?? promptLine;
+    let outputStartMarker = current.outputStartMarker;
+    if (!outputStartMarker && current.startedAt === null && current.inputStartMarker) {
+      outputStartMarker = current.inputStartMarker;
+    } else {
+      disposeMarkers([current.inputStartMarker]);
+    }
+    const outputStartLine =
+      current.outputStartMarker?.line ??
+      (current.startedAt === null
+        ? Math.min(inputLine + 1, endMarker?.line ?? inputLine)
+        : promptLine);
     const endLine = endMarker?.line ?? outputStartLine;
     const fallbackPrompt =
       promptLine >= 0
@@ -254,11 +274,12 @@ export class CommandBlockTracker {
         : '';
     const block: CompletedBlock = {
       id: this.nextBlockId,
-      command: current.command.trim() || fallbackPrompt,
+      command: current.command.trim() || inferredCommand || fallbackPrompt,
       exitCode: signal.exitCode,
-      durationMs: Math.max(0, Date.now() - current.startedAt),
+      durationMs: current.startedAt === null ? 0 : Math.max(0, Date.now() - current.startedAt),
       promptMarker: current.promptMarker,
-      outputStartMarker: current.outputStartMarker,
+      outputStartMarker,
+      outputStartsOnNextLine: current.startedAt === null && current.outputStartMarker === null,
       endMarker,
     };
     this.nextBlockId += 1;
@@ -329,7 +350,7 @@ export class CommandBlockTracker {
     const endLine = target.endMarker?.line ?? -1;
     const startLine =
       outputLine >= 0
-        ? promptLine >= 0 && outputLine === promptLine
+        ? target.outputStartsOnNextLine || (promptLine >= 0 && outputLine === promptLine)
           ? outputLine + 1
           : outputLine
         : promptLine >= 0

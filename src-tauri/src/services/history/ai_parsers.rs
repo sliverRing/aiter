@@ -64,7 +64,7 @@ pub(super) fn normalize_history_path(raw: &str, normalize_msys: bool) -> String 
     }
 }
 
-pub(super) fn cwd_matches_root(cwd: &str, root: &str) -> bool {
+fn cwd_matches_root_str(cwd: &str, root: &str) -> bool {
     let norm_root_raw = normalize_history_path(root, cfg!(windows));
     let msys = cfg!(windows) || norm_root_raw.as_bytes().get(1) == Some(&b':');
     let norm_cwd = normalize_history_path(cwd, msys);
@@ -93,6 +93,47 @@ pub(super) fn cwd_matches_root(cwd: &str, root: &str) -> bool {
             lhs.strip_prefix(&rhs)
                 .is_some_and(|rest| rest.starts_with('/'))
         }
+}
+
+fn canonicalize_best_effort(raw: &str) -> Option<String> {
+    let path = Path::new(raw);
+    if let Ok(canon) = crate::services::platform::canonicalize_clean(path) {
+        return Some(canon.to_string_lossy().to_string());
+    }
+    let mut tail = Vec::new();
+    let mut cur = path;
+    while let Some(name) = cur.file_name() {
+        tail.push(name.to_os_string());
+        let Some(parent) = cur.parent() else {
+            break;
+        };
+        if parent.as_os_str().is_empty() {
+            break;
+        }
+        if let Ok(mut canon) = crate::services::platform::canonicalize_clean(parent) {
+            for seg in tail.into_iter().rev() {
+                canon.push(seg);
+            }
+            return Some(canon.to_string_lossy().to_string());
+        }
+        cur = parent;
+    }
+    None
+}
+
+pub(super) fn cwd_matches_root(cwd: &str, root: &str) -> bool {
+    if cwd_matches_root_str(cwd, root) {
+        return true;
+    }
+    let canon_cwd = canonicalize_best_effort(cwd);
+    let canon_root = canonicalize_best_effort(root);
+    if canon_cwd.is_none() && canon_root.is_none() {
+        return false;
+    }
+    cwd_matches_root_str(
+        canon_cwd.as_deref().unwrap_or(cwd),
+        canon_root.as_deref().unwrap_or(root),
+    )
 }
 
 pub(super) fn truncate_chars(s: &str, max_chars: usize) -> String {

@@ -4,6 +4,11 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+patchedDependencies:
+  '@xterm/addon-webgl@0.19.0':
+    hash: 49d878eb561644f41cb682fc00c4d496f12d929c4450c6ff9ccc3ad65107279d
+    path: patches/@xterm__addon-webgl@0.19.0.patch
+
 importers:
 
   .:
@@ -99,8 +104,8 @@ importers:
         specifier: 0.9.0
         version: 0.9.0
       '@xterm/addon-webgl':
-        specifier: ^0.19.0
-        version: 0.19.0
+        specifier: 0.19.0
+        version: 0.19.0(patch_hash=49d878eb561644f41cb682fc00c4d496f12d929c4450c6ff9ccc3ad65107279d)
       '@xterm/xterm':
         specifier: ^6.0.0
         version: 6.0.0
@@ -2321,7 +2326,7 @@ snapshots:
 
   '@xterm/addon-unicode11@0.9.0': {}
 
-  '@xterm/addon-webgl@0.19.0': {}
+  '@xterm/addon-webgl@0.19.0(patch_hash=49d878eb561644f41cb682fc00c4d496f12d929c4450c6ff9ccc3ad65107279d)': {}
 
   '@xterm/xterm@6.0.0': {}
 

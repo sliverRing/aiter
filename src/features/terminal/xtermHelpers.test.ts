@@ -23,8 +23,15 @@ vi.mock('@/core/ipc', () => ({
   sftpUploadTempImage: sftpUploadTempImageMock,
 }));
 
+import { resolveInitialSearchQuery, resolveSearchEnterDirection } from './PaneSearchBar';
+import { nextDefaultWorktreeBranch } from './storeHelpers';
 import { createXtermEditHandler } from './terminalSmartEdit';
-import { normalizeTerminalPastePayload, pasteClipboardIntoTerminal } from './xtermHelpers';
+import {
+  attachTerminalLinkProvider,
+  isLikelyImageReferenceText,
+  normalizeTerminalPastePayload,
+  pasteClipboardIntoTerminal,
+} from './xtermHelpers';
 
 const baseLaunchSpec = {
   imagePasteMode: 'path' as const,
@@ -38,7 +45,7 @@ describe('pasteClipboardIntoTerminal', () => {
     ptyWriteMock.mockResolvedValue(undefined);
   });
 
-  it('prefers clipboard image over fallback plain text on Ctrl+V paste (WIN-FE-12)', async () => {
+  it('prefers clipboard image when accompanying text is only an image URL or filename (WIN-FE-12)', async () => {
     clipboardSaveImageMock.mockResolvedValue({
       absPath: 'C:\\Temp\\clip-1.png',
       fileName: 'clip-1.png',
@@ -58,11 +65,36 @@ describe('pasteClipboardIntoTerminal', () => {
       onError,
     });
 
-    expect(clipboardReadTextMock).not.toHaveBeenCalled();
     expect(writeText).not.toHaveBeenCalled();
     expect(ptyWriteMock).toHaveBeenCalledTimes(1);
     expect(onImagePasted).toHaveBeenCalledWith('clip-1.png');
     expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('prefers plain text over bitmap preview when pasting rich text or spreadsheet cells (TERM-UX-02)', async () => {
+    clipboardSaveImageMock.mockResolvedValue({
+      absPath: 'C:\\Temp\\cells.png',
+      fileName: 'cells.png',
+    });
+    clipboardReadTextMock.mockResolvedValue('Alice\t42\r\nBob\t99');
+    const writeText = vi.fn();
+    const onImagePasted = vi.fn();
+
+    await pasteClipboardIntoTerminal({
+      projectRoot: 'C:\\Work\\repo',
+      term: null,
+      getPtyId: () => 'pty-1',
+      launchSpec: baseLaunchSpec as never,
+      writeText,
+      onImagePasted,
+      onError: vi.fn(),
+    });
+
+    expect(clipboardSaveImageMock).not.toHaveBeenCalled();
+    expect(writeText).toHaveBeenCalledWith('Alice\t42\rBob\t99');
+    expect(onImagePasted).not.toHaveBeenCalled();
+    expect(isLikelyImageReferenceText('Screenshot 2026-12-16.png')).toBe(true);
+    expect(isLikelyImageReferenceText('echo hello world')).toBe(false);
   });
 
   it('falls back to clipboard text when no bitmap is present', async () => {
@@ -216,5 +248,98 @@ describe('createXtermEditHandler smart select-all lifecycle', () => {
     await vi.waitFor(() => {
       expect(writeText).toHaveBeenCalledWith('\x05\x15\x1b[200~new prompt\x1b[201~');
     });
+  });
+});
+
+describe('attachTerminalLinkProvider wrapped rows (TERM-UX-01)', () => {
+  function makeMockBufferLine(text: string, isWrapped: boolean) {
+    return {
+      isWrapped,
+      length: text.length,
+      translateToString: (trimRight = false) => (trimRight ? text.replace(/\s+$/, '') : text),
+      getCell: (col: number) => {
+        const ch = text[col];
+        return ch === undefined
+          ? undefined
+          : {
+              getWidth: () => 1,
+              getChars: () => ch,
+            };
+      },
+    };
+  }
+
+  it('coalesces wrapped URLs and deep file paths across continuation rows', () => {
+    const rows = [
+      makeMockBufferLine('Visit https://auth.example.com/oauth/authorize?client_id=123', false),
+      makeMockBufferLine('456&redirect_uri=http://localhost:8080/cb and check src/feat', true),
+      makeMockBufferLine('ures/terminal/xtermHelpers.ts:275   ', true),
+    ];
+    type MockProvider = {
+      provideLinks: (
+        line: number,
+        cb: (links: Array<{ text: string; range: unknown }> | undefined) => void,
+      ) => void;
+    };
+    const captured: { provider: MockProvider | null } = { provider: null };
+    const term = {
+      buffer: {
+        active: {
+          getLine: (idx: number) => rows[idx],
+        },
+      },
+      registerLinkProvider: (p: MockProvider) => {
+        captured.provider = p;
+        return { dispose: vi.fn() };
+      },
+    };
+
+    attachTerminalLinkProvider(term as never, {
+      isMac: true,
+      getContext: () => ({ projectRoot: '/repo', liveCwd: '/repo', sshHostId: null }),
+      hoverPopup: { show: vi.fn(), hide: vi.fn() } as never,
+      hoverHint: 'Cmd+Click',
+      onActivateResolved: vi.fn(),
+    });
+
+    let foundRow1: Array<{ text: string; range: unknown }> | undefined;
+    captured.provider?.provideLinks(1, (links) => {
+      foundRow1 = links;
+    });
+    expect(foundRow1).toHaveLength(1);
+    expect(foundRow1?.[0]?.text).toBe(
+      'https://auth.example.com/oauth/authorize?client_id=123456&redirect_uri=http://localhost:8080/cb',
+    );
+    expect(foundRow1?.[0]?.range).toEqual({
+      start: { x: 7, y: 1 },
+      end: { x: 41, y: 2 },
+    });
+
+    let foundRow3: Array<{ text: string; range: unknown }> | undefined;
+    captured.provider?.provideLinks(3, (links) => {
+      foundRow3 = links;
+    });
+    expect(foundRow3).toHaveLength(1);
+    expect(foundRow3?.[0]?.text).toBe('src/features/terminal/xtermHelpers.ts:275');
+    expect(foundRow3?.[0]?.range).toEqual({
+      start: { x: 53, y: 2 },
+      end: { x: 33, y: 3 },
+    });
+  });
+});
+
+describe('PaneSearchBar and QuickLauncher helpers (TERM-UX-04 / CLI-UX-05)', () => {
+  it('steps upward on Enter, downward on Shift+Enter, and seeds single-line selection only', () => {
+    expect(resolveSearchEnterDirection(false)).toBe(-1);
+    expect(resolveSearchEnterDirection(true)).toBe(1);
+    expect(resolveInitialSearchQuery('  TypeError  ')).toBe('TypeError');
+    expect(resolveInitialSearchQuery('line1\nline2')).toBe('');
+    expect(resolveInitialSearchQuery('   ')).toBe('');
+  });
+
+  it('picks the next unused worktree branch name', () => {
+    expect(nextDefaultWorktreeBranch([])).toBe('feat/agent-1');
+    expect(nextDefaultWorktreeBranch(['feat/agent-1', 'feat/agent-2'])).toBe('feat/agent-3');
+    expect(nextDefaultWorktreeBranch(['feat/agent-1', 'feat/agent-3'])).toBe('feat/agent-2');
   });
 });

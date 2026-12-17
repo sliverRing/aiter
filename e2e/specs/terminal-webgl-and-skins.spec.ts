@@ -243,4 +243,145 @@ test.describe('WebKit WebGL2 Highp Pipeline, Terminal Protocol & 8-Skin Switchin
 
     expect(dimRowContrast).toBeGreaterThanOrEqual(4.0);
   });
+
+  test('does not corrupt glyphs across repeated WebGL2 CJK atlas page merges and shared-atlas splits', async ({
+    appPage,
+  }) => {
+    await appPage.setViewportSize({ width: 1280, height: 800 });
+    const paneRegion = (index: number) =>
+      appPage.locator('[role="region"]').filter({
+        has: appPage.locator('.skin-pane-index', { hasText: String(index) }),
+      });
+
+    const pane1 = paneRegion(1);
+    await expect(pane1).toBeVisible();
+    await pane1.getByRole('button', { name: /Default Shell/ }).click();
+
+    // Split right to mount a second pane sharing the same WebGL2 TextureAtlas
+    await pane1.locator('button[aria-label="向右分屏"]').click();
+    const pane2 = paneRegion(2);
+    await expect(pane2).toBeVisible();
+    await pane2.getByRole('button', { name: /Default Shell/ }).click();
+
+    const xtermScreen1 = pane1.locator('.xterm-screen');
+    await expect(xtermScreen1).toBeVisible();
+    await expect
+      .poll(() => appPage.evaluate(() => window.__AITER_E2E__.getSpawnedPtys().length))
+      .toBe(2);
+
+    // Phase 1: stream distinct bright-RED CJK glyphs in Pane 1 to trigger Merge #1 into slot 12.
+    // Phase 2: stream bright-GREEN CJK glyphs in Pane 1 to trigger Merge #2+ into the same slot,
+    // then display ONLY Phase 2 GREEN glyphs in Pane 1.
+    // Phase 3: stream bright-BLUE CJK glyphs in Pane 2 to trigger another merge on the shared
+    // TextureAtlas while Pane 1's green rows remain untouched, then nudge a single cell in Pane 1.
+    // Without monotonic AtlasPage.version and per-renderer pageLayoutVersion tracking, Pane 1
+    // leaks bright RED or BLUE slices from stale texture units / vertex page indices.
+    await appPage.evaluate(async () => {
+      const ptys = window.__AITER_E2E__.getSpawnedPtys();
+      const pty1 = ptys[0];
+      const pty2 = ptys[1];
+      if (!pty1 || !pty2) return;
+
+      const emitChunk = (ptyId: string, chunk: string) =>
+        new Promise<void>((resolve) => {
+          window.__AITER_E2E__.emitPtyOutput(ptyId, chunk);
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+        });
+
+      // Each screenful fits inside the split-pane viewport (~24 rows x 22 CJK = 528 glyphs)
+      for (let frame = 0; frame < 14; frame++) {
+        const rows: string[] = ['\x1b[?25l\x1b[2J\x1b[H'];
+        for (let row = 0; row < 24; row++) {
+          const r = 255;
+          const g = 16 + ((frame * 24 + row) % 32);
+          const b = 16 + Math.floor((frame * 24 + row) / 32);
+          let line = `\x1b[38;2;${r};${g};${b}m`;
+          for (let c = 0; c < 22; c++) {
+            line += String.fromCharCode(0x4e00 + (((frame * 24 + row) * 22 + c) % 4096));
+          }
+          rows.push(`${line}\r\n`);
+        }
+        await emitChunk(pty1.ptyId, rows.join(''));
+      }
+
+      for (let frame = 0; frame < 12; frame++) {
+        const rows: string[] = ['\x1b[2J\x1b[H'];
+        for (let row = 0; row < 24; row++) {
+          const r = 16 + Math.floor((frame * 24 + row) / 32);
+          const g = 220 + ((frame * 24 + row) % 32);
+          const b = 20;
+          let line = `\x1b[38;2;${r};${g};${b}m`;
+          for (let c = 0; c < 22; c++) {
+            line += String.fromCharCode(0x6000 + (((frame * 24 + row) * 22 + c) % 4096));
+          }
+          rows.push(`${line}\r\n`);
+        }
+        await emitChunk(pty1.ptyId, rows.join(''));
+      }
+
+      // Display ONLY Phase 2 green glyphs in Pane 1
+      const verifyScreen = ['\x1b[0m\x1b[2J\x1b[H'];
+      for (let row = 0; row < 24; row++) {
+        const idx = row * 6;
+        const r = 16 + Math.floor(idx / 32);
+        const g = 220 + (idx % 32);
+        let line = `\x1b[38;2;${r};${g};20m`;
+        for (let c = 0; c < 22; c++) {
+          line += String.fromCharCode(0x6000 + ((idx * 22 + c) % 4096));
+        }
+        verifyScreen.push(`${line}\r\n`);
+      }
+      verifyScreen.push('\x1b[0m');
+      await emitChunk(pty1.ptyId, verifyScreen.join(''));
+
+      // Now trigger additional shared-atlas merges from Pane 2 using bright-BLUE glyphs
+      for (let frame = 0; frame < 8; frame++) {
+        const rows: string[] = ['\x1b[?25l\x1b[2J\x1b[H'];
+        for (let row = 0; row < 24; row++) {
+          const r = 16 + Math.floor((frame * 24 + row) / 32);
+          const g = 20 + ((frame * 24 + row) % 32);
+          const b = 255;
+          let line = `\x1b[38;2;${r};${g};${b}m`;
+          for (let c = 0; c < 22; c++) {
+            line += String.fromCharCode(0x7000 + (((frame * 24 + row) * 22 + c) % 4096));
+          }
+          rows.push(`${line}\r\n`);
+        }
+        await emitChunk(pty2.ptyId, rows.join(''));
+      }
+
+      // Partial single-row touch in Pane 1 (must refresh all rows via pageLayoutVersion)
+      await emitChunk(pty1.ptyId, '\x1b[25;1H\x1b[38;2;20;240;20mOK\x1b[0m');
+    });
+
+    const pngBuf = await xtermScreen1.screenshot();
+    const pixelStats = await appPage.evaluate(async (b64: string) => {
+      const img = new Image();
+      img.src = `data:image/png;base64,${b64}`;
+      await img.decode();
+      const c = document.createElement('canvas');
+      c.width = img.width;
+      c.height = img.height;
+      const ctx = c.getContext('2d');
+      if (!ctx) return { greenPixels: 0, leakedRedPixels: 0, leakedBluePixels: 0 };
+      ctx.drawImage(img, 0, 0);
+      const data = ctx.getImageData(0, 0, img.width, img.height).data;
+      let greenPixels = 0;
+      let leakedRedPixels = 0;
+      let leakedBluePixels = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        const r = data[i] ?? 0;
+        const g = data[i + 1] ?? 0;
+        const b = data[i + 2] ?? 0;
+        if (g >= 140 && g > r + 60 && g > b + 60) greenPixels += 1;
+        if (r >= 140 && r > g + 60 && r > b + 60) leakedRedPixels += 1;
+        if (b >= 140 && b > r + 60 && b > g + 60) leakedBluePixels += 1;
+      }
+      return { greenPixels, leakedRedPixels, leakedBluePixels };
+    }, pngBuf.toString('base64'));
+
+    expect(pixelStats.greenPixels).toBeGreaterThan(2000);
+    expect(pixelStats.leakedRedPixels).toBe(0);
+    expect(pixelStats.leakedBluePixels).toBe(0);
+  });
 });

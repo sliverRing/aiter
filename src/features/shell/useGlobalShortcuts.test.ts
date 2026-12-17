@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
 import { isAltGraphEvent } from '@/core/shortcuts/registry';
-import { shouldYieldCtrlKeyToTerminal } from './useGlobalShortcuts';
+import {
+  shouldHandleGlobalDigitIndex,
+  shouldHandleGlobalZoomOut,
+  shouldYieldCtrlKeyToTerminal,
+} from './useGlobalShortcuts';
 
 const fakeXtermEl = {
   closest: (selector: string) => (selector.includes('.xterm') ? ({} as Element) : null),
@@ -101,5 +105,19 @@ describe('isAltGraphEvent', () => {
         true,
       ),
     ).toBe(false);
+  });
+});
+
+describe('Windows/Linux Ctrl+Shift control chord passthrough (COMPAT-03)', () => {
+  it('releases Ctrl+Shift+- (Ctrl+_) and Ctrl+Shift+2/6 (Ctrl+@/Ctrl+^) on Windows/Linux', () => {
+    expect(
+      shouldHandleGlobalZoomOut({ altKey: false, shiftKey: true, key: '_', code: 'Minus' }, false),
+    ).toBe(false);
+    expect(
+      shouldHandleGlobalZoomOut({ altKey: false, shiftKey: false, key: '-', code: 'Minus' }, false),
+    ).toBe(true);
+    expect(shouldHandleGlobalDigitIndex({ shiftKey: true, code: 'Digit2' }, false)).toBe(false);
+    expect(shouldHandleGlobalDigitIndex({ shiftKey: true, code: 'Digit6' }, false)).toBe(false);
+    expect(shouldHandleGlobalDigitIndex({ shiftKey: false, code: 'Digit2' }, false)).toBe(true);
   });
 });

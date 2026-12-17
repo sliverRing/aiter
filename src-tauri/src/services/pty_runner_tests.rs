@@ -495,3 +495,20 @@ fn tail_since_returns_current_text_when_switching_between_screen_and_ring() {
     stream.feed_raw_bytes(b"\x1b[?1049h\x1b[1;1Hfresh");
     assert_eq!(stream.tail_since(2, Some(cursor)).0, ["fresh"]);
 }
+
+#[test]
+fn build_shell_argv_handles_minimal_posix_shells_and_preserves_aiter_env() {
+    assert_eq!(build_shell_argv("/bin/dash", None, &[]), vec!["-i"]);
+    assert_eq!(build_shell_argv("/bin/sh", None, &[]), vec!["-i"]);
+    assert_eq!(
+        build_shell_argv("/usr/bin/nu", None, &[]),
+        Vec::<String>::new()
+    );
+
+    let dash_cmd = build_shell_argv("/bin/dash", Some("claude"), &["--resume".into()]);
+    assert_eq!(&dash_cmd[..2], &["-i", "-c"]);
+    assert!(dash_cmd[2].contains("AITER_EXTRA_PATH_DIR"));
+    assert!(dash_cmd[2].contains("AITER_OMNI_BIN_DIR"));
+    assert!(dash_cmd[2].contains("AITER_COLORFGBG"));
+    assert!(dash_cmd[2].ends_with("exec \"$0\" -i"));
+}

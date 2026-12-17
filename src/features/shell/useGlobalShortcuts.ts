@@ -15,6 +15,28 @@ import { useTerminalStore } from '@/features/terminal';
 import { useWorkspaceStore } from '@/features/workspace';
 import { executeAction, hasAnyOpenModal } from './actionDispatcher';
 
+export function shouldHandleGlobalZoomOut(
+  event: Pick<KeyboardEvent, 'altKey' | 'shiftKey' | 'key' | 'code'>,
+  isMac: boolean,
+): boolean {
+  if (event.altKey) return false;
+  if (!isMac && event.shiftKey) return false;
+  return (
+    event.key === '-' ||
+    (isMac && event.key === '_') ||
+    event.code === 'Minus' ||
+    event.code === 'NumpadSubtract'
+  );
+}
+
+export function shouldHandleGlobalDigitIndex(
+  event: Pick<KeyboardEvent, 'shiftKey' | 'code'>,
+  isMac: boolean,
+): boolean {
+  if (!isMac && event.shiftKey) return false;
+  return /^Digit[1-9]$/.test(event.code);
+}
+
 export { shouldYieldCtrlKeyToTerminal };
 
 export function useGlobalShortcuts() {
@@ -317,10 +339,7 @@ export function useGlobalShortcuts() {
       ) {
         e.preventDefault();
         void executeAction('terminal.zoomIn');
-      } else if (
-        !e.altKey &&
-        (e.key === '-' || e.key === '_' || e.code === 'Minus' || e.code === 'NumpadSubtract')
-      ) {
+      } else if (shouldHandleGlobalZoomOut(e, isMac)) {
         e.preventDefault();
         void executeAction('terminal.zoomOut');
       } else if (
@@ -388,7 +407,7 @@ export function useGlobalShortcuts() {
       ) {
         e.preventDefault();
         void executeAction('terminal.restartSession');
-      } else if (/^Digit[1-9]$/.test(e.code)) {
+      } else if (shouldHandleGlobalDigitIndex(e, isMac)) {
         const index = Number.parseInt(e.code.slice(5), 10);
         e.preventDefault();
         e.stopPropagation();

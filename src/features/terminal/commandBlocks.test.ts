@@ -267,4 +267,27 @@ describe('CommandBlockTracker', () => {
       inputStartCol: 2,
     });
   });
+
+  it('completes PowerShell-style A -> B -> D blocks without 133;C while ignoring empty prompts', () => {
+    const mock = createMockTerminal();
+    const tracker = new CommandBlockTracker(mock.term);
+
+    // Empty Enter: A -> B -> D with no text typed after prompt cursor
+    mock.advanceToLine(0, 'PS C:\\repo> ', 12);
+    tracker.handleOsc133('A');
+    tracker.handleOsc133('B');
+    mock.advanceToLine(1, 'PS C:\\repo> ', 12);
+    expect(tracker.handleOsc133('D;0')).toBeNull();
+
+    // Real command without 133;C
+    tracker.handleOsc133('A');
+    tracker.handleOsc133('B');
+    mock.advanceToLine(1, 'PS C:\\repo> git status', 22);
+    mock.advanceToLine(2, 'On branch 0.0.4');
+    mock.advanceToLine(3, 'PS C:\\repo> ', 12);
+    const block = tracker.handleOsc133('D;0');
+    expect(block?.command).toBe('git status');
+    expect(block?.exitCode).toBe(0);
+    expect(tracker.extractBlockOutput(block?.id)?.output).toBe('On branch 0.0.4');
+  });
 });

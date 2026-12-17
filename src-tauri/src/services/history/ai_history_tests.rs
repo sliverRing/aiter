@@ -950,3 +950,89 @@ fn opencode_reads_only_changed_sessions() -> Result<(), Box<dyn std::error::Erro
     check(&mut db, 0)?;
     Ok(())
 }
+
+#[test]
+fn opencode_candidate_dirs_prioritize_xdg_data_home_without_duplicates() {
+    use std::ffi::OsStr;
+    let home = Path::new("/tmp/home-u");
+    let dirs = ai_scanner::opencode_candidate_dirs(
+        home,
+        Some(OsStr::new("/tmp/custom-xdg")),
+        Some(OsStr::new("/tmp/local-app")),
+    );
+    assert_eq!(
+        dirs,
+        vec![
+            PathBuf::from("/tmp/custom-xdg/opencode"),
+            home.join(".local/share/opencode"),
+            PathBuf::from("/tmp/local-app/opencode"),
+        ]
+    );
+    let dedup = ai_scanner::opencode_candidate_dirs(
+        home,
+        Some(home.join(".local/share").as_os_str()),
+        None,
+    );
+    assert_eq!(dedup, vec![home.join(".local/share/opencode")]);
+}
+
+#[cfg(unix)]
+#[test]
+fn history_scan_and_cwd_matching_follow_symlinks() -> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempfile::tempdir()?;
+    let real_repo = tmp.path().join("real-repo");
+    fs::create_dir_all(&real_repo)?;
+    let link_repo = tmp.path().join("link-repo");
+    symlink(&real_repo, &link_repo)?;
+
+    assert!(ai_parsers::cwd_matches_root(
+        &link_repo.to_string_lossy(),
+        &real_repo.to_string_lossy()
+    ));
+    assert!(ai_parsers::cwd_matches_root(
+        &real_repo.join("sub").to_string_lossy(),
+        &link_repo.to_string_lossy()
+    ));
+
+    let external_projects = tmp.path().join("external-claude-projects");
+    let proj_bucket = external_projects.join("-repo");
+    fs::create_dir_all(&proj_bucket)?;
+    let jsonl = proj_bucket.join("sess-link.jsonl");
+    let line = serde_json::json!({
+        "type": "user",
+        "sessionId": "sess-link",
+        "cwd": real_repo.to_string_lossy(),
+        "timestamp": "2026-12-16T00:00:00Z",
+        "message": { "role": "user", "content": "hello from symlink" }
+    });
+    fs::write(&jsonl, format!("{line}\n"))?;
+
+    let home = tmp.path().join("home");
+    fs::create_dir_all(home.join(".claude"))?;
+    symlink(&external_projects, home.join(".claude/projects"))?;
+    // Break .codex path with a directory where state_5.sqlite would be to ensure Claude detail never depends on Codex.
+    fs::create_dir_all(home.join(".codex/state_5.sqlite"))?;
+
+    let mut db = db::open_history_db(&tmp.path().join("history.db"))?;
+    let upserted = ai_scanner::scan_ai_sessions(&mut db, &home)?;
+    assert_eq!(upserted, 1);
+
+    let sessions = ai_scanner::query_ai_sessions(
+        &db,
+        crate::contracts::HistoryScope::Project,
+        Some(&link_repo.to_string_lossy()),
+        &[],
+        Some(SessionCliKind::Claude),
+        "",
+        20,
+    )?;
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].session_id, "sess-link");
+
+    let detail = ai_scanner::read_ai_session_detail(&db, &home, &sessions[0].id)?;
+    assert_eq!(detail.messages.len(), 1);
+    assert_eq!(detail.messages[0].content, "hello from symlink");
+    Ok(())
+}

@@ -364,8 +364,16 @@ impl PtyStreamState {
 }
 
 pub fn build_shell_argv(shell: &str, command: Option<&str>, args: &[String]) -> Vec<String> {
+    let base = super::shell_integration::shell_name(shell);
+    let is_minimal_posix = matches!(base, "sh" | "dash" | "ash");
     let clean_cmd = command.map(str::trim).filter(|c| !c.is_empty());
     let Some(bin) = clean_cmd else {
+        if is_minimal_posix {
+            return vec!["-i".to_string()];
+        }
+        if base == "nu" {
+            return Vec::new();
+        }
         return vec!["-l".to_string(), "-i".to_string()];
     };
 
@@ -375,15 +383,32 @@ pub fn build_shell_argv(shell: &str, command: Option<&str>, args: &[String]) -> 
         cmd_parts.push(shell_quote(arg));
     }
     let full_cmd = cmd_parts.join(" ");
+    let posix_env_prefix = "\
+if [ -n \"${AITER_EXTRA_PATH_DIR:-}\" ]; then export PATH=\"$AITER_EXTRA_PATH_DIR:$PATH\"; fi; \
+if [ -n \"${AITER_OMNI_BIN_DIR:-}\" ]; then export PATH=\"$AITER_OMNI_BIN_DIR:$PATH\"; fi; \
+if [ -n \"${AITER_COLORFGBG:-}\" ]; then export COLORFGBG=\"$AITER_COLORFGBG\"; fi; ";
 
-    let base = super::shell_integration::shell_name(shell);
     match base {
-        "fish" => vec!["-l".to_string(), "-C".to_string(), full_cmd],
+        "fish" => vec![
+            "-l".to_string(),
+            "-C".to_string(),
+            format!(
+                "if set -q AITER_EXTRA_PATH_DIR; and test -n \"$AITER_EXTRA_PATH_DIR\"; set -gx PATH \"$AITER_EXTRA_PATH_DIR\" $PATH; end; \
+                 if set -q AITER_OMNI_BIN_DIR; and test -n \"$AITER_OMNI_BIN_DIR\"; set -gx PATH \"$AITER_OMNI_BIN_DIR\" $PATH; end; \
+                 if set -q AITER_COLORFGBG; and test -n \"$AITER_COLORFGBG\"; set -gx COLORFGBG \"$AITER_COLORFGBG\"; end; \
+                 {full_cmd}"
+            ),
+        ],
+        _ if is_minimal_posix => vec![
+            "-i".to_string(),
+            "-c".to_string(),
+            format!("{posix_env_prefix}{full_cmd}; exec \"$0\" -i"),
+        ],
         _ => vec![
             "-l".to_string(),
             "-i".to_string(),
             "-c".to_string(),
-            format!("{full_cmd}; exec \"$0\" -l -i"),
+            format!("{posix_env_prefix}{full_cmd}; exec \"$0\" -l -i"),
         ],
     }
 }

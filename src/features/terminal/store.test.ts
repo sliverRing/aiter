@@ -1526,4 +1526,42 @@ describe('AI session binding', () => {
     }
     binder.dispose();
   });
+
+  it('resumes a custom CLI preset by bound aiSessionId even when resumeArgs is empty', () => {
+    const tabId = useTerminalStore.getState().activeTabId ?? '';
+    const paneId =
+      useTerminalStore.getState().tabs.find((t) => t.id === tabId)?.focusedPaneId ?? '';
+    const customClaude = {
+      id: 'custom-claude-work',
+      name: 'Work Claude',
+      shortLabel: 'Work Claude',
+      icon: 'cli-custom' as const,
+      command: '/usr/local/bin/claude',
+      args: [],
+      resumeArgs: [],
+      env: null,
+      detectBin: 'claude',
+      enabled: true,
+      order: 10,
+      fileRefTemplate: '@{{relPath}} ',
+      lineRefTemplate: '@{{relPath}}:{{startLine}}-{{endLine}} ',
+      newlineSequence: '\n',
+      imagePasteMode: 'path' as const,
+      triggers: [],
+      builtin: false,
+    };
+    useTerminalStore.setState((s) => ({
+      panes: {
+        ...s.panes,
+        [paneId]: {
+          ...(s.panes[paneId] as NonNullable<(typeof s.panes)[string]>),
+          aiSessionId: 'sess-custom-42',
+        },
+      },
+    }));
+    useTerminalStore.getState().resumePane(paneId, customClaude);
+    const updated = useTerminalStore.getState().panes[paneId];
+    expect(updated?.mode).toBe('terminal');
+    expect(updated?.launchSpec?.args).toEqual(['--resume', 'sess-custom-42']);
+  });
 });

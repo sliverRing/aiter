@@ -14,6 +14,7 @@ import { useSkinStore } from '@/skins';
 import { useDraftStore } from './draftStore';
 import { ResumeSkeletonCard } from './ResumeSkeletonCard';
 import { useTerminalStore } from './store';
+import { nextDefaultWorktreeBranch } from './storeHelpers';
 import { registerPaneFocusTarget } from './xtermHelpers';
 
 export interface QuickLauncherProps {
@@ -47,10 +48,25 @@ export function QuickLauncher({ paneId, isFocused }: QuickLauncherProps) {
   const projectRoot = useWorkspaceStore((s) => s.projectRoot) ?? '';
   const projectConfig = useWorkspaceStore((s) => s.projectConfig);
   const toggleAutoLaunchPreset = useWorkspaceStore((s) => s.toggleAutoLaunchPreset);
+  const usedWorktreeBranchesKey = useTerminalStore((s) =>
+    Object.values(s.panes)
+      .map((p) => p.worktreeBranch?.trim() ?? '')
+      .filter(Boolean)
+      .join('\n'),
+  );
+  const branchEditedRef = useRef(false);
   const [showUnavailable, setShowUnavailable] = useState(false);
   const [useWorktree, setUseWorktree] = useState(false);
-  const [worktreeBranch, setWorktreeBranch] = useState('feat/agent-1');
+  const [worktreeBranch, setWorktreeBranch] = useState(() =>
+    nextDefaultWorktreeBranch(usedWorktreeBranchesKey ? usedWorktreeBranchesKey.split('\n') : []),
+  );
   const [creatingWorktree, setCreatingWorktree] = useState(false);
+
+  useEffect(() => {
+    if (branchEditedRef.current) return;
+    const branches = usedWorktreeBranchesKey ? usedWorktreeBranchesKey.split('\n') : [];
+    setWorktreeBranch(nextDefaultWorktreeBranch(branches));
+  }, [usedWorktreeBranchesKey]);
 
   const hosts = useRemoteStore((s) => s.hosts);
   const dockerContainers = useRemoteStore((s) => s.dockerContainers);
@@ -82,12 +98,15 @@ export function QuickLauncher({ paneId, isFocused }: QuickLauncherProps) {
       if (creatingWorktree) return;
       setCreatingWorktree(true);
       try {
-        const cleanBranch = worktreeBranch.trim() || 'feat/agent-1';
+        const existingBranches = usedWorktreeBranchesKey ? usedWorktreeBranchesKey.split('\n') : [];
+        const cleanBranch = worktreeBranch.trim() || nextDefaultWorktreeBranch(existingBranches);
         const created = await gitWorktreeCreate({
           projectRoot,
           branchName: cleanBranch,
           baseRef: null,
         });
+        branchEditedRef.current = false;
+        setWorktreeBranch(nextDefaultWorktreeBranch([...existingBranches, created.branch]));
         launchPanePreset(paneId, preset, false, detect, null, {
           root: created.path,
           branch: created.branch,
@@ -105,6 +124,7 @@ export function QuickLauncher({ paneId, isFocused }: QuickLauncherProps) {
       projectRoot,
       showToast,
       t,
+      usedWorktreeBranchesKey,
       useWorktree,
       worktreeBranch,
       workspaceKind,
@@ -265,7 +285,10 @@ export function QuickLauncher({ paneId, isFocused }: QuickLauncherProps) {
               <input
                 type="text"
                 value={worktreeBranch}
-                onChange={(e) => setWorktreeBranch(e.target.value)}
+                onChange={(e) => {
+                  branchEditedRef.current = true;
+                  setWorktreeBranch(e.target.value);
+                }}
                 placeholder={t('launcher.worktreeBranchPlaceholder')}
                 aria-label={t('launcher.worktreeBranchAria')}
                 className="min-w-[160px] flex-1 rounded-skin-sm border border-subtle bg-surface px-2 py-0.5 font-mono text-[11px] text-primary outline-none focus:border-accent-alt"

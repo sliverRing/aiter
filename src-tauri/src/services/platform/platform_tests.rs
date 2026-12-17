@@ -400,3 +400,27 @@ fn resolves_windows_home_dir_without_msys_or_slash_fallback() {
     );
     assert_eq!(p4, PathBuf::from(r"C:\fallback"));
 }
+
+#[test]
+fn unix_fallback_shell_prefers_bash_or_sh_on_linux_and_zsh_on_macos() {
+    use super::resolve_unix_fallback_shell;
+    use std::path::Path;
+
+    let linux_bash_only = |p: &Path| matches!(p.to_str(), Some("/bin/bash" | "/bin/sh"));
+    assert_eq!(
+        resolve_unix_fallback_shell(false, linux_bash_only),
+        "/bin/bash"
+    );
+    assert_eq!(
+        resolve_unix_fallback_shell(false, |p| p == Path::new("/bin/sh")),
+        "/bin/sh"
+    );
+    assert_eq!(resolve_unix_fallback_shell(false, |_| false), "/bin/sh");
+
+    let mac_all = |p: &Path| matches!(p.to_str(), Some("/bin/zsh" | "/bin/bash" | "/bin/sh"));
+    assert_eq!(resolve_unix_fallback_shell(true, mac_all), "/bin/zsh");
+    assert_eq!(
+        resolve_unix_fallback_shell(true, linux_bash_only),
+        "/bin/bash"
+    );
+}

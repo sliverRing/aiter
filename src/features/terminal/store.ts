@@ -1413,7 +1413,10 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
 
   resumePane: (paneId, preset, detectResult) =>
     set((state) => {
-      if (!preset.resumeArgs || preset.resumeArgs.length === 0) return state;
+      const existing = state.panes[paneId];
+      const canResumeById =
+        Boolean(existing?.aiSessionId) && resolveSessionCliKind(preset.id, preset.command) !== null;
+      if (!canResumeById && (!preset.resumeArgs || preset.resumeArgs.length === 0)) return state;
       return applyPresetLaunchToState(state, paneId, preset, true, detectResult);
     }),
 

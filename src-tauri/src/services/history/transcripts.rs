@@ -1,5 +1,6 @@
 use crate::contracts::SessionCliKind;
 use std::{
+    collections::HashSet,
     fs,
     path::{Path, PathBuf},
     time::UNIX_EPOCH,
@@ -49,9 +50,14 @@ fn collect_files_recursive(
     dir: &Path,
     depth: usize,
     cli_type: SessionCliKind,
+    visited: &mut HashSet<PathBuf>,
     out: &mut Vec<Transcript>,
 ) {
     if !dir.is_dir() {
+        return;
+    }
+    let canon = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    if !visited.insert(canon) {
         return;
     }
     let Ok(entries) = fs::read_dir(dir) else {
@@ -59,16 +65,16 @@ fn collect_files_recursive(
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        let Ok(ftype) = entry.file_type() else {
+        let Ok(meta) = fs::metadata(&path) else {
             continue;
         };
-        if ftype.is_dir() {
+        if meta.is_dir() {
             if depth > 0 {
-                collect_files_recursive(&path, depth - 1, cli_type, out);
+                collect_files_recursive(&path, depth - 1, cli_type, visited, out);
             }
             continue;
         }
-        if !ftype.is_file() {
+        if !meta.is_file() {
             continue;
         }
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
@@ -98,22 +104,28 @@ fn collect_antigravity_transcripts(home_dir: &Path, out: &mut Vec<Transcript>) {
 
 pub(super) fn recent_transcripts(home_dir: &Path) -> Vec<Transcript> {
     let mut candidates = Vec::new();
+    let mut visited = HashSet::new();
     collect_files_recursive(
         &home_dir.join(".claude/projects"),
         2,
         SessionCliKind::Claude,
+        &mut visited,
         &mut candidates,
     );
+    visited.clear();
     collect_files_recursive(
         &home_dir.join(".codex/sessions"),
         4,
         SessionCliKind::Codex,
+        &mut visited,
         &mut candidates,
     );
+    visited.clear();
     collect_files_recursive(
         &home_dir.join(".codex/archived_sessions"),
         4,
         SessionCliKind::Codex,
+        &mut visited,
         &mut candidates,
     );
     collect_antigravity_transcripts(home_dir, &mut candidates);

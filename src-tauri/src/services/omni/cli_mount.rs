@@ -526,12 +526,78 @@ pub(crate) struct AgySync<'a> {
     pub timeout: Duration,
 }
 
+pub(super) fn resolve_agy_command_spec(
+    bin: &str,
+    path: Option<&str>,
+    is_windows: bool,
+) -> (PathBuf, Vec<PathBuf>) {
+    if !is_windows {
+        return (PathBuf::from(bin), Vec::new());
+    }
+    let path_str = path.unwrap_or_default();
+    let candidate =
+        find_windows_agy_executable(bin, path_str).unwrap_or_else(|| PathBuf::from(bin));
+    #[cfg(any(windows, test))]
+    if let Some((node_bin, script_path)) =
+        crate::services::windows_shell::resolve_npm_cmd_node_entrypoint(&candidate, path_str)
+    {
+        return (
+            dunce::simplified(&node_bin).to_path_buf(),
+            vec![dunce::simplified(&script_path).to_path_buf()],
+        );
+    }
+    (dunce::simplified(&candidate).to_path_buf(), Vec::new())
+}
+
+fn find_windows_agy_executable(bin: &str, path_env: &str) -> Option<PathBuf> {
+    let trimmed = bin.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    #[cfg(windows)]
+    if let Some(found) = crate::services::env_probe::find_executable_in_path(trimmed, path_env) {
+        return Some(found);
+    }
+    let raw = Path::new(trimmed);
+    let has_ext = raw.extension().is_some();
+    let exts: &[&str] = if has_ext {
+        &[""]
+    } else {
+        &[".exe", ".cmd", ".bat", ".com", ""]
+    };
+    if raw.components().count() > 1 {
+        for ext in exts {
+            let candidate = if ext.is_empty() {
+                raw.to_path_buf()
+            } else {
+                PathBuf::from(format!("{trimmed}{ext}"))
+            };
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+        return None;
+    }
+    for dir in path_env.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+        let base = Path::new(dir);
+        for ext in exts {
+            let candidate = base.join(format!("{trimmed}{ext}"));
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
 impl AgySync<'_> {
     fn run(&self, args: &[&str], deadline: Instant) -> Result<String, MountStatus> {
         // A regular anonymous file avoids blocking on a pipe inherited by grandchildren.
         let mut output = tempfile::tempfile().map_err(|_| MountStatus::SyncFailed)?;
-        let mut cmd = background_command(self.bin);
-        cmd.args(args)
+        let (program, prefix_args) = resolve_agy_command_spec(self.bin, self.path, cfg!(windows));
+        let mut cmd = background_command(&program);
+        cmd.args(prefix_args)
+            .args(args)
             .env(
                 if cfg!(windows) { "USERPROFILE" } else { "HOME" },
                 &self.home,

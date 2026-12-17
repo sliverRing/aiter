@@ -1,4 +1,4 @@
-import type { IBufferLine, IBufferRange, IDisposable, ILinkHandler, Terminal } from '@xterm/xterm';
+import type { Terminal } from '@xterm/xterm';
 
 import type { DetectResult, PtySpawnRequest } from '@/core/contracts/generated';
 import { formatAppError, translate } from '@/core/i18n';
@@ -11,17 +11,25 @@ import {
   sftpUploadTempImage,
 } from '@/core/ipc';
 import { showToast } from '@/core/toast';
-import {
-  findTerminalLinksInLine,
-  formatImagePasteRef,
-  parseTerminalLinkTarget,
-  type ResolvedTerminalLinkTarget,
-  type TerminalLinkContext,
-  toRelativeFsPath,
-  wrapBracketedPaste,
-} from '@/core/utils';
+import { formatImagePasteRef, toRelativeFsPath, wrapBracketedPaste } from '@/core/utils';
 import type { PaneLaunchSpec } from './storeHelpers';
-import type { TerminalHoverPopup } from './terminalHoverPopup';
+
+export {
+  attachTerminalLinkProvider,
+  collectWrappedLogicalLine,
+  createOsc8LinkHandler,
+  formatLinkHoverLabel,
+  type HoveredLinkState,
+  isLinkActivationModifier,
+  type LinkCellLike,
+  type LinkLineLike,
+  mapLogicalRangeToBufferRange,
+  mapStringRangeToCellRange,
+  shouldInterceptTuiLinkClick,
+  type TerminalLinkRoutingOptions,
+  type WrappedLineSegment,
+  type WrappedLogicalLine,
+} from './xtermLinks';
 
 export function reportLivePtyError(err: unknown): void {
   const appErr = normalizeIpcError(err);
@@ -142,176 +150,6 @@ export function extractXtermBufferTail(term: Terminal, maxLines = 200): string[]
   return out;
 }
 
-export interface LinkCellLike {
-  getChars(): string;
-  getWidth(): number;
-}
-
-export interface LinkLineLike {
-  readonly length: number;
-  getCell?(index: number): LinkCellLike | undefined;
-}
-
-export interface HoveredLinkState {
-  resolved: ResolvedTerminalLinkTarget;
-}
-
-export interface TerminalLinkRoutingOptions {
-  isMac: boolean;
-  hoverHint: string;
-  getContext: () => TerminalLinkContext;
-  hoverPopup: TerminalHoverPopup;
-  onActivateResolved: (target: ResolvedTerminalLinkTarget) => void;
-  onHoverChange?: (hovered: HoveredLinkState | null) => void;
-}
-
-export function isLinkActivationModifier(
-  event: Pick<MouseEvent, 'metaKey' | 'ctrlKey'>,
-  isMac: boolean,
-): boolean {
-  return isMac ? event.metaKey || event.ctrlKey : event.ctrlKey;
-}
-
-export function shouldInterceptTuiLinkClick(
-  mouseTrackingMode: 'none' | 'x10' | 'vt200' | 'drag' | 'any',
-  event: Pick<MouseEvent, 'button' | 'metaKey' | 'ctrlKey'>,
-  isMac: boolean,
-): boolean {
-  return (
-    mouseTrackingMode !== 'none' && event.button === 0 && isLinkActivationModifier(event, isMac)
-  );
-}
-
-export function formatLinkHoverLabel(target: ResolvedTerminalLinkTarget): string {
-  if (target.kind === 'url') {
-    return target.target;
-  }
-  const base = target.kind === 'file' ? target.relPath : target.absPath;
-  if (target.line === undefined) return base;
-  return target.col !== undefined
-    ? `${base}:${target.line}:${target.col}`
-    : `${base}:${target.line}`;
-}
-
-export function mapStringRangeToCellRange(
-  line: Pick<IBufferLine, 'length'> & LinkLineLike,
-  startIdx: number,
-  endIdx: number,
-  bufferLineNumber: number,
-): IBufferRange {
-  if (typeof line.getCell !== 'function' || startIdx >= endIdx) {
-    return {
-      start: { x: startIdx + 1, y: bufferLineNumber },
-      end: { x: Math.max(startIdx + 1, endIdx), y: bufferLineNumber },
-    };
-  }
-
-  let strOffset = 0;
-  let startCell = startIdx + 1;
-  let endCell = Math.max(startIdx + 1, endIdx);
-  let foundStart = false;
-
-  for (let col = 0; col < line.length; col += 1) {
-    const cell = line.getCell(col);
-    if (!cell) continue;
-    const width = cell.getWidth();
-    if (width <= 0) continue;
-    const text = cell.getChars();
-    const charLen = text.length > 0 ? text.length : 1;
-    const cellNextStrOffset = strOffset + charLen;
-
-    if (!foundStart && startIdx >= strOffset && startIdx < cellNextStrOffset) {
-      startCell = col + 1;
-      foundStart = true;
-    }
-    if (endIdx > strOffset && endIdx <= cellNextStrOffset) {
-      endCell = col + width;
-      break;
-    }
-    endCell = col + width;
-    strOffset = cellNextStrOffset;
-  }
-
-  return {
-    start: { x: startCell, y: bufferLineNumber },
-    end: { x: Math.max(startCell, endCell), y: bufferLineNumber },
-  };
-}
-
-export function createOsc8LinkHandler(opts: TerminalLinkRoutingOptions): ILinkHandler {
-  return {
-    allowNonHttpProtocols: true,
-    activate(event, uri) {
-      if (!isLinkActivationModifier(event, opts.isMac)) return;
-      const resolved = parseTerminalLinkTarget(uri, opts.getContext());
-      if (resolved) opts.onActivateResolved(resolved);
-    },
-    hover(event, uri) {
-      const resolved = parseTerminalLinkTarget(uri, opts.getContext());
-      if (!resolved) {
-        opts.hoverPopup.hide();
-        opts.onHoverChange?.(null);
-        return;
-      }
-      opts.onHoverChange?.({ resolved });
-      opts.hoverPopup.show(event, formatLinkHoverLabel(resolved), opts.hoverHint);
-    },
-    leave() {
-      opts.hoverPopup.hide();
-      opts.onHoverChange?.(null);
-    },
-  };
-}
-
-export function attachTerminalLinkProvider(
-  term: Terminal,
-  opts: TerminalLinkRoutingOptions,
-): IDisposable {
-  return term.registerLinkProvider({
-    provideLinks(bufferLineNumber, callback) {
-      const line = term.buffer.active.getLine(bufferLineNumber - 1);
-      if (!line) {
-        callback(undefined);
-        return;
-      }
-      const lineText = line.translateToString(true);
-      const parsed = findTerminalLinksInLine(lineText);
-      if (parsed.length === 0) {
-        callback(undefined);
-        return;
-      }
-      callback(
-        parsed.map((item) => {
-          const resolveCurrent = () => parseTerminalLinkTarget(item.raw, opts.getContext());
-          return {
-            range: mapStringRangeToCellRange(line, item.startCol, item.endCol, bufferLineNumber),
-            text: item.raw,
-            activate(event) {
-              if (!isLinkActivationModifier(event, opts.isMac)) return;
-              const resolved = resolveCurrent();
-              if (resolved) opts.onActivateResolved(resolved);
-            },
-            hover(event) {
-              const resolved = resolveCurrent();
-              if (!resolved) {
-                opts.hoverPopup.hide();
-                opts.onHoverChange?.(null);
-                return;
-              }
-              opts.onHoverChange?.({ resolved });
-              opts.hoverPopup.show(event, formatLinkHoverLabel(resolved), opts.hoverHint);
-            },
-            leave() {
-              opts.hoverPopup.hide();
-              opts.onHoverChange?.(null);
-            },
-          };
-        }),
-      );
-    },
-  });
-}
-
 export function clipboardEventHasImage(data: DataTransfer | null | undefined): boolean {
   if (!data) return false;
   if (data.items) {
@@ -332,6 +170,15 @@ export function clipboardEventHasImage(data: DataTransfer | null | undefined): b
   return false;
 }
 
+const IMAGE_REF_TEXT_RE = /\.(?:png|jpe?g|gif|webp|bmp|svg|ico|tiff?|avif|heic)(?:[?#][^\s]*)?$/i;
+
+export function isLikelyImageReferenceText(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return true;
+  if (/[\r\n\t]/.test(trimmed)) return false;
+  return IMAGE_REF_TEXT_RE.test(trimmed);
+}
+
 export function handleTerminalImagePaste(
   event: ClipboardEvent,
   projectRoot: string,
@@ -344,7 +191,7 @@ export function handleTerminalImagePaste(
 ): void {
   const hasImage = clipboardEventHasImage(event.clipboardData);
   const plain = event.clipboardData?.getData('text/plain') ?? '';
-  if (!hasImage && plain.length > 0) return;
+  if (plain.length > 0 && (!hasImage || !isLikelyImageReferenceText(plain))) return;
 
   const ptyId = getPtyId();
   if (!ptyId) return;
@@ -430,6 +277,15 @@ export async function pasteClipboardIntoTerminal(opts: {
   onError: (err: unknown) => void;
 }): Promise<void> {
   try {
+    const clip = await clipboardReadText().catch(() => '');
+    if (clip && !isLikelyImageReferenceText(clip)) {
+      const payload = normalizeTerminalPastePayload(
+        clip,
+        Boolean(opts.term?.modes.bracketedPasteMode),
+      );
+      opts.writeText(payload);
+      return;
+    }
     const saved = await clipboardSaveImage(opts.projectRoot);
     if (saved) {
       const targetPath = opts.launchSpec.sshHostId
@@ -447,7 +303,6 @@ export async function pasteClipboardIntoTerminal(opts: {
       opts.onImagePasted(saved.fileName);
       return;
     }
-    const clip = await clipboardReadText();
     if (clip) {
       const payload = normalizeTerminalPastePayload(
         clip,

@@ -7,6 +7,21 @@ import { isImeComposing } from '@/core/shortcuts/ime';
 import { SkinIcon } from '@/design-system/icons';
 import { buildXtermSearchDecorations, useSkinStore } from '@/skins';
 
+const MAX_SEED_SELECTION_LEN = 200;
+
+export function resolveInitialSearchQuery(selection: string | null | undefined): string {
+  if (!selection) return '';
+  const trimmed = selection.trim();
+  if (!trimmed || /[\r\n]/.test(trimmed) || trimmed.length > MAX_SEED_SELECTION_LEN) {
+    return '';
+  }
+  return trimmed;
+}
+
+export function resolveSearchEnterDirection(shiftKey: boolean): -1 | 1 {
+  return shiftKey ? 1 : -1;
+}
+
 export interface PaneSearchBarProps {
   term: Terminal | null;
   searchAddon: SearchAddon | null;
@@ -21,7 +36,7 @@ export function PaneSearchBar({ term, searchAddon, focusNonce = 0, onClose }: Pa
   const decorations = useMemo(() => buildXtermSearchDecorations(activeSkin), [activeSkin]);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useState(() => resolveInitialSearchQuery(term?.getSelection()));
   const [caseSensitive, setCaseSensitive] = useState(false);
   const [wholeWord, setWholeWord] = useState(false);
   const [regexMode, setRegexMode] = useState(false);
@@ -50,8 +65,12 @@ export function PaneSearchBar({ term, searchAddon, focusNonce = 0, onClose }: Pa
     [caseSensitive, wholeWord, regexMode, decorations],
   );
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: focusNonce intentionally re-focuses and selects search input on repeated Cmd+F
+  // biome-ignore lint/correctness/useExhaustiveDependencies: focusNonce intentionally re-focuses and seeds selection on repeated Cmd+F
   useEffect(() => {
+    const seeded = resolveInitialSearchQuery(term?.getSelection());
+    if (seeded) {
+      setQuery(seeded);
+    }
     inputRef.current?.focus();
     inputRef.current?.select();
   }, [focusNonce]);
@@ -140,7 +159,7 @@ export function PaneSearchBar({ term, searchAddon, focusNonce = 0, onClose }: Pa
             handleClose();
           } else if (e.key === 'Enter') {
             e.preventDefault();
-            stepMatch(e.shiftKey ? -1 : 1);
+            stepMatch(resolveSearchEnterDirection(e.shiftKey));
           }
         }}
         placeholder={t('terminal.searchPlaceholder')}

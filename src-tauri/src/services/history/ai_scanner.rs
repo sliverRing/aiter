@@ -13,7 +13,9 @@ use crate::contracts::{
 use crate::error::{AppError, ErrorCode};
 use crate::services::platform::{background_command, canonicalize_clean};
 
-use super::ai_parsers::{clean_single_line, cwd_matches_root, parse_session_file, truncate_chars};
+use super::ai_parsers::{
+    clean_single_line, cwd_matches_root, parse_claude_jsonl, parse_session_file, truncate_chars,
+};
 use super::ai_parsers_extra::{
     load_antigravity_hints, open_opencode, parse_antigravity_jsonl, read_opencode_session_messages,
     summarize_opencode_messages,
@@ -40,13 +42,26 @@ pub fn parse_cli_kind(raw: &str) -> SessionCliKind {
     }
 }
 
+fn push_unique_root(roots: &mut Vec<String>, raw: &str) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let owned = trimmed.to_string();
+    if !roots.contains(&owned) {
+        roots.push(owned);
+    }
+    if let Ok(canon) = canonicalize_clean(trimmed) {
+        let norm = canon.to_string_lossy().to_string();
+        if !norm.is_empty() && !roots.contains(&norm) {
+            roots.push(norm);
+        }
+    }
+}
+
 pub fn resolve_git_worktree_roots(project_root: &str, path_env: Option<&str>) -> Vec<String> {
     let mut roots = Vec::new();
-    let canon_main = canonicalize_clean(project_root).map_or_else(
-        |_| project_root.to_string(),
-        |p| p.to_string_lossy().to_string(),
-    );
-    roots.push(canon_main);
+    push_unique_root(&mut roots, project_root);
 
     let merged_path = crate::services::env_probe::merge_fallback_paths(path_env.unwrap_or(""));
     let git_bin = crate::services::git_service::resolve_git_bin(Some(&merged_path));
@@ -63,14 +78,7 @@ pub fn resolve_git_worktree_roots(project_root: &str, path_env: Option<&str>) ->
     }
     for line in String::from_utf8_lossy(&out.stdout).lines() {
         if let Some(raw_path) = line.strip_prefix("worktree ") {
-            let trimmed = raw_path.trim();
-            if !trimmed.is_empty() {
-                let norm = canonicalize_clean(trimmed)
-                    .map_or_else(|_| trimmed.to_string(), |p| p.to_string_lossy().to_string());
-                if !roots.contains(&norm) {
-                    roots.push(norm);
-                }
-            }
+            push_unique_root(&mut roots, raw_path);
         }
     }
     roots
@@ -453,18 +461,40 @@ fn opencode_index_sql(conn: &Connection) -> Option<String> {
     })
 }
 
-fn collect_opencode_upserts(
+pub(super) fn opencode_candidate_dirs(
     home_dir: &Path,
-    snap: &AiScanSnapshot,
-    out: &mut Vec<StagedAiSessionUpsert>,
-) {
-    let mut candidate_dirs = vec![home_dir.join(".local/share/opencode")];
-    if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+    xdg_data_home: Option<&std::ffi::OsStr>,
+    local_app_data: Option<&std::ffi::OsStr>,
+) -> Vec<PathBuf> {
+    let mut candidate_dirs = Vec::new();
+    if let Some(xdg) = xdg_data_home.filter(|v| !v.is_empty()) {
+        candidate_dirs.push(PathBuf::from(xdg).join("opencode"));
+    }
+    let default_dir = home_dir.join(".local/share/opencode");
+    if !candidate_dirs.contains(&default_dir) {
+        candidate_dirs.push(default_dir);
+    }
+    if let Some(local_app_data) = local_app_data.filter(|v| !v.is_empty()) {
         let win_dir = PathBuf::from(local_app_data).join("opencode");
         if !candidate_dirs.contains(&win_dir) {
             candidate_dirs.push(win_dir);
         }
     }
+    candidate_dirs
+}
+
+fn collect_opencode_upserts(
+    home_dir: &Path,
+    snap: &AiScanSnapshot,
+    out: &mut Vec<StagedAiSessionUpsert>,
+) {
+    let xdg_data_home = std::env::var_os("XDG_DATA_HOME");
+    let local_app_data = std::env::var_os("LOCALAPPDATA");
+    let candidate_dirs = opencode_candidate_dirs(
+        home_dir,
+        xdg_data_home.as_deref(),
+        local_app_data.as_deref(),
+    );
     for base in candidate_dirs {
         if !base.is_dir() {
             continue;
@@ -663,7 +693,8 @@ pub fn read_ai_session_detail(
             let hints = load_antigravity_hints(home_dir);
             parse_antigravity_jsonl(&target, &hints).map_or_else(Vec::new, |p| p.messages)
         }
-        SessionCliKind::Claude | SessionCliKind::Codex => {
+        SessionCliKind::Claude => parse_claude_jsonl(&target).map_or_else(Vec::new, |p| p.messages),
+        SessionCliKind::Codex => {
             let codex_titles = load_codex_title_map(home_dir);
             parse_session_file(summary.cli_type, &target, &codex_titles)
                 .map_or_else(Vec::new, |p| p.messages)
