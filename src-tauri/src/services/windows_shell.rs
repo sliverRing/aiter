@@ -292,13 +292,20 @@ pub(super) fn installer_launch(
 
 #[cfg(windows)]
 pub fn run_pty_command() -> i32 {
-    match run_foreground() {
+    use std::io::Write;
+
+    let code = match run_foreground() {
         Ok(status) => status.code().unwrap_or(1),
         Err(err) => {
             eprintln!("Aiter: {err}");
             1
         }
-    }
+    };
+    // Keep the wrapping ConPTY shell alive; announce the wrapped CLI exit so
+    // auto-resume can degrade without waiting for a full PTY exit (CLI-UX-01).
+    print!("\x1b]1337;AiterCliExit={code}\x07");
+    let _ = std::io::stdout().flush();
+    code
 }
 
 #[cfg(windows)]

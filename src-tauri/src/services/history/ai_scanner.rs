@@ -455,7 +455,7 @@ fn opencode_index_sql(conn: &Connection) -> Option<String> {
     }
     (!sources.is_empty()).then(|| {
         format!(
-            "{} ORDER BY time_updated DESC LIMIT 60",
+            "{} ORDER BY time_updated DESC LIMIT 200",
             sources.join(" UNION ALL ")
         )
     })
@@ -578,6 +578,43 @@ fn collect_opencode_upserts(
     }
 }
 
+fn session_matches_scope(
+    item: &AiSessionSummary,
+    scope: HistoryScope,
+    project_root: Option<&str>,
+    worktree_roots: &[String],
+) -> bool {
+    match scope {
+        HistoryScope::Global => true,
+        HistoryScope::Project => project_root
+            .filter(|r| !r.trim().is_empty())
+            .is_none_or(|root| cwd_matches_root(&item.cwd, root)),
+        HistoryScope::Worktrees => {
+            if worktree_roots.is_empty() {
+                project_root
+                    .filter(|r| !r.trim().is_empty())
+                    .is_none_or(|root| cwd_matches_root(&item.cwd, root))
+            } else {
+                worktree_roots
+                    .iter()
+                    .any(|r| cwd_matches_root(&item.cwd, r))
+            }
+        }
+    }
+}
+
+/// SQL fetch window. Global can stop at `limit`; project/worktree scopes need a
+/// larger pre-filter window because precise `cwd` matching happens in Rust.
+fn query_fetch_limit(scope: HistoryScope, max_items: usize) -> i64 {
+    let capped = match scope {
+        HistoryScope::Global => max_items,
+        HistoryScope::Project | HistoryScope::Worktrees => {
+            max_items.saturating_mul(40).clamp(500, 8_000)
+        }
+    };
+    i64::try_from(capped).unwrap_or(500)
+}
+
 pub fn query_ai_sessions(
     conn: &Connection,
     scope: HistoryScope,
@@ -589,7 +626,11 @@ pub fn query_ai_sessions(
 ) -> Result<Vec<AiSessionSummary>, AppError> {
     let cli_str = cli_filter.map(cli_kind_str);
     let max_items = usize::try_from(limit.clamp(1, 100)).unwrap_or(50);
+    let fetch_limit = query_fetch_limit(scope, max_items);
 
+    // Path equality cannot be fully expressed in SQL (symlink canonicalize lives in
+    // Rust `cwd_matches_root`). Project/Worktrees therefore fetch a wider window
+    // then filter, instead of a global LIMIT 300 that starves quieter projects.
     let all_rows: Vec<AiSessionSummary> = if let Some(fts) = build_fts_query(query) {
         let mut stmt = conn
             .prepare(
@@ -599,11 +640,11 @@ pub fn query_ai_sessions(
                  WHERE ai_sessions_fts MATCH ?1 AND s.cli_type IN ('claude', 'codex', 'antigravity', 'opencode') AND (?2 IS NULL OR s.cli_type = ?2)
                    AND NOT EXISTS (SELECT 1 FROM deleted_ai_sessions d WHERE d.cli_type = s.cli_type AND d.session_id = s.session_id)
                  ORDER BY s.pinned DESC, s.updated_at DESC
-                 LIMIT 300",
+                 LIMIT ?3",
             )
             .map_err(|err| map_sqlite_err(&err))?;
         let rows = stmt
-            .query_map(params![fts, cli_str], row_to_summary)
+            .query_map(params![fts, cli_str, fetch_limit], row_to_summary)
             .map_err(|err| map_sqlite_err(&err))?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(|err| map_sqlite_err(&err))?
@@ -615,11 +656,11 @@ pub fn query_ai_sessions(
                  WHERE cli_type IN ('claude', 'codex', 'antigravity', 'opencode') AND (?1 IS NULL OR cli_type = ?1)
                    AND NOT EXISTS (SELECT 1 FROM deleted_ai_sessions d WHERE d.cli_type = ai_sessions.cli_type AND d.session_id = ai_sessions.session_id)
                  ORDER BY pinned DESC, updated_at DESC
-                 LIMIT 300",
+                 LIMIT ?2",
             )
             .map_err(|err| map_sqlite_err(&err))?;
         let rows = stmt
-            .query_map(params![cli_str], row_to_summary)
+            .query_map(params![cli_str, fetch_limit], row_to_summary)
             .map_err(|err| map_sqlite_err(&err))?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(|err| map_sqlite_err(&err))?
@@ -627,23 +668,7 @@ pub fn query_ai_sessions(
 
     let filtered = all_rows
         .into_iter()
-        .filter(|item| match scope {
-            HistoryScope::Global => true,
-            HistoryScope::Project => project_root
-                .filter(|r| !r.trim().is_empty())
-                .is_none_or(|root| cwd_matches_root(&item.cwd, root)),
-            HistoryScope::Worktrees => {
-                if worktree_roots.is_empty() {
-                    project_root
-                        .filter(|r| !r.trim().is_empty())
-                        .is_none_or(|root| cwd_matches_root(&item.cwd, root))
-                } else {
-                    worktree_roots
-                        .iter()
-                        .any(|r| cwd_matches_root(&item.cwd, r))
-                }
-            }
-        })
+        .filter(|item| session_matches_scope(item, scope, project_root, worktree_roots))
         .take(max_items)
         .collect();
     Ok(filtered)

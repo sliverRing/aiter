@@ -431,7 +431,7 @@ fn prepare_posix_launch(
                 "if [ -n \"${{AITER_EXTRA_PATH_DIR:-}}\" ]; then export PATH=\"$AITER_EXTRA_PATH_DIR:$PATH\"; fi; \
                  if [ -n \"${{AITER_OMNI_BIN_DIR:-}}\" ]; then export PATH=\"$AITER_OMNI_BIN_DIR:$PATH\"; fi; \
                  if [ -n \"${{AITER_COLORFGBG:-}}\" ]; then export COLORFGBG=\"$AITER_COLORFGBG\"; fi; \
-                 {full_cmd}; \
+                 {full_cmd}; __aiter_ec=$?; printf '\\033]1337;AiterCliExit=%d\\007' \"$__aiter_ec\"; \
                  unset AITER_SHELL_INTEGRATION_LOADED; \
                  export ZDOTDIR={}; {orig_clause}; exec \"$0\" -l -i",
                 shell_quote(&zsh_dir_str)
@@ -446,7 +446,7 @@ fn prepare_posix_launch(
                 "if [ -n \"${{AITER_EXTRA_PATH_DIR:-}}\" ]; then export PATH=\"$AITER_EXTRA_PATH_DIR:$PATH\"; fi; \
                  if [ -n \"${{AITER_OMNI_BIN_DIR:-}}\" ]; then export PATH=\"$AITER_OMNI_BIN_DIR:$PATH\"; fi; \
                  if [ -n \"${{AITER_COLORFGBG:-}}\" ]; then export COLORFGBG=\"$AITER_COLORFGBG\"; fi; \
-                 {full_cmd}; \
+                 {full_cmd}; __aiter_ec=$?; printf '\\033]1337;AiterCliExit=%d\\007' \"$__aiter_ec\"; \
                  unset AITER_SHELL_INTEGRATION_LOADED; \
                  exec \"$0\" --rcfile {} -i",
                 shell_quote(&bash_init_str)
@@ -466,7 +466,7 @@ fn prepare_posix_launch(
                 "if set -q AITER_EXTRA_PATH_DIR; and test -n \"$AITER_EXTRA_PATH_DIR\"; set -gx PATH \"$AITER_EXTRA_PATH_DIR\" $PATH; end; \
                  if set -q AITER_OMNI_BIN_DIR; and test -n \"$AITER_OMNI_BIN_DIR\"; set -gx PATH \"$AITER_OMNI_BIN_DIR\" $PATH; end; \
                  if set -q AITER_COLORFGBG; and test -n \"$AITER_COLORFGBG\"; set -gx COLORFGBG \"$AITER_COLORFGBG\"; end; \
-                 {fish_cmd}; \
+                 {fish_cmd}; set __aiter_ec $status; printf '\\e]1337;AiterCliExit=%d\\a' $__aiter_ec; \
                  set -e AITER_SHELL_INTEGRATION_LOADED"
             );
             launch.argv = vec![

@@ -359,7 +359,15 @@ fn codex_mount_guard(input: &CliMountInput<'_>, args: &[String]) -> Option<Mount
         .filter(|s| !s.trim().is_empty())
         .map_or_else(
             || cli_home(input).join(".codex"),
-            |dir| cwd.unwrap_or(Path::new("")).join(dir),
+            |dir| {
+                let expanded = crate::services::ssh_service::expand_tilde_path(dir);
+                let path = PathBuf::from(&expanded);
+                if path.is_absolute() {
+                    path
+                } else {
+                    cwd.unwrap_or(Path::new("")).join(path)
+                }
+            },
         );
     if let Some(status) = read_codex_status(&home.join("config.toml")) {
         return Some(status);
@@ -412,6 +420,27 @@ fn mount_codex(
     patch.status = MountStatus::Prepared;
 }
 
+fn opencode_file_has_aiter(path: &Path) -> bool {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return false;
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return false;
+    };
+    let Some(root) = value.as_object() else {
+        return false;
+    };
+    let Some(mcp) = root.get("mcp").and_then(|v| v.as_object()) else {
+        return false;
+    };
+    if mcp.contains_key("aiter") {
+        return true;
+    }
+    mcp.get("servers")
+        .and_then(|v| v.as_object())
+        .is_some_and(|servers| servers.contains_key("aiter"))
+}
+
 fn mount_opencode(
     input: &CliMountInput<'_>,
     args: &[String],
@@ -424,6 +453,20 @@ fn mount_opencode(
         .any(|a| a == "--server" || a.starts_with("--server=") || a.starts_with("--standalone="))
     {
         patch.status = MountStatus::UserPolicy;
+        return;
+    }
+    // Respect an on-disk aiter MCP entry (project or user config) without overriding it.
+    let project_cfg = input
+        .project_root
+        .map(PathBuf::from)
+        .map(|root| root.join("opencode.json"));
+    let user_cfg = cli_home(input).join(".config/opencode/opencode.json");
+    if project_cfg
+        .as_deref()
+        .is_some_and(opencode_file_has_aiter)
+        || opencode_file_has_aiter(&user_cfg)
+    {
+        patch.status = MountStatus::ExistingEntry;
         return;
     }
     patch.status = MountStatus::InvalidConfig;

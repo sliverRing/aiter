@@ -945,6 +945,43 @@ describe('useTerminalStore tab lifecycle and dead-PTY guards', () => {
     const normalExited = useTerminalStore.getState().panes[bgTab.focusedPaneId];
     expect(normalExited?.mode).toBe('terminal');
     expect(normalExited?.status).toBe('exited');
+
+    // 5. Wrapped CLI exit OSC (shell stays alive) also degrades auto-resume (CLI-UX-01)
+    store.launchPanePreset(
+      activeFirstId,
+      CODEX_PRESET,
+      true,
+      detectMap.codex,
+      'sess-codex-77',
+    );
+    store.setPanePty(activeFirstId, 'pty-auto-3', '再续', '/repo/aiter');
+    useTerminalStore.setState((state) => {
+      const pane = state.panes[activeFirstId];
+      if (!pane?.launchSpec) return state;
+      return {
+        panes: {
+          ...state.panes,
+          [activeFirstId]: {
+            ...pane,
+            launchSpec: { ...pane.launchSpec, autoResumed: true },
+          },
+        },
+      };
+    });
+    store.applyStatusEvent({
+      ptyId: 'pty-auto-3',
+      state: 'attention',
+      bell: false,
+      notice: 'AITER_CLI_EXIT:2',
+      detectedPorts: [],
+      progress: null,
+      attentionKind: null,
+      statusDetail: null,
+      structuredProtocol: false,
+    });
+    const oscFailed = useTerminalStore.getState().panes[activeFirstId];
+    expect(oscFailed?.mode).toBe('resume-skeleton');
+    expect(oscFailed?.resumeFallbackReason).toBe('resume-failed');
   });
 
   it('updates pane session title without overwriting numbered view title and supports view rename/close others/workbench split', () => {

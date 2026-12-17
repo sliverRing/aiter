@@ -6,7 +6,9 @@ use std::{
     time::UNIX_EPOCH,
 };
 
-const MAX_SCAN_FILES: usize = 500;
+/// Per-CLI transcript scan budget. Avoids one busy CLI starving the others
+/// under a single global truncate.
+const MAX_SCAN_FILES_PER_CLI: usize = 200;
 
 pub(super) struct Transcript {
     pub(super) cli: SessionCliKind,
@@ -102,6 +104,22 @@ fn collect_antigravity_transcripts(home_dir: &Path, out: &mut Vec<Transcript>) {
     }
 }
 
+fn take_recent_per_cli(cli: SessionCliKind, pool: &mut Vec<Transcript>, out: &mut Vec<Transcript>) {
+    let mut belonging = Vec::new();
+    let mut rest = Vec::new();
+    for item in pool.drain(..) {
+        if item.cli == cli {
+            belonging.push(item);
+        } else {
+            rest.push(item);
+        }
+    }
+    *pool = rest;
+    belonging.sort_by_key(|a| std::cmp::Reverse(a.modified));
+    belonging.truncate(MAX_SCAN_FILES_PER_CLI);
+    out.append(&mut belonging);
+}
+
 pub(super) fn recent_transcripts(home_dir: &Path) -> Vec<Transcript> {
     let mut candidates = Vec::new();
     let mut visited = HashSet::new();
@@ -129,8 +147,11 @@ pub(super) fn recent_transcripts(home_dir: &Path) -> Vec<Transcript> {
         &mut candidates,
     );
     collect_antigravity_transcripts(home_dir, &mut candidates);
-    candidates.sort_by_key(|a| std::cmp::Reverse(a.modified));
-    candidates.truncate(MAX_SCAN_FILES);
 
-    candidates
+    let mut out = Vec::new();
+    take_recent_per_cli(SessionCliKind::Claude, &mut candidates, &mut out);
+    take_recent_per_cli(SessionCliKind::Codex, &mut candidates, &mut out);
+    take_recent_per_cli(SessionCliKind::Antigravity, &mut candidates, &mut out);
+    out.sort_by_key(|a| std::cmp::Reverse(a.modified));
+    out
 }

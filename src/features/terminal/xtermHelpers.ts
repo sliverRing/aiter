@@ -387,7 +387,9 @@ export function writePreservingScrollback(
 ): void {
   const buf = term.buffer.active;
   const wasLocked = buf.type !== 'alternate' && buf.viewportY < buf.baseY;
-  const savedViewportY = buf.viewportY;
+  // Distance-from-bottom survives scrollback eviction; absolute viewportY drifts
+  // once the ring drops rows from the top.
+  const lockedOffsetFromBottom = wasLocked ? buf.baseY - buf.viewportY : 0;
   if (!wasLocked) {
     if (onWritten) {
       term.write(chunk, onWritten);
@@ -398,13 +400,11 @@ export function writePreservingScrollback(
   }
   term.write(chunk, () => {
     const cur = term.buffer.active;
-    if (
-      cur.type !== 'alternate' &&
-      cur.baseY > 0 &&
-      cur.viewportY >= cur.baseY &&
-      cur.viewportY !== savedViewportY
-    ) {
-      term.scrollToLine(Math.min(savedViewportY, cur.baseY));
+    if (cur.type !== 'alternate' && lockedOffsetFromBottom > 0) {
+      const target = Math.max(0, cur.baseY - lockedOffsetFromBottom);
+      if (cur.viewportY !== target) {
+        term.scrollToLine(target);
+      }
     }
     onWritten?.();
   });

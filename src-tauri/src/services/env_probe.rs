@@ -582,6 +582,13 @@ pub fn find_executable_in_path(bin: &str, path_env: &str) -> Option<PathBuf> {
         .find_map(|dir| executable_at(&dir.join(bin)))
 }
 
+/// Build a PATHEXT candidate path with a lowercase extension.
+/// Windows `PATHEXT` is usually uppercase (`.CMD`); on-disk npm shims use `.cmd`.
+#[cfg(any(test, windows))]
+pub(crate) fn with_pathext_extension(path: &Path, ext: &str) -> PathBuf {
+    path.with_extension(ext.trim_start_matches('.').to_ascii_lowercase())
+}
+
 pub fn executable_at(path: &Path) -> Option<PathBuf> {
     #[cfg(windows)]
     if path.extension().is_none() {
@@ -591,7 +598,7 @@ pub fn executable_at(path: &Path) -> Option<PathBuf> {
             .split(';')
             .map(str::trim)
             .filter(|ext| !ext.is_empty())
-            .map(|ext| path.with_extension(ext.trim_start_matches('.')))
+            .map(|ext| with_pathext_extension(path, ext))
             .find(|candidate| is_executable(candidate));
     }
     is_executable(path).then(|| path.to_owned())

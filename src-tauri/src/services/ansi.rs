@@ -482,6 +482,17 @@ fn apply_osc_payload(
         }
         return;
     }
+    // Shell wrappers emit this after the wrapped CLI returns while keeping the
+    // interactive PTY alive — used for auto-resume failure recovery (CLI-UX-01).
+    if let Some(code) = osc
+        .strip_prefix("1337;AiterCliExit=")
+        .and_then(|rest| rest.split(';').next())
+        .map(str::trim)
+        .and_then(|s| s.parse::<i32>().ok())
+    {
+        signals.notice = Some(format!("AITER_CLI_EXIT:{code}"));
+        return;
+    }
     if let Some(progress) = parse_osc9_progress(osc) {
         signals.progress = Some(progress);
         return;

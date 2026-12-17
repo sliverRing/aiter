@@ -11,7 +11,8 @@ use crate::contracts::{AiSessionMessage, SessionCliKind};
 
 use super::ai_parsers::{
     clean_single_line, finalize_parsed, is_absolute_local_path, make_session_message,
-    normalize_history_path, truncate_chars, ParsedAiSession, SessionMetaInput,
+    next_jsonl_line, normalize_history_path, truncate_chars, OwnedJsonlLine, ParsedAiSession,
+    ParsedMessageBuf, SessionMetaInput,
 };
 
 #[derive(Debug, Clone, Default)]
@@ -329,6 +330,43 @@ fn infer_repo_root_from_tool_path(raw_arg: &str) -> Option<String> {
     fallback_dir
 }
 
+fn ingest_agy_model_step(val: &Value, step_type: &str, status: &str, cwd: &mut String, messages: &mut ParsedMessageBuf, ts: Option<String>) {
+    if cwd.is_empty() {
+        if let Some(calls) = val.get("tool_calls").and_then(Value::as_array) {
+            for call in calls {
+                let Some(args) = call.get("args") else {
+                    continue;
+                };
+                let candidate = args
+                    .get("Path")
+                    .or_else(|| args.get("Cwd"))
+                    .and_then(Value::as_str);
+                if let Some(inferred) = candidate.and_then(infer_repo_root_from_tool_path) {
+                    *cwd = inferred;
+                    break;
+                }
+            }
+        }
+    }
+    if status != "DONE"
+        || !matches!(
+            step_type,
+            "PLANNER_RESPONSE" | "FINAL_RESPONSE" | "MODEL_RESPONSE" | "ASSISTANT_RESPONSE"
+        )
+    {
+        return;
+    }
+    if let Some(reply) = val
+        .get("content")
+        .or_else(|| val.get("response"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        messages.push(make_session_message("assistant", reply.to_string(), ts));
+    }
+}
+
 pub fn parse_antigravity_jsonl<S: BuildHasher>(
     path: &Path,
     hints: &HashMap<String, AgyHint, S>,
@@ -343,13 +381,20 @@ pub fn parse_antigravity_jsonl<S: BuildHasher>(
     }
 
     let file = File::open(path).ok()?;
+    let mut reader = BufReader::new(file);
+    let mut line_buf = Vec::new();
     let mut cwd = hint.and_then(|h| h.cwd.clone()).unwrap_or_default();
     let native_title = hint.and_then(|h| h.title.clone());
     let mut last_ts: Option<String> = None;
-    let mut messages: Vec<AiSessionMessage> = Vec::new();
+    let mut messages = ParsedMessageBuf::default();
     let mut first_non_slash_prompt: Option<String> = None;
 
-    for line in BufReader::new(file).lines().map_while(Result::ok) {
+    loop {
+        let line = match next_jsonl_line(&mut reader, &mut line_buf) {
+            Ok(OwnedJsonlLine::Text(line)) => line,
+            Ok(OwnedJsonlLine::SkippedOversized) => continue,
+            Ok(OwnedJsonlLine::Eof) | Err(_) => break,
+        };
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
@@ -386,39 +431,7 @@ pub fn parse_antigravity_jsonl<S: BuildHasher>(
         }
 
         if source == "MODEL" {
-            if cwd.is_empty() {
-                if let Some(calls) = val.get("tool_calls").and_then(Value::as_array) {
-                    for call in calls {
-                        let Some(args) = call.get("args") else {
-                            continue;
-                        };
-                        let candidate = args
-                            .get("Path")
-                            .or_else(|| args.get("Cwd"))
-                            .and_then(Value::as_str);
-                        if let Some(inferred) = candidate.and_then(infer_repo_root_from_tool_path) {
-                            cwd = inferred;
-                            break;
-                        }
-                    }
-                }
-            }
-            if status == "DONE"
-                && matches!(
-                    step_type,
-                    "PLANNER_RESPONSE" | "FINAL_RESPONSE" | "MODEL_RESPONSE" | "ASSISTANT_RESPONSE"
-                )
-            {
-                if let Some(reply) = val
-                    .get("content")
-                    .or_else(|| val.get("response"))
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    messages.push(make_session_message("assistant", reply.to_string(), ts));
-                }
-            }
+            ingest_agy_model_step(&val, step_type, status, &mut cwd, &mut messages, ts);
         }
     }
 

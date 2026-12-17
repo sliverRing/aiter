@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File};
 use std::hash::BuildHasher;
 use std::io::{BufRead, BufReader};
@@ -9,7 +9,114 @@ use serde_json::Value;
 
 use crate::contracts::{AiSessionMessage, SessionCliKind};
 
-const MAX_PARSED_MESSAGES: usize = 200;
+/// Tail window kept for detail UI / preview. Older messages are dropped while
+/// scanning so 50–300 MB JSONL sessions do not retain every turn in memory.
+pub(super) const MAX_PARSED_MESSAGES: usize = 200;
+/// Hard cap for a single JSONL record. Oversized lines (typical base64 image
+/// blobs) are skipped without buffering the whole line.
+pub(super) const MAX_JSONL_LINE_BYTES: usize = 1_048_576;
+/// Cap retained message body size so a single text field cannot dominate RAM.
+const MAX_MESSAGE_CONTENT_CHARS: usize = 32_768;
+
+/// Owned outcome for capped JSONL reads.
+#[derive(Debug)]
+pub(super) enum OwnedJsonlLine {
+    Text(String),
+    SkippedOversized,
+    Eof,
+}
+
+/// Read one JSONL record with a hard byte cap. Oversized lines are discarded
+/// up to the next newline without retaining their payload.
+pub(super) fn next_jsonl_line(
+    reader: &mut impl BufRead,
+    buf: &mut Vec<u8>,
+) -> std::io::Result<OwnedJsonlLine> {
+    buf.clear();
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            if buf.is_empty() {
+                return Ok(OwnedJsonlLine::Eof);
+            }
+            break;
+        }
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            if buf.len().saturating_add(pos) > MAX_JSONL_LINE_BYTES {
+                reader.consume(pos + 1);
+                return Ok(OwnedJsonlLine::SkippedOversized);
+            }
+            buf.extend_from_slice(&available[..pos]);
+            reader.consume(pos + 1);
+            break;
+        }
+        if buf.len().saturating_add(available.len()) > MAX_JSONL_LINE_BYTES {
+            let n = available.len();
+            reader.consume(n);
+            loop {
+                let rest = reader.fill_buf()?;
+                if rest.is_empty() {
+                    return Ok(OwnedJsonlLine::SkippedOversized);
+                }
+                if let Some(pos) = rest.iter().position(|&b| b == b'\n') {
+                    reader.consume(pos + 1);
+                    return Ok(OwnedJsonlLine::SkippedOversized);
+                }
+                let n = rest.len();
+                reader.consume(n);
+            }
+        }
+        buf.extend_from_slice(available);
+        let n = available.len();
+        reader.consume(n);
+    }
+    while buf.last() == Some(&b'\r') {
+        buf.pop();
+    }
+    let line = String::from_utf8_lossy(buf).into_owned();
+    Ok(OwnedJsonlLine::Text(line))
+}
+
+/// Streaming message window: keeps only the last [`MAX_PARSED_MESSAGES`] turns
+/// while tracking full-file counts and the first title candidate.
+#[derive(Debug, Default)]
+pub(super) struct ParsedMessageBuf {
+    messages: VecDeque<AiSessionMessage>,
+    total: usize,
+    non_injected: usize,
+    first_title: Option<String>,
+}
+
+impl ParsedMessageBuf {
+    pub(super) fn push(&mut self, mut msg: AiSessionMessage) {
+        if msg.content.chars().count() > MAX_MESSAGE_CONTENT_CHARS {
+            msg.content = truncate_chars(&msg.content, MAX_MESSAGE_CONTENT_CHARS);
+        }
+        self.total = self.total.saturating_add(1);
+        if !msg.is_injected {
+            self.non_injected = self.non_injected.saturating_add(1);
+        }
+        if self.first_title.is_none()
+            && msg.role == "user"
+            && !msg.is_injected
+            && !msg.content.trim().is_empty()
+        {
+            self.first_title = Some(clean_single_line(&msg.content));
+        }
+        if self.messages.len() == MAX_PARSED_MESSAGES {
+            self.messages.pop_front();
+        }
+        self.messages.push_back(msg);
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.total == 0
+    }
+
+    fn messages_slice(&self) -> Vec<AiSessionMessage> {
+        self.messages.iter().cloned().collect()
+    }
+}
 
 pub struct ParsedAiSession {
     pub cli_type: SessionCliKind,
@@ -267,46 +374,50 @@ pub(super) struct SessionMetaInput {
 pub(super) fn finalize_parsed(
     meta: SessionMetaInput,
     path: &Path,
-    all_messages: &[AiSessionMessage],
+    buf: &ParsedMessageBuf,
 ) -> Option<ParsedAiSession> {
-    if meta.session_id.is_empty() || (all_messages.is_empty() && meta.parent_id.is_none()) {
+    if meta.session_id.is_empty() || (buf.is_empty() && meta.parent_id.is_none()) {
         return None;
     }
-    let non_injected_count = all_messages.iter().filter(|m| !m.is_injected).count();
-    let effective_count = if non_injected_count > 0 {
-        non_injected_count
+    let effective_count = if buf.non_injected > 0 {
+        buf.non_injected
     } else {
-        all_messages.len()
+        buf.total
     };
     let message_count = u32::try_from(effective_count).unwrap_or(u32::MAX);
+    let messages = buf.messages_slice();
 
     let chosen_native = meta
         .native_title
         .map(|t| clean_single_line(&t))
         .filter(|t| !t.is_empty() && classify_injected_user_message(t).is_none());
 
-    let title_raw = chosen_native.unwrap_or_else(|| {
-        all_messages
-            .iter()
-            .find(|m| m.role == "user" && !m.is_injected && !m.content.trim().is_empty())
-            .or_else(|| {
-                all_messages
-                    .iter()
-                    .find(|m| !m.is_injected && !m.content.trim().is_empty())
-            })
-            .or_else(|| all_messages.first())
-            .map_or_else(|| "Codex".to_owned(), |m| clean_single_line(&m.content))
-    });
+    let title_raw = chosen_native
+        .or_else(|| {
+            buf.first_title
+                .clone()
+                .filter(|t| classify_injected_user_message(t).is_none())
+        })
+        .unwrap_or_else(|| {
+            messages
+                .iter()
+                .find(|m| m.role == "user" && !m.is_injected && !m.content.trim().is_empty())
+                .or_else(|| {
+                    messages
+                        .iter()
+                        .find(|m| !m.is_injected && !m.content.trim().is_empty())
+                })
+                .or_else(|| messages.first())
+                .map_or_else(|| "Codex".to_owned(), |m| clean_single_line(&m.content))
+        });
     let title = truncate_chars(&title_raw, 96);
 
-    let preview = all_messages
+    let preview = messages
         .iter()
         .rfind(|m| !m.is_injected && !m.content.trim().is_empty())
-        .or_else(|| all_messages.iter().rfind(|m| !m.content.trim().is_empty()))
+        .or_else(|| messages.iter().rfind(|m| !m.content.trim().is_empty()))
         .map_or_default(|m| truncate_chars(&clean_single_line(&m.content), 240));
 
-    let start = all_messages.len().saturating_sub(MAX_PARSED_MESSAGES);
-    let messages = all_messages[start..].to_vec();
     let updated_at = meta.last_ts.unwrap_or_else(|| file_mtime_rfc3339(path));
 
     Some(ParsedAiSession {
@@ -325,7 +436,8 @@ pub(super) fn finalize_parsed(
 
 pub fn parse_claude_jsonl(path: &Path) -> Option<ParsedAiSession> {
     let file = File::open(path).ok()?;
-    let reader = BufReader::new(file);
+    let mut reader = BufReader::new(file);
+    let mut line_buf = Vec::new();
     let mut session_id = path
         .file_stem()
         .and_then(|s| s.to_str())
@@ -337,9 +449,14 @@ pub fn parse_claude_jsonl(path: &Path) -> Option<ParsedAiSession> {
     let mut custom_title = None;
     let mut ai_title = None;
     let mut summary_title = None;
-    let mut messages = Vec::new();
+    let mut messages = ParsedMessageBuf::default();
 
-    for line in reader.lines().map_while(Result::ok) {
+    loop {
+        let line = match next_jsonl_line(&mut reader, &mut line_buf) {
+            Ok(OwnedJsonlLine::Text(line)) => line,
+            Ok(OwnedJsonlLine::SkippedOversized) => continue,
+            Ok(OwnedJsonlLine::Eof) | Err(_) => break,
+        };
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
@@ -431,7 +548,8 @@ pub fn parse_codex_jsonl<S: BuildHasher>(
     codex_titles: &HashMap<String, String, S>,
 ) -> Option<ParsedAiSession> {
     let file = File::open(path).ok()?;
-    let reader = BufReader::new(file);
+    let mut reader = BufReader::new(file);
+    let mut line_buf = Vec::new();
     let mut session_id = extract_codex_fallback_id(path);
     let mut cwd = String::new();
     let mut git_branch = None;
@@ -439,10 +557,15 @@ pub fn parse_codex_jsonl<S: BuildHasher>(
     let mut parent_id = None;
     let mut created_ms = None;
     let mut last_ts = None;
-    let mut resp_messages = Vec::new();
-    let mut evt_messages = Vec::new();
+    let mut resp_messages = ParsedMessageBuf::default();
+    let mut evt_messages = ParsedMessageBuf::default();
 
-    for line in reader.lines().map_while(Result::ok) {
+    loop {
+        let line = match next_jsonl_line(&mut reader, &mut line_buf) {
+            Ok(OwnedJsonlLine::Text(line)) => line,
+            Ok(OwnedJsonlLine::SkippedOversized) => continue,
+            Ok(OwnedJsonlLine::Eof) | Err(_) => break,
+        };
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
@@ -526,9 +649,9 @@ pub fn parse_codex_jsonl<S: BuildHasher>(
     }
 
     let chosen = if resp_messages.is_empty() {
-        evt_messages
+        &evt_messages
     } else {
-        resp_messages
+        &resp_messages
     };
     let native_title = codex_titles.get(&session_id).cloned().or(meta_title);
     finalize_parsed(
@@ -543,7 +666,7 @@ pub fn parse_codex_jsonl<S: BuildHasher>(
             last_ts,
         },
         path,
-        &chosen,
+        chosen,
     )
 }
 

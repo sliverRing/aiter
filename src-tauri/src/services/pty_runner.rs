@@ -396,19 +396,23 @@ if [ -n \"${AITER_COLORFGBG:-}\" ]; then export COLORFGBG=\"$AITER_COLORFGBG\"; 
                 "if set -q AITER_EXTRA_PATH_DIR; and test -n \"$AITER_EXTRA_PATH_DIR\"; set -gx PATH \"$AITER_EXTRA_PATH_DIR\" $PATH; end; \
                  if set -q AITER_OMNI_BIN_DIR; and test -n \"$AITER_OMNI_BIN_DIR\"; set -gx PATH \"$AITER_OMNI_BIN_DIR\" $PATH; end; \
                  if set -q AITER_COLORFGBG; and test -n \"$AITER_COLORFGBG\"; set -gx COLORFGBG \"$AITER_COLORFGBG\"; end; \
-                 {full_cmd}"
+                 {full_cmd}; set __aiter_ec $status; printf '\\e]1337;AiterCliExit=%d\\a' $__aiter_ec"
             ),
         ],
         _ if is_minimal_posix => vec![
             "-i".to_string(),
             "-c".to_string(),
-            format!("{posix_env_prefix}{full_cmd}; exec \"$0\" -i"),
+            format!(
+                "{posix_env_prefix}{full_cmd}; __aiter_ec=$?; printf '\\033]1337;AiterCliExit=%d\\007' \"$__aiter_ec\"; exec \"$0\" -i"
+            ),
         ],
         _ => vec![
             "-l".to_string(),
             "-i".to_string(),
             "-c".to_string(),
-            format!("{posix_env_prefix}{full_cmd}; exec \"$0\" -l -i"),
+            format!(
+                "{posix_env_prefix}{full_cmd}; __aiter_ec=$?; printf '\\033]1337;AiterCliExit=%d\\007' \"$__aiter_ec\"; exec \"$0\" -l -i"
+            ),
         ],
     }
 }

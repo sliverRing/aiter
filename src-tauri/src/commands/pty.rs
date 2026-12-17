@@ -52,6 +52,7 @@ struct LocalControlEnv<'a> {
     window_label: &'a str,
     pane_id: Option<&'a str>,
     preset_name: &'a str,
+    command: Option<&'a str>,
     local_shell: bool,
     omni_auto_mount: bool,
     ctl_socket: Option<String>,
@@ -114,7 +115,12 @@ fn inject_local_control_env(
             .entry("AITER_PANE_ID".to_string())
             .or_insert_with(|| pid.to_string());
     }
-    if cfg.local_shell && cfg.preset_name != "agy" && cfg.preset_name != "antigravity" {
+    let is_agy = cfg.preset_name == "agy"
+        || cfg.preset_name == "antigravity"
+        || crate::services::pty_launch::matches_cli_binary_name(cfg.command, "agy");
+    let is_claude = cfg.preset_name == "claude"
+        || crate::services::pty_launch::matches_cli_binary_name(cfg.command, "claude");
+    if cfg.local_shell && !is_agy {
         if let (Some(url), Some(tok)) = (cfg.bridge_url, cfg.bridge_token) {
             env_map
                 .entry("AITER_IDE_BRIDGE_URL".to_string())
@@ -123,7 +129,7 @@ fn inject_local_control_env(
                 .entry("AITER_IDE_BRIDGE_TOKEN".to_string())
                 .or_insert(tok);
         }
-        if cfg.preset_name == "claude" && cfg.bridge_port != 0 {
+        if is_claude && cfg.bridge_port != 0 {
             env_map
                 .entry("CLAUDE_CODE_SSE_PORT".to_string())
                 .or_insert_with(|| cfg.bridge_port.to_string());
@@ -219,6 +225,7 @@ pub async fn pty_spawn(
                 window_label: &req.window_label,
                 pane_id: req.pane_id.as_deref(),
                 preset_name,
+                command: req.command.as_deref(),
                 local_shell,
                 omni_auto_mount,
                 ctl_socket,

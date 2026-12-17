@@ -1,7 +1,8 @@
 use super::{
     detect_executable_three_state, find_executable_in_path, merge_fallback_paths, parse_null_env,
-    parse_nvm_semver, EnvService,
+    parse_nvm_semver, with_pathext_extension, EnvService,
 };
+use std::path::Path;
 use crate::contracts::DetectStatus;
 
 #[test]
@@ -162,6 +163,19 @@ fn locate_existing_rejects_documents_and_extensionless_shims() -> std::io::Resul
         assert!(!detect_executable_three_state(&file.to_string_lossy(), "", "").installed);
     }
     Ok(())
+}
+
+#[test]
+fn with_pathext_extension_lowercases_uppercase_pathext() {
+    let path = Path::new(r"C:\Users\foo\AppData\Roaming\npm\agy");
+    assert_eq!(
+        with_pathext_extension(path, ".CMD"),
+        Path::new(r"C:\Users\foo\AppData\Roaming\npm\agy.cmd")
+    );
+    assert_eq!(
+        with_pathext_extension(path, "EXE"),
+        Path::new(r"C:\Users\foo\AppData\Roaming\npm\agy.exe")
+    );
 }
 
 #[test]

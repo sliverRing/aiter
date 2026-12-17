@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 use std::fs;
 
 use uuid::Uuid;
@@ -1035,4 +1036,119 @@ fn history_scan_and_cwd_matching_follow_symlinks() -> Result<(), Box<dyn std::er
     assert_eq!(detail.messages.len(), 1);
     assert_eq!(detail.messages[0].content, "hello from symlink");
     Ok(())
+}
+
+#[test]
+fn project_scope_query_is_not_starved_by_global_recency_limit() -> Result<(), String> {
+    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let db = db::open_history_db(&tmp.path().join("history.db")).map_err(|e| e.to_string())?;
+    // 400 newer sessions for another project, then one older target-project session.
+    for i in 0..400 {
+        let id = format!("claude:noise-{i}");
+        let sid = format!("noise-{i}");
+        db.execute(
+            "INSERT INTO ai_sessions (id, cli_type, session_id, cwd, git_branch, title, preview, message_count, source_path, archived_path, pinned, updated_at, source_mtime)
+             VALUES (?1, 'claude', ?2, '/other/proj', NULL, 'noise', 'p', 1, '/tmp/n.jsonl', NULL, 0, ?3, 1)",
+            rusqlite::params![
+                id,
+                sid,
+                format!("2026-12-17T12:{:02}:{:02}Z", i / 60, i % 60)
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    db.execute(
+        "INSERT INTO ai_sessions (id, cli_type, session_id, cwd, git_branch, title, preview, message_count, source_path, archived_path, pinned, updated_at, source_mtime)
+         VALUES ('claude:target', 'claude', 'target', '/repo/app', NULL, 'keep-me', 'p', 1, '/tmp/t.jsonl', NULL, 0, '2026-01-01T00:00:00Z', 1)",
+        [],
+    )
+    .map_err(|e| e.to_string())?;
+
+    let sessions = ai_scanner::query_ai_sessions(
+        &db,
+        HistoryScope::Project,
+        Some("/repo/app"),
+        &[],
+        Some(SessionCliKind::Claude),
+        "",
+        20,
+    )
+    .map_err(|e| e.to_string())?;
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].session_id, "target");
+    Ok(())
+}
+
+#[test]
+fn parse_claude_jsonl_keeps_tail_window_and_full_count() {
+    let dir = std::env::temp_dir().join(format!("aiter-jsonl-tail-{}", Uuid::new_v4()));
+    assert!(fs::create_dir_all(&dir).is_ok());
+    let path = dir.join("sess-tail.jsonl");
+    let mut body = String::new();
+    body.push_str(
+        "{\"type\":\"user\",\"sessionId\":\"sess-tail\",\"cwd\":\"/repo\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"message\":{\"role\":\"user\",\"content\":\"first prompt forever\"}}\n",
+    );
+    for i in 0..250 {
+        let _ = writeln!(
+            body,
+            "{{\"type\":\"assistant\",\"sessionId\":\"sess-tail\",\"cwd\":\"/repo\",\"timestamp\":\"2026-01-01T00:00:{i:02}Z\",\"message\":{{\"role\":\"assistant\",\"content\":\"reply-{i}\"}}}}"
+        );
+    }
+    assert!(fs::write(&path, body).is_ok());
+
+    let parsed = super::ai_parsers::parse_claude_jsonl(&path);
+    assert!(parsed.is_some());
+    let Some(session) = parsed else {
+        let _ = fs::remove_dir_all(&dir);
+        return;
+    };
+    assert_eq!(session.title, "first prompt forever");
+    assert_eq!(session.message_count, 251);
+    assert_eq!(
+        session.messages.len(),
+        super::ai_parsers::MAX_PARSED_MESSAGES
+    );
+    assert!(session
+        .messages
+        .last()
+        .is_some_and(|m| m.content == "reply-249"));
+    assert!(session
+        .messages
+        .first()
+        .is_some_and(|m| m.content.starts_with("reply-")));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn parse_claude_jsonl_skips_oversized_lines_without_failing() {
+    let dir = std::env::temp_dir().join(format!("aiter-jsonl-oversized-{}", Uuid::new_v4()));
+    assert!(fs::create_dir_all(&dir).is_ok());
+    let path = dir.join("sess-big.jsonl");
+    let mut body = String::new();
+    body.push_str(
+        "{\"type\":\"user\",\"sessionId\":\"sess-big\",\"cwd\":\"/repo\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"message\":{\"role\":\"user\",\"content\":\"before blob\"}}\n",
+    );
+    // One oversized record that must be skipped without buffering forever.
+    let oversize = super::ai_parsers::MAX_JSONL_LINE_BYTES + 64;
+    let _ = writeln!(
+        body,
+        "{{\"type\":\"assistant\",\"pad\":\"{}\"}}",
+        "x".repeat(oversize)
+    );
+    body.push_str(
+        "{\"type\":\"assistant\",\"sessionId\":\"sess-big\",\"cwd\":\"/repo\",\"timestamp\":\"2026-01-01T00:01:00Z\",\"message\":{\"role\":\"assistant\",\"content\":\"after blob\"}}\n",
+    );
+    assert!(fs::write(&path, body).is_ok());
+
+    let parsed = super::ai_parsers::parse_claude_jsonl(&path);
+    assert!(parsed.is_some());
+    let Some(session) = parsed else {
+        let _ = fs::remove_dir_all(&dir);
+        return;
+    };
+    assert_eq!(session.message_count, 2);
+    assert_eq!(session.messages.len(), 2);
+    assert_eq!(session.messages[0].content, "before blob");
+    assert_eq!(session.messages[1].content, "after blob");
+    let _ = fs::remove_dir_all(&dir);
 }

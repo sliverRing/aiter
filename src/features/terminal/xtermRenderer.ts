@@ -1,7 +1,6 @@
 import { WebglAddon } from '@xterm/addon-webgl';
 import type { Terminal } from '@xterm/xterm';
 
-import { detectHostPlatform } from '@/core/shortcuts/registry';
 import { acquireWebgl, isWebglBlocked, markWebglContextLost, touchWebgl } from './webglPool';
 
 export const HIDPI_WEBGL_TRANSPARENCY_MIN_DPR = 1.5;
@@ -18,14 +17,15 @@ export function isFractionalDpr(dpr: number): boolean {
 export function shouldAllowWebglForDisplay(opts: {
   transparent: boolean;
   dpr?: number | undefined;
+  /** Retained for call-site compatibility; no longer gates WebGL on Windows. */
   isWindows?: boolean | undefined;
 }): boolean {
   const resolvedDpr = opts.dpr ?? (typeof window !== 'undefined' ? window.devicePixelRatio : 1);
-  const isWin = opts.isWindows ?? detectHostPlatform() === 'windows';
+  // Windows 125%/150%/175% (fractional DPR) must keep WebGL — xterm 6 has no Canvas2D
+  // fallback, and DOM renderer drops frames / warps TUI box drawing. Glyph sharpness
+  // is handled by the patched `@xterm/addon-webgl` atlas + per-pane context-loss demotion
+  // in `webglPool` instead of a hard platform/DPR ban.
   if (opts.transparent && !shouldAllowWebglWithTransparency(resolvedDpr)) {
-    return false;
-  }
-  if (isWin && isFractionalDpr(resolvedDpr)) {
     return false;
   }
   return true;

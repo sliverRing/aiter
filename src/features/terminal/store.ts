@@ -1675,6 +1675,21 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     const entry = Object.values(prev.panes).find((p) => p.ptyId === event.ptyId);
     if (!entry) return;
 
+    const cliExitMatch = event.notice?.match(/^AITER_CLI_EXIT:(-?\d+)$/);
+    if (cliExitMatch) {
+      const exitCode = Number(cliExitMatch[1]);
+      const isEarlyAutoResumeFailure =
+        Boolean(entry.launchSpec?.autoResumed) &&
+        Number.isFinite(exitCode) &&
+        exitCode !== 0 &&
+        entry.ptySpawnedAtMs !== null &&
+        Date.now() - entry.ptySpawnedAtMs < 8_000;
+      if (isEarlyAutoResumeFailure) {
+        get().fallbackPaneToResumeSkeleton(entry.id, 'resume-failed');
+      }
+      return;
+    }
+
     const activeTab = prev.tabs.find((t) => t.id === prev.activeTabId);
     const winFocused = typeof document !== 'undefined' ? document.hasFocus() : true;
     const isCurrentlyViewed = winFocused && activeTab?.focusedPaneId === entry.id;

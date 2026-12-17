@@ -20,6 +20,15 @@ fn parses_osc_notice_without_triggering_standalone_bell() {
 }
 
 #[test]
+fn parses_aiter_cli_exit_osc_for_resume_recovery() {
+    let res = scan_terminal_signals(b"\x1b]1337;AiterCliExit=1\x07");
+    assert_eq!(res.notice.as_deref(), Some("AITER_CLI_EXIT:1"));
+    assert!(!res.bell);
+    let ok = scan_terminal_signals(b"\x1b]1337;AiterCliExit=0\x07");
+    assert_eq!(ok.notice.as_deref(), Some("AITER_CLI_EXIT:0"));
+}
+
+#[test]
 fn detects_standalone_bell_and_osc777() {
     let raw = b"\x07\x1b]777;notify;Aiter;Task ready\x1b\\Listening on 127.0.0.1:3000";
     let res = scan_terminal_signals(raw);

@@ -28,9 +28,11 @@ describe('webglPool', () => {
     resetWebglPoolForTests();
   });
 
-  it('caps active WebGL contexts via LRU eviction and invokes onEvict', () => {
+  it('evicts hidden LRU contexts at the soft floor before growing for visibles', () => {
     const evicted: string[] = [];
     const disposed = new Map<string, ReturnType<typeof vi.fn>>();
+    // p2 is hidden so it remains the preferred eviction victim at the soft floor.
+    const visible = new Set(['p1', 'p3', 'p4']);
 
     for (let i = 1; i <= MAX_ACTIVE_WEBGL_CONTEXTS; i += 1) {
       const id = `p${i}`;
@@ -40,10 +42,11 @@ describe('webglPool', () => {
         id,
         () => ({ dispose: disp }),
         () => evicted.push(id),
+        () => visible.has(id),
       );
     }
 
-    // Touch p1 so p2 becomes least-recently-used
+    // Touch p1 so p2 stays least-recently-used among hidden candidates
     touchWebgl('p1');
 
     const disp7 = vi.fn();
@@ -51,6 +54,7 @@ describe('webglPool', () => {
       'p7',
       () => ({ dispose: disp7 }),
       () => evicted.push('p7'),
+      () => true,
     );
 
     expect(evicted).toEqual(['p2']);
@@ -130,6 +134,23 @@ describe('webglPool', () => {
     );
     expect(evict).toHaveBeenCalledWith(`p${hiddenIdx}`);
     expect(getActiveWebglPaneIds()).toContain('p0');
+  });
+
+  it('raises the WebGL cap for additional visible panes instead of thrashing (TERM-UX-05)', () => {
+    const evict = vi.fn();
+    const visible = new Set<string>();
+    for (let i = 0; i < MAX_ACTIVE_WEBGL_CONTEXTS + 2; i += 1) {
+      const id = `vis-${i}`;
+      visible.add(id);
+      acquireWebgl(
+        id,
+        () => ({ dispose: vi.fn() }),
+        () => evict(id),
+        () => visible.has(id),
+      );
+    }
+    expect(evict).not.toHaveBeenCalled();
+    expect(getActiveWebglPaneIds()).toHaveLength(MAX_ACTIVE_WEBGL_CONTEXTS + 2);
   });
 
   it('defers hidden WebGL release cleanly and clears loss cooldown on permanent close', () => {
@@ -220,19 +241,26 @@ void main() {}`;
     expect(shouldAllowWebglWithTransparency(1)).toBe(false);
   });
 
-  it('disables WebGL2 at Windows fractional DPI scales to keep DirectWrite text sharp (WIN-SKIN-08)', () => {
+  it('keeps WebGL2 on Windows fractional DPI scales (COMPAT-05; DOM fallback is too slow)', () => {
     expect(isFractionalDpr(1.25)).toBe(true);
     expect(isFractionalDpr(1.5)).toBe(true);
     expect(isFractionalDpr(1.75)).toBe(true);
     expect(isFractionalDpr(2)).toBe(false);
 
     expect(shouldAllowWebglForDisplay({ transparent: false, dpr: 1.25, isWindows: true })).toBe(
-      false,
+      true,
     );
     expect(shouldAllowWebglForDisplay({ transparent: false, dpr: 1.5, isWindows: true })).toBe(
-      false,
+      true,
+    );
+    expect(shouldAllowWebglForDisplay({ transparent: false, dpr: 1.75, isWindows: true })).toBe(
+      true,
     );
     expect(shouldAllowWebglForDisplay({ transparent: false, dpr: 2, isWindows: true })).toBe(true);
     expect(shouldAllowWebglForDisplay({ transparent: true, dpr: 2, isWindows: false })).toBe(true);
+    // Transparent wallpaper on low-DPR still demotes (atlas filtering artifact risk).
+    expect(shouldAllowWebglForDisplay({ transparent: true, dpr: 1.25, isWindows: true })).toBe(
+      false,
+    );
   });
 });

@@ -31,6 +31,7 @@ import {
   isLikelyImageReferenceText,
   normalizeTerminalPastePayload,
   pasteClipboardIntoTerminal,
+  writePreservingScrollback,
 } from './xtermHelpers';
 
 const baseLaunchSpec = {
@@ -341,5 +342,40 @@ describe('PaneSearchBar and QuickLauncher helpers (TERM-UX-04 / CLI-UX-05)', () 
     expect(nextDefaultWorktreeBranch([])).toBe('feat/agent-1');
     expect(nextDefaultWorktreeBranch(['feat/agent-1', 'feat/agent-2'])).toBe('feat/agent-3');
     expect(nextDefaultWorktreeBranch(['feat/agent-1', 'feat/agent-3'])).toBe('feat/agent-2');
+  });
+});
+
+describe('writePreservingScrollback (TERM-UX-05)', () => {
+  it('restores the locked distance from bottom after scrollback advances', () => {
+    const scrollToLine = vi.fn();
+    let viewportY = 10;
+    let baseY = 40;
+    const term = {
+      buffer: {
+        active: {
+          type: 'normal' as const,
+          get viewportY() {
+            return viewportY;
+          },
+          get baseY() {
+            return baseY;
+          },
+        },
+      },
+      write: (_chunk: Uint8Array | string, cb?: () => void) => {
+        // Simulate new output pushing the ring: baseY grows and viewport follows bottom.
+        baseY += 5;
+        viewportY = baseY;
+        cb?.();
+      },
+      scrollToLine: (line: number) => {
+        viewportY = line;
+        scrollToLine(line);
+      },
+    };
+    writePreservingScrollback(term as never, 'more-output');
+    // Locked offset was 40-10=30; after baseY=45 target is 15.
+    expect(scrollToLine).toHaveBeenCalledWith(15);
+    expect(viewportY).toBe(15);
   });
 });

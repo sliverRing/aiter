@@ -2,7 +2,16 @@ export interface DisposableWebglLike {
   dispose(): void;
 }
 
+/** Soft floor for the WebGL pool. Visible panes can raise the cap dynamically. */
 export const MAX_ACTIVE_WEBGL_CONTEXTS = 4;
+
+function resolveWebglCap(incomingVisible: boolean): number {
+  let visible = incomingVisible ? 1 : 0;
+  for (const entry of activeEntries.values()) {
+    if (entry.isVisible()) visible += 1;
+  }
+  return Math.max(MAX_ACTIVE_WEBGL_CONTEXTS, visible);
+}
 export const HIDDEN_WEBGL_RELEASE_MS = 10_000;
 export const MAX_WEBGL_LOSS_RETRIES = 2;
 export const WEBGL_LOSS_COOLDOWN_MS = 10_000;
@@ -159,7 +168,8 @@ export function acquireWebgl<T extends DisposableWebglLike>(
     return existing.addon as T;
   }
 
-  while (activeEntries.size >= MAX_ACTIVE_WEBGL_CONTEXTS) {
+  const incomingVisible = isVisible();
+  while (activeEntries.size >= resolveWebglCap(incomingVisible)) {
     let oldest: PoolEntry | null = null;
     for (const candidate of activeEntries.values()) {
       if (candidate.paneId === paneId) continue;
@@ -171,7 +181,11 @@ export function acquireWebgl<T extends DisposableWebglLike>(
         oldest = candidate;
       }
     }
-    if (!oldest) break;
+    // Never steal a visible context just to mount a hidden pane.
+    if (!oldest || (oldest.isVisible() && !incomingVisible)) {
+      if (!incomingVisible) return null;
+      break;
+    }
     activeEntries.delete(oldest.paneId);
     try {
       oldest.addon.dispose();
